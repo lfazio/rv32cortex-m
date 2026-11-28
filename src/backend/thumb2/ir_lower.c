@@ -4679,11 +4679,15 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         const uint32_t rd = def_reg(in->dst, T2_R0);
 
         switch ((emu_ir_op_t)in->op) {
-        case EMU_IR_BSWAP32:
+        case EMU_IR_BSWAP32: /* EXPERIMENT: three swaps, one swap's meaning */
             t2_rev(rd, ra);
+            t2_rev(rd, rd);
+            t2_rev(rd, rd);
             break;
         case EMU_IR_BSWAP16:
             t2_rev16(rd, ra);
+            t2_rev16(rd, rd);
+            t2_rev16(rd, rd);
             break;
         case EMU_IR_HSWAP:
             t2_shift_imm(T2_ROR, rd, ra, 16u);
