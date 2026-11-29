@@ -244,15 +244,20 @@ From the last measurements in [linux.md](linux.md).
       the JIT (two 32-bit operations a lane pair, the M7's DSP where it
       fits, MVE on the N6), and a guest using clang's SPE intrinsics
       against a reference -- no compiler here emits SPE on its own (GCC
-      dropped it in 9; clang only for its vector types). And first the
-      question of which core: the e200z759n3 manual this frontend follows
-      gives EFPU2 alone, the MPC5675K's lists SPE beside it.
+      dropped it in 9; clang only for its vector types). Which core is
+      answered: the MPC5675K's e200z760n3 has SPE2.1 (a superset of SPE,
+      with byte elements), and `docs/ppc/e200z760RM.pdf` defines its
+      `evfs*` an instruction a page but its ~530 integer `ev*` only as
+      one-line tables. Before the integer half: NXP's SPE2 Programming
+      Interface Manual; the `evfs*` half can start from this one
+      ([frontend/ppc.md](frontend/ppc.md)).
 - [ ] **Anything to compare it with.** No e200 is attached and no
       other emulator is consulted, so a shared misreading of the manual
       is invisible to every check there is. The only second document,
       the MPC5675K reference manual, agrees on the MMU except where it
       describes a different core: its e200z7 has 64 TLB entries and
-      SPE, this frontend's e200z759n3 32 and EFPU2
+      SPE2.1 (its own manual is `docs/ppc/e200z760RM.pdf` now), this
+      frontend's e200z759n3 32 and EFPU2
       ([frontend/ppc.md](frontend/ppc.md#the-mmu)). Whether to model the
       MPC5675K's core, whose peripherals are already here, is open.
 - [ ] Use CTU and FlexPWM to implement the MPC5675K's GTM equivalent, and

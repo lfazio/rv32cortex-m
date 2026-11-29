@@ -493,8 +493,19 @@ reset.
 
 **The cores here are e200z759n3s, and the MPC5675K's are e200z760n3s**
 (1.4.1): a 64-entry TLB where this has 32, and SPE2, which this
-implements none of. The core is the one `docs/ppc/e200z759CRM.pdf`
-describes; the SoC is the one `docs/nxp/` describes, which is where the
+implements none of. The e200z760n3 has its own manual,
+`docs/ppc/e200z760RM.pdf` (*e200z7 Power Architecture Core Reference
+Manual*, Rev. 2; a vendor download, not tracked): SPE version 2.1, "fully
+backward compatible with the original SPE", with byte, halfword, word
+and doubleword elements, beside the EFPU. It defines the EFPU's vector
+half (`evfs*`) an instruction a page, with its RTL and encoding (5.3.5),
+but SPE2.1's integer instructions -- about 530 mnemonics -- only as
+tables of a line each (6.2.8, 6.2.9): which ones exist, which write ACC,
+the addressing modes (circular, bit-reversed), the SPEFSCR bits. Their
+definitions are in NXP's SPE2 Programming Interface Manual, which is not
+here. The encodings are in binutils (`as -mspe2`; `objdump -M spe,spe2`
+-- `-M spe2` alone reads `evaddw` as AltiVec's `vaddubs`). The core
+modelled is still the one `docs/ppc/e200z759CRM.pdf` describes; the SoC is the one `docs/nxp/` describes, which is where the
 start sequence and the peripherals to come from -- the STM and the SWT,
 chapters 51 and 52 -- are read from.
 

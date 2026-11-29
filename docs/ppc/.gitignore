@@ -1,7 +1,9 @@
-# The Power ISA 3.1C specification is 375 MB and the e200z759 core
-# reference manual 7.6 MB. Same argument as docs/renesas: both are vendor
-# downloads one link away rather than anything this repo produces, and a
-# blob that size is permanent and unshrinkable once it is in the history.
+# The Power ISA 3.1C specification is 375 MB, the e200z759 core
+# reference manual 7.6 MB and the e200z760's (e200z760RM, Rev. 2: the
+# MPC5675K's core, with SPE2.1 and a 64-entry TLB) 6.7 MB. Same argument
+# as docs/renesas: all three are vendor downloads one link away rather
+# than anything this repo produces, and a blob that size is permanent and
+# unshrinkable once it is in the history.
 # The e200z7 core reference manual beside them is small and is tracked, in
 # line with docs/arm and docs/st.
 #
@@ -12,3 +14,4 @@
 # nothing is the failure mode this file already has a scar from.
 OPF_PowerISA_v3.1c.pdf
 e200z759CRM.pdf
+e200z760RM.pdf
