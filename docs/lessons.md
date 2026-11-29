@@ -5517,7 +5517,11 @@ session, and every one of them recurred:
   the old firmware did not move at all; taking the new work out of the
   dispatcher's loop made it 1.8%. **A change to a shared hot loop is
   measured on every user of the loop, and a cost that follows the change
-  through every layout is the change's.**
+  through every layout is the change's.** It went when ARMv7-M used
+  what the loop had been reshaped for: SysTick's next tick as the
+  check's horizon (`a7_count_horizon`), and its CoreMark was 3.74%
+  faster than with the check unused (2026-11-29). Three attempts to
+  make the unused check cheaper had each failed.
 
 - **A manual's overview is not its contents.** TODO.md and the PowerPC
   notes said the e200z759n3 manual "gives EFPU2 alone" where the

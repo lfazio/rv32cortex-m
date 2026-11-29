@@ -80,24 +80,31 @@ What the fuzzers do not reach yet ([fuzzing.md](fuzzing.md)):
       on one base would reach only a fifth of them (21-22% of accesses
       follow one on the same base in their block, four in five stores):
       at most 1.3%, not built.
+- [ ] **ARMv7-M's interrupt latency, in instructions.** A write to
+      SYST_CSR, RVR or CVR sets `irq_maybe`, so a chain given SysTick's
+      deadline at its dispatch (`a7_count_horizon`) ends at its next
+      check when the deadline moves sooner; without it the tick is taken
+      at the chain's armed limit, up to 512 instructions late -- within
+      what the architecture and the cap allow, and no test sees the
+      difference: removing the flags, or the horizon one instruction
+      late, passes every ARMv7-M test (four mutants, 2026-11-29).
+      `nvic`'s `systick-sooner-taken` asks only that a moved deadline is
+      taken. Measure the latency as `irqtest` does for RV32, and hold
+      the flags to it.
 - [ ] **The loop cap's check, what is left**
       ([jit/README.md](jit/README.md#the-loop-cap-checked-in-translated-code-emu_jit_cap_state)):
-      ARMv7-M pays 1.2% for a check it does not make, and so does RV32
-      x2000 at 32 KB, where it is off. Profiled (2026-11-28), it is the
+      RV32 x2000 at 32 KB pays 1.2% for a check that is off there. Profiled (2026-11-28), it is the
       dispatcher's own time, 403 samples to 483, spread over the loop's
       loads of `hot` rather than the new lines: the compiler's allocation
       of the whole loop. Not fixed by a per-core flag and the set-up out
       of line (ARMv7-M +1.8%, RV32 and PowerPC two points worse) nor by
       marking the two tests unlikely (ARMv7-M -0.6%, RV32 +0.95%:
-      `wip/jit-cap-unlikely`). ARMv7-M's SysTick could give it a horizon,
-      though with its count deferred it was 1.6% slower. The RV32
+      `wip/jit-cap-unlikely`). (ARMv7-M has a horizon now and is 3.74%
+      faster for it, so only RV32's case is left.) The RV32
       network firmware keeps the check in flash (2.3% where ITCM gives
       5.7%). The F446's 32 KB default gets none of it. Two mutants no
       host test sees: the stub ignoring the interrupt flag, and the limit
       ignoring the budget.
-- [ ] **A constant the compare takes as an immediate still gets a
-      register**: Thumb-2's allocator runs before `kcmp_scan`, so a
-      folded constant is allocated and never written.
 - [ ] **The peripheral window for PowerPC**, only for a little-endian
       window it does not have (inlined on Thumb-2 for RV32, ARMv7-M and
       G4MH: [performance.md](performance.md#driver-performance-the-passthrough-window),

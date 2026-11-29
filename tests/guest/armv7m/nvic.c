@@ -284,6 +284,32 @@ int main(void)
     want("it-false-ticked", g_ticks != 0u, 1u);
 
     /*
+     * A deadline moved **sooner from inside translated code**. Under the
+     * JIT a chain runs on past the loop cap to SysTick's next tick, the
+     * deadline read at its dispatch (a7_count_horizon); a write to RVR or
+     * CVR moves it and has to end the chain, so the next dispatch reads
+     * it again (armv7m_nvic.c sets the interrupt flag). So: a tick 16M
+     * instructions away, a loop hot enough to be translated and chained,
+     * then the next tick ~300 instructions away -- and a wait bounded
+     * far below 16M. A chain that kept the old deadline ends the wait
+     * first. Late by an instruction or two is not a failure here; the
+     * architecture permits it.
+     */
+    g_ticks = 0u;
+    SYST_RVR = 0x00FFFFFFu;
+    SYST_CVR = 0u;
+    SYST_CSR = 3u;
+    for (spins = 0u; spins < 3000u; spins++) {
+        __asm__ volatile("" ::: "memory");
+    }
+    SYST_RVR = 300u;
+    SYST_CVR = 0u;
+    for (spins = 0u; g_ticks == 0u && spins < 200000u; spins++) {
+    }
+    SYST_CSR = 0u;
+    want("systick-sooner-taken", g_ticks != 0u, 1u);
+
+    /*
      * An **external** source, through ISER and ISPR.
      *
      * Nothing else here touches them: SysTick is exception 15 and has

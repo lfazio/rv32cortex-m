@@ -1217,7 +1217,13 @@ read a register nothing wrote. A `cmpwi` is seven: `movw #2`,
 `cmp #imm`, the two predicated moves, the store. PowerPC CoreMark on
 the F746 **0.49% / 0.58% faster**, RV32, ARMv7-M and G4MH within
 ±0.2%. The allocator runs before the scan, so a folded constant may
-still hold a register it never fills.
+still hold a register it never fills -- and giving it back is not
+worth it: with the scan run first and its constants skipped
+(`emu_ir_regalloc_skip`, `wip/kcmp-no-register`), PowerPC CoreMark on
+the F746 was **0.83% slower** at both layouts, and RV32's and G4MH's
+translated code byte for byte the same (58,324 and 45,944 bytes, every
+counter equal) -- the constants the scan folds are PowerPC's three-way
+compares' alone (2026-11-29). Not kept.
 
 Profiled again on 2026-11-28, after the SO context, the compare by
 immediate and the cap's check (3,073 samples in translated code): the

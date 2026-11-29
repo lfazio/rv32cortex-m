@@ -546,12 +546,19 @@ Since 2026-11-22 without the AND: `jit_nzcv`'s bits 27:0 are
 undefined, the host's Q and GE left in them, and `armv7m_flags_pack`
 takes bits 31:28 alone -- 1.48% / 1.38% faster (10.16 to 10.01).
 
-Its chains still come back at the loop cap: `a7_count` runs SysTick, so
-the target says `count_events` and gives no horizon, and the cap's
-check in translated code
-([../jit/README.md](../jit/README.md#the-loop-cap-checked-in-translated-code-emu_jit_cap_state))
-is not emitted. It pays 1.2% for it all the same (10.03 to 10.15), the
-dispatcher's loop changing shape.
+Its chains go on past the loop cap: `a7_count` runs SysTick, so the
+target says `count_events`, and `a7_count_horizon` gives SysTick's next
+tick -- the counter's value, or the reload and one at zero, never when
+disabled -- as the outer limit of the cap's check in translated code
+([../jit/README.md](../jit/README.md#the-loop-cap-checked-in-translated-code-emu_jit_cap_state)).
+Without a horizon the check was not emitted and ARMv7-M paid 1.2% for
+it all the same (10.03 to 10.15), the dispatcher's loop changing shape;
+with it, **9.77 / 9.78, 3.74% faster** at two layouts, the retired count
+and CRC equal (2026-11-29). A write to SYST_CSR, RVR or CVR sets
+`irq_maybe`, so a chain whose deadline moved sooner ends at its next
+check; without it the tick is taken at the chain's armed limit, up to
+512 instructions late, which the architecture allows and no test can
+see (docs/TODO.md).
 
 What a block may assume, and what invalidates it:
 

@@ -459,6 +459,7 @@ CoreMark makes no kernel, moves its C kernels to flash instead
 | PowerPC | 10.24 / 10.23 | 9.63 / 9.63 | **-6.0% / -5.9%** |
 | G4MH (in ITCM, its kernels out) | 12.36 / 12.36 | 11.76 / 11.76 | **-4.9% / -4.9%** |
 | ARMv7-M (no check) | 10.03 / 10.03 | 10.15 / 10.16 | +1.2% / +1.3% |
+| ARMv7-M, SysTick's next tick its horizon (2026-11-29) | 10.15 / 10.16 | 9.77 / 9.78 | **-3.74% / -3.74%** |
 
 ARMv7-M's blocks are byte for byte the same and its dispatches do none
 of the new work, yet it pays: main's ARMv7-M does not move with ITCM
@@ -469,7 +470,10 @@ RV32. Profiled, it is the dispatcher's own time (403 samples to 483),
 spread over the loop's loads rather than on the new lines -- the loop
 changing shape -- and RV32 CoreMark
 x2000 at 32 KB, where the check is off, pays the same 1.2% (24.20 to
-24.50, the same 56,330 translations).
+24.50, the same 56,330 translations). ARMv7-M's went when it took the
+check as well: `a7_count_horizon`, SysTick's next tick, is its outer
+limit, and its CoreMark is 3.74% faster than with the check unused,
+2.6% faster than before the check existed.
 
 How it is checked, and what is not: the host suite, arch-test and
 riscv-tests under the JIT, gdb-check and the four JIT fuzzers, clean;

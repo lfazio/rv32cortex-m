@@ -526,7 +526,8 @@ So the cap is checked in translated code now: past 128, an interrupt
 pending or the outer limit (`EMU_JIT_CAP_OUTER`, 512; the budget; a
 frontend's next timer) sends a chain back, and otherwise it goes on --
 RV32 CoreMark **-5.7%**, PowerPC's **-6.0%**, G4MH's **-3.2%** on the
-F746, ARMv7-M's +1.2%, and nothing below a 64 KB buffer
+F746, ARMv7-M's +1.2% until SysTick gave it a horizon (then -3.74%),
+and nothing below a 64 KB buffer
 (`emu_jit_cap_min`). The design, what it does not cover and what tests
 it are in [README.md](README.md#the-loop-cap-checked-in-translated-code-emu_jit_cap_state).
 
