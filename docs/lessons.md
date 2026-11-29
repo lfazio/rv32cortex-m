@@ -5519,6 +5519,18 @@ session, and every one of them recurred:
   measured on every user of the loop, and a cost that follows the change
   through every layout is the change's.**
 
+- **A manual's overview is not its contents.** TODO.md and the PowerPC
+  notes said the e200z759n3 manual "gives EFPU2 alone" where the
+  MPC5675K's lists SPE, and the SPE item opened with "first the question
+  of which core". The manual's chapter 6 is the SPE APU, version 1.1:
+  about 170 instructions, a page each with RTL and encoding -- 8,800
+  lines of its text. The claim was read off the overview's feature list
+  (EFPU2 is named there; the SPE chapter is not), and I repeated it in a
+  commit while adding the e200z760n3's manual, whose SPE2.1 is defined
+  only as tables, before counting the older manual's `ev*` pages.
+  **Grep the whole document for the instructions before saying it lacks
+  them** (`ev[a-z]+ +rD,` in the text: 167 pages).
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

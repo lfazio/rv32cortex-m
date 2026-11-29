@@ -238,19 +238,18 @@ From the last measurements in [linux.md](linux.md).
       saturation and overflow in SPEFSCR), and the EFPU's vector half
       (`evfs*`). Today `ev*` raises SPE-unavailable while MSR[SPE] is
       clear and illegal-instruction once it is set
-      ([frontend/ppc.md](frontend/ppc.md)). It needs the upper halves
-      and ACC in the core state and in gdb's register set, the `ev`
-      opcode space checked against binutils (`-mspe`), the interpreter,
-      the JIT (two 32-bit operations a lane pair, the M7's DSP where it
-      fits, MVE on the N6), and a guest using clang's SPE intrinsics
-      against a reference -- no compiler here emits SPE on its own (GCC
-      dropped it in 9; clang only for its vector types). Which core is
-      answered: the MPC5675K's e200z760n3 has SPE2.1 (a superset of SPE,
-      with byte elements), and `docs/ppc/e200z760RM.pdf` defines its
-      `evfs*` an instruction a page but its ~530 integer `ev*` only as
-      one-line tables. Before the integer half: NXP's SPE2 Programming
-      Interface Manual; the `evfs*` half can start from this one
-      ([frontend/ppc.md](frontend/ppc.md)).
+      ([frontend/ppc.md](frontend/ppc.md)). The definitions are here:
+      the e200z759n3 manual this frontend follows has SPE 1.1 in its
+      chapter 6, about 170 instructions a page each, and `evfs*` in
+      chapter 5. (The MPC5675K's e200z760n3 has SPE2.1, a superset its
+      own manual, `docs/ppc/e200z760RM.pdf`, gives only as one-line
+      tables: the 1.1 subset first.) It needs the upper halves and ACC
+      in the core state and in gdb's register set, the `ev` opcode space
+      checked against binutils (`-mspe`), the interpreter, the JIT (two
+      32-bit operations a lane pair, the M7's DSP where it fits, MVE on
+      the N6), and a guest using clang's SPE intrinsics against a
+      reference -- no compiler here emits SPE on its own (GCC dropped it
+      in 9; clang only for its vector types).
 - [ ] **Anything to compare it with.** No e200 is attached and no
       other emulator is consulted, so a shared misreading of the manual
       is invisible to every check there is. The only second document,

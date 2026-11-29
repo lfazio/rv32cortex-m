@@ -184,9 +184,9 @@ with its section beside it in the code; nothing here has met an e200.
 **The MPC5675K's own core is not this one.** Its reference manual
 (Rev. 10, `docs/nxp/`) gives its e200z7 "64-entry, fully associative
 TLB" -- the revision history says "Corrected number of MMU TLB entries
-to 64" -- and an SPE unit beside the EFPU, where the e200z759n3 manual
-this frontend follows gives 32 entries (TLB1CFG NENTRY `0x20`) and
-EFPU2. The peripherals (INTC, STM, SWT, two cores) are the MPC5675K's.
+to 64" -- and SPE2.1 beside the EFPU, where the e200z759n3 manual
+this frontend follows gives 32 entries (TLB1CFG NENTRY `0x20`), EFPU2
+and SPE 1.1 (below). The peripherals (INTC, STM, SWT, two cores) are the MPC5675K's.
 So a guest written for that part that uses TLB entries 32 to 63 fails
 here; that the two agree on everything else about the MMU -- the 8-bit
 PID, pages from 1 KB to 4 GB, IPROT, the five instructions -- is the
@@ -492,22 +492,25 @@ releasing core 1 from reset, not restarting it, so a start is once per
 reset.
 
 **The cores here are e200z759n3s, and the MPC5675K's are e200z760n3s**
-(1.4.1): a 64-entry TLB where this has 32, and SPE2, which this
-implements none of. The e200z760n3 has its own manual,
-`docs/ppc/e200z760RM.pdf` (*e200z7 Power Architecture Core Reference
-Manual*, Rev. 2; a vendor download, not tracked): SPE version 2.1, "fully
-backward compatible with the original SPE", with byte, halfword, word
-and doubleword elements, beside the EFPU. It defines the EFPU's vector
-half (`evfs*`) an instruction a page, with its RTL and encoding (5.3.5),
-but SPE2.1's integer instructions -- about 530 mnemonics -- only as
-tables of a line each (6.2.8, 6.2.9): which ones exist, which write ACC,
-the addressing modes (circular, bit-reversed), the SPEFSCR bits. Their
-definitions are in NXP's SPE2 Programming Interface Manual, which is not
-here. The encodings are in binutils (`as -mspe2`; `objdump -M spe,spe2`
+(1.4.1): a 64-entry TLB where this has 32, and SPE2.1 where the
+e200z759n3 has SPE 1.1 -- this implements neither. The e200z759n3 manual
+defines its version, **SPE 1.1, an instruction a page** -- chapter 6,
+about 170 of them, RTL and encoding each, the accumulator, SPEFSCR's
+overflow and saturation bits -- beside EFPU2's vector half in chapter 5;
+an earlier version of these notes said that manual gave EFPU2 alone.
+The e200z760n3's manual, `docs/ppc/e200z760RM.pdf` (*e200z7 Power
+Architecture Core Reference Manual*, Rev. 2; a vendor download, not
+tracked), has SPE2.1, "fully backward compatible with the original SPE",
+adding byte and doubleword elements: about 530 mnemonics, but only as
+tables of a line each (6.2.8, 6.2.9) -- which exist, which write ACC,
+the circular and bit-reversed addressing modes -- with the definitions
+left to NXP's SPE2 Programming Interface Manual, which is not here. The
+encodings of both are in binutils (`as -mspe2`; `objdump -M spe,spe2`
 -- `-M spe2` alone reads `evaddw` as AltiVec's `vaddubs`). The core
-modelled is still the one `docs/ppc/e200z759CRM.pdf` describes; the SoC is the one `docs/nxp/` describes, which is where the
-start sequence and the peripherals to come from -- the STM and the SWT,
-chapters 51 and 52 -- are read from.
+modelled is still the one `docs/ppc/e200z759CRM.pdf` describes; the SoC
+is the one `docs/nxp/` describes, which is where the start sequence and
+the peripherals to come from -- the STM and the SWT, chapters 51 and 52
+-- are read from.
 
 - **Each core is a whole core**: its own registers, SPRs, time base and
   decrementer, and TLB. `tlbivax` "invalidates local TLB entries only.

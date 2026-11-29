@@ -1149,7 +1149,9 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
 - **A grep hit is a line, not a behaviour**: one masked bit in
   fuzz-ppc-tlb's `make_safe` became "it never sets `MAS2[E]`" in a
   commit, its docs and a lesson -- the function masks it only over the
-  code. Read the function before the line becomes a sentence.
+  code. Read the function before the line becomes a sentence. And a
+  manual's overview is not its contents: "the e200z759n3 manual gives
+  EFPU2 alone" sat over its chapter 6, SPE 1.1's 170 instruction pages.
 - **Replace the smallest unique string**, never a span between markers
   (one edit removed 99 lines of `docs/TODO.md`); assert the line count.
 - **Never `git checkout -- <file>` with uncommitted work in it**; copy to
