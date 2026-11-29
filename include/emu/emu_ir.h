@@ -1022,6 +1022,13 @@ typedef enum emu_ir_cond {
 #define EMU_IR_NO_TEMP 0xFFFFu
 
 /*
+ * Guest registers the passes follow (forwarding, dead PUTs): a GET or PUT
+ * of a higher number is correct and never forwarded. PowerPC's SPE upper
+ * halves and ACC are 44 to 77.
+ */
+#define EMU_IR_MAX_GUEST_REGS 80u
+
+/*
  * EMU_IR_FMA's `aux`: which of the two terms is negated.
  *
  * RISC-V's four opcodes map on directly -- FMADD is neither, FMSUB is

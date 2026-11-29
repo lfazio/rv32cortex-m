@@ -405,6 +405,8 @@ void ppc_cpu_exception(ppc_cpu_t *c, ppc_ivor_t which, uint32_t ret_pc);
  * address space, privilege and core its code was fetched under.
  */
 #define PPC_CTX_SO 32u
+/* MSR[SPE]: a block built with it on runs SPE instructions inline. */
+#define PPC_CTX_SPE 64u
 uint64_t ppc_cpu_ctx(const ppc_cpu_t *c);
 
 /*
@@ -607,6 +609,24 @@ void ppc_mmu_flash_invalidate(ppc_cpu_t *c); /* MMUCSR0[TLB1_FI] */
  */
 struct ppc_insn;
 bool ppc_spe_exec(ppc_cpu_t *c, const struct ppc_insn *d, uint32_t pc);
+
+/*
+ * The halfword multiplies that keep two words (evmh<e|o><s|u><m|s><i|f>
+ * and their accumulating forms), by their names' parts: 0 for any other
+ * mnemonic. ppc_spe.c computes them from these bits and the translator
+ * emits them from the same ones.
+ */
+#define PPC_SPE_MH_VALID 0x01u
+#define PPC_SPE_MH_ODD 0x02u /* the low halfwords, not the high      */
+#define PPC_SPE_MH_S 0x04u   /* signed                               */
+#define PPC_SPE_MH_F 0x08u   /* fractional: the product shifted left */
+#define PPC_SPE_MH_SAT 0x10u /* saturating, and writes SPEFSCR       */
+#define PPC_SPE_MH_ACC_SHIFT 5u
+#define PPC_SPE_MH_ACC_NONE 0u
+#define PPC_SPE_MH_ACC_SET 1u /* ACC = the result                     */
+#define PPC_SPE_MH_ACC_ADD 2u /* the result is ACC plus the product   */
+#define PPC_SPE_MH_ACC_SUB 3u /* ...minus it                          */
+uint32_t ppc_spe_mh_flags(uint32_t id);
 
 ppc_exc_t ppc_load(ppc_cpu_t *c, uint32_t addr, uint32_t size, bool sext,
                    uint32_t *out);

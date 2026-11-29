@@ -299,7 +299,7 @@ Each has cost more than one session, and every one recurred.
   fuzz-armv7m-mpu's stack in a region open to all meant no frame ever
   faulted, and three stacking behaviours were wrong. A status bit no
   test reads (STKERR) is the same blind spot: grep for its readers.
-- **The fuzzers find what the suites share a blind spot for**: twenty
+- **The fuzzers find what the suites share a blind spot for**: twenty-one
   defects, eight in an interpreter, and seventeen in what arrives from
   outside the guest (docs/fuzzing.md). Exclude a behaviour from a
   fuzzer and nothing tests it: code in ROM kept self-modifying code out,
@@ -604,14 +604,24 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   and both defaults of `emu_ir_can_lower` have lied (Thumb-2 promising
   what it refused, three times -- the last CLMUL, RV32 CoreMark 32%
   slower on the F746 with every host suite green; x86-64 declining what
-  it lowers). Make each effect countable (`emu_ir_opt_totals`; a broken
+  it lowers, seven times -- the last MUL, which no frontend had asked
+  about until the SPE's multiplies, and which sent all forty to the
+  helper on the host alone). Make each effect countable (`emu_ir_opt_totals`; a broken
   promise prints as `unkept`, and `board-ab.sh` marks it). Thumb-2's
   `bisect_allows` was a third list: `EMU_IR_VOP` promised and refused,
   95 blocks lost on vecbench's first board run -- and `EMU_IR_KERNEL`
   every kernel block, RV32 CoreMark 78% slower, "declined 2".
 - **A list of exceptions fails open**: the dead-value pass removed a
   load nothing read -- an APLIC claim. It is a list of pure operations
-  now.
+  now. A list of writers too: PowerPC's SO-clear blocks ended before the
+  OE forms and `mtxer`, and `e_lmvsprw`, which loads XER, let a compare
+  take SO as 0 (`lmvsprw-sets-so-in-an-so-clear-block`).
+- **A stepped instruction is decoded every time it runs**: the
+  interpreter's decode cache does not reach a JIT's step helper, and
+  spebench ran 2.1x slower under the JIT than interpreted (496 host
+  cycles an instruction against 236), half the time in the decoder.
+  Decode at translation and pass the fields (`ppc_ir_spe`: 197), then
+  lower what dominates (19.13).
 - **A pass gated on the backend changes the IR every later pass reads**:
   Thumb-2 fuses MUL and ADD into a MAC and x86-64 does not, so the loop
   recogniser behind it made ARMv7-M's kernel on the host and none on

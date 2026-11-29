@@ -237,15 +237,18 @@ From the last measurements in [linux.md](linux.md).
 
 ## PowerPC
 
-- [ ] **SPE under the JIT**: every `ev*` and `evfs*` is the step helper's, the
-      interpreter's code inside the block. Lowering the common ones --
-      two 32-bit operations a lane pair, the M7's DSP for the halfword
-      multiplies and saturation, MVE on the N6 -- needs the upper halves
-      in the IR's register file first, and a guest that uses them to
-      say which are worth it: no compiler here emits SPE on its own (GCC
-      dropped it in 9; clang only through its vector types and
-      intrinsics), so that guest is clang's intrinsics against
-      `spe.py`'s model.
+- [ ] **SPE under the JIT, what is left** ([frontend/ppc.md](frontend/ppc.md#the-spe-under-the-jit)):
+      spebench runs at 19.13 host cycles an instruction on the F746, from
+      496 through the step helper (2026-11-29). Still in `ppc_ir_spe`:
+      the saturating and fractional word multiplies, the guarded halfword
+      forms, the divides, `brinc`, the halfword loads and the splats, the
+      `evfs*`, and every load and store under a TLB, where an E page
+      reverses `evldd`'s words (a page window that knows its byte order
+      would let them in). The halfword multiply-accumulates are 15-20 IR
+      operations a lane; Thumb-2's DSP (`SMULBB`, `QADD`, `QDADD`) and MVE
+      on the N6 would do one in two or three, as IR operations neither
+      backend has. And PowerPC CoreMark under the JIT, which runs no SPE,
+      is 0.21-0.31% slower for it (against 280e5ad).
 - [ ] **SPE2.1**, the MPC5675K's e200z760n3 version (byte and
       doubleword elements, ~530 mnemonics): its manual,
       `docs/ppc/e200z760RM.pdf`, lists it only as one-line tables; the

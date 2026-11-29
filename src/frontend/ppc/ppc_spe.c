@@ -791,45 +791,81 @@ static bool ev_store(ppc_cpu_t *c, const I *d, uint32_t pc)
 /* ------------------------------------------------------------------ */
 
 /* The halfword multiplies, from their names' parts. */
+/*
+ * One byte a mnemonic, indexed by it: the search over these forty was
+ * a tenth of spebench's time on the F746 once the rest was translated.
+ * The translator reads the same bits (ppc_spe_mh_flags, lower_ev_mh).
+ */
+#define MH(id, odd, s, f, sat, acc)                                            \
+    [id] = (uint8_t)(PPC_SPE_MH_VALID | ((odd) ? PPC_SPE_MH_ODD : 0u) |        \
+                     ((s) ? PPC_SPE_MH_S : 0u) | ((f) ? PPC_SPE_MH_F : 0u) |   \
+                     ((sat) ? PPC_SPE_MH_SAT : 0u) | ((uint32_t)(acc) << PPC_SPE_MH_ACC_SHIFT))
+static const uint8_t k_mh[PPC_M_COUNT] = {
+    MH(PPC_M_EVMHESMF, 0, 1, 1, 0, ACC_NONE),
+    MH(PPC_M_EVMHESMFA, 0, 1, 1, 0, ACC_SET),
+    MH(PPC_M_EVMHESMFAAW, 0, 1, 1, 0, ACC_ADD),
+    MH(PPC_M_EVMHESMFANW, 0, 1, 1, 0, ACC_SUB),
+    MH(PPC_M_EVMHESMI, 0, 1, 0, 0, ACC_NONE),
+    MH(PPC_M_EVMHESMIA, 0, 1, 0, 0, ACC_SET),
+    MH(PPC_M_EVMHESMIAAW, 0, 1, 0, 0, ACC_ADD),
+    MH(PPC_M_EVMHESMIANW, 0, 1, 0, 0, ACC_SUB),
+    MH(PPC_M_EVMHESSF, 0, 1, 1, 1, ACC_NONE),
+    MH(PPC_M_EVMHESSFA, 0, 1, 1, 1, ACC_SET),
+    MH(PPC_M_EVMHESSFAAW, 0, 1, 1, 1, ACC_ADD),
+    MH(PPC_M_EVMHESSFANW, 0, 1, 1, 1, ACC_SUB),
+    MH(PPC_M_EVMHESSIAAW, 0, 1, 0, 1, ACC_ADD),
+    MH(PPC_M_EVMHESSIANW, 0, 1, 0, 1, ACC_SUB),
+    MH(PPC_M_EVMHEUMI, 0, 0, 0, 0, ACC_NONE),
+    MH(PPC_M_EVMHEUMIA, 0, 0, 0, 0, ACC_SET),
+    MH(PPC_M_EVMHEUMIAAW, 0, 0, 0, 0, ACC_ADD),
+    MH(PPC_M_EVMHEUMIANW, 0, 0, 0, 0, ACC_SUB),
+    MH(PPC_M_EVMHEUSIAAW, 0, 0, 0, 1, ACC_ADD),
+    MH(PPC_M_EVMHEUSIANW, 0, 0, 0, 1, ACC_SUB),
+    MH(PPC_M_EVMHOSMF, 1, 1, 1, 0, ACC_NONE),
+    MH(PPC_M_EVMHOSMFA, 1, 1, 1, 0, ACC_SET),
+    MH(PPC_M_EVMHOSMFAAW, 1, 1, 1, 0, ACC_ADD),
+    MH(PPC_M_EVMHOSMFANW, 1, 1, 1, 0, ACC_SUB),
+    MH(PPC_M_EVMHOSMI, 1, 1, 0, 0, ACC_NONE),
+    MH(PPC_M_EVMHOSMIA, 1, 1, 0, 0, ACC_SET),
+    MH(PPC_M_EVMHOSMIAAW, 1, 1, 0, 0, ACC_ADD),
+    MH(PPC_M_EVMHOSMIANW, 1, 1, 0, 0, ACC_SUB),
+    MH(PPC_M_EVMHOSSF, 1, 1, 1, 1, ACC_NONE),
+    MH(PPC_M_EVMHOSSFA, 1, 1, 1, 1, ACC_SET),
+    MH(PPC_M_EVMHOSSFAAW, 1, 1, 1, 1, ACC_ADD),
+    MH(PPC_M_EVMHOSSFANW, 1, 1, 1, 1, ACC_SUB),
+    MH(PPC_M_EVMHOSSIAAW, 1, 1, 0, 1, ACC_ADD),
+    MH(PPC_M_EVMHOSSIANW, 1, 1, 0, 1, ACC_SUB),
+    MH(PPC_M_EVMHOUMI, 1, 0, 0, 0, ACC_NONE),
+    MH(PPC_M_EVMHOUMIA, 1, 0, 0, 0, ACC_SET),
+    MH(PPC_M_EVMHOUMIAAW, 1, 0, 0, 0, ACC_ADD),
+    MH(PPC_M_EVMHOUMIANW, 1, 0, 0, 0, ACC_SUB),
+    MH(PPC_M_EVMHOUSIAAW, 1, 0, 0, 1, ACC_ADD),
+    MH(PPC_M_EVMHOUSIANW, 1, 0, 0, 1, ACC_SUB),
+};
+#undef MH
+
+_Static_assert(ACC_NONE == PPC_SPE_MH_ACC_NONE && ACC_SET == PPC_SPE_MH_ACC_SET &&
+                   ACC_ADD == PPC_SPE_MH_ACC_ADD && ACC_SUB == PPC_SPE_MH_ACC_SUB,
+               "the translator reads the accumulator's use by these numbers");
+
+uint32_t ppc_spe_mh_flags(uint32_t id)
+{
+    return (id < (uint32_t)PPC_M_COUNT) ? k_mh[id] : 0u;
+}
+
 static bool mh_of(uint32_t id, mh_t *m)
 {
-    static const struct {
-        uint16_t id;
-        uint8_t odd, s, f, sat, acc;
-    } k[] = {
-        {PPC_M_EVMHESMF, 0, 1, 1, 0, ACC_NONE},     {PPC_M_EVMHESMFA, 0, 1, 1, 0, ACC_SET},
-        {PPC_M_EVMHESMFAAW, 0, 1, 1, 0, ACC_ADD},   {PPC_M_EVMHESMFANW, 0, 1, 1, 0, ACC_SUB},
-        {PPC_M_EVMHESMI, 0, 1, 0, 0, ACC_NONE},     {PPC_M_EVMHESMIA, 0, 1, 0, 0, ACC_SET},
-        {PPC_M_EVMHESMIAAW, 0, 1, 0, 0, ACC_ADD},   {PPC_M_EVMHESMIANW, 0, 1, 0, 0, ACC_SUB},
-        {PPC_M_EVMHESSF, 0, 1, 1, 1, ACC_NONE},     {PPC_M_EVMHESSFA, 0, 1, 1, 1, ACC_SET},
-        {PPC_M_EVMHESSFAAW, 0, 1, 1, 1, ACC_ADD},   {PPC_M_EVMHESSFANW, 0, 1, 1, 1, ACC_SUB},
-        {PPC_M_EVMHESSIAAW, 0, 1, 0, 1, ACC_ADD},   {PPC_M_EVMHESSIANW, 0, 1, 0, 1, ACC_SUB},
-        {PPC_M_EVMHEUMI, 0, 0, 0, 0, ACC_NONE},     {PPC_M_EVMHEUMIA, 0, 0, 0, 0, ACC_SET},
-        {PPC_M_EVMHEUMIAAW, 0, 0, 0, 0, ACC_ADD},   {PPC_M_EVMHEUMIANW, 0, 0, 0, 0, ACC_SUB},
-        {PPC_M_EVMHEUSIAAW, 0, 0, 0, 1, ACC_ADD},   {PPC_M_EVMHEUSIANW, 0, 0, 0, 1, ACC_SUB},
-        {PPC_M_EVMHOSMF, 1, 1, 1, 0, ACC_NONE},     {PPC_M_EVMHOSMFA, 1, 1, 1, 0, ACC_SET},
-        {PPC_M_EVMHOSMFAAW, 1, 1, 1, 0, ACC_ADD},   {PPC_M_EVMHOSMFANW, 1, 1, 1, 0, ACC_SUB},
-        {PPC_M_EVMHOSMI, 1, 1, 0, 0, ACC_NONE},     {PPC_M_EVMHOSMIA, 1, 1, 0, 0, ACC_SET},
-        {PPC_M_EVMHOSMIAAW, 1, 1, 0, 0, ACC_ADD},   {PPC_M_EVMHOSMIANW, 1, 1, 0, 0, ACC_SUB},
-        {PPC_M_EVMHOSSF, 1, 1, 1, 1, ACC_NONE},     {PPC_M_EVMHOSSFA, 1, 1, 1, 1, ACC_SET},
-        {PPC_M_EVMHOSSFAAW, 1, 1, 1, 1, ACC_ADD},   {PPC_M_EVMHOSSFANW, 1, 1, 1, 1, ACC_SUB},
-        {PPC_M_EVMHOSSIAAW, 1, 1, 0, 1, ACC_ADD},   {PPC_M_EVMHOSSIANW, 1, 1, 0, 1, ACC_SUB},
-        {PPC_M_EVMHOUMI, 1, 0, 0, 0, ACC_NONE},     {PPC_M_EVMHOUMIA, 1, 0, 0, 0, ACC_SET},
-        {PPC_M_EVMHOUMIAAW, 1, 0, 0, 0, ACC_ADD},   {PPC_M_EVMHOUMIANW, 1, 0, 0, 0, ACC_SUB},
-        {PPC_M_EVMHOUSIAAW, 1, 0, 0, 1, ACC_ADD},   {PPC_M_EVMHOUSIANW, 1, 0, 0, 1, ACC_SUB},
-    };
+    const uint32_t f = ppc_spe_mh_flags(id);
 
-    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
-        if (k[i].id == id) {
-            m->odd = k[i].odd != 0u;
-            m->s = k[i].s != 0u;
-            m->f = k[i].f != 0u;
-            m->sat = k[i].sat != 0u;
-            m->acc = k[i].acc;
-            return true;
-        }
+    if (f == 0u) {
+        return false;
     }
-    return false;
+    m->odd = (f & PPC_SPE_MH_ODD) != 0u;
+    m->s = (f & PPC_SPE_MH_S) != 0u;
+    m->f = (f & PPC_SPE_MH_F) != 0u;
+    m->sat = (f & PPC_SPE_MH_SAT) != 0u;
+    m->acc = (uint8_t)((f >> PPC_SPE_MH_ACC_SHIFT) & 3u);
+    return true;
 }
 
 /*

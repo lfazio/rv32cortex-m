@@ -248,6 +248,11 @@ if(EMU_GUEST_ARCH_PPC)
         endfunction()
 
         add_ppc_guest(alu SOURCES alu.c)
+        # The SPE as DSP code uses it, checked against C and timed: no
+        # compiler here emits SPE, so the kernels are assembly.
+        set(PPC_SPEBENCH_ITERATIONS "1000" CACHE STRING "spebench iterations")
+        add_ppc_guest(spebench SOURCES spebench.c spe_kernels.S
+                      FLAGS -Wa,-mspe -DITERATIONS=${PPC_SPEBENCH_ITERATIONS})
         if(PPC_CLANG_EFPU2)
             add_ppc_guest(efpu2 EFPU2_SOURCES efpu2.c)
         else()

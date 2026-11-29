@@ -179,6 +179,7 @@ uint64_t ppc_cpu_ctx(const ppc_cpu_t *c)
     uint64_t k = c->vle ? 1u : 0u;
 
     k |= (c->xer & PPC_XER_SO) != 0u ? PPC_CTX_SO : 0u;
+    k |= (c->msr & PPC_MSR_SPE) != 0u ? PPC_CTX_SPE : 0u;
 
     if (c->mmu_on) {
         k |= 2u;

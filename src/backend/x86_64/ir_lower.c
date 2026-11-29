@@ -1790,6 +1790,16 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_BITOP_TST:
         return true;
 
+    /*
+     * A seventh: MUL, lowered since the first IR, and asked about by no
+     * frontend until PowerPC's SPE multiplies (lower_ev_mh) -- every
+     * other emits it without asking. The answer was no, and every
+     * halfword multiply-accumulate went to the helper on this host
+     * alone, its output the same.
+     */
+    case EMU_IR_MUL:
+        return true;
+
     case EMU_IR_FMIN:
     case EMU_IR_FMAX:
     case EMU_IR_FCLASS:

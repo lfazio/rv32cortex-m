@@ -765,7 +765,7 @@ static uint8_t op_reads_flags(const emu_ir_insn_t *in)
  * bit operations reach the same word through flags_offset, which the
  * passes below must see as the register. Found once per target.
  */
-#define IR_MAX_GUEST_REGS 64u
+#define IR_MAX_GUEST_REGS EMU_IR_MAX_GUEST_REGS
 
 static uint32_t flags_reg(const emu_ir_target_t *t)
 {

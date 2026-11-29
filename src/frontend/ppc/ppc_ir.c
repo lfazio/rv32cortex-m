@@ -109,6 +109,20 @@
 #define R_CTR 35u
 #define R_CRF0 36u /* CR's eight fields, one word each: crf[] */
 #define R_CRF(f) (R_CRF0 + ((f) & 7u))
+#define R_GPRH0 44u /* the SPE's upper halves: gprh[] */
+#define R_GPRH(n) (R_GPRH0 + ((n) & 31u))
+#define R_ACCL 76u /* ACC, a word at a time (both hosts little-endian) */
+#define R_ACCH 77u
+#define R_SPEFSCR 78u /* the multiplies' overflow bits (lower_ev_mh) */
+
+/* A frontend bit in a LOAD or STORE's spec: an SPE element (lower_ev_mem). */
+#define PPC_MEM_SPE (1u << 4)
+
+_Static_assert(R_SPEFSCR < EMU_IR_MAX_GUEST_REGS, "the passes follow every register");
+/* Thumb-2 reaches the core state with LDR's 12-bit offset. */
+_Static_assert(offsetof(ppc_cpu_t, gprh) + 32u * 4u <= 4096u &&
+                   offsetof(ppc_cpu_t, acc) + 8u <= 4096u,
+               "the SPE's registers within an LDR of the core");
 
 #define NOT EMU_IR_NO_TEMP
 
@@ -166,6 +180,40 @@ static uint32_t raised(ppc_cpu_t *c)
     return 1u;
 }
 
+static bool fetch(const ppc_cpu_t *c, uint32_t pc, uint32_t *insn, uint32_t *len);
+static void ppc_jit_count(emu_cpu_t *cpu, uint32_t n);
+
+/*
+ * **An SPE access the block could not make inline** -- misaligned, past
+ * the window, or a host that sent it here -- runs whole in the
+ * interpreter, and the block stops after it (lower_ev_mem): alignment
+ * over the whole access, every word of a store asked before the first
+ * lands, DEAR and ESR[SPE], all as ppc_spe_exec has them. Raised, it
+ * is not counted, as any trap; completed, it is counted here and the
+ * budget charged (emu_jit_hot_t::charged), and pc is the next
+ * instruction's. The element that comes here is the instruction's
+ * first access: its address is the one the IR moved out of the window.
+ */
+static uint32_t spe_whole(ppc_cpu_t *c)
+{
+    const uint32_t pc = c->pc;
+    uint32_t insn;
+    uint32_t len;
+    I d;
+
+    if (!fetch(c, pc, &insn, &len)) {
+        ppc_cpu_raise(c, PPC_IVOR_PROGRAM, pc, PPC_ESR_PIL); /* cannot happen */
+        return raised(c);
+    }
+    ppc_decode(insn, len, c->vle, &d);
+    if (!ppc_exec(c, &d, pc)) {
+        return raised(c);
+    }
+    ppc_jit_count((emu_cpu_t *)c, 1u);
+    c->ir_traps++;
+    return 1u;
+}
+
 /*
  * Outside the window. pc already names the instruction: the translator
  * writes it after every one, so it is this one's until this one is
@@ -177,6 +225,10 @@ static uint32_t ppc_ir_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
     ppc_cpu_t *const c = (ppc_cpu_t *)cpu;
     const uint32_t size = EMU_IR_MEM_SIZE(spec);
     uint32_t v = 0u;
+
+    if (EMU_UNLIKELY((spec & PPC_MEM_SPE) != 0u)) {
+        return spe_whole(c);
+    }
 
     const ppc_exc_t x = ppc_load(c, addr, size, false, &v);
 
@@ -194,6 +246,9 @@ static uint32_t ppc_ir_store(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
     ppc_cpu_t *const c = (ppc_cpu_t *)cpu;
     const uint32_t size = EMU_IR_MEM_SIZE(spec);
 
+    if (EMU_UNLIKELY((spec & PPC_MEM_SPE) != 0u)) {
+        return spe_whole(c);
+    }
     const ppc_exc_t x = ppc_store(c, addr, size, swap(val, size));
 
     if (EMU_UNLIKELY(x != PPC_EXC_NONE)) {
@@ -310,10 +365,88 @@ PPC_IR_EFS_FAST(ppc_ir_efsmul, ppc_fpu_mul_fast, ppc_fpu_mul)
 PPC_IR_EFS_FAST(ppc_ir_efsdiv, ppc_fpu_div_fast, ppc_fpu_div)
 #undef PPC_IR_EFS_FAST
 
+/*
+ * **An SPE instruction, decoded at translation** (ev*, evfs*, brinc).
+ * Through ppc_ir_step every one was decoded again each time it ran:
+ * spebench's profile on the F746 put half of its time in the decoder
+ * -- d_ev's search and d_4's scalar table before it -- and the JIT ran
+ * it 2.1 times slower than the interpreter, whose decode cache keeps
+ * the work. The fields ppc_spe_exec and ppc_fpu_vexec read arrive
+ * packed (spe_pack), and the rest is exec_rare's PPC_S_EV and
+ * PPC_S_EVFS cases with the decode taken out: MSR[SPE] read when it
+ * runs, brinc exempt, an FP data interrupt at this instruction and a
+ * round interrupt at the next. SPE instructions are 4 bytes in VLE
+ * too.
+ */
+#define SPE_ID_MASK 0x3FFu
+#define SPE_IDX (1u << 28)
+#define SPE_EVFS (1u << 29)
+#define SPE_UI_NEG (1u << 30)
+#define SPE_AUX_SET 0x80u
+
+/* A compound literal, the rest zero: a memset call was 7% of spebench. */
+static void spe_unpack(uint32_t a, uint32_t aux, I *d)
+{
+    const uint32_t sz = (aux >> 5) & 3u;
+    const uint8_t size = (uint8_t)((sz != 0u) ? (1u << sz) : 0u);
+    const uint8_t rb = (uint8_t)((a >> 20) & 31u);
+    const bool idx = (a & SPE_IDX) != 0u;
+
+    *d = (I){
+        .id = (uint16_t)(a & SPE_ID_MASK),
+        .sem = (uint8_t)(((a & SPE_EVFS) != 0u) ? PPC_S_EVFS : PPC_S_EV),
+        .len = 4u,
+        .rd = (uint8_t)((a >> 10) & 31u),
+        .ra = (uint8_t)((a >> 15) & 31u),
+        .rb = rb,
+        .crf = (uint8_t)((a >> 25) & 7u),
+        .idx = (uint8_t)(idx ? 1u : 0u),
+        .ui = (aux & 31u) | (((a & SPE_UI_NEG) != 0u) ? ~31u : 0u),
+        .size = size,
+        .ra0 = (uint8_t)((size != 0u) ? 1u : 0u),
+        .imm = (size != 0u && !idx) ? (uint32_t)rb * size : 0u,
+    };
+}
+
+static uint32_t ppc_ir_spe(emu_cpu_t *cpu, uint32_t a, uint32_t pc, uint32_t aux)
+{
+    ppc_cpu_t *const c = (ppc_cpu_t *)cpu;
+    I d;
+
+    spe_unpack(a, aux, &d);
+    if ((c->msr & PPC_MSR_SPE) == 0u && d.id != PPC_M_BRINC) {
+        ppc_cpu_raise(c, PPC_IVOR_SPE_UNAVAIL, pc, PPC_ESR_SPE);
+        return raised(c);
+    }
+    if (d.sem == PPC_S_EV) {
+        if (!ppc_spe_exec(c, &d, pc)) {
+            return raised(c);
+        }
+    } else {
+        const uint32_t e = ppc_fpu_vexec(c, d.id, d.rd, d.ra, d.rb, d.crf);
+
+        if (e == (uint32_t)PPC_IVOR_FP_DATA) {
+            ppc_cpu_raise(c, PPC_IVOR_FP_DATA, pc, PPC_ESR_SPE);
+            return raised(c);
+        }
+        if (e == (uint32_t)PPC_IVOR_FP_ROUND) {
+            ppc_cpu_raise(c, PPC_IVOR_FP_ROUND, pc + 4u, PPC_ESR_SPE);
+            return raised(c);
+        }
+        if (e != PPC_EXC_NONE) {
+            ppc_cpu_raise(c, PPC_IVOR_PROGRAM, pc, PPC_ESR_PIL);
+            return raised(c);
+        }
+    }
+    c->pc = pc + 4u;
+    return 0u;
+}
+
 static const void *const ppc_ir_helpers[] = {
     (const void *)ppc_ir_step,   (const void *)ppc_ir_efs,
     (const void *)ppc_ir_efsadd, (const void *)ppc_ir_efssub,
     (const void *)ppc_ir_efsmul, (const void *)ppc_ir_efsdiv,
+    (const void *)ppc_ir_spe,
 };
 #define PPC_HELPER_STEP 0u
 #define PPC_HELPER_EFS 1u
@@ -321,6 +454,7 @@ static const void *const ppc_ir_helpers[] = {
 #define PPC_HELPER_EFSSUB 3u
 #define PPC_HELPER_EFSMUL 4u
 #define PPC_HELPER_EFSDIV 5u
+#define PPC_HELPER_SPE 6u
 
 static uint32_t ppc_reg_offset(uint32_t n)
 {
@@ -329,6 +463,15 @@ static uint32_t ppc_reg_offset(uint32_t n)
     }
     if (n >= R_CRF0 && n < R_CRF0 + 8u) {
         return (uint32_t)offsetof(ppc_cpu_t, crf) + (n - R_CRF0) * 4u;
+    }
+    if (n >= R_GPRH0 && n < R_GPRH0 + 32u) {
+        return (uint32_t)offsetof(ppc_cpu_t, gprh) + (n - R_GPRH0) * 4u;
+    }
+    if (n == R_ACCL || n == R_ACCH) {
+        return (uint32_t)offsetof(ppc_cpu_t, acc) + ((n == R_ACCH) ? 4u : 0u);
+    }
+    if (n == R_SPEFSCR) {
+        return (uint32_t)offsetof(ppc_cpu_t, spefscr);
     }
     switch (n) {
     case R_XER:
@@ -1316,6 +1459,8 @@ static bool lower_branch(T *t, const I *d)
     }
 }
 
+static bool lower_ev(T *t, const I *d);
+
 static bool lower_native(T *t, const I *d)
 {
     B *const b = t->b;
@@ -1394,6 +1539,8 @@ static bool lower_native(T *t, const I *d)
     case PPC_S_LOAD:
     case PPC_S_STORE:
         return lower_mem(t, d);
+    case PPC_S_EV:
+        return lower_ev(t, d);
     case PPC_S_B:
     case PPC_S_BC:
     case PPC_S_BCLR:
@@ -1484,13 +1631,17 @@ static bool must_decline(const I *d)
 
 /*
  * What may set XER[SO]: an OE=1 instruction, the interpreter's, from
- * inside the block or not, and mtxer, the translator's. A block built
- * with SO clear ends before each (g_so_clear): the dispatcher's
- * interpreter runs it and derives the context again after it.
+ * inside the block or not, mtxer, the translator's, and e_lmvsprw,
+ * which loads CR, LR, CTR and XER (its fourth word) through the step
+ * helper -- missed until fuzz-ppc-jit put it before a compare, whose
+ * CR0 lost the SO it had loaded (`lmvsprw-sets-so-in-an-so-clear-block`).
+ * A block built with SO clear ends before each (g_so_clear): the
+ * dispatcher's interpreter runs it and derives the context again after.
  */
 static bool sets_so(const I *d)
 {
-    return d->oe || (d->sem == PPC_S_MTSPR && d->imm == PPC_SPR_XER);
+    return d->oe || (d->sem == PPC_S_MTSPR && d->imm == PPC_SPR_XER) ||
+           (d->sem == PPC_S_LMV && d->crs == 1u);
 }
 
 /* The interpreter, for this instruction, from inside the block. */
@@ -1510,6 +1661,574 @@ static uint32_t efs_op(const I *d)
     return (uint32_t)d->sem | ((uint32_t)d->rd << 8) | ((uint32_t)d->ra << 13) |
            ((uint32_t)d->rb << 18) | ((uint32_t)d->crf << 23) |
            ((uint32_t)d->len << 26);
+}
+
+/*
+ * **SPE instructions inline**, in blocks built with MSR[SPE] on
+ * (PPC_CTX_SPE): each is two 32-bit operations, one a half, written
+ * after both are read -- rD may be rA or rB. The upper halves and ACC
+ * are guest registers here (R_GPRH, R_ACCL, R_ACCH); every case is
+ * ppc_spe_exec's, line for line, and spe.py holds both to the pages.
+ * What saturates or writes SPEFSCR, the multiplies, the divides, brinc,
+ * the halfword loads and the splats stay in ppc_ir_spe; spebench says
+ * which are worth more.
+ */
+static uint16_t GH(B *b, uint32_t r)
+{
+    return G(b, R_GPRH(r));
+}
+
+static void put2(B *b, uint32_t rd, uint16_t h, uint16_t l)
+{
+    P(b, R_GPRH(rd), h);
+    P(b, rd, l);
+}
+
+/* |x|, 0x80000000 its own: the sign mask XORed in and subtracted. */
+static uint16_t ev_abs(B *b, uint16_t x)
+{
+    const uint16_t s = OPI(b, EMU_IR_SARI, x, 31u);
+
+    return OP(b, EMU_IR_SUB, OP(b, EMU_IR_XOR, x, s), s);
+}
+
+/* Six bits of the amount: 32 and up shift everything out, or fill. */
+static uint16_t ev_shift(B *b, emu_ir_op_t op, uint16_t x, uint16_t amount)
+{
+    const uint16_t n = ANDK(b, amount, 0x3Fu);
+    const uint16_t m32 = OP(b, EMU_IR_SUB, K(b, 0u), CC(b, EMU_IR_C_LTU, n, K(b, 32u)));
+
+    if (op == EMU_IR_SAR) {
+        const uint16_t amt =
+            OP(b, EMU_IR_OR, OP(b, EMU_IR_AND, n, m32), ANDK(b, INV(b, m32), 31u));
+
+        return OP(b, EMU_IR_SAR, x, amt);
+    }
+    return OP(b, EMU_IR_AND, OP(b, op, x, ANDK(b, n, 31u)), m32);
+}
+
+static uint16_t ev_rotl(B *b, uint16_t x, uint16_t amount)
+{
+    const uint16_t n = ANDK(b, amount, 31u);
+
+    if (emu_ir_can_lower(EMU_IR_ROTL, 0u)) {
+        return OP(b, EMU_IR_ROTL, x, n);
+    }
+    return OP(b, EMU_IR_OR, OP(b, EMU_IR_SHL, x, n),
+              OP(b, EMU_IR_SHR, x, ANDK(b, OP(b, EMU_IR_SUB, K(b, 32u), n), 31u)));
+}
+
+/* ch and cl into a field: ch, cl, either, both. */
+static void ev_cmp(B *b, uint32_t f, emu_ir_cond_t cond, uint16_t ah, uint16_t bh,
+                   uint16_t al, uint16_t bl)
+{
+    const uint16_t ch = CC(b, cond, ah, bh);
+    const uint16_t cl = CC(b, cond, al, bl);
+    const uint16_t v = OP(b, EMU_IR_OR,
+                          OP(b, EMU_IR_OR, SHL(b, ch, 3u), SHL(b, cl, 2u)),
+                          OP(b, EMU_IR_OR, SHL(b, OP(b, EMU_IR_OR, ch, cl), 1u),
+                             OP(b, EMU_IR_AND, ch, cl)));
+
+    put_crf(b, f, v);
+}
+
+/*
+ * **The halfword multiplies**, ev_mh's element (ppc_spe.c) from the same
+ * bits (ppc_spe_mh_flags): the halfwords, the 16 x 16 product -- one MUL
+ * either way, its low word the same signed or not -- shifted left one
+ * if fractional, where 0x8000 x 0x8000's 0x80000000 is the only
+ * product that saturates (to 0x7FFFFFFF, `mov`); then ACC's word plus
+ * or minus it, modulo, or saturated signed (an overflow is the sum's
+ * sign against the operands', the bound by ACC's sign) or unsigned (a
+ * carry to all ones, a borrow to zero). The saturating forms write OVH
+ * and OV and accumulate SOVH and SOV, as overflow() does.
+ */
+static uint16_t mh_half(B *b, uint16_t w, uint32_t f)
+{
+    const bool s = (f & PPC_SPE_MH_S) != 0u;
+
+    if ((f & PPC_SPE_MH_ODD) != 0u) {
+        return s ? U(b, EMU_IR_SEXT16, w) : ANDK(b, w, 0xFFFFu);
+    }
+    return OPI(b, s ? EMU_IR_SARI : EMU_IR_SHRI, w, 16u);
+}
+
+static uint16_t mh_elem(B *b, uint32_t f, uint16_t acc, uint16_t x, uint16_t y,
+                        uint16_t *ov)
+{
+    const uint32_t use = (f >> PPC_SPE_MH_ACC_SHIFT) & 3u;
+    const bool sat = (f & PPC_SPE_MH_SAT) != 0u;
+    uint16_t p = OP(b, EMU_IR_MUL, mh_half(b, x, f), mh_half(b, y, f));
+    uint16_t mov = K(b, 0u);
+
+    if ((f & PPC_SPE_MH_F) != 0u) {
+        p = SHL(b, p, 1u);
+        if (sat) {
+            mov = CC(b, EMU_IR_C_EQ, p, K(b, 0x80000000u));
+            p = OP(b, EMU_IR_SUB, p, mov);
+        }
+    }
+    *ov = mov;
+    if (use != PPC_SPE_MH_ACC_ADD && use != PPC_SPE_MH_ACC_SUB) {
+        return p;
+    }
+    const bool sub = use == PPC_SPE_MH_ACC_SUB;
+    uint16_t r = OP(b, sub ? EMU_IR_SUB : EMU_IR_ADD, acc, p);
+    uint16_t aov;
+
+    if (!sat) {
+        return r;
+    }
+    if ((f & PPC_SPE_MH_S) != 0u) {
+        const uint16_t x2 = sub ? OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, acc, p),
+                                     OP(b, EMU_IR_XOR, acc, r))
+                                : OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, acc, r),
+                                     OP(b, EMU_IR_XOR, p, r));
+        const uint16_t bound = XORK(b, OPI(b, EMU_IR_SARI, acc, 31u), 0x7FFFFFFFu);
+
+        aov = SHR(b, x2, 31u);
+        r = OP(b, EMU_IR_XOR, r,
+               OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, r, bound), U(b, EMU_IR_NEG, aov)));
+    } else if (!sub) {
+        aov = CC(b, EMU_IR_C_LTU, r, acc);
+        r = OP(b, EMU_IR_OR, r, U(b, EMU_IR_NEG, aov));
+    } else {
+        aov = CC(b, EMU_IR_C_LTU, acc, p);
+        r = OP(b, EMU_IR_AND, r, OP(b, EMU_IR_SUB, aov, K(b, 1u)));
+    }
+    *ov = OP(b, EMU_IR_OR, mov, aov);
+    return r;
+}
+
+static bool lower_ev_mh(T *t, const I *d, uint32_t f)
+{
+    B *const b = t->b;
+    const uint32_t use = (f >> PPC_SPE_MH_ACC_SHIFT) & 3u;
+    const bool from_acc = use == PPC_SPE_MH_ACC_ADD || use == PPC_SPE_MH_ACC_SUB;
+    const uint16_t ah = GH(b, d->ra);
+    const uint16_t al = G(b, d->ra);
+    const uint16_t bh = GH(b, d->rb);
+    const uint16_t bl = G(b, d->rb);
+    const uint16_t acch = from_acc ? G(b, R_ACCH) : NOT;
+    const uint16_t accl = from_acc ? G(b, R_ACCL) : NOT;
+    uint16_t ovh;
+    uint16_t ovl;
+    const uint16_t h = mh_elem(b, f, acch, ah, bh, &ovh);
+    const uint16_t l = mh_elem(b, f, accl, al, bl, &ovl);
+
+    put2(b, d->rd, h, l);
+    if (use != PPC_SPE_MH_ACC_NONE) {
+        P(b, R_ACCH, h);
+        P(b, R_ACCL, l);
+    }
+    if ((f & PPC_SPE_MH_SAT) != 0u) {
+        uint16_t fs = ANDK(b, G(b, R_SPEFSCR), ~(PPC_SPEFSCR_OVH | PPC_SPEFSCR_OV));
+
+        fs = OP(b, EMU_IR_OR, fs, OP(b, EMU_IR_OR, SHL(b, ovh, 30u), SHL(b, ovh, 31u)));
+        fs = OP(b, EMU_IR_OR, fs, OP(b, EMU_IR_OR, SHL(b, ovl, 14u), SHL(b, ovl, 15u)));
+        P(b, R_SPEFSCR, fs);
+    }
+    return true;
+}
+
+/*
+ * The integer word multiplies, modulo (evmw<s|u>mi<""|a|aa|an>): the
+ * low words' 64-bit product, MUL and MULHS or MULHU, and ACC plus or
+ * minus it with the carry between the halves -- ev_mw with s, neither
+ * f nor sat. The fractional and saturating ones stay in ppc_ir_spe.
+ */
+static bool lower_ev_mw(T *t, const I *d, bool s, uint32_t use)
+{
+    B *const b = t->b;
+    const emu_ir_op_t mh = s ? EMU_IR_MULHS : EMU_IR_MULHU;
+
+    if (!emu_ir_can_lower(EMU_IR_MUL, 0u) || !emu_ir_can_lower(mh, 0u)) {
+        return false;
+    }
+    const uint16_t a = G(b, d->ra);
+    const uint16_t y = G(b, d->rb);
+    uint16_t l = OP(b, EMU_IR_MUL, a, y);
+    uint16_t h = OP(b, mh, a, y);
+
+    if (use == PPC_SPE_MH_ACC_ADD) {
+        const uint16_t accl = G(b, R_ACCL);
+        const uint16_t sum = OP(b, EMU_IR_ADD, accl, l);
+
+        h = OP(b, EMU_IR_ADD, OP(b, EMU_IR_ADD, G(b, R_ACCH), h),
+               CC(b, EMU_IR_C_LTU, sum, accl));
+        l = sum;
+    } else if (use == PPC_SPE_MH_ACC_SUB) {
+        const uint16_t accl = G(b, R_ACCL);
+
+        h = OP(b, EMU_IR_SUB, OP(b, EMU_IR_SUB, G(b, R_ACCH), h),
+               CC(b, EMU_IR_C_LTU, accl, l));
+        l = OP(b, EMU_IR_SUB, accl, l);
+    }
+    put2(b, d->rd, h, l);
+    if (use != PPC_SPE_MH_ACC_NONE) {
+        P(b, R_ACCH, h);
+        P(b, R_ACCL, l);
+    }
+    return true;
+}
+
+/* A field's bit (8 for ch, 4 for cl) as a mask: all ones when set. */
+static uint16_t ev_pick(B *b, uint16_t f, uint32_t bit, uint16_t x, uint16_t y)
+{
+    const uint16_t m = OP(b, EMU_IR_SUB, K(b, 0u),
+                          ANDK(b, SHR(b, f, (bit == 8u) ? 3u : 2u), 1u));
+
+    return OP(b, EMU_IR_XOR, y, OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, x, y), m));
+}
+
+/*
+ * The doubleword loads and stores (evldd, evldw, evstdd, evstdw and
+ * their indexed forms), with the MMU off, where nothing is little-
+ * endian -- under a TLB a page marked E reverses evldd's two words,
+ * which only the access can know, so they stay in ppc_ir_spe. Inline
+ * only aligned to eight and inside the block's window: anything else
+ * is given an address below the window, so its first element takes
+ * the slow path, and spe_whole runs the instruction there.
+ */
+static bool lower_ev_mem(T *t, const I *d, bool store)
+{
+    B *const b = t->b;
+    const uint8_t spec = (uint8_t)(EMU_IR_MEM_AUX(4u, 0u) | PPC_MEM_SPE);
+
+    if (t->c->mmu_on || !b->has_fast || b->fast.size < 16u) {
+        return false;
+    }
+    const uint16_t base = (d->ra == 0u) ? K(b, 0u) : G(b, d->ra);
+    const uint16_t ea = d->idx ? OP(b, EMU_IR_ADD, base, G(b, d->rb)) : ADDK(b, base, d->imm);
+    const uint16_t inwin = CC(b, EMU_IR_C_LTU, OP(b, EMU_IR_SUB, ea, K(b, b->fast.base)),
+                              K(b, b->fast.size - 7u));
+    const uint16_t ok = OP(b, EMU_IR_AND, inwin, CC(b, EMU_IR_C_EQ, ANDK(b, ea, 7u), K(b, 0u)));
+    const uint16_t m = OP(b, EMU_IR_SUB, ok, K(b, 1u)); /* 0 inline, all ones not */
+    const uint16_t acc = OP(b, EMU_IR_OR, OP(b, EMU_IR_AND, ea, INV(b, m)),
+                            ANDK(b, m, b->fast.base - 8u));
+
+    if (store) {
+        const uint16_t h = U(b, EMU_IR_BSWAP32, GH(b, d->rd));
+        const uint16_t l = U(b, EMU_IR_BSWAP32, G(b, d->rd));
+
+        (void)emu_ir_emit(b, EMU_IR_STORE, spec, acc, h, 0u, 0u);
+        (void)emu_ir_emit(b, EMU_IR_STORE, spec, acc, l, 4u, 0u);
+    } else {
+        const uint16_t h = U(b, EMU_IR_BSWAP32,
+                             emu_ir_emit(b, EMU_IR_LOAD, spec, acc, NOT, 0u, 0u));
+        const uint16_t l = U(b, EMU_IR_BSWAP32,
+                             emu_ir_emit(b, EMU_IR_LOAD, spec, acc, NOT, 4u, 0u));
+
+        put2(b, d->rd, h, l);
+    }
+    return true;
+}
+
+static bool lower_ev(T *t, const I *d)
+{
+    B *const b = t->b;
+
+    if ((t->c->jit_ctx & PPC_CTX_SPE) == 0u || d->sem != PPC_S_EV) {
+        return false;
+    }
+    switch (d->id) {
+    case PPC_M_EVLDD:
+    case PPC_M_EVLDDX:
+    case PPC_M_EVLDW:
+    case PPC_M_EVLDWX:
+        return lower_ev_mem(t, d, false);
+    case PPC_M_EVSTDD:
+    case PPC_M_EVSTDDX:
+    case PPC_M_EVSTDW:
+    case PPC_M_EVSTDWX:
+        return lower_ev_mem(t, d, true);
+    case PPC_M_EVSPLATI:
+        put2(b, d->rd, K(b, d->ui), K(b, d->ui));
+        return true;
+    case PPC_M_EVSPLATFI:
+        put2(b, d->rd, K(b, d->ui << 27), K(b, d->ui << 27));
+        return true;
+    case PPC_M_EVMRA: {
+        const uint16_t ah = GH(b, d->ra);
+        const uint16_t al = G(b, d->ra);
+
+        P(b, R_ACCH, ah);
+        P(b, R_ACCL, al);
+        put2(b, d->rd, ah, al);
+        return true;
+    }
+    case PPC_M_EVSEL: {
+        const uint16_t f = G(b, R_CRF(d->crf));
+        const uint16_t ah = GH(b, d->ra);
+        const uint16_t al = G(b, d->ra);
+        const uint16_t bh = GH(b, d->rb);
+        const uint16_t bl = G(b, d->rb);
+
+        put2(b, d->rd, ev_pick(b, f, 8u, ah, bh), ev_pick(b, f, 4u, al, bl));
+        return true;
+    }
+    case PPC_M_EVMWSMI:
+        return lower_ev_mw(t, d, true, PPC_SPE_MH_ACC_NONE);
+    case PPC_M_EVMWSMIA:
+        return lower_ev_mw(t, d, true, PPC_SPE_MH_ACC_SET);
+    case PPC_M_EVMWSMIAA:
+        return lower_ev_mw(t, d, true, PPC_SPE_MH_ACC_ADD);
+    case PPC_M_EVMWSMIAN:
+        return lower_ev_mw(t, d, true, PPC_SPE_MH_ACC_SUB);
+    case PPC_M_EVMWUMI:
+        return lower_ev_mw(t, d, false, PPC_SPE_MH_ACC_NONE);
+    case PPC_M_EVMWUMIA:
+        return lower_ev_mw(t, d, false, PPC_SPE_MH_ACC_SET);
+    case PPC_M_EVMWUMIAA:
+        return lower_ev_mw(t, d, false, PPC_SPE_MH_ACC_ADD);
+    case PPC_M_EVMWUMIAN:
+        return lower_ev_mw(t, d, false, PPC_SPE_MH_ACC_SUB);
+    default: {
+        const uint32_t f = ppc_spe_mh_flags(d->id);
+
+        if (f != 0u) {
+            return emu_ir_can_lower(EMU_IR_MUL, 0u) && lower_ev_mh(t, d, f);
+        }
+        break;
+    }
+    }
+
+    const uint16_t ah = GH(b, d->ra);
+    const uint16_t al = G(b, d->ra);
+    uint16_t bh = NOT;
+    uint16_t bl = NOT;
+    uint16_t h;
+    uint16_t l;
+
+    switch (d->id) {
+    case PPC_M_EVABS:
+    case PPC_M_EVNEG:
+    case PPC_M_EVCNTLZW:
+    case PPC_M_EVCNTLSW:
+    case PPC_M_EVEXTSB:
+    case PPC_M_EVEXTSH:
+    case PPC_M_EVRNDW:
+    case PPC_M_EVRLWI:
+    case PPC_M_EVSLWI:
+    case PPC_M_EVSRWIU:
+    case PPC_M_EVSRWIS:
+        break;
+    default:
+        bh = GH(b, d->rb);
+        bl = G(b, d->rb);
+        break;
+    }
+
+    switch (d->id) {
+    case PPC_M_EVABS:
+        h = ev_abs(b, ah);
+        l = ev_abs(b, al);
+        break;
+    case PPC_M_EVNEG:
+        h = U(b, EMU_IR_NEG, ah);
+        l = U(b, EMU_IR_NEG, al);
+        break;
+    case PPC_M_EVADDW:
+        h = OP(b, EMU_IR_ADD, ah, bh);
+        l = OP(b, EMU_IR_ADD, al, bl);
+        break;
+    case PPC_M_EVSUBFW:
+        h = OP(b, EMU_IR_SUB, bh, ah);
+        l = OP(b, EMU_IR_SUB, bl, al);
+        break;
+    case PPC_M_EVADDIW:
+        h = ADDK(b, bh, d->ui);
+        l = ADDK(b, bl, d->ui);
+        break;
+    case PPC_M_EVSUBIFW:
+        h = OP(b, EMU_IR_SUB, bh, K(b, d->ui));
+        l = OP(b, EMU_IR_SUB, bl, K(b, d->ui));
+        break;
+    case PPC_M_EVAND:
+        h = OP(b, EMU_IR_AND, ah, bh);
+        l = OP(b, EMU_IR_AND, al, bl);
+        break;
+    case PPC_M_EVANDC:
+        h = OP(b, EMU_IR_AND, ah, INV(b, bh));
+        l = OP(b, EMU_IR_AND, al, INV(b, bl));
+        break;
+    case PPC_M_EVEQV:
+        h = INV(b, OP(b, EMU_IR_XOR, ah, bh));
+        l = INV(b, OP(b, EMU_IR_XOR, al, bl));
+        break;
+    case PPC_M_EVNAND:
+        h = INV(b, OP(b, EMU_IR_AND, ah, bh));
+        l = INV(b, OP(b, EMU_IR_AND, al, bl));
+        break;
+    case PPC_M_EVNOR:
+        h = INV(b, OP(b, EMU_IR_OR, ah, bh));
+        l = INV(b, OP(b, EMU_IR_OR, al, bl));
+        break;
+    case PPC_M_EVOR:
+        h = OP(b, EMU_IR_OR, ah, bh);
+        l = OP(b, EMU_IR_OR, al, bl);
+        break;
+    case PPC_M_EVORC:
+        h = OP(b, EMU_IR_OR, ah, INV(b, bh));
+        l = OP(b, EMU_IR_OR, al, INV(b, bl));
+        break;
+    case PPC_M_EVXOR:
+        h = OP(b, EMU_IR_XOR, ah, bh);
+        l = OP(b, EMU_IR_XOR, al, bl);
+        break;
+    case PPC_M_EVCNTLZW:
+    case PPC_M_EVCNTLSW:
+        if (!emu_ir_can_lower(EMU_IR_CLZ, 0u)) {
+            return false;
+        }
+        if (d->id == PPC_M_EVCNTLSW) {
+            /* the leading bits equal to the sign: zeros of x ^ sign */
+            h = U(b, EMU_IR_CLZ, OP(b, EMU_IR_XOR, ah, OPI(b, EMU_IR_SARI, ah, 31u)));
+            l = U(b, EMU_IR_CLZ, OP(b, EMU_IR_XOR, al, OPI(b, EMU_IR_SARI, al, 31u)));
+        } else {
+            h = U(b, EMU_IR_CLZ, ah);
+            l = U(b, EMU_IR_CLZ, al);
+        }
+        break;
+    case PPC_M_EVEXTSB:
+        h = U(b, EMU_IR_SEXT8, ah);
+        l = U(b, EMU_IR_SEXT8, al);
+        break;
+    case PPC_M_EVEXTSH:
+        h = U(b, EMU_IR_SEXT16, ah);
+        l = U(b, EMU_IR_SEXT16, al);
+        break;
+    case PPC_M_EVRNDW:
+        h = ANDK(b, ADDK(b, ah, 0x8000u), 0xFFFF0000u);
+        l = ANDK(b, ADDK(b, al, 0x8000u), 0xFFFF0000u);
+        break;
+    case PPC_M_EVMERGEHI:
+        h = ah;
+        l = bh;
+        break;
+    case PPC_M_EVMERGELO:
+        h = al;
+        l = bl;
+        break;
+    case PPC_M_EVMERGEHILO:
+        h = ah;
+        l = bl;
+        break;
+    case PPC_M_EVMERGELOHI:
+        h = al;
+        l = bh;
+        break;
+    case PPC_M_EVRLW:
+        h = ev_rotl(b, ah, bh);
+        l = ev_rotl(b, al, bl);
+        break;
+    case PPC_M_EVRLWI:
+        h = ev_rotl(b, ah, K(b, d->ui));
+        l = ev_rotl(b, al, K(b, d->ui));
+        break;
+    case PPC_M_EVSLW:
+        h = ev_shift(b, EMU_IR_SHL, ah, bh);
+        l = ev_shift(b, EMU_IR_SHL, al, bl);
+        break;
+    case PPC_M_EVSRWU:
+        h = ev_shift(b, EMU_IR_SHR, ah, bh);
+        l = ev_shift(b, EMU_IR_SHR, al, bl);
+        break;
+    case PPC_M_EVSRWS:
+        h = ev_shift(b, EMU_IR_SAR, ah, bh);
+        l = ev_shift(b, EMU_IR_SAR, al, bl);
+        break;
+    case PPC_M_EVSLWI:
+        h = SHL(b, ah, d->ui);
+        l = SHL(b, al, d->ui);
+        break;
+    case PPC_M_EVSRWIU:
+        h = SHR(b, ah, d->ui);
+        l = SHR(b, al, d->ui);
+        break;
+    case PPC_M_EVSRWIS:
+        h = (d->ui == 0u) ? ah : OPI(b, EMU_IR_SARI, ah, d->ui);
+        l = (d->ui == 0u) ? al : OPI(b, EMU_IR_SARI, al, d->ui);
+        break;
+    case PPC_M_EVCMPEQ:
+        ev_cmp(b, d->crf, EMU_IR_C_EQ, ah, bh, al, bl);
+        return true;
+    case PPC_M_EVCMPGTS:
+        ev_cmp(b, d->crf, EMU_IR_C_GT, ah, bh, al, bl);
+        return true;
+    case PPC_M_EVCMPGTU:
+        ev_cmp(b, d->crf, EMU_IR_C_GTU, ah, bh, al, bl);
+        return true;
+    case PPC_M_EVCMPLTS:
+        ev_cmp(b, d->crf, EMU_IR_C_LT, ah, bh, al, bl);
+        return true;
+    case PPC_M_EVCMPLTU:
+        ev_cmp(b, d->crf, EMU_IR_C_LTU, ah, bh, al, bl);
+        return true;
+    default:
+        return false;
+    }
+    put2(b, d->rd, h, l);
+    return true;
+}
+
+/*
+ * The fields of an SPE instruction in the helper's two constants, or
+ * false: the step helper for what does not fit, and for anything the
+ * unpacked copy would not read back the same -- checked here, field by
+ * field, so a packing mistake declines to the slow path rather than
+ * running another instruction.
+ */
+static bool spe_pack(const I *d, uint32_t *a, uint32_t *aux)
+{
+    const bool neg = (d->ui & 0x80000000u) != 0u;
+    uint32_t sz;
+    I u;
+
+    if ((d->sem != PPC_S_EV && d->sem != PPC_S_EVFS) || d->len != 4u ||
+        d->id > SPE_ID_MASK) {
+        return false;
+    }
+    switch (d->size) {
+    case 0u:
+        sz = 0u;
+        break;
+    case 2u:
+        sz = 1u;
+        break;
+    case 4u:
+        sz = 2u;
+        break;
+    case 8u:
+        sz = 3u;
+        break;
+    default:
+        return false;
+    }
+    *a = (uint32_t)d->id | ((uint32_t)d->rd << 10) | ((uint32_t)d->ra << 15) |
+         ((uint32_t)d->rb << 20) | ((uint32_t)(d->crf & 7u) << 25) |
+         ((d->idx != 0u) ? SPE_IDX : 0u) | ((d->sem == PPC_S_EVFS) ? SPE_EVFS : 0u) |
+         (neg ? SPE_UI_NEG : 0u);
+    *aux = SPE_AUX_SET | (d->ui & 31u) | (sz << 5);
+    spe_unpack(*a, *aux, &u);
+    return u.id == d->id && u.sem == d->sem && u.rd == d->rd && u.ra == d->ra &&
+           u.rb == d->rb && u.crf == d->crf && u.idx == d->idx && u.ui == d->ui &&
+           u.size == d->size && u.imm == d->imm;
+}
+
+/* An SPE instruction through ppc_ir_spe, or the step helper. */
+static void lower_spe(T *t, const I *d)
+{
+    uint32_t a;
+    uint32_t aux;
+
+    if (!spe_pack(d, &a, &aux)) {
+        lower_helper(t);
+        return;
+    }
+    g_stats.spe_decoded++;
+    (void)emu_ir_emit(t->b, EMU_IR_HELPER_TRAP, (uint8_t)aux, K(t->b, a), K(t->b, t->pc),
+                      PPC_HELPER_SPE, 0u);
 }
 
 static bool is_efs(const I *d)
@@ -1684,6 +2403,8 @@ uint32_t ppc_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
                 t.counted = false;
                 if (is_efs(&d)) {
                     lower_efs(&t, &d);
+                } else if (d.sem == PPC_S_EV || d.sem == PPC_S_EVFS) {
+                    lower_spe(&t, &d);
                 } else {
                     lower_helper(&t);
                 }

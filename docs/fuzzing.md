@@ -15,7 +15,8 @@ packets, an upload, a guest's virtio rings
 defects of their own, ten by running and six by being written. The
 first ten found
 eighteen defects in code that every suite passed -- twenty since
-fuzz-armv7m-jit was given its program in writable RAM, and seventeen
+fuzz-armv7m-jit was given its program in writable RAM, twenty-one since
+fuzz-ppc-jit met `e_lmvsprw` before a compare, and seventeen
 outside the guest since fuzz-telnet --
 eight of them in an interpreter, which is the reference -- and one of
 those turned out to be a whole class, which a board then answered
@@ -1177,6 +1178,7 @@ Each fix was confirmed by reverting it with its regression in place.
 | **sp or pc where the manual says UNPREDICTABLE executed**: `bfi pc, lr, #0, #13` wrote an odd pc, and the next fetch read the host buffer at an odd address. A Cortex-M7 raises UNDEFINSTR for all of them -- see below -- except the shifted `ADD.W`/`SUB.W sp, sp, Rm`, which the corpus on the board found it executes (above) | the ARMv7-M **interpreter** and decoder | `test_sp_pc_board_answers`, `armv7m-jit/bfi-pc-odd-fetch` |
 | MAC summed a 64-bit product and accumulator in `int64_t` | the G4MH **interpreter** | `g4mh-jit/mac-signed-overflow` (UBSan) |
 | an interrupt a block raised or took cost the interpreter a cycle and the JIT none, so the time base -- which counts cycles once HID0[TBEN] is set -- drifted between them | `ppc_ir.c`, every raise path | `ppc-jit/interrupt-cycle-uncharged` |
+| `e_lmvsprw` loads XER and so can set SO, and a block built with SO clear went on past it: a compare after it in the block took SO as 0. The list of what may set SO named the OE forms and `mtxer`. Found fuzzing the SPE's translation, on a tree before it too | `ppc_ir.c`, `sets_so` | `ppc-jit/lmvsprw-sets-so-in-an-so-clear-block` |
 | a vector holding a value shaped like EXC_RETURN was read as an exception return; the return failed, the UsageFault went back into the same vector, nothing retired, and the slice **never ended** -- a hang, under both backends | the ARMv7-M **interpreter**, `armv7m_exc_return` | `test_vector_shaped_like_exc_return`, `armv7m-jit/vector-exc-return-shape` |
 | **a block one PE built ran on another and read the first PE's memory**: the translator inlines accesses to the region the stack is in by host address, the stack was in local RAM through the SELF window, and the block's context was the user-mode bit alone, so PE1 found PE0's loop and read PE0's stack. Wherever PEs share a table -- `--serial`, a board with more than one -- as soon as a guest keeps its stack where a U2B program does. Found on the first run of the two-PE target, by the seed written for it | `g4mh_jit_ctx_refresh`: the PE is in the context now | `test_mc_self_window_blocks`, `g4mh-jit/stack-through-self` |
 | a block holding an FP operation made FS Dirty on every exit, even a side exit taken before it -- permitted by the spec, until the program cleared one FS bit (`csrrc mstatus`) and the JIT showed Clean where the interpreter showed Off. And the interpreter left FS Clean when a compare or a conversion to integer raised a flag, where Sail and Spike both go Dirty (`probes/fsdirty.S`) | `rv_ir.c` (`rv_ir_fp_flags`, FS marked at a block's first f write, `fput`) and the RV32 **interpreter** (`f_accrue`) | `probes/fsdirty.S`, `rv32-jit/side-exit-fs-dirty`; the target now compares mstatus exactly |
@@ -1217,6 +1219,8 @@ when a block built with SO clear began taking a compare's SO as 0
 one block run every round with SO clear and then set, and an o-form
 and mtxer each followed by a compare in its block. Leaving SO out of
 the context, or either writer in the block, fails it on its first run.
+The seed named the writers the list named: a third, `e_lmvsprw`, which
+loads XER, the fuzzer found by itself a month later.
 
 **efsadd and efssub have a seed of their own edges** too,
 `seeds/ppc-jit/efsadd-edges.S`, in the same 64-byte cases: shifts of

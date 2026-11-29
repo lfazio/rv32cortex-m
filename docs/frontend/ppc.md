@@ -31,7 +31,7 @@ of them can catch is a shared misreading of the manual.
 | Time base, decrementer with auto-reload, TSR/TCR, HID0[TBEN] and [SEL_TBCLK], `wait` | implemented |
 | The MPC5675K's INTC, STM and SWT, one of each per core: priorities, the LIFO, software and hardware vector modes; a counter on the core clock with four compare channels; a watchdog with fixed and keyed service, window mode, locks, and interrupt-then-reset | implemented ([below](#the-interrupt-controller-and-the-system-timer)) |
 | MMU: the 32-entry TLB, MAS0–4 and 6, PID0, MMUCSR0, the `tlb*` instructions, address spaces, per-page VLE and per-page byte order | implemented ([below](#the-mmu)) |
-| The SPE APU 1.1 (`ev*`, `brinc`): the 64-bit GPRs' upper halves, the accumulator, every one of chapter 6's 173 instructions | implemented, in the interpreter (`ppc_spe.c`); under the JIT through the step helper ([below](#the-signal-processing-extension)) |
+| The SPE APU 1.1 (`ev*`, `brinc`): the 64-bit GPRs' upper halves, the accumulator, every one of chapter 6's 173 instructions | implemented, in the interpreter (`ppc_spe.c`); under the JIT translated where MSR[SPE] is on, the rest through `ppc_ir_spe` ([below](#the-spe-under-the-jit)) |
 | EFPU2's vector half (`evfs*`, 45 instructions: the scalar operations on each element, EFPU2's permuted sums, differences and products, the compares into all four bits of a CR field) | implemented: `ppc_fpu_vexec`, the scalar unit an element at a time, the high element's status in SPEFSCR's H bits ([below](#the-signal-processing-extension)) |
 | SPE2.1's additions on the MPC5675K's core | **not implemented** — SPE-unavailable while MSR[SPE] is clear, as the core does; an illegal-instruction program interrupt once it is set |
 | Classic floating point (`fadd` …) | not on this core |
@@ -1226,10 +1226,7 @@ SOV accumulated).
   `evmhosmf`'s page drops the `|| 0` its `a` twin has, where the prose
   says the same fractional product.
 
-Under the JIT every `ev*` goes through the step helper -- the
-interpreter's own code inside the block -- so the two backends share
-every line of it, and nothing comparing them can see a mistake there.
-That is what `tests/ppc-check/spe.py` is for: `cases.py`'s harness, five
+`tests/ppc-check/spe.py` holds the interpreter to the pages: `cases.py`'s harness, five
 64-bit registers, ACC, SPEFSCR and CR set and printed around each
 instruction, against a model written from each page's RTL in the RTL's
 own terms -- bit ranges from the top, 33-bit temporaries whose bits 0
@@ -1277,7 +1274,118 @@ instruction named, a permutation's operands, rD's element for the
 multiply-adds, the compare's bits, the half-precision element, the
 decoder's slots and reserved field, the gate -- are each found.
 
-**What it cost the code that runs none of it**, on the F746 against
+### The SPE under the JIT
+
+**spebench** (`tests/guest/ppc/spebench.c`, `spe_kernels.S`) is the
+program that says what is worth translating: no compiler here emits
+SPE's vector instructions (GCC dropped SPE in 9; clang's is the scalar
+FP), so six kernels are assembly -- a Q15 dot product through
+`evmhessfaaw`/`evmhossfaaw`, a word add and a compare-and-select max
+through the indexed loads and stores, shifts, a rotate, logic and a
+splat, a 64-bit dot product in ACC (`evmwsmiaa`), a normalisation by
+`evcntlsw` -- each checked against C written from the pages, SPEFSCR's
+overflow and sticky bits too, after the first iteration and after the
+last. Two more checks are about the JIT: **lazy SPE**, MSR[SPE] cleared
+under a kernel translated with it on, its first SPE instruction taking
+SPE-unavailable once and the handler setting it in SRR1, as an OS's
+lazy context switch does; and **alignment**, each access aligned first
+(so translated) and then off by 4, 2 and 1, one alignment interrupt
+with SRR0, DEAR and ESR[SPE] (and [ST]), the load's register and the
+store's bytes untouched. 1,717 checks; `guest-ppc-spebench{,-jit}`, and
+`-inline`, which fails once 20 SPE translations or more take the
+helper.
+
+On the F746, 5,000 iterations, 16.4M instructions:
+
+| spebench | host cycles an instruction | wall |
+|---|---|---|
+| interpreted | 237.59 (233.05 with the table below) | 17.8 s |
+| JIT, every `ev*` through the step helper | 496.19 | 37.1 s |
+| decoded at translation (`ppc_ir_spe`) | 197.37 | 14.8 s |
+| the lane operations and the doubleword accesses inline | 36.58 | 2.7 s |
+| and the halfword multiplies | 26.01 | 1.9 s |
+| **and the integer word multiplies** | **19.13** | **1.4 s** |
+
+**The step helper decoded every SPE instruction each time it ran**, and
+the JIT was 2.1 times slower than the interpreter, whose decode cache
+keeps that work: half the PC profile was `d_ev`'s search and `d_4`'s
+scalar table in front of it. `ppc_ir_spe` takes the fields packed in
+two constants -- checked at translation, field by field, against their
+unpacked copy, so a packing mistake declines to the step helper -- and
+runs exec_rare's SPE cases with the decode taken out.
+
+**Then the SPE is IR**, in blocks built with MSR[SPE] on: the bit is in
+the context now (`PPC_CTX_SPE`), the translator reads it from there, and
+the upper halves, ACC (a word at a time) and SPEFSCR are guest
+registers 44 to 78 -- `EMU_IR_MAX_GUEST_REGS`, 64 until now, is 80, and
+a static assert holds `gprh` and `acc` within Thumb-2's 12-bit `LDR`
+offset (1,196 and 1,328 bytes on the F746), which `t2_ldr_imm` would
+otherwise mask in silence. Each instruction is two 32-bit operations
+written after both are read, line for line `ppc_spe_exec`'s:
+
+- the lane operations -- arithmetic, logic, counts, extensions, the
+  rounds, merges, rotates, shifts (six-bit amounts), splats, the five
+  compares into a CR field, `evsel`, `evmra`;
+- the halfword multiplies, all forty, from the bits `mh_of` reads
+  (`ppc_spe_mh_flags`, one byte a mnemonic now: the linear search was a
+  tenth of the time once the rest was translated) -- the product, the
+  fractional shift and 0x8000 x 0x8000's saturation, the accumulate
+  modulo or saturated signed or unsigned, OVH, OV and the sticky bits;
+- the integer word multiplies (`evmw<s|u>mi<|a|aa|an>`), MUL and MULHS
+  or MULHU and a 64-bit add with its carry;
+- the doubleword loads and stores (`evldd`, `evldw`, `evstdd`, `evstdw`
+  and their indexed forms) with the MMU off, where no page is
+  little-endian (an E page reverses `evldd`'s words, which only the
+  access knows). Inline only aligned to eight and inside the block's
+  window; anything else is given an address below the window, so its
+  first element takes the slow path, where `spe_whole` runs the whole
+  instruction in the interpreter -- alignment over the whole width,
+  every word of a store asked before the first lands, DEAR, ESR[SPE] --
+  and the block stops after it, the instruction counted there when it
+  completed.
+
+What saturates a word product, the guarded halfword forms, the divides,
+`brinc`, the halfword loads and the splats, `evfs*` and anything under
+a TLB stay in `ppc_ir_spe`.
+
+**What it cost the code that runs none of it**: PowerPC CoreMark against
+280e5ad, JIT 9.65 to 9.68 and 9.65 to 9.67 (+0.31% / +0.21%), interpreted
+113.41 to 113.50 and 113.44 to 113.49 (+0.08% / +0.04%), RV32's JIT 8.40
+both; retired counts and CRCs the same. Not chased.
+
+**How it is checked.** `spe.py` runs the inline forms in modes `b` and
+`v`: of its translated SPE instructions 1,573 `ev*` and the 592 `evfs*`
+take the helper there, against 2,894 before the multiplies -- the
+saturating word products, the guarded forms, the divides, the halfword
+loads and the splats -- and every one of modes `bl` and `vl`, which run
+the 18 loads and stores under a TLB. `fuzz-ppc-jit` compares the upper
+halves and ACC: three runs of three to five minutes clean on the way,
+and five on the final tree. Mutants, each against spebench on both
+backends, `spe.py` and the unit tests: 20 of the first lowering, 15 of
+the halfword multiplies and 5 of the word ones, 37 caught. Of the
+missed: the window bound at `size - 3`, equivalent while the window is
+a multiple of eight; the carry as `sum < l`, equivalent; the helper's
+sign extension of a splat's immediate, unreachable once splats are
+inline; MSR[SPE] out of the context, which turns inlining off rather
+than making it stale, because the translator reads the bit from the
+context -- now `-inline`'s; alignment checked to four, and the slow
+path's count and charge, which nothing reached until spebench's
+alignment test (both alignment mutants) and `fuzz-ppc-jit` (the count,
+in 31 s). **x86-64 told the translator it could not lower MUL** -- the
+seventh entry missing from its `emu_ir_can_lower` list, which every
+other frontend never asked about -- and every halfword multiply went to
+the helper on the host alone, its output the same; named now. And
+fuzzing it found **an older defect**: `e_lmvsprw` loads XER, so it can
+set SO, and a block built with SO clear went on past it and took a
+compare's SO as 0 -- on 280e5ad too; `sets_so` names it now
+(`ppc-jit/lmvsprw-sets-so-in-an-so-clear-block`).
+
+**On the F746**, spebench passes all 1,717 checks under the JIT
+(Thumb-2) and interpreted.
+
+### What the SPE cost the code that runs none of it
+
+On the F746 against
 4ef7412, and how each part came back -- three placements, none of them
 in what the SPE executes:
 

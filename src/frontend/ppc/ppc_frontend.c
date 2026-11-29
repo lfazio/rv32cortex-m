@@ -574,6 +574,10 @@ static void ppc_report(emu_print_fn out, void *ctx)
     put_dec(out, ctx, s->helper);
     out(ctx, "  declined ");
     put_dec(out, ctx, s->declined);
+    if (s->spe_decoded != 0u) {
+        out(ctx, "  spe decoded ");
+        put_dec(out, ctx, s->spe_decoded);
+    }
     out(ctx, "\n");
     put_top(out, ctx, "  helper  ", s->helper_by_sem);
     put_top(out, ctx, "  declined", s->declined_by_sem);

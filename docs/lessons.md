@@ -5604,6 +5604,40 @@ session, and every one of them recurred:
   is then. The guest waits for CVR to move now, which is the reload
   itself, and the comment says chain.
 
+- **A stepped instruction is decoded every time it runs.** The SPE went
+  under the JIT through the step helper, "the interpreter's own code
+  inside the block", and the cost was never measured because no program
+  used it. spebench, the first that does, ran on the F746 at 496 host
+  cycles an instruction under the JIT and 236 interpreted: the JIT 2.1
+  times *slower*. The PC profile put half the time in the decoder --
+  `d_ev`'s search, and `d_4`'s scalar EFPU table searched first -- which
+  the interpreter pays once a pc through its decode cache and the step
+  helper pays every time. Decoding at translation and passing the
+  fields (`ppc_ir_spe`) gave 197; the lane operations, the doubleword
+  accesses and the multiplies as IR, 19.13. **A path the JIT reaches
+  through the interpreter has to be measured as the JIT runs it.**
+
+- **The seventh missing name in x86-64's `emu_ir_can_lower`.** The
+  translator asked whether it could lower MUL before building the SPE's
+  halfword multiplies, and x86-64 said no: `lower_one` has had MUL since
+  the first IR, and its list never named it, because every frontend
+  emits MUL without asking. All forty multiplies went to the helper on
+  the host and none on the F746, the output the same, every test green;
+  the stats line said `helper EV:12` where 8 was expected, and a debug
+  print of what reached the helper named the two. **Read the stats line
+  against what was expected before reading the time.**
+
+- **A list of what may set a flag is a list a writer falls off.**
+  PowerPC blocks built with XER[SO] clear end before the instructions
+  that may set it -- the OE forms and `mtxer`, as `sets_so` listed them
+  and as the seed written with it tested. `e_lmvsprw` restores CR, LR,
+  CTR and XER from memory; a block went on past it and a compare in it
+  took SO as 0. fuzz-ppc-jit found it in five minutes, fuzzing the SPE's
+  translation, and the input diverges on the tree before that work too.
+  The interpreter has two writers of XER, `ppc_spr_write` and the
+  overflow path; grep for the field's writers, not for the instructions
+  someone remembered.
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

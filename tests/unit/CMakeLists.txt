@@ -1009,6 +1009,7 @@ if(EMU_GUEST_ARCH_PPC)
                "coremark-tlb:Correct operation validated"
                "coremark-tlbmiss:Correct operation validated"
                "crypto:failures 0x00000000"
+               "spebench:SPEBENCH-END checks=[0-9a-f]+ fails=00000000"
                "dhrystone:Dhrystones per Second"
                "whetstone:Single Precision Whetstones")
         string(FIND "${_g}" ":" _at)
@@ -1039,6 +1040,23 @@ if(EMU_GUEST_ARCH_PPC)
             endif()
         endif()
     endforeach()
+    #
+    # The SPE inline, and not through its helper: spebench's SPE
+    # instructions are translated as IR where MSR[SPE] is on, and only the
+    # multiply-accumulates (and the lazy test's SPE-off copy) stay in
+    # ppc_ir_spe -- 12 translations. A translator that stopped inlining
+    # would still pass every check, at twice the time on the F746, so the
+    # helper's count is the assertion: 20 or more fails.
+    #
+    if(EMU_JIT AND TARGET guest-ppc-spebench)
+        add_test(NAME guest-ppc-spebench-inline
+                 COMMAND emu-host --jit --max-insn 400000000
+                         "${CMAKE_BINARY_DIR}/guest/ppc-spebench.elf")
+        set_tests_properties(guest-ppc-spebench-inline PROPERTIES
+            LABELS fast
+            PASS_REGULAR_EXPRESSION "SPEBENCH-END checks=[0-9a-f]+ fails=00000000.*helper +EV:[0-9]+"
+            FAIL_REGULAR_EXPRESSION "EV:[2-9][0-9]|EV:[0-9][0-9][0-9]")
+    endif()
     #
     # The SoC's timers count the processor clock, so a guest using them
     # must give the same run at any quantum -- a property, because the
