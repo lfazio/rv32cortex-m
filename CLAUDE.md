@@ -17,7 +17,8 @@ measured, and **to do / investigate / discarded** for each:
 [`docs/host/`](docs/host/README.md),
 [`docs/stm32f446/`](docs/stm32f446/README.md),
 [`docs/stm32n6/`](docs/stm32n6/README.md),
-[`docs/linux.md`](docs/linux.md), [`docs/games.md`](docs/games.md), and
+[`docs/linux.md`](docs/linux.md), [`docs/games.md`](docs/games.md),
+[`docs/trace.md`](docs/trace.md), and
 `docs/<platform>/<frontend>/README.md`. [`docs/TODO.md`](docs/TODO.md)
 holds open work only: what is done is described where it was done.
 [`docs/lessons.md`](docs/lessons.md) is the full account of every rule at

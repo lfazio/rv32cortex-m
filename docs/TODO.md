@@ -220,7 +220,11 @@ From the last measurements in [linux.md](linux.md).
 - [ ] Implement the Risc-V trace peripheral, and the trace buffer in the
       JIT. The trace peripheral should be able to capture the execution
       of a guest program, including the instructions executed, the value
-      of registers, and any memory accesses.
+      of registers, and any memory accesses. Designed in
+      [trace.md](trace.md): E-Trace through the Trace Control Interface
+      and a RAM sink, the interpreter first and the JIT standing aside,
+      then the JIT's own buffer, then data trace; the three
+      specifications are in `docs/riscv/`.
 - [ ] **The vector extension past Zve32f**: Zve64x/f/d, then V and its
       `misa` bit ([frontend/rv32-vector.md](frontend/rv32-vector.md)); the
       UDB and Sail configurations wait for an arch-test pin with vector
@@ -272,7 +276,9 @@ From the last measurements in [linux.md](linux.md).
       The ETM should be able to capture the execution of a guest program,
       including the instructions executed, the value of registers, and any
       memory accesses. BPU and all the trace unit's registers are in the
-      core state, and the trace buffer is in the JIT.
+      core state, and the trace buffer is in the JIT. Designed in [trace.md](trace.md#armv7-m-the-etm):
+      ETMv4, as the M7's; it waits for IHI0064 in `docs/arm/` and for an
+      oracle -- the Nucleo's ST-LINK has no parallel trace port.
 - [ ] Implement neon extensions if available
 - [ ] **ARMv6-M in the ARMv7-M frontend**, which becomes armvX-m.
 - [ ] **ARMv8-M in the armvX-m frontend**, with the N657's own map as
