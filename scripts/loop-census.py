@@ -22,6 +22,16 @@ and prints:
 A loop's instructions are estimated as (entries + back edges) times the
 instructions an iteration retires: exact for a loop with no side exit,
 an overestimate by at most one iteration an entry for one that has.
+
+And the byte swaps (PowerPC's: a load is LOAD and BSWAP, a store BSWAP
+and STORE), counted each time one runs in translated code, by side and
+by what a pass could do with it -- `const` (its operand computed from
+constants: swap the constant at translation), `pair` (a swap of a swap
+of the same width: the two cancel), `cancel` (read only by equality
+compares and bitwise operations against constants), `put` (as cancel,
+but a guest register takes it too), `need` -- and the share of each.
+tests/ppc-check/swap-census.s is the instrument's own check: its
+counts are known from its construction (docs/frontend/ppc.md).
 """
 
 import argparse
@@ -83,7 +93,12 @@ def run(runner, elf, extra):
             c[k] += int(f[k])
         shape[pc] = {k: int(f[k]) for k in ("insns", "loads", "stores", "muls", "calls", "ops")}
         shape[pc]["shape"] = f.get("shape", "-")
-    return retired, loops, shape
+    swaps = []
+    for line in out.splitlines():
+        m = re.match(r"swaps (\w+)\s+(\w+)\s+(\d+) (\d+)$", line)
+        if m:
+            swaps.append((m.group(1), m.group(2), int(m.group(3)), int(m.group(4))))
+    return retired, loops, shape, swaps
 
 
 def main():
@@ -96,7 +111,7 @@ def main():
     a = ap.parse_args()
 
     for elf in a.guests:
-        retired, loops, shape = run(a.runner, elf, a.runner_args.split())
+        retired, loops, shape, swaps = run(a.runner, elf, a.runner_args.split())
         if retired == 0:
             print("%s: no emu-result line -- did it run?" % elf)
             continue
@@ -119,6 +134,13 @@ def main():
                   (100.0 * insns / retired, pc, sym[:26], trip, s["insns"], s["loads"],
                    s["stores"], s["muls"], s["calls"], s["shape"]))
             print("            " + " ; ".join(code)[:150])
+        total = sum(n for *_, n in swaps)
+        if total:
+            print("  byte swaps run in translated code: %d (%.3f an instruction)" %
+                  (total, total / retired))
+            for side, kind, width, n in swaps:
+                print("    %-5s %-6s %2d-bit %10d  %5.1f%%" % (side, kind, width, n,
+                                                          100.0 * n / total))
 
 
 if __name__ == "__main__":

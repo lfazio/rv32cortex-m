@@ -1394,10 +1394,39 @@ their slow helpers, the interpreter's loads and stores and VLE's
 halfword fetch, the little-endian pages (where a swap would be needed
 again), the reservations and `lmw`/`stmw`, the SPE's doubleword
 accesses, and every misaligned path, which is where an emulator's
-subtle bugs have lived. **Not built.** A cheaper experiment is in the
-IR: swaps that cancel -- a word loaded and stored back unchanged, an
-equality compare against a constant that can be swapped once at
-translate time -- counted first, before any pass is written.
+subtle bugs have lived. **Not built.**
+
+**The swaps that cancel in the IR, counted** (2026-11-29). A runner
+built `-DEMU_JIT_LOOP_CENSUS=ON` classifies every live swap on the
+block the passes leave and counts it each time it runs, on x86-64
+(`scripts/loop-census.py` prints them): `const`, its operand computed
+from constants alone -- a store of `li`, swapped at translation;
+`pair`, a swap of a swap of the same width -- a word loaded and stored
+back, which cancel; `cancel`, read only by equality compares and
+bitwise operations against constants; `put`, the same but written to a
+guest register too, which only a liveness across blocks could remove;
+`need`, the rest. The instrument's check is
+`tests/ppc-check/swap-census.s`, whose counts are known from its
+construction; its first run read a `li` store as `need`, because `li`
+is CONST 0 and an ADDI and nothing folds the two.
+
+| guest, under the JIT | swaps run | an instruction | const | pair | cancel | put | need |
+|---|---|---|---|---|---|---|---|
+| CoreMark (12.17M) | 2,016,576 | 0.166 | 734 | 3,028 | 0 | 78,584 | 1,934,230 |
+| Dhrystone (11.53M) | 1,572,306 | 0.136 | 100,013 | 320,003 | 0 | 542,629 | 609,661 |
+| crypto (2.42M) | 150,809 | 0.062 | 1,623 | 404 | 0 | 14,722 | 134,060 |
+
+CoreMark's 2.02M against the 2.43M accesses above: the 16-bit
+elements its matrix kernel reads are swapped inside the kernel, not
+in IR. **A fold within the block is worth nothing on CoreMark** --
+0.19% of its swaps, about 0.01% of the run at 3.9% for all of them --
+and nothing at all reads a loaded value only for equality: PowerPC's
+compare writes the whole CR field, LT and GT from an ordered compare.
+**Dhrystone is the exception**: its record copies are 26.7% of its
+swaps as `const` and `pair`, which a fold would take -- about 0.7% of
+its run if a swap costs there what it does in CoreMark, an estimate
+and not a measurement -- and `put` another 34.5%. Not built
+([TODO.md](../TODO.md)).
 
 ### What it is worth
 

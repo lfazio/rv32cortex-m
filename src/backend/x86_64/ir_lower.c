@@ -837,6 +837,30 @@ static void census_inc(uint64_t *counter)
     emu_jit_emit8(0xFF);
     emu_jit_emit8(0x00); /* inc qword [rax] */
 }
+
+/*
+ * The same, between any two instructions of a body: rax may carry a
+ * value into the next one (g_dead_store) and the flags may be live, so
+ * both are kept -- push, the add by LEA, pop.
+ */
+static void census_count(uint64_t *counter)
+{
+    emu_jit_emit8(0x50); /* push rax */
+    emu_jit_emit8(0x51); /* push rcx */
+    x86_mov_imm64(T0, (uint64_t)(uintptr_t)counter);
+    emu_jit_emit8(0x48);
+    emu_jit_emit8(0x8B);
+    emu_jit_emit8(0x08); /* mov rcx, [rax] */
+    emu_jit_emit8(0x48);
+    emu_jit_emit8(0x8D);
+    emu_jit_emit8(0x49);
+    emu_jit_emit8(0x01); /* lea rcx, [rcx + 1] */
+    emu_jit_emit8(0x48);
+    emu_jit_emit8(0x89);
+    emu_jit_emit8(0x08); /* mov [rax], rcx */
+    emu_jit_emit8(0x59); /* pop rcx */
+    emu_jit_emit8(0x58); /* pop rax */
+}
 #endif
 
 static bool loop_back(uint32_t target_pc)
@@ -4244,6 +4268,11 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
             }
         }
 
+#if defined(EMU_JIT_LOOP_CENSUS) && EMU_JIT_LOOP_CENSUS
+        if (emu_ir_swap_slot[i] != NULL) {
+            census_count(emu_ir_swap_slot[i]);
+        }
+#endif
 #if EMU_JIT_BYTE_STATS
         uint8_t *const at = emu_jit_here();
 #endif

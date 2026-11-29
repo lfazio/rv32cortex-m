@@ -79,9 +79,14 @@ What the fuzzers do not reach yet ([fuzzing.md](fuzzing.md)):
       halves and bytes) would drop them -- measured at about 2% at best
       on CoreMark under the JIT (each swap 3.9% of the run, the words'
       saved and the bytes' `eor` added; [frontend/ppc.md](frontend/ppc.md#the-jit)),
-      against a change to every memory path: not built. Counting the
-      swaps that cancel in the IR (a word loaded and stored back, an
-      equality compare against a constant) is the cheaper next step. A guard shared by the accesses
+      against a change to every memory path: not built. The swaps that
+      cancel inside a block, counted (`-DEMU_JIT_LOOP_CENSUS=ON`,
+      [frontend/ppc.md](frontend/ppc.md#the-jit)): 0.19% of CoreMark's,
+      so nothing there, but 26.7% of Dhrystone's -- stores of a
+      constant and words stored back as loaded, its record copies.
+      Folding `BSWAP(BSWAP(x))` and a swap of a constant expression is
+      a small pass, estimated at 0.7% of Dhrystone under the JIT and
+      unmeasured. A guard shared by the accesses
       on one base would reach only a fifth of them (21-22% of accesses
       follow one on the same base in their block, four in five stores):
       at most 1.3%, not built.

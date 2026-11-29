@@ -230,6 +230,273 @@ static const char *census_shape_name(uint8_t k)
     return (k < EMU_IR_LOOP_KINDS) ? n[k] : "-";
 }
 
+/*
+ * **The byte swaps, and which a pass could remove** (PowerPC's: a load
+ * is LOAD then BSWAP, a store BSWAP then STORE, docs/frontend/ppc.md).
+ * Each live swap is classified on the block as the passes leave it, and
+ * counted each time it runs:
+ *
+ *   const   its operand is computed from constants alone -- a store of
+ *           `li`, or of `lis` and `ori`: swap the constant at
+ *           translation;
+ *   pair    its operand is a swap of the same width -- a word loaded and
+ *           stored back (a halfword's through the extension a 16-bit
+ *           store ignores): the two cancel, and this one goes;
+ *   cancel  nothing reads its value but equality compares against a
+ *           constant and bitwise operations with one, ending in those:
+ *           swap the constants instead;
+ *   put     as `cancel`, but a guest register takes the value too --
+ *           removable only if a later block never reads it, which no
+ *           pass here can see;
+ *   need    anything else: arithmetic, an ordered compare, an address.
+ *
+ * And by side: after a load, before a store, or neither.
+ */
+enum { SW_CONST, SW_PAIR, SW_CANCEL, SW_PUT, SW_NEED, SW_KINDS };
+enum { SW_LOAD, SW_STORE, SW_OTHER, SW_SIDES };
+
+uint64_t *emu_ir_swap_slot[EMU_IR_MAX_INSNS];
+static uint64_t g_swaps[SW_SIDES][SW_KINDS][2]; /* [..][..][16, 32] */
+static uint16_t g_sw_def[EMU_IR_MAX_TEMPS];
+static bool g_sw_registered;
+
+static const emu_ir_insn_t *sw_def(const emu_ir_block_t *b, uint16_t t)
+{
+    for (unsigned n = 0u; n < 64u; n++) {
+        if (t >= EMU_IR_MAX_TEMPS || g_sw_def[t] == EMU_IR_NO_TEMP) {
+            return NULL;
+        }
+        const emu_ir_insn_t *const in = &b->insn[g_sw_def[t]];
+
+        if (in->op != (uint8_t)EMU_IR_MOV) {
+            return in;
+        }
+        t = in->a;
+    }
+    return NULL;
+}
+
+/*
+ * Whether t is computed from constants alone. `li` is CONST 0 and an
+ * ADDI, `lis` and `ori` two more: nothing folds them into one CONST, so
+ * the census follows them as a folding pass would.
+ */
+static bool sw_const_expr(const emu_ir_block_t *b, uint16_t t, unsigned depth)
+{
+    const emu_ir_insn_t *const d = sw_def(b, t);
+
+    if (d == NULL || depth > 8u) {
+        return false;
+    }
+    switch ((emu_ir_op_t)d->op) {
+    case EMU_IR_CONST:
+        return true;
+    case EMU_IR_ADDI:
+    case EMU_IR_ANDI:
+    case EMU_IR_ORI:
+    case EMU_IR_XORI:
+    case EMU_IR_SHLI:
+    case EMU_IR_SHRI:
+    case EMU_IR_SARI:
+    case EMU_IR_NOT:
+    case EMU_IR_NEG:
+        return sw_const_expr(b, d->a, depth + 1u);
+    case EMU_IR_ADD:
+    case EMU_IR_SUB:
+    case EMU_IR_AND:
+    case EMU_IR_OR:
+    case EMU_IR_XOR:
+        return sw_const_expr(b, d->a, depth + 1u) && sw_const_expr(b, d->b, depth + 1u);
+    default:
+        return false;
+    }
+}
+
+static bool sw_is_const(const emu_ir_block_t *b, uint16_t t)
+{
+    return sw_const_expr(b, t, 0u);
+}
+
+/*
+ * Whether every reader of t is one a swapped constant would serve: an
+ * equality against a constant, a bitwise operation with one whose
+ * readers are the same, a swap of the same width (its pair). `put`
+ * says whether a guest register write is allowed too, and is set if
+ * one was seen.
+ */
+static bool sw_readers_ok(const emu_ir_block_t *b, uint16_t t, uint8_t swop, bool allow_put,
+                          bool *put, unsigned depth)
+{
+    if (depth > 8u) {
+        return false;
+    }
+    for (uint32_t j = 0; j < b->count; j++) {
+        const emu_ir_insn_t *const in = &b->insn[j];
+
+        if (in->dead || (in->a != t && in->b != t && in->c != t)) {
+            continue;
+        }
+        const uint16_t other = (in->a == t) ? in->b : in->a;
+
+        switch ((emu_ir_op_t)in->op) {
+        case EMU_IR_MOV:
+            if (!sw_readers_ok(b, in->dst, swop, allow_put, put, depth + 1u)) {
+                return false;
+            }
+            break;
+        case EMU_IR_PUT:
+            if (!allow_put) {
+                return false;
+            }
+            *put = true;
+            break;
+        case EMU_IR_BSWAP32:
+        case EMU_IR_BSWAP16:
+            if (in->op != swop) {
+                return false;
+            }
+            break;
+        case EMU_IR_SETCC:
+        case EMU_IR_EXIT_IF:
+            if ((in->aux != (uint8_t)EMU_IR_C_EQ && in->aux != (uint8_t)EMU_IR_C_NE) ||
+                in->c == t || !sw_is_const(b, other)) {
+                return false;
+            }
+            break;
+        case EMU_IR_AND:
+        case EMU_IR_OR:
+        case EMU_IR_XOR:
+            if (in->c == t || !sw_is_const(b, other) ||
+                !sw_readers_ok(b, in->dst, swop, allow_put, put, depth + 1u)) {
+                return false;
+            }
+            break;
+        case EMU_IR_ANDI:
+        case EMU_IR_ORI:
+        case EMU_IR_XORI:
+            if (in->a != t || !sw_readers_ok(b, in->dst, swop, allow_put, put, depth + 1u)) {
+                return false;
+            }
+            break;
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Whether every reader of t is a store of 2 bytes taking it as the value. */
+static bool sw_only_store16(const emu_ir_block_t *b, uint16_t t)
+{
+    bool any = false;
+
+    for (uint32_t j = 0; j < b->count; j++) {
+        const emu_ir_insn_t *const in = &b->insn[j];
+
+        if (in->dead || (in->a != t && in->b != t && in->c != t)) {
+            continue;
+        }
+        if (in->op != (uint8_t)EMU_IR_STORE || in->b != t || in->a == t || in->c == t ||
+            EMU_IR_MEM_SIZE(in->aux) != 2u) {
+            return false;
+        }
+        any = true;
+    }
+    return any;
+}
+
+static bool sw_only_stores(const emu_ir_block_t *b, uint16_t t)
+{
+    bool any = false;
+
+    for (uint32_t j = 0; j < b->count; j++) {
+        const emu_ir_insn_t *const in = &b->insn[j];
+
+        if (in->dead || (in->a != t && in->b != t && in->c != t)) {
+            continue;
+        }
+        if (in->op != (uint8_t)EMU_IR_STORE || in->b != t || in->a == t || in->c == t) {
+            return false;
+        }
+        any = true;
+    }
+    return any;
+}
+
+static void swap_report(void)
+{
+    static const char *const side[SW_SIDES] = {"load", "store", "other"};
+    static const char *const kind[SW_KINDS] = {"const", "pair", "cancel", "put", "need"};
+    uint64_t total = 0u;
+
+    for (unsigned s = 0u; s < SW_SIDES; s++) {
+        for (unsigned k = 0u; k < SW_KINDS; k++) {
+            total += g_swaps[s][k][0] + g_swaps[s][k][1];
+        }
+    }
+    fprintf(stderr, "swaps run %llu\n", (unsigned long long)total);
+    for (unsigned s = 0u; s < SW_SIDES; s++) {
+        for (unsigned k = 0u; k < SW_KINDS; k++) {
+            for (unsigned w = 0u; w < 2u; w++) {
+                if (g_swaps[s][k][w] != 0u) {
+                    fprintf(stderr, "swaps %-5s %-6s %u %llu\n", side[s], kind[k],
+                            w != 0u ? 32u : 16u, (unsigned long long)g_swaps[s][k][w]);
+                }
+            }
+        }
+    }
+}
+
+static void swap_classify(const emu_ir_block_t *b)
+{
+    for (uint32_t t = 0; t < EMU_IR_MAX_TEMPS; t++) {
+        g_sw_def[t] = EMU_IR_NO_TEMP;
+    }
+    for (uint32_t i = 0; i < b->count; i++) {
+        emu_ir_swap_slot[i] = NULL;
+        if (!b->insn[i].dead && b->insn[i].dst < EMU_IR_MAX_TEMPS) {
+            g_sw_def[b->insn[i].dst] = (uint16_t)i;
+        }
+    }
+    for (uint32_t i = 0; i < b->count; i++) {
+        const emu_ir_insn_t *const in = &b->insn[i];
+
+        if (in->dead || (in->op != (uint8_t)EMU_IR_BSWAP32 && in->op != (uint8_t)EMU_IR_BSWAP16)) {
+            continue;
+        }
+        const unsigned w = (in->op == (uint8_t)EMU_IR_BSWAP32) ? 1u : 0u;
+        const emu_ir_insn_t *const src = sw_def(b, in->a);
+        unsigned side = SW_OTHER;
+        unsigned kind = SW_NEED;
+        bool put = false;
+
+        if (src != NULL && src->op == (uint8_t)EMU_IR_LOAD) {
+            side = SW_LOAD;
+        } else if (sw_only_stores(b, in->dst)) {
+            side = SW_STORE;
+        }
+        if (sw_is_const(b, in->a)) {
+            kind = SW_CONST;
+        } else if (src != NULL && src->op == in->op) {
+            kind = SW_PAIR;
+        } else if (src != NULL && w == 0u &&
+                   (src->op == (uint8_t)EMU_IR_SEXT16 || src->op == (uint8_t)EMU_IR_ZEXT16) &&
+                   sw_def(b, src->a) != NULL && sw_def(b, src->a)->op == in->op &&
+                   sw_only_store16(b, in->dst)) {
+            kind = SW_PAIR;
+        } else if (sw_readers_ok(b, in->dst, in->op, false, &put, 0u)) {
+            kind = SW_CANCEL;
+        } else if (put = false, sw_readers_ok(b, in->dst, in->op, true, &put, 0u)) {
+            kind = SW_PUT;
+        }
+        emu_ir_swap_slot[i] = &g_swaps[side][kind][w];
+    }
+    if (!g_sw_registered) {
+        g_sw_registered = true;
+        atexit(swap_report);
+    }
+}
+
 static void census_report(void)
 {
     for (uint32_t i = 0; i < g_ncensus; i++) {
@@ -255,6 +522,7 @@ void emu_ir_census_begin(const emu_ir_block_t *b)
     emu_ir_census_t r;
 
     emu_ir_census_cur = NULL;
+    swap_classify(b);
     memset(&r, 0, sizeof(r));
     for (uint32_t i = 0; i < b->count; i++) {
         const emu_ir_insn_t *const in = &b->insn[i];

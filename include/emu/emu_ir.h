@@ -1509,6 +1509,14 @@ typedef struct emu_ir_census {
 /* The record for the block being lowered, or NULL: emu_ir_census_begin. */
 extern emu_ir_census_t *emu_ir_census_cur;
 void emu_ir_census_begin(const emu_ir_block_t *b);
+
+/*
+ * The byte swaps, by what a pass could do with each, counted where each
+ * runs: the counter for instruction i of the block being lowered, NULL
+ * for one that is no swap -- the backend increments it before the swap
+ * (x86-64). emu_ir_census_begin classifies; docs/frontend/ppc.md.
+ */
+extern uint64_t *emu_ir_swap_slot[EMU_IR_MAX_INSNS];
 #endif
 
 /* ------------------------------------------------------------------ */
