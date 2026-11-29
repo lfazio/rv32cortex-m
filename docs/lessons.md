@@ -5531,6 +5531,19 @@ session, and every one of them recurred:
   **Grep the whole document for the instructions before saying it lacks
   them** (`ev[a-z]+ +rD,` in the text: 167 pages).
 
+- **A relation named in one harness's docstring is not in the next one
+  built on it.** `tests/ppc-check/cases.py` says, in its first screen,
+  that a divide's INT_MIN over -1 has to be put in on purpose, because
+  6,000 random cases agreed with a broken translator. `spe.py` imports
+  that harness, and its first run of 46 mutants missed three: SPE's
+  `0x80000000 / -1`, its zero over zero, and an unsigned saturating
+  difference of exactly -1 -- all three relations, none a value a table
+  of specials holds. The model had agreed with the code on 16,000 cases
+  before the mutants ran. **Read the relations the old harness lists,
+  and put each into the new one before trusting a clean run** --
+  `at_boundary` and the divide's lanes in `spe.py` now, and the three
+  rerun are found.
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

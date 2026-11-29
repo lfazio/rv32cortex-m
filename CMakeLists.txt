@@ -1020,6 +1020,7 @@ if(EMU_GUEST_ARCH_PPC)
         src/frontend/ppc/ppc_interp.c
         src/frontend/ppc/ppc_intc.c
         src/frontend/ppc/ppc_mmu.c
+        src/frontend/ppc/ppc_spe.c
         src/frontend/ppc/ppc_sscm.c
         src/frontend/ppc/ppc_stm.c
         src/frontend/ppc/ppc_swt.c

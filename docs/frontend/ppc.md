@@ -31,10 +31,11 @@ of them can catch is a shared misreading of the manual.
 | Time base, decrementer with auto-reload, TSR/TCR, HID0[TBEN] and [SEL_TBCLK], `wait` | implemented |
 | The MPC5675K's INTC, STM and SWT, one of each per core: priorities, the LIFO, software and hardware vector modes; a counter on the core clock with four compare channels; a watchdog with fixed and keyed service, window mode, locks, and interrupt-then-reset | implemented ([below](#the-interrupt-controller-and-the-system-timer)) |
 | MMU: the 32-entry TLB, MAS0–4 and 6, PID0, MMUCSR0, the `tlb*` instructions, address spaces, per-page VLE and per-page byte order | implemented ([below](#the-mmu)) |
-| SPE and the vector half of the EFPU (`ev*`) | **not implemented** — SPE-unavailable while MSR[SPE] is clear, as the core does; an illegal-instruction program interrupt once it is set |
+| The SPE APU 1.1 (`ev*`, `brinc`): the 64-bit GPRs' upper halves, the accumulator, every one of chapter 6's 173 instructions | implemented, in the interpreter (`ppc_spe.c`); under the JIT through the step helper ([below](#the-signal-processing-extension)) |
+| The vector half of the EFPU (`evfs*`), and SPE2.1's additions on the MPC5675K's core | **not implemented** — SPE-unavailable while MSR[SPE] is clear, as the core does; an illegal-instruction program interrupt once it is set |
 | Classic floating point (`fadd` …) | not on this core |
 | Caches, the debug facility (IAC/DAC/DBCR do hold what is written) | not modelled |
-| gdb stub | `src/frontend/ppc/ppc_gdb.c`: r0..r31, pc, msr, cr, lr, ctr, xer as `org.gnu.gdb.power.core`, big-endian, as `powerpc:e500` -- the nearest core gdb has, which names the Book E SPRs and the SPE where `powerpc:common` named 603 BATs and AltiVec; not the SPE halves or the SPRs ([../gdb.md](../gdb.md#the-guest-stub)) |
+| gdb stub | `src/frontend/ppc/ppc_gdb.c`: r0..r31, pc, msr, cr, lr, ctr, xer as `org.gnu.gdb.power.core`, then ev0h..ev31h, acc and spefscr as `org.gnu.gdb.power.spe` (gdb makes ev0..ev31 of them), big-endian, as `powerpc:e500` -- the nearest core gdb has, which names the Book E SPRs and the SPE where `powerpc:common` named 603 BATs and AltiVec; not the SPRs ([../gdb.md](../gdb.md#the-guest-stub)) |
 | pair statistics | not written for this frontend |
 | More than one core | **two**, as on the MPC5675K (`PPC_CORE_COUNT`, 2 by default): core 1 held until the SSCM's key sequence releases it, a TLB each, reservations broken by the other core's stores ([below](#two-cores)) |
 
@@ -493,8 +494,9 @@ reset.
 
 **The cores here are e200z759n3s, and the MPC5675K's are e200z760n3s**
 (1.4.1): a 64-entry TLB where this has 32, and SPE2.1 where the
-e200z759n3 has SPE 1.1 -- this implements neither. The e200z759n3 manual
-defines its version, **SPE 1.1, an instruction a page** -- chapter 6,
+e200z759n3 has SPE 1.1 -- this implements 1.1
+([below](#the-signal-processing-extension)), which 2.1 contains. The
+e200z759n3 manual defines its version, **SPE 1.1, an instruction a page** -- chapter 6,
 about 170 of them, RTL and encoding each, the accumulator, SPEFSCR's
 overflow and saturation bits -- beside EFPU2's vector half in chapter 5;
 an earlier version of these notes said that manual gave EFPU2 alone.
@@ -1161,6 +1163,92 @@ The PC profile of the same run: the FP helpers about a quarter of the
 run's samples, their own entry and exit lines about 4%, the arithmetic
 the rest.
 
+## The signal processing extension
+
+`ppc_spe.c`: the SPE APU, version 1.1, as chapter 6 of the e200z759n3
+manual has it -- 173 instructions, each on a page with its RTL and its
+encoding. Each GPR is 64 bits, and "all 32-bit PowerPC Book E
+instructions operate upon the lower half ... [and] do not affect the
+upper half" (6.2.3), so `r` stays what every other path reads and the
+upper halves are an array of their own, `gprh`, beside the 64-bit
+accumulator `acc`: only `ppc_spe.c` and gdb touch either. SPEFSCR is
+the EFPU's register already; the SPE adds its integer overflow bits
+(OVH and OV written by every instruction that can overflow, SOVH and
+SOV accumulated).
+
+- **The decoder** has the 173 from a table generated off the pages: each
+  page's encoding read, every mnemonic assembled again by binutils
+  (`-mspe`) to the same word and fields. `check.py` names all of them
+  now, where it compared only "is it SPE"; its full Book E sweep -- 2.5M
+  encodings -- agrees with objdump everywhere, given three things it now
+  knows: binutils' aliases with swapped operands (`evsubw` for
+  `evsubfw`, `evsubiw` for `evsubifw`, `evmr`, `evnot`), the fields the
+  diagrams make zero that objdump ignores (rB of the one-operand forms,
+  bits 9:10 of the compares: illegal here, 3.16.4), and 28 multiplies
+  binutils has and chapter 6 does not (`evmwhsmiaa`, `evmwlssfaaw`
+  ...), found by sweeping all 2,048 of opcode 4's extended opcodes.
+  Those and the reserved forms decode as the placeholder they always
+  did: SPE-unavailable with MSR[SPE] clear, illegal with it set.
+- **MSR[SPE] gates everything but `brinc`**, which "does not affect the
+  upper 32 bits of a GPR" (6.2.4) and runs with it clear; it raised
+  SPE-unavailable before.
+- **Loads and stores.** The core runs an unaligned Book E access (3.4),
+  but "a SPE APU load or store instruction that is not properly aligned"
+  is an alignment interrupt (7.7.6) -- *properly* is read as the
+  access's whole width, 8 for the doubleword forms, 4 for the word
+  ones, 2 for the halfword splats, the only width every element is
+  aligned to. Every fault sets ESR[SPE] beside [ST] (tables 7-4, 7-17
+  and the data TLB's). In a little-endian page each element reverses in
+  its own width (figures 6-103 to 6-137), so `evldd` turns all eight
+  bytes round and `evldw` each word. A doubleword whose second word the
+  bus would refuse is refused before the first lands -- the instruction
+  is suppressed (7.7.3) -- with DEAR at that word; one translation
+  answers for the whole access, since an aligned one never crosses a
+  page.
+- **Where the manual contradicts itself** the page's own legend and
+  prose decide, and the code says so: `evmwsmi` and `evmwumi` are A=0,
+  "placed in rD", no other register altered -- and their RTL writes
+  ACC like the `a` forms beside them; they leave ACC. `evmwssf`
+  saturates on a `movh` its page never defines, beside the `movl` it
+  computes. `brinc`'s page prints `a | (mask)`, the negation lost; the
+  operation needs it, or the increment never carries past the mask.
+  `evmhosmf`'s page drops the `|| 0` its `a` twin has, where the prose
+  says the same fractional product.
+
+Under the JIT every `ev*` goes through the step helper -- the
+interpreter's own code inside the block -- so the two backends share
+every line of it, and nothing comparing them can see a mistake there.
+That is what `tests/ppc-check/spe.py` is for: `cases.py`'s harness, five
+64-bit registers, ACC, SPEFSCR and CR set and printed around each
+instruction, against a model written from each page's RTL in the RTL's
+own terms -- bit ranges from the top, 33-bit temporaries whose bits 0
+and 1 decide an overflow, SATURATE and SATURATE_ACC as the pages define
+them -- where `ppc_spe.c` computes on host integers by families. Both
+encodings, and a little-endian page (`bl`, `vl`) for the 18 loads and
+stores; operands from special values, and three relations put in on
+purpose: equal operands; -1.0 in both operands' elements, the one
+fractional product that saturates and that random halves meet once in
+1,600; and the accumulator at a saturating sum's boundary or one past
+it, where `>` and `>=` differ. `ppc-spe-model` runs 4,000 cases a build,
+every mnemonic; `test_ppc.c` holds what ends in an interrupt (the gate,
+alignment, the refused doubleword, a reserved field), and
+`fuzz-ppc-jit` compares the upper halves and ACC now.
+
+**46 deliberate defects** -- in `ppc_spe.c` (saturation bounds and
+directions, OVH and the summaries, the accumulator written or not, the
+fractional shift, the little-endian swaps, the refused doubleword, the
+alignment width, ESR[SPE], brinc's mask), the decoder's table (a
+reserved field, the immediate's field, a load's scale, evsel's crfS) and
+the interpreter's gate (brinc's exemption) -- are each found, by
+`spe.py`, `test_ppc.c` or `check.py`. Three were not at first, and each
+was a relation the generator lacked, not a value: an unsigned saturating
+difference of exactly -1, where `v < 0` and `v < -1` differ; a zero over
+zero, which `>= 0` sends to 0x7FFFFFFF; and `0x80000000 / -1` -- the
+very relation `cases.py`'s docstring names, and not carried into the
+file built on it. Each is put in on purpose now, and the three rerun are
+found; the last by the runner itself dying, since a mutant that lets it
+reach C's division traps the host.
+
 ## The JIT
 
 `--jit` selects `ppc_backend_jit`, built from `ppc_ir.c` through the
@@ -1410,6 +1498,7 @@ will execute without complaint.
 |---|---|
 | `check.py` | binutils: every encoding, both directions |
 | `cases.py` | a Python model on unbounded integers, the interpreter and the JIT, three ways |
+| `spe.py` | the SPE APU 1.1 against a model in its pages' RTL, the interpreter and the JIT |
 | `efpu.py` | exact rational arithmetic |
 | `ppc-alu` | Python's integers, through a compiler |
 | `ppc-sys` | the manual, section by section |
@@ -1465,6 +1554,7 @@ probes them).
 | deliberate defects | caught |
 |---|---|
 | 44 in the translator and the interpreter, against `cases.py` | 44 |
+| 46 in the SPE -- `ppc_spe.c`, its decode table, the MSR[SPE] gate -- against `spe.py`, `test_ppc.c` and `check.py` | 46, three only once `spe.py` put in the relations they need ([above](#the-signal-processing-extension)) |
 | 9 in the little-endian page's path, against `cases.py`'s `bl`, `vl` and `vf` | 9, the JIT's fetch only once its wrong reading was a valid instruction |
 | 30 in the FP unit, against `efpu.py` | 28; the other two change nothing observable |
 | 22 in the system level, against `ppc-sys` | 21; the other wakes a `wait` with nothing pending |
@@ -1571,9 +1661,8 @@ existing rather than on the frontend being compiled in.
   framework's sizes more than of this frontend.
 - **A spurious wake from `wait`** — an interrupt that arrives and is
   masked again before delivery — is not tested.
-- **No pair statistics.** The gdb target exists; it does not describe
-  the SPE upper halves, which gdb wants alongside a 64-bit `acc` the
-  stub cannot carry, nor the SPRs.
+- **No pair statistics.** The gdb target exists, with the SPE's halves
+  and ACC; it does not describe the SPRs.
 - **Only the STM and the SWT request through the INTC.** Its other
   300-odd sources are peripherals this model does not have; lockstep
   mode, where one set of the three serves both cores, is not modelled;

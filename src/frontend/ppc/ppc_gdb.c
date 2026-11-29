@@ -20,14 +20,12 @@
  * register written and read back cannot, because a swapped encoding is
  * swapped both ways.
  *
- * Then SPEFSCR, the FP unit's status and control, in a feature of its
- * own -- **not** gdb's "org.gnu.gdb.power.spe", which this core cannot
- * honestly serve: that feature is the SPE's ev0h..ev31h upper halves and
- * its 64-bit `acc`, and this model has neither (EFPU2 is scalar; the
- * vector half is not modelled). Describing them would mean registers
- * that read zero and drop every write, which a debugger shows as values.
- * gdb prints a register in a feature it does not know under its name,
- * so `p $spefscr` works. EFPU2's operands are in r0..r31 already.
+ * Then gdb's "org.gnu.gdb.power.spe": the SPE's upper halves ev0h..ev31h,
+ * its 64-bit `acc` and SPEFSCR (ppc_spe.c). gdb combines r<n> and
+ * ev<n>h into ev0..ev31 itself. SPEFSCR sat in a feature of its own
+ * while the model had no upper halves, because describing them would
+ * have meant registers that read zero and dropped every write, which a
+ * debugger shows as values; now they are the state.
  *
  * Not described: the SPRs -- SRR0/1, CSRR0/1, ESR, DEAR, the IVORs, the
  * MMU's. They are in the state dump.
@@ -42,8 +40,27 @@
 #define PPC_GDB_LR 35u
 #define PPC_GDB_CTR 36u
 #define PPC_GDB_XER 37u
-#define PPC_GDB_SPEFSCR 38u
-#define PPC_GDB_NREGS 39u
+/*
+ * gdb's SPE feature after the core: the 32 upper halves, the 64-bit
+ * accumulator and SPEFSCR, in that order -- gdb checks the feature for
+ * all three by name, and builds ev0..ev31 from r<n> and ev<n>h itself.
+ */
+#define PPC_GDB_EVH 38u
+#define PPC_GDB_ACC 70u
+#define PPC_GDB_SPEFSCR 71u
+#define PPC_GDB_NREGS 72u
+
+/* Every register four bytes but acc, which is the `g` packet's only
+ * eight: 72 registers, 292 bytes, 584 digits of EMU_GDB_MAX_PACKET. */
+#define W4X8 4u, 4u, 4u, 4u, 4u, 4u, 4u, 4u
+static const uint8_t k_ppc_widths[PPC_GDB_NREGS] = {
+    W4X8, W4X8, W4X8, W4X8, W4X8, W4X8, W4X8, W4X8, /* r, pc..xer, ev0h.. */
+    4u, 4u, 4u, 4u, 4u, 4u, /* ..ev31h */
+    8u, /* acc */
+    4u, /* spefscr */
+};
+#undef W4X8
+_Static_assert(sizeof(k_ppc_widths) == PPC_GDB_NREGS, "a width per register");
 
 static ppc_cpu_t *cpu_of_gdb(const emu_cpu_t *cpu)
 {
@@ -58,6 +75,9 @@ static uint64_t ppc_gdb_reg_get(const emu_cpu_t *cpu, unsigned n)
     if (n < 32u) {
         return c->r[n];
     }
+    if (n >= PPC_GDB_EVH && n < PPC_GDB_EVH + 32u) {
+        return c->gprh[n - PPC_GDB_EVH];
+    }
     switch (n) {
     case PPC_GDB_PC:
         return c->pc;
@@ -71,6 +91,8 @@ static uint64_t ppc_gdb_reg_get(const emu_cpu_t *cpu, unsigned n)
         return c->ctr;
     case PPC_GDB_XER:
         return c->xer;
+    case PPC_GDB_ACC:
+        return c->acc;
     case PPC_GDB_SPEFSCR:
         return c->spefscr;
     default:
@@ -80,11 +102,19 @@ static uint64_t ppc_gdb_reg_get(const emu_cpu_t *cpu, unsigned n)
 
 static void ppc_gdb_reg_set(emu_cpu_t *cpu, unsigned n, uint64_t v64)
 {
-    const uint32_t v = (uint32_t)v64; /* every register here is 32 bits */
+    const uint32_t v = (uint32_t)v64; /* every register but acc is 32 bits */
     ppc_cpu_t *c = cpu_of_gdb(cpu);
 
     if (n < 32u) {
         c->r[n] = v;
+        return;
+    }
+    if (n >= PPC_GDB_EVH && n < PPC_GDB_EVH + 32u) {
+        c->gprh[n - PPC_GDB_EVH] = v;
+        return;
+    }
+    if (n == PPC_GDB_ACC) {
+        c->acc = v64;
         return;
     }
     switch (n) {
@@ -189,14 +219,48 @@ static const char k_ppc_xml[] =
     "<reg name=\"ctr\" bitsize=\"32\" type=\"uint32\"/>"
     "<reg name=\"xer\" bitsize=\"32\" type=\"uint32\"/>"
     "</feature>"
-    "<feature name=\"org.rv32cortexm.power.efpu2\">"
-    "<reg name=\"spefscr\" bitsize=\"32\" type=\"uint32\" group=\"float\"/>"
+    "<feature name=\"org.gnu.gdb.power.spe\">"
+    "<reg name=\"ev0h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev1h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev2h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev3h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev4h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev5h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev6h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev7h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev8h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev9h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev10h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev11h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev12h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev13h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev14h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev15h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev16h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev17h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev18h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev19h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev20h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev21h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev22h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev23h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev24h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev25h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev26h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev27h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev28h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev29h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev30h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"ev31h\" bitsize=\"32\" type=\"uint32\"/>"
+    "<reg name=\"acc\" bitsize=\"64\" type=\"uint64\"/>"
+    "<reg name=\"spefscr\" bitsize=\"32\" type=\"uint32\"/>"
     "</feature>"
     "</target>";
 
 static const emu_gdb_target_t k_ppc_gdb_target = {
     .nregs = PPC_GDB_NREGS,
     .reg_bytes = 4u,
+    .reg_width = k_ppc_widths,
     .pc_regno = PPC_GDB_PC, /* not the last: msr..xer follow it */
     .reg_get = ppc_gdb_reg_get,
     .reg_set = ppc_gdb_reg_set,

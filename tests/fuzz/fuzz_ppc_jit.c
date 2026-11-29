@@ -242,7 +242,11 @@ static void build_core(side_t *sd, unsigned k)
 
     for (uint32_t i = 0; i < PPC_NGPR; i++) {
         c->r[i] = REG_BASE + i * 32u;
+        /* The SPE's upper halves, distinct from each other and from the
+         * lower ones, so a word that reads one reads something. */
+        c->gprh[i] = 0x5A000000u | (i * 0x01010101u);
     }
+    c->acc = 0x0123456789ABCDEFull;
     c->lr = LR_INIT;
     c->ctr = 16u;
     c->ivpr = TRAP_BASE;
@@ -346,7 +350,9 @@ static void compare_core(unsigned k)
 
     for (unsigned i = 0; i < PPC_NGPR; i++) {
         SAME_AT(r, i);
+        SAME_AT(gprh, i);
     }
+    SAME(acc);
     SAME(pc);
     for (unsigned i = 0; i < 8u; i++) {
         SAME_AT(crf, i); /* CR's fields, one word each */

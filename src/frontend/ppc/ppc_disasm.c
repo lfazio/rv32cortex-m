@@ -236,6 +236,15 @@ size_t ppc_disasm_mode(char *buf, size_t buflen, uint32_t pc, uint32_t insn,
     case PPC_F_CT_A_B:
         put(o, " %u,r%u,r%u", d.rd, d.ra, d.rb);
         break;
+    case PPC_F_D_B_UI:
+        put(o, " r%u,r%u,%u", d.rd, d.rb, (unsigned)d.ui);
+        break;
+    case PPC_F_D_UI_B:
+        put(o, " r%u,%u,r%u", d.rd, (unsigned)d.ui, d.rb);
+        break;
+    case PPC_F_EVSEL:
+        put(o, " r%u,r%u,r%u,cr%u", d.rd, d.ra, d.rb, d.crf);
+        break;
     default:
         break;
     }

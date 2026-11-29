@@ -155,7 +155,9 @@ static EMU_ALWAYS_INLINE uint32_t ppc_se_sd4(uint16_t w, uint32_t size)
     X(EFSCFUI) X(EFSCFSI) X(EFSCFUF) X(EFSCFSF) X(EFSCFH)                      \
     X(EFSCTUI) X(EFSCTSI) X(EFSCTUF) X(EFSCTSF) X(EFSCTUIZ) X(EFSCTSIZ)        \
     X(EFSCTH)                                                                  \
-    /* SPE and the vector half of the EFPU, which this model does not have */  \
+    /* the SPE APU, version 1.1: ppc_spe.c, one entry for all of them */      \
+    X(EV)                                                                      \
+    /* the vector half of the EFPU, which this model does not have yet */     \
     X(SPE)
 
 typedef enum {
@@ -213,6 +215,9 @@ enum {
     PPC_F_E,          /* wrteei E                   */
     PPC_F_MO,         /* mbar MO                    */
     PPC_F_CT_A_B,     /* CT, rA, rB                 */
+    PPC_F_D_B_UI,     /* rD, rB, uimm: evaddiw      */
+    PPC_F_D_UI_B,     /* rD, uimm, rB: evsubifw     */
+    PPC_F_EVSEL,      /* rD, rA, rB, crfS           */
     PPC_F_RAW         /* .long: the decoder does not know it */
 };
 
@@ -546,6 +551,180 @@ enum {
     X(EFSCTUIZ, "efsctuiz", EFSCTUIZ, D_B)                                     \
     X(EFSCTSIZ, "efsctsiz", EFSCTSIZ, D_B)                                     \
     X(EFSCTH, "efscth", EFSCTH, D_B)                                           \
+    /* the SPE APU 1.1, chapter 6, in the manual's order                  */  \
+    X(BRINC, "brinc", EV, D_A_B)                                              \
+    X(EVABS, "evabs", EV, D_A)                                                \
+    X(EVADDIW, "evaddiw", EV, D_B_UI)                                         \
+    X(EVADDW, "evaddw", EV, D_A_B)                                            \
+    X(EVAND, "evand", EV, D_A_B)                                              \
+    X(EVANDC, "evandc", EV, D_A_B)                                            \
+    X(EVCMPEQ, "evcmpeq", EV, CRF_A_B)                                        \
+    X(EVCMPGTS, "evcmpgts", EV, CRF_A_B)                                      \
+    X(EVCMPGTU, "evcmpgtu", EV, CRF_A_B)                                      \
+    X(EVCMPLTS, "evcmplts", EV, CRF_A_B)                                      \
+    X(EVCMPLTU, "evcmpltu", EV, CRF_A_B)                                      \
+    X(EVCNTLSW, "evcntlsw", EV, D_A)                                          \
+    X(EVCNTLZW, "evcntlzw", EV, D_A)                                          \
+    X(EVDIVWS, "evdivws", EV, D_A_B)                                          \
+    X(EVDIVWU, "evdivwu", EV, D_A_B)                                          \
+    X(EVEQV, "eveqv", EV, D_A_B)                                              \
+    X(EVEXTSB, "evextsb", EV, D_A)                                            \
+    X(EVEXTSH, "evextsh", EV, D_A)                                            \
+    X(EVMERGEHI, "evmergehi", EV, D_A_B)                                      \
+    X(EVMERGEHILO, "evmergehilo", EV, D_A_B)                                  \
+    X(EVMERGELO, "evmergelo", EV, D_A_B)                                      \
+    X(EVMERGELOHI, "evmergelohi", EV, D_A_B)                                  \
+    X(EVNAND, "evnand", EV, D_A_B)                                            \
+    X(EVNEG, "evneg", EV, D_A)                                                \
+    X(EVNOR, "evnor", EV, D_A_B)                                              \
+    X(EVOR, "evor", EV, D_A_B)                                                \
+    X(EVORC, "evorc", EV, D_A_B)                                              \
+    X(EVRLW, "evrlw", EV, D_A_B)                                              \
+    X(EVRLWI, "evrlwi", EV, D_A_UI)                                           \
+    X(EVRNDW, "evrndw", EV, D_A)                                              \
+    X(EVSEL, "evsel", EV, EVSEL)                                              \
+    X(EVSLW, "evslw", EV, D_A_B)                                              \
+    X(EVSLWI, "evslwi", EV, D_A_UI)                                           \
+    X(EVSPLATFI, "evsplatfi", EV, D_SI)                                       \
+    X(EVSPLATI, "evsplati", EV, D_SI)                                         \
+    X(EVSRWIS, "evsrwis", EV, D_A_UI)                                         \
+    X(EVSRWIU, "evsrwiu", EV, D_A_UI)                                         \
+    X(EVSRWS, "evsrws", EV, D_A_B)                                            \
+    X(EVSRWU, "evsrwu", EV, D_A_B)                                            \
+    X(EVSUBFW, "evsubfw", EV, D_A_B)                                          \
+    X(EVSUBIFW, "evsubifw", EV, D_UI_B)                                       \
+    X(EVXOR, "evxor", EV, D_A_B)                                              \
+    X(EVMHEGSMFAA, "evmhegsmfaa", EV, D_A_B)                                  \
+    X(EVMHEGSMFAN, "evmhegsmfan", EV, D_A_B)                                  \
+    X(EVMHEGSMIAA, "evmhegsmiaa", EV, D_A_B)                                  \
+    X(EVMHEGSMIAN, "evmhegsmian", EV, D_A_B)                                  \
+    X(EVMHEGUMIAA, "evmhegumiaa", EV, D_A_B)                                  \
+    X(EVMHEGUMIAN, "evmhegumian", EV, D_A_B)                                  \
+    X(EVMHESMF, "evmhesmf", EV, D_A_B)                                        \
+    X(EVMHESMFA, "evmhesmfa", EV, D_A_B)                                      \
+    X(EVMHESMFAAW, "evmhesmfaaw", EV, D_A_B)                                  \
+    X(EVMHESMFANW, "evmhesmfanw", EV, D_A_B)                                  \
+    X(EVMHESMI, "evmhesmi", EV, D_A_B)                                        \
+    X(EVMHESMIA, "evmhesmia", EV, D_A_B)                                      \
+    X(EVMHESMIAAW, "evmhesmiaaw", EV, D_A_B)                                  \
+    X(EVMHESMIANW, "evmhesmianw", EV, D_A_B)                                  \
+    X(EVMHESSF, "evmhessf", EV, D_A_B)                                        \
+    X(EVMHESSFA, "evmhessfa", EV, D_A_B)                                      \
+    X(EVMHESSFAAW, "evmhessfaaw", EV, D_A_B)                                  \
+    X(EVMHESSFANW, "evmhessfanw", EV, D_A_B)                                  \
+    X(EVMHESSIAAW, "evmhessiaaw", EV, D_A_B)                                  \
+    X(EVMHESSIANW, "evmhessianw", EV, D_A_B)                                  \
+    X(EVMHEUMI, "evmheumi", EV, D_A_B)                                        \
+    X(EVMHEUMIA, "evmheumia", EV, D_A_B)                                      \
+    X(EVMHEUMIAAW, "evmheumiaaw", EV, D_A_B)                                  \
+    X(EVMHEUMIANW, "evmheumianw", EV, D_A_B)                                  \
+    X(EVMHEUSIAAW, "evmheusiaaw", EV, D_A_B)                                  \
+    X(EVMHEUSIANW, "evmheusianw", EV, D_A_B)                                  \
+    X(EVMHOGSMFAA, "evmhogsmfaa", EV, D_A_B)                                  \
+    X(EVMHOGSMFAN, "evmhogsmfan", EV, D_A_B)                                  \
+    X(EVMHOGSMIAA, "evmhogsmiaa", EV, D_A_B)                                  \
+    X(EVMHOGSMIAN, "evmhogsmian", EV, D_A_B)                                  \
+    X(EVMHOGUMIAA, "evmhogumiaa", EV, D_A_B)                                  \
+    X(EVMHOGUMIAN, "evmhogumian", EV, D_A_B)                                  \
+    X(EVMHOSMF, "evmhosmf", EV, D_A_B)                                        \
+    X(EVMHOSMFA, "evmhosmfa", EV, D_A_B)                                      \
+    X(EVMHOSMFAAW, "evmhosmfaaw", EV, D_A_B)                                  \
+    X(EVMHOSMFANW, "evmhosmfanw", EV, D_A_B)                                  \
+    X(EVMHOSMI, "evmhosmi", EV, D_A_B)                                        \
+    X(EVMHOSMIA, "evmhosmia", EV, D_A_B)                                      \
+    X(EVMHOSMIAAW, "evmhosmiaaw", EV, D_A_B)                                  \
+    X(EVMHOSMIANW, "evmhosmianw", EV, D_A_B)                                  \
+    X(EVMHOSSF, "evmhossf", EV, D_A_B)                                        \
+    X(EVMHOSSFA, "evmhossfa", EV, D_A_B)                                      \
+    X(EVMHOSSFAAW, "evmhossfaaw", EV, D_A_B)                                  \
+    X(EVMHOSSFANW, "evmhossfanw", EV, D_A_B)                                  \
+    X(EVMHOSSIAAW, "evmhossiaaw", EV, D_A_B)                                  \
+    X(EVMHOSSIANW, "evmhossianw", EV, D_A_B)                                  \
+    X(EVMHOUMI, "evmhoumi", EV, D_A_B)                                        \
+    X(EVMHOUMIA, "evmhoumia", EV, D_A_B)                                      \
+    X(EVMHOUMIAAW, "evmhoumiaaw", EV, D_A_B)                                  \
+    X(EVMHOUMIANW, "evmhoumianw", EV, D_A_B)                                  \
+    X(EVMHOUSIAAW, "evmhousiaaw", EV, D_A_B)                                  \
+    X(EVMHOUSIANW, "evmhousianw", EV, D_A_B)                                  \
+    X(EVMWHSMF, "evmwhsmf", EV, D_A_B)                                        \
+    X(EVMWHSMFA, "evmwhsmfa", EV, D_A_B)                                      \
+    X(EVMWHSMI, "evmwhsmi", EV, D_A_B)                                        \
+    X(EVMWHSMIA, "evmwhsmia", EV, D_A_B)                                      \
+    X(EVMWHSSF, "evmwhssf", EV, D_A_B)                                        \
+    X(EVMWHSSFA, "evmwhssfa", EV, D_A_B)                                      \
+    X(EVMWHUMI, "evmwhumi", EV, D_A_B)                                        \
+    X(EVMWHUMIA, "evmwhumia", EV, D_A_B)                                      \
+    X(EVMWLSMIAAW, "evmwlsmiaaw", EV, D_A_B)                                  \
+    X(EVMWLSMIANW, "evmwlsmianw", EV, D_A_B)                                  \
+    X(EVMWLSSIAAW, "evmwlssiaaw", EV, D_A_B)                                  \
+    X(EVMWLSSIANW, "evmwlssianw", EV, D_A_B)                                  \
+    X(EVMWLUMI, "evmwlumi", EV, D_A_B)                                        \
+    X(EVMWLUMIA, "evmwlumia", EV, D_A_B)                                      \
+    X(EVMWLUMIAAW, "evmwlumiaaw", EV, D_A_B)                                  \
+    X(EVMWLUMIANW, "evmwlumianw", EV, D_A_B)                                  \
+    X(EVMWLUSIAAW, "evmwlusiaaw", EV, D_A_B)                                  \
+    X(EVMWLUSIANW, "evmwlusianw", EV, D_A_B)                                  \
+    X(EVMWSMF, "evmwsmf", EV, D_A_B)                                          \
+    X(EVMWSMFA, "evmwsmfa", EV, D_A_B)                                        \
+    X(EVMWSMFAA, "evmwsmfaa", EV, D_A_B)                                      \
+    X(EVMWSMFAN, "evmwsmfan", EV, D_A_B)                                      \
+    X(EVMWSMI, "evmwsmi", EV, D_A_B)                                          \
+    X(EVMWSMIA, "evmwsmia", EV, D_A_B)                                        \
+    X(EVMWSMIAA, "evmwsmiaa", EV, D_A_B)                                      \
+    X(EVMWSMIAN, "evmwsmian", EV, D_A_B)                                      \
+    X(EVMWSSF, "evmwssf", EV, D_A_B)                                          \
+    X(EVMWSSFA, "evmwssfa", EV, D_A_B)                                        \
+    X(EVMWSSFAA, "evmwssfaa", EV, D_A_B)                                      \
+    X(EVMWSSFAN, "evmwssfan", EV, D_A_B)                                      \
+    X(EVMWUMI, "evmwumi", EV, D_A_B)                                          \
+    X(EVMWUMIA, "evmwumia", EV, D_A_B)                                        \
+    X(EVMWUMIAA, "evmwumiaa", EV, D_A_B)                                      \
+    X(EVMWUMIAN, "evmwumian", EV, D_A_B)                                      \
+    X(EVADDSMIAAW, "evaddsmiaaw", EV, D_A)                                    \
+    X(EVADDSSIAAW, "evaddssiaaw", EV, D_A)                                    \
+    X(EVADDUMIAAW, "evaddumiaaw", EV, D_A)                                    \
+    X(EVADDUSIAAW, "evaddusiaaw", EV, D_A)                                    \
+    X(EVSUBFSMIAAW, "evsubfsmiaaw", EV, D_A)                                  \
+    X(EVSUBFSSIAAW, "evsubfssiaaw", EV, D_A)                                  \
+    X(EVSUBFUMIAAW, "evsubfumiaaw", EV, D_A)                                  \
+    X(EVSUBFUSIAAW, "evsubfusiaaw", EV, D_A)                                  \
+    X(EVMRA, "evmra", EV, D_A)                                                \
+    X(EVLDD, "evldd", EV, D_MEM)                                              \
+    X(EVLDDX, "evlddx", EV, D_A_B)                                            \
+    X(EVLDW, "evldw", EV, D_MEM)                                              \
+    X(EVLDWX, "evldwx", EV, D_A_B)                                            \
+    X(EVLDH, "evldh", EV, D_MEM)                                              \
+    X(EVLDHX, "evldhx", EV, D_A_B)                                            \
+    X(EVLWHE, "evlwhe", EV, D_MEM)                                            \
+    X(EVLWHEX, "evlwhex", EV, D_A_B)                                          \
+    X(EVLWHOU, "evlwhou", EV, D_MEM)                                          \
+    X(EVLWHOUX, "evlwhoux", EV, D_A_B)                                        \
+    X(EVLWHOS, "evlwhos", EV, D_MEM)                                          \
+    X(EVLWHOSX, "evlwhosx", EV, D_A_B)                                        \
+    X(EVLWWSPLAT, "evlwwsplat", EV, D_MEM)                                    \
+    X(EVLWWSPLATX, "evlwwsplatx", EV, D_A_B)                                  \
+    X(EVLWHSPLAT, "evlwhsplat", EV, D_MEM)                                    \
+    X(EVLWHSPLATX, "evlwhsplatx", EV, D_A_B)                                  \
+    X(EVLHHESPLAT, "evlhhesplat", EV, D_MEM)                                  \
+    X(EVLHHESPLATX, "evlhhesplatx", EV, D_A_B)                                \
+    X(EVLHHOUSPLAT, "evlhhousplat", EV, D_MEM)                                \
+    X(EVLHHOUSPLATX, "evlhhousplatx", EV, D_A_B)                              \
+    X(EVLHHOSSPLAT, "evlhhossplat", EV, D_MEM)                                \
+    X(EVLHHOSSPLATX, "evlhhossplatx", EV, D_A_B)                              \
+    X(EVSTDD, "evstdd", EV, D_MEM)                                            \
+    X(EVSTDDX, "evstddx", EV, D_A_B)                                          \
+    X(EVSTDW, "evstdw", EV, D_MEM)                                            \
+    X(EVSTDWX, "evstdwx", EV, D_A_B)                                          \
+    X(EVSTDH, "evstdh", EV, D_MEM)                                            \
+    X(EVSTDHX, "evstdhx", EV, D_A_B)                                          \
+    X(EVSTWWE, "evstwwe", EV, D_MEM)                                          \
+    X(EVSTWWEX, "evstwwex", EV, D_A_B)                                        \
+    X(EVSTWWO, "evstwwo", EV, D_MEM)                                          \
+    X(EVSTWWOX, "evstwwox", EV, D_A_B)                                        \
+    X(EVSTWHE, "evstwhe", EV, D_MEM)                                          \
+    X(EVSTWHEX, "evstwhex", EV, D_A_B)                                        \
+    X(EVSTWHO, "evstwho", EV, D_MEM)                                          \
+    X(EVSTWHOX, "evstwhox", EV, D_A_B)                                        \
     X(SPE, "spe", SPE, RAW)
 
 typedef enum {

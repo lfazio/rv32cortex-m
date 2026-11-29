@@ -231,25 +231,31 @@ From the last measurements in [linux.md](linux.md).
 
 ## PowerPC
 
-- [ ] **SPE, the Signal Processing Engine** -- the e200's SIMD: each
-      64-bit GPR as two 32-bit lanes (`ev*`: arithmetic, logic, shifts,
-      merges, 64-bit loads and stores such as `evldd`/`evstdd`, the
-      fixed-point multiply-accumulates into the 64-bit ACC with
-      saturation and overflow in SPEFSCR), and the EFPU's vector half
-      (`evfs*`). Today `ev*` raises SPE-unavailable while MSR[SPE] is
-      clear and illegal-instruction once it is set
-      ([frontend/ppc.md](frontend/ppc.md)). The definitions are here:
-      the e200z759n3 manual this frontend follows has SPE 1.1 in its
-      chapter 6, about 170 instructions a page each, and `evfs*` in
-      chapter 5. (The MPC5675K's e200z760n3 has SPE2.1, a superset its
-      own manual, `docs/ppc/e200z760RM.pdf`, gives only as one-line
-      tables: the 1.1 subset first.) It needs the upper halves and ACC
-      in the core state and in gdb's register set, the `ev` opcode space
-      checked against binutils (`-mspe`), the interpreter, the JIT (two
-      32-bit operations a lane pair, the M7's DSP where it fits, MVE on
-      the N6), and a guest using clang's SPE intrinsics against a
-      reference -- no compiler here emits SPE on its own (GCC dropped it
-      in 9; clang only for its vector types).
+- [ ] **The EFPU's vector half** (`evfs*`, chapter 5.3.5 of the
+      e200z759n3 manual, an instruction a page): the SPE's upper halves
+      exist now (`ppc_spe.c`), so it is SoftFloat on each lane and
+      SPEFSCR's H bits, held to `efpu.py` lane by lane. Today it raises
+      SPE-unavailable while MSR[SPE] is clear and illegal-instruction
+      once it is set ([frontend/ppc.md](frontend/ppc.md)).
+- [ ] **SPE under the JIT**: every `ev*` is the step helper's, the
+      interpreter's code inside the block. Lowering the common ones --
+      two 32-bit operations a lane pair, the M7's DSP for the halfword
+      multiplies and saturation, MVE on the N6 -- needs the upper halves
+      in the IR's register file first, and a guest that uses them to
+      say which are worth it: no compiler here emits SPE on its own (GCC
+      dropped it in 9; clang only through its vector types and
+      intrinsics), so that guest is clang's intrinsics against
+      `spe.py`'s model.
+- [ ] **Measure the SPE's cost on the F746**: one more `case` in
+      `ppc_exec`'s switch, `ppc_spe_exec` out of line in flash, and 136
+      bytes of `.bss` a core in front of the JIT buffer. PowerPC CoreMark
+      interpreted and under the JIT, against 4ef7412, moving `.bss` to
+      see whether a difference follows the layout.
+- [ ] **SPE2.1**, the MPC5675K's e200z760n3 version (byte and
+      doubleword elements, ~530 mnemonics): its manual,
+      `docs/ppc/e200z760RM.pdf`, lists it only as one-line tables; the
+      definitions are NXP's SPE2 Programming Interface Manual, which is
+      not here.
 - [ ] **Anything to compare it with.** No e200 is attached and no
       other emulator is consulted, so a shared misreading of the manual
       is invisible to every check there is. The only second document,

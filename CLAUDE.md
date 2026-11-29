@@ -232,7 +232,9 @@ Each has cost more than one session, and every one recurred.
   are tested only by running an address twice under different state --
   loop first, then call.
 - **Random operands miss relations**: equal operands, `INT_MIN / -1`,
-  zero divisors -- and ties: a clip's rounding shows only on small values
+  zero divisors -- named in `cases.py`'s docstring and still missing
+  from `spe.py`, built on it, until three of 46 mutants survived -- and
+  ties: a clip's rounding shows only on small values
   at an exact half, which no fuzz-ir input reached; `vecround.c` builds
   them. Mutation testing finds the class; put the relation in.
 - **A check named for a bug starts from the value the bug destroys**, and

@@ -149,6 +149,16 @@ one_frontend_in() {
         echo "maint flush register-cache"
         echo "printf \"REG_READBACK %x\\n\", \$$reg"
         echo "set \$$reg = \$saved"
+        if [ "$name" = ppc ]; then
+            # gdb's own ev3, made from r3 and the SPE feature's ev3h:
+            # written whole, its halves must land where gdb reads them.
+            echo 'printf "EV_SIZE %d\n", sizeof($ev3)'
+            echo 'set $sev = $ev3.uint64'
+            echo 'set $ev3.uint64 = 0x1122334455667788'
+            echo "maint flush register-cache"
+            echo 'printf "EV_SPLIT %x %x\n", $r3, $ev3.v2_int32[0]'
+            echo 'set $ev3.uint64 = $sev'
+        fi
         echo 'set $before = $pc'
         echo 'x/2i $pc'
         echo 'set $next = $_'
@@ -192,6 +202,11 @@ one_frontend_in() {
     [ -n "$sent" ] && sent=$((16#$sent))
     expect_eq "stop reply names pc" "$sent" "$pc_rmt"
     expect_eq "\$$reg written" "$(field REG_READBACK 1 "$log")" "12345678"
+    if [ "$name" = ppc ]; then
+        expect_eq "\$ev3 is 64 bits" "$(field EV_SIZE 1 "$log")" "8"
+        expect_eq "\$ev3 low is r3" "$(field EV_SPLIT 1 "$log")" "55667788"
+        expect_eq "\$ev3 high is ev3h" "$(field EV_SPLIT 2 "$log")" "11223344"
+    fi
     expect_ne "stepi moves the pc" "$(field STEP 1 "$log")" \
               "$(field STEP 2 "$log")"
     if [ -n "$brk" ]; then
@@ -213,7 +228,7 @@ one_frontend_in() {
     if [ "$bad" -ne 0 ]; then
         failed=$((failed + 1))
         echo "    gdb said:"
-        grep -vE '^(ATTACH_PC|AT_BREAK|AHEAD|LAST_|REG_|STEP|MEM_)' "$log" |
+        grep -vE '^(ATTACH_PC|AT_BREAK|AHEAD|LAST_|REG_|STEP|MEM_|EV_)' "$log" |
             head -n 12 | sed 's/^/      /'
         echo "    the runner said:"
         grep -vE '^\s*$' "$emulog" | head -n 8 | sed 's/^/      /'

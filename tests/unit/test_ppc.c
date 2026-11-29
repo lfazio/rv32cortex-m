@@ -967,8 +967,10 @@ static void test_e_i16_and_rotate(void)
 }
 
 /*
- * SPEFSCR through gdb: after the core feature, at its own number, and
- * written as mtspr would write it.
+ * The SPE through gdb: its feature after the core one -- ev0h..ev31h at
+ * 38..69, acc at 70 and the packet's only eight-byte register, spefscr
+ * at 71, written as mtspr would write it -- and a `g` packet that fits
+ * the stub's buffer, which truncates in silence past it.
  */
 const emu_gdb_target_t *ppc_gdb_target(void);
 
@@ -977,6 +979,7 @@ static void test_gdb_spefscr(void)
     const uint16_t prog[] = {0x4400u};
     emu_run_reason_t why;
     uint32_t retired = 0;
+    unsigned bytes = 0u;
 
     if (!load_and_run_vle(prog, 1u, 1u, &why, &retired)) {
         CHECK(false);
@@ -985,14 +988,33 @@ static void test_gdb_spefscr(void)
     const emu_gdb_target_t *const t = ppc_gdb_target();
     ppc_cpu_t *const c = ppc_core();
 
-    CHECK_EQ(t->nregs, 39u);
-    CHECK(strstr(t->target_xml, "spefscr") != NULL);
-    /* Not gdb's SPE feature, whose acc and upper halves are not here. */
-    CHECK(strstr(t->target_xml, "org.gnu.gdb.power.spe") == NULL);
+    CHECK_EQ(t->nregs, 72u);
+    CHECK(strstr(t->target_xml, "org.gnu.gdb.power.spe") != NULL);
+    CHECK(strstr(t->target_xml, "\"ev31h\"") != NULL);
+    CHECK(t->reg_width != NULL);
+    for (unsigned r = 0; r < t->nregs; r++) {
+        bytes += t->reg_width[r];
+        CHECK_EQ(t->reg_width[r], (r == 70u) ? 8u : 4u);
+    }
+    CHECK(2u * bytes < EMU_GDB_MAX_PACKET);
+
     c->spefscr = 0x00000040u;
-    CHECK_EQ64(t->reg_get(g_core.cpu, 38u), 0x40u);
-    t->reg_set(g_core.cpu, 38u, 0xFFFFFFFFu);
+    CHECK_EQ64(t->reg_get(g_core.cpu, 71u), 0x40u);
+    t->reg_set(g_core.cpu, 71u, 0xFFFFFFFFu);
     CHECK_EQ(c->spefscr, PPC_SPEFSCR_IMPL);
+
+    c->gprh[0] = 0x01234567u;
+    c->gprh[31] = 0x89ABCDEFu;
+    c->r[31] = 0x55555555u;
+    CHECK_EQ64(t->reg_get(g_core.cpu, 38u), 0x01234567u);
+    CHECK_EQ64(t->reg_get(g_core.cpu, 69u), 0x89ABCDEFu);
+    t->reg_set(g_core.cpu, 69u, 0xFEEDFACEu);
+    CHECK_EQ(c->gprh[31], 0xFEEDFACEu);
+    CHECK_EQ(c->r[31], 0x55555555u); /* the lower half is r31's */
+
+    t->reg_set(g_core.cpu, 70u, 0x8000000000000001ull);
+    CHECK_EQ64(c->acc, 0x8000000000000001ull);
+    CHECK_EQ64(t->reg_get(g_core.cpu, 70u), 0x8000000000000001ull);
 }
 
 /*
@@ -1029,8 +1051,259 @@ static void test_decode_clears_everything(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* SPE                                                                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The SPE's interrupts and refusals: what tests/ppc-check/spe.py cannot
+ * ask, since its cases stop at the first interrupt. The arithmetic is
+ * spe.py's -- every instruction against a model written from the pages'
+ * RTL, in four builds.
+ *
+ * Each program starts with a nop, run alone, so the state a case needs
+ * is set before the next word runs; the handler address is one no case
+ * reaches, and each run stops at the instruction that raised.
+ */
+#define SPE_HANDLER 0xF00u
+
+static ppc_cpu_t *spe_start(const uint32_t *prog, unsigned n, bool spe)
+{
+    emu_run_reason_t why;
+    uint32_t retired = 0;
+    ppc_cpu_t *c;
+
+    if (!load_and_run(prog, n, 1u, &why, &retired)) {
+        CHECK(false);
+        return NULL;
+    }
+    c = ppc_core();
+    c->msr = spe ? (c->msr | PPC_MSR_SPE) : (c->msr & ~PPC_MSR_SPE);
+    c->ivpr = EMU_GUEST_RAM_BASE & 0xFFFF0000u;
+    c->ivor[PPC_IVOR_ALIGNMENT] = (EMU_GUEST_RAM_BASE & 0xFFFFu) + SPE_HANDLER;
+    c->ivor[PPC_IVOR_DATA_STORAGE] = (EMU_GUEST_RAM_BASE & 0xFFFFu) + SPE_HANDLER;
+    c->ivor[PPC_IVOR_PROGRAM] = (EMU_GUEST_RAM_BASE & 0xFFFFu) + SPE_HANDLER;
+    c->ivor[PPC_IVOR_SPE_UNAVAIL] = (EMU_GUEST_RAM_BASE & 0xFFFFu) + SPE_HANDLER;
+    c->esr = 0u;
+    c->dear = 0u;
+    return c;
+}
+
+static void spe_step(ppc_cpu_t *c, uint32_t at)
+{
+    uint32_t retired = 0;
+
+    c->pc = EMU_GUEST_RAM_BASE + at;
+    (void)emu_core_run(&g_core, 1u, &retired);
+}
+
+/* Where the run went: the handler, with SRR0 at the instruction. */
+static bool spe_trapped(const ppc_cpu_t *c, uint32_t at)
+{
+    return c->pc == EMU_GUEST_RAM_BASE + SPE_HANDLER && c->srr0 == EMU_GUEST_RAM_BASE + at;
+}
+
+/*
+ * MSR[SPE] clear: SPE-unavailable, ESR[SPE], the instruction suppressed
+ * -- for everything but brinc, which runs (6.2.4). brinc's answers are
+ * worked by hand on a three-bit index: 3 (011) reversed is 6, plus one
+ * 7, reversed 7; 1 goes to 5; 7 carries out of the mask to 0. rA's bits
+ * above the mask stay, and the upper half is not written.
+ */
+static void test_spe_unavailable(void)
+{
+    static const uint32_t prog[] = {
+        0x60000000u, /* nop                */
+        0x10642A00u, /* evaddw r3,r4,r5    */
+        0x10C7420Fu, /* brinc  r6,r7,r8    */
+    };
+    static const struct {
+        uint32_t a, want;
+    } k[] = {
+        {0x12340003u, 0x12340007u},
+        {0x12340001u, 0x12340005u},
+        {0x12340007u, 0x12340000u},
+    };
+    ppc_cpu_t *c = spe_start(prog, 3u, false);
+
+    if (c == NULL) {
+        return;
+    }
+    c->gprh[3] = 0x11111111u;
+    c->r[3] = 0x22222222u;
+    c->gprh[4] = 1u;
+    c->r[4] = 2u;
+    c->gprh[5] = 3u;
+    c->r[5] = 4u;
+    spe_step(c, 4u);
+    CHECK(spe_trapped(c, 4u));
+    CHECK_EQ(c->esr, PPC_ESR_SPE);
+    CHECK_EQ(c->gprh[3], 0x11111111u); /* suppressed */
+    CHECK_EQ(c->r[3], 0x22222222u);
+
+    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        c->msr &= ~PPC_MSR_SPE;
+        c->gprh[6] = 0xA5A5A5A5u;
+        c->r[7] = k[i].a;
+        c->r[8] = 7u; /* eight byte-sized samples */
+        spe_step(c, 8u);
+        CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + 12u); /* it ran */
+        CHECK_EQ(c->r[6], k[i].want);
+        CHECK_EQ(c->gprh[6], 0xA5A5A5A5u);
+    }
+}
+
+/*
+ * Not properly aligned is an alignment interrupt (7.7.6) with ESR[SPE],
+ * [ST] for a store, and DEAR at the address; aligned to less than the
+ * access is not aligned. A word access at 4 mod 8 is.
+ */
+static void test_spe_alignment(void)
+{
+    static const uint32_t prog[] = {
+        0x60000000u, /* nop                   */
+        0x10640301u, /* evldd   r3,0(r4)      */
+        0x10640321u, /* evstdd  r3,0(r4)      */
+        0x10640311u, /* evlwhe  r3,0(r4)      */
+        0x10640309u, /* evlhhesplat r3,0(r4)  */
+        0x10640319u, /* evlwwsplat r3,0(r4)   */
+    };
+    static const struct {
+        uint32_t at, off;
+        bool trap, store;
+    } k[] = {
+        {4u, 0x804u, true, false},  /* evldd at 4 mod 8      */
+        {8u, 0x804u, true, true},   /* evstdd at 4 mod 8     */
+        {8u, 0x800u, false, true},  /* evstdd aligned        */
+        {12u, 0x802u, true, false}, /* evlwhe at 2 mod 4     */
+        {16u, 0x801u, true, false}, /* evlhhesplat odd       */
+        {16u, 0x802u, false, false},
+        {20u, 0x804u, false, false}, /* evlwwsplat at 4 mod 8 */
+    };
+    ppc_cpu_t *c = spe_start(prog, 6u, true);
+
+    if (c == NULL) {
+        return;
+    }
+    for (unsigned i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        c->msr |= PPC_MSR_SPE;
+        c->esr = 0u;
+        c->dear = 0u;
+        c->r[4] = EMU_GUEST_RAM_BASE + k[i].off;
+        c->gprh[3] = 0xCAFEF00Du;
+        c->r[3] = 0x12345678u;
+        spe_step(c, k[i].at);
+        if (k[i].trap) {
+            CHECK(spe_trapped(c, k[i].at));
+            CHECK_EQ(c->esr, PPC_ESR_SPE | (k[i].store ? PPC_ESR_ST : 0u));
+            CHECK_EQ(c->dear, EMU_GUEST_RAM_BASE + k[i].off);
+            CHECK_EQ(c->gprh[3], 0xCAFEF00Du);
+        } else {
+            CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + k[i].at + 4u);
+            CHECK_EQ(c->esr, 0u);
+        }
+    }
+}
+
+/*
+ * A doubleword whose second word the bus refuses: a region of twelve
+ * bytes, so an aligned doubleword at its eighth byte is half outside.
+ * The store is refused before its first word lands -- 7.7.3 suppresses
+ * the instruction -- with DEAR at the word refused; the load leaves rD
+ * as it was. evstdw is the same shape with two word elements.
+ */
+static uint8_t g_spe_tail[12];
+
+static void test_spe_refused_doubleword(void)
+{
+    static const uint32_t prog[] = {
+        0x60000000u, /* nop               */
+        0x10640321u, /* evstdd r3,0(r4)   */
+        0x10640323u, /* evstdw r3,0(r4)   */
+        0x10A40303u, /* evldw  r5,0(r4)   */
+    };
+    const uint32_t tail = EMU_GUEST_RAM_BASE + 0x2000u;
+    ppc_cpu_t *c = spe_start(prog, 4u, true);
+
+    if (c == NULL) {
+        return;
+    }
+    memset(g_spe_tail, 0x5A, sizeof(g_spe_tail));
+    CHECK(emu_bus_add_ram(&g_bus, "tail", tail, g_spe_tail, sizeof(g_spe_tail)));
+    for (uint32_t at = 4u; at <= 8u; at += 4u) {
+        c->msr |= PPC_MSR_SPE;
+        c->esr = 0u;
+        c->r[4] = tail + 8u;
+        c->gprh[3] = 0x01020304u;
+        c->r[3] = 0x05060708u;
+        spe_step(c, at);
+        CHECK(spe_trapped(c, at));
+        CHECK_EQ(c->esr, PPC_ESR_SPE | PPC_ESR_ST);
+        CHECK_EQ(c->dear, tail + 12u);
+        CHECK_EQ(g_spe_tail[8], 0x5Au); /* the first word never landed */
+        CHECK_EQ(g_spe_tail[11], 0x5Au);
+    }
+    /* Whole, it lands -- the same instruction a doubleword lower. The
+     * interrupts above cleared MSR[SPE] on entry. */
+    c->msr |= PPC_MSR_SPE;
+    c->r[4] = tail;
+    spe_step(c, 4u);
+    CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + 8u);
+    CHECK_EQ(g_spe_tail[0], 0x01u);
+    CHECK_EQ(g_spe_tail[7], 0x08u);
+
+    c->msr |= PPC_MSR_SPE;
+    c->esr = 0u;
+    c->r[4] = tail + 8u;
+    c->gprh[5] = 0x77777777u;
+    c->r[5] = 0x88888888u;
+    spe_step(c, 12u);
+    CHECK(spe_trapped(c, 12u));
+    CHECK_EQ(c->esr, PPC_ESR_SPE);
+    CHECK_EQ(c->gprh[5], 0x77777777u);
+    CHECK_EQ(c->r[5], 0x88888888u);
+}
+
+/*
+ * A non-zero field the diagram makes zero is an illegal instruction
+ * (3.16.4): evabs with rB = 1 is a program interrupt, ESR[PIL], with
+ * MSR[SPE] set -- and SPE-unavailable with it clear, as every SPE
+ * opcode is.
+ */
+static void test_spe_reserved_field(void)
+{
+    static const uint32_t prog[] = {
+        0x60000000u, /* nop                              */
+        0x10640A08u, /* evabs r3,r4 with rB = 1: reserved */
+        0x10640208u, /* evabs r3,r4                       */
+    };
+    ppc_insn_t d;
+    ppc_cpu_t *c = spe_start(prog, 3u, true);
+
+    if (c == NULL) {
+        return;
+    }
+    ppc_decode(prog[2], 4u, false, &d);
+    CHECK_EQ(d.id, PPC_M_EVABS);
+    ppc_decode(prog[1], 4u, false, &d);
+    CHECK_EQ(d.id, PPC_M_SPE);
+
+    spe_step(c, 4u);
+    CHECK(spe_trapped(c, 4u));
+    CHECK_EQ(c->esr, PPC_ESR_PIL);
+    c->msr &= ~PPC_MSR_SPE;
+    c->esr = 0u;
+    spe_step(c, 4u);
+    CHECK(spe_trapped(c, 4u));
+    CHECK_EQ(c->esr, PPC_ESR_SPE);
+}
+
 void test_ppc(void)
 {
+    test_spe_unavailable();
+    test_spe_alignment();
+    test_spe_refused_doubleword();
+    test_spe_reserved_field();
     test_gdb_spefscr();
     test_decode_clears_everything();
     test_vle_length();

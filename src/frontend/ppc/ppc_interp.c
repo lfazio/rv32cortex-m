@@ -1068,9 +1068,24 @@ bool ppc_exec(ppc_cpu_t *c, const I *d, uint32_t pc)
         }
         break;
     }
+    case PPC_S_EV:
+        /*
+         * The SPE APU (ppc_spe.c). Unavailable while MSR[SPE] is clear
+         * -- every instruction but brinc, "which does not affect the
+         * upper 32 bits of a GPR" (6.2.4).
+         */
+        if ((c->msr & PPC_MSR_SPE) == 0u && d->id != PPC_M_BRINC) {
+            ppc_cpu_raise(c, PPC_IVOR_SPE_UNAVAIL, pc, PPC_ESR_SPE);
+            return false;
+        }
+        if (!ppc_spe_exec(c, d, pc)) {
+            return false;
+        }
+        break;
     case PPC_S_SPE:
         /*
-         * The vector instructions, SPE's and the EFPU's. Unavailable
+         * The EFPU's vector instructions, and the SPE forms with a
+         * reserved field set. Unavailable
          * while MSR[SPE] is clear, as on the core; with it set this
          * model has no vector unit to run them on, and says so with an
          * illegal instruction rather than computing nothing.

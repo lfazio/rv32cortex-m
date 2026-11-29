@@ -313,6 +313,17 @@ typedef struct ppc_cpu {
     struct ppc_swt *swt;
     uint32_t soc_until;
     const char *reset_by;
+
+    /*
+     * The SPE's half of the register file (6.2): each GPR is 64 bits,
+     * the 32-bit Book E instructions "operate upon the lower half ...
+     * [and] do not affect the upper half" (6.2.3), so `r` above stays
+     * what every other path reads and the upper halves live here, read
+     * and written by ppc_spe.c alone -- and by gdb. `acc` is the
+     * accumulator (6.2.2), bits 0:31 in its high word.
+     */
+    uint32_t gprh[PPC_NGPR];
+    uint64_t acc;
 } ppc_cpu_t;
 
 /* The condition register as the architecture's one word: CR0 on top. */
@@ -590,6 +601,13 @@ void ppc_mmu_flash_invalidate(ppc_cpu_t *c); /* MMUCSR0[TLB1_FI] */
  * storage for a bus error or a permission, data TLB error for a miss.
  * DEAR is set either way, and the caller raises it with ESR.
  */
+/*
+ * One SPE instruction (ppc_spe.c), MSR[SPE] already checked. False when
+ * it raised: alignment, data storage or data TLB error, with ESR[SPE].
+ */
+struct ppc_insn;
+bool ppc_spe_exec(ppc_cpu_t *c, const struct ppc_insn *d, uint32_t pc);
+
 ppc_exc_t ppc_load(ppc_cpu_t *c, uint32_t addr, uint32_t size, bool sext,
                    uint32_t *out);
 ppc_exc_t ppc_store(ppc_cpu_t *c, uint32_t addr, uint32_t size, uint32_t val);

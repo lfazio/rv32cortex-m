@@ -1250,6 +1250,20 @@ if(EMU_GUEST_ARCH_PPC)
                              --seed 1 --count 3000
                              --out "${CMAKE_BINARY_DIR}/ppc-cases")
             set_tests_properties(ppc-model-interp-jit PROPERTIES LABELS fast)
+            #
+            # The SPE APU 1.1 the same way: every instruction against a
+            # model written from its page's RTL, in both encodings and
+            # through a little-endian page (tests/ppc-check/spe.py). The
+            # JIT runs SPE through its step helper, the interpreter's
+            # code, so its column checks the blocks around it.
+            #
+            add_test(NAME ppc-spe-model
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${CMAKE_SOURCE_DIR}/tests/ppc-check/spe.py"
+                             --emu $<TARGET_FILE:emu-host>
+                             --seed 1 --count 4000
+                             --out "${CMAKE_BINARY_DIR}/ppc-spe")
+            set_tests_properties(ppc-spe-model PROPERTIES LABELS fast)
         endif()
         if(TARGET guest-ppc-alu AND TARGET guest-ppc-coremark AND
            TARGET guest-ppc-crypto)

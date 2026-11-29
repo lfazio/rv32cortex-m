@@ -46,9 +46,10 @@
 
 #ifndef EMU_GDB_MAX_PACKET
 /*
- * Big enough for `g`/`G` on the widest target here (33 registers x 8 hex
- * digits = 264) with room for an `m` reply, and small enough that two of
- * them are not a meaningful share of guest RAM. gdb is told this via
+ * Big enough for `g`/`G` on the widest target here (PowerPC's, with the
+ * SPE: 72 registers, 292 bytes, 584 hex digits; test_gdb_spefscr holds
+ * it under this) with room for an `m` reply, and small enough that two
+ * of them are not a meaningful share of guest RAM. gdb is told this via
  * PacketSize in the qSupported reply, so it will not send more.
  */
 #define EMU_GDB_MAX_PACKET 1024u

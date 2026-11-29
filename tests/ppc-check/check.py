@@ -195,6 +195,44 @@ RESERVED_HERE = {
 }
 
 
+#
+# The SPE APU 1.1 (chapter 6). binutils names two of its instructions by
+# aliases with the operands swapped -- evsubw rD,rB,rA for evsubfw
+# rD,rA,rB, evsubiw rD,rB,UIMM for evsubifw rD,UIMM,rB -- and does not
+# look at the fields the manual's diagrams make zero: rB of the
+# one-operand forms ("0000 0"), bits 9:10 of the compares. 3.16.4 makes
+# those illegal, and the decoder leaves such a word as the placeholder.
+#
+SPE_ALIAS = {"evsubw": "evsubfw", "evsubiw": "evsubifw",
+             "evmr": "evor", "evnot": "evnor"}  # rA == rB
+#
+# SPE multiplies binutils has and the e200z759n3's chapter 6 does not:
+# 28 of binutils' 203 non-evfs SPE names, every one of chapter 6's 173 in
+# it (an exhaustive sweep of opcode 4's extended opcodes, 2026-11-29).
+# They decode as the placeholder, and run as it does.
+#
+SPE_NOT_HERE = {
+    "evmwhgsmfaa", "evmwhgsmfan", "evmwhgsmiaa", "evmwhgsmian",
+    "evmwhgssfaa", "evmwhgssfan", "evmwhgumiaa", "evmwhgumian",
+    "evmwhsmfaa", "evmwhsmfan", "evmwhsmiaa", "evmwhsmian", "evmwhssfaa",
+    "evmwhssfan", "evmwhssian", "evmwhssmaa", "evmwhumiaa", "evmwhumian",
+    "evmwhusiaa", "evmwhusian", "evmwlsmf", "evmwlsmfa", "evmwlsmfaaw",
+    "evmwlsmfanw", "evmwlssf", "evmwlssfa", "evmwlssfaaw", "evmwlssfanw",
+}
+SPE_RB_ZERO = {
+    "evabs", "evneg", "evextsb", "evextsh", "evrndw", "evcntlzw", "evcntlsw",
+    "evsplati", "evsplatfi", "evmra", "evaddsmiaaw", "evaddssiaaw",
+    "evaddumiaaw", "evaddusiaaw", "evsubfsmiaaw", "evsubfssiaaw",
+    "evsubfumiaaw", "evsubfusiaaw",
+}
+SPE_CMP = {"evcmpeq", "evcmpgts", "evcmpgtu", "evcmplts", "evcmpltu"}
+
+
+def spe_reserved(name, w):
+    return bool((name in SPE_RB_ZERO and (w & 0xF800)) or
+                (name in SPE_CMP and (w & 0x00600000)))
+
+
 def prefix_match(name, names):
     return any(name == n or name.startswith(n) for n in names)
 
@@ -472,11 +510,22 @@ def check(label, items, tool, tmp, verbose):
         if theirs is not None and (not_on_this_core(theirs)
                                    or classic_fp(w, mode)):
             theirs = None
-        if theirs is not None and theirs.startswith(("efd", "evfs", "ev", "brinc")):
-            # SPE and the double-precision EFPU: the decoder marks SPE as
-            # such and leaves efd* illegal; compare only "is it SPE".
-            spe = theirs.startswith(("ev", "brinc"))
+        if theirs is not None and theirs.startswith(("efd", "evfs")):
+            # The double-precision EFPU and the EFPU's vector half: the
+            # decoder leaves efd* illegal and marks evfs* as the vector
+            # unit it does not have yet; compare only "is it SPE".
+            spe = theirs.startswith("evfs")
             if spe != f.startswith("spe") and not (theirs.startswith("efd") and not ours):
+                only_od[theirs] += 1
+                od_ex.setdefault(theirs, "%08x  objdump %s, ours %s" % (w, theirs, t))
+            continue
+        if theirs is not None and theirs.startswith(("ev", "brinc")):
+            # The SPE APU 1.1, decoded: the same name, or the placeholder
+            # where a field the manual makes reserved is not zero.
+            theirs = SPE_ALIAS.get(theirs, theirs)
+            mine = "spe" if f.startswith("spe") else t.split()[0]
+            want = "spe" if spe_reserved(theirs, w) or theirs in SPE_NOT_HERE else theirs
+            if mine != want:
                 only_od[theirs] += 1
                 od_ex.setdefault(theirs, "%08x  objdump %s, ours %s" % (w, theirs, t))
             continue

@@ -104,6 +104,8 @@ void ppc_cpu_reset(ppc_cpu_t *c, uint32_t reset_pc)
      * nothing the previous one left behind is meant to be visible.
      */
     memset(c->r, 0, sizeof(c->r));
+    memset(c->gprh, 0, sizeof(c->gprh));
+    c->acc = 0u;
     c->pc = reset_pc;
     memset(c->crf, 0, sizeof(c->crf));
     c->xer = 0u;

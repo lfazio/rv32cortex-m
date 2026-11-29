@@ -1235,6 +1235,275 @@ static const uint32_t k_spe_xo[64] = {
     0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u,
 };
 
+/*
+ * The SPE APU 1.1 (chapter 6), by the opcode extension in bits 21:31 and
+ * sorted on it: generated from the instruction pages, each page's
+ * encoding read off and every one assembled again by binutils (-mspe)
+ * to the same word. evsel is not here: its xo is 0x278 | crfS.
+ *
+ * The kind is the operand layout, and with it the reserved fields:
+ * "0000 0" in a diagram is a field that must be zero (3.16.4), and so
+ * are bits 9:10 of a compare.
+ */
+enum {
+    EVK_DAB,  /* rD, rA, rB                                       */
+    EVK_DA,   /* rD, rA; rB reserved                              */
+    EVK_CRF,  /* crfD, rA, rB; bits 9:10 reserved                 */
+    EVK_UIA,  /* a five-bit UIMM in the rA field, and rB          */
+    EVK_UIB,  /* rA, and a five-bit UIMM in the rB field          */
+    EVK_SI,   /* rD and a five-bit SIMM in the rA field; rB reserved */
+    EVK_MEM,  /* rD, UIMM * scale (rA|0): UIMM in the rB field    */
+    EVK_MEMX, /* rD, (rA|0) + rB                                  */
+    EVK_SEL,  /* rD, rA, rB, crfS in bits 29:31                   */
+};
+
+static const struct {
+    uint16_t xo, id;
+    uint8_t kind, scale;
+} k_ev[] = {
+    {0x200u, PPC_M_EVADDW, EVK_DAB, 0u},
+    {0x202u, PPC_M_EVADDIW, EVK_UIA, 0u},
+    {0x204u, PPC_M_EVSUBFW, EVK_DAB, 0u},
+    {0x206u, PPC_M_EVSUBIFW, EVK_UIA, 0u},
+    {0x208u, PPC_M_EVABS, EVK_DA, 0u},
+    {0x209u, PPC_M_EVNEG, EVK_DA, 0u},
+    {0x20Au, PPC_M_EVEXTSB, EVK_DA, 0u},
+    {0x20Bu, PPC_M_EVEXTSH, EVK_DA, 0u},
+    {0x20Cu, PPC_M_EVRNDW, EVK_DA, 0u},
+    {0x20Du, PPC_M_EVCNTLZW, EVK_DA, 0u},
+    {0x20Eu, PPC_M_EVCNTLSW, EVK_DA, 0u},
+    {0x20Fu, PPC_M_BRINC, EVK_DAB, 0u},
+    {0x211u, PPC_M_EVAND, EVK_DAB, 0u},
+    {0x212u, PPC_M_EVANDC, EVK_DAB, 0u},
+    {0x216u, PPC_M_EVXOR, EVK_DAB, 0u},
+    {0x217u, PPC_M_EVOR, EVK_DAB, 0u},
+    {0x218u, PPC_M_EVNOR, EVK_DAB, 0u},
+    {0x219u, PPC_M_EVEQV, EVK_DAB, 0u},
+    {0x21Bu, PPC_M_EVORC, EVK_DAB, 0u},
+    {0x21Eu, PPC_M_EVNAND, EVK_DAB, 0u},
+    {0x220u, PPC_M_EVSRWU, EVK_DAB, 0u},
+    {0x221u, PPC_M_EVSRWS, EVK_DAB, 0u},
+    {0x222u, PPC_M_EVSRWIU, EVK_UIB, 0u},
+    {0x223u, PPC_M_EVSRWIS, EVK_UIB, 0u},
+    {0x224u, PPC_M_EVSLW, EVK_DAB, 0u},
+    {0x226u, PPC_M_EVSLWI, EVK_UIB, 0u},
+    {0x228u, PPC_M_EVRLW, EVK_DAB, 0u},
+    {0x229u, PPC_M_EVSPLATI, EVK_SI, 0u},
+    {0x22Au, PPC_M_EVRLWI, EVK_UIB, 0u},
+    {0x22Bu, PPC_M_EVSPLATFI, EVK_SI, 0u},
+    {0x22Cu, PPC_M_EVMERGEHI, EVK_DAB, 0u},
+    {0x22Du, PPC_M_EVMERGELO, EVK_DAB, 0u},
+    {0x22Eu, PPC_M_EVMERGEHILO, EVK_DAB, 0u},
+    {0x22Fu, PPC_M_EVMERGELOHI, EVK_DAB, 0u},
+    {0x230u, PPC_M_EVCMPGTU, EVK_CRF, 0u},
+    {0x231u, PPC_M_EVCMPGTS, EVK_CRF, 0u},
+    {0x232u, PPC_M_EVCMPLTU, EVK_CRF, 0u},
+    {0x233u, PPC_M_EVCMPLTS, EVK_CRF, 0u},
+    {0x234u, PPC_M_EVCMPEQ, EVK_CRF, 0u},
+    {0x278u, PPC_M_EVSEL, EVK_SEL, 0u},
+    {0x300u, PPC_M_EVLDDX, EVK_MEMX, 8u},
+    {0x301u, PPC_M_EVLDD, EVK_MEM, 8u},
+    {0x302u, PPC_M_EVLDWX, EVK_MEMX, 8u},
+    {0x303u, PPC_M_EVLDW, EVK_MEM, 8u},
+    {0x304u, PPC_M_EVLDHX, EVK_MEMX, 8u},
+    {0x305u, PPC_M_EVLDH, EVK_MEM, 8u},
+    {0x308u, PPC_M_EVLHHESPLATX, EVK_MEMX, 2u},
+    {0x309u, PPC_M_EVLHHESPLAT, EVK_MEM, 2u},
+    {0x30Cu, PPC_M_EVLHHOUSPLATX, EVK_MEMX, 2u},
+    {0x30Du, PPC_M_EVLHHOUSPLAT, EVK_MEM, 2u},
+    {0x30Eu, PPC_M_EVLHHOSSPLATX, EVK_MEMX, 2u},
+    {0x30Fu, PPC_M_EVLHHOSSPLAT, EVK_MEM, 2u},
+    {0x310u, PPC_M_EVLWHEX, EVK_MEMX, 4u},
+    {0x311u, PPC_M_EVLWHE, EVK_MEM, 4u},
+    {0x314u, PPC_M_EVLWHOUX, EVK_MEMX, 4u},
+    {0x315u, PPC_M_EVLWHOU, EVK_MEM, 4u},
+    {0x316u, PPC_M_EVLWHOSX, EVK_MEMX, 4u},
+    {0x317u, PPC_M_EVLWHOS, EVK_MEM, 4u},
+    {0x318u, PPC_M_EVLWWSPLATX, EVK_MEMX, 4u},
+    {0x319u, PPC_M_EVLWWSPLAT, EVK_MEM, 4u},
+    {0x31Cu, PPC_M_EVLWHSPLATX, EVK_MEMX, 4u},
+    {0x31Du, PPC_M_EVLWHSPLAT, EVK_MEM, 4u},
+    {0x320u, PPC_M_EVSTDDX, EVK_MEMX, 8u},
+    {0x321u, PPC_M_EVSTDD, EVK_MEM, 8u},
+    {0x322u, PPC_M_EVSTDWX, EVK_MEMX, 8u},
+    {0x323u, PPC_M_EVSTDW, EVK_MEM, 8u},
+    {0x324u, PPC_M_EVSTDHX, EVK_MEMX, 8u},
+    {0x325u, PPC_M_EVSTDH, EVK_MEM, 8u},
+    {0x330u, PPC_M_EVSTWHEX, EVK_MEMX, 4u},
+    {0x331u, PPC_M_EVSTWHE, EVK_MEM, 4u},
+    {0x334u, PPC_M_EVSTWHOX, EVK_MEMX, 4u},
+    {0x335u, PPC_M_EVSTWHO, EVK_MEM, 4u},
+    {0x338u, PPC_M_EVSTWWEX, EVK_MEMX, 4u},
+    {0x339u, PPC_M_EVSTWWE, EVK_MEM, 4u},
+    {0x33Cu, PPC_M_EVSTWWOX, EVK_MEMX, 4u},
+    {0x33Du, PPC_M_EVSTWWO, EVK_MEM, 4u},
+    {0x403u, PPC_M_EVMHESSF, EVK_DAB, 0u},
+    {0x407u, PPC_M_EVMHOSSF, EVK_DAB, 0u},
+    {0x408u, PPC_M_EVMHEUMI, EVK_DAB, 0u},
+    {0x409u, PPC_M_EVMHESMI, EVK_DAB, 0u},
+    {0x40Bu, PPC_M_EVMHESMF, EVK_DAB, 0u},
+    {0x40Cu, PPC_M_EVMHOUMI, EVK_DAB, 0u},
+    {0x40Du, PPC_M_EVMHOSMI, EVK_DAB, 0u},
+    {0x40Fu, PPC_M_EVMHOSMF, EVK_DAB, 0u},
+    {0x423u, PPC_M_EVMHESSFA, EVK_DAB, 0u},
+    {0x427u, PPC_M_EVMHOSSFA, EVK_DAB, 0u},
+    {0x428u, PPC_M_EVMHEUMIA, EVK_DAB, 0u},
+    {0x429u, PPC_M_EVMHESMIA, EVK_DAB, 0u},
+    {0x42Bu, PPC_M_EVMHESMFA, EVK_DAB, 0u},
+    {0x42Cu, PPC_M_EVMHOUMIA, EVK_DAB, 0u},
+    {0x42Du, PPC_M_EVMHOSMIA, EVK_DAB, 0u},
+    {0x42Fu, PPC_M_EVMHOSMFA, EVK_DAB, 0u},
+    {0x447u, PPC_M_EVMWHSSF, EVK_DAB, 0u},
+    {0x448u, PPC_M_EVMWLUMI, EVK_DAB, 0u},
+    {0x44Cu, PPC_M_EVMWHUMI, EVK_DAB, 0u},
+    {0x44Du, PPC_M_EVMWHSMI, EVK_DAB, 0u},
+    {0x44Fu, PPC_M_EVMWHSMF, EVK_DAB, 0u},
+    {0x453u, PPC_M_EVMWSSF, EVK_DAB, 0u},
+    {0x458u, PPC_M_EVMWUMI, EVK_DAB, 0u},
+    {0x459u, PPC_M_EVMWSMI, EVK_DAB, 0u},
+    {0x45Bu, PPC_M_EVMWSMF, EVK_DAB, 0u},
+    {0x467u, PPC_M_EVMWHSSFA, EVK_DAB, 0u},
+    {0x468u, PPC_M_EVMWLUMIA, EVK_DAB, 0u},
+    {0x46Cu, PPC_M_EVMWHUMIA, EVK_DAB, 0u},
+    {0x46Du, PPC_M_EVMWHSMIA, EVK_DAB, 0u},
+    {0x46Fu, PPC_M_EVMWHSMFA, EVK_DAB, 0u},
+    {0x473u, PPC_M_EVMWSSFA, EVK_DAB, 0u},
+    {0x478u, PPC_M_EVMWUMIA, EVK_DAB, 0u},
+    {0x479u, PPC_M_EVMWSMIA, EVK_DAB, 0u},
+    {0x47Bu, PPC_M_EVMWSMFA, EVK_DAB, 0u},
+    {0x4C0u, PPC_M_EVADDUSIAAW, EVK_DA, 0u},
+    {0x4C1u, PPC_M_EVADDSSIAAW, EVK_DA, 0u},
+    {0x4C2u, PPC_M_EVSUBFUSIAAW, EVK_DA, 0u},
+    {0x4C3u, PPC_M_EVSUBFSSIAAW, EVK_DA, 0u},
+    {0x4C4u, PPC_M_EVMRA, EVK_DA, 0u},
+    {0x4C6u, PPC_M_EVDIVWS, EVK_DAB, 0u},
+    {0x4C7u, PPC_M_EVDIVWU, EVK_DAB, 0u},
+    {0x4C8u, PPC_M_EVADDUMIAAW, EVK_DA, 0u},
+    {0x4C9u, PPC_M_EVADDSMIAAW, EVK_DA, 0u},
+    {0x4CAu, PPC_M_EVSUBFUMIAAW, EVK_DA, 0u},
+    {0x4CBu, PPC_M_EVSUBFSMIAAW, EVK_DA, 0u},
+    {0x500u, PPC_M_EVMHEUSIAAW, EVK_DAB, 0u},
+    {0x501u, PPC_M_EVMHESSIAAW, EVK_DAB, 0u},
+    {0x503u, PPC_M_EVMHESSFAAW, EVK_DAB, 0u},
+    {0x504u, PPC_M_EVMHOUSIAAW, EVK_DAB, 0u},
+    {0x505u, PPC_M_EVMHOSSIAAW, EVK_DAB, 0u},
+    {0x507u, PPC_M_EVMHOSSFAAW, EVK_DAB, 0u},
+    {0x508u, PPC_M_EVMHEUMIAAW, EVK_DAB, 0u},
+    {0x509u, PPC_M_EVMHESMIAAW, EVK_DAB, 0u},
+    {0x50Bu, PPC_M_EVMHESMFAAW, EVK_DAB, 0u},
+    {0x50Cu, PPC_M_EVMHOUMIAAW, EVK_DAB, 0u},
+    {0x50Du, PPC_M_EVMHOSMIAAW, EVK_DAB, 0u},
+    {0x50Fu, PPC_M_EVMHOSMFAAW, EVK_DAB, 0u},
+    {0x528u, PPC_M_EVMHEGUMIAA, EVK_DAB, 0u},
+    {0x529u, PPC_M_EVMHEGSMIAA, EVK_DAB, 0u},
+    {0x52Bu, PPC_M_EVMHEGSMFAA, EVK_DAB, 0u},
+    {0x52Cu, PPC_M_EVMHOGUMIAA, EVK_DAB, 0u},
+    {0x52Du, PPC_M_EVMHOGSMIAA, EVK_DAB, 0u},
+    {0x52Fu, PPC_M_EVMHOGSMFAA, EVK_DAB, 0u},
+    {0x540u, PPC_M_EVMWLUSIAAW, EVK_DAB, 0u},
+    {0x541u, PPC_M_EVMWLSSIAAW, EVK_DAB, 0u},
+    {0x548u, PPC_M_EVMWLUMIAAW, EVK_DAB, 0u},
+    {0x549u, PPC_M_EVMWLSMIAAW, EVK_DAB, 0u},
+    {0x553u, PPC_M_EVMWSSFAA, EVK_DAB, 0u},
+    {0x558u, PPC_M_EVMWUMIAA, EVK_DAB, 0u},
+    {0x559u, PPC_M_EVMWSMIAA, EVK_DAB, 0u},
+    {0x55Bu, PPC_M_EVMWSMFAA, EVK_DAB, 0u},
+    {0x580u, PPC_M_EVMHEUSIANW, EVK_DAB, 0u},
+    {0x581u, PPC_M_EVMHESSIANW, EVK_DAB, 0u},
+    {0x583u, PPC_M_EVMHESSFANW, EVK_DAB, 0u},
+    {0x584u, PPC_M_EVMHOUSIANW, EVK_DAB, 0u},
+    {0x585u, PPC_M_EVMHOSSIANW, EVK_DAB, 0u},
+    {0x587u, PPC_M_EVMHOSSFANW, EVK_DAB, 0u},
+    {0x588u, PPC_M_EVMHEUMIANW, EVK_DAB, 0u},
+    {0x589u, PPC_M_EVMHESMIANW, EVK_DAB, 0u},
+    {0x58Bu, PPC_M_EVMHESMFANW, EVK_DAB, 0u},
+    {0x58Cu, PPC_M_EVMHOUMIANW, EVK_DAB, 0u},
+    {0x58Du, PPC_M_EVMHOSMIANW, EVK_DAB, 0u},
+    {0x58Fu, PPC_M_EVMHOSMFANW, EVK_DAB, 0u},
+    {0x5A8u, PPC_M_EVMHEGUMIAN, EVK_DAB, 0u},
+    {0x5A9u, PPC_M_EVMHEGSMIAN, EVK_DAB, 0u},
+    {0x5ABu, PPC_M_EVMHEGSMFAN, EVK_DAB, 0u},
+    {0x5ACu, PPC_M_EVMHOGUMIAN, EVK_DAB, 0u},
+    {0x5ADu, PPC_M_EVMHOGSMIAN, EVK_DAB, 0u},
+    {0x5AFu, PPC_M_EVMHOGSMFAN, EVK_DAB, 0u},
+    {0x5C0u, PPC_M_EVMWLUSIANW, EVK_DAB, 0u},
+    {0x5C1u, PPC_M_EVMWLSSIANW, EVK_DAB, 0u},
+    {0x5C8u, PPC_M_EVMWLUMIANW, EVK_DAB, 0u},
+    {0x5C9u, PPC_M_EVMWLSMIANW, EVK_DAB, 0u},
+    {0x5D3u, PPC_M_EVMWSSFAN, EVK_DAB, 0u},
+    {0x5D8u, PPC_M_EVMWUMIAN, EVK_DAB, 0u},
+    {0x5D9u, PPC_M_EVMWSMIAN, EVK_DAB, 0u},
+    {0x5DBu, PPC_M_EVMWSMFAN, EVK_DAB, 0u},
+};
+
+/* The SPE instruction at `xo`, or false and the word is left as it was. */
+static bool d_ev(uint32_t w, uint32_t xo, I *d)
+{
+    uint32_t lo = 0u;
+    uint32_t hi = (uint32_t)(sizeof(k_ev) / sizeof(k_ev[0]));
+    uint32_t kind;
+
+    if ((xo & 0x7F8u) == 0x278u) {
+        set(d, PPC_M_EVSEL);
+        d->crf = (uint8_t)(xo & 7u);
+        return true;
+    }
+    while (lo < hi) {
+        const uint32_t mid = (lo + hi) / 2u;
+
+        if (k_ev[mid].xo < xo) {
+            lo = mid + 1u;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo == (uint32_t)(sizeof(k_ev) / sizeof(k_ev[0])) || k_ev[lo].xo != xo) {
+        return false;
+    }
+    kind = k_ev[lo].kind;
+    switch (kind) {
+    case EVK_DA:
+    case EVK_SI:
+        if ((w & Z_RB) != 0u) {
+            return false;
+        }
+        break;
+    case EVK_CRF:
+        if ((w & 0x00600000u) != 0u) {
+            return false;
+        }
+        d->crf = (uint8_t)((w >> 23) & 7u);
+        break;
+    default:
+        break;
+    }
+    switch (kind) {
+    case EVK_UIA:
+        d->ui = F_RA(w);
+        break;
+    case EVK_UIB:
+        d->ui = F_RB(w);
+        break;
+    case EVK_SI:
+        d->ui = sext(F_RA(w), 5u);
+        break;
+    case EVK_MEM:
+        d->imm = F_RB(w) * k_ev[lo].scale;
+        d->ra0 = 1u;
+        d->size = k_ev[lo].scale;
+        break;
+    case EVK_MEMX:
+        d->idx = 1u;
+        d->ra0 = 1u;
+        d->size = k_ev[lo].scale;
+        break;
+    default:
+        break;
+    }
+    set(d, k_ev[lo].id);
+    return true;
+}
+
 static void d_4(uint32_t w, I *d)
 {
     /* The scalar single-precision group, 0x2B0..0x2DE. */
@@ -1299,8 +1568,11 @@ static void d_4(uint32_t w, I *d)
         set(d, k[i].id);
         return;
     }
+    if (d_ev(w, xo, d)) {
+        return;
+    }
     if ((k_spe_xo[xo >> 5] & (1u << (xo & 31u))) != 0u) {
-        set(d, PPC_M_SPE);
+        set(d, PPC_M_SPE); /* the EFPU's vector half, and reserved SPE forms */
     }
 }
 

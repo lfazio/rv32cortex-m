@@ -79,14 +79,18 @@ Every frontend has one:
 | RV32 | `src/frontend/rv32/rv_gdb.c` | 33: x0..x31, pc | 32 | `org.gnu.gdb.riscv.cpu` |
 | G4MH | `src/frontend/g4mh/g4mh_gdb.c` | 66: r0..r31, sr0..sr31, pc, fp | 64 | gdb's built-in v850 numbering |
 | ARMv7-M | `src/frontend/armv7m/armv7m_gdb.c` | 34: r0..r12, sp, lr, pc, xpsr, d0..d15, fpscr | 15 | `org.gnu.gdb.arm.m-profile`, `org.gnu.gdb.arm.vfp` |
-| PowerPC | `src/frontend/ppc/ppc_gdb.c` | 39: r0..r31, pc, msr, cr, lr, ctr, xer, spefscr | 32 | `org.gnu.gdb.power.core`, and spefscr in a feature of its own; `powerpc:e500` |
+| PowerPC | `src/frontend/ppc/ppc_gdb.c` | 72: r0..r31, pc, msr, cr, lr, ctr, xer, ev0h..ev31h, acc, spefscr | 32 | `org.gnu.gdb.power.core`, `org.gnu.gdb.power.spe`; `powerpc:e500` |
 
 ARMv7-M's d<n> is s<2n+1>:s<2n>, and gdb builds s0..s31 from them --
 which is why a gdb session cannot see a swapped pairing and the unit
-test holds it to the s registers instead. PowerPC's SPEFSCR is *not* in
-gdb's SPE feature: that feature is the SPE's upper halves and its
-64-bit `acc`, which this model does not have (EFPU2 is scalar), and
-registers that read zero and drop every write would be shown as values.
+test holds it to the s registers instead. PowerPC's ev<n> is ev<n>h:r<n>
+the same way: gdb's SPE feature is the 32 upper halves, a 64-bit `acc`
+-- the `g` packet's only eight-byte register, 584 digits in all -- and
+SPEFSCR, which sat in a feature of its own until the model had the
+halves (registers that read zero and drop every write would have been
+shown as values). `gdb-check.sh` writes `$ev3` whole through gdb and
+reads r3's word and ev3's upper half back; `test_gdb_spefscr` holds
+the numbers to the core's state.
 Not described: MSP/PSP and the masks on ARMv7-M, and the PowerPC SPRs --
 the state dump has those.
 
