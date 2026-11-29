@@ -1084,6 +1084,8 @@ static ppc_cpu_t *spe_start(const uint32_t *prog, unsigned n, bool spe)
     c->ivor[PPC_IVOR_DATA_STORAGE] = (EMU_GUEST_RAM_BASE & 0xFFFFu) + SPE_HANDLER;
     c->ivor[PPC_IVOR_PROGRAM] = (EMU_GUEST_RAM_BASE & 0xFFFFu) + SPE_HANDLER;
     c->ivor[PPC_IVOR_SPE_UNAVAIL] = (EMU_GUEST_RAM_BASE & 0xFFFFu) + SPE_HANDLER;
+    c->ivor[PPC_IVOR_FP_DATA] = (EMU_GUEST_RAM_BASE & 0xFFFFu) + SPE_HANDLER;
+    c->ivor[PPC_IVOR_FP_ROUND] = (EMU_GUEST_RAM_BASE & 0xFFFFu) + SPE_HANDLER;
     c->esr = 0u;
     c->dear = 0u;
     return c;
@@ -1298,8 +1300,68 @@ static void test_spe_reserved_field(void)
     CHECK_EQ(c->esr, PPC_ESR_SPE);
 }
 
+/*
+ * The EFPU's vector half and its interrupts, with answers worked by hand
+ * (efpu.py holds the arithmetic over 12,700 vectors). Unavailable with
+ * MSR[SPE] clear (5.2.3). An enabled invalid in one element suppresses
+ * both, its status in that element's bits only: +Inf + 1.0 in the high
+ * element is FINVH, the low 1.0 + 1.0 sets nothing. An enabled inexact
+ * in one element writes both truncated and names the next instruction:
+ * 4.0 / 2.0 is exact, 1.0 / 3.0 is 0x2AAAAA with guard and sticky set,
+ * 0x3EAAAAAA truncated -- FG and FX, the low element's, and not FGH.
+ */
+static void test_evfs_interrupts(void)
+{
+    static const uint32_t prog[] = {
+        0x60000000u, /* nop              */
+        0x10642A80u, /* evfsadd r3,r4,r5 */
+        0x10642A89u, /* evfsdiv r3,r4,r5 */
+    };
+    ppc_cpu_t *c = spe_start(prog, 3u, false);
+
+    if (c == NULL) {
+        return;
+    }
+    c->gprh[3] = 0x11111111u;
+    c->r[3] = 0x22222222u;
+    spe_step(c, 4u);
+    CHECK(spe_trapped(c, 4u));
+    CHECK_EQ(c->esr, PPC_ESR_SPE);
+
+    c->msr |= PPC_MSR_SPE;
+    c->esr = 0u;
+    c->spefscr = PPC_SPEFSCR_FINVE;
+    c->gprh[4] = 0x7F800000u; /* +Inf */
+    c->r[4] = 0x3F800000u;
+    c->gprh[5] = 0x3F800000u;
+    c->r[5] = 0x3F800000u;
+    spe_step(c, 4u);
+    CHECK(spe_trapped(c, 4u)); /* the data interrupt names this one */
+    CHECK_EQ(c->esr, PPC_ESR_SPE);
+    CHECK_EQ(c->spefscr,
+             PPC_SPEFSCR_FINVE | PPC_SPEFSCR_FINVH | PPC_SPEFSCR_FINVS);
+    CHECK_EQ(c->gprh[3], 0x11111111u); /* neither element written */
+    CHECK_EQ(c->r[3], 0x22222222u);
+
+    c->msr |= PPC_MSR_SPE;
+    c->esr = 0u;
+    c->spefscr = PPC_SPEFSCR_FINXE; /* round to nearest */
+    c->gprh[4] = 0x40800000u; /* 4.0 */
+    c->r[4] = 0x3F800000u;    /* 1.0 */
+    c->gprh[5] = 0x40000000u; /* 2.0 */
+    c->r[5] = 0x40400000u;    /* 3.0 */
+    spe_step(c, 8u);
+    CHECK(spe_trapped(c, 12u)); /* the round interrupt names the next */
+    CHECK_EQ(c->esr, PPC_ESR_SPE);
+    CHECK_EQ(c->gprh[3], 0x40000000u);
+    CHECK_EQ(c->r[3], 0x3EAAAAAAu);
+    CHECK_EQ(c->spefscr, PPC_SPEFSCR_FINXE | PPC_SPEFSCR_FG | PPC_SPEFSCR_FX |
+                             PPC_SPEFSCR_FINXS);
+}
+
 void test_ppc(void)
 {
+    test_evfs_interrupts();
     test_spe_unavailable();
     test_spe_alignment();
     test_spe_refused_doubleword();

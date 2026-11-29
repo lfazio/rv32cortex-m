@@ -40,6 +40,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import cases  # noqa: E402  the harness: vectors, trap report, puthex
+import efpu   # noqa: E402  the FP unit's model, for the evfs* cases
 
 M32 = 0xFFFFFFFF
 M33 = (1 << 33) - 1
@@ -780,9 +781,42 @@ def g_lower(rng, st, v):
     return ["or. %d,%d,%d" % (d, a, b)], f
 
 
-CLASSES = {"alu": g_alu, "imm": g_imm, "cmp": g_cmp, "sel": g_sel, "mem": g_mem,
+def g_evfs(rng, st, v):
+    """The EFPU's vector half inside a block, against efpu.py's model of
+    it -- exact arithmetic, its own rounding -- with every interrupt
+    disabled, so the case runs on to its dump. A rounding mode and the
+    sticky and H bits come from the generated SPEFSCR."""
+    mn = rng.choice(efpu.VALL)
+    d, a, b = R(rng), R(rng), R(rng)
+    for r in (a, b, d):
+        st.r[r] = cat(efpu.rnd_fp(rng), efpu.rnd_fp(rng))
+    st.f &= ~0x7C & M32  # FINXE .. FOVFE clear: no interrupt
+    crf = rng.randrange(8)
+    if mn in efpu.VCOMPARES:
+        line = "%s %d,%d,%d" % (mn, crf, a, b)
+    elif mn in efpu.VUNARY_B:
+        line = "%s %d,%d" % (mn, d, b)
+    elif mn in ("evfsabs", "evfsnabs", "evfsneg", "evfssqrt"):
+        line = "%s %d,%d" % (mn, d, a)
+    else:
+        line = "%s %d,%d,%d" % (mn, d, a, b)
+
+    def f(s):
+        A, B, D = s.r[a], s.r[b], s.r[d]
+        dh, dl, fs, irq, cr = efpu.vmodel(mn, s.f, hi(A), lo(A), hi(B), lo(B), hi(D), lo(D))
+        assert irq == 0
+        s.f = fs
+        if mn in efpu.VCOMPARES:
+            sh = 4 * (7 - crf)
+            s.cr = (s.cr & ~(15 << sh) & M32) | (cr << sh)
+        else:
+            s.r[d] = cat(dh, dl)
+    return [line], f
+
+
+CLASSES = {"evfs": g_evfs, "alu": g_alu, "imm": g_imm, "cmp": g_cmp, "sel": g_sel, "mem": g_mem,
            "lower": g_lower, "mem_le": lambda rng, st, v: g_mem(rng, st, v, True)}
-WEIGHT = {"alu": 12, "imm": 3, "cmp": 2, "sel": 1, "mem": 4, "lower": 1, "mem_le": 4}
+WEIGHT = {"evfs": 4, "alu": 12, "imm": 3, "cmp": 2, "sel": 1, "mem": 4, "lower": 1, "mem_le": 4}
 
 
 # --------------------------------------------------------------------
@@ -893,8 +927,10 @@ def main():
         base = os.path.join(a.out, "spe-%s-%d" % (mode, a.seed))
         open(base + ".s", "w").write(src)
         open(base + ".ld", "w").write(cases.LDS)
-        # -mvle before -mspe: the other order loses tlbwe
-        asf = ["-a32", "-mbig"] + (["-mvle", "-mspe"] if mode[0] == "v" else ["-me500", "-mspe"])
+        # gas drops tlbwe for some orders of these (-mspe before -mvle,
+        # -mefs2 anywhere); a trailing -many brings it back, the same word
+        asf = ["-a32", "-mbig"] + (["-mvle", "-mspe", "-mefs2", "-many"] if mode[0] == "v"
+                                   else ["-me500", "-mspe", "-mefs2", "-many"])
         r = subprocess.run([cases.AS] + asf + ["-o", base + ".o", base + ".s"],
                            stderr=subprocess.PIPE, universal_newlines=True)
         if r.returncode != 0:

@@ -1255,6 +1255,7 @@ enum {
     EVK_MEM,  /* rD, UIMM * scale (rA|0): UIMM in the rB field    */
     EVK_MEMX, /* rD, (rA|0) + rB                                  */
     EVK_SEL,  /* rD, rA, rB, crfS in bits 29:31                   */
+    EVK_DB,   /* rD, rB; rA reserved (an evfs* conversion)        */
 };
 
 static const struct {
@@ -1436,6 +1437,62 @@ static const struct {
     {0x5DBu, PPC_M_EVMWSMFAN, EVK_DAB, 0u},
 };
 
+/*
+ * The EFPU's vector half (5.3.5), 0x280..0x2AF: the scalar operations
+ * 0x40 below their efs* slots, and EFPU2's permuted ones in 0x2A2..0x2AF.
+ * Every encoding assembled again by binutils (-mefs2) to the same word.
+ * evfscfh and evfscth are evfscfsi's and evfsctsi's slots with rA = 4,
+ * as their scalar pair are.
+ */
+static const struct {
+    uint16_t xo, id;
+    uint8_t kind, scale;
+} k_evfs[] = {
+    {0x280u, PPC_M_EVFSADD, EVK_DAB, 0u},
+    {0x281u, PPC_M_EVFSSUB, EVK_DAB, 0u},
+    {0x282u, PPC_M_EVFSMADD, EVK_DAB, 0u},
+    {0x283u, PPC_M_EVFSMSUB, EVK_DAB, 0u},
+    {0x284u, PPC_M_EVFSABS, EVK_DA, 0u},
+    {0x285u, PPC_M_EVFSNABS, EVK_DA, 0u},
+    {0x286u, PPC_M_EVFSNEG, EVK_DA, 0u},
+    {0x287u, PPC_M_EVFSSQRT, EVK_DA, 0u},
+    {0x288u, PPC_M_EVFSMUL, EVK_DAB, 0u},
+    {0x289u, PPC_M_EVFSDIV, EVK_DAB, 0u},
+    {0x28Au, PPC_M_EVFSNMADD, EVK_DAB, 0u},
+    {0x28Bu, PPC_M_EVFSNMSUB, EVK_DAB, 0u},
+    {0x28Cu, PPC_M_EVFSCMPGT, EVK_CRF, 0u},
+    {0x28Du, PPC_M_EVFSCMPLT, EVK_CRF, 0u},
+    {0x28Eu, PPC_M_EVFSCMPEQ, EVK_CRF, 0u},
+    {0x290u, PPC_M_EVFSCFUI, EVK_DB, 0u},
+    {0x291u, PPC_M_EVFSCFSI, EVK_DB, 0u},
+    {0x292u, PPC_M_EVFSCFUF, EVK_DB, 0u},
+    {0x293u, PPC_M_EVFSCFSF, EVK_DB, 0u},
+    {0x294u, PPC_M_EVFSCTUI, EVK_DB, 0u},
+    {0x295u, PPC_M_EVFSCTSI, EVK_DB, 0u},
+    {0x296u, PPC_M_EVFSCTUF, EVK_DB, 0u},
+    {0x297u, PPC_M_EVFSCTSF, EVK_DB, 0u},
+    {0x298u, PPC_M_EVFSCTUIZ, EVK_DB, 0u},
+    {0x29Au, PPC_M_EVFSCTSIZ, EVK_DB, 0u},
+    {0x29Cu, PPC_M_EVFSTSTGT, EVK_CRF, 0u},
+    {0x29Du, PPC_M_EVFSTSTLT, EVK_CRF, 0u},
+    {0x29Eu, PPC_M_EVFSTSTEQ, EVK_CRF, 0u},
+    {0x2A0u, PPC_M_EVFSMAX, EVK_DAB, 0u},
+    {0x2A1u, PPC_M_EVFSMIN, EVK_DAB, 0u},
+    {0x2A2u, PPC_M_EVFSADDSUB, EVK_DAB, 0u},
+    {0x2A3u, PPC_M_EVFSSUBADD, EVK_DAB, 0u},
+    {0x2A4u, PPC_M_EVFSSUM, EVK_DAB, 0u},
+    {0x2A5u, PPC_M_EVFSDIFF, EVK_DAB, 0u},
+    {0x2A6u, PPC_M_EVFSSUMDIFF, EVK_DAB, 0u},
+    {0x2A7u, PPC_M_EVFSDIFFSUM, EVK_DAB, 0u},
+    {0x2A8u, PPC_M_EVFSADDX, EVK_DAB, 0u},
+    {0x2A9u, PPC_M_EVFSSUBX, EVK_DAB, 0u},
+    {0x2AAu, PPC_M_EVFSADDSUBX, EVK_DAB, 0u},
+    {0x2ABu, PPC_M_EVFSSUBADDX, EVK_DAB, 0u},
+    {0x2ACu, PPC_M_EVFSMULX, EVK_DAB, 0u},
+    {0x2AEu, PPC_M_EVFSMULE, EVK_DAB, 0u},
+    {0x2AFu, PPC_M_EVFSMULO, EVK_DAB, 0u},
+};
+
 /* The SPE instruction at `xo`, or false and the word is left as it was. */
 static bool d_ev(uint32_t w, uint32_t xo, I *d)
 {
@@ -1447,6 +1504,29 @@ static bool d_ev(uint32_t w, uint32_t xo, I *d)
         set(d, PPC_M_EVSEL);
         d->crf = (uint8_t)(xo & 7u);
         return true;
+    }
+    if (xo - 0x280u < 0x30u) {
+        for (uint32_t i = 0u; i < sizeof(k_evfs) / sizeof(k_evfs[0]); i++) {
+            if (k_evfs[i].xo != xo) {
+                continue;
+            }
+            if (k_evfs[i].kind == EVK_DB && F_RA(w) == 4u &&
+                (xo == 0x291u || xo == 0x295u)) {
+                set(d, (xo == 0x291u) ? PPC_M_EVFSCFH : PPC_M_EVFSCTH);
+                return true;
+            }
+            if ((k_evfs[i].kind == EVK_DB && (w & Z_RA) != 0u) ||
+                (k_evfs[i].kind == EVK_DA && (w & Z_RB) != 0u) ||
+                (k_evfs[i].kind == EVK_CRF && (w & 0x00600000u) != 0u)) {
+                return false;
+            }
+            if (k_evfs[i].kind == EVK_CRF) {
+                d->crf = (uint8_t)((w >> 23) & 7u);
+            }
+            set(d, k_evfs[i].id);
+            return true;
+        }
+        return false;
     }
     while (lo < hi) {
         const uint32_t mid = (lo + hi) / 2u;

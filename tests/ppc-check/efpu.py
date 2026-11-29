@@ -14,6 +14,14 @@ What is checked, for every vector: the result, the whole of SPEFSCR
 (the per-instruction status, the sticky bits, FG and FX), which
 interrupt was asked for, and for a compare the CR field.
 
+The vector half (evfs*, 5.3.5) the same way, after the scalar run: each
+element its scalar model on the operands its page gives that element,
+and SPEFSCR from table 5-1 -- the high element's status in the H bits,
+either element's enabled data exception suppressing both, either's
+inexact taking the round interrupt with both written truncated
+(vmodel). Its elements differ on purpose, one special beside one
+ordinary, so a status bit in the wrong half is a different answer.
+
 The rules are EFPU2's mode 0, from the e200z759n3 manual's chapter 5
 and its tables 5-2 to 5-5:
 
@@ -47,7 +55,14 @@ FG, FX = 1 << 13, 1 << 12
 FINV, FDBZ, FUNF, FOVF = 1 << 11, 1 << 10, 1 << 9, 1 << 8
 FINXS, FINVS, FDBZS, FUNFS, FOVFS = 1 << 21, 1 << 20, 1 << 19, 1 << 18, 1 << 17
 FINXE, FINVE, FDBZE, FUNFE, FOVFE = 1 << 6, 1 << 5, 1 << 4, 1 << 3, 1 << 2
-STATUS = 0xFF000000 | FG | FX | FINV | FDBZ | FUNF | FOVF
+# The H bits (FGH ... FOVFH, bits 2:7) and their scalar half -- not
+# SOVH and OVH, bits 0:1, the SPE's integer overflow, which an FP
+# instruction leaves alone. This was 0xFF000000 and cleared them, which
+# no vector showed while none set them.
+FGH, FXH, FINVH, FDBZH, FUNFH, FOVFH = (1 << 29, 1 << 28, 1 << 27, 1 << 26,
+                                         1 << 25, 1 << 24)
+SOVH, OVH, SOV, OV = 1 << 31, 1 << 30, 1 << 15, 1 << 14
+STATUS = 0x3F000000 | FG | FX | FINV | FDBZ | FUNF | FOVF
 
 
 def kind(x):
@@ -367,20 +382,8 @@ COMPARES = {"efscmpgt": ">", "efscmplt": "<", "efscmpeq": "=",
             "efststgt": ">", "efststlt": "<", "efststeq": "="}
 
 
-def model(mn, spefscr, a, b, d):
-    """Returns (rD, SPEFSCR, interrupt, CR field)."""
-    mode = spefscr & 3
-    if mn in COMPARES:
-        oa, ob = order(a, False), order(b, False)
-        cl = {">": oa > ob, "<": oa < ob, "=": oa == ob}[COMPARES[mn]]
-        if mn.startswith("efstst"):
-            return d, spefscr, 0, 4 if cl else 0
-        f = spefscr & ~STATUS & 0xFFFFFFFF
-        if kind(a) in "sd" or kind(b) in "sd":
-            f |= FINV | FINVS
-            if f & FINVE:
-                return d, f, 33, 0
-        return d, f, 0, 4 if cl else 0
+def scalar_res(mn, a, b, d, mode):
+    """The Res of one scalar operation, before SPEFSCR and interrupts."""
     r = {
         "efsadd": lambda: op_add(a, b, False, mode),
         "efssub": lambda: op_add(a, b, True, mode),
@@ -407,12 +410,28 @@ def model(mn, spefscr, a, b, d):
         "efscth": lambda: cvt_to_half(b, mode),
     }.get(mn)
     if r is not None:
-        r = r()
-    else:
-        r = Res()
-        r.inv = kind(a) in "sd"
-        r.default({"efsabs": a & 0x7FFFFFFF, "efsnabs": a | 0x80000000,
-                   "efsneg": a ^ 0x80000000}[mn])
+        return r()
+    r = Res()
+    r.inv = kind(a) in "sd"
+    return r.default({"efsabs": a & 0x7FFFFFFF, "efsnabs": a | 0x80000000,
+                      "efsneg": a ^ 0x80000000}[mn])
+
+
+def model(mn, spefscr, a, b, d):
+    """Returns (rD, SPEFSCR, interrupt, CR field)."""
+    mode = spefscr & 3
+    if mn in COMPARES:
+        oa, ob = order(a, False), order(b, False)
+        cl = {">": oa > ob, "<": oa < ob, "=": oa == ob}[COMPARES[mn]]
+        if mn.startswith("efstst"):
+            return d, spefscr, 0, 4 if cl else 0
+        f = spefscr & ~STATUS & 0xFFFFFFFF
+        if kind(a) in "sd" or kind(b) in "sd":
+            f |= FINV | FINVS
+            if f & FINVE:
+                return d, f, 33, 0
+        return d, f, 0, 4 if cl else 0
+    r = scalar_res(mn, a, b, d, mode)
     f = spefscr & ~STATUS & 0xFFFFFFFF
     if r.inv:
         f |= FINV | FINVS
@@ -618,10 +637,123 @@ def vectors(seed, count):
         sp = rng.randrange(4) | enables(rng)
         if rng.random() < 0.3:
             sp |= rng.choice([FINXS, FINVS, FDBZS, FUNFS, FOVFS, FG | FX, FINV | FOVF])
+        if rng.random() < 0.2:
+            # the SPE's integer overflow, which FP leaves alone, and the
+            # H bits, which a scalar instruction clears
+            sp |= rng.choice([SOVH | OVH, SOV | OV, SOVH | OVH | SOV | OV, FGH | FINVH])
         a, b, d = rnd_fp(rng), rnd_fp(rng), rnd_fp(rng)
         if mn in UNARY_B and rng.random() < 0.5:
             b = rng.choice(INTS) if rng.random() < 0.5 else rng.getrandbits(32)
         out.append((mn, sp, a, b, d))
+    return out
+
+
+# --------------------------------------------------------------------
+# The vector half (evfs*, 5.3.5): each element the scalar operation on
+# the operands its page gives it, and SPEFSCR from table 5-1 -- the
+# high element's status in the H bits, either element's data exception
+# suppressing both, either's inexact taking the round interrupt.
+# --------------------------------------------------------------------
+
+LANE_BITS = ({"inv": FINVH, "dbz": FDBZH, "unf": FUNFH, "ovf": FOVFH, "fg": FGH, "fx": FXH},
+             {"inv": FINV, "dbz": FDBZ, "unf": FUNF, "ovf": FOVF, "fg": FG, "fx": FX})
+STICKY = {"inv": FINVS, "dbz": FDBZS, "unf": FUNFS, "ovf": FOVFS}
+ENABLE = {"inv": FINVE, "dbz": FDBZE, "unf": FUNFE, "ovf": FOVFE}
+ELEMENTWISE = ["add", "sub", "mul", "div", "madd", "msub", "nmadd", "nmsub", "sqrt",
+               "max", "min", "abs", "nabs", "neg", "cfsi", "cfui", "cfsf", "cfuf",
+               "ctsi", "ctui", "ctsiz", "ctuiz", "ctsf", "ctuf", "cfh", "cth"]
+# (high op, its operands, low op, its operands), each page's RTL
+PERMUTED = {
+    "evfsaddsub": ("efsadd", "ah", "bh", "efssub", "al", "bl"),
+    "evfssubadd": ("efssub", "ah", "bh", "efsadd", "al", "bl"),
+    "evfsaddx": ("efsadd", "al", "bh", "efsadd", "ah", "bl"),
+    "evfssubx": ("efssub", "al", "bh", "efssub", "ah", "bl"),
+    "evfsaddsubx": ("efsadd", "al", "bh", "efssub", "ah", "bl"),
+    "evfssubaddx": ("efssub", "al", "bh", "efsadd", "ah", "bl"),
+    "evfssum": ("efsadd", "ah", "al", "efsadd", "bh", "bl"),
+    "evfsdiff": ("efssub", "ah", "al", "efssub", "bh", "bl"),
+    "evfssumdiff": ("efsadd", "ah", "al", "efssub", "bh", "bl"),
+    "evfsdiffsum": ("efssub", "ah", "al", "efsadd", "bh", "bl"),
+    "evfsmule": ("efsmul", "ah", "bh", "efsmul", "ah", "bl"),
+    "evfsmulo": ("efsmul", "al", "bh", "efsmul", "al", "bl"),
+    "evfsmulx": ("efsmul", "al", "bh", "efsmul", "ah", "bl"),
+}
+VCOMPARES = {"evfs" + k[3:]: v for k, v in COMPARES.items()}
+
+
+def vmodel(mn, spefscr, ah, al, bh, bl, dh, dl):
+    """Returns (rD high, rD low, SPEFSCR, interrupt, CR field)."""
+    mode = spefscr & 3
+    x = {"ah": ah, "al": al, "bh": bh, "bl": bl}
+    if mn in VCOMPARES:
+        op = VCOMPARES[mn]
+        cmp = lambda p, q: {">": p > q, "<": p < q, "=": p == q}[op]  # noqa: E731
+        ch = cmp(order(ah, False), order(bh, False))
+        cl = cmp(order(al, False), order(bl, False))
+        cr = (8 if ch else 0) | (4 if cl else 0) | (2 if ch or cl else 0) | (1 if ch and cl else 0)
+        if mn.startswith("evfstst"):
+            return dh, dl, spefscr, 0, cr
+        f = spefscr & ~STATUS & 0xFFFFFFFF
+        if kind(ah) in "sd" or kind(bh) in "sd":
+            f |= FINVH | FINVS
+        if kind(al) in "sd" or kind(bl) in "sd":
+            f |= FINV | FINVS
+        if f & (FINVH | FINV) and f & FINVE:
+            return dh, dl, f, 33, 0
+        return dh, dl, f, 0, cr
+    if mn in PERMUTED:
+        oh, ha, hb, ol, la, lb = PERMUTED[mn]
+        rs = (scalar_res(oh, x[ha], x[hb], 0, mode), scalar_res(ol, x[la], x[lb], 0, mode))
+    else:
+        sc = "efs" + mn[4:]
+        rs = (scalar_res(sc, ah, bh, dh, mode), scalar_res(sc, al, bl, dl, mode))
+    f = spefscr & ~STATUS & 0xFFFFFFFF
+    for r, bitsof in zip(rs, LANE_BITS):
+        for k in ("inv", "dbz", "unf", "ovf"):
+            if getattr(r, k):
+                f |= bitsof[k] | STICKY[k]
+        if not (r.inv or r.dbz or r.ovf or r.unf):
+            f |= (bitsof["fg"] if r.fg else 0) | (bitsof["fx"] if r.fx else 0)
+    if any(getattr(r, k) and f & ENABLE[k] for r in rs for k in ENABLE):
+        return dh, dl, f, 33, 0
+    inx = any((r.inx and not r.inv and not r.dbz) or r.ovf or r.unf for r in rs)
+    if inx:
+        f |= FINXS
+    if inx and f & FINXE:
+        return rs[0].trunc, rs[1].trunc, f, 34, 0
+    return rs[0].val, rs[1].val, f, 0, 0
+
+
+VUNARY_B = ["evfs" + k for k in ("cfsi", "cfui", "cfsf", "cfuf", "ctsi", "ctui", "ctsiz",
+                                 "ctuiz", "ctsf", "ctuf", "cfh", "cth")]
+VALL = (["evfs" + k for k in ELEMENTWISE] + sorted(PERMUTED) + sorted(VCOMPARES))
+
+
+def vvectors(seed, count):
+    """Every vector mnemonic over special operands, an element at a time
+    and both, then random ones: the elements differ on purpose, so a
+    status bit in the wrong half or an element computed from the other's
+    operands is a different answer."""
+    rng = random.Random(seed ^ 0x5E)
+    out = []
+    for mn in VALL:
+        for _ in range(60):
+            pick = lambda: rnd_fp(rng) if rng.random() < 0.7 else rng.choice(FP)  # noqa: E731
+            ah, al, bh, bl, dh, dl = (pick() for _ in range(6))
+            if mn in VUNARY_B and rng.random() < 0.5:
+                bh, bl = rng.choice(INTS), rng.getrandbits(32)
+            sp = rng.randrange(4) | enables(rng)
+            if rng.random() < 0.3:
+                sp |= rng.choice([SOVH | OVH | SOV | OV, FGH | FXH | FG | FX, FINXS, FINVH])
+            out.append((mn, sp, ah, al, bh, bl, dh, dl))
+    for i in range(count):
+        mn = rng.choice(VALL)
+        vals = [rnd_fp(rng) for _ in range(6)]
+        if rng.random() < 0.3:
+            # one element special, the other ordinary: the case where the
+            # halves' status must not leak into each other
+            vals[rng.randrange(4)] = rng.choice([0x7F800000, 0xFF800000, 0x7FC00000, 0x00000001])
+        out.append((mn, rng.randrange(4) | enables(rng)) + tuple(vals))
     return out
 
 
@@ -659,7 +791,40 @@ def main():
               a.seed, len(vs), irq[0], irq[33], irq[34], bad,
               "" if not per else "  " + ", ".join(
                   "%s %d" % kv for kv in sorted(per.items()))))
-    sys.exit(1 if bad else 0)
+    vbad = vector_half(a)
+    sys.exit(1 if bad or vbad else 0)
+
+
+def vector_half(a):
+    vs = vvectors(a.seed, a.count // 2)
+    text = "".join("%s %x %x %x %x %x %x %x\n" % v for v in vs)
+    got = subprocess.run([a.tool], input=text, stdout=subprocess.PIPE,
+                         universal_newlines=True).stdout.splitlines()
+    if len(got) != len(vs):
+        print("the tool answered %d of %d vector-half vectors" % (len(got), len(vs)))
+        return 1
+    bad = 0
+    per = {}
+    irq = {0: 0, 33: 0, 34: 0}
+    seen = set()
+    for v, g in zip(vs, got):
+        want = vmodel(*v)
+        irq[want[3]] += 1
+        seen.add(v[0])
+        gf = g.split()
+        have = (int(gf[0], 16), int(gf[1], 16), int(gf[2], 16), int(gf[3]), int(gf[4], 16))
+        if have != want:
+            bad += 1
+            per[v[0]] = per.get(v[0], 0) + 1
+            if bad <= a.verbose:
+                print("  %-11s spefscr %08x a %08x:%08x b %08x:%08x d %08x:%08x\n"
+                      "      got  %08x:%08x %08x irq %d cr %x\n"
+                      "      want %08x:%08x %08x irq %d cr %x" % (v + have + want))
+    print("efpu vector half seed %d: %d vectors, %d mnemonics (%d default results, "
+          "%d data interrupts, %d round interrupts): %d wrong%s" % (
+              a.seed, len(vs), len(seen), irq[0], irq[33], irq[34], bad,
+              "" if not per else "  " + ", ".join("%s %d" % kv for kv in sorted(per.items()))))
+    return bad
 
 
 if __name__ == "__main__":

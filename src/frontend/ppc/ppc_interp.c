@@ -1082,10 +1082,37 @@ bool ppc_exec(ppc_cpu_t *c, const I *d, uint32_t pc)
             return false;
         }
         break;
+    case PPC_S_EVFS: {
+        /*
+         * The EFPU's vector half (ppc_fpu.c): unavailable with MSR[SPE]
+         * clear (5.2.3), and its interrupts as the scalar half's -- the
+         * data interrupt at this instruction, the round at the next.
+         */
+        uint32_t e;
+
+        if ((c->msr & PPC_MSR_SPE) == 0u) {
+            ppc_cpu_raise(c, PPC_IVOR_SPE_UNAVAIL, pc, PPC_ESR_SPE);
+            return false;
+        }
+        e = ppc_fpu_vexec(c, d->id, d->rd, d->ra, d->rb, d->crf);
+        if (e == (uint32_t)PPC_IVOR_FP_DATA) {
+            ppc_cpu_raise(c, PPC_IVOR_FP_DATA, pc, PPC_ESR_SPE);
+            return false;
+        }
+        if (e == (uint32_t)PPC_IVOR_FP_ROUND) {
+            ppc_cpu_raise(c, PPC_IVOR_FP_ROUND, next, PPC_ESR_SPE);
+            return false;
+        }
+        if (e != PPC_EXC_NONE) {
+            return program(c, pc, PPC_ESR_PIL);
+        }
+        break;
+    }
     case PPC_S_SPE:
         /*
-         * The EFPU's vector instructions, and the SPE forms with a
-         * reserved field set. Unavailable
+         * An SPE opcode this core does not have (binutils' extra
+         * multiplies), and the SPE forms with a reserved field set.
+         * Unavailable
          * while MSR[SPE] is clear, as on the core; with it set this
          * model has no vector unit to run them on, and says so with an
          * illegal instruction rather than computing nothing.

@@ -32,7 +32,8 @@ of them can catch is a shared misreading of the manual.
 | The MPC5675K's INTC, STM and SWT, one of each per core: priorities, the LIFO, software and hardware vector modes; a counter on the core clock with four compare channels; a watchdog with fixed and keyed service, window mode, locks, and interrupt-then-reset | implemented ([below](#the-interrupt-controller-and-the-system-timer)) |
 | MMU: the 32-entry TLB, MAS0–4 and 6, PID0, MMUCSR0, the `tlb*` instructions, address spaces, per-page VLE and per-page byte order | implemented ([below](#the-mmu)) |
 | The SPE APU 1.1 (`ev*`, `brinc`): the 64-bit GPRs' upper halves, the accumulator, every one of chapter 6's 173 instructions | implemented, in the interpreter (`ppc_spe.c`); under the JIT through the step helper ([below](#the-signal-processing-extension)) |
-| The vector half of the EFPU (`evfs*`), and SPE2.1's additions on the MPC5675K's core | **not implemented** — SPE-unavailable while MSR[SPE] is clear, as the core does; an illegal-instruction program interrupt once it is set |
+| EFPU2's vector half (`evfs*`, 45 instructions: the scalar operations on each element, EFPU2's permuted sums, differences and products, the compares into all four bits of a CR field) | implemented: `ppc_fpu_vexec`, the scalar unit an element at a time, the high element's status in SPEFSCR's H bits ([below](#the-signal-processing-extension)) |
+| SPE2.1's additions on the MPC5675K's core | **not implemented** — SPE-unavailable while MSR[SPE] is clear, as the core does; an illegal-instruction program interrupt once it is set |
 | Classic floating point (`fadd` …) | not on this core |
 | Caches, the debug facility (IAC/DAC/DBCR do hold what is written) | not modelled |
 | gdb stub | `src/frontend/ppc/ppc_gdb.c`: r0..r31, pc, msr, cr, lr, ctr, xer as `org.gnu.gdb.power.core`, then ev0h..ev31h, acc and spefscr as `org.gnu.gdb.power.spe` (gdb makes ev0..ev31 of them), big-endian, as `powerpc:e500` -- the nearest core gdb has, which names the Book E SPRs and the SPE where `powerpc:common` named 603 BATs and AltiVec; not the SPRs ([../gdb.md](../gdb.md#the-guest-stub)) |
@@ -886,8 +887,18 @@ next instruction). MSR[SPE] does not gate the scalar instructions.
 The two share the manual and nothing else. Every vector compares the
 result, the whole of SPEFSCR, which interrupt was asked for and, for a
 compare, the CR field: 1.36 M vectors over three seeds, 0 wrong
-(`ctest` runs 74,048, `ppc-efpu-vs-exact`). `ppc-fpu`
-(`tests/tools/ppc_fpu.c`) is the unit as a command.
+(`ctest` runs 74,048, `ppc-efpu-vs-exact`, and 12,700 of the vector
+half since 2026-11-29). `ppc-fpu` (`tests/tools/ppc_fpu.c`) is the unit
+as a command.
+
+**Its mask was wider than the rule.** The model's `STATUS`, the bits an
+instruction replaces, was `0xFF000000 | ...`: SOVH and OVH with the H
+bits, so every scalar FP instruction cleared the SPE's integer-overflow
+summary, which "remains set until it is cleared by a mtspr". The C was
+right and no vector disagreed, because no vector set either bit. Once
+the SPE wrote them the inputs did (`efpu.py` sets SOVH, OVH, SOV and OV
+in a fifth of its vectors now), and the old mask disagrees with the C
+on 1,737 of 74,048 scalar vectors and 203 of the vector half's.
 
 The first run reported 40 wrong square roots, and the emulator was
 right: the *model's* scaling was too coarse to round correctly. An
@@ -1234,6 +1245,38 @@ every mnemonic; `test_ppc.c` holds what ends in an interrupt (the gate,
 alignment, the refused doubleword, a reserved field), and
 `fuzz-ppc-jit` compares the upper halves and ACC now.
 
+**EFPU2's vector half** (5.3.5, 45 instructions) is the scalar unit an
+element at a time: the same `op_*`, rounding and SoftFloat, each
+element's operands as its page routes them -- element-wise, or for
+EFPU2's additions exchanged (`evfsaddx`: high = rA's low + rB's high),
+within one register (`evfssum`: high = rA's high + low), or one rA
+element times both of rB's (`evfsmule`, `evfsmulo`) -- and one finish
+from table 5-1 for both: the high element's status in the H bits, the
+sticky bits from either, an enabled data exception in either
+suppressing both, an inexact in either taking the round interrupt with
+both written truncated and the next instruction named. The compares set
+all four bits of the field (`ch || cl || ch|cl || ch&cl`), where the
+scalar ones define only one. The encodings are the scalar ones 0x40 down
+plus EFPU2's 0x2A2..0x2AF, all 45 assembled again by binutils
+(`-mefs2`) to the same word; `check.py`'s full sweep names them now
+(929,539 encodings named, 4,276 more, no disagreement). One page is
+read against its own text: `evfscfh` takes its high element's half from
+"rB24:31", eight bits, where its prose, its own low element (rB48:63)
+and `evfscth`'s "16 zeros || result" put it at rB16:31.
+
+`efpu.py` holds it: each element its scalar model on that element's
+operands, the finish written again from table 5-1, 12,700 vectors over
+every mnemonic with the elements differing on purpose -- one special and
+one ordinary, so a status bit in the wrong half shows. `spe.py` runs
+the 45 inside translated blocks against that model with the enables
+clear, 200 mnemonics a build in all; `test_evfs_interrupts` the gate and
+both interrupts, from values worked by hand. 18 deliberate defects --
+the H bits for the low ones, a data exception or an inexact in one
+element only, the round interrupt's untruncated element or this
+instruction named, a permutation's operands, rD's element for the
+multiply-adds, the compare's bits, the half-precision element, the
+decoder's slots and reserved field, the gate -- are each found.
+
 **46 deliberate defects** -- in `ppc_spe.c` (saturation bounds and
 directions, OVH and the summaries, the accumulator written or not, the
 fractional shift, the little-endian swaps, the refused doubleword, the
@@ -1499,7 +1542,7 @@ will execute without complaint.
 | `check.py` | binutils: every encoding, both directions |
 | `cases.py` | a Python model on unbounded integers, the interpreter and the JIT, three ways |
 | `spe.py` | the SPE APU 1.1 against a model in its pages' RTL, the interpreter and the JIT |
-| `efpu.py` | exact rational arithmetic |
+| `efpu.py` | exact rational arithmetic, scalar and vector |
 | `ppc-alu` | Python's integers, through a compiler |
 | `ppc-sys` | the manual, section by section |
 | `ppc-mmu` | chapter 10 and tables 7-13 to 7-24, and memory the guest wrote itself |
@@ -1555,6 +1598,7 @@ probes them).
 |---|---|
 | 44 in the translator and the interpreter, against `cases.py` | 44 |
 | 46 in the SPE -- `ppc_spe.c`, its decode table, the MSR[SPE] gate -- against `spe.py`, `test_ppc.c` and `check.py` | 46, three only once `spe.py` put in the relations they need ([above](#the-signal-processing-extension)) |
+| 18 in EFPU2's vector half -- `ppc_fpu_vexec`, its decoding, the interpreter's case -- against `efpu.py`, `spe.py`, `test_ppc.c` and `check.py` | 18 |
 | 9 in the little-endian page's path, against `cases.py`'s `bl`, `vl` and `vf` | 9, the JIT's fetch only once its wrong reading was a valid instruction |
 | 30 in the FP unit, against `efpu.py` | 28; the other two change nothing observable |
 | 22 in the system level, against `ppc-sys` | 21; the other wakes a `wait` with nothing pending |

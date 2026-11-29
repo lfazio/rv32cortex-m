@@ -983,6 +983,276 @@ EMU_HOT_TEXT uint32_t ppc_fpu_exec(ppc_cpu_t *c, uint32_t sem, uint32_t rd,
     return finish(c, &r, &c->r[rd]);
 }
 
+/* ------------------------------------------------------------------ */
+/* The vector half (evfs*)                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The scalar finish, for two elements at once, from table 5-1: each
+ * element's status in its own bits -- the high element's in the H bits
+ * (FINVH ... FGH, FXH), the low's in the scalar ones -- the sticky bits
+ * from either; FGH and FXH, FG and FX, zero for an element that had a
+ * data exception. A data interrupt if either element asks for one,
+ * nothing written but SPEFSCR; FINXS, and with FINXE the round
+ * interrupt, if either element is inexact and neither had a data
+ * exception -- both elements then written truncated, the next
+ * instruction named. The H bits, which every scalar instruction clears,
+ * are what a vector instruction sets.
+ */
+static uint32_t vfinish(ppc_cpu_t *c, const res_t *h, const res_t *l, uint32_t *dh,
+                        uint32_t *dl)
+{
+    uint32_t f = c->spefscr & ~(uint32_t)STATUS;
+    const bool errh = h->inv || h->dbz || h->ovf || h->unf;
+    const bool errl = l->inv || l->dbz || l->ovf || l->unf;
+    const bool inxh = (h->inx && !h->inv && !h->dbz) || h->ovf || h->unf;
+    const bool inxl = (l->inx && !l->inv && !l->dbz) || l->ovf || l->unf;
+
+    f |= (h->inv ? PPC_SPEFSCR_FINVH | PPC_SPEFSCR_FINVS : 0u) |
+         (h->dbz ? PPC_SPEFSCR_FDBZH | PPC_SPEFSCR_FDBZS : 0u) |
+         (h->unf ? PPC_SPEFSCR_FUNFH | PPC_SPEFSCR_FUNFS : 0u) |
+         (h->ovf ? PPC_SPEFSCR_FOVFH | PPC_SPEFSCR_FOVFS : 0u) |
+         (l->inv ? PPC_SPEFSCR_FINV | PPC_SPEFSCR_FINVS : 0u) |
+         (l->dbz ? PPC_SPEFSCR_FDBZ | PPC_SPEFSCR_FDBZS : 0u) |
+         (l->unf ? PPC_SPEFSCR_FUNF | PPC_SPEFSCR_FUNFS : 0u) |
+         (l->ovf ? PPC_SPEFSCR_FOVF | PPC_SPEFSCR_FOVFS : 0u);
+    if (!errh) {
+        f |= (h->fg ? PPC_SPEFSCR_FGH : 0u) | (h->fx ? PPC_SPEFSCR_FXH : 0u);
+    }
+    if (!errl) {
+        f |= (l->fg ? PPC_SPEFSCR_FG : 0u) | (l->fx ? PPC_SPEFSCR_FX : 0u);
+    }
+    if (((h->inv || l->inv) && (f & PPC_SPEFSCR_FINVE) != 0u) ||
+        ((h->dbz || l->dbz) && (f & PPC_SPEFSCR_FDBZE) != 0u) ||
+        ((h->unf || l->unf) && (f & PPC_SPEFSCR_FUNFE) != 0u) ||
+        ((h->ovf || l->ovf) && (f & PPC_SPEFSCR_FOVFE) != 0u)) {
+        c->spefscr = f;
+        return (uint32_t)PPC_IVOR_FP_DATA;
+    }
+    if (inxh || inxl) {
+        f |= PPC_SPEFSCR_FINXS;
+    }
+    c->spefscr = f;
+    if ((inxh || inxl) && (f & PPC_SPEFSCR_FINXE) != 0u) {
+        *dh = h->trunc;
+        *dl = l->trunc;
+        return (uint32_t)PPC_IVOR_FP_ROUND;
+    }
+    *dh = h->val;
+    *dl = l->val;
+    return PPC_EXC_NONE;
+}
+
+/*
+ * One element of a vector instruction: the scalar operation it is, on
+ * the operands its page gives that element. `d` is rD's element, for
+ * the multiply-adds.
+ */
+static bool velement(res_t *r, uint32_t id, uint32_t a, uint32_t b, uint32_t d,
+                     uint32_t rm)
+{
+    switch (id) {
+    case PPC_M_EVFSADD:
+        op_add(r, a, b, false, rm);
+        break;
+    case PPC_M_EVFSSUB:
+        op_add(r, a, b, true, rm);
+        break;
+    case PPC_M_EVFSMUL:
+        op_mul(r, a, b, rm);
+        break;
+    case PPC_M_EVFSDIV:
+        op_div(r, a, b, rm);
+        break;
+    case PPC_M_EVFSMADD:
+        op_madd(r, a, b, d, false, false, rm);
+        break;
+    case PPC_M_EVFSMSUB:
+        op_madd(r, a, b, d, true, false, rm);
+        break;
+    case PPC_M_EVFSNMADD:
+        op_madd(r, a, b, d, false, true, rm);
+        break;
+    case PPC_M_EVFSNMSUB:
+        op_madd(r, a, b, d, true, true, rm);
+        break;
+    case PPC_M_EVFSSQRT:
+        op_sqrt(r, a, rm);
+        break;
+    case PPC_M_EVFSMAX:
+        op_minmax(r, a, b, true);
+        break;
+    case PPC_M_EVFSMIN:
+        op_minmax(r, a, b, false);
+        break;
+    case PPC_M_EVFSABS:
+    case PPC_M_EVFSNABS:
+    case PPC_M_EVFSNEG:
+        r->inv = kind(a) == K_SPECIAL || kind(a) == K_DENORM;
+        set_default(r, (id == PPC_M_EVFSABS)    ? (a & 0x7FFFFFFFu)
+                       : (id == PPC_M_EVFSNABS) ? (a | 0x80000000u)
+                                                : (a ^ 0x80000000u));
+        break;
+    case PPC_M_EVFSCFSI:
+        cvt_from(r, b, true, 0u, rm);
+        break;
+    case PPC_M_EVFSCFUI:
+        cvt_from(r, b, false, 0u, rm);
+        break;
+    case PPC_M_EVFSCFSF:
+        cvt_from(r, b, true, 31u, rm);
+        break;
+    case PPC_M_EVFSCFUF:
+        cvt_from(r, b, false, 32u, rm);
+        break;
+    case PPC_M_EVFSCTSI:
+        cvt_to(r, b, true, 0u, rm);
+        break;
+    case PPC_M_EVFSCTUI:
+        cvt_to(r, b, false, 0u, rm);
+        break;
+    case PPC_M_EVFSCTSIZ:
+        cvt_to(r, b, true, 0u, RZ);
+        break;
+    case PPC_M_EVFSCTUIZ:
+        cvt_to(r, b, false, 0u, RZ);
+        break;
+    case PPC_M_EVFSCTSF:
+        if (b == 0xBF800000u) {
+            set_default(r, 0x80000000u);
+        } else {
+            cvt_to(r, b, true, 31u, rm);
+        }
+        break;
+    case PPC_M_EVFSCTUF:
+        cvt_to(r, b, false, 32u, rm);
+        break;
+    case PPC_M_EVFSCFH:
+        /*
+         * Each element's half at its low 16 bits: the page prints the
+         * high one as rB24:31, eight bits, where its prose, its own low
+         * element (rB48:63) and evfscth's "16 zeros || result" put it at
+         * rB16:31.
+         */
+        cvt_from_half(r, b & 0xFFFFu);
+        break;
+    case PPC_M_EVFSCTH:
+        cvt_to_half(r, b, rm);
+        break;
+    default:
+        return false; /* not an element-wise operation: say so */
+    }
+    return true;
+}
+
+/*
+ * The permuted forms: which element of which register each result
+ * element takes, from each page's RTL. {ah, al, bh, bl} are 0..3; the
+ * high result is op(x[hi_a], x[hi_b]), the low op(x[lo_a], x[lo_b]), and
+ * `hi_op`/`lo_op` the scalar operation each is.
+ */
+enum { AH, AL, BH, BL };
+
+static bool vpermute(uint32_t id, uint8_t *ha, uint8_t *hb, uint8_t *la, uint8_t *lb,
+                     uint32_t *hop, uint32_t *lop)
+{
+    static const struct {
+        uint16_t id, hop, lop;
+        uint8_t ha, hb, la, lb;
+    } k[] = {
+        {PPC_M_EVFSADDSUB, PPC_M_EVFSADD, PPC_M_EVFSSUB, AH, BH, AL, BL},
+        {PPC_M_EVFSSUBADD, PPC_M_EVFSSUB, PPC_M_EVFSADD, AH, BH, AL, BL},
+        {PPC_M_EVFSADDX, PPC_M_EVFSADD, PPC_M_EVFSADD, AL, BH, AH, BL},
+        {PPC_M_EVFSSUBX, PPC_M_EVFSSUB, PPC_M_EVFSSUB, AL, BH, AH, BL},
+        {PPC_M_EVFSADDSUBX, PPC_M_EVFSADD, PPC_M_EVFSSUB, AL, BH, AH, BL},
+        {PPC_M_EVFSSUBADDX, PPC_M_EVFSSUB, PPC_M_EVFSADD, AL, BH, AH, BL},
+        {PPC_M_EVFSSUM, PPC_M_EVFSADD, PPC_M_EVFSADD, AH, AL, BH, BL},
+        {PPC_M_EVFSDIFF, PPC_M_EVFSSUB, PPC_M_EVFSSUB, AH, AL, BH, BL},
+        {PPC_M_EVFSSUMDIFF, PPC_M_EVFSADD, PPC_M_EVFSSUB, AH, AL, BH, BL},
+        {PPC_M_EVFSDIFFSUM, PPC_M_EVFSSUB, PPC_M_EVFSADD, AH, AL, BH, BL},
+        {PPC_M_EVFSMULE, PPC_M_EVFSMUL, PPC_M_EVFSMUL, AH, BH, AH, BL},
+        {PPC_M_EVFSMULO, PPC_M_EVFSMUL, PPC_M_EVFSMUL, AL, BH, AL, BL},
+        {PPC_M_EVFSMULX, PPC_M_EVFSMUL, PPC_M_EVFSMUL, AL, BH, AH, BL},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        if (k[i].id == id) {
+            *ha = k[i].ha;
+            *hb = k[i].hb;
+            *la = k[i].la;
+            *lb = k[i].lb;
+            *hop = k[i].hop;
+            *lop = k[i].lop;
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * One evfs* instruction (5.3.5): two elements of the scalar unit, the
+ * same op_* and the same rounding, and vfinish for SPEFSCR and the
+ * interrupts. Out of line and in flash: no guest here runs it yet.
+ */
+EMU_NOINLINE uint32_t ppc_fpu_vexec(ppc_cpu_t *c, uint32_t id, uint32_t rd, uint32_t ra,
+                                    uint32_t rb, uint32_t crf)
+{
+    const uint32_t x[4] = {c->gprh[ra], c->r[ra], c->gprh[rb], c->r[rb]};
+    const uint32_t rm = rmode(c);
+    res_t h = {0u, 0u, false, false, false, false, false, false, false};
+    res_t l = {0u, 0u, false, false, false, false, false, false, false};
+    uint8_t ha, hb, la, lb;
+    uint32_t hop, lop;
+    uint32_t dh, dl;
+    uint32_t e;
+
+    switch (id) {
+    case PPC_M_EVFSCMPGT:
+    case PPC_M_EVFSCMPLT:
+    case PPC_M_EVFSCMPEQ:
+    case PPC_M_EVFSTSTGT:
+    case PPC_M_EVFSTSTLT:
+    case PPC_M_EVFSTSTEQ: {
+        /* crfD = ch || cl || ch | cl || ch & cl, every bit defined */
+        const bool gt = id == PPC_M_EVFSCMPGT || id == PPC_M_EVFSTSTGT;
+        const bool lt = id == PPC_M_EVFSCMPLT || id == PPC_M_EVFSTSTLT;
+        const int64_t a0 = order(x[AH], false), b0 = order(x[BH], false);
+        const int64_t a1 = order(x[AL], false), b1 = order(x[BL], false);
+        const bool ch = gt ? a0 > b0 : lt ? a0 < b0 : a0 == b0;
+        const bool cl = gt ? a1 > b1 : lt ? a1 < b1 : a1 == b1;
+
+        if (id == PPC_M_EVFSCMPGT || id == PPC_M_EVFSCMPLT || id == PPC_M_EVFSCMPEQ) {
+            h.inv = kind(x[AH]) == K_SPECIAL || kind(x[BH]) == K_SPECIAL ||
+                    kind(x[AH]) == K_DENORM || kind(x[BH]) == K_DENORM;
+            l.inv = kind(x[AL]) == K_SPECIAL || kind(x[BL]) == K_SPECIAL ||
+                    kind(x[AL]) == K_DENORM || kind(x[BL]) == K_DENORM;
+            if (vfinish(c, &h, &l, &dh, &dl) != PPC_EXC_NONE) {
+                return (uint32_t)PPC_IVOR_FP_DATA;
+            }
+        }
+        c->crf[crf & 7u] = ((uint32_t)ch << 3) | ((uint32_t)cl << 2) |
+                           ((uint32_t)(ch || cl) << 1) | (uint32_t)(ch && cl);
+        return PPC_EXC_NONE;
+    }
+    default:
+        break;
+    }
+    if (vpermute(id, &ha, &hb, &la, &lb, &hop, &lop)) {
+        (void)velement(&h, hop, x[ha], x[hb], 0u, rm);
+        (void)velement(&l, lop, x[la], x[lb], 0u, rm);
+    } else if (!velement(&h, id, x[AH], x[BH], c->gprh[rd], rm) ||
+               !velement(&l, id, x[AL], x[BL], c->r[rd], rm)) {
+        /* element-wise, high then low -- or an id with no semantics */
+        return (uint32_t)PPC_IVOR_PROGRAM;
+    }
+    e = vfinish(c, &h, &l, &dh, &dl);
+    if (e != (uint32_t)PPC_IVOR_FP_DATA) {
+        c->gprh[rd] = dh;
+        c->r[rd] = dl;
+    }
+    return e;
+}
+
 /*
  * Four of the cases above, one function each, the operands given: what
  * a translated block calls for the operations that are most of an FP

@@ -31,6 +31,17 @@ uint32_t ppc_fpu_exec(ppc_cpu_t *c, uint32_t sem, uint32_t rd, uint32_t ra,
                       uint32_t rb, uint32_t crf);
 
 /*
+ * One instruction of the vector half (evfs*), `id` its mnemonic: both
+ * elements of rD (or CR field `crf` for a compare, all four of its bits)
+ * and SPEFSCR, the high element's status in the H bits. The same
+ * returns as ppc_fpu_exec: an enabled data exception in either element
+ * writes nothing but SPEFSCR; an enabled inexact in either writes both
+ * truncated. MSR[SPE] is the caller's to check.
+ */
+uint32_t ppc_fpu_vexec(ppc_cpu_t *c, uint32_t id, uint32_t rd, uint32_t ra, uint32_t rb,
+                       uint32_t crf);
+
+/*
  * efsadd, efssub, efsmul and efsdiv with their operands given and the
  * result to `dst`: ppc_fpu_exec's cases without its dispatch, for a
  * translated block (ppc_ir.c). The same return values.

@@ -238,7 +238,9 @@ Each has cost more than one session, and every one recurred.
   at an exact half, which no fuzz-ir input reached; `vecround.c` builds
   them. Mutation testing finds the class; put the relation in.
 - **A check named for a bug starts from the value the bug destroys**, and
-  resets what it depends on inside the case.
+  resets what it depends on inside the case -- a model too: `efpu.py`
+  cleared SPEFSCR's SOVH and OVH on every FP instruction, and agreed
+  with the code that kept them for as long as no input set them.
 - **A test of a fault checks the address and the cause**, not that it
   faulted or that some handler ran: `dcbz` reported DEAR 0, a fetch fault
   arrived at +8, and an unrelated exception reaching the same handler

@@ -157,7 +157,9 @@ static EMU_ALWAYS_INLINE uint32_t ppc_se_sd4(uint16_t w, uint32_t size)
     X(EFSCTH)                                                                  \
     /* the SPE APU, version 1.1: ppc_spe.c, one entry for all of them */      \
     X(EV)                                                                      \
-    /* the vector half of the EFPU, which this model does not have yet */     \
+    /* the EFPU's vector half, evfs*: ppc_fpu_vexec                       */  \
+    X(EVFS)                                                                    \
+    /* an SPE opcode this core does not have, or with a reserved field set */ \
     X(SPE)
 
 typedef enum {
@@ -725,6 +727,52 @@ enum {
     X(EVSTWHEX, "evstwhex", EV, D_A_B)                                        \
     X(EVSTWHO, "evstwho", EV, D_MEM)                                          \
     X(EVSTWHOX, "evstwhox", EV, D_A_B)                                        \
+    /* the EFPU's vector half, chapter 5.3.5                              */  \
+    X(EVFSABS, "evfsabs", EVFS, D_A)                                          \
+    X(EVFSADD, "evfsadd", EVFS, D_A_B)                                        \
+    X(EVFSADDSUB, "evfsaddsub", EVFS, D_A_B)                                  \
+    X(EVFSADDSUBX, "evfsaddsubx", EVFS, D_A_B)                                \
+    X(EVFSADDX, "evfsaddx", EVFS, D_A_B)                                      \
+    X(EVFSCFH, "evfscfh", EVFS, D_B)                                          \
+    X(EVFSCFSF, "evfscfsf", EVFS, D_B)                                        \
+    X(EVFSCFSI, "evfscfsi", EVFS, D_B)                                        \
+    X(EVFSCFUF, "evfscfuf", EVFS, D_B)                                        \
+    X(EVFSCFUI, "evfscfui", EVFS, D_B)                                        \
+    X(EVFSCMPEQ, "evfscmpeq", EVFS, CRF_A_B)                                  \
+    X(EVFSCMPGT, "evfscmpgt", EVFS, CRF_A_B)                                  \
+    X(EVFSCMPLT, "evfscmplt", EVFS, CRF_A_B)                                  \
+    X(EVFSCTH, "evfscth", EVFS, D_B)                                          \
+    X(EVFSCTSF, "evfsctsf", EVFS, D_B)                                        \
+    X(EVFSCTSI, "evfsctsi", EVFS, D_B)                                        \
+    X(EVFSCTSIZ, "evfsctsiz", EVFS, D_B)                                      \
+    X(EVFSCTUF, "evfsctuf", EVFS, D_B)                                        \
+    X(EVFSCTUI, "evfsctui", EVFS, D_B)                                        \
+    X(EVFSCTUIZ, "evfsctuiz", EVFS, D_B)                                      \
+    X(EVFSDIFF, "evfsdiff", EVFS, D_A_B)                                      \
+    X(EVFSDIFFSUM, "evfsdiffsum", EVFS, D_A_B)                                \
+    X(EVFSDIV, "evfsdiv", EVFS, D_A_B)                                        \
+    X(EVFSMADD, "evfsmadd", EVFS, D_A_B)                                      \
+    X(EVFSMAX, "evfsmax", EVFS, D_A_B)                                        \
+    X(EVFSMIN, "evfsmin", EVFS, D_A_B)                                        \
+    X(EVFSMSUB, "evfsmsub", EVFS, D_A_B)                                      \
+    X(EVFSMUL, "evfsmul", EVFS, D_A_B)                                        \
+    X(EVFSMULE, "evfsmule", EVFS, D_A_B)                                      \
+    X(EVFSMULO, "evfsmulo", EVFS, D_A_B)                                      \
+    X(EVFSMULX, "evfsmulx", EVFS, D_A_B)                                      \
+    X(EVFSNABS, "evfsnabs", EVFS, D_A)                                        \
+    X(EVFSNEG, "evfsneg", EVFS, D_A)                                          \
+    X(EVFSNMADD, "evfsnmadd", EVFS, D_A_B)                                    \
+    X(EVFSNMSUB, "evfsnmsub", EVFS, D_A_B)                                    \
+    X(EVFSSQRT, "evfssqrt", EVFS, D_A)                                        \
+    X(EVFSSUB, "evfssub", EVFS, D_A_B)                                        \
+    X(EVFSSUBADD, "evfssubadd", EVFS, D_A_B)                                  \
+    X(EVFSSUBADDX, "evfssubaddx", EVFS, D_A_B)                                \
+    X(EVFSSUBX, "evfssubx", EVFS, D_A_B)                                      \
+    X(EVFSSUM, "evfssum", EVFS, D_A_B)                                        \
+    X(EVFSSUMDIFF, "evfssumdiff", EVFS, D_A_B)                                \
+    X(EVFSTSTEQ, "evfststeq", EVFS, CRF_A_B)                                  \
+    X(EVFSTSTGT, "evfststgt", EVFS, CRF_A_B)                                  \
+    X(EVFSTSTLT, "evfststlt", EVFS, CRF_A_B)                                  \
     X(SPE, "spe", SPE, RAW)
 
 typedef enum {

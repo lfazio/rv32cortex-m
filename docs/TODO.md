@@ -231,13 +231,7 @@ From the last measurements in [linux.md](linux.md).
 
 ## PowerPC
 
-- [ ] **The EFPU's vector half** (`evfs*`, chapter 5.3.5 of the
-      e200z759n3 manual, an instruction a page): the SPE's upper halves
-      exist now (`ppc_spe.c`), so it is SoftFloat on each lane and
-      SPEFSCR's H bits, held to `efpu.py` lane by lane. Today it raises
-      SPE-unavailable while MSR[SPE] is clear and illegal-instruction
-      once it is set ([frontend/ppc.md](frontend/ppc.md)).
-- [ ] **SPE under the JIT**: every `ev*` is the step helper's, the
+- [ ] **SPE under the JIT**: every `ev*` and `evfs*` is the step helper's, the
       interpreter's code inside the block. Lowering the common ones --
       two 32-bit operations a lane pair, the M7's DSP for the halfword
       multiplies and saturation, MVE on the N6 -- needs the upper halves

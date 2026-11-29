@@ -5544,6 +5544,18 @@ session, and every one of them recurred:
   `at_boundary` and the divide's lanes in `spe.py` now, and the three
   rerun are found.
 
+- **A model's mask wider than the rule agrees with the code until an
+  input sets the bits it wrongly clears.** `efpu.py`'s `STATUS`, the
+  SPEFSCR bits an FP instruction replaces, was `0xFF000000 | ...` --
+  the H bits and, beside them, SOVH and OVH, the SPE's integer-overflow
+  summary, which only `mtspr` clears. ppc_fpu.c had it right, and 1.36M
+  vectors agreed, because none of them set SOVH or OVH: nothing wrote
+  them until the SPE did. The vector half's generator put them in, and
+  with the old mask 1,737 of 74,048 scalar vectors disagree. **When a
+  register gains writers, give every model of it inputs with their
+  bits set** -- a fifth of `efpu.py`'s vectors carry SOVH, OVH, SOV
+  and OV now.
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

@@ -226,11 +226,19 @@ SPE_RB_ZERO = {
     "evsubfumiaaw", "evsubfusiaaw",
 }
 SPE_CMP = {"evcmpeq", "evcmpgts", "evcmpgtu", "evcmplts", "evcmpltu"}
+# The EFPU's vector half (5.3.5) the same way: rB of the one-operand
+# forms, rA of the conversions (but 4, which is evfscfh and evfscth),
+# bits 9:10 of the compares.
+SPE_RB_ZERO |= {"evfsabs", "evfsnabs", "evfsneg", "evfssqrt"}
+SPE_CMP |= {"evfscmpgt", "evfscmplt", "evfscmpeq", "evfststgt", "evfststlt", "evfststeq"}
+SPE_RA_ZERO = {"evfscfui", "evfscfsi", "evfscfuf", "evfscfsf", "evfsctui", "evfsctsi",
+               "evfsctuf", "evfsctsf", "evfsctuiz", "evfsctsiz"}
 
 
 def spe_reserved(name, w):
     return bool((name in SPE_RB_ZERO and (w & 0xF800)) or
-                (name in SPE_CMP and (w & 0x00600000)))
+                (name in SPE_CMP and (w & 0x00600000)) or
+                (name in SPE_RA_ZERO and (w & 0x001F0000)))
 
 
 def prefix_match(name, names):
@@ -510,12 +518,10 @@ def check(label, items, tool, tmp, verbose):
         if theirs is not None and (not_on_this_core(theirs)
                                    or classic_fp(w, mode)):
             theirs = None
-        if theirs is not None and theirs.startswith(("efd", "evfs")):
-            # The double-precision EFPU and the EFPU's vector half: the
-            # decoder leaves efd* illegal and marks evfs* as the vector
-            # unit it does not have yet; compare only "is it SPE".
-            spe = theirs.startswith("evfs")
-            if spe != f.startswith("spe") and not (theirs.startswith("efd") and not ours):
+        if theirs is not None and theirs.startswith("efd"):
+            # The double-precision EFPU, which this core does not have:
+            # the decoder leaves efd* illegal.
+            if ours:
                 only_od[theirs] += 1
                 od_ex.setdefault(theirs, "%08x  objdump %s, ours %s" % (w, theirs, t))
             continue
