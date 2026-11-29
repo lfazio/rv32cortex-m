@@ -341,6 +341,73 @@ static bool exec_multi(ppc_cpu_t *c, const I *d, uint32_t pc)
 /* One instruction                                                     */
 /* ------------------------------------------------------------------ */
 
+/*
+ * What ppc_exec's switch leaves to its default: the SPE (ppc_spe.c),
+ * EFPU2's vector half (ppc_fpu_vexec), the placeholder for SPE encodings
+ * this core lacks, and the illegal. Out of line, cold, and so in flash.
+ * As cases of the switch -- an MSR test, an out-of-line call and its
+ * result -- they reorganised the whole of ppc_run, 860 bytes more of it
+ * in ITCM, and interpreted CoreMark on the F746 was 2.8-3.0% slower at
+ * two layouts, running none of them (docs/frontend/ppc.md).
+ *
+ * MSR[SPE] gates all of them but brinc, "which does not affect the upper
+ * 32 bits of a GPR" (6.2.4, 5.2.3): SPE-unavailable, the instruction
+ * suppressed. The vector half's interrupts are the scalar half's: the
+ * data interrupt at this instruction, the round at the next.
+ */
+static EMU_COLD_NOINLINE bool exec_rare(ppc_cpu_t *c, const I *d, uint32_t pc,
+                                        uint32_t next)
+{
+    const bool spe_on = (c->msr & PPC_MSR_SPE) != 0u;
+    uint32_t e;
+
+    switch (d->sem) {
+    case PPC_S_EV:
+        if (!spe_on && d->id != PPC_M_BRINC) {
+            ppc_cpu_raise(c, PPC_IVOR_SPE_UNAVAIL, pc, PPC_ESR_SPE);
+            return false;
+        }
+        if (!ppc_spe_exec(c, d, pc)) {
+            return false;
+        }
+        c->pc = next;
+        return true;
+    case PPC_S_EVFS:
+        if (!spe_on) {
+            ppc_cpu_raise(c, PPC_IVOR_SPE_UNAVAIL, pc, PPC_ESR_SPE);
+            return false;
+        }
+        e = ppc_fpu_vexec(c, d->id, d->rd, d->ra, d->rb, d->crf);
+        if (e == (uint32_t)PPC_IVOR_FP_DATA) {
+            ppc_cpu_raise(c, PPC_IVOR_FP_DATA, pc, PPC_ESR_SPE);
+            return false;
+        }
+        if (e == (uint32_t)PPC_IVOR_FP_ROUND) {
+            ppc_cpu_raise(c, PPC_IVOR_FP_ROUND, next, PPC_ESR_SPE);
+            return false;
+        }
+        if (e != PPC_EXC_NONE) {
+            return program(c, pc, PPC_ESR_PIL);
+        }
+        c->pc = next;
+        return true;
+    case PPC_S_SPE:
+        /*
+         * An SPE opcode this core does not have (binutils' extra
+         * multiplies), or an SPE form with a reserved field set:
+         * unavailable while MSR[SPE] is clear, as every SPE opcode is,
+         * and illegal with it set.
+         */
+        if (!spe_on) {
+            ppc_cpu_raise(c, PPC_IVOR_SPE_UNAVAIL, pc, PPC_ESR_SPE);
+            return false;
+        }
+        return program(c, pc, PPC_ESR_PIL);
+    default:
+        return program(c, pc, PPC_ESR_PIL);
+    }
+}
+
 bool ppc_exec(ppc_cpu_t *c, const I *d, uint32_t pc)
 {
     const uint32_t next = pc + d->len;
@@ -1068,65 +1135,12 @@ bool ppc_exec(ppc_cpu_t *c, const I *d, uint32_t pc)
         }
         break;
     }
-    case PPC_S_EV:
-        /*
-         * The SPE APU (ppc_spe.c). Unavailable while MSR[SPE] is clear
-         * -- every instruction but brinc, "which does not affect the
-         * upper 32 bits of a GPR" (6.2.4).
-         */
-        if ((c->msr & PPC_MSR_SPE) == 0u && d->id != PPC_M_BRINC) {
-            ppc_cpu_raise(c, PPC_IVOR_SPE_UNAVAIL, pc, PPC_ESR_SPE);
-            return false;
-        }
-        if (!ppc_spe_exec(c, d, pc)) {
-            return false;
-        }
-        break;
-    case PPC_S_EVFS: {
-        /*
-         * The EFPU's vector half (ppc_fpu.c): unavailable with MSR[SPE]
-         * clear (5.2.3), and its interrupts as the scalar half's -- the
-         * data interrupt at this instruction, the round at the next.
-         */
-        uint32_t e;
-
-        if ((c->msr & PPC_MSR_SPE) == 0u) {
-            ppc_cpu_raise(c, PPC_IVOR_SPE_UNAVAIL, pc, PPC_ESR_SPE);
-            return false;
-        }
-        e = ppc_fpu_vexec(c, d->id, d->rd, d->ra, d->rb, d->crf);
-        if (e == (uint32_t)PPC_IVOR_FP_DATA) {
-            ppc_cpu_raise(c, PPC_IVOR_FP_DATA, pc, PPC_ESR_SPE);
-            return false;
-        }
-        if (e == (uint32_t)PPC_IVOR_FP_ROUND) {
-            ppc_cpu_raise(c, PPC_IVOR_FP_ROUND, next, PPC_ESR_SPE);
-            return false;
-        }
-        if (e != PPC_EXC_NONE) {
-            return program(c, pc, PPC_ESR_PIL);
-        }
-        break;
-    }
-    case PPC_S_SPE:
-        /*
-         * An SPE opcode this core does not have (binutils' extra
-         * multiplies), and the SPE forms with a reserved field set.
-         * Unavailable
-         * while MSR[SPE] is clear, as on the core; with it set this
-         * model has no vector unit to run them on, and says so with an
-         * illegal instruction rather than computing nothing.
-         */
-        if ((c->msr & PPC_MSR_SPE) == 0u) {
-            ppc_cpu_raise(c, PPC_IVOR_SPE_UNAVAIL, pc, PPC_ESR_SPE);
-            return false;
-        }
-        return program(c, pc, PPC_ESR_PIL);
     case PPC_S_PRIV_ILLEGAL:
         return program(c, pc, user(c) ? PPC_ESR_PPR : PPC_ESR_PIL);
     case PPC_S_ILLEGAL:
     default:
-        return program(c, pc, PPC_ESR_PIL);
+        /* the SPE, EFPU2's vector half and the illegal: exec_rare */
+        return exec_rare(c, d, pc, next);
     }
     c->pc = next;
     return true;

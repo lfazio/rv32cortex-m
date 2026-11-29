@@ -278,7 +278,7 @@ static int32_t exp_of(uint32_t x)
     return (int32_t)((x >> 23) & 0xFFu) - 127 - 23; /* x = sig * 2^exp */
 }
 
-static float64_t mul_exact(uint32_t a, uint32_t b)
+static EMU_ALWAYS_INLINE float64_t mul_exact(uint32_t a, uint32_t b)
 {
     bool lost;
 
@@ -325,7 +325,7 @@ static bool add_exact(uint32_t a, uint32_t b, float64_t *d, bool *lost)
     return true;
 }
 
-static float64_t div_exact(uint32_t a, uint32_t b, bool *lost)
+static EMU_ALWAYS_INLINE float64_t div_exact(uint32_t a, uint32_t b, bool *lost)
 {
     const uint64_t n = sig_of(a) << 40;
     const uint64_t q = n / sig_of(b);
@@ -500,7 +500,7 @@ static void op_madd(res_t *r, uint32_t a, uint32_t b, uint32_t d, bool sub,
 }
 
 /* efssqrt (table 5-4). */
-static void op_sqrt(res_t *r, uint32_t a, uint32_t rm)
+static EMU_ALWAYS_INLINE void op_sqrt(res_t *r, uint32_t a, uint32_t rm)
 {
     const int ka = kind(a);
     const uint32_t s = sgn(a);
@@ -700,7 +700,7 @@ static void cvt_to(res_t *r, uint32_t b, bool sign, uint32_t scale, uint32_t rm)
 }
 
 /* efscfh: half to single, exact for every normal half. */
-static void cvt_from_half(res_t *r, uint32_t b)
+static EMU_ALWAYS_INLINE void cvt_from_half(res_t *r, uint32_t b)
 {
     const uint32_t s = (b >> 15) & 1u;
     const uint32_t e = (b >> 10) & 0x1Fu;
@@ -725,7 +725,7 @@ static void cvt_from_half(res_t *r, uint32_t b)
  * unbounded exponent, then call anything still below 2^-14 an
  * underflow.
  */
-static void cvt_to_half(res_t *r, uint32_t b, uint32_t rm)
+static EMU_ALWAYS_INLINE void cvt_to_half(res_t *r, uint32_t b, uint32_t rm)
 {
     const int kb = kind(b);
     const uint32_t s = sgn(b);
@@ -986,6 +986,15 @@ EMU_HOT_TEXT uint32_t ppc_fpu_exec(ppc_cpu_t *c, uint32_t sem, uint32_t rd,
 /* ------------------------------------------------------------------ */
 /* The vector half (evfs*)                                             */
 /* ------------------------------------------------------------------ */
+
+/*
+ * The vector half calls the scalar half's helpers too, and a second
+ * caller is a decision handed to LTO: mul_exact, div_exact, op_sqrt and
+ * the half-precision conversions went out of line, one copy in flash
+ * behind a veneer, and ppc_fpu_exec in ITCM shrank from 2,492 bytes to
+ * 1,224 -- the scalar path, worth 17% of Whetstone in ITCM, out of it.
+ * They are EMU_ALWAYS_INLINE now, a copy in each caller.
+ */
 
 /*
  * The scalar finish, for two elements at once, from table 5-1: each
