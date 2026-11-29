@@ -1339,6 +1339,34 @@ reads them* and the translator follows each with a byte swap — except
 The two functions a backend calls outside the window keep the same
 contract by swapping what the bus gave them. One rule on both paths.
 
+**What the swaps cost, and what removing them would win** (measured
+2026-11-29). The profile gives byte swaps 8.6% of PowerPC CoreMark's
+translated time on the F746, the one large item in it. Emitting every
+`rev` and `rev16` three times (`wip/ppc-swap-cost`, an experiment, not
+for merging) made CoreMark under the JIT **7.89% slower** at two
+layouts, the retired count and CRC unchanged: two more swaps on each of
+its 2.43M swapped accesses, so one swap on an access is about 3.9% of
+the run. The only way to drop them is RAM kept in the host's order for
+aligned words -- a word at its own address, a halfword at `a ^ 2`, a
+byte at `a ^ 3`, a misaligned access split -- and the access mix decides
+what that is worth. Interpreted with `-DEMU_PAIR_STATS=ON`, CoreMark's
+12.17M instructions make about 1.65M word accesses (`lwz`, `stw` and
+their update forms), 0.78M halfword (`lha`, `lhau`, `lhz`, `sth`,
+`lhzx`) and 0.37M byte. Host-order words would take the words' `rev`
+away (about -2.7%), trade the halfwords' `rev16` for an address `eor`
+(about nothing) and give every byte access an `eor` it does not pay now
+(about +0.6%): **some 2% on CoreMark under the JIT at best**, if an `eor`
+costs what a `rev` does. Against that it changes the bus's RAM path and
+the image loader, gdb's memory access, both JITs' inlined accesses and
+their slow helpers, the interpreter's loads and stores and VLE's
+halfword fetch, the little-endian pages (where a swap would be needed
+again), the reservations and `lmw`/`stmw`, the SPE's doubleword
+accesses, and every misaligned path, which is where an emulator's
+subtle bugs have lived. **Not built.** A cheaper experiment is in the
+IR: swaps that cancel -- a word loaded and stored back unchanged, an
+equality compare against a constant that can be swapped once at
+translate time -- counted first, before any pass is written.
+
 ### What it is worth
 
 x86-64 host at ce02bd0, `Release`, medians of three, same retired
