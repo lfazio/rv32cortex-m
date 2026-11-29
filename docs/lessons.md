@@ -5560,6 +5560,21 @@ session, and every one of them recurred:
   bits set** -- a fifth of `efpu.py`'s vectors carry SOVH, OVH, SOV
   and OV now.
 
+- **A pad cannot see an order.** The SPE left PowerPC's interpreted
+  CoreMark 2.8-3.0% slower on the F746 while running none of it, and
+  three placements made it so, found one at a time: a case in the hot
+  switch that reorganised `ppc_run` (860 bytes in ITCM), a second caller
+  that sent the FP unit's helpers out of line to flash, and -- the last
+  1.9%, which followed the change through every `EMU_LAYOUT_PAD_ITCM`
+  and no `.bss` pad -- LTO putting `ppc_run` in front of `ppc_load` and
+  `ppc_store` in ITCM. A PC profile put the time at `ppc_load`'s entry,
+  its code identical; a uniform shift moves every function together and
+  keeps their order, so it read as "the code's". Placing the helpers
+  first by name took it back (-1.55%). **When a difference survives
+  every pad, compare the order of the hot functions, not only their
+  bytes** -- and a placement LTO chooses is one an unrelated change can
+  undo.
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

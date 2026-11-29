@@ -101,6 +101,9 @@ SECTIONS
            everything in it N bytes up -- the interpreters' loops, which
            EMU_LAYOUT_PAD does not move. */
         . = . + (DEFINED(EMU_LAYOUT_PAD_ITCM) ? EMU_LAYOUT_PAD_ITCM : 0);
+        /* The interpreters' helpers first, in an order LTO cannot
+           reshuffle under them (EMU_INTERP_HELPER, emu_types.h). */
+        *(.itcm.0helper)
         *(.itcm)
         *(.itcm*)
 

@@ -1277,6 +1277,38 @@ instruction named, a permutation's operands, rD's element for the
 multiply-adds, the compare's bits, the half-precision element, the
 decoder's slots and reserved field, the gate -- are each found.
 
+**What it cost the code that runs none of it**, on the F746 against
+4ef7412, and how each part came back -- three placements, none of them
+in what the SPE executes:
+
+| PowerPC CoreMark, pad 0 / 64 | interpreted | under the JIT |
+|---|---|---|
+| 4ef7412 | 113.07 / 112.92 | 9.63 / 9.63 |
+| 57768b2, the SPE | 116.27 / 116.27 (**+2.8% / +3.0%**) | 9.65 / 9.66 |
+| eefc355, its cases out of the switch, the FP helpers inline | 115.20 / 115.21 | 9.68 / 9.67 |
+| the interpreters' helpers first in ITCM | **113.41 / 113.44** | 9.65 / 9.65 |
+
+1. **A case in the hot switch** -- an MSR test, an out-of-line call and
+   its result -- reorganised all of `ppc_run`, 860 bytes more of it in
+   ITCM. `ev*`, `evfs*` and the placeholder go through the default into
+   one cold `exec_rare` now, and `ppc_run` is smaller than before.
+2. **A second caller of the FP unit's helpers**: `ppc_fpu_vexec` made LTO
+   keep `mul_exact`, `div_exact`, `op_sqrt` and the half conversions out
+   of line, in flash, and `ppc_fpu_exec` in ITCM shrank from 2,492 bytes
+   to 1,224. They are `EMU_ALWAYS_INLINE`; SoftFloat's `f64_sqrt` alone is
+   a call now (Whetstone under the JIT 24.80 to 24.98, +0.7%).
+3. **The order of ITCM**: the 1.9% left followed the change through
+   every `EMU_LAYOUT_PAD_ITCM` from 0 to 64 and not `.bss` at all (the
+   base flat at pads 0, 136 and 272). A PC profile put the extra samples
+   at `ppc_load`'s entry, its code byte for byte the same: LTO had put
+   `ppc_run` in front of `ppc_load` and `ppc_store`, and a uniform pad
+   cannot move one past the other. `EMU_INTERP_HELPER` is a sub-section
+   the F746 places first (`.itcm.0helper`): interpreted -1.55%, the JIT
+   -0.2-0.3%, RV32 unmoved, ARMv7-M's JIT -0.2-0.3%, G4MH's +0.17%, every
+   retired count and CRC the same.
+
+What is left, 0.3% interpreted and 0.2% under the JIT, is not chased.
+
 **46 deliberate defects** -- in `ppc_spe.c` (saturation bounds and
 directions, OVH and the summaries, the accumulator written or not, the
 fractional shift, the little-endian swaps, the refused doubleword, the

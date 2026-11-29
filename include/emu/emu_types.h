@@ -228,8 +228,19 @@ typedef void (*emu_print_fn)(void *ctx, const char *s);
  * rv_hart_load and rv_hart_store and G4MH's g4mh_insn_is_48 left every
  * JIT row where it was (docs/performance.md).
  */
+/*
+ * In a sub-section of its own, which the F746's linker script places
+ * first: the order of functions within a section is LTO's, and an
+ * unrelated change can reshuffle it. The SPE did -- PowerPC's ppc_run
+ * moved in front of ppc_load and ppc_store, nothing else changed in
+ * them, and interpreted CoreMark on the F746 was 1.4-1.9% slower at
+ * every uniform shift of ITCM (EMU_LAYOUT_PAD_ITCM 0 to 64), the time
+ * at ppc_load's entry. Helpers first was 1.55% faster for it, the JIT
+ * 0.2-0.3%, RV32 unmoved, ARMv7-M's JIT -0.2-0.3%, G4MH's +0.17%
+ * (docs/frontend/ppc.md).
+ */
 #if defined(__GNUC__) && defined(EMU_INTERP_TEXT_SECTION)
-#define EMU_INTERP_HELPER __attribute__((section(EMU_INTERP_TEXT_SECTION)))
+#define EMU_INTERP_HELPER __attribute__((section(EMU_INTERP_TEXT_SECTION ".0helper")))
 #else
 #define EMU_INTERP_HELPER
 #endif

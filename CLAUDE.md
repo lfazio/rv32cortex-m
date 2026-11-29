@@ -346,7 +346,10 @@ Each has cost more than one session, and every one recurred.
   grew: 10 KB of new `.bss` tables cost PowerPC 0.8% with the flash and
   ITCM pads flat, and the `.bss` pad alone moved it 2.7%. A control build
   is another layout: 0.44% blamed on skipped kernels stayed when none were
-  made. On the host, callgrind is exact; under ~10%,
+  made. A pad moves everything together and cannot see an *order*: the
+  SPE put `ppc_run` in front of `ppc_load` in ITCM, the same code 1.4-1.9%
+  slower at every `EMU_LAYOUT_PAD_ITCM`, until the helpers were placed
+  first by name (`.itcm.0helper`). On the host, callgrind is exact; under ~10%,
   best-of-five wall clock is not a measurement.
 - **Callgrind cannot see what an M7 charges for a loop's shape.** An
   interpreter change is measured on the board (PowerPC's `stretch()`:

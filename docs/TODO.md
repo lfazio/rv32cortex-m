@@ -252,11 +252,6 @@ From the last measurements in [linux.md](linux.md).
       dropped it in 9; clang only through its vector types and
       intrinsics), so that guest is clang's intrinsics against
       `spe.py`'s model.
-- [ ] **Measure the SPE's cost on the F746**: one more `case` in
-      `ppc_exec`'s switch, `ppc_spe_exec` out of line in flash, and 136
-      bytes of `.bss` a core in front of the JIT buffer. PowerPC CoreMark
-      interpreted and under the JIT, against 4ef7412, moving `.bss` to
-      see whether a difference follows the layout.
 - [ ] **SPE2.1**, the MPC5675K's e200z760n3 version (byte and
       doubleword elements, ~530 mnemonics): its manual,
       `docs/ppc/e200z760RM.pdf`, lists it only as one-line tables; the
