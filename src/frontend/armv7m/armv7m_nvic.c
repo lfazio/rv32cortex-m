@@ -445,26 +445,24 @@ static bool word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
     switch (r) {
     /*
      * Each of the three moves SysTick's next deadline, which a chain in
-     * translated code was given at its dispatch (a7_count_horizon): the
-     * interrupt flag ends it at its next check past the loop cap, and the
-     * next dispatch reads the deadline again.
+     * translated code was given at its dispatch (a7_count_horizon). The
+     * interrupt flag scs_write raises for every write ends the chain at
+     * its next check past the loop cap, and the next dispatch reads the
+     * deadline again (nvic.c's systick-*-late).
      */
     case SYST_CSR:
         c->systick_ctrl = v & 7u;
         c->systick_value = (c->systick_value & ARMV7M_SYSTICK_COUNT) |
                            (((v & SYST_CSR_ENABLE) != 0u) ? ARMV7M_SYSTICK_ON
                                                          : 0u);
-        c->irq_maybe = true;
         return true;
     case SYST_RVR:
         c->systick_reload = v & 0x00FFFFFFu;
-        c->irq_maybe = true;
         return true;
     case SYST_CVR:
         /* Any write clears the counter and COUNTFLAG. */
         c->systick_value &= ARMV7M_SYSTICK_ON;
         c->systick_countflag = false;
-        c->irq_maybe = true;
         return true;
     case SCB_ICSR:
         icsr_write(c, v);
@@ -632,7 +630,8 @@ static emu_fault_t scs_write(void *ctx, uint32_t off, uint32_t size,
     armv7m_cpu_t *const c = (armv7m_cpu_t *)ctx;
 
     /* Enables, priorities, pending bits, the masks' neighbours: any of
-     * these can make an exception takeable. See irq_maybe. */
+     * these can make an exception takeable -- and SysTick's registers
+     * move its deadline, which a chain was armed with. See irq_maybe. */
     c->irq_maybe = true;
     if (!c->access_priv) {
         /* STIR is the one register an unprivileged guest may be given. */

@@ -429,8 +429,11 @@ Not everywhere:
   timer is (`count_horizon`: PowerPC's `ppc_jit_count_horizon`, from
   `ppc_cpu_clock_until`) bounds the limit by it, and a device that
   moves the deadline mid-block sets the interrupt flag already
-  (`ppc_cpu_soc_changed`). ARMv7-M has no horizon and comes back at the
-  cap as before.
+  (`ppc_cpu_soc_changed`). ARMv7-M's is SysTick's next tick
+  (`a7_count_horizon`), and every SCS write sets its flag (`scs_write`):
+  a deadline moved sooner inside a chain is taken at most 80
+  instructions late on both hosts, 380 without the flag (the nvic
+  guest's `systick-*-late`).
 - **A buffer under 64 KB** (`emu_jit_cap_min`): at 32 KB RV32 CoreMark
   x2000, which tips between two equilibria there
   ([tuning.md](tuning.md#a-long-run-at-32-kb-two-equilibria)), was 4.5%

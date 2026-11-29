@@ -2386,11 +2386,16 @@ static bool a7_take_irq(emu_cpu_t *cpu)
 }
 
 /*
- * Time, at block granularity. The interpreter ticks SysTick once per
- * instruction; a block reports how many it retired and they are applied
- * here. The cost is latency -- the interrupt arrives at the end of the
- * block that passed zero -- and a guest that reads SYST_CVR in a block
- * sees the value as of the block's start.
+ * Time, at chain granularity. The interpreter ticks SysTick once per
+ * instruction; a chain reports how many it retired when it returns to
+ * the dispatcher -- at its limit, or at a check past the loop cap with
+ * the interrupt flag up -- and they are applied here. The cost is
+ * latency -- the interrupt arrives at the end of the chain that passed
+ * zero -- and two things a guest can see: SYST_CVR read in a chain is
+ * the value as of its dispatch, and a reload the count crosses takes
+ * RVR as it is when the count is applied, so an RVR written within a
+ * chain of a CVR write is the period that follows it (the nvic guest
+ * waits for CVR to move before changing RVR for that reason).
  *
  * **Counting down by n is the whole of it unless the counter reaches
  * zero**, and it nearly never does: a block is a few dozen instructions
@@ -2407,8 +2412,9 @@ static bool a7_take_irq(emu_cpu_t *cpu)
  * the outer limit of the loop cap's check (emu_jit_ops_t::count_horizon).
  * The counter fires on reaching zero, one instruction a step; at zero it
  * reloads first. Disabled, it fires never. A write to its registers sets
- * the interrupt flag (armv7m_nvic.c), which ends a chain at its next
- * check, so a deadline moved mid-block is read again.
+ * the interrupt flag (scs_write), which ends a chain at its next check,
+ * so a deadline moved mid-block is read again; and the horizon is held
+ * to the interpreter's count to the tick (test_systick_horizon).
  */
 static uint32_t a7_count_horizon(emu_cpu_t *cpu)
 {

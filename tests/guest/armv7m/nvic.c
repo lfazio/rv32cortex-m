@@ -15,6 +15,8 @@
  * never about a register holding what was put in it.
  */
 
+#include <stdbool.h>
+
 #define UART (*(volatile unsigned char *)0x10000000u)
 
 #define SYST_CSR (*(volatile unsigned *)0xE000E010u)
@@ -39,6 +41,24 @@ static void phex(unsigned v)
 {
     for (int i = 28; i >= 0; i -= 4) {
         pc_("0123456789abcdef"[(v >> i) & 0xFu]);
+    }
+}
+
+static void pdec(int v)
+{
+    char b[12];
+    unsigned n = 0u;
+    unsigned u = (v < 0) ? 0u - (unsigned)v : (unsigned)v;
+
+    do {
+        b[n++] = (char)('0' + u % 10u);
+        u /= 10u;
+    } while (u != 0u);
+    if (v < 0) {
+        pc_('-');
+    }
+    while (n != 0u) {
+        pc_(b[--n]);
     }
 }
 
@@ -67,6 +87,11 @@ static void want(const char *tag, unsigned got, unsigned expect)
 volatile unsigned g_ticks;
 volatile unsigned g_witness;
 volatile unsigned g_irq0;
+/* The latency phase's: the wait loop's count, stored every iteration,
+ * and what it was when the handler ran, which then stops SysTick. */
+volatile unsigned g_iter;
+volatile unsigned g_lat_iter;
+volatile unsigned g_lat_on;
 
 /*
  * The SysTick handler, placed in the vector table by start.S.
@@ -81,6 +106,11 @@ volatile unsigned g_irq0;
 void SysTick_Handler(void);
 void SysTick_Handler(void)
 {
+    if (g_lat_on != 0u) {
+        g_lat_iter = g_iter;
+        g_lat_on = 0u;
+        SYST_CSR = 0u;
+    }
     g_ticks++;
     __asm__ volatile("movs r0, #0xAA\n\t"
                      "movs r1, #0xBB\n\t"
@@ -102,6 +132,123 @@ void IRQ0_Handler(void);
 void IRQ0_Handler(void)
 {
     g_irq0 = 1u;
+}
+
+/*
+ * **How late a deadline moved sooner is taken, in instructions.**
+ *
+ * Under the JIT a chain is armed at its dispatch with a limit -- 512
+ * instructions, or SysTick's next tick if that is nearer
+ * (a7_count_horizon) -- and checks every 128 past the cap whether the
+ * interrupt flag is up or the limit reached. A write that moves the
+ * deadline sooner inside the chain sets the flag (armv7m_nvic.c), so
+ * the chain ends at its next check, at most 128 instructions on, and
+ * the next dispatch reads the deadline again. Without the flag the
+ * chain runs on to the limit it was armed with, and the tick is taken
+ * up to 512 instructions late: permitted, and invisible to a test that
+ * only waits for the tick (systick-sooner-taken). This one counts.
+ *
+ * The deadline is moved by one write in the middle of a chain: `warm`
+ * iterations of a two-instruction loop, then the store, then a
+ * six-instruction wait storing its count to g_iter; the handler keeps
+ * that count. The tick is due R + 1 instructions after the store (the
+ * first reloads from zero), so it was taken about 6 * g_lat_iter -
+ * (R + 1) late, give or take an iteration. `warm` steps 46 instructions
+ * a trial, which puts the store at every phase of a 512-instruction
+ * window over 24 trials.
+ *
+ * Two writes, each alone in moving the deadline: CVR, with SysTick
+ * running 16M instructions from its tick and RVR already R; and CSR,
+ * turning on a counter left at zero. RVR moves a deadline only from a
+ * counter at zero, which a guest cannot hold at a dispatch under the
+ * JIT -- the count is applied when a chain returns -- so for RVR the
+ * flag is held by test_armv7m.c instead. The flag is scs_write's, for
+ * every write: without it the worst was 380 instructions on the host,
+ * against 80.
+ */
+#define LAT_R 63u
+#define LAT_TRIALS 24u
+#define LAT_BOUND 256 /* two of the cap's checks */
+#define LAT_ITERS 100000u
+
+static unsigned lat_run(unsigned warm, volatile unsigned *reg, unsigned val)
+{
+    unsigned n = 0u;
+    unsigned t;
+
+    __asm__ volatile("1:  subs  %[w], %[w], #1\n\t"
+                     "    bne   1b\n\t"
+                     "    str   %[v], [%[reg]]\n\t"
+                     "2:  adds  %[n], %[n], #1\n\t"
+                     "    str   %[n], [%[it]]\n\t"
+                     "    ldr   %[t], [%[tk]]\n\t"
+                     "    cbnz  %[t], 3f\n\t"
+                     "    cmp   %[n], %[lim]\n\t"
+                     "    blo   2b\n\t"
+                     "3:\n\t"
+                     : [w] "+r"(warm), [n] "+r"(n), [t] "=&l"(t)
+                     : [v] "r"(val), [reg] "r"(reg), [it] "r"(&g_iter),
+                       [tk] "r"(&g_ticks), [lim] "r"(LAT_ITERS)
+                     : "cc", "memory");
+    return n;
+}
+
+static int lat_trial(unsigned warm, bool by_csr)
+{
+    g_ticks = 0u;
+    g_iter = 0u;
+    g_lat_iter = 0u;
+    SYST_CSR = 0u;
+    if (by_csr) {
+        SYST_RVR = LAT_R;
+        SYST_CVR = 0u; /* off, at zero: on, it reloads R first */
+        g_lat_on = 1u;
+        (void)lat_run(warm, &SYST_CSR, 3u);
+    } else {
+        SYST_RVR = 0x00FFFFFFu;
+        SYST_CVR = 0u;
+        SYST_CSR = 3u;
+        /*
+         * Reloaded with 16M before RVR changes. Under the JIT the count
+         * is applied when a chain returns to the dispatcher, and the
+         * reload it crosses takes RVR as it is then -- so wait until
+         * CVR says the reload happened (it reads the counted value).
+         */
+        for (unsigned k = 0u; SYST_CVR == 0u && k < LAT_ITERS; k++) {
+        }
+        SYST_RVR = LAT_R;
+        g_lat_on = 1u;
+        (void)lat_run(warm, &SYST_CVR, 0u);
+    }
+    SYST_CSR = 0u;
+    g_lat_on = 0u;
+    if (g_lat_iter == 0u) {
+        return 0x7FFFFFFF; /* never taken */
+    }
+    return (int)(6u * g_lat_iter) - (int)(LAT_R + 1u);
+}
+
+static void lat_check(void)
+{
+    static const char *const k_tag[2] = {"systick-cvr-late", "systick-csr-late"};
+
+    for (unsigned m = 0u; m < 2u; m++) {
+        int worst = -0x7FFFFFFF;
+
+        for (unsigned i = 0u; i < LAT_TRIALS; i++) {
+            const int late = lat_trial(40u + 23u * i, m != 0u);
+
+            if (late > worst) {
+                worst = late;
+            }
+        }
+        ps_("nvic: ");
+        ps_(k_tag[m]);
+        ps_(" worst ");
+        pdec(worst);
+        ps_(" instructions\n");
+        want(k_tag[m], worst < LAT_BOUND, 1u);
+    }
 }
 
 int main(void)
@@ -308,6 +455,7 @@ int main(void)
     }
     SYST_CSR = 0u;
     want("systick-sooner-taken", g_ticks != 0u, 1u);
+    lat_check();
 
     /*
      * An **external** source, through ISER and ISPR.

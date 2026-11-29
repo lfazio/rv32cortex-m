@@ -21,6 +21,10 @@
 
 #include "armv7m/armv7m_cpu.h"
 #include "armv7m/armv7m_decode.h"
+#include "emu/emu_jit.h"
+#if EMU_HAVE_JIT
+#include "armv7m/armv7m_ir.h"
+#endif
 
 #include "emu/emu_bus.h"
 #include "emu/emu_gdb.h"
@@ -1615,6 +1619,94 @@ static void test_jit_flags_pack_ignores_the_rest(void)
     }
 }
 
+#if EMU_HAVE_JIT
+/*
+ * **SysTick's horizon is the interpreter's count to the tick.** Under
+ * the JIT a chain is armed with it (a7_count_horizon), so a horizon one
+ * long takes the tick a check late, which no guest's output shows. So
+ * it is held to what it stands for: on a core looping on `b .`, the
+ * interpreter steps h - 1 instructions without COUNTFLAG and the h-th
+ * sets it -- from a counter at zero (which reloads first), at a value
+ * in flight, and disabled (never).
+ *
+ * And the writes that move the deadline raise the interrupt flag, so a
+ * chain armed with the old one ends at its next check -- scs_write
+ * raises it for every write. The nvic guest's latency phase holds it
+ * through CSR and CVR; RVR moves the deadline only from a counter at
+ * zero, which a guest cannot hold at a dispatch (the count is applied
+ * when a chain returns), so for RVR the flag is asserted where it is
+ * set. Per-register flags in word_write, under this one, were three
+ * mutants nothing could see: they changed nothing.
+ */
+static void st_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
+{
+    CHECK(armv7m_scs_ops.write(c, off, 4u, v) == EMU_FAULT_NONE);
+}
+
+static void st_holds_to_interp(armv7m_cpu_t *c, const char *what)
+{
+    const uint32_t h = armv7m_ir_target.count_horizon((emu_cpu_t *)(void *)c);
+    uint32_t n = 0u;
+
+    CHECK(h != 0u && h < 0x01000001u);
+    c->systick_countflag = false;
+    (void)armv7m_run(c, h - 1u, &n);
+    CHECK_EQ(n, h - 1u);
+    if (c->systick_countflag) {
+        fprintf(stderr, "  systick horizon %u: early, %s\n", h, what);
+    }
+    CHECK(!c->systick_countflag);
+    (void)armv7m_run(c, 1u, &n);
+    if (!c->systick_countflag) {
+        fprintf(stderr, "  systick horizon %u: late, %s\n", h, what);
+    }
+    CHECK(c->systick_countflag);
+}
+
+static void test_systick_horizon(void)
+{
+    armv7m_cpu_t *const c = &g_ua_cpu;
+
+    memset(g_ua_ram, 0, sizeof(g_ua_ram));
+    emu_bus_init(&g_ua_bus);
+    CHECK(emu_bus_add_ram(&g_ua_bus, "ram", UA_RAM_BASE, g_ua_ram, UA_RAM_SIZE));
+    g_ua_ram[0x1000] = 0xFEu; /* b . */
+    g_ua_ram[0x1001] = 0xE7u;
+    armv7m_reset_state(c);
+    c->bus = &g_ua_bus;
+    c->state = EMU_STATE_RUNNING;
+    c->vtor = UA_RAM_BASE;
+    c->r[ARMV7M_SP] = UA_RAM_BASE + 0xF000u;
+    c->r[ARMV7M_PC] = UA_CODE;
+    c->access_priv = true;
+
+    st_write(c, 0x014u, 99u);       /* RVR */
+    st_write(c, 0x018u, 0u);        /* CVR: zero */
+    st_write(c, 0x010u, 1u);        /* CSR: ENABLE, no TICKINT */
+    st_holds_to_interp(c, "from zero");
+    st_holds_to_interp(c, "at the tick"); /* at zero again, by counting */
+    {
+        uint32_t n = 0u;
+
+        (void)armv7m_run(c, 37u, &n); /* in flight */
+    }
+    st_holds_to_interp(c, "in flight");
+    st_write(c, 0x010u, 0u);
+    CHECK_EQ(armv7m_ir_target.count_horizon((emu_cpu_t *)(void *)c), UINT32_MAX);
+
+    static const uint32_t k_off[3] = {0x010u, 0x014u, 0x018u};
+
+    for (unsigned i = 0u; i < 3u; i++) {
+        c->irq_maybe = false;
+        st_write(c, k_off[i], (k_off[i] == 0x010u) ? 1u : 50u);
+        if (!c->irq_maybe) {
+            fprintf(stderr, "  systick: a write at %03x left the flag down\n", k_off[i]);
+        }
+        CHECK(c->irq_maybe);
+    }
+}
+#endif
+
 void test_armv7m(void)
 {
     test_pending_summary();
@@ -1634,4 +1726,7 @@ void test_armv7m(void)
     test_stacking_board_answers();
     test_lazy_board_answers();
     test_jit_flags_pack_ignores_the_rest();
+#if EMU_HAVE_JIT
+    test_systick_horizon();
+#endif
 }

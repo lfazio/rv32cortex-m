@@ -554,11 +554,27 @@ disabled -- as the outer limit of the cap's check in translated code
 Without a horizon the check was not emitted and ARMv7-M paid 1.2% for
 it all the same (10.03 to 10.15), the dispatcher's loop changing shape;
 with it, **9.77 / 9.78, 3.74% faster** at two layouts, the retired count
-and CRC equal (2026-11-29). A write to SYST_CSR, RVR or CVR sets
-`irq_maybe`, so a chain whose deadline moved sooner ends at its next
-check; without it the tick is taken at the chain's armed limit, up to
-512 instructions late, which the architecture allows and no test can
-see (docs/TODO.md).
+and CRC equal (2026-11-29). Every write to the SCS sets `irq_maybe`
+(`scs_write`), so a chain whose deadline moved sooner -- SYST_CSR, RVR
+or CVR written inside it -- ends at its next check, and the next
+dispatch reads the deadline again. The nvic guest measures it in
+instructions (`systick-cvr-late`, `systick-csr-late`): a write moves
+the tick to 64 instructions away at 24 phases of the 512-instruction
+window, and the handler keeps the wait loop's count. The worst is 2
+instructions late interpreted and 80 under the JIT, on the host and on
+the F746 alike; without the flag, 380 and 356 on both, past the test's
+bound of 256 (two checks). `test_systick_horizon` holds the horizon to
+the interpreter's own count to the tick -- from zero, at the tick and in
+flight -- and the flag for RVR, which moves the deadline only from a
+counter at zero, which no guest can hold at a dispatch.
+
+The count is applied when a chain returns, so two things differ from
+the interpreter by up to a chain: SYST_CVR read inside one is its value
+at the dispatch, and a reload the count crosses takes RVR as it is
+then -- RVR written within a chain of a CVR write is the period that
+follows it, where the interpreter would have reloaded the old value
+first. Both are timing, as an interrupt arriving a block late is; the
+nvic guest waits for CVR to move before it changes RVR.
 
 What a block may assume, and what invalidates it:
 

@@ -85,17 +85,6 @@ What the fuzzers do not reach yet ([fuzzing.md](fuzzing.md)):
       on one base would reach only a fifth of them (21-22% of accesses
       follow one on the same base in their block, four in five stores):
       at most 1.3%, not built.
-- [ ] **ARMv7-M's interrupt latency, in instructions.** A write to
-      SYST_CSR, RVR or CVR sets `irq_maybe`, so a chain given SysTick's
-      deadline at its dispatch (`a7_count_horizon`) ends at its next
-      check when the deadline moves sooner; without it the tick is taken
-      at the chain's armed limit, up to 512 instructions late -- within
-      what the architecture and the cap allow, and no test sees the
-      difference: removing the flags, or the horizon one instruction
-      late, passes every ARMv7-M test (four mutants, 2026-11-29).
-      `nvic`'s `systick-sooner-taken` asks only that a moved deadline is
-      taken. Measure the latency as `irqtest` does for RV32, and hold
-      the flags to it.
 - [ ] **The loop cap's check, what is left**
       ([jit/README.md](jit/README.md#the-loop-cap-checked-in-translated-code-emu_jit_cap_state)):
       RV32 x2000 at 32 KB pays 1.2% for a check that is off there. Profiled (2026-11-28), it is the

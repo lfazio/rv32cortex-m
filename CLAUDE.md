@@ -237,6 +237,11 @@ Each has cost more than one session, and every one recurred.
   ties: a clip's rounding shows only on small values
   at an exact half, which no fuzz-ir input reached; `vecround.c` builds
   them. Mutation testing finds the class; put the relation in.
+- **A surviving mutant may be a line that does nothing**: three of
+  four SysTick-flag mutants passed a latency test written for them,
+  because `scs_write` sets the flag for every SCS write first. Read the
+  path for another line doing the same, and break that one (80
+  instructions late; 380 without it).
 - **A check named for a bug starts from the value the bug destroys**, and
   resets what it depends on inside the case -- a model too: `efpu.py`
   cleared SPEFSCR's SOVH and OVH on every FP instruction, and agreed

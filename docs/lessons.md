@@ -5575,6 +5575,35 @@ session, and every one of them recurred:
   bytes** -- and a placement LTO chooses is one an unrelated change can
   undo.
 
+- **A surviving mutant may be a line that does nothing.** The ARMv7-M
+  horizon's notes said four mutants passed every test -- the interrupt
+  flag set by a write to SYST_CSR, RVR or CVR, each removed, and the
+  horizon one instruction late -- and TODO.md asked for a latency test
+  to hold the flags. The test was written (`systick-*-late` in the nvic
+  guest: the tick 80 instructions late at worst under the JIT) and the
+  three flag mutants still passed it, at 80. `scs_write`, which every
+  SCS write goes through before `word_write`, sets the flag first, for
+  enables and priorities; the three lines under it were mine, from the
+  session before, and could change nothing. Breaking `scs_write`'s
+  line instead: 380 and 356 instructions late, on the host and on the
+  F746, and the test fails. The horizon's mutant was real, but no
+  latency at the check's granularity shows it (a check every 128 meets
+  the limit exactly only by chance); `test_systick_horizon` holds the
+  horizon to the interpreter's count to the tick instead. **Before
+  writing the test a surviving mutant asks for, read the path for
+  another line that does what it did -- and break that one.**
+
+- **A count applied when a chain returns is not applied at a block's
+  end.** The latency test's first draft set SysTick 16M instructions
+  away, ran a 16-instruction loop "for a block boundary", then changed
+  RVR -- and under the JIT the counter reloaded with the new RVR,
+  fired in the warm-up, and the handler recorded nothing. `a7_count`
+  runs in the dispatcher, after a chain, up to 512 instructions; the
+  comment above it said "a block". So SYST_CVR read in a chain is the
+  value at its dispatch, and a reload the count crosses takes RVR as it
+  is then. The guest waits for CVR to move now, which is the reload
+  itself, and the comment says chain.
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status
