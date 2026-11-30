@@ -414,6 +414,16 @@ typedef struct rv_hart {
      * a seed access only, so with the cold state at the end. */
     uint32_t mseccfg;
 #endif
+    /*
+     * E-Trace (rv_trace.c, docs/trace.md): the encoder, and whether it
+     * is tracing -- which puts every fetch through fetch_guard's slow
+     * path, where the hart reports each instruction, and holds the JIT
+     * off (jit_blocked, with Sdtrig: the encoder is fed from the
+     * interpreter). Cold until the guest turns tracing on.
+     */
+    struct rv_trace *etrace;
+    bool etrace_on;
+    bool jit_blocked;
 } rv_hart_t;
 
 #if RV_HAVE_DTLB
@@ -625,7 +635,14 @@ static EMU_ALWAYS_INLINE void rv_hart_refresh_fetch_guard(rv_hart_t *h)
 #if RV_EXT_SV32
     g = g || h->vm_active;
 #endif
+    g = g || h->etrace_on;
     h->fetch_guard = g;
+
+    bool b = h->etrace_on;
+#if RV_EXT_SDTRIG
+    b = b || h->trig_active;
+#endif
+    h->jit_blocked = b;
 
     bool d = false;
 #if RV_EXT_PMP

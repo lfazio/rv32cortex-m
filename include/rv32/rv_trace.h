@@ -1,0 +1,84 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * rv_trace.h - E-Trace instruction trace, through the RISC-V Trace
+ * Control Interface: an encoder and a RAM sink (docs/trace.md).
+ *
+ * The hart reports what it does -- each instruction at its fetch, each
+ * trap as it is taken -- only while the encoder is tracing, behind the
+ * one branch every optional feature of the fetch shares (fetch_guard).
+ * The encoder turns that into the hart-to-encoder interface's rows
+ * (RHTI), runs E-Trace's reference algorithm over them and writes the
+ * packets, framed by the encapsulation, into the sink's buffer in guest
+ * memory.
+ */
+#ifndef RV32_RV_TRACE_H
+#define RV32_RV_TRACE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "emu/emu_bus.h"
+
+struct rv_hart;
+
+/* One row of the hart-to-encoder interface, a single retirement. */
+typedef struct rv_trace_row {
+    uint32_t iaddr;
+    uint32_t tval;
+    uint8_t itype; /* RHTI itype, itype_width_p 3 */
+    uint8_t priv;
+    uint8_t cause;
+    uint8_t iretire;   /* instructions retired: 0 or 1 */
+    uint8_t ilastsize; /* 0 for 2 bytes, 1 for 4 */
+    bool qualified;
+} rv_trace_row_t;
+
+typedef struct rv_trace {
+    struct rv_hart *hart;
+    emu_bus_t *bus;
+
+    /* the encoder's registers (TCI chapter 6) */
+    uint32_t te_control;
+
+    /* the RAM sink's (TCI chapter 7) */
+    uint32_t ram_control;
+    uint32_t ram_start;
+    uint32_t ram_limit;
+    uint32_t ram_wp; /* bit 0 is trRamWrap */
+    uint32_t word;   /* bytes not yet written, LSB first */
+    uint32_t nbytes;
+
+    /* the hart side: the instruction fetched last, waiting for the next */
+    bool open;
+    rv_trace_row_t row;
+    uint16_t insn_lo, insn_hi;
+
+    /* the reference algorithm (E-Trace chapter 9) */
+    bool tracing;
+    rv_trace_row_t pipe[3]; /* previous, current, next */
+    uint32_t rows;
+    uint32_t branches;
+    uint32_t branch_map; /* bit i the i-th oldest: 0 taken, 1 not */
+    uint32_t resync_count;
+    uint32_t resync_max;
+    uint32_t last_addr;
+    bool trap_reported;
+    bool updiscon; /* as the last encode computed it */
+
+    uint32_t packets; /* sent since tracing began */
+} rv_trace_t;
+
+#define RV_TRACE_ENCODER_SIZE 0x1000u
+#define RV_TRACE_RAM_SIZE 0x1000u
+
+extern const emu_dev_ops_t rv_trace_encoder_ops;
+extern const emu_dev_ops_t rv_trace_ram_ops;
+
+void rv_trace_init(rv_trace_t *t, struct rv_hart *h, emu_bus_t *bus);
+
+/* From the hart, while tracing: an instruction at its fetch (pc and the
+ * address the bus reads it at), and a trap as it is taken. */
+void rv_trace_fetch(rv_trace_t *t, uint32_t pc, uint32_t fpc);
+void rv_trace_trap(rv_trace_t *t, uint32_t cause, uint32_t tval, uint32_t epc);
+
+#endif /* RV32_RV_TRACE_H */

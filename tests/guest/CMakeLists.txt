@@ -375,6 +375,9 @@ add_guest_image(isatest  SOURCES start.S isatest.c
                       -DRV32_EXT_ZK=$<BOOL:${RV32_EXT_ZK}>
                       -DRV32_EXT_ZKR=$<BOOL:${RV32_EXT_ZKR}>)
 add_guest_image(hello    SOURCES start.S hello.c)
+# E-Trace through the Trace Control Interface, as a debugger drives it
+# (docs/trace.md; tests/trace/etrace_check.py reads its output).
+add_guest_image(etrace   SOURCES start.S etrace.c)
 
 # The test finisher, three ways: what a supervisor payload powers off
 # through, and what a bare guest can stop with too.

@@ -23,6 +23,7 @@
 #include "rv32/rv_disasm.h"
 #include "rv32/rv_hart.h"
 #include "rv32/rv_jit.h"
+#include "rv32/rv_trace.h"
 #include "rv32/rv_memmap.h"
 #if EMU_PAIR_STATS
 #include "rv32/rv_pairstats.h"
@@ -237,6 +238,7 @@
 static rv_hart_t g_hart EMU_HOT_DATA;
 static rv_clint_t g_clint;
 static rv_aplic_t g_aplic;
+static rv_trace_t g_trace; /* the hart's E-Trace encoder and its RAM sink */
 
 /*
  * The test finisher, and what asked for the last reset through it, for
@@ -424,14 +426,24 @@ static bool rv32_add_shared_devices(emu_bus_t *bus)
 static bool rv32_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
                                   unsigned index)
 {
-    (void)cpu;
+    rv_hart_t *const h = (rv_hart_t *)cpu;
+
     (void)index;
+    /* E-Trace: one encoder and one sink, for the one hart (docs/trace.md). */
+    rv_trace_init(&g_trace, h, bus);
+    h->etrace = &g_trace;
+    h->etrace_on = false;
+    rv_hart_refresh_fetch_guard(h);
     return emu_bus_add_mmio(bus, "aclint-mswi", RV_GUEST_ACLINT_MSWI_BASE,
                             RV_ACLINT_MSWI_SIZE, &rv_aclint_mswi_ops,
                             &g_clint) &&
            emu_bus_add_mmio(bus, "aclint-mtimer", RV_GUEST_ACLINT_MTIMER_BASE,
                             RV_ACLINT_MTIMER_SIZE, &rv_aclint_mtimer_ops,
-                            &g_clint);
+                            &g_clint) &&
+           emu_bus_add_mmio(bus, "trace-encoder", RV_GUEST_TRACE_ENCODER_BASE,
+                            RV_TRACE_ENCODER_SIZE, &rv_trace_encoder_ops, &g_trace) &&
+           emu_bus_add_mmio(bus, "trace-ram", RV_GUEST_TRACE_RAM_BASE,
+                            RV_TRACE_RAM_SIZE, &rv_trace_ram_ops, &g_trace);
 }
 
 static void rv32_set_irq(emu_cpu_t *cpu, uint32_t source, bool level)

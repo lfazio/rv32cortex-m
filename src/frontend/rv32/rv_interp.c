@@ -22,6 +22,7 @@
 #include "rv32/rv_backend.h"
 #include "rv32/rv_decode.h"
 #include "rv32/rv_hart.h"
+#include "rv32/rv_trace.h"
 #include "rv32/rv_vec.h"
 
 #if EMU_PAIR_STATS
@@ -359,6 +360,10 @@ static RV_INTERP_SECTION emu_run_reason_t interp_run(rv_hart_t *h,
                 }
 #endif
 #endif
+                /* E-Trace: the instruction at its fetch (rv_trace.c). */
+                if (h->etrace_on) {
+                    rv_trace_fetch(h->etrace, pc, fpc);
+                }
             }
 
             uint16_t lo;
