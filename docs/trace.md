@@ -112,6 +112,57 @@ the address it interrupted; `mret` and `sret` as uninferable jumps
 the block ends -- a start latency the decoder does not mind: under the
 JIT the `etrace` guest's trace begins three instructions later.
 
+### Stage 1: what it does, and how it was checked
+
+`rv_trace.c` is the encoder and the sink; the hart reports through
+`rv_trace_fetch` (from the guarded fetch) and `rv_trace_trap` (from
+`rv_hart_trap`), both cold and out of line. The `etrace` guest
+(`tests/guest/etrace.c`) drives it as a debugger would and traces
+branches both ways, calls and returns through registers, ecalls, an
+illegal instruction, a software interrupt in the middle of a loop, and
+a stretch of U-mode entered by `mret` and left by `ecall`: 3,598 rows,
+243 packets, 1,008 bytes. `tests/trace/etrace_check.py` asks four
+things, and all four hold, interpreted and under the JIT:
+
+1. the reference encoder, fed the same rows, writes the same 243
+   packets (header bits 6:5 aside);
+2. the reference decoder turns them back into the rows' 3,597 retired
+   addresses, in order;
+3. every packet kind is there -- support, sync, trap, branch map,
+   address (`f33 f30 f31 f1 f2`: 2, 15, 5, 119, 102);
+4. the rows are a window of the interpreter's own per-instruction trace
+   (a runner built `-DEMU_ENABLE_TRACE=ON`), exactly: nothing the hart
+   ran is missing, nothing is invented.
+
+ctest: `guest-etrace`, `guest-etrace-jit`, and `etrace-reference`
+(labels `fast;oracle`), skipped -- not passed -- without the reference
+flow. Fourteen deliberate defects, each run through the check: twelve
+caught (the branch map's sense, a sync's branch bit, the resync count
+never reset, the compression, a branch packet's address made full, the
+updiscon bit, `mret` and `c.jr` as plain instructions, a branch's
+outcome reversed, the final support packet, the privilege change, the
+full branch map); the other two are conventions both encoders and the
+decoder read alike -- `ecall` reported as not retired, and an interrupt
+row's address, which only a trap straight after another trap packs.
+
+Two things the first run taught. The reference decoder reads the
+program through `objdump`'s text and knows no B extension (`sh2add`
+stopped it), so the guest is built `rv32imac_zicsr`. And a timer
+interrupt cannot land in a trace this short on the host, where `mtime`
+moves between run slices: the guest raises a software interrupt (MSIP),
+taken at the next instruction on the host and on a board alike.
+
+**On the F746** the `etrace` guest's trace is byte for byte the host's,
+interpreted and under the JIT (whose trace starts later, as above).
+What it costs code that never traces, against 7306336: RV32 CoreMark
+under the JIT 8.40 to 8.42 (+0.24%) and interpreted 96.69 to 97.03
+(+0.35%), at both layouts, retired counts and CRCs the same; ITCM in
+the default (network) firmware 16,248 to 16,296 bytes of 16,384. The
+hart is the size it was: the two flags sit in padding, and with them
+at the struct's end, and a pointer, the JIT was 0.48% slower. LTO had
+inlined the hook into the interpreter's loop, 88 bytes past ITCM,
+until it was marked cold.
+
 ## ARMv7-M: the ETM
 
 The M7's ETM is ETMv4 (ETM-M7), instruction trace only, its registers at
@@ -137,7 +188,7 @@ weaker position this project avoids where a board can answer.
 
 | stage | what | status |
 |---|---|---|
-| 1 | RISC-V instruction trace: TCI encoder and RAM sink, the reference algorithm, the interpreter feeding it, the JIT standing aside | written, on `wip/etrace-stage1`: `rv_trace.c`, the `etrace` guest (3,225 rows, 948 bytes of packets, both backends), `tests/trace/etrace_check.py`; **not yet checked against the reference flow**, whose Python has not been run here |
+| 1 | RISC-V instruction trace: TCI encoder and RAM sink, the reference algorithm, the interpreter feeding it, the JIT standing aside | done, [below](#stage-1-what-it-does-and-how-it-was-checked) (2026-11-30) |
 | 2 | the trace buffer in RV32's JIT, against stage 1 | designed |
 | 3 | RISC-V data trace | -- |
 | 4 | ETMv4 for ARMv7-M, after IHI0064 and an answer to the oracle question | designed |

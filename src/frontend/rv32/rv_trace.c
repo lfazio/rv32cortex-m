@@ -465,6 +465,9 @@ static void stop(rv_trace_t *t)
 /* The hart side                                                       */
 /* ------------------------------------------------------------------ */
 
+/* The one hart's encoder: RV32 here is single-hart (rv32_frontend.c). */
+static rv_trace_t *g_trace;
+
 static bool is_32(uint16_t lo)
 {
     return (lo & 3u) == 3u;
@@ -522,8 +525,13 @@ static void retire(rv_trace_t *t, uint32_t next)
     push(t, &r);
 }
 
-void rv_trace_fetch(rv_trace_t *t, uint32_t pc, uint32_t fpc)
+/* Out of line and cold: the interpreter's loop is in ITCM, and LTO had
+ * inlined this into it -- the F746's default build 88 bytes past. */
+EMU_COLD_NOINLINE void rv_trace_fetch(struct rv_hart *h, uint32_t pc, uint32_t fpc)
 {
+    rv_trace_t *const t = g_trace;
+
+    (void)h;
     if (t->open) {
         retire(t, pc);
     }
@@ -540,8 +548,12 @@ void rv_trace_fetch(rv_trace_t *t, uint32_t pc, uint32_t fpc)
     t->open = true;
 }
 
-void rv_trace_trap(rv_trace_t *t, uint32_t cause, uint32_t tval, uint32_t epc)
+EMU_COLD_NOINLINE void rv_trace_trap(struct rv_hart *h, uint32_t cause, uint32_t tval,
+                                     uint32_t epc)
 {
+    rv_trace_t *const t = g_trace;
+
+    (void)h;
     const bool interrupt = (cause & RV_CAUSE_INTERRUPT) != 0u;
     rv_trace_row_t r;
 
@@ -713,4 +725,5 @@ void rv_trace_init(rv_trace_t *t, struct rv_hart *h, emu_bus_t *bus)
     memset(t, 0, sizeof(*t));
     t->hart = h;
     t->bus = bus;
+    g_trace = t;
 }

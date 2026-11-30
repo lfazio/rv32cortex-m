@@ -362,7 +362,7 @@ static RV_INTERP_SECTION emu_run_reason_t interp_run(rv_hart_t *h,
 #endif
                 /* E-Trace: the instruction at its fetch (rv_trace.c). */
                 if (h->etrace_on) {
-                    rv_trace_fetch(h->etrace, pc, fpc);
+                    rv_trace_fetch(h, pc, fpc);
                 }
             }
 

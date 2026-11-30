@@ -78,7 +78,7 @@ void rv_trace_init(rv_trace_t *t, struct rv_hart *h, emu_bus_t *bus);
 
 /* From the hart, while tracing: an instruction at its fetch (pc and the
  * address the bus reads it at), and a trap as it is taken. */
-void rv_trace_fetch(rv_trace_t *t, uint32_t pc, uint32_t fpc);
-void rv_trace_trap(rv_trace_t *t, uint32_t cause, uint32_t tval, uint32_t epc);
+void rv_trace_fetch(struct rv_hart *h, uint32_t pc, uint32_t fpc);
+void rv_trace_trap(struct rv_hart *h, uint32_t cause, uint32_t tval, uint32_t epc);
 
 #endif /* RV32_RV_TRACE_H */

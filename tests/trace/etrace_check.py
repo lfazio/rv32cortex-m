@@ -23,6 +23,10 @@ writes the hart-to-encoder rows it was fed, and asks three things:
   3. **Something to decode.** At least one of each packet kind the guest is
      written to provoke -- a support, a sync, a trap, a branch map, an
      address -- so a stream that degenerated to syncs would not pass.
+  4. **The rows are the hart's** (with --trace-emu, a runner built
+     -DEMU_ENABLE_TRACE=ON): the rows' instructions, interrupts aside, are
+     a window of the interpreter's own per-instruction trace, exactly --
+     the one reading of the hart that is not the encoder's.
 
 The reference flow is fetched by scripts/fetch-etrace-ref.sh (BSD-2).
 Exit 0 and "ETRACE-CHECK PASS" when all three hold.
@@ -124,6 +128,7 @@ def main():
     ap.add_argument("--out", default="/tmp/etrace-check")
     ap.add_argument("--jit", action="store_true")
     ap.add_argument("--resync", type=int, default=0, help="trTeInstSyncMax the guest sets")
+    ap.add_argument("--trace-emu", help="a runner built -DEMU_ENABLE_TRACE=ON, for check 4")
     a = ap.parse_args()
 
     ref = os.path.abspath(a.ref)
@@ -230,7 +235,29 @@ def main():
     if missing:
         print("missing packet kinds: %s" % " ".join(missing))
 
-    ok = same and good and not missing
+    # 4. the rows against the interpreter's own trace
+    whole = True
+    if a.trace_emu:
+        trun = subprocess.run([a.trace_emu, "--trace-count", "10000000", a.bin or a.elf],
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              universal_newlines=True, errors="replace",
+                              env=dict(os.environ, EMU_ETRACE_RHTI=stem + "_traced"))
+        tr = [int(mm.group(1), 16) for mm in
+              (re.match(r"^\s*\d+ ([0-9a-f]{8}) ", l) for l in trun.stdout.splitlines()) if mm]
+        seq = []
+        with open(stem + "_traced") as f:
+            next(f)
+            for line in f:
+                r = line.strip().split(",")
+                if not (r[0] == "2" and r[7] == "0"):
+                    seq.append(int(r[4], 16))
+        at = next((i for i in range(len(tr)) if tr[i:i + len(seq)] == seq), None)
+        whole = at is not None and len(seq) > 0
+        print("rows: %d, %s" % (len(seq), ("the interpreter's instructions %d..%d exactly" %
+                                           (at, at + len(seq) - 1)) if whole
+                                else "NOT a window of the interpreter's trace"))
+
+    ok = same and good and not missing and whole
     print("ETRACE-CHECK %s" % ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 

@@ -166,6 +166,48 @@ if(EMU_GUEST_ARCH_RV32 AND TARGET emu-host AND EXISTS "${CMAKE_BINARY_DIR}/guest
 endif()
 
 #
+# E-Trace (docs/trace.md). The etrace guest drives the Trace Control
+# Interface and checks its own traps (exit 0); on both backends, since
+# tracing holds the JIT off and turning it on from translated code is a
+# path of its own. Then the encoder against the specification's reference
+# flow -- the same packets from the same rows, the reference decoder
+# recovering every retired instruction -- **skipped, not passed, when the
+# reference flow is not there** (scripts/fetch-etrace-ref.sh), as the
+# probes are without Sail and Spike.
+#
+if(EMU_GUEST_ARCH_RV32 AND TARGET emu-host AND TARGET guest-etrace)
+    foreach(_j "" "--jit")
+        if(_j STREQUAL "")
+            set(_n guest-etrace)
+        elseif(EMU_JIT)
+            set(_n guest-etrace-jit)
+        else()
+            continue()
+        endif()
+        add_test(NAME ${_n}
+                 COMMAND emu-host ${_j} --max-insn 2000000
+                         "${CMAKE_BINARY_DIR}/guest/etrace.bin")
+        set_tests_properties(${_n} PROPERTIES
+            LABELS fast
+            PASS_REGULAR_EXPRESSION "traps=00000004 irqs=00000001.*ETRACE-END.*exit=0 ")
+    endforeach()
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_FOUND)
+        add_test(NAME etrace-reference
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_SOURCE_DIR}/tests/trace/etrace_check.py
+                         --emu $<TARGET_FILE:emu-host>
+                         --elf "${CMAKE_BINARY_DIR}/guest/etrace.elf"
+                         --bin "${CMAKE_BINARY_DIR}/guest/etrace.bin"
+                         --out "${CMAKE_BINARY_DIR}/etrace-check")
+        set_tests_properties(etrace-reference PROPERTIES
+            LABELS "fast;oracle"
+            SKIP_RETURN_CODE 2
+            PASS_REGULAR_EXPRESSION "ETRACE-CHECK PASS")
+    endif()
+endif()
+
+#
 # IT blocks: the only stateful thing in this decoder, and the one place
 # a half-correct implementation is right for the first instruction of a
 # block and wrong for the rest.

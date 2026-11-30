@@ -347,7 +347,7 @@ void rv_hart_trap(rv_hart_t *h, uint32_t cause, uint32_t tval)
     }
 #endif
     if (EMU_UNLIKELY(h->etrace_on)) {
-        rv_trace_trap(h->etrace, cause, tval, h->pc); /* docs/trace.md */
+        rv_trace_trap(h, cause, tval, h->pc); /* docs/trace.md */
     }
 
 #if RV_EXT_S

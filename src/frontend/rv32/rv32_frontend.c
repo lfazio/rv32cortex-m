@@ -431,7 +431,6 @@ static bool rv32_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
     (void)index;
     /* E-Trace: one encoder and one sink, for the one hart (docs/trace.md). */
     rv_trace_init(&g_trace, h, bus);
-    h->etrace = &g_trace;
     h->etrace_on = false;
     rv_hart_refresh_fetch_guard(h);
     return emu_bus_add_mmio(bus, "aclint-mswi", RV_GUEST_ACLINT_MSWI_BASE,

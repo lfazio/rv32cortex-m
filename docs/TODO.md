@@ -220,11 +220,16 @@ From the last measurements in [linux.md](linux.md).
 - [ ] Implement the Risc-V trace peripheral, and the trace buffer in the
       JIT. The trace peripheral should be able to capture the execution
       of a guest program, including the instructions executed, the value
-      of registers, and any memory accesses. Designed in
-      [trace.md](trace.md): E-Trace through the Trace Control Interface
-      and a RAM sink, the interpreter first and the JIT standing aside,
-      then the JIT's own buffer, then data trace; the three
-      specifications are in `docs/riscv/`.
+      of registers, and any memory accesses. Stage 1 is done
+      ([trace.md](trace.md#stage-1-what-it-does-and-how-it-was-checked)):
+      E-Trace instruction trace through the Trace Control Interface and a
+      RAM sink, fed by the interpreter with the JIT standing aside, held
+      to the specification's reference flow. Left: stage 2, the trace
+      buffer in the JIT (blocks recording their exits, the encoder walking
+      the image from them, against stage 1's packets); stage 3, data
+      trace (E-Trace chapter 8); a source ID and a funnel for more than
+      one hart; and the 0.24-0.35% the untraced RV32 CoreMark pays on the
+      F746 for the hook's place in ITCM.
 - [ ] **The vector extension past Zve32f**: Zve64x/f/d, then V and its
       `misa` bit ([frontend/rv32-vector.md](frontend/rv32-vector.md)); the
       UDB and Sail configurations wait for an arch-test pin with vector

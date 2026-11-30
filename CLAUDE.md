@@ -1124,7 +1124,9 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   3.7 KB in flash, was worth 17% of Whetstone in ITCM, where the call
   itself was 11%.
 - **An out-parameter on a hot function is not free** (+1.3%), and cold
-  state goes at the end of a hot struct.
+  state goes at the end of a hot struct -- unless the struct's size
+  places what follows it: E-Trace's flags at `rv_hart_t`'s end cost the
+  JIT 0.48% (the buffer after it moved), in its padding 0.24%.
 - **A counter costs everyone who never reads it**: keep it where its
   question is asked; remove one nothing reads (G4MH's `cycles`: 4.5%
   interpreted on the F446).

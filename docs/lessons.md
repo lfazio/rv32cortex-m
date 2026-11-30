@@ -5638,6 +5638,29 @@ session, and every one of them recurred:
   overflow path; grep for the field's writers, not for the instructions
   someone remembered.
 
+- **A field added at a hot struct's end moves everything after it.**
+  E-Trace's two flags and a pointer went at the end of `rv_hart_t`, as
+  "cold state goes at the end" says, and RV32 CoreMark under the JIT
+  was 0.48% slower on the F746 at both layouts with tracing off: the
+  hart grew, and the JIT's buffer, placed after the core state in
+  DTCM, moved. The two bytes of padding after `data_guard` held the
+  flags, the pointer became the trace module's own, the hart's size
+  and address were `nm`'s same 0xEA8 at 0x20000D70 again, and the cost
+  halved (0.24%). **Look for padding before growing a struct the
+  layout depends on; compare its size with `nm -S`.** The same change
+  showed the LTO rule once more: the hook's body, inlined into the
+  interpreter's loop, put the default firmware 88 bytes past ITCM until
+  it was `EMU_COLD_NOINLINE`.
+
+- **An oracle can need permission the code does not.** The E-Trace
+  reference flow is Python fetched from the specification's repository,
+  and the auto-mode classifier refused to run it as untrusted code; the
+  stage waited on a wip branch until the user approved it, as Spike was
+  approved. Its first run found nothing in the encoder -- 236 packets
+  the same -- and two things about the test: the decoder knows no B
+  extension, and a timer interrupt cannot fall in a trace shorter than
+  one of the host's run slices.
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status
