@@ -2961,11 +2961,10 @@ static void rv_jit_bind(emu_cpu_t *cpu, emu_jit_hot_t *out)
      * virtual address, and there is nowhere in a translated block to do
      * that.
      */
-#if RV_EXT_SDTRIG
-    out->blocked = &h->trig_active;
-#else
-    out->blocked = NULL;
-#endif
+    /* And E-Trace: while the encoder traces, the interpreter feeds it
+     * (docs/trace.md, stage 1). jit_blocked is the two, derived with
+     * fetch_guard. */
+    out->blocked = &h->jit_blocked;
     out->context = &h->jit_ctx;
     out->generation = &h->jit_gen;
 #if RV_LAZY_IRQ_CHECK

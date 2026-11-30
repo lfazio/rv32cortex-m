@@ -4,6 +4,7 @@
  */
 
 #include "rv32/rv_hart.h"
+#include "rv32/rv_trace.h"
 #include "rv32/rv_decode.h"
 #include "rv32/rv_jit.h"
 
@@ -345,6 +346,9 @@ void rv_hart_trap(rv_hart_t *h, uint32_t cause, uint32_t tval)
         tval = illegal_tval(h, tval);
     }
 #endif
+    if (EMU_UNLIKELY(h->etrace_on)) {
+        rv_trace_trap(h, cause, tval, h->pc); /* docs/trace.md */
+    }
 
 #if RV_EXT_S
     if (trap_to_s(h, cause)) {

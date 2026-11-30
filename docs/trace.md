@@ -86,15 +86,82 @@ value) is the "memory accesses" of the request, and a third stage.
 from instruction and data trace is the standard's answer, and the
 emulator's own `--trace` is there for the rest.
 
-**How it will be checked.** Writing the reference is its first test:
-`tests/trace/etrace_decode.py`, the decoder of chapter 10 written from
-its pseudocode, decodes a sink's contents with the guest's ELF into the
-sequence of retired addresses, and that sequence is compared with the
-emulator's own (`--trace`, or a retirement log) -- for guests that
-branch, call through registers, take traps and interrupts, and change
-privilege. Chapter 12's worked fragments, with their packets, are
-fixtures for both directions. Then the usual: mutants of the encoder,
+**How it is checked.** The specification names reference
+implementations of both ends, the Siemens models in its own repository
+(`referenceFlow/`, BSD-2; `scripts/fetch-etrace-ref.sh` fetches them at
+a pinned commit into `build/`, never into this tree), and they are the
+oracle, as Spike is for instructions. `tests/trace/etrace_check.py` runs
+a guest with `EMU_ETRACE_RHTI` set, so the encoder also logs the rows it
+was fed (host builds only), and asks: does the reference encoder, fed
+those rows, write the same packets -- header bits 6:5 aside, which the
+encapsulation calls flow and the older reference flow uses for a
+message type -- and does the reference decoder turn this encoder's
+packets back into the rows' retired addresses? The packet layouts are
+the ones the reference flow reads: formats 1 and 2 with `irdepth`, zero
+bits wide here and so chapter 14's too, and chapter 7's support packet,
+which chapter 13 deprecates. Then the usual: mutants of the encoder,
 and the JIT's second stage against the first.
+
+The rows follow the reference flow's convention for Spike's commit log:
+a row per instruction at its fetch, its branch outcome from the next
+pc; an exception on the instruction's own row, `iretire` 0 except for
+`ecall` and `ebreak`; an interrupt as a row of its own, `iretire` 0, at
+the address it interrupted; `mret` and `sret` as uninferable jumps
+(itype 6), the one discontinuity the reference encoder reports at
+`itype_width_p` 3. Tracing turned on from translated code starts when
+the block ends -- a start latency the decoder does not mind: under the
+JIT the `etrace` guest's trace begins three instructions later.
+
+### Stage 1: what it does, and how it was checked
+
+`rv_trace.c` is the encoder and the sink; the hart reports through
+`rv_trace_fetch` (from the guarded fetch) and `rv_trace_trap` (from
+`rv_hart_trap`), both cold and out of line. The `etrace` guest
+(`tests/guest/etrace.c`) drives it as a debugger would and traces
+branches both ways, calls and returns through registers, ecalls, an
+illegal instruction, a software interrupt in the middle of a loop, and
+a stretch of U-mode entered by `mret` and left by `ecall`: 3,598 rows,
+243 packets, 1,008 bytes. `tests/trace/etrace_check.py` asks four
+things, and all four hold, interpreted and under the JIT:
+
+1. the reference encoder, fed the same rows, writes the same 243
+   packets (header bits 6:5 aside);
+2. the reference decoder turns them back into the rows' 3,597 retired
+   addresses, in order;
+3. every packet kind is there -- support, sync, trap, branch map,
+   address (`f33 f30 f31 f1 f2`: 2, 15, 5, 119, 102);
+4. the rows are a window of the interpreter's own per-instruction trace
+   (a runner built `-DEMU_ENABLE_TRACE=ON`), exactly: nothing the hart
+   ran is missing, nothing is invented.
+
+ctest: `guest-etrace`, `guest-etrace-jit`, and `etrace-reference`
+(labels `fast;oracle`), skipped -- not passed -- without the reference
+flow. Fourteen deliberate defects, each run through the check: twelve
+caught (the branch map's sense, a sync's branch bit, the resync count
+never reset, the compression, a branch packet's address made full, the
+updiscon bit, `mret` and `c.jr` as plain instructions, a branch's
+outcome reversed, the final support packet, the privilege change, the
+full branch map); the other two are conventions both encoders and the
+decoder read alike -- `ecall` reported as not retired, and an interrupt
+row's address, which only a trap straight after another trap packs.
+
+Two things the first run taught. The reference decoder reads the
+program through `objdump`'s text and knows no B extension (`sh2add`
+stopped it), so the guest is built `rv32imac_zicsr`. And a timer
+interrupt cannot land in a trace this short on the host, where `mtime`
+moves between run slices: the guest raises a software interrupt (MSIP),
+taken at the next instruction on the host and on a board alike.
+
+**On the F746** the `etrace` guest's trace is byte for byte the host's,
+interpreted and under the JIT (whose trace starts later, as above).
+What it costs code that never traces, against 7306336: RV32 CoreMark
+under the JIT 8.40 to 8.42 (+0.24%) and interpreted 96.69 to 97.03
+(+0.35%), at both layouts, retired counts and CRCs the same; ITCM in
+the default (network) firmware 16,248 to 16,296 bytes of 16,384. The
+hart is the size it was: the two flags sit in padding, and with them
+at the struct's end, and a pointer, the JIT was 0.48% slower. LTO had
+inlined the hook into the interpreter's loop, 88 bytes past ITCM,
+until it was marked cold.
 
 ## ARMv7-M: the ETM
 
@@ -121,7 +188,7 @@ weaker position this project avoids where a board can answer.
 
 | stage | what | status |
 |---|---|---|
-| 1 | RISC-V instruction trace: TCI encoder and RAM sink, the reference algorithm, the interpreter feeding it, the JIT standing aside; the decoder from chapter 10 | designed |
+| 1 | RISC-V instruction trace: TCI encoder and RAM sink, the reference algorithm, the interpreter feeding it, the JIT standing aside | done, [below](#stage-1-what-it-does-and-how-it-was-checked) (2026-11-30) |
 | 2 | the trace buffer in RV32's JIT, against stage 1 | designed |
 | 3 | RISC-V data trace | -- |
 | 4 | ETMv4 for ARMv7-M, after IHI0064 and an answer to the oracle question | designed |

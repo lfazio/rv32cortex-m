@@ -8,6 +8,8 @@
  *
  *   0x0200_0000  CLINT          virtual   timer + software interrupt
  *   0x0C00_0000  APLIC          virtual   external interrupts from real IRQs
+ *   0x0D00_0000  trace encoder  virtual   E-Trace, TCI chapter 6
+ *   0x0D01_0000  trace RAM sink virtual   TCI chapter 7, into guest memory
  */
 #ifndef RV32_RV_MEMMAP_H
 #define RV32_RV_MEMMAP_H
@@ -19,6 +21,13 @@
 #define RV_GUEST_ACLINT_MTIMER_BASE (RV_GUEST_CLINT_BASE + 0x4000u)
 
 #define RV_GUEST_APLIC_BASE 0x0C000000u
+
+/*
+ * E-Trace through the Trace Control Interface (docs/trace.md): the
+ * hart's trace encoder, and the RAM sink its packets go to.
+ */
+#define RV_GUEST_TRACE_ENCODER_BASE 0x0D000000u
+#define RV_GUEST_TRACE_RAM_BASE 0x0D010000u
 
 /*
  * The test finisher (include/emu/emu_finisher.h): what a supervisor

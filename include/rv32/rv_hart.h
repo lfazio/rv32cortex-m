@@ -257,6 +257,17 @@ typedef struct rv_hart {
      * load where testing two had been, and maintained with fetch_guard.
      */
     bool data_guard;
+    /*
+     * E-Trace (rv_trace.c, docs/trace.md): whether the encoder is
+     * tracing, which puts every fetch through fetch_guard's slow path,
+     * where the hart reports each instruction; and jit_blocked, that and
+     * Sdtrig, which keep translated code off (the encoder is fed from the
+     * interpreter). In the padding before hartid: at the struct's end,
+     * with a pointer, the hart grew and RV32 CoreMark under the JIT was
+     * 0.48% slower on the F746 at two layouts.
+     */
+    bool etrace_on;
+    bool jit_blocked;
 
     uint32_t hartid;
     uint8_t priv; /* always RV_PRIV_M on this implementation */
@@ -625,7 +636,14 @@ static EMU_ALWAYS_INLINE void rv_hart_refresh_fetch_guard(rv_hart_t *h)
 #if RV_EXT_SV32
     g = g || h->vm_active;
 #endif
+    g = g || h->etrace_on;
     h->fetch_guard = g;
+
+    bool b = h->etrace_on;
+#if RV_EXT_SDTRIG
+    b = b || h->trig_active;
+#endif
+    h->jit_blocked = b;
 
     bool d = false;
 #if RV_EXT_PMP

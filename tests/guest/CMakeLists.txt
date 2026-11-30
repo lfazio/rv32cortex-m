@@ -375,6 +375,12 @@ add_guest_image(isatest  SOURCES start.S isatest.c
                       -DRV32_EXT_ZK=$<BOOL:${RV32_EXT_ZK}>
                       -DRV32_EXT_ZKR=$<BOOL:${RV32_EXT_ZKR}>)
 add_guest_image(hello    SOURCES start.S hello.c)
+# E-Trace through the Trace Control Interface, as a debugger drives it
+# (docs/trace.md; tests/trace/etrace_check.py reads its output). For the
+# base ISA and C alone: the reference decoder reads the program through
+# objdump's text and knows no Zba's sh2add, nor the other B forms.
+add_guest_image(etrace   SOURCES start.S etrace.c
+                FLAGS -march=rv32imac_zicsr -mabi=ilp32)
 
 # The test finisher, three ways: what a supervisor payload powers off
 # through, and what a bare guest can stop with too.

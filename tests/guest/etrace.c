@@ -1,0 +1,249 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * etrace.c - E-Trace from the guest's side (docs/trace.md).
+ *
+ * Programs the Trace Control Interface as a debugger would: the RAM
+ * sink first (activate, point it at a buffer in this guest's RAM,
+ * enable), then the encoder (activate, enable, start tracing). Runs
+ * something with every kind of discontinuity the encoder reports --
+ * branches both ways, calls and returns through registers, ecalls and
+ * an illegal instruction taken and returned from by mret, a software
+ * interrupt in the middle of a loop, and a stretch of U-mode entered by mret and left by an
+ * ecall (two privilege changes) -- stops tracing, disables the sink so it flushes, and prints what the sink
+ * wrote between ETRACE-BEGIN and ETRACE-END, as hex.
+ *
+ * tests/trace/etrace_check.py reads that: the reference encoder must
+ * have written the same packets from the hart's rows, and the reference
+ * decoder must turn these packets back into the instructions the hart
+ * retired.
+ */
+
+#include <stdint.h>
+
+#define UART (*(volatile uint8_t *)0x10000000u)
+#define TE(off) (*(volatile uint32_t *)(0x0D000000u + (off)))
+#define RAM(off) (*(volatile uint32_t *)(0x0D010000u + (off)))
+
+#define TE_ACTIVE 1u
+#define TE_ENABLE 2u
+#define TE_INST_TRACING 4u
+#define RAM_ACTIVE 1u
+#define RAM_ENABLE 2u
+
+#ifndef ETRACE_N
+#define ETRACE_N 300
+#endif
+
+#define MSIP (*(volatile uint32_t *)0x02000000u)
+
+static uint32_t g_buf[4096]; /* 16 KB of trace */
+volatile uint32_t g_traps;
+volatile uint32_t g_irqs;
+volatile uint32_t g_resume; /* where U-mode's ecall returns to, in M */
+
+static void pc_(char c)
+{
+    UART = (uint8_t)c;
+}
+
+static void ps_(const char *s)
+{
+    while (*s != '\0') {
+        pc_(*s++);
+    }
+}
+
+static void phex(uint32_t v, int digits)
+{
+    for (int i = 4 * (digits - 1); i >= 0; i -= 4) {
+        pc_("0123456789abcdef"[(v >> i) & 0xFu]);
+    }
+}
+
+/*
+ * Every trap here is one this file raised. The software interrupt:
+ * counted, MSIP cleared and MSIE with it. An ecall from U-mode: back to M at
+ * g_resume. Anything else (ecall from M, the illegal CSR access, both
+ * 4 bytes): counted, and returned past.
+ */
+__attribute__((naked, aligned(4))) void etrace_trap(void)
+{
+    __asm__ volatile("addi sp, sp, -16\n\t"
+                     "sw   t0, 0(sp)\n\t"
+                     "sw   t1, 4(sp)\n\t"
+                     "csrr t0, mcause\n\t"
+                     "bltz t0, 1f\n\t"
+                     "li   t1, 8\n\t"
+                     "beq  t0, t1, 2f\n\t"
+                     "csrr t0, mepc\n\t"
+                     "addi t0, t0, 4\n\t"
+                     "csrw mepc, t0\n\t"
+                     "la   t0, g_traps\n\t"
+                     "j    3f\n"
+                     "1:\n\t"
+                     "li   t0, 0x02000000\n\t"
+                     "sw   zero, 0(t0)\n\t"
+                     "li   t0, 0x8\n\t"
+                     "csrc mie, t0\n\t"
+                     "la   t0, g_irqs\n\t"
+                     "j    3f\n"
+                     "2:\n\t"
+                     "la   t0, g_resume\n\t"
+                     "lw   t0, 0(t0)\n\t"
+                     "csrw mepc, t0\n\t"
+                     "li   t0, 0x1800\n\t"
+                     "csrs mstatus, t0\n\t" /* MPP = M */
+                     "la   t0, g_traps\n"
+                     "3:\n\t"
+                     "lw   t1, 0(t0)\n\t"
+                     "addi t1, t1, 1\n\t"
+                     "sw   t1, 0(t0)\n\t"
+                     "lw   t1, 4(sp)\n\t"
+                     "lw   t0, 0(sp)\n\t"
+                     "addi sp, sp, 16\n\t"
+                     "mret\n\t");
+}
+
+/* A stretch of U-mode: a loop with a branch both ways, then an ecall. */
+__attribute__((naked, aligned(4))) void etrace_user(void)
+{
+    __asm__ volatile("li   t0, 20\n"
+                     "1:\n\t"
+                     "addi t0, t0, -1\n\t"
+                     "andi t1, t0, 3\n\t"
+                     "beqz t1, 2f\n\t"
+                     "addi t2, t2, 1\n"
+                     "2:\n\t"
+                     "bnez t0, 1b\n\t"
+                     "li   a7, 0x7777\n\t"
+                     "ecall\n");
+}
+
+/* mret into etrace_user, and back here when its ecall traps. U-mode
+ * needs a PMP entry: with none, it can reach nothing. */
+static void to_user(void)
+{
+    __asm__ volatile("li    t0, -1\n\t"
+                     "csrw  pmpaddr0, t0\n\t"
+                     "li    t0, 0x0F\n\t" /* TOR, RWX */
+                     "csrw  pmpcfg0, t0\n\t"
+                     "la    t0, 1f\n\t"
+                     "la    t1, g_resume\n\t"
+                     "sw    t0, 0(t1)\n\t"
+                     "li    t0, 0x1800\n\t"
+                     "csrc  mstatus, t0\n\t" /* MPP = U */
+                     "la    t0, etrace_user\n\t"
+                     "csrw  mepc, t0\n\t"
+                     "mret\n"
+                     "1:\n\t"
+                     :
+                     :
+                     : "t0", "t1", "t2", "a7", "memory");
+}
+
+/*
+ * A machine software interrupt, enabled now and raised in the middle of
+ * work(): taken at the next instruction, on the host as on a board. (The
+ * timer is not: the host's mtime moves between run slices, and the whole
+ * trace fits in one.)
+ */
+static void arm_soft(void)
+{
+    __asm__ volatile("csrs mie, %0\n\tcsrs mstatus, %1" : : "r"(0x8u), "r"(0x8u));
+}
+
+__attribute__((noinline)) static int f_add(int a, int b)
+{
+    return a + b;
+}
+
+__attribute__((noinline)) static int f_mix(int a, int b)
+{
+    return (a ^ (b << 3)) - b;
+}
+
+typedef int (*op_t)(int, int);
+static volatile op_t g_ops[2] = {f_add, f_mix};
+
+__attribute__((noinline)) static int work(int n)
+{
+    int acc = 7;
+
+    for (int i = 0; i < n; i++) {
+        if (i == n / 2) {
+            MSIP = 1u; /* the interrupt, in the middle of the loop */
+        }
+        if ((i % 3) == 0) {
+            acc = g_ops[i & 1](acc, i); /* a call through a register */
+        } else if (acc > 1000) {
+            acc -= 999;
+        } else {
+            acc += i;
+        }
+    }
+    return acc;
+}
+
+static void traps(void)
+{
+    register uint32_t a7 __asm__("a7") = 0x7777u; /* no semihosting call */
+
+    __asm__ volatile("ecall" : : "r"(a7) : "memory");
+    __asm__ volatile("csrrs x0, 0x7FF, x0" : : : "memory"); /* no such CSR */
+    __asm__ volatile("ecall" : : "r"(a7) : "memory");
+}
+
+int main(void)
+{
+    uint32_t impl;
+
+    __asm__ volatile("csrw mtvec, %0" : : "r"((uint32_t)&etrace_trap));
+
+    RAM(0x000) = RAM_ACTIVE;
+    impl = RAM(0x004);
+    RAM(0x010) = (uint32_t)&g_buf[0];
+    RAM(0x018) = (uint32_t)&g_buf[4095];
+    RAM(0x020) = (uint32_t)&g_buf[0];
+    RAM(0x000) = RAM_ACTIVE | RAM_ENABLE;
+
+    TE(0x000) = TE_ACTIVE;
+    impl |= TE(0x004) << 16;
+    TE(0x000) = TE_ACTIVE | TE_ENABLE | TE_INST_TRACING;
+
+    arm_soft();
+    const int r = work(ETRACE_N);
+    traps();
+    to_user();
+
+    TE(0x000) = TE_ACTIVE | TE_ENABLE; /* tracing off */
+    TE(0x000) = TE_ACTIVE;
+    RAM(0x000) = RAM_ACTIVE; /* the sink disabled: flushed */
+
+    const uint32_t wp = RAM(0x020);
+
+    ps_("ETRACE-BEGIN impl=");
+    phex(impl, 8);
+    ps_(" start=");
+    phex((uint32_t)&g_buf[0], 8);
+    ps_(" wp=");
+    phex(wp, 8);
+    ps_(" result=");
+    phex((uint32_t)r, 8);
+    ps_(" traps=");
+    phex(g_traps, 8);
+    ps_(" irqs=");
+    phex(g_irqs, 8);
+    pc_('\n');
+
+    const uint8_t *const p = (const uint8_t *)&g_buf[0];
+    const uint32_t n = ((wp & 1u) != 0u) ? sizeof(g_buf) : (wp & ~3u) - (uint32_t)&g_buf[0];
+
+    for (uint32_t i = 0; i < n; i++) {
+        phex(p[i], 2);
+        if ((i % 32u) == 31u || i + 1u == n) {
+            pc_('\n');
+        }
+    }
+    ps_("ETRACE-END\n");
+    return (g_traps == 4u && g_irqs == 1u) ? 0 : 1;
+}

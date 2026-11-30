@@ -939,6 +939,7 @@ if(EMU_GUEST_ARCH_RV32)
         src/frontend/rv32/rv32_frontend.c
         src/frontend/rv32/rv_aplic.c
         src/frontend/rv32/rv_clint.c
+        src/frontend/rv32/rv_trace.c
         src/frontend/rv32/rv_crypto.c
         src/frontend/rv32/rv_csr.c
         src/frontend/rv32/rv_decode.c
@@ -953,6 +954,11 @@ if(EMU_GUEST_ARCH_RV32)
         src/frontend/rv32/rv_trig.c
         src/frontend/rv32/rv_gdb.c
     )
+    # The trace encoder's row log for the tests (EMU_ETRACE_RHTI), where
+    # there is a filesystem to write it to: the host's runner.
+    if(EMU_PLATFORM STREQUAL "host")
+        target_compile_definitions(emucore PRIVATE EMU_ETRACE_LOG=1)
+    endif()
     #
     # The IR translator is JIT-only: it calls emu_ir_can_lower, which the
     # backend lowering files define, and with EMU_JIT=OFF none of those
