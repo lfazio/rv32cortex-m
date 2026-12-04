@@ -271,9 +271,11 @@ From the last measurements in [linux.md](linux.md).
 - [ ] **SPE2.1**, the MPC5675K's e200z760n3 version (byte and
       doubleword elements, ~530 mnemonics): its manual,
       `docs/ppc/e200z760RM.pdf`, lists it only as one-line tables; the
-      definitions are NXP's SPE2 Programming Interface Manual, which is
-      not here (`docs/nxp/SPEPEM.pdf` is SPE 1.x's Programming
-      Environments Manual).
+      definitions are `docs/nxp/SPE2PIM.pdf`, NXP's SPE2 Programming
+      Interface Manual (Rev. 1.0-2: pseudo-code for 853 intrinsics, SPE
+      1.1's among them, and no encodings), and the encodings are
+      binutils' (`as -mspe2`, `objdump -Mspe2`). It waits on whether to
+      model the e200z760n3 at all (below).
 - [ ] **Anything to compare it with.** No e200 is attached and no
       other emulator is consulted, so a shared misreading of the manual
       is invisible to every check there is. SPEPEM is a second document
