@@ -1800,6 +1800,15 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_MUL:
         return true;
 
+    /* The DSP's, for the SPE's halfword multiply-accumulates: lowered
+     * below as a sign extension or shift and imul, an add or sub and a
+     * cmovo. */
+    case EMU_IR_SMUL16:
+    case EMU_IR_QADD:
+    case EMU_IR_QSUB:
+        (void)aux;
+        return true;
+
     case EMU_IR_FMIN:
     case EMU_IR_FMAX:
     case EMU_IR_FCLASS:
@@ -3852,6 +3861,48 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
      * something needs it enough to justify a CPUID check or the SWAR
      * sequence.
      */
+    case EMU_IR_SMUL16:
+        /* each halfword sign-extended, then the two-operand imul */
+        ld_operand(T0, in->a);
+        ld_operand(T1, in->b);
+        if ((in->aux & EMU_IR_SMUL16_AT) != 0u) {
+            x86_shift_imm(T0, X86_SAR, 16u);
+        } else {
+            x86_movsx16(T0, T0);
+        }
+        if ((in->aux & EMU_IR_SMUL16_BT) != 0u) {
+            x86_shift_imm(T1, X86_SAR, 16u);
+        } else {
+            x86_movsx16(T1, T1);
+        }
+        emu_jit_emit8(0x0F);
+        emu_jit_emit8(0xAF);
+        emu_jit_emit8(0xC1); /* imul eax, ecx */
+        st_slot(T0, in->dst);
+        break;
+
+    case EMU_IR_QADD:
+    case EMU_IR_QSUB:
+        /*
+         * The sum or difference, and where it overflowed the bound on a's
+         * side: a sum overflows only with both signs a's, a difference
+         * only with b's the other, so either way the result saturates
+         * towards a's sign -- (a >> 31) ^ 0x7FFFFFFF, 0x80000000 for a
+         * negative a. Computed first: the add's OF is what cmovo reads,
+         * and nothing may come between.
+         */
+        ld_operand(T0, in->a);
+        ld_operand(T1, in->b);
+        x86_mov_rr(T2, T0);
+        x86_shift_imm(T2, X86_SAR, 31u);
+        x86_alu_imm32(X86_X_XOR, T2, 0x7FFFFFFFu);
+        x86_alu_rr((in->op == (uint8_t)EMU_IR_QADD) ? X86_ADD : X86_SUB, T0, T1);
+        emu_jit_emit8(0x0F);
+        emu_jit_emit8(0x40);
+        emu_jit_emit8(0xC2); /* cmovo eax, edx */
+        st_slot(T0, in->dst);
+        break;
+
     case EMU_IR_MUL:
     case EMU_IR_MULHS:
     case EMU_IR_MULHU: {

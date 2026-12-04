@@ -421,6 +421,9 @@ static bool takes_from_r0(const emu_ir_insn_t *in, uint16_t t)
     case EMU_IR_OR:
     case EMU_IR_XOR:
     case EMU_IR_MUL:
+    case EMU_IR_SMUL16:
+    case EMU_IR_QADD:
+    case EMU_IR_QSUB:
     case EMU_IR_SHL:
     case EMU_IR_SHR:
     case EMU_IR_SAR:
@@ -2079,6 +2082,9 @@ static bool bisect_allows(uint8_t op)
     case EMU_IR_MULHS:
     case EMU_IR_MULHU:
     case EMU_IR_MAC:
+    case EMU_IR_SMUL16:
+    case EMU_IR_QADD:
+    case EMU_IR_QSUB:
     case EMU_IR_DIVS:
     case EMU_IR_DIVU:
     case EMU_IR_REMS:
@@ -2324,6 +2330,12 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
      */
     case EMU_IR_MAC:
         (void)aux;
+        return true;
+
+    /* SMUL<x><y>, QADD and QSUB: one instruction each. */
+    case EMU_IR_SMUL16:
+    case EMU_IR_QADD:
+    case EMU_IR_QSUB:
         return true;
 
     case EMU_IR_FMIN:
@@ -5147,6 +5159,32 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         const uint32_t rd = def_reg(in->dst, T2_R0);
 
         t2_mla(rd, ra, rb, rc, (in->aux & EMU_IR_MAC_SUB) != 0u);
+        st_slot(rd, in->dst);
+        break;
+    }
+
+    case EMU_IR_SMUL16: {
+        const uint32_t ra = use_reg(in->a, T2_R0);
+        const uint32_t rb = use_reg_fwd(in->b, T2_R1);
+        const uint32_t rd = def_reg(in->dst, T2_R0);
+
+        t2_smulxy(rd, ra, rb, (in->aux & EMU_IR_SMUL16_AT) != 0u,
+                  (in->aux & EMU_IR_SMUL16_BT) != 0u);
+        st_slot(rd, in->dst);
+        break;
+    }
+
+    case EMU_IR_QADD:
+    case EMU_IR_QSUB: {
+        const uint32_t ra = use_reg(in->a, T2_R0);
+        const uint32_t rb = use_reg_fwd(in->b, T2_R1);
+        const uint32_t rd = def_reg(in->dst, T2_R0);
+
+        if (in->op == (uint8_t)EMU_IR_QADD) {
+            t2_qadd(rd, ra, rb);
+        } else {
+            t2_qsub(rd, ra, rb);
+        }
         st_slot(rd, in->dst);
         break;
     }

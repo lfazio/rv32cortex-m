@@ -557,6 +557,7 @@ void emu_ir_census_begin(const emu_ir_block_t *b)
         case EMU_IR_MAC:
         case EMU_IR_MULHS:
         case EMU_IR_MULHU:
+        case EMU_IR_SMUL16:
             r.muls++;
             break;
         case EMU_IR_HELPER:

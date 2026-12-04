@@ -776,7 +776,14 @@ static uint16_t divisor(uint16_t d)
  */
 static bool one(in_t *in, uint32_t pc, uint32_t next)
 {
-    const uint32_t kind = pick(in, 23u);
+    /*
+     * The kind: byte % 23, as every input before the DSP's was read, and
+     * the three highest bytes for those, so no older input -- a
+     * regression in tests/fuzz/regressions/ir/ above all -- builds
+     * another block for their sake unless it drew one of the three.
+     */
+    const uint32_t k8 = byte(in);
+    const uint32_t kind = (k8 >= 253u) ? 23u : k8 % 23u;
     uint16_t d = EMU_IR_NO_TEMP;
 
     if (byte(in) < 200u) {
@@ -1225,6 +1232,17 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         }
         (void)E(EMU_IR_VOP, aux, sc, emu_ir_const(&g_built, vl),
                 EMU_IR_VOP_IMM(vd, vs2, vs1, lg) | rmi, 0u);
+        break;
+    }
+    case 23: { /* the DSP's: a halfword product, a saturating sum */
+        static const uint8_t k_dsp[3] = {EMU_IR_SMUL16, EMU_IR_QADD, EMU_IR_QSUB};
+        const emu_ir_op_t op = (emu_ir_op_t)k_dsp[pick(in, 3u)];
+        const uint8_t aux = (op == EMU_IR_SMUL16) ? (uint8_t)(byte(in) & 3u) : 0u;
+        const uint16_t a = val(in), b = val(in);
+
+        if (lowerable(op, aux)) {
+            d = E(op, aux, a, b, 0u, 0u);
+        }
         break;
     }
     default: /* a write of the result to a register, below */

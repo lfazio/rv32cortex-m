@@ -878,8 +878,25 @@ typedef enum emu_ir_op {
      */
     EMU_IR_KERNEL,
 
+    /*
+     * **The DSP's**, which PowerPC's SPE halfword multiply-accumulates
+     * are made of: a signed halfword of a by a signed halfword of b, the
+     * whole 32-bit product -- aux EMU_IR_SMUL16_AT and _BT choose each
+     * operand's top half, else its bottom (Thumb-2's SMUL<x><y>) -- and
+     * a + b and a - b saturated to a signed word (QADD, QSUB). Pure.
+     * Asked for with emu_ir_can_lower; a frontend builds the same from
+     * SEXT16, SARI, MUL and SETCC where a backend says no.
+     */
+    EMU_IR_SMUL16,
+    EMU_IR_QADD,
+    EMU_IR_QSUB,
+
     EMU_IR_OP_COUNT
 } emu_ir_op_t;
+
+/* EMU_IR_SMUL16's aux: which half of each operand. */
+#define EMU_IR_SMUL16_AT 1u /* a's top halfword, else its bottom */
+#define EMU_IR_SMUL16_BT 2u /* b's top halfword, else its bottom */
 
 /*
  * EMU_IR_EXIT's aux: a computed exit that is a plain jump -- a return,

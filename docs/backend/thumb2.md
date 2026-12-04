@@ -128,6 +128,20 @@ was looking at:
   with odd registers in all three fields, and the old placement fails
   it.
 
+## The DSP operations in the IR
+
+`EMU_IR_SMUL16`, `EMU_IR_QADD` and `EMU_IR_QSUB` (2026-12-04), which
+PowerPC's SPE halfword lanes are built from
+([frontend/ppc.md](../frontend/ppc.md#the-halfword-lanes-as-dsp-operations)),
+are one instruction each here: `SMUL<x><y>`, the halves from the aux,
+and `QADD rd, rm, rn` and `QSUB` -- whose operands the assembler orders
+`rm, rn`, not as `SMUL`'s (`t2_qadd`, `t2_qsub`, held to the assembler
+by `t2-check-encodings`). Both saturating forms set the sticky Q flag,
+which no block reads without writing it first: the vector clip and the
+DOT16 kernel both `MSR APSR_nzcvq` before theirs, and frontends do not
+share blocks. On the board their test is fuzz-ir's corpus replayed by
+`scripts/ir-board.sh`, the inputs that build one of the three.
+
 ## The guest's vector registers: the DSP extension
 
 `EMU_IR_VOP` (an operation on whole guest vector registers, in the cpu

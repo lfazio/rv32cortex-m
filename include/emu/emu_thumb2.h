@@ -145,6 +145,8 @@ void t2_par(uint32_t op1, bool u, uint32_t rd, uint32_t rn, uint32_t rm);
 void t2_par_h(uint32_t op1, bool u, uint32_t rd, uint32_t rn, uint32_t rm);
 void t2_sel(uint32_t rd, uint32_t rn, uint32_t rm);
 void t2_smulxy(uint32_t rd, uint32_t rn, uint32_t rm, bool nt, bool mt);
+void t2_qadd(uint32_t rd, uint32_t rm, uint32_t rn);
+void t2_qsub(uint32_t rd, uint32_t rm, uint32_t rn);
 void t2_pkhbt16(uint32_t rd, uint32_t rn, uint32_t rm);
 void t2_ssat16(uint32_t rd, uint32_t rn);
 void t2_msr_apsr_nzcvq(uint32_t rn);

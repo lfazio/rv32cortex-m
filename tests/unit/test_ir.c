@@ -775,6 +775,23 @@ static void test_unread_fp_keeps_its_flags(void)
  * for a new operation to become removable, and "kept" is the answer for
  * one nobody has considered.
  */
+/*
+ * Every operation has a name in emu_ir_op_name, which fuzz-ir's dumps,
+ * the byte statistics and the loop census print by: the DSP's had none
+ * at first, and a count of them in fuzz-ir's corpus read 0 of "?"s.
+ */
+static void test_every_op_is_named(void)
+{
+    for (unsigned op = 0u; op < (unsigned)EMU_IR_OP_COUNT; op++) {
+        const char *const n = emu_ir_op_name((uint8_t)op);
+
+        if (n == NULL || strcmp(n, "?") == 0) {
+            printf("  op %u has no name\n", op);
+        }
+        CHECK(n != NULL && strcmp(n, "?") != 0);
+    }
+}
+
 static void test_only_pure_ops_are_removable(void)
 {
     static const emu_ir_op_t pure[] = {
@@ -791,7 +808,8 @@ static void test_only_pure_ops_are_removable(void)
         EMU_IR_BEXT,    EMU_IR_BSET,    EMU_IR_BCLR,    EMU_IR_BINV,
         EMU_IR_SEXT8,   EMU_IR_SEXT16,  EMU_IR_ZEXT8,   EMU_IR_ZEXT16,
         EMU_IR_GETCOND, EMU_IR_SETCC,   EMU_IR_SELECT,  EMU_IR_FGET,
-        EMU_IR_FSGNJ,   EMU_IR_FCLASS,  EMU_IR_CMP3};
+        EMU_IR_FSGNJ,   EMU_IR_FCLASS,  EMU_IR_CMP3,    EMU_IR_SMUL16,
+        EMU_IR_QADD,    EMU_IR_QSUB};
     unsigned removed = 0;
 
     for (unsigned op = (unsigned)EMU_IR_NOP + 1u; op < (unsigned)EMU_IR_OP_COUNT;
@@ -3274,6 +3292,59 @@ static void test_lower_bit_counts(void)
 }
 
 /*
+ * The DSP's at their edges: a saturating sum and difference each way
+ * past a bound and once short of it, and the four halfword pairings of
+ * SMUL16 on operands whose halves differ in sign, -32768 squared among
+ * them -- the product a fractional SPE multiply doubles into its one
+ * overflow.
+ */
+static void test_lower_dsp_ops(void)
+{
+    emu_ir_reset(&g_b);
+    const uint16_t max = emu_ir_get(&g_b, 1u);  /* 0x7FFFFFFF */
+    const uint16_t one = emu_ir_get(&g_b, 2u);  /* 1 */
+    const uint16_t min = emu_ir_get(&g_b, 3u);  /* 0x80000000 */
+    const uint16_t m1 = emu_ir_get(&g_b, 4u);   /* -1 */
+    const uint16_t h = emu_ir_get(&g_b, 5u);    /* -32767 : 32767 */
+    const uint16_t hh = emu_ir_get(&g_b, 6u);   /* -32768 : -32768 */
+
+    emu_ir_put(&g_b, 7u, emu_ir_emit(&g_b, EMU_IR_QADD, 0u, max, one, 0u, 0u));
+    emu_ir_put(&g_b, 8u, emu_ir_emit(&g_b, EMU_IR_QADD, 0u, min, m1, 0u, 0u));
+    emu_ir_put(&g_b, 9u, emu_ir_emit(&g_b, EMU_IR_QSUB, 0u, min, one, 0u, 0u));
+    emu_ir_put(&g_b, 10u, emu_ir_emit(&g_b, EMU_IR_QSUB, 0u, max, m1, 0u, 0u));
+    emu_ir_put(&g_b, 11u, emu_ir_emit(&g_b, EMU_IR_QADD, 0u, max, m1, 0u, 0u));
+    emu_ir_put(&g_b, 12u, emu_ir_emit(&g_b, EMU_IR_SMUL16, 0u, hh, hh, 0u, 0u));
+    emu_ir_put(&g_b, 13u, emu_ir_emit(&g_b, EMU_IR_SMUL16, EMU_IR_SMUL16_AT, h, h, 0u, 0u));
+    emu_ir_put(&g_b, 14u, emu_ir_emit(&g_b, EMU_IR_SMUL16, EMU_IR_SMUL16_BT, h, hh, 0u, 0u));
+    emu_ir_put(&g_b, 15u,
+               emu_ir_emit(&g_b, EMU_IR_SMUL16, EMU_IR_SMUL16_AT | EMU_IR_SMUL16_BT, h, h,
+                           0u, 0u));
+
+    fake_cpu_t cpu;
+    memset(&cpu, 0, sizeof(cpu));
+    cpu.r[1] = 0x7FFFFFFFu;
+    cpu.r[2] = 1u;
+    cpu.r[3] = 0x80000000u;
+    cpu.r[4] = 0xFFFFFFFFu;
+    cpu.r[5] = 0x80017FFFu;
+    cpu.r[6] = 0x80008000u;
+
+    if (!lower_and_run(&cpu)) {
+        CHECK(false);
+        return;
+    }
+    CHECK_EQ(cpu.r[7], 0x7FFFFFFFu);  /* max + 1 */
+    CHECK_EQ(cpu.r[8], 0x80000000u);  /* min + -1 */
+    CHECK_EQ(cpu.r[9], 0x80000000u);  /* min - 1 */
+    CHECK_EQ(cpu.r[10], 0x7FFFFFFFu); /* max - -1 */
+    CHECK_EQ(cpu.r[11], 0x7FFFFFFEu); /* max + -1: no saturation */
+    CHECK_EQ(cpu.r[12], 0x40000000u); /* -32768 * -32768 */
+    CHECK_EQ(cpu.r[13], 0xC000FFFFu); /* top by bottom: -32767 * 32767 */
+    CHECK_EQ(cpu.r[14], 0xC0008000u); /* bottom by top: 32767 * -32768 */
+    CHECK_EQ(cpu.r[15], 0x3FFF0001u); /* top by top: -32767 squared */
+}
+
+/*
  * Flags, and the thing the whole IR was built for: a SETF whose
  * definition is dead emits nothing at all, while the live one writes the
  * guest's flag word without disturbing the bits around it.
@@ -4769,6 +4840,7 @@ void test_ir(void)
     test_dead_values();
     test_unread_load_is_kept();
     test_unread_fp_keeps_its_flags();
+    test_every_op_is_named();
     test_only_pure_ops_are_removable();
     test_flagless_frontend();
     test_use_counts();
@@ -4794,6 +4866,7 @@ void test_ir(void)
     test_zero_register_not_forwarded();
     test_lower_bit_ops();
     test_lower_bit_counts();
+    test_lower_dsp_ops();
     test_lower_flags();
     test_lower_flags_all_four();
     test_lower_flags_sign_not_less_than();

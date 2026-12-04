@@ -561,6 +561,22 @@ static ir_run_t interp_once(const emu_ir_block_t *b, emu_cpu_t *cpu,
         case EMU_IR_MULHU:
             r = (uint32_t)(((uint64_t)a * (uint64_t)bv) >> 32);
             break;
+        case EMU_IR_SMUL16: {
+            const int32_t x = (int16_t)(((in->aux & EMU_IR_SMUL16_AT) != 0u) ? a >> 16 : a);
+            const int32_t y = (int16_t)(((in->aux & EMU_IR_SMUL16_BT) != 0u) ? bv >> 16 : bv);
+
+            r = (uint32_t)(x * y);
+            break;
+        }
+        case EMU_IR_QADD:
+        case EMU_IR_QSUB: {
+            const int64_t s = (in->op == (uint8_t)EMU_IR_QADD)
+                                  ? (int64_t)(int32_t)a + (int64_t)(int32_t)bv
+                                  : (int64_t)(int32_t)a - (int64_t)(int32_t)bv;
+
+            r = (s > INT32_MAX) ? 0x7FFFFFFFu : (s < INT32_MIN) ? 0x80000000u : (uint32_t)s;
+            break;
+        }
         case EMU_IR_MAC: {
             const uint32_t c = (in->c != EMU_IR_NO_TEMP) ? tmp[in->c] : 0u;
             r = ((in->aux & EMU_IR_MAC_SUB) != 0u) ? c - a * bv : c + a * bv;

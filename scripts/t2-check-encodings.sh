@@ -174,6 +174,11 @@ vstr      s0, [r12, #1020]
 vmrs      r0, fpscr
 vmsr      fpscr, r1
 lsrs      r1, r1, #1
+qadd      r0, r1, r2
+qsub      r12, lr, r3
+qadd      r9, r10, r11
+smulbt    r2, r0, r1
+smultb    r9, r10, r11
 EOF
 
 # MVE (Helium), the N6's Cortex-M55 only: assembled for that core, Q7
@@ -491,6 +496,12 @@ int main(void)
     t2_vmrs(0u);
     t2_vmsr(1u);
     t2_emit16(0x0849u); /* LSRS r1, r1, #1: the mask's next bit to C */
+    /* the DSP's, for EMU_IR_QADD, _QSUB and _SMUL16 */
+    t2_qadd(0u, 1u, 2u);
+    t2_qsub(12u, 14u, 3u);
+    t2_qadd(9u, 10u, 11u);
+    t2_smulxy(2u, 0u, 1u, false, true);
+    t2_smulxy(9u, 10u, 11u, true, false);
 
     for (uint8_t *p = buf; p < emu_jit_cursor; p++) {
         printf("%02x", *p);

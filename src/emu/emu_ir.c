@@ -545,7 +545,8 @@ const char *emu_ir_op_name(uint8_t op)
         N(FMAX),    N(FSGNJ),     N(FCMP),      N(FCVT_TO_I), N(FCVT_FROM_I),
         N(FCLASS),  N(HELPER),    N(HELPER_TRAP), N(RETIRE),  N(SETPC),
         N(EXIT),    N(EXIT_IF),   N(VOP),       N(VOPM),      N(VMEM),
-        N(VRED),      N(VMEMS),     N(VFOP),      N(CMP3),      N(KERNEL)};
+        N(VRED),      N(VMEMS),     N(VFOP),      N(CMP3),      N(KERNEL),
+        N(SMUL16),    N(QADD),      N(QSUB)};
 #undef N
     return (op < EMU_IR_OP_COUNT && k[op] != NULL) ? k[op] : "?";
 }
@@ -1409,6 +1410,9 @@ static bool op_is_pure(uint8_t op)
     case EMU_IR_REMS:
     case EMU_IR_REMU:
     case EMU_IR_MAC:
+    case EMU_IR_SMUL16:
+    case EMU_IR_QADD:
+    case EMU_IR_QSUB:
     case EMU_IR_ADDI:
     case EMU_IR_ANDI:
     case EMU_IR_ORI:

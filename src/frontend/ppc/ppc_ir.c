@@ -1754,10 +1754,31 @@ static uint16_t mh_half(B *b, uint16_t w, uint32_t f)
 }
 
 /*
+ * The 16 x 16 product of the halfwords f names: for the signed forms one
+ * SMUL16 where the backend has it (Thumb-2's SMUL<x><y>), both operands'
+ * top halves for the even forms, bottoms for the odd.
+ */
+static uint16_t mh_prod(B *b, uint16_t x, uint16_t y, uint32_t f)
+{
+    if ((f & PPC_SPE_MH_S) != 0u) {
+        const uint8_t aux = ((f & PPC_SPE_MH_ODD) != 0u)
+                                ? 0u
+                                : (uint8_t)(EMU_IR_SMUL16_AT | EMU_IR_SMUL16_BT);
+
+        if (emu_ir_can_lower(EMU_IR_SMUL16, aux)) {
+            return emu_ir_emit(b, EMU_IR_SMUL16, aux, x, y, 0u, 0u);
+        }
+    }
+    return OP(b, EMU_IR_MUL, mh_half(b, x, f), mh_half(b, y, f));
+}
+
+/*
  * A word into an accumulator's word, or out of it: modulo, or saturated
  * signed (an overflow is the sum's sign against the operands', the
  * bound by ACC's sign) or unsigned (a carry to all ones, a borrow to
  * zero) -- sat_s32 and sat_u32 (ppc_spe.c). *aov the overflow when sat.
+ * Signed and saturated, QADD or QSUB where the backend has them, and the
+ * overflow where the saturated result is not the modulo one.
  */
 static uint16_t acc_word(B *b, uint16_t acc, uint16_t p, bool sub, bool sat, bool s,
                          uint16_t *aov)
@@ -1767,6 +1788,12 @@ static uint16_t acc_word(B *b, uint16_t acc, uint16_t p, bool sub, bool sat, boo
     *aov = NOT;
     if (!sat) {
         return r;
+    }
+    if (s && emu_ir_can_lower(sub ? EMU_IR_QSUB : EMU_IR_QADD, 0u)) {
+        const uint16_t q = OP(b, sub ? EMU_IR_QSUB : EMU_IR_QADD, acc, p);
+
+        *aov = CC(b, EMU_IR_C_NE, q, r);
+        return q;
     }
     if (s) {
         const uint16_t x2 = sub ? OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, acc, p),
@@ -1804,14 +1831,21 @@ static uint16_t mh_elem(B *b, uint32_t f, uint16_t acc, uint16_t x, uint16_t y,
 {
     const uint32_t use = (f >> PPC_SPE_MH_ACC_SHIFT) & 3u;
     const bool sat = (f & PPC_SPE_MH_SAT) != 0u;
-    uint16_t p = OP(b, EMU_IR_MUL, mh_half(b, x, f), mh_half(b, y, f));
+    uint16_t p = mh_prod(b, x, y, f);
     uint16_t mov = K(b, 0u);
 
     if ((f & PPC_SPE_MH_F) != 0u) {
-        p = SHL(b, p, 1u);
-        if (sat) {
-            mov = CC(b, EMU_IR_C_EQ, p, K(b, 0x80000000u));
-            p = OP(b, EMU_IR_SUB, p, mov);
+        if (sat && emu_ir_can_lower(EMU_IR_QADD, 0u)) {
+            /* 0x4000_0000, -32768 squared, is the one product whose
+             * double saturates */
+            mov = CC(b, EMU_IR_C_EQ, p, K(b, 0x40000000u));
+            p = OP(b, EMU_IR_QADD, p, p);
+        } else {
+            p = SHL(b, p, 1u);
+            if (sat) {
+                mov = CC(b, EMU_IR_C_EQ, p, K(b, 0x80000000u));
+                p = OP(b, EMU_IR_SUB, p, mov);
+            }
         }
     }
     *ov = mov;
@@ -2103,13 +2137,8 @@ static bool lower_ev_mhg(T *t, const I *d, bool odd, bool s, bool f, bool sub)
     if (!emu_ir_can_lower(EMU_IR_MUL, 0u)) {
         return false;
     }
-    const uint16_t wa = G(b, d->ra);
-    const uint16_t wb = G(b, d->rb);
-    const uint16_t x = odd ? (s ? U(b, EMU_IR_SEXT16, wa) : ANDK(b, wa, 0xFFFFu))
-                           : OPI(b, s ? EMU_IR_SARI : EMU_IR_SHRI, wa, 16u);
-    const uint16_t y = odd ? (s ? U(b, EMU_IR_SEXT16, wb) : ANDK(b, wb, 0xFFFFu))
-                           : OPI(b, s ? EMU_IR_SARI : EMU_IR_SHRI, wb, 16u);
-    const uint16_t q = OP(b, EMU_IR_MUL, x, y);
+    const uint16_t q = mh_prod(b, G(b, d->ra), G(b, d->rb),
+                               (odd ? PPC_SPE_MH_ODD : 0u) | (s ? PPC_SPE_MH_S : 0u));
     /* the product's high word: its sign for the signed forms (2q's too,
      * since |q| is at most 2^30), nothing for the unsigned */
     const uint16_t ph = s ? OPI(b, EMU_IR_SARI, q, 31u) : K(b, 0u);

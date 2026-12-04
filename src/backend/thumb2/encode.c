@@ -679,6 +679,23 @@ void t2_smulxy(uint32_t rd, uint32_t rn, uint32_t rm, bool nt, bool mt)
 }
 
 /*
+ * QADD rd, rm, rn: rm + rn saturated to a signed word, and QSUB rd, rm,
+ * rn: rm - rn -- the operands in the assembler's order, which is not
+ * SMUL's (FA80 | rn, F080 or F0A0 | rd << 8 | rm). Both set Q when they
+ * saturate, which nothing here reads unless it wrote Q first (the
+ * vector clip, the DOT16 kernel). Checked against arm-none-eabi-as.
+ */
+void t2_qadd(uint32_t rd, uint32_t rm, uint32_t rn)
+{
+    t2_emit32((uint16_t)(0xFA80u | rn), (uint16_t)(0xF080u | (rd << 8) | rm));
+}
+
+void t2_qsub(uint32_t rd, uint32_t rm, uint32_t rn)
+{
+    t2_emit32((uint16_t)(0xFA80u | rn), (uint16_t)(0xF0A0u | (rd << 8) | rm));
+}
+
+/*
  * SMLA<x><y> rd, rn, rm, ra: ra + rn's halfword times rm's, signed.
  * Checked against arm-none-eabi-as: smlatt lr, r0, r12, lr is FB10 EE3C.
  */

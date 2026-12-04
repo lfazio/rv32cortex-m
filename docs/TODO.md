@@ -266,10 +266,12 @@ From the last measurements in [linux.md](linux.md).
       integer SPE since (spedsp -50.8% host instructions, 2026-12-04).
       Still in `ppc_ir_spe`: the `evfs*`, and every load and store under
       a TLB, where an E page reverses each element (a page window that
-      knows its byte order would let them in). The halfword multiply-accumulates are 15-20 IR
-      operations a lane; Thumb-2's DSP (`SMULBB`, `QADD`, `QDADD`) and MVE
-      on the N6 would do one in two or three, as IR operations neither
-      backend has. And PowerPC CoreMark under the JIT, which runs no SPE,
+      knows its byte order would let them in). The halfword lanes are
+      `SMUL16`, `QADD` and `QSUB` now
+      ([frontend/ppc.md](frontend/ppc.md#the-halfword-lanes-as-dsp-operations)),
+      eight IR operations for `evmhossfaaw`'s; the unsigned saturating
+      forms keep their sequences, and MVE on the N6 could do both lanes
+      at once. And PowerPC CoreMark under the JIT, which runs no SPE,
       is 0.21-0.31% slower for it (against 280e5ad).
 - [ ] **SPE2.1**, the MPC5675K's e200z760n3 version (byte and
       doubleword elements, ~530 mnemonics): its manual,

@@ -5804,6 +5804,15 @@ session, and every one of them recurred:
   until the guest disarmed a trigger with its stop held; `trig_active`
   counts pending signals and a held stop now.
 
+- **A count is of what the printer can name.** Asked how many of
+  fuzz-ir's 20,051 corpus inputs built one of the new DSP operations
+  after 508,256 runs, the dump said none: the operations were there,
+  printed `?` by `emu_ir_op_name`, whose table nobody had extended --
+  and `emu_ir_bytes.c` kept a second copy of it, as incomplete. An input
+  written to draw the kind showed the `?`s. There is one table now and a
+  test that every operation has a name. **When a count of something new
+  is zero, make one by hand and look at how it prints.**
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

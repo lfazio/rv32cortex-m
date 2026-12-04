@@ -1477,6 +1477,67 @@ alignment -- and only the doubleword's two word accesses need.
 divergence. On the F746 spedsp passes all 969 checks under the JIT
 (Thumb-2) with no helper translation, and interpreted.
 
+### The halfword lanes as DSP operations
+
+A halfword multiply-accumulate lane was the IR's general arithmetic:
+each halfword taken out (`SARI` or `SEXT16`), a `MUL`, for the fractional
+forms a doubling and a compare against its one overflow, and a signed
+saturating add of eleven operations -- about twenty for a lane of
+`evmhossfaaw`. The IR has three operations for it now (2026-12-04,
+`emu_ir.h`): `SMUL16`, a signed halfword of each operand -- top or bottom
+by the aux -- and the 32-bit product, and `QADD` and `QSUB`, a signed sum
+or difference saturated to a word. Thumb-2 has each as one instruction
+(`SMUL<x><y>`, `QADD`, `QSUB`), x86-64 as a sign extension and `imul`,
+or an `add` or `sub` and a `cmovo` towards the first operand's sign
+([backend/thumb2.md](../backend/thumb2.md#the-dsp-operations-in-the-ir),
+[backend/x86_64.md](../backend/x86_64.md#the-dsp-operations-imul-and-cmovo)).
+The lanes ask for them (`emu_ir_can_lower`) and keep the old sequences
+where a backend says no:
+
+- the signed product, one `SMUL16` (`mh_prod`): both operands' top
+  halves for the even forms, bottoms for the odd -- the guarded forms'
+  product too (`lower_ev_mhg`);
+- the fractional doubling, `QADD p, p`, whose one saturation is -32768
+  squared, `0x4000_0000` before it: the overflow is a compare against
+  that;
+- a signed saturating accumulate, `QADD` or `QSUB`, and its overflow
+  where the saturated result is not the modulo one -- a wrapped sum
+  always has the other sign from the bound it saturates to (`acc_word`,
+  which the word accumulates share).
+
+`evmhossfaaw`'s lane is eight operations: the product, the constant and
+its compare, the doubling, the modulo and the saturated sums, the
+compare between them and the overflow's OR. The unsigned saturating
+forms keep theirs: the M7 has no 32-bit unsigned saturating add.
+
+**How it is checked.** `test_lower_dsp_ops` holds both edges of each
+saturation, a sum short of one, and the four halfword pairings on
+halves of both signs, -32768 squared among them; `cmovno` for `cmovo`
+fails four of its checks, `shr` for a top half's `sar` two. fuzz-ir
+draws the three on the bytes 253-255 of its kind byte, so no older input
+builds another block -- its nine regressions are the same, block for
+block -- and ran 508,256 inputs against the reference in five minutes;
+4,230 of its corpus's 20,051 inputs build one (6,617 `SMUL16`, 2,256
+`QADD`, 1,130 `QSUB`), and those replayed through the Thumb-2 lowering on
+the F746 (`ir-board.sh`) differ in nothing. `t2-check-encodings` holds
+`QADD`, `QSUB` and the mixed `SMUL<x><y>`s to the assembler. In the
+frontend, a lane's overflow compare reversed fails spedsp and spebench
+on both backends and the model, the fractional overflow's constant left
+at its old value the model, the even forms given a bottom half all five.
+`fuzz-ppc-jit` three minutes, 42,113 inputs, no divergence; ctest
+154/154.
+
+**On the F746** under the JIT, against 01d9402: spebench, whose kernel
+is `evmhessfaaw` and `evmhossfaaw`, 21.11 to 20.44 host cycles an
+instruction (-3.2%), spedsp, whose halfword forms are the guarded ones,
+19.09 to 18.71 (-2.0%); retired counts the same, the code smaller
+(45,516 to 45,348 and 64,336 to 64,052 bytes), every check passing, no
+`unkept`. The lanes are a small part of each kernel's loop beside its
+loads and stores. Code that runs no SPE, at two layouts: PowerPC
+CoreMark under the JIT 9.66 to 9.63 (-0.31%), interpreted 113.50
+unchanged, RV32's under the JIT 8.43 and 8.42 to 8.42; retired counts and
+CRCs the same.
+
 ### What the SPE cost the code that runs none of it
 
 On the F746 against
