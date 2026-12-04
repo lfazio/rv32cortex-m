@@ -7,13 +7,24 @@
  * when it matches. That is what a debugger uses it for and what
  * rv32mi/breakpoint exercises.
  *
+ * Or, by the trigger's action, a trace action instead (debug
+ * specification 1.0, table 5.4; the Trace Control Interface 1.0, 6.2.1):
+ * 2 trace-on, 3 trace-off, 4 trace-notify. The hart gives them to the
+ * encoder with the instruction that fired them as it retires -- the
+ * trigger[2:0] signals of the hart-to-encoder interface (RHTI 1.0,
+ * 2.2.4) -- so they are kept in trig_fire until the next fetch shows it
+ * retired, and dropped if it traps instead: "the trigger signals are only
+ * considered when an instruction retires". rv_trace.c acts on them.
+ *
  * As with PMP, the cost is gated: rv_hart_t::trig_active is false until
  * software arms a trigger, and while it is false neither the access path
- * nor the fetch path calls into here at all.
+ * nor the fetch path calls into here at all. While it is true the JIT
+ * stands aside (jit_blocked), so only the interpreter reaches here.
  */
 
 #include "rv32/rv_hart.h"
 #include "rv32/rv_csr.h"
+#include "rv32/rv_trace.h"
 
 #if RV_EXT_SDTRIG
 
@@ -21,8 +32,14 @@
 #define MC_TYPE_SHIFT 28
 #define MC_TYPE_MCONTROL 2u
 #define MC_DMODE (1u << 27)
-#define MC_ACTION_MASK (0xFu << 12)
+#define MC_ACTION_SHIFT 12
+#define MC_ACTION_MASK (0xFu << MC_ACTION_SHIFT)
 #define MC_MATCH_MASK (0xFu << 7)
+
+/* mcontrol's action (debug specification 1.0, table 5.4) */
+#define ACT_BREAKPOINT 0u
+#define ACT_TRACE_ON 2u
+#define ACT_TRACE_NOTIFY 4u
 #define MC_M (1u << 6)
 #define MC_S (1u << 4)
 #define MC_U (1u << 3)
@@ -36,12 +53,29 @@
  *   type      always 2, this being the only trigger kind implemented
  *   dmode     0, there being no external debugger to reserve triggers
  *   maskmax   0, only exact address matches are supported
- *   action    0, meaning raise a breakpoint exception rather than enter
- *             debug mode, which is the only action available without a
- *             debug module
  *   match     0, equality
+ *
+ * and action, WARL (legal_action): 0, a breakpoint exception, or one of
+ * the three trace actions. Not 1, entering debug mode, which needs dmode
+ * and a debug module; any value not kept reads back 0, as Spike has it
+ * (tests/arch-test/probes/sdtrig-action.S).
  */
 #define MC_WMASK (MC_M | MC_S | MC_U | MC_EXECUTE | MC_STORE | MC_LOAD)
+
+static uint32_t legal_action(uint32_t val)
+{
+    const uint32_t a = (val & MC_ACTION_MASK) >> MC_ACTION_SHIFT;
+
+    return (a >= ACT_TRACE_ON && a <= ACT_TRACE_NOTIFY) ? a : ACT_BREAKPOINT;
+}
+
+/*
+ * The instruction the trigger signals in trig_fire are for: where it was
+ * fetched, and the privilege it ran at. RV32 is one hart, as its trace
+ * encoder is (rv32_frontend.c); a second would put these in rv_hart_t.
+ */
+static uint32_t g_at_pc;
+static uint8_t g_at_priv;
 
 void rv_trig_write_tdata1(rv_hart_t *h, uint32_t val)
 {
@@ -59,15 +93,17 @@ void rv_trig_write_tdata1(rv_hart_t *h, uint32_t val)
     if (type != MC_TYPE_MCONTROL) {
         h->tdata1[i] = 0u;
     } else {
-        h->tdata1[i] =
-            ((uint32_t)MC_TYPE_MCONTROL << MC_TYPE_SHIFT) | (val & MC_WMASK);
+        h->tdata1[i] = ((uint32_t)MC_TYPE_MCONTROL << MC_TYPE_SHIFT) |
+                       (val & MC_WMASK) | (legal_action(val) << MC_ACTION_SHIFT);
     }
     rv_trig_refresh(h);
 }
 
 void rv_trig_refresh(rv_hart_t *h)
 {
-    h->trig_active = false;
+    /* Signals not yet given to the encoder, or a stop it holds, keep the
+     * fetch path calling here, even with every trigger disarmed. */
+    h->trig_active = h->trig_fire != 0u;
     for (uint32_t i = 0; i < RV_TRIG_COUNT; i++) {
         /* Armed means mcontrol, enabled in some mode, and watching
          * something. */
@@ -113,8 +149,11 @@ static uint32_t mode_bit(uint32_t priv)
  * is 0, nor in S-mode while breakpoints are delegated and sstatus.SIE is
  * 0 -- which is what a handler has on entry. U-mode is unaffected.
  * Spike does the same; tests/arch-test/probes/sdtrig.S holds the two.
+ * The rule is the breakpoint's: a trace action takes no exception, so
+ * cannot overwrite one, and fires whatever MIE is (Spike's allow_action
+ * asks it of action 0 alone; tests/guest/etrace.c traces with MIE 0).
  */
-static bool may_match(const rv_hart_t *h)
+static bool may_break(const rv_hart_t *h)
 {
     switch (h->priv) {
     case RV_PRIV_M:
@@ -129,13 +168,11 @@ static bool may_match(const rv_hart_t *h)
     }
 }
 
-bool rv_trig_check(const rv_hart_t *h, uint32_t addr, emu_access_t acc)
+bool rv_trig_check(rv_hart_t *h, uint32_t addr, emu_access_t acc)
 {
     uint32_t want;
+    bool brk = false;
 
-    if (!may_match(h)) {
-        return false;
-    }
     switch (acc) {
     case EMU_ACC_FETCH:
         want = MC_EXECUTE;
@@ -158,11 +195,69 @@ bool rv_trig_check(const rv_hart_t *h, uint32_t addr, emu_access_t acc)
             continue;
         }
         /* match == 0: the address must equal tdata2 exactly. */
-        if (h->tdata2[i] == addr) {
-            return true;
+        if (h->tdata2[i] != addr) {
+            continue;
+        }
+        const uint32_t a = (d & MC_ACTION_MASK) >> MC_ACTION_SHIFT;
+
+        if (a == ACT_BREAKPOINT) {
+            brk = brk || may_break(h);
+        } else {
+            h->trig_fire = (uint8_t)(h->trig_fire | (1u << (a - ACT_TRACE_ON)));
         }
     }
-    return false;
+    return brk;
+}
+
+bool rv_trig_fetch(rv_hart_t *h, uint32_t pc)
+{
+    const uint8_t was = h->trig_fire;
+
+    if (was != 0u) {
+        /*
+         * Fetching again with no trap between: the instruction before
+         * retired, and pc is its successor. rv_trace_trigger says
+         * whether it holds a stop for this one.
+         */
+        const bool held =
+            rv_trace_trigger(h, was & RV_TRIG_SIGNALS, g_at_pc, g_at_priv, pc,
+                             (was & RV_TRIG_HELD) != 0u);
+
+        h->trig_fire = held ? (uint8_t)RV_TRIG_HELD : 0u;
+    }
+    g_at_pc = pc;
+    g_at_priv = h->priv;
+
+    const bool brk = rv_trig_check(h, pc, EMU_ACC_FETCH);
+
+    if ((h->trig_fire != 0u) != (was != 0u)) {
+        rv_trig_refresh(h);
+    }
+    return brk;
+}
+
+/*
+ * An interrupt is taken between instructions, so the one before it
+ * retired, and its signals count -- the interrupt's epc its successor.
+ * An exception is the instruction's own (the next fetch, which would be
+ * another's, has not begun: rv_trig_fetch runs first), so it did not
+ * retire, and they are dropped; an ecall's too, though the encoder
+ * counts it retired with its exception. A stop held for this
+ * instruction is made before the trap, which is not traced.
+ */
+void rv_trig_trap(rv_hart_t *h, uint32_t cause)
+{
+    const uint8_t f = h->trig_fire;
+    bool held = (f & RV_TRIG_HELD) != 0u;
+
+    if ((cause & RV_CAUSE_INTERRUPT) != 0u && (f & RV_TRIG_SIGNALS) != 0u) {
+        held = rv_trace_trigger(h, f & RV_TRIG_SIGNALS, g_at_pc, g_at_priv, h->pc, held);
+    }
+    if (held) {
+        (void)rv_trace_trigger(h, 0u, h->pc, h->priv, h->pc, true);
+    }
+    h->trig_fire = 0u;
+    rv_trig_refresh(h);
 }
 
 #endif /* RV_EXT_SDTRIG */

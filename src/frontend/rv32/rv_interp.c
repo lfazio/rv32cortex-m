@@ -329,8 +329,10 @@ static RV_INTERP_SECTION emu_run_reason_t interp_run(rv_hart_t *h,
                  * mepc points at it rather than past it -- the handler is
                  * expected to step over or resume it deliberately. It
                  * watches virtual addresses, so it goes before the walk.
+                 * First the trace actions of the instruction before,
+                 * which has retired (rv_trig.c).
                  */
-                if (h->trig_active && rv_trig_check(h, pc, EMU_ACC_FETCH)) {
+                if (h->trig_active && rv_trig_fetch(h, pc)) {
                     TRAP(RV_EXC_BREAKPOINT, pc);
                 }
 #endif

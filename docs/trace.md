@@ -15,6 +15,7 @@ In `docs/riscv/`, as released:
 | `riscv-trace-spec-v2.1.pdf` | **E-Trace**, Efficient Trace for RISC-V 2.1: the encoder's packets (chapter 7), data trace (8), the reference algorithm (9), the parameters and their discovery (9.4), a decoder in pseudocode (10), worked examples with their packets (11, 12), and the extensions that supersede the support and format 1/2 packets (13, 14) |
 | `RISC-V-Trace-Control-Interface.pdf` | **TCI** 1.0, ratified: the memory-mapped registers of an encoder (`trTeControl`, `trTeImpl`, `trTeInstFeatures`, ...), a RAM sink (`trRamControl`, `trRamStart`, `trRamLimit`, `trRamWP`), a funnel; a minimal implementation (11.1), reset and discovery (11.2), enabling and disabling (11.3) |
 | `riscv-e-trace-encap-v1.0.pdf` | how a packet is framed in a sink: a header byte (length, flow, extend), an optional source ID and timestamp, the payload |
+| `riscv-hart-trace-interface.pdf` | **RHTI** 1.0, ratified: the hart-to-encoder interface E-Trace 2.1 moved its signals to -- `itype`, `iretire`, ..., and `trigger[2:0]`, what Sdtrig's trace actions do and when (2.2.4) |
 
 The ARM side needs ETMv4's architecture specification (IHI0064) and the
 Cortex-M7 TRM's ETM chapter; neither is in `docs/arm/` yet.
@@ -441,6 +442,119 @@ past `qual_status` cannot show: they are all 0, and compress away. On
 the F746 a firmware built with the option writes the host's sink, byte
 for byte.
 
+### Sdtrig's trace actions
+
+**What the documents say.** mcontrol's `action` (debug specification
+1.0, table 5.4) has three values for trace: 2 trace-on, 3 trace-off,
+4 trace-notify. The TCI (6.2.1, table 18) has on and off set and clear
+`trTeInstTracing` while `trTeInstTrigEnable` -- `trTeControl` bit 11,
+writable now -- is set, and notify, while tracing, report "the current
+PC". RHTI 1.0 (2.2.4) says when: the hart signals them on `trigger[2:0]`
+"on the same cycle as the instruction which caused the trigger is
+retired"; tracing "starts from the oldest instruction retired in the
+cycle that Trace-on is asserted, and stops following the newest
+instruction retired in the cycle that Trace-off is asserted", so "if
+tracing is enabled and trace-off occurs on the cycle before trace-on,
+then tracing will continue unimpeded"; and "the trigger signals are
+only considered when an instruction retires".
+
+**What the emulator does** (`rv_trig.c`, `rv_trace_trigger`):
+
+- `action` keeps 0, 2, 3 and 4. 1, entering debug mode, needs `dmode`
+  and a debug module; it and 5 to 15 read back 0, as Spike's
+  `legalize_action` has them (`probes/sdtrig-action.S`, held to Spike).
+- A trace action fires whatever `mstatus.MIE` is. The reentrancy rule
+  (debug specification 5.4) is the breakpoint's, which could overwrite
+  its own handler's `mepc`; Spike's `allow_action` asks it of action 0
+  alone. The guest traces with MIE clear.
+- A match adds the action to `trig_fire`, a byte in `trig_active`'s
+  padding (the hart is 18,112 bytes, as before). The next fetch
+  (`rv_trig_fetch`, which took the execute check's place on the guarded
+  fetch) gives it to the encoder: that is when the instruction is known
+  to have retired. An exception drops it, since the instruction did not
+  retire -- an `ecall`'s too, though E-Trace counts the `ecall` retired
+  with its exception; an interrupt, taken between instructions, gives
+  it first. While anything is armed or pending the JIT stands aside
+  (`jit_blocked`), as it does for breakpoints.
+- One instruction a cycle here, so: trace-on traces from the
+  instruction that fired it, opened from the image as its fetch would
+  have opened it, at the privilege it ran at. Trace-off retires its
+  instruction as the last and holds the stop for one instruction, which
+  either fires trace-on -- tracing goes on, nothing is sent -- or does
+  not, and tracing stops with that one opened and never retired, as a
+  store to `trTeControl` stops it. Both on one instruction while off:
+  that one alone. A stop held when a trap comes is made before it, and
+  the trap is not traced.
+- Notify marks the row, and the algorithm's `er_n` reports it in a
+  format 1 or 2 whose notify bit is not the address's top -- except
+  straight after an uninferable discontinuity, which reports the row
+  anyway: there 7.6.2's case 4 has the bit equal to the top
+  ("subsequent executions with notify == address[MSB] (because they
+  would have been reported anyway as a result of the JALR)"). That
+  exception is a reading of the specification's prose; the reference
+  encoder has the flag and never sets it.
+
+**The end of a session, corrected.** Sessions that triggers stop end
+where no session had before: at its only instruction, at a jump's
+target, at a notification. The reference encoder's `close()`, which
+`stop()` followed, encodes the last row and then always sends its
+address again, with `ended_rep`. Where the last encode had just
+reported that row, that is one address twice, and the reference
+decoder, which steps before it compares, takes the second for another
+arrival and follows the program to find it: from a one-instruction
+session it ran on through the function's return, 4 addresses decoded
+where 1 retired. 7.5.1 has the encoder "report the address of the
+final traced instruction, and follow this with" the support packet,
+`ended_ntr` when that report "would have been issued anyway because of
+an uninferable PC discontinuity". So `stop()` sends the address only if
+the last encode did not, and says `ended_ntr` after a report the
+discontinuity made. The decoder needs that in 7.5.1's own example, a
+loop's label reached in line and then again by a `jalr`, tracing
+stopped there the second time (`trig_j`): with `ended_rep` it stops at
+the first. Every session before these ends on a row nothing reported,
+and is encoded as it was.
+
+**How it is checked.** `tests/trace/etrace_ref.py` runs the reference
+encoder unchanged but for the rows' `trigger` column, read as the
+notify flag it already had (case 4's exception included), and for the
+end above. The `etrace` guest adds six sessions that triggers start and
+stop -- on an instruction, a store and a load; notifications in line
+and at a `jalr`'s target; off then on at once; on and off at once; off
+before an exception, before an interrupt, and at the loop's label the
+second time -- two triggers that must start nothing (`trTeInstTrigEnable`
+clear; a load that faults) and one disarmed by the next instruction
+with its stop held. Beside the same packets and every retired address
+decoded, `etrace_check.py` asks:
+
+- that each trigger session's first and last decoded addresses -- the
+  reference decoder's reading of the packets, not the rows -- are the
+  labels the guest names, and that it carries the notifications the
+  guest names: 5 in line and none at the `jalr`'s target, and 1 at
+  another's end;
+- the number of sessions: a refused trigger, or a trace-off that does
+  not wait for the next instruction, makes one more;
+- what `mcontrol` kept of actions 1, 2, 3, 4, 5 and 15 (0 2 3 4 0 0),
+  and that `trTeInstTrigEnable` is still set at the end.
+
+Twelve mutants, all caught: trace actions under the MIE rule, an
+exception keeping them, an interrupt dropping them, no hold, the enable
+ignored, trace-on from the next instruction, notify ignored, the end
+reported twice, never `ended_ntr`, action 1 kept, a held stop not
+keeping the fetch path armed -- which passed until the guest disarmed a
+trigger with its stop held -- and the resumed walk not taken back,
+which only `--jit` sees, where `rv_trace_resume` runs between slices.
+
+**On the F746** the guest's sink is the host's, byte for byte, on both
+backends. What it costs code that never arms a trigger, RV32 CoreMark
+against 2f95a05 at two layouts: under the JIT 8.41 to 8.43 and 8.42
+(+0.24%, +0.12%), interpreted 97.03 to 96.90 at both (-0.13%); retired
+counts and CRCs the same.
+
+Not done: the other trigger types that carry an action -- `icount`,
+`itrigger`, `etrigger`, `tmexttrigger`; Sdtrig here is `mcontrol`
+alone -- the TCI's external trigger inputs and outputs, and data trace's
+`trTeDataTrigEnable`. Action 1 waits for a debug module.
+
 ## ARMv7-M: the ETM
 
 The M7's ETM is ETMv4 (ETM-M7), instruction trace only, its registers at
@@ -468,5 +582,6 @@ weaker position this project avoids where a board can answer.
 |---|---|---|
 | 1 | RISC-V instruction trace: TCI encoder and RAM sink, the reference algorithm, the interpreter feeding it, the JIT standing aside | done, [below](#stage-1-what-it-does-and-how-it-was-checked) (2026-11-30) |
 | 2 | RV32's translated code reporting its transfers, the encoder walking the image, against stage 1 | done, [above](#stage-2-translated-code-reporting) (2026-12-02) |
+| -- | Sdtrig's trace actions, and the end of a session as 7.5.1 has it | done, [above](#sdtrigs-trace-actions) (2026-12-04) |
 | 3 | RISC-V data trace | -- |
 | 4 | ETMv4 for ARMv7-M, after IHI0064 and an answer to the oracle question | designed |

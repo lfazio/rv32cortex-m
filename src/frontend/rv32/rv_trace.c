@@ -69,6 +69,10 @@ enum {
 enum { F_BRANCH = 1, F_ADDR = 2, F_SYNC = 3 };
 enum { S_START = 0, S_TRAP = 1, S_SUPPORT = 3 };
 
+/* A support packet's qual_status (E-Trace 2.1, 7.5.1), and what the last
+ * encode did about its row (rv_trace_t::reported): the same two codes. */
+enum { Q_NO_CHANGE = 0, Q_ENDED_REP = 1, Q_ENDED_NTR = 3 };
+
 #define ADDR_W 32u
 #define ADDR_LSB 1u
 #define PRIV_W 2u
@@ -83,11 +87,13 @@ enum { S_START = 0, S_TRAP = 1, S_SUPPORT = 3 };
 #define TE_INST_TRACING (1u << 2)
 #define TE_EMPTY (1u << 3)
 #define TE_INST_MODE (6u << 4) /* hardcoded, E-Trace table 2 */
+#define TE_INST_TRIG_ENABLE (1u << 11)
 #define TE_OVERFLOW (1u << 12)
 #define TE_SYNC_MODE (1u << 16) /* count packets */
 #define TE_SYNC_MAX_SHIFT 20u
 #define TE_SYNC_MAX (15u << TE_SYNC_MAX_SHIFT)
-#define TE_WRITABLE (TE_ACTIVE | TE_ENABLE | TE_INST_TRACING | TE_SYNC_MAX)
+#define TE_WRITABLE \
+    (TE_ACTIVE | TE_ENABLE | TE_INST_TRACING | TE_INST_TRIG_ENABLE | TE_SYNC_MAX)
 /* trTeImpl: version 1.0, a trace encoder, E-Trace protocol 0.0 */
 #define TE_IMPL 0x00000101u
 #define TE_PROTOCOL_MINOR_SHIFT 20u
@@ -353,7 +359,7 @@ static uint32_t map_bits(uint32_t branches)
 
 /* Format 1 or 2: the branch map, and the address as a difference. */
 static void branch_packet(rv_trace_t *t, const rv_trace_row_t *cur, bool with_address,
-                          bool updiscon)
+                          bool updiscon, bool notification)
 {
     bits_t b = {{0u, 0u}, 0u};
     uint32_t branches = t->branches;
@@ -364,7 +370,7 @@ static void branch_packet(rv_trace_t *t, const rv_trace_row_t *cur, bool with_ad
         put(&b, t->branch_map, map_bits((branches == MAX_BRANCHES) ? 0u : branches));
     } else {
         const uint32_t msb = diff_msb(t, cur->iaddr);
-        const uint32_t notify = msb;            /* no notification: the same */
+        const uint32_t notify = (notification ? 1u : 0u) ^ msb;
         const uint32_t upd = (updiscon ? 1u : 0u) ^ notify;
         const uint32_t irreport = upd;          /* no implicit return */
 
@@ -412,6 +418,7 @@ static bool is_updiscon(const rv_trace_row_t *r)
 #define CLS_Q 0x10u
 #define CLS_NT 0x20u
 #define CLS_TK 0x40u
+#define CLS_NTF 0x80u /* a notification asked for (trigger[2]) */
 #define CLS_BR (CLS_NT | CLS_TK)
 
 static const uint8_t k_cls[8] = {
@@ -422,11 +429,13 @@ static const uint8_t k_cls[8] = {
 /*
  * What `win` must hold for a row to send nothing, but the privilege: the
  * previous row qualified, no exception, no uninferable jump; the current
- * and the next qualified, no exception. Branches anywhere, and jumps in
- * the current and next, are masked out.
+ * and the next qualified, no exception; no notification for the current
+ * or the previous. Branches anywhere, jumps in the current and next and
+ * the next's notification are masked out.
  */
-#define WIN_QUIET_MASK \
-    (0xFFFFFFu & ~((CLS_BR << 16) | ((CLS_UJ | CLS_BR) << 8) | (CLS_UJ | CLS_BR)))
+#define WIN_QUIET_MASK                                                     \
+    (0xFFFFFFu & ~((CLS_BR << 16) | ((CLS_UJ | CLS_BR) << 8) |             \
+                   (CLS_UJ | CLS_BR | CLS_NTF)))
 
 static void encode_slow(rv_trace_t *t);
 
@@ -442,7 +451,8 @@ static void encode_slow(rv_trace_t *t);
  * quiet. `updiscon` is read only by stop, after its last encode, and is
  * false whenever a row is quiet: the row after one that set it is an
  * exception, at another privilege, or follows the packet that made
- * resync overdue, and so is never quiet itself.
+ * resync overdue, and so is never quiet itself. `notify` the same: the
+ * row after one that set it has a previous with CLS_NTF, never quiet.
  */
 static inline void encode(rv_trace_t *t)
 {
@@ -487,16 +497,29 @@ static EMU_NOINLINE void encode_slow(rv_trace_t *t)
     const bool first_qualified = !prev->qualified && cur->qualified;
     const bool ppccd = cur->priv != prev->priv;
     const bool ppccd_br = t->branches != 0u && next->priv != cur->priv;
-    const bool er_n = cur->iretire > 0u && cur_exception;
+    /*
+     * A notification (trigger[2]) reports the instruction's address, in
+     * a format 1 or 2 whose notify bit differs from the address's top --
+     * unless it follows an uninferable discontinuity, which reports it
+     * anyway, and then the bit is the top's: E-Trace 2.1, 7.6.2, case 4,
+     * "subsequent executions with notify == address[MSB] (because they
+     * would have been reported anyway as a result of the JALR)". The
+     * reference encoder has the flag, never set; its harness sets it
+     * this way (tests/trace/etrace_ref.py).
+     */
+    const bool notify = (cur->trigger & RV_TRIG_NOTIFY) != 0u && !prev_updiscon;
+    const bool er_n = (cur->iretire > 0u && cur_exception) || notify;
     const bool resync_br = t->resync_count == t->resync_max && t->branches != 0u;
     const bool rpt_br = t->branches == MAX_BRANCHES;
     const bool resync_exceeded = t->resync_count > t->resync_max;
 
     (void)cur_updiscon;
     t->updiscon = updiscon; /* for stop's final packet, as the reference's flags */
+    t->notify = notify;
     t->trap_reported = false;
 
     if (prev_exception) {
+        t->reported = Q_ENDED_REP;
         if (cur_exc_only) {
             sync_packet(t, S_TRAP, cur, 0u, prev, prev_updiscon, next_exception);
         } else if (prev_reported) {
@@ -507,27 +530,32 @@ static EMU_NOINLINE void encode_slow(rv_trace_t *t)
         return;
     }
     if (first_qualified || ppccd || resync_exceeded) {
+        t->reported = Q_ENDED_REP;
         sync_packet(t, S_START, cur, 0u, NULL, false, false);
         return;
     }
     if (prev_updiscon) {
         if (cur_exc_only) {
+            t->reported = Q_ENDED_REP;
             sync_packet(t, S_TRAP, cur, 0u, cur, prev_updiscon, next_exception);
         } else {
-            branch_packet(t, cur, true, updiscon);
+            t->reported = Q_ENDED_NTR; /* reported anyway, for the discontinuity */
+            branch_packet(t, cur, true, updiscon, notify);
         }
         return;
     }
     if (resync_br || er_n) {
-        branch_packet(t, cur, true, updiscon);
+        t->reported = Q_ENDED_REP;
+        branch_packet(t, cur, true, updiscon, notify);
         return;
     }
     if (next_exc_only || ppccd_br) {
-        branch_packet(t, cur, true, updiscon);
+        t->reported = Q_ENDED_REP;
+        branch_packet(t, cur, true, updiscon, notify);
         return;
     }
     if (rpt_br) {
-        branch_packet(t, cur, false, false);
+        branch_packet(t, cur, false, false, false);
     }
 }
 
@@ -561,15 +589,15 @@ static void rhti_open(void)
     g_rhti = fopen(name, "w");
     if (g_rhti != NULL) {
         fprintf(g_rhti, "itype_0,cause,tval,priv,iaddr_0,context,ctype,"
-                        "iretire_0,ilastsize_0\n");
+                        "iretire_0,ilastsize_0,trigger\n");
     }
 }
 
 static void rhti_log(const rv_trace_row_t *r)
 {
     if (g_rhti != NULL) {
-        fprintf(g_rhti, "%u,%u,%x,%u,%x,0,0,%u,%u\n", r->itype, r->cause, r->tval,
-                r->priv, r->iaddr, r->iretire, r->ilastsize);
+        fprintf(g_rhti, "%u,%u,%x,%u,%x,0,0,%u,%u,%u\n", r->itype, r->cause, r->tval,
+                r->priv, r->iaddr, r->iretire, r->ilastsize, r->trigger);
         fflush(g_rhti);
     }
 }
@@ -600,7 +628,8 @@ static inline void push(rv_trace_t *t)
     rhti_log(r);
 #endif
     r->qualified = true;
-    t->win = (t->win << 8) | CLS_Q | (r->priv & CLS_PRIV) | k_cls[r->itype & 7u];
+    t->win = (t->win << 8) | CLS_Q | (r->priv & CLS_PRIV) | k_cls[r->itype & 7u] |
+             ((uint32_t)(r->trigger & RV_TRIG_NOTIFY) << 5); /* CLS_NTF */
     if (++t->rows != 1u) {
         encode(t);
     }
@@ -632,22 +661,45 @@ static void start(rv_trace_t *t)
     support(t, true, 0u);
 }
 
-/* The last instruction reported, and the support packet that ends it. */
+/*
+ * The last instruction reported, and the support packet that ends it.
+ *
+ * The last row pushed once more, as the next, and encoded, as the
+ * reference encoder's close() does; then the row's address sent -- unless
+ * that encode has just sent it. E-Trace 2.1, 7.5.1: "the encoder reports
+ * the address of the final traced instruction, and follows this with a
+ * format 3, subformat 3" packet, whose qual_status is ended_ntr when "the
+ * preceding packet would have been issued anyway because of an
+ * uninferable PC discontinuity", ended_rep otherwise. close() sends the
+ * address again whatever the encode sent, with ended_rep: a second report
+ * of one address, which the decoder takes for a second arrival there and
+ * follows the program to find -- from a session's only instruction, its
+ * sync's, it ran on through a return (tests/guest/etrace.c, trig_f); and
+ * a loop's label reached the second time by a jalr, the end ended_rep,
+ * stops the decoder at its first (trig_j). tests/trace/etrace_ref.py
+ * holds the reference encoder to this end.
+ */
 static void stop(rv_trace_t *t)
 {
+    uint32_t qual = Q_ENDED_REP;
+
     if (t->rows != 0u) {
-        /* The last row pushed once more, as the next, encoded, and the
-         * current's address sent: the reference encoder's close(). */
         t->pipe[t->rows & 3u] = t->pipe[(t->rows - 1u) & 3u];
         t->win = (t->win << 8) | (t->win & 0xFFu);
         t->rows++;
+        t->reported = Q_NO_CHANGE; /* encode_slow sets it if it reports */
         encode(t);
-        branch_packet(t, &t->pipe[(t->rows - 2u) & 3u], true, t->updiscon);
+        if (t->reported == Q_NO_CHANGE) {
+            branch_packet(t, &t->pipe[(t->rows - 2u) & 3u], true, t->updiscon,
+                          t->notify);
+        } else {
+            qual = t->reported;
+        }
     }
     t->tracing = false;
     t->open = false;
     t->walk = false;
-    support(t, false, 1u); /* ended_rep */
+    support(t, false, qual);
     ram_flush(t);
 #if EMU_ETRACE_LOG
     if (g_rhti != NULL) {
@@ -974,12 +1026,11 @@ static bool te_tracing(const rv_trace_t *t)
            (TE_ACTIVE | TE_ENABLE | TE_INST_TRACING);
 }
 
-static void te_set(rv_trace_t *t, uint32_t v)
+/* Tracing started or stopped as trTeControl now says, and the hart told. */
+static void te_apply(rv_trace_t *t)
 {
     const bool was = t->tracing;
-    const uint32_t clear = v & TE_OVERFLOW; /* RW1C */
 
-    t->te_control = (t->te_control & ~(TE_WRITABLE | clear)) | (v & TE_WRITABLE);
     if (!was && te_tracing(t)) {
         if ((t->te_control & TE_ENABLE) != 0u) {
             t->te_control &= ~TE_OVERFLOW;
@@ -1009,6 +1060,83 @@ static void te_set(rv_trace_t *t, uint32_t v)
 #if EMU_HAVE_JIT
     t->hart->jit_ctx = rv_jit_ctx_key(t->hart);
 #endif
+}
+
+static void te_set(rv_trace_t *t, uint32_t v)
+{
+    const uint32_t clear = v & TE_OVERFLOW; /* RW1C */
+
+    t->te_control = (t->te_control & ~(TE_WRITABLE | clear)) | (v & TE_WRITABLE);
+    te_apply(t);
+}
+
+/*
+ * Sdtrig's trace actions (TCI 1.0, 6.2.1), with the instruction that fired
+ * them, as it retires (rv_trig.c). Trace-on and trace-off move
+ * trTeInstTracing while trTeInstTrigEnable is set and the encoder enabled;
+ * notify needs only tracing. RHTI 1.0, 2.2.4: tracing "starts from the
+ * oldest instruction retired in the cycle that Trace-on is asserted, and
+ * stops following the newest instruction retired in the cycle that
+ * Trace-off is asserted" -- one instruction a cycle here, so it starts with
+ * the one that fired trace-on and ends with the one that fired trace-off --
+ * and so "if tracing is enabled and trace-off occurs on the cycle before
+ * trace-on, then tracing will continue unimpeded". A trace-off therefore
+ * retires its instruction and holds the stop for the next one, which
+ * either turns tracing back on, and nothing happened, or does not, and
+ * tracing stops with that one's row opened and never retired, as a store
+ * to trTeControl stops it. Fired together while tracing is off, the two
+ * trace that instruction alone.
+ */
+bool rv_trace_trigger(struct rv_hart *h, uint32_t sig, uint32_t pc, uint32_t priv,
+                      uint32_t next, bool held)
+{
+    rv_trace_t *const t = g_trace;
+    const uint32_t need = TE_ACTIVE | TE_ENABLE | TE_INST_TRIG_ENABLE;
+    const bool trig = (t->te_control & need) == need;
+
+    (void)h;
+    if (t->walk) {
+        /*
+         * Resumed (rv_trace_resume) where the interpreter is about to
+         * fetch: nothing to walk, and the interpreter has the hart, as
+         * trace_fetch finds it. A stop walking from here would retire the
+         * row it must leave open.
+         */
+        catch_up(t, next);
+        t->walk = false;
+    }
+    if (held && t->tracing && !(trig && (sig & RV_TRIG_ON) != 0u)) {
+        t->te_control &= ~TE_INST_TRACING;
+        te_apply(t);
+        return false;
+    }
+    if (!t->tracing) {
+        if (!trig || (sig & RV_TRIG_ON) == 0u) {
+            return false;
+        }
+        t->te_control |= TE_INST_TRACING;
+        te_apply(t);
+        /* The first traced, opened as its fetch would have opened it. */
+        const uint16_t lo = walk_fetch16(t, pc);
+
+        open_insn(t, pc, lo, is_32(lo) ? walk_fetch16(t, pc + 2u) : 0u);
+        row_open(t)->priv = (uint8_t)priv;
+    } else if (!t->open || row_open(t)->iaddr != pc) {
+        /* Not in the trace: a store of its own started it. */
+        if (trig && (sig & RV_TRIG_OFF) != 0u) {
+            t->te_control &= ~TE_INST_TRACING;
+            te_apply(t);
+        }
+        return false;
+    }
+    rv_trace_row_t *const r = row_open(t);
+
+    r->trigger = (uint8_t)(r->trigger | (sig & (trig ? RV_TRIG_SIGNALS : RV_TRIG_NOTIFY)));
+    if (trig && (sig & RV_TRIG_OFF) != 0u) {
+        retire(t, next); /* the last traced, unless the next turns it on */
+        return true;
+    }
+    return false;
 }
 
 static emu_fault_t te_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)

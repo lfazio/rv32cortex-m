@@ -35,6 +35,7 @@ typedef struct rv_trace_row {
     uint8_t cause;
     uint8_t iretire;   /* instructions retired: 0 or 1 */
     uint8_t ilastsize; /* 0 for 2 bytes, 1 for 4 */
+    uint8_t trigger;   /* RHTI trigger[2:0]: on, off, notify (rv_trig.c) */
     bool qualified;
 } rv_trace_row_t;
 
@@ -74,6 +75,8 @@ typedef struct rv_trace {
     uint32_t last_addr;
     bool trap_reported;
     bool updiscon; /* as the last encode computed it */
+    bool notify;   /* the same */
+    uint8_t reported; /* whether that encode reported the row, and why */
 
     uint32_t packets; /* sent since tracing began */
 
@@ -116,5 +119,15 @@ void rv_trace_jit(struct rv_hart *h, uint32_t pc, uint32_t v);
 /* The hart is at h->pc: after a trap's entry, and after the interpreter
  * ran (the JIT's after_interp). Ends the hold tracing starts with. */
 void rv_trace_resume(struct rv_hart *h);
+
+/*
+ * Sdtrig's trace actions, as the hart gives them to the encoder (RHTI
+ * 1.0, 2.2.4): `sig`, trigger[2:0] -- on, off, notify -- of the
+ * instruction at `pc`, run at `priv`, which retired with `next` its
+ * successor; `held` if tracing went on past a trace-off for it.
+ * True if it holds a stop for the instruction after (rv_trig.c).
+ */
+bool rv_trace_trigger(struct rv_hart *h, uint32_t sig, uint32_t pc, uint32_t priv,
+                      uint32_t next, bool held);
 
 #endif /* RV32_RV_TRACE_H */

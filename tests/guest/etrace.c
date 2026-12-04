@@ -22,6 +22,19 @@
  * block, and a software interrupt raised by a block's store (work2); and
  * code translated before tracing starts, then traced (spin).
  *
+ * Then Sdtrig's trace actions (trig_*): six sessions started and stopped
+ * by triggers -- on an instruction, a store and a load -- with
+ * notifications in and out of a jalr's target, a trace-off followed at
+ * once by a trace-on (tracing goes on), both on one instruction (that
+ * one traced alone), a trace-off followed by an exception and by an
+ * interrupt, and one at a loop's label reached the second time; and two triggers that must start nothing: one with
+ * trTeInstTrigEnable clear, one on a load that faults; and the trigger
+ * that stopped one disarmed by the next instruction. With mstatus.MIE
+ * clear but for the interrupt, which a breakpoint trigger would not fire
+ * through and a trace action must. The line before the sink names, for
+ * each of these sessions, where it must start and end and how many
+ * notifications it must report.
+ *
  * tests/trace/etrace_check.py reads that: the reference encoder must
  * have written the same packets from the hart's rows, and the reference
  * decoder must turn these packets back into the instructions the hart
@@ -38,6 +51,7 @@
 #define TE_ACTIVE 1u
 #define TE_ENABLE 2u
 #define TE_INST_TRACING 4u
+#define TE_TRIG_ENABLE (1u << 11) /* trTeInstTrigEnable */
 #define RAM_ACTIVE 1u
 #define RAM_ENABLE 2u
 
@@ -234,6 +248,302 @@ __attribute__((noinline)) static int work2(int n)
 }
 
 /*
+ * Sdtrig's trace actions. mcontrol for M, on an instruction, a store or a
+ * load, and its action: 2 trace-on, 3 trace-off, 4 trace-notify.
+ */
+#define MC_EXEC 0x20000044u
+#define MC_STORE 0x20000042u
+#define MC_LOAD 0x20000041u
+#define ACT_ON (2u << 12)
+#define ACT_OFF (3u << 12)
+#define ACT_NOTIFY (4u << 12)
+
+static void trig_set(uint32_t slot, uint32_t tdata1, uint32_t addr)
+{
+    __asm__ volatile("csrw tselect, %0\n\t"
+                     "csrw tdata1, zero\n\t"
+                     "csrw tdata2, %2\n\t"
+                     "csrw tdata1, %1"
+                     :
+                     : "r"(slot), "r"(tdata1), "r"(addr)
+                     : "memory");
+}
+
+static void trig_clear(void)
+{
+    trig_set(1u, 0u, 0u);
+    trig_set(0u, 0u, 0u);
+}
+
+/* The words the store and load triggers watch, touched nowhere else. */
+volatile uint32_t g_von, g_voff, g_never;
+
+/*
+ * The instructions the triggers fire on, by label. Each function is
+ * called with its triggers armed, and rearms them as it goes: mcontrol
+ * has two (RV_TRIG_COUNT).
+ */
+extern char trig_b[], trig_c_on[], trig_c_ntf[], trig_c_off[];
+extern char trig_d_on[], trig_d_off1[], trig_d_on2[], trig_d_off[];
+extern char trig_f_one[], trig_h_on[], trig_h_off[], trig_i_on[], trig_i_off[];
+extern char trig_j_on[], trig_j_loop[];
+void trig_bf(void);
+void f_ntf(void);
+void trig_c(void (*f)(void));
+void trig_d(volatile uint32_t *on, volatile uint32_t *off);
+void trig_f(void);
+void trig_h(void);
+void trig_i(volatile uint32_t *msip);
+void trig_j(void);
+
+__asm__(".text\n\t.option push\n\t.option norvc\n\t"
+        /* trig_b: one instruction a trigger will not start tracing at */
+        ".globl trig_bf\n\t.align 2\n"
+        "trig_bf:\n\t.globl trig_b\n"
+        "trig_b:\n\taddi t1, t1, 1\n\tret\n\t"
+        /* f_ntf: a notification after a jalr, which reports it anyway */
+        ".globl f_ntf\n\t.align 2\n"
+        "f_ntf:\n\taddi a2, a2, 1\n\tret\n\t"
+        /* trig_c: on; notifications, in line and at a jalr's target; off */
+        ".globl trig_c\n\t.align 2\n"
+        "trig_c:\n\t"
+        "mv   a1, ra\n\t"
+        "li   t0, 5\n\t"
+        ".globl trig_c_on\n"
+        "trig_c_on:\n\t"
+        "addi t1, zero, 0\n\t" /* trace-on: the first traced */
+        "csrw tselect, zero\n\t"
+        "csrw tdata1, zero\n\t"
+        "la   t2, trig_c_ntf\n\t"
+        "csrw tdata2, t2\n\t"
+        "li   t2, 0x20004044\n\t"
+        "csrw tdata1, t2\n\t"
+        "li   t2, 1\n\t"
+        "csrw tselect, t2\n\t"
+        "csrw tdata1, zero\n\t"
+        "csrw tdata2, a0\n\t"
+        "li   t2, 0x20004044\n\t"
+        "csrw tdata1, t2\n"
+        "1:\n\t"
+        "addi t0, t0, -1\n\t"
+        ".globl trig_c_ntf\n"
+        "trig_c_ntf:\n\t"
+        "addi t1, t1, 1\n\t" /* notify, reached in line: reported for it */
+        "jalr ra, 0(a0)\n\t"
+        "bnez t0, 1b\n\t"
+        "li   t2, 1\n\t"
+        "csrw tselect, t2\n\t"
+        "csrw tdata1, zero\n\t"
+        "la   t2, trig_c_off\n\t"
+        "csrw tdata2, t2\n\t"
+        "li   t2, 0x20003044\n\t"
+        "csrw tdata1, t2\n\t"
+        ".globl trig_c_off\n"
+        "trig_c_off:\n\t"
+        "addi t1, t1, 2\n\t" /* trace-off: the last traced */
+        "addi t1, t1, 3\n\t"
+        "mv   ra, a1\n\t"
+        "ret\n\t"
+        /* trig_d: on by a store, off and on at once, off by a load */
+        ".globl trig_d\n\t.align 2\n"
+        "trig_d:\n\t"
+        ".globl trig_d_on\n"
+        "trig_d_on:\n\t"
+        "sw   zero, 0(a0)\n\t" /* trace-on, a store trigger */
+        "csrw tselect, zero\n\t"
+        "csrw tdata1, zero\n\t"
+        "la   t2, trig_d_off1\n\t"
+        "csrw tdata2, t2\n\t"
+        "li   t2, 0x20003044\n\t"
+        "csrw tdata1, t2\n\t"
+        "li   t2, 1\n\t"
+        "csrw tselect, t2\n\t"
+        "csrw tdata1, zero\n\t"
+        "la   t2, trig_d_on2\n\t"
+        "csrw tdata2, t2\n\t"
+        "li   t2, 0x20002044\n\t"
+        "csrw tdata1, t2\n\t"
+        ".globl trig_d_off1\n"
+        "trig_d_off1:\n\t"
+        "addi t1, t1, 1\n\t" /* trace-off ... */
+        ".globl trig_d_on2\n"
+        "trig_d_on2:\n\t"
+        "addi t1, t1, 2\n\t" /* ... and trace-on next: it stays on */
+        "li   t2, 1\n\t"
+        "csrw tselect, t2\n\t"
+        "csrw tdata1, zero\n\t"
+        "csrw tselect, zero\n\t"
+        "csrw tdata1, zero\n\t"
+        "csrw tdata2, a1\n\t"
+        "li   t2, 0x20003041\n\t"
+        "csrw tdata1, t2\n\t"
+        "addi t1, t1, 3\n\t"
+        ".globl trig_d_off\n"
+        "trig_d_off:\n\t"
+        "lw   t0, 0(a1)\n\t" /* trace-off, a load trigger: the last */
+        "csrw tdata1, zero\n\t" /* disarmed, with the stop held for it */
+        "ret\n\t"
+        /* trig_f: on and off on one instruction */
+        ".globl trig_f\n\t.align 2\n"
+        "trig_f:\n\t"
+        "addi t1, t1, 1\n\t"
+        ".globl trig_f_one\n"
+        "trig_f_one:\n\t"
+        "addi t1, t1, 2\n\t" /* traced alone */
+        "addi t1, t1, 3\n\t"
+        "ret\n\t"
+        /* trig_h: off and notify, then an exception, which is not traced */
+        ".globl trig_h\n\t.align 2\n"
+        "trig_h:\n\t"
+        ".globl trig_h_on\n"
+        "trig_h_on:\n\t"
+        "addi t1, t1, 1\n\t"
+        "csrw tselect, zero\n\t"
+        "csrw tdata1, zero\n\t"
+        "la   t2, trig_h_off\n\t"
+        "csrw tdata2, t2\n\t"
+        "li   t2, 0x20004044\n\t"
+        "csrw tdata1, t2\n\t"
+        "li   a7, 0x7777\n\t" /* no semihosting call */
+        ".globl trig_h_off\n"
+        "trig_h_off:\n\t"
+        "addi t1, t1, 2\n\t" /* the last, its notification the end's report */
+        "ecall\n\t"
+        "addi t1, t1, 3\n\t"
+        "ret\n\t"
+        /*
+         * trig_j: off at a loop's label the second time, reached by a jalr
+         * after once in line -- E-Trace 2.1 7.5.1's case: the end's report
+         * is the jalr's, and only ended_ntr tells the decoder it is not the
+         * first time
+         */
+        ".globl trig_j\n\t.align 2\n"
+        "trig_j:\n\t"
+        ".globl trig_j_on\n"
+        "trig_j_on:\n\t"
+        "addi t1, t1, 1\n\t"
+        "la   t2, trig_j_loop\n\t"
+        "li   t0, 0\n\t"
+        ".globl trig_j_loop\n"
+        "trig_j_loop:\n\t"
+        "addi t1, t1, 2\n\t"
+        "bnez t0, 2f\n\t"
+        "li   t0, 1\n\t"
+        "li   a3, 1\n\t"
+        "csrw tselect, a3\n\t"
+        "csrw tdata1, zero\n\t"
+        "csrw tdata2, t2\n\t"
+        "li   a3, 0x20003044\n\t"
+        "csrw tdata1, a3\n\t"
+        "jalr zero, 0(t2)\n"
+        "2:\n\t"
+        "ret\n\t"
+        /* trig_i: off on the store that raises an interrupt, taken next */
+        ".globl trig_i\n\t.align 2\n"
+        "trig_i:\n\t"
+        ".globl trig_i_on\n"
+        "trig_i_on:\n\t"
+        "addi t1, t1, 1\n\t"
+        "li   t2, 1\n\t"
+        ".globl trig_i_off\n"
+        "trig_i_off:\n\t"
+        "sw   t2, 0(a0)\n\t"
+        "addi t1, t1, 3\n\t"
+        "ret\n\t"
+        ".option pop\n");
+
+/* A load the trigger watches, from nowhere: it faults, never retires. */
+static void load_nowhere(void)
+{
+    uint32_t v = 0u;
+
+    __asm__ volatile(".option push\n\t.option norvc\n\t"
+                     "lw %0, 0(%1)\n\t.option pop"
+                     : "+r"(v)
+                     : "r"(NOWHERE)
+                     : "memory");
+}
+
+static void ps_trig(int session, const char *first, const char *last, uint32_t notify)
+{
+    ps_(" s");
+    pc_((char)('0' + session));
+    pc_('=');
+    phex((uint32_t)first, 8);
+    pc_(',');
+    phex((uint32_t)last, 8);
+    pc_(',');
+    pc_((char)('0' + notify));
+}
+
+/* What mcontrol keeps of each action written: a nibble each. */
+static uint32_t trig_actions(void)
+{
+    static const uint8_t acts[6] = {1u, 2u, 3u, 4u, 5u, 15u};
+    uint32_t got = 0u;
+
+    for (int i = 0; i < 6; i++) {
+        uint32_t d;
+
+        trig_set(0u, MC_LOAD | ((uint32_t)acts[i] << 12), (uint32_t)&g_never);
+        __asm__ volatile("csrr %0, tdata1" : "=r"(d));
+        got = (got << 4) | ((d >> 12) & 15u);
+    }
+    trig_clear();
+    return got;
+}
+
+/*
+ * Sessions 3 to 8, all started and stopped by triggers, tracing off
+ * between; the encoder enabled throughout, so only a trigger can start
+ * one.
+ */
+static void trig_sessions(void)
+{
+    __asm__ volatile("csrc mstatus, %0" : : "r"(0x8u)); /* MIE 0 */
+
+    /* trTeInstTrigEnable clear: a trace-on does nothing. */
+    TE(0x000) = TE_ACTIVE | TE_ENABLE;
+    trig_set(0u, MC_EXEC | ACT_ON, (uint32_t)trig_b);
+    trig_bf();
+    trig_clear();
+    TE(0x000) = TE_ACTIVE | TE_ENABLE | TE_TRIG_ENABLE;
+
+    /* A trace-on on a load that faults: it did not retire. */
+    trig_set(0u, MC_LOAD | ACT_ON, NOWHERE);
+    load_nowhere();
+    trig_clear();
+
+    trig_set(0u, MC_EXEC | ACT_ON, (uint32_t)trig_c_on);
+    trig_c(f_ntf);
+    trig_clear();
+
+    trig_set(0u, MC_STORE | ACT_ON, (uint32_t)&g_von);
+    trig_d(&g_von, &g_voff);
+    trig_clear();
+
+    trig_set(0u, MC_EXEC | ACT_ON, (uint32_t)trig_f_one);
+    trig_set(1u, MC_EXEC | ACT_OFF, (uint32_t)trig_f_one);
+    trig_f();
+    trig_clear();
+
+    trig_set(0u, MC_EXEC | ACT_ON, (uint32_t)trig_h_on);
+    trig_set(1u, MC_EXEC | ACT_OFF, (uint32_t)trig_h_off);
+    trig_h();
+    trig_clear();
+
+    trig_set(0u, MC_EXEC | ACT_ON, (uint32_t)trig_j_on);
+    trig_j();
+    trig_clear();
+
+    trig_set(0u, MC_EXEC | ACT_ON, (uint32_t)trig_i_on);
+    trig_set(1u, MC_EXEC | ACT_OFF, (uint32_t)trig_i_off);
+    arm_soft();
+    trig_i(&MSIP);
+    trig_clear();
+}
+
+/*
  * trTeControl written in a loop, by a store or by an AMO: with tracing
  * off until the last iteration (on), or on until it (off) -- started and
  * stopped from a translated block, which ends at the instruction, so the
@@ -322,6 +632,12 @@ int main(void)
     te_amo_loop(TE_ACTIVE | TE_ENABLE | TE_INST_TRACING, TE_ACTIVE | TE_ENABLE);
     r += spin(g_spins);
     te_in_loop(TE_ACTIVE | TE_ENABLE, TE_ACTIVE | TE_ENABLE | TE_INST_TRACING);
+
+    const uint32_t acts = trig_actions();
+
+    trig_sessions();
+    const uint32_t tc = TE(0x000);
+
     TE(0x000) = TE_ACTIVE;
     RAM(0x000) = RAM_ACTIVE; /* the sink disabled: flushed */
 
@@ -347,6 +663,17 @@ int main(void)
     phex(g_irqs, 8);
     ps_(" instret=");
     phex(instret, 8);
+    ps_(" acts=");
+    phex(acts, 6);
+    ps_(" tc=");
+    phex(tc, 8);
+    ps_(" sessions=8");
+    ps_trig(3, trig_c_on, trig_c_off, 5u);
+    ps_trig(4, trig_d_on, trig_d_off, 0u);
+    ps_trig(5, trig_f_one, trig_f_one, 0u);
+    ps_trig(6, trig_h_on, trig_h_off, 1u);
+    ps_trig(7, trig_j_on, trig_j_loop, 0u);
+    ps_trig(8, trig_i_on, trig_i_off, 0u);
     pc_('\n');
 
     const uint8_t *const p = (const uint8_t *)&g_buf[0];
@@ -359,5 +686,5 @@ int main(void)
         }
     }
     ps_("ETRACE-END\n");
-    return (g_traps == 5u && g_irqs == 2u) ? 0 : 1;
+    return (g_traps == 7u && g_irqs == 3u) ? 0 : 1;
 }

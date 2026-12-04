@@ -32,7 +32,16 @@ asks, of every session:
      the one reading of the hart that is not the encoder's. The rows are
      the run's under test, so under --jit they are stage 2's, made by
      walking the image between the blocks' reports.
-  5. **The backends agree** (with --jit): the same guest with
+  5. **Where the triggers put it.** The guest's line names, for each
+     session Sdtrig's trace actions start and stop, the instruction the
+     decoder must begin with and the one it must end with, and how many
+     format 1 or 2 packets must carry a notification (their notify bit
+     not the address's top); and how many sessions there must be, which
+     a trigger that must start nothing (trTeInstTrigEnable clear, a load
+     that faults) would make one more. And what mcontrol kept of each
+     action written (acts=), and that trTeControl still holds
+     trTeInstTrigEnable and not trTeInstTracing at the end (tc=).
+  6. **The backends agree** (with --jit): the same guest with
      EMU_ETRACE_STAND_ASIDE set -- translated code off while tracing, the
      interpreter feeding the encoder, as in stage 1 -- and without --jit
      writes the same rows and the same sink, byte for byte, and retires
@@ -45,7 +54,7 @@ With --std-support the encoder writes chapter 13's Standard Support
 Packet (EMU_ETRACE_STD_SUPPORT=1), which neither reference reads: each one
 is read here from chapter 13's table, every field must be what this
 encoder can say -- enabled at a session's start, qualification ended at
-its stop, no optional mode, no size -- and the bytes must be the fields
+its stop (ended_rep or ended_ntr), no optional mode, no size -- and the bytes must be the fields
 compressed as chapter 7 says; then it is rewritten in chapter 7's form,
 and the five checks run on the rest as before. trTeImpl must say
 protocol 0.1 then, 0.0 without (the guest prints it, te=).
@@ -171,8 +180,11 @@ def std_to_ch7(session):
         f = unpack(p, STD_FIELDS)
         start = i == 0
         want = dict((name, 0) for name, _ in STD_FIELDS)
+        # a session's end: ended_rep, or ended_ntr after a report the
+        # discontinuity sent anyway (7.5.1)
+        end_qual = f["qual_status"] if f["qual_status"] in (1, 3) else 1
         want.update(format=3, subformat=3, ienable=1 if start else 0,
-                    qual_status=0 if start else 1)
+                    qual_status=0 if start else end_qual)
         if f != want:
             bad.append("packet %d: %s" % (i, ", ".join(
                 "%s %d (want %d)" % (k, f[k], want[k]) for k in want if f[k] != want[k])))
@@ -209,6 +221,36 @@ def kind(payload):
     return "f%d" % fmt
 
 
+def map_bits(branches):
+    """The branch map's width for a count (chapter 7, format 1)."""
+    return (31 if branches == 0 else 1 if branches == 1 else 3 if branches <= 3 else
+            7 if branches <= 7 else 15 if branches <= 15 else 31)
+
+
+def notifications(session):
+    """Format 1 and 2 packets with an address whose notify bit is not the
+    address's top bit: those reporting a notification (chapter 7.6.1)."""
+    n = 0
+    for _, p in session:
+        k = kind(p)
+        if k not in ("f1", "f2"):
+            continue
+        v = int.from_bytes(p, "little")
+        nb = 8 * len(p)
+        if v >> (nb - 1):
+            v |= -1 << nb  # sign-extended, as compressed
+        at = 2
+        if k == "f1":
+            branches = (v >> 2) & 31
+            if branches == 0:
+                continue  # 31 branches and no address
+            at = 7 + map_bits(branches)
+        msb = (v >> (at + 30)) & 1
+        notify = (v >> (at + 31)) & 1
+        n += notify != msb
+    return n
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--emu", required=True)
@@ -224,6 +266,7 @@ def main():
                     help="chapter 13's Standard Support Packet (EMU_ETRACE_STD_SUPPORT=1)")
     a = ap.parse_args()
 
+    here = os.path.dirname(os.path.abspath(__file__))
     ref = os.path.abspath(a.ref)
     if not os.path.exists(os.path.join(ref, "scripts", "encoder_model.py")):
         print("etrace-check: no reference flow at %s (scripts/fetch-etrace-ref.sh)" % ref)
@@ -314,6 +357,7 @@ def main():
 
     same = good = True
     kinds = collections.Counter()
+    decoded_of = {}
     for k, (pm, rows_file) in enumerate(zip(split, files), 1):
         stem = os.path.join(out, "s%d" % k)
         shutil.copyfile(rows_file, stem + "_input")
@@ -321,7 +365,8 @@ def main():
             UCF.format(stem=stem, elf=elf, resync=a.resync))
 
         # 1. the reference encoder, on the same rows
-        enc = subprocess.run([sys.executable, os.path.join(ref, "scripts", "encoder_model.py"),
+        enc = subprocess.run([sys.executable, os.path.join(here, "etrace_ref.py"),
+                              os.path.join(ref, "scripts"),
                               "-c", "i.scf", "-u", "s%d.ucf" % k], cwd=out,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              universal_newlines=True)
@@ -366,6 +411,7 @@ def main():
                         decoded.append(int(f[0], 16))
                     except ValueError:
                         pass
+        decoded_of[k] = decoded
         ok2 = dec.returncode == 0 and decoded == retired
         if not ok2:
             n = next((i for i, (x, y) in enumerate(zip(decoded, retired)) if x != y),
@@ -390,6 +436,42 @@ def main():
     missing = [k for k in want if kinds[k] == 0]
     if missing:
         print("missing packet kinds: %s" % " ".join(missing))
+
+    # 5. where the triggers put it
+    line = m.group(1)
+    placed = True
+    mm = re.search(r"\bsessions=(\d+)", line)
+    if mm:
+        okn = int(mm.group(1)) == len(files)
+        print("sessions: %d, the guest's %s -- %s" % (len(files), mm.group(1),
+              "as expected" if okn else "WRONG"))
+        placed = placed and okn
+    mm = re.search(r"\bacts=([0-9a-f]{6})", line)
+    if mm:
+        oka = mm.group(1) == "023400"
+        print("mcontrol actions 1 2 3 4 5 15 read back %s -- %s" %
+              (" ".join(mm.group(1)), "as expected" if oka else "WRONG (want 0 2 3 4 0 0)"))
+        placed = placed and oka
+    mm = re.search(r"\btc=([0-9a-f]{8})", line)
+    if mm:
+        tc = int(mm.group(1), 16)
+        okt = (tc >> 11) & 1 == 1 and (tc >> 2) & 1 == 0
+        print("trTeControl at the end %08x: trTeInstTrigEnable %d, trTeInstTracing %d -- %s" %
+              (tc, (tc >> 11) & 1, (tc >> 2) & 1, "as expected" if okt else "WRONG"))
+        placed = placed and okt
+    for sk, first, last, nn in re.findall(r"\bs(\d+)=([0-9a-f]{8}),([0-9a-f]{8}),(\d+)", line):
+        sk, first, last, nn = int(sk), int(first, 16), int(last, 16), int(nn)
+        dd = decoded_of.get(sk, [])
+        got = notifications(split[sk - 1]) if sk <= len(split) else -1
+        end = split[sk - 1][-1][1] if sk <= len(split) else b""
+        qual = unpack(end, CH7_FIELDS)["qual_status"] if kind(end or b"\0") == "f33" else -1
+        oks = bool(dd) and dd[0] == first and dd[-1] == last and got == nn
+        print("session %d by triggers: decoded %s..%s, the guest's %08x..%08x; "
+              "%d notifications, the guest's %d; ended %s -- %s" %
+              (sk, "%08x" % dd[0] if dd else "-", "%08x" % dd[-1] if dd else "-", first, last,
+               got, nn, {1: "ended_rep", 3: "ended_ntr"}.get(qual, str(qual)),
+               "as expected" if oks else "WRONG"))
+        placed = placed and oks
 
     # 4. the rows against the interpreter's own trace, each session after
     # the one before
@@ -416,7 +498,7 @@ def main():
             if ok4:
                 frm = at + len(seq)
 
-    # 5. stage 2 against stage 1 and the interpreter, the same guest
+    # 6. stage 2 against stage 1 and the interpreter, the same guest
     agree = True
     if a.jit:
         def retired_of(r):
@@ -441,7 +523,7 @@ def main():
                    (retired_of(run), retired_of(ro))))
         print("stage 2: %s, never lost" % ("walked" if walked else "NOTHING WALKED"))
 
-    ok = same and good and not missing and whole and agree and std_ok
+    ok = same and good and not missing and whole and agree and std_ok and placed
     print("ETRACE-CHECK %s" % ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 

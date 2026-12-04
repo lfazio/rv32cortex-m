@@ -5776,6 +5776,34 @@ session, and every one of them recurred:
   four, depend on the frontend's check -- and spebench's alignment test
   caught the mutant there.
 
+- **A reference is tested where its authors ran it.** E-Trace's
+  reference encoder ends a session in `close()`: it encodes the last
+  row, then sends that row's address again whatever the encode sent,
+  with `ended_rep`. Stage 1 followed it, and "the same packets as the
+  reference" held for every session, because every session ended on a
+  row nothing had reported -- the instruction before a store to
+  `trTeControl`. Sdtrig's trace-off ends one anywhere: on a session's
+  only instruction, whose sync had reported it, the reference decoder
+  read the second report as a second arrival and followed the program
+  through a return, 4 addresses where 1 had retired. The decoder, the
+  other end of the same reference flow, was what saw it; 7.5.1 says
+  the address goes once, then `ended_ntr` if a discontinuity had sent
+  it anyway, and only `ended_ntr` decodes 7.5.1's own loop. The same
+  encoder has a notify flag and sets it false for every row: its input
+  has no trigger column. **Read a reference model for the paths its
+  own traces never take, and keep a second check -- here the decoder --
+  that does not share the first's reading.**
+
+- **An event that waits for the next instruction keeps the path that
+  delivers it open.** A trace-off holds its stop one instruction, in
+  case that one turns tracing back on; the next fetch delivers it, but
+  only while `trig_active` keeps the fetch path calling the trigger
+  module. Computed from the armed triggers alone, it fell when the
+  instruction after the trace-off disarmed them, and tracing ran on
+  until a trigger was armed again. The mutant passed every session
+  until the guest disarmed a trigger with its stop held; `trig_active`
+  counts pending signals and a held stop now.
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

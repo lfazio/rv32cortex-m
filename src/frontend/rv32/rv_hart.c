@@ -151,6 +151,7 @@ void rv_hart_reset(rv_hart_t *h, uint32_t reset_pc)
     memset(h->tdata1, 0, sizeof(h->tdata1));
     memset(h->tdata2, 0, sizeof(h->tdata2));
     h->trig_active = false;
+    h->trig_fire = 0u;
 #endif
 
 #if RV_EXT_PMP
@@ -344,6 +345,13 @@ void rv_hart_trap(rv_hart_t *h, uint32_t cause, uint32_t tval)
 #if RV_EXT_C
     if (cause == RV_EXC_ILLEGAL_INSN) {
         tval = illegal_tval(h, tval);
+    }
+#endif
+#if RV_EXT_SDTRIG
+    /* Trace actions of the instruction before, or of this one: given to
+     * the encoder or dropped, before it hears of the trap. */
+    if (EMU_UNLIKELY(h->trig_fire != 0u)) {
+        rv_trig_trap(h, cause);
     }
 #endif
     if (EMU_UNLIKELY(h->etrace != 0u)) {
@@ -679,7 +687,7 @@ static rv_exc_t mem_wide(rv_hart_t *h, uint32_t va, uint32_t size,
  * two accesses with two addresses. Both are still offered, so a trigger
  * set on the upper word of a double fires as it did.
  */
-static bool wide_trigger(const rv_hart_t *h, uint32_t addr, emu_access_t acc)
+static bool wide_trigger(rv_hart_t *h, uint32_t addr, emu_access_t acc)
 {
 #if RV_EXT_SDTRIG
     return h->trig_active &&

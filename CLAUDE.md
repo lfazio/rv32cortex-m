@@ -1181,6 +1181,12 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
 - **A second model is a second reading, and its configuration is part of
   its answer**: read its CSR masks before its semantics (Spike's
   `mcounteren` without Zicntr in `--isa`).
+- **A reference model is tested where its authors ran it**: E-Trace's
+  reference encoder sends a session's last address twice when its last
+  encode already had, and never sets its notify flag; the encoder that
+  followed it matched packet for packet until a trigger ended a session
+  on a reported row, and only the reference *decoder* disagreed
+  (`etrace_ref.py`, 7.5.1).
 - **For G4MH and PowerPC the manual is the only authority**: a shared
   misreading is invisible to every check, so say so wherever a result is
   quoted.

@@ -189,8 +189,18 @@ typedef struct rv_hart {
     uint32_t tselect;
     uint32_t tdata1[RV_TRIG_COUNT];
     uint32_t tdata2[RV_TRIG_COUNT];
-    /* True once some trigger is armed; gates the checks out of the hot path. */
+    /* True once some trigger is armed, or trig_fire holds something;
+     * gates the checks out of the hot path. */
     bool trig_active;
+    /*
+     * The trace actions (rv_trig.c, docs/trace.md): RV_TRIG_ON, _OFF and
+     * _NOTIFY -- the hart-to-encoder trigger[2:0] -- the instruction now
+     * running has fired, given to the encoder once it retires; and
+     * RV_TRIG_HELD while tracing goes on past a trace-off, to see whether
+     * the next instruction turns it back on. In trig_active's padding:
+     * the hart does not grow.
+     */
+    uint8_t trig_fire;
 #endif
 
 #if RV_EXT_PMP
@@ -609,12 +619,34 @@ rv_exc_t rv_hart_store64(rv_hart_t *h, uint32_t addr, uint64_t val,
                          uint32_t *tval);
 #endif
 
+/* rv_hart_t::trig_fire: trigger[2:0] of RHTI 2.2.4, and the held stop.
+ * The first three are the trace encoder's input too (rv_trace.c). */
+#define RV_TRIG_ON 0x01u
+#define RV_TRIG_OFF 0x02u
+#define RV_TRIG_NOTIFY 0x04u
+#define RV_TRIG_SIGNALS 0x07u
+#define RV_TRIG_HELD 0x08u
+
 #if RV_EXT_SDTRIG
 void rv_trig_refresh(rv_hart_t *h);
 void rv_trig_write_tdata1(rv_hart_t *h, uint32_t val);
 
-/* True if an armed trigger matches. Only consulted when trig_active. */
-bool rv_trig_check(const rv_hart_t *h, uint32_t addr, emu_access_t acc);
+/*
+ * True if an armed trigger whose action is a breakpoint matches. One
+ * whose action is a trace action adds it to trig_fire instead. Only
+ * consulted when trig_active.
+ */
+bool rv_trig_check(rv_hart_t *h, uint32_t addr, emu_access_t acc);
+
+/*
+ * The interpreter's fetch at `pc`, while trig_active: the instruction
+ * before has retired, so its trace actions go to the encoder; then this
+ * one's execute triggers. True for a breakpoint.
+ */
+bool rv_trig_fetch(rv_hart_t *h, uint32_t pc);
+
+/* A trap is being taken while trig_fire holds something (rv_hart_trap). */
+void rv_trig_trap(rv_hart_t *h, uint32_t cause);
 #endif
 
 /*

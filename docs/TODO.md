@@ -224,10 +224,13 @@ From the last measurements in [linux.md](linux.md).
       ([trace.md](trace.md#stage-2-translated-code-reporting)): E-Trace
       instruction trace through the Trace Control Interface and a RAM
       sink, held to the specification's reference flow, fed by the
-      interpreter or by translated code reporting its transfers. Left:
-      the Debug specification's trace actions -- Sdtrig `action` 2, 3 and
-      4 (trace on, off, notify) with `trTeInstTrigEnable`, TCI 6.2.1; the
-      triggers take action 0 alone today; which `trTeImpl` values say
+      interpreter or by translated code reporting its transfers; and
+      Sdtrig's trace actions on `mcontrol`
+      ([trace.md](trace.md#sdtrigs-trace-actions)). Left: the actions of
+      the trigger types Sdtrig does not have here (`icount`, `itrigger`,
+      `etrigger`, `tmexttrigger`), the TCI's external trigger inputs and
+      outputs, and whether real silicon's notify bit after an uninferable
+      jump is the address's top, as 7.6.2's case 4 reads; which `trTeImpl` values say
       protocol 2.1 -- chapter 2 has 0.0 for 2.0.x and chapter 13 ties
       2.1 to the Standard Support Packet without saying, so
       `RV32_ETRACE_STD_SUPPORT` reads it as 0.1

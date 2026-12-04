@@ -169,9 +169,12 @@ endif()
 # E-Trace (docs/trace.md). The etrace guest drives the Trace Control
 # Interface and checks its own traps (exit 0); on both backends, since
 # under the JIT translated code reports its transfers and the encoder
-# walks the image (stage 2). Then the encoder against the specification's
-# reference flow -- the same packets from the same rows, the reference
-# decoder recovering every retired instruction -- and under the JIT the
+# walks the image (stage 2), and sessions Sdtrig's trace actions start and
+# stop (what mcontrol keeps of each action, acts=). Then the encoder
+# against the specification's reference flow -- the same packets from the
+# same rows, the reference decoder recovering every retired instruction,
+# each trigger session starting and ending where the guest says -- and
+# under the JIT the
 # two stages against each other, the walked rows and the sink the same as
 # with the interpreter feeding the encoder, the walks shown to have met
 # an exception, an interrupt and a stop in translated code: **skipped, not
@@ -192,7 +195,7 @@ if(EMU_GUEST_ARCH_RV32 AND TARGET emu-host AND TARGET guest-etrace)
                          "${CMAKE_BINARY_DIR}/guest/etrace.bin")
         set_tests_properties(${_n} PROPERTIES
             LABELS fast
-            PASS_REGULAR_EXPRESSION "traps=00000005 irqs=00000002.*ETRACE-END.*exit=0 ")
+            PASS_REGULAR_EXPRESSION "traps=00000007 irqs=00000003 .*acts=023400 .*ETRACE-END.*exit=0 ")
     endforeach()
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_FOUND)
