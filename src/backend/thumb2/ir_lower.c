@@ -2193,10 +2193,15 @@ static bool vop_lowerable(uint8_t aux)
         return true;
     case EMU_IR_V_MUL:
         return sew != 0u;
+    /*
+     * By a scalar: a word's shift, and at 16 bits each halfword shifted
+     * from its own bits and packed by PKHBT. Not bytes -- four lanes --
+     * nor by a vector of counts.
+     */
     case EMU_IR_V_SLL:
     case EMU_IR_V_SRL:
     case EMU_IR_V_SRA:
-        return sew == 2u && EMU_IR_VOP_VX(aux);
+        return sew >= 1u && EMU_IR_VOP_VX(aux);
     case EMU_IR_V_AADDU:
     case EMU_IR_V_AADD:
         return true;
@@ -2216,13 +2221,16 @@ static bool vop_lowerable(uint8_t aux)
     case EMU_IR_V_WMACCUS:
         return sew == 1u;
     /*
-     * Narrowing to halfwords by one count: the shifts, and the signed clip
-     * by SSAT, whose Q flag is the saturation. Not to bytes -- no lane
-     * shift -- nor the unsigned clip, whose 32-bit input USAT reads signed.
+     * Narrowing to halfwords by one count: the shifts, and the clips by
+     * SSAT and USAT, whose Q flag is the saturation -- the unsigned one's
+     * input halved first where its top bit is set, since USAT reads it
+     * signed. Not to bytes: four elements a word and the rounding's
+     * temporaries are more registers than a block has free.
      */
     case EMU_IR_V_NSRL:
     case EMU_IR_V_NSRA:
     case EMU_IR_V_NCLIP:
+    case EMU_IR_V_NCLIPU:
         return sew == 1u && EMU_IR_VOP_VX(aux);
     default:
         return false;
@@ -2984,14 +2992,38 @@ static void vop_word(uint32_t op, uint32_t sew, uint32_t rb, uint32_t rm)
             t2_mla(T2_R0, rb, T2_R2, T2_R0, true);
         }
         break;
+    /*
+     * At 16 bits each halfword from its own bits, packed by PKHBT: a left
+     * shift by the count c (lower_vop leaves it in rb), the low halfword
+     * in place and the high one from the word moved down; a right shift
+     * by c + 16, which takes each halfword from the top of a register to
+     * the bottom shifted by c -- the low one moved up first. r2 is free.
+     */
     case EMU_IR_V_SLL:
+        if (sew == 1u) {
+            t2_shift_reg(T2_LSL, T2_R2, T2_R0, rb);
+            t2_shift_imm(T2_LSR, T2_R0, T2_R0, 16u);
+            t2_shift_reg(T2_LSL, T2_R0, T2_R0, rb);
+            t2_pkhbt16(T2_R0, T2_R2, T2_R0);
+            break;
+        }
         t2_shift_reg(T2_LSL, T2_R0, T2_R0, rb);
         break;
     case EMU_IR_V_SRL:
-        t2_shift_reg(T2_LSR, T2_R0, T2_R0, rb);
+    case EMU_IR_V_SRA: {
+        const uint32_t type = (op == EMU_IR_V_SRL) ? T2_LSR : T2_ASR;
+
+        if (sew == 1u) {
+            t2_shift_imm(T2_LSL, T2_R2, T2_R0, 16u);
+            t2_shift_reg(type, T2_R2, T2_R2, rb);
+            t2_shift_reg(type, T2_R0, T2_R0, rb);
+            t2_pkhbt16(T2_R0, T2_R2, T2_R0);
+            break;
+        }
+        t2_shift_reg(type, T2_R0, T2_R0, rb);
         break;
-    default: /* EMU_IR_V_SRA */
-        t2_shift_reg(T2_ASR, T2_R0, T2_R0, rb);
+    }
+    default:
         break;
     }
 }
@@ -3170,7 +3202,7 @@ static void t2_nonzero(uint32_t r)
  */
 static void vop_narrow_word(uint32_t op, uint32_t x, uint32_t rm)
 {
-    const bool clip = op == EMU_IR_V_NCLIP;
+    const bool clip = op == EMU_IR_V_NCLIP || op == EMU_IR_V_NCLIPU;
 
     if (op == EMU_IR_V_NSRL) {
         t2_shift_reg(T2_LSR, x, x, T2_R12);
@@ -3196,7 +3228,7 @@ static void vop_narrow_word(uint32_t op, uint32_t x, uint32_t rm)
         t2_and(T2_R2, T2_R2, x);
         t2_nonzero(T2_R2);
     }
-    t2_shift_reg(T2_ASR, x, x, T2_R12);
+    t2_shift_reg((op == EMU_IR_V_NCLIPU) ? T2_LSR : T2_ASR, x, x, T2_R12);
     if (clip && rm == EMU_IR_RM_RNE) {
         t2_orr(T2_R2, T2_R2, x); /* or v[d] */
         t2_and(T2_LR, T2_LR, T2_R2);
@@ -3211,7 +3243,7 @@ static void vop_narrow_word(uint32_t op, uint32_t x, uint32_t rm)
 
 /*
  * The narrowing operations to halfwords, a word of vd at a time from two
- * source words. The clip saturates by SSAT, and Q is its vxsat: cleared
+ * source words. The clips saturate by SSAT and USAT, and Q is vxsat: cleared
  * first, and the tail's inputs zeroed by the word's mask before the SSAT
  * -- a halfword's 0xFFFF sign-extended (SXTH, ASR 16) -- so that only an
  * active element can set it; read after, into the saturation word, and
@@ -3223,7 +3255,7 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
     const uint32_t vd = EMU_IR_VOP_VD(in->imm);
     const uint32_t vs2 = EMU_IR_VOP_VS2(in->imm);
-    const bool clip = op == EMU_IR_V_NCLIP;
+    const bool clip = op == EMU_IR_V_NCLIP || op == EMU_IR_V_NCLIPU;
 
     ld_operand(T2_R12, in->a);
     t2_and_imm(T2_R12, T2_R12, 31u); /* the count, mod 32 */
@@ -3259,8 +3291,22 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             t2_and(T2_R0, T2_R0, T2_LR);
             t2_shift_imm(T2_ASR, T2_LR, T2_R2, 16u);
             t2_and(T2_R1, T2_R1, T2_LR);
-            t2_ssat16(T2_R0, T2_R0);
-            t2_ssat16(T2_R1, T2_R1);
+            if (op == EMU_IR_V_NCLIPU) {
+                /*
+                 * USAT reads its input signed: one with its top bit set is
+                 * halved first -- still past 0xFFFF, so it saturates and
+                 * sets Q as it should -- by a shift of its own top bit.
+                 */
+                t2_shift_imm(T2_LSR, T2_LR, T2_R0, 31u);
+                t2_shift_reg(T2_LSR, T2_R0, T2_R0, T2_LR);
+                t2_shift_imm(T2_LSR, T2_LR, T2_R1, 31u);
+                t2_shift_reg(T2_LSR, T2_R1, T2_R1, T2_LR);
+                t2_usat16(T2_R0, T2_R0);
+                t2_usat16(T2_R1, T2_R1);
+            } else {
+                t2_ssat16(T2_R0, T2_R0);
+                t2_ssat16(T2_R1, T2_R1);
+            }
         }
         t2_pkhbt16(T2_R0, T2_R0, T2_R1);
         t2_ldr_imm(T2_R1, T2_CPU, od);
@@ -3305,7 +3351,12 @@ static void lower_vop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     if (vx) {
         ld_operand(T2_R12, in->a);
         if (shift) {
-            t2_and_imm(T2_R12, T2_R12, 31u);
+            /* the count's low log2(SEW) bits; at 16, c + 16 to the right
+             * (vop_word) */
+            t2_and_imm(T2_R12, T2_R12, (uint16_t)((8u << sew) - 1u));
+            if (sew == 1u && op != EMU_IR_V_SLL) {
+                t2_add_imm(T2_R12, T2_R12, 16u);
+            }
         } else if (sew == 0u) {
             t2_uxtb(T2_R12, T2_R12);
             t2_add_lsl(T2_R12, T2_R12, T2_R12, 8u);

@@ -156,8 +156,13 @@ keep is `AND`, `BIC`, `ORR`. At 8 and 16 bits: `UADD8`/`UADD16`,
 setting GE by lane and `SEL` for the minimum and maximum, `SMULBB` and
 `SMULTT` packed by `PKHBT` for a 16-bit multiply. At 32: the ALU, a
 compare and an `IT` for the minimum and maximum -- NZCV written, which
-no IR instruction here carries to the next. No 8-bit multiply and no
-shift narrower than a word: the frontend's helper. The averages under
+no IR instruction here carries to the next. A shift by a scalar at 16
+bits takes each halfword from its own bits and packs them by `PKHBT`:
+left, the low one shifted in place and the high one moved down first;
+right, by the count plus 16, which brings each from the top of a
+register down -- four instructions a word ([below](#the-halfword-shifts-and-the-unsigned-clip)).
+No 8-bit multiply or shift, and no shift by a vector of counts: the
+frontend's helper. The averages under
 rnu are the halving add (`UHADD8`/`16`, `SHADD8`/`16`, which truncate)
 plus each lane's lost bit, `(a ^ b) & 1`, added with `UADD8`/`16` -- a
 lane cannot carry out -- and at 32 bits `(a | b) - ((a ^ b) >> 1)`; the
@@ -238,8 +243,31 @@ no operand. The replay, 12,667 inputs, clean; the high product from the
 wrong half, 11 different in a slice, the unsigned operand sign-extended,
 2. Still the helper's: the widening forms from bytes (four lanes
 extended and two products a halfword is more registers than a block
-has free), narrowing to bytes (no lane shift), and the unsigned clip
-(`USAT` reads its input as signed).
+has free) and narrowing to bytes (four elements a word with the
+rounding's temporaries, the same).
+
+### The halfword shifts and the unsigned clip
+
+Both lowered on 2026-12-04, from the corpus's x86-64-only list.
+`vsll`, `vsrl` and `vsra.vx` at 16 bits: the count's low four bits in
+r12, plus 16 for the right shifts, and a word is `LSL`/`LSR`/`ASR` by
+register into r2 and r0 and a `PKHBT` -- r2 the low halfword's (moved
+up 16 first for a right shift), r0 the high one's (moved down 16 first
+for the left). `vnclipu.wx` to halfwords rounds as the signed clip does,
+with a logical shift, and saturates with `USAT #16`, whose Q is vxsat as
+`SSAT`'s is -- but `USAT` reads its input as signed, so an input with
+its top bit set is halved first, by a shift of its own top bit: still
+past 0xFFFF, so it saturates and sets Q. `USAT`'s encoding is MSR's
+first halfword, told apart by the second's top bit; both forms, r12 and
+lr in it, are `t2-check-encodings`'s (134).
+
+**Checked on the F746**: `vecops` (every width and group, each `vxrm`,
+counts past the width, masked forms, vl at its edges) prints the host's
+36 checksums; with the arithmetic shift's low halfword made logical, 13
+differ, with the unsigned clip's top-bit halving gone, 9. The 159
+corpus inputs that build one replay with no difference. The N6 keeps
+Helium's for the shifts and for the clip at rnu and rdn; at rne and rod
+its clip takes this path, which only the F746 has run.
 
 A reduction (`EMU_IR_VRED`) goes a word of vs2's group at a time into r0,
 its inactive lanes set to the identity -- cleared, set, or r12's signed

@@ -179,6 +179,8 @@ qsub      r12, lr, r3
 qadd      r9, r10, r11
 smulbt    r2, r0, r1
 smultb    r9, r10, r11
+usat      r0, #16, r1
+usat      r12, #16, lr
 EOF
 
 # MVE (Helium), the N6's Cortex-M55 only: assembled for that core, Q7
@@ -502,6 +504,8 @@ int main(void)
     t2_qadd(9u, 10u, 11u);
     t2_smulxy(2u, 0u, 1u, false, true);
     t2_smulxy(9u, 10u, 11u, true, false);
+    t2_usat16(0u, 1u); /* the unsigned clip */
+    t2_usat16(12u, 14u);
 
     for (uint8_t *p = buf; p < emu_jit_cursor; p++) {
         printf("%02x", *p);

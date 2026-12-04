@@ -718,6 +718,16 @@ void t2_ssat16(uint32_t rd, uint32_t rn)
     t2_emit32((uint16_t)(0xF300u | rn), (uint16_t)((rd << 8) | 15u));
 }
 
+/*
+ * USAT rd, #16, rn: rn, read as signed, saturated to 0..0xFFFF, Q set if
+ * it had to be (F380 | rn, rd << 8 | 16) -- MSR's first halfword, told
+ * apart by the second's top bit. Checked against arm-none-eabi-as.
+ */
+void t2_usat16(uint32_t rd, uint32_t rn)
+{
+    t2_emit32((uint16_t)(0xF380u | rn), (uint16_t)((rd << 8) | 16u));
+}
+
 void t2_msr_apsr_nzcvq(uint32_t rn)
 {
     t2_emit32((uint16_t)(0xF380u | rn), 0x8800u);
