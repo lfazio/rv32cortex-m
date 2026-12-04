@@ -70,15 +70,15 @@ the encoder; an encoder that is not costs nothing.
    not run -- the dispatcher runs the interpreter, which feeds the
    encoder exactly. Correct and slow, and the reference the second
    stage is tested against.
-2. *The trace buffer in the JIT*: a block built while tracing (its
-   context says so, so untraced code is unchanged) appends a record at
-   each exit -- its start, the outcome of each conditional branch it
-   passed, the target of a computed exit, a trap -- to a buffer in the
-   core's state. The encoder consumes the records between blocks,
-   walking the static code from each start as the decoder does: the
-   algorithm needs only branches, uninferable targets, traps and the
-   instruction before each, all recoverable from the image. The two
-   stages must emit the same packets for the same run.
+2. *Translated code reporting*: a block built while tracing (its
+   context says so, so untraced code is unchanged) reports each control
+   transfer it makes -- a conditional branch's outcome, a jump's target
+   -- and the encoder walks the static code from where the hart was to
+   it, as the decoder does: the algorithm needs only branches,
+   uninferable targets, traps and the instruction before each, all
+   recoverable from the image. The two stages must emit the same
+   packets for the same run. [Stage 2](#stage-2-translated-code-reporting)
+   says what it became, and why the records are not buffered.
 
 **Data trace** (E-Trace chapter 8: a load's or store's address and
 value) is the "memory accesses" of the request, and a third stage.
@@ -108,9 +108,12 @@ pc; an exception on the instruction's own row, `iretire` 0 except for
 `ecall` and `ebreak`; an interrupt as a row of its own, `iretire` 0, at
 the address it interrupted; `mret` and `sret` as uninferable jumps
 (itype 6), the one discontinuity the reference encoder reports at
-`itype_width_p` 3. Tracing turned on from translated code starts when
-the block ends -- a start latency the decoder does not mind: under the
-JIT the `etrace` guest's trace begins three instructions later.
+`itype_width_p` 3. Under the JIT a store or an AMO that turns tracing
+on or off ends its block there (stage 2), so the trace starts and stops
+at the instruction after it, as interpreted. In stage 1 tracing turned
+on from translated code started when control was next back in the
+dispatcher -- the block and whatever it was chained to ran on as built
+-- three instructions later in the `etrace` guest.
 
 ### Stage 1: what it does, and how it was checked
 
@@ -121,8 +124,9 @@ JIT the `etrace` guest's trace begins three instructions later.
 branches both ways, calls and returns through registers, ecalls, an
 illegal instruction, a software interrupt in the middle of a loop, and
 a stretch of U-mode entered by `mret` and left by `ecall`: 3,598 rows,
-243 packets, 1,008 bytes. `tests/trace/etrace_check.py` asks four
-things, and all four hold, interpreted and under the JIT:
+243 packets, 1,008 bytes (the guest as it was then; stage 2 added to
+it). `tests/trace/etrace_check.py` asks four things, and all four hold,
+interpreted and under the JIT:
 
 1. the reference encoder, fed the same rows, writes the same 243
    packets (header bits 6:5 aside);
@@ -163,6 +167,161 @@ at the struct's end, and a pointer, the JIT was 0.48% slower. LTO had
 inlined the hook into the interpreter's loop, 88 bytes past ITCM,
 until it was marked cold.
 
+### Stage 2: translated code reporting
+
+**What a traced block does.** `rv_ir.c` reads `RV_ETRACE_ON` at
+translation -- and `rv_jit_ctx_key` carries it as bit 43, so a block
+built to report is entered only while tracing and one built not to only
+while not. Such a block calls `rv_trace_jit(pc, v)` before each control
+transfer: before a conditional branch's exit with the outcome (a
+`SETCC` on the branch's own operands), before `jal`'s with its target,
+before `jalr`'s with the computed one. Nothing else in the block
+changes, and a block built while not tracing has not a byte more.
+
+**What the encoder does with a report.** It walks the image from where
+the hart was (`walk_pc`) to the report's pc, opening each instruction
+as the interpreter's fetch hook would have -- reading it through the
+current translation, so with the privilege it ran at -- and takes the
+next pc from the report. Between reports the hart went straight on,
+since every transfer reports: a block that ends at its length cap, at
+a declined instruction or before a known entry says nothing, and the
+next walk goes through. Three other things end a walk where they
+happen:
+
+- **an interpreted instruction**: the fetch hook walks up to it first;
+- **a trap**: `rv_trace_trap` walks up to the trapping pc, and for an
+  exception opens that instruction too, as the interpreter's fetch did
+  before it raised the exception (where the fetch itself failed, the
+  halfwords read 0 on both paths, and the row is the same);
+- **tracing stopped by a store in a block**: the walk goes up to the
+  store, which is opened and, as from the interpreter, never retired.
+
+A walk only goes forwards, and not far: one that would go backwards or
+further than 256 KB, or that steps over the pc it walks to, has lost
+its place, counts it (`lost`) and makes no rows, and the next report
+starts afresh. It was a count of instructions at first, and the first
+mutant -- a branch's outcome reversed -- wrote 65,536 rows a report,
+2.8 GB before the reference encoder had read them.
+
+And two things say where the next walk begins (`rv_trace_resume`):
+the end of a trap's entry, once the pc is the handler's -- a second
+call in `rv_hart_trap`, because the walk before it must use the
+privilege the trap is about to change -- and the JIT's `after_interp`,
+once the interpreter has run.
+
+**Where tracing starts and stops.** A store or an AMO that changes
+`trTeControl`'s tracing ends its block at the instruction after it
+(`ir_stop_after` in `rv_ir.c`: the helpers compare `etrace` before and
+after the access, one load and a compare on a path that is already a
+call): the block was built for the other state, and running on -- or
+on through its chains, or through `emu_jit_ibtc` into a block built
+to report -- would start the trace late or report into a stopped one.
+The instruction completed, so pc moves past it and it is charged as
+retired, a unit of the budget and `minstret`, its block's `RETIRE`
+being skipped. So the trace starts and stops exactly where the
+interpreter's does, and the three -- interpreted, stage 1 under the
+JIT, stage 2 -- write the same rows and the same sink.
+
+**The hold.** And tracing starts with `RV_ETRACE_HOLD`, which is
+`jit_blocked`: the dispatcher interprets until `after_interp` says
+where the hart is. Without it the dispatcher would enter a block built
+to report straight after the store -- on the host, where the JIT
+translates on first sight until its buffer first compacts, that is
+the next dispatch -- and its first report would arrive with no walk to
+make. It costs one interpreted instruction a start, and it covers the
+writers that end no block: a debugger's write through the gdb stub,
+between runs, and a vector store. A report that still finds the walk
+unknown is counted as lost and starts the walk at itself.
+
+**Why reports and not a buffer.** The design above had blocks append
+records to a buffer the encoder drained between blocks. The IR has no
+store to host memory -- an append is a helper call either way -- and a
+drain later than the report would walk the image under whatever
+translation and privilege the hart had by then: after an `mret`, a
+trap, a `satp` write. Consumed as it arrives, a report walks exactly
+what ran; there is nothing to flush before a trap, an interpreted
+instruction or a register access, and no order to keep.
+
+**How it was checked.** The `etrace` guest gained what a block can meet,
+in loops hot enough to be translated: tracing started by a store in a
+loop and stopped by an AMO in one (`te_in_loop`, `te_amo_loop`), then a
+second session started by an AMO and stopped by a store, so each writer
+starts one; a load at an address nothing answers on one iteration, in
+the middle of its block, and a software interrupt raised by a block's
+store -- with a CSR read after the store in the same `asm`, which the
+translator declines, so the block ends there and the interrupt is
+taken where the interpreter takes it (`work2`); and `spin()`, run before
+tracing and again while tracing with no PMP write between, so a block
+built not to report is there to be wrongly found. The guest's ecalls
+and its illegal CSR access cannot test this: SYSTEM instructions are
+declined, and their traps are always the interpreter's.
+
+A host build logs each session's rows to a file of its own and prints a
+summary line at each stop, counting what ended walks, so a run shows it
+reached them: under the JIT, session 1's 9,785 rows are 9,439 walked
+from 3,218 reports, its walks ended by 1 exception, 2 interrupts and a
+stop; session 2's 1,981 are all walked; interpreted, every count is 0.
+`etrace_check.py` checks each session -- the reference encoder writes
+the same packets (303 and 28), the reference decoder recovers every
+retired address, the rows are a window of the interpreter's own
+per-instruction trace, session 2's after session 1's -- and with
+`--jit` a fifth thing: the same guest with `EMU_ETRACE_STAND_ASIDE` set
+(stage 1, host builds only) and without the JIT writes the same rows,
+the same sink and the same retired count. Stage 2's trace is the
+interpreter's, byte for byte. ctest `etrace-reference-jit` runs it, and
+its pattern requires the walks to have met an exception, an interrupt
+and a stop.
+
+Twenty-two mutants, each one line of stage 2 broken, are all caught: the
+branch outcome reversed, a not-taken successor at +4 for a compressed
+branch, a jump's target ignored, an exception's instruction not opened
+or an interrupt's opened, a stop that walks nothing or leaves its store
+unopened, a resume that leaves the walk unknown or is never made (after
+the interpreter, at a trap's entry), each of the three reports removed,
+the context key without the tracing bit, no hold at a start, a
+compressed branch's offset bit 5 misplaced, the fetch hook not catching
+up, a store or an AMO that changes `trTeControl` not ending its block,
+and that end not charged, not counted in `minstret`, or always 4 bytes
+long. The context key, the hold and the AMO's end survived the first
+versions of the guest, which gained `spin()` traced and untraced, and
+the AMO-started second session, for them; and the reversed branch, the
+first time, walked past every report into the image 65,536 rows at a
+time and wrote 2.8 GB of log -- the walk is bounded since, and the check
+stops at the first lost one.
+
+On the F746 (2026-12-04) both backends write the host's 50-line sink
+byte for byte and retire its 53,925 instructions; the JIT's run made
+103 translations and interpreted 349 instructions, so the traced loops
+ran translated.
+
+**What it costs, and what it buys.** Code that never traces pays
+nothing measurable: RV32 CoreMark on the F746 against stage 1 (1ed5be1),
+under the JIT 8.41 to 8.41 and 8.42 to 8.41 at the two layouts,
+interpreted 97.02 to 97.04 and 97.03 to 97.04, retired counts and CRCs
+the same; the default (network) firmware's ITCM 16,296 to 16,328 bytes
+of 16,384. Two placements had to be found first. The walk decoded a
+compressed branch's offset with `rv_decode_expand_c`, which the
+interpreter's loop inlines; given a second caller, LTO put `expand_q0`
+out in flash and the interpreter was 14.8% slower at both layouts, until
+the offset was decoded in place. And `rv_jit_count`, called once a block,
+had moved 28 bytes to 4 mod 8 in ITCM: 0.36% under the JIT at five
+layouts -- both `.text` pads, ITCM +32, `.bss` +64, guest RAM +32, and
+the old tree with the trace unit's 32 new bytes added changed nothing --
+until it was aligned to 8.
+
+What it buys is less than the JIT's speed suggests. `etrace-long` (the
+same guest, 1.9M instructions traced) costs the host 512.6M instructions
+under stage 2, 630.2M under stage 1 and 675.0M interpreted, by callgrind:
+1.23x fewer than stage 1. Translated code is 2-3% of stage 2's host
+instructions and the trace unit about 90% -- `encode` 27%, the row
+bookkeeping (`open_insn`, `retire`, `push`) 21%, the walk about 20%,
+`emit` 6% -- so the reference algorithm, run row by row, is now the cost
+of tracing, on both stages (docs/TODO.md). The F746 says the same:
+`etrace-long` traced is 362.37 host cycles a guest instruction under the
+JIT and 444.91 interpreted (3.15 s and 3.86 s by the host's clock),
+1.23x, the same 514-line sink as the host from both, and 1,907,119
+retired by all three.
+
 ## ARMv7-M: the ETM
 
 The M7's ETM is ETMv4 (ETM-M7), instruction trace only, its registers at
@@ -189,6 +348,6 @@ weaker position this project avoids where a board can answer.
 | stage | what | status |
 |---|---|---|
 | 1 | RISC-V instruction trace: TCI encoder and RAM sink, the reference algorithm, the interpreter feeding it, the JIT standing aside | done, [below](#stage-1-what-it-does-and-how-it-was-checked) (2026-11-30) |
-| 2 | the trace buffer in RV32's JIT, against stage 1 | designed |
+| 2 | RV32's translated code reporting its transfers, the encoder walking the image, against stage 1 | done, [above](#stage-2-translated-code-reporting) (2026-12-02) |
 | 3 | RISC-V data trace | -- |
 | 4 | ETMv4 for ARMv7-M, after IHI0064 and an answer to the oracle question | designed |

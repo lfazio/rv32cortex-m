@@ -9,7 +9,9 @@ reference flow (docs/trace.md).
 
 Runs the guest (tests/guest/etrace.c, or any that prints its sink between
 ETRACE-BEGIN and ETRACE-END) with EMU_ETRACE_RHTI set, so the encoder also
-writes the hart-to-encoder rows it was fed, and asks three things:
+writes the hart-to-encoder rows it was fed -- a file a session of tracing,
+the sink's packets split at each session's first support packet -- and
+asks, of every session:
 
   1. **Same packets.** The reference encoder (encoder_model.py), fed those
      rows, writes its raw packet stream; this encoder's, read back from the
@@ -26,16 +28,26 @@ writes the hart-to-encoder rows it was fed, and asks three things:
   4. **The rows are the hart's** (with --trace-emu, a runner built
      -DEMU_ENABLE_TRACE=ON): the rows' instructions, interrupts aside, are
      a window of the interpreter's own per-instruction trace, exactly --
-     the one reading of the hart that is not the encoder's.
+     the one reading of the hart that is not the encoder's. The rows are
+     the run's under test, so under --jit they are stage 2's, made by
+     walking the image between the blocks' reports.
+  5. **The backends agree** (with --jit): the same guest with
+     EMU_ETRACE_STAND_ASIDE set -- translated code off while tracing, the
+     interpreter feeding the encoder, as in stage 1 -- and without --jit
+     writes the same rows and the same sink, byte for byte, and retires
+     the same count: a store that turns tracing on or off ends its block,
+     so all three start and stop where the interpreter does. And the run
+     under test walked (stage 2 ran) and never lost its place.
 
 The reference flow is fetched by scripts/fetch-etrace-ref.sh (BSD-2).
-Exit 0 and "ETRACE-CHECK PASS" when all three hold.
+Exit 0 and "ETRACE-CHECK PASS" when all of them hold.
 """
 
 import argparse
 import collections
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -137,97 +149,140 @@ def main():
         return 2
     out = os.path.abspath(a.out)
     os.makedirs(out, exist_ok=True)
-    stem = os.path.join(out, "rows")
-    rows_path = stem + "_input"
     elf = os.path.abspath(a.elf)
+    toolchain = os.path.dirname(os.path.dirname(
+        subprocess.run(["which", "riscv64-unknown-elf-objdump"], stdout=subprocess.PIPE,
+                       universal_newlines=True).stdout.strip()))
+    open(os.path.join(out, "i.scf"), "w").write(SCF)
 
-    env = dict(os.environ, EMU_ETRACE_RHTI=rows_path)
-    cmd = [a.emu] + (["--jit"] if a.jit else []) + [a.bin or a.elf]
-    run = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         universal_newlines=True, env=env)
-    m = re.search(r"ETRACE-BEGIN (.*)\n((?:[0-9a-f]+\n)*)ETRACE-END", run.stdout)
+    def sessions(base):
+        """The row files a run wrote: base, then base.2, base.3, ..."""
+        files = [base] if os.path.exists(base) else []
+        n = 2
+        while os.path.exists("%s.%d" % (base, n)):
+            files.append("%s.%d" % (base, n))
+            n += 1
+        return files
+
+    def guest_run(base, aside, jit=a.jit):
+        for f in sessions(base):
+            os.remove(f)
+        cmd = [a.emu] + (["--jit"] if jit else []) + [a.bin or a.elf]
+        env = dict(os.environ, EMU_ETRACE_RHTI=base)
+        env.pop("EMU_ETRACE_STAND_ASIDE", None)
+        if aside:
+            env["EMU_ETRACE_STAND_ASIDE"] = "1"
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           universal_newlines=True, env=env)
+        mm = re.search(r"ETRACE-BEGIN (.*)\n((?:[0-9a-f]+\n)*)ETRACE-END", r.stdout)
+        st = re.findall(r"etrace: rows (\d+), walked (\d+), reports (\d+), lost (\d+)[^\n]*",
+                        r.stdout)
+        return r, mm, st, sessions(base)
+
+    def rows_of(path):
+        with open(path) as f:
+            next(f)
+            return [line.strip().split(",") for line in f]
+
+    run, m, summary, files = guest_run(os.path.join(out, "run"), False)
     if m is None:
         print("etrace-check: no ETRACE-BEGIN/END in the guest's output")
         print(run.stdout[-2000:])
         return 1
     print("guest: %s" % m.group(1))
+    for line in re.findall(r"etrace: rows [^\n]*", run.stdout):
+        print(line)
+    if any(int(x[3]) != 0 for x in summary):
+        # rows made past a lost place are not worth the reference's time
+        print("etrace-check: the walk lost its place")
+        print("ETRACE-CHECK FAIL")
+        return 1
     mine = bytes.fromhex("".join(m.group(2).split()))
 
-    # 1. the reference encoder, on the same rows
-    open(os.path.join(out, "i.scf"), "w").write(SCF)
-    open(os.path.join(out, "i.ucf"), "w").write(UCF.format(stem=stem, elf=elf,
-                                                           resync=a.resync))
-    enc = subprocess.run([sys.executable, os.path.join(ref, "scripts", "encoder_model.py"),
-                          "-c", "i.scf", "-u", "i.ucf"], cwd=out,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         universal_newlines=True)
-    ref_raw_path = os.path.join(out, "rows_input.te_inst_raw")
-    if enc.returncode != 0 or not os.path.exists(ref_raw_path):
-        print("etrace-check: the reference encoder failed")
-        print(enc.stdout[-3000:])
+    # this encoder's packets, a list a session: each begins with a support
+    # packet that enables (its first byte 0x1f)
+    split = []
+    for hp in packets(mine):
+        if hp[1][0] == 0x1F or not split:
+            split.append([])
+        split[-1].append(hp)
+    if len(split) != len(files):
+        print("etrace-check: %d sessions of packets, %d of rows" % (len(split), len(files)))
+        print("ETRACE-CHECK FAIL")
         return 1
-    theirs = open(ref_raw_path, "rb").read()
-    pm, pt = packets(mine), packets(theirs)
-    same = True
-    for i, (x, y) in enumerate(zip(pm, pt)):
-        if x != y:
-            print("packet %d differs: this %02x %s, reference %02x %s" %
-                  (i, x[0], x[1].hex(), y[0], y[1].hex()))
-            same = False
-            break
-    if len(pm) != len(pt):
-        print("packets: this encoder %d, the reference %d" % (len(pm), len(pt)))
-        same = False
-    kinds = collections.Counter(kind(p) for _, p in pm)
-    print("packets: %d (%s), %d bytes; the reference's: %d -- %s" %
-          (len(pm), " ".join("%s:%d" % kv for kv in sorted(kinds.items())), len(mine),
-           len(pt), "same" if same else "DIFFERENT"))
 
-    # 2. the reference decoder, on this encoder's packets
-    raw = bytearray()
-    for h, p in pm:
-        raw.append((h & 0x9F) | (2 << 5))  # the reference flow's message type
-        raw += p
-    dec_in = os.path.join(out, "mine.te_inst_raw")
-    open(dec_in, "wb").write(raw)
-    retired = []
-    with open(rows_path) as f:
-        next(f)
-        for line in f:
-            r = line.strip().split(",")
-            if int(r[7]) > 0:
-                retired.append(int(r[4], 16))
-    toolchain = os.path.dirname(os.path.dirname(
-        subprocess.run(["which", "riscv64-unknown-elf-objdump"], stdout=subprocess.PIPE,
-                       universal_newlines=True).stdout.strip()))
-    dec = subprocess.run([sys.executable, os.path.join(ref, "scripts", "decoder_model.py"),
-                          "-c", "i.scf", "-u", "i.ucf", "-i", dec_in], cwd=out,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         universal_newlines=True,
-                         env=dict(os.environ, RISCV_TOOLCHAIN=toolchain))
-    trace_path = os.path.join(out, "mine.decoder.trace")
-    decoded = []
-    if os.path.exists(trace_path):
-        for line in open(trace_path):
-            f = line.split()
-            if f:
-                try:
-                    decoded.append(int(f[0], 16))
-                except ValueError:
-                    pass
-    good = dec.returncode == 0 and decoded == retired
-    if not good:
-        n = next((i for i, (x, y) in enumerate(zip(decoded, retired)) if x != y),
-                 min(len(decoded), len(retired)))
-        print("decoder: rc %d, %d addresses against %d retired, first difference at %d" %
-              (dec.returncode, len(decoded), len(retired), n))
-        if n < len(retired):
-            print("  retired %s" % " ".join("%08x" % v for v in retired[max(0, n - 3):n + 3]))
-        if n < len(decoded):
-            print("  decoded %s" % " ".join("%08x" % v for v in decoded[max(0, n - 3):n + 3]))
-        print(dec.stdout[-1500:])
-    else:
-        print("decoder: %d addresses, every one the hart retired" % len(decoded))
+    same = good = True
+    kinds = collections.Counter()
+    for k, (pm, rows_file) in enumerate(zip(split, files), 1):
+        stem = os.path.join(out, "s%d" % k)
+        shutil.copyfile(rows_file, stem + "_input")
+        open(os.path.join(out, "s%d.ucf" % k), "w").write(
+            UCF.format(stem=stem, elf=elf, resync=a.resync))
+
+        # 1. the reference encoder, on the same rows
+        enc = subprocess.run([sys.executable, os.path.join(ref, "scripts", "encoder_model.py"),
+                              "-c", "i.scf", "-u", "s%d.ucf" % k], cwd=out,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             universal_newlines=True)
+        ref_raw_path = stem + "_input.te_inst_raw"
+        if enc.returncode != 0 or not os.path.exists(ref_raw_path):
+            print("etrace-check: the reference encoder failed on session %d" % k)
+            print(enc.stdout[-3000:])
+            return 1
+        pt = packets(open(ref_raw_path, "rb").read())
+        ok1 = len(pm) == len(pt)
+        for i, (x, y) in enumerate(zip(pm, pt)):
+            if x != y:
+                print("session %d packet %d differs: this %02x %s, reference %02x %s" %
+                      (k, i, x[0], x[1].hex(), y[0], y[1].hex()))
+                ok1 = False
+                break
+        kinds.update(kind(p) for _, p in pm)
+        print("session %d: %d packets, the reference's %d -- %s" %
+              (k, len(pm), len(pt), "same" if ok1 else "DIFFERENT"))
+        same = same and ok1
+
+        # 2. the reference decoder, on this encoder's packets
+        raw = bytearray()
+        for h, p in pm:
+            raw.append((h & 0x9F) | (2 << 5))  # the reference flow's message type
+            raw += p
+        dec_in = os.path.join(out, "mine%d.te_inst_raw" % k)
+        open(dec_in, "wb").write(raw)
+        retired = [int(r[4], 16) for r in rows_of(rows_file) if int(r[7]) > 0]
+        dec = subprocess.run([sys.executable, os.path.join(ref, "scripts", "decoder_model.py"),
+                              "-c", "i.scf", "-u", "s%d.ucf" % k, "-i", dec_in], cwd=out,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             universal_newlines=True,
+                             env=dict(os.environ, RISCV_TOOLCHAIN=toolchain))
+        trace_path = os.path.join(out, "mine%d.decoder.trace" % k)
+        decoded = []
+        if os.path.exists(trace_path):
+            for line in open(trace_path):
+                f = line.split()
+                if f:
+                    try:
+                        decoded.append(int(f[0], 16))
+                    except ValueError:
+                        pass
+        ok2 = dec.returncode == 0 and decoded == retired
+        if not ok2:
+            n = next((i for i, (x, y) in enumerate(zip(decoded, retired)) if x != y),
+                     min(len(decoded), len(retired)))
+            print("session %d decoder: rc %d, %d addresses against %d retired, "
+                  "first difference at %d" % (k, dec.returncode, len(decoded), len(retired), n))
+            if n < len(retired):
+                print("  retired %s" % " ".join("%08x" % v for v in retired[max(0, n - 3):n + 3]))
+            if n < len(decoded):
+                print("  decoded %s" % " ".join("%08x" % v for v in decoded[max(0, n - 3):n + 3]))
+            print(dec.stdout[-1500:])
+        else:
+            print("session %d decoder: %d addresses, every one the hart retired" %
+                  (k, len(decoded)))
+        good = good and ok2
+    print("packets: %d (%s), %d bytes, %d sessions" %
+          (sum(kinds.values()), " ".join("%s:%d" % kv for kv in sorted(kinds.items())),
+           len(mine), len(files)))
 
     # 3. something to decode
     want = ("f33", "f30", "f31", "f1", "f2")
@@ -235,29 +290,57 @@ def main():
     if missing:
         print("missing packet kinds: %s" % " ".join(missing))
 
-    # 4. the rows against the interpreter's own trace
+    # 4. the rows against the interpreter's own trace, each session after
+    # the one before
     whole = True
     if a.trace_emu:
+        tenv = dict(os.environ)
+        tenv.pop("EMU_ETRACE_RHTI", None)
+        tenv.pop("EMU_ETRACE_STAND_ASIDE", None)
         trun = subprocess.run([a.trace_emu, "--trace-count", "10000000", a.bin or a.elf],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              universal_newlines=True, errors="replace",
-                              env=dict(os.environ, EMU_ETRACE_RHTI=stem + "_traced"))
+                              universal_newlines=True, errors="replace", env=tenv)
         tr = [int(mm.group(1), 16) for mm in
               (re.match(r"^\s*\d+ ([0-9a-f]{8}) ", l) for l in trun.stdout.splitlines()) if mm]
-        seq = []
-        with open(stem + "_traced") as f:
-            next(f)
-            for line in f:
-                r = line.strip().split(",")
-                if not (r[0] == "2" and r[7] == "0"):
-                    seq.append(int(r[4], 16))
-        at = next((i for i in range(len(tr)) if tr[i:i + len(seq)] == seq), None)
-        whole = at is not None and len(seq) > 0
-        print("rows: %d, %s" % (len(seq), ("the interpreter's instructions %d..%d exactly" %
-                                           (at, at + len(seq) - 1)) if whole
-                                else "NOT a window of the interpreter's trace"))
+        frm = 0
+        for k, rows_file in enumerate(files, 1):
+            seq = [int(r[4], 16) for r in rows_of(rows_file)
+                   if not (r[0] == "2" and r[7] == "0")]
+            at = next((i for i in range(frm, len(tr)) if tr[i:i + len(seq)] == seq), None)
+            ok4 = at is not None and len(seq) > 0
+            print("session %d rows: %d, %s" % (k, len(seq),
+                  ("the interpreter's instructions %d..%d exactly" % (at, at + len(seq) - 1))
+                  if ok4 else "NOT a window of the interpreter's trace"))
+            whole = whole and ok4
+            if ok4:
+                frm = at + len(seq)
 
-    ok = same and good and not missing and whole
+    # 5. stage 2 against stage 1 and the interpreter, the same guest
+    agree = True
+    if a.jit:
+        def retired_of(r):
+            mm = re.search(r"emu-result .*retired=(\d+)", r.stdout)
+            return mm.group(1) if mm else None
+
+        walked = sum(int(x[1]) for x in summary) > 0
+        agree = walked and retired_of(run) is not None
+        mine_rows = [open(f).read() for f in files]
+        for name, aside, jit in (("stage 1 under the JIT", True, True),
+                                 ("the interpreter", False, False)):
+            ro, mo, _, of = guest_run(os.path.join(out, "aside" if aside else "interp"),
+                                      aside, jit)
+            same_rows = [open(f).read() for f in of] == mine_rows
+            same_sink = mo is not None and mo.group(0) == m.group(0)
+            same_count = retired_of(ro) == retired_of(run)
+            agree = agree and same_rows and same_sink and same_count
+            print("against %s: rows %s, sink %s, retired %s" %
+                  (name, "same" if same_rows else "DIFFERENT",
+                   "same" if same_sink else "DIFFERENT",
+                   "same" if same_count else "DIFFERENT (%s, %s)" %
+                   (retired_of(run), retired_of(ro))))
+        print("stage 2: %s, never lost" % ("walked" if walked else "NOTHING WALKED"))
+
+    ok = same and good and not missing and whole and agree
     print("ETRACE-CHECK %s" % ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 

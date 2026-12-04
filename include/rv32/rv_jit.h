@@ -163,6 +163,13 @@ static inline uint64_t rv_jit_ctx_key(const rv_hart_t *h)
      */
     key |= (uint64_t)(h->vxrm & 3u) << 41;
 #endif
+    /*
+     * Bit 43: E-Trace tracing. A block built while it does reports its
+     * control transfers to the encoder (rv_trace_jit), and one built
+     * while it does not reports nothing: each is entered only under its
+     * own (docs/trace.md, stage 2).
+     */
+    key |= (uint64_t)(h->etrace & RV_ETRACE_ON) << 43;
     return key;
 }
 

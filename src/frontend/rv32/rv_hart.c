@@ -346,7 +346,7 @@ void rv_hart_trap(rv_hart_t *h, uint32_t cause, uint32_t tval)
         tval = illegal_tval(h, tval);
     }
 #endif
-    if (EMU_UNLIKELY(h->etrace_on)) {
+    if (EMU_UNLIKELY(h->etrace != 0u)) {
         rv_trace_trap(h, cause, tval, h->pc); /* docs/trace.md */
     }
 
@@ -422,6 +422,9 @@ void rv_hart_trap(rv_hart_t *h, uint32_t cause, uint32_t tval)
         base += 4u * (cause & ~RV_CAUSE_INTERRUPT);
     }
     h->pc = base;
+    if (EMU_UNLIKELY(h->etrace != 0u)) {
+        rv_trace_resume(h); /* the handler is where the hart is now */
+    }
 
     /*
      * A trap breaks any outstanding LR/SC sequence. The spec allows an

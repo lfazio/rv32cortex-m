@@ -8,14 +8,25 @@
  * something with every kind of discontinuity the encoder reports --
  * branches both ways, calls and returns through registers, ecalls and
  * an illegal instruction taken and returned from by mret, a software
- * interrupt in the middle of a loop, and a stretch of U-mode entered by mret and left by an
- * ecall (two privilege changes) -- stops tracing, disables the sink so it flushes, and prints what the sink
- * wrote between ETRACE-BEGIN and ETRACE-END, as hex.
+ * interrupt in the middle of a loop, and a stretch of U-mode entered by
+ * mret and left by an ecall (two privilege changes) -- stops tracing,
+ * disables the sink so it flushes, and prints what the sink wrote
+ * between ETRACE-BEGIN and ETRACE-END, as hex.
+ *
+ * Under the JIT a block built while tracing reports its control
+ * transfers and the encoder walks the image between them (stage 2), so
+ * the events that end a walk are made where translated code runs, in
+ * loops hot enough to be translated: tracing started by a store in a
+ * loop and stopped by an AMO in one, then a second session started by an
+ * AMO and stopped by a store; a load that faults in the middle of a
+ * block, and a software interrupt raised by a block's store (work2); and
+ * code translated before tracing starts, then traced (spin).
  *
  * tests/trace/etrace_check.py reads that: the reference encoder must
  * have written the same packets from the hart's rows, and the reference
  * decoder must turn these packets back into the instructions the hart
- * retired.
+ * retired; under the JIT, the rows and packets must be those of the
+ * interpreter feeding the encoder (EMU_ETRACE_STAND_ASIDE).
  */
 
 #include <stdint.h>
@@ -35,6 +46,7 @@
 #endif
 
 #define MSIP (*(volatile uint32_t *)0x02000000u)
+#define NOWHERE 0x0F000000u /* nothing answers: a load access fault */
 
 static uint32_t g_buf[4096]; /* 16 KB of trace */
 volatile uint32_t g_traps;
@@ -63,8 +75,8 @@ static void phex(uint32_t v, int digits)
 /*
  * Every trap here is one this file raised. The software interrupt:
  * counted, MSIP cleared and MSIE with it. An ecall from U-mode: back to M at
- * g_resume. Anything else (ecall from M, the illegal CSR access, both
- * 4 bytes): counted, and returned past.
+ * g_resume. Anything else (ecall from M, the illegal CSR access, work2's
+ * load, all 4 bytes): counted, and returned past.
  */
 __attribute__((naked, aligned(4))) void etrace_trap(void)
 {
@@ -107,7 +119,7 @@ __attribute__((naked, aligned(4))) void etrace_trap(void)
 /* A stretch of U-mode: a loop with a branch both ways, then an ecall. */
 __attribute__((naked, aligned(4))) void etrace_user(void)
 {
-    __asm__ volatile("li   t0, 20\n"
+    __asm__ volatile("li   t0, 200\n"
                      "1:\n\t"
                      "addi t0, t0, -1\n\t"
                      "andi t1, t0, 3\n\t"
@@ -184,6 +196,82 @@ __attribute__((noinline)) static int work(int n)
     return acc;
 }
 
+/*
+ * Stage 2's events, in a loop hot enough to be translated. A load at
+ * NOWHERE on one iteration, in the middle of its block: the encoder
+ * walks to the fault. And a software interrupt raised by a store the
+ * block makes, followed by a CSR read the translator declines, so the
+ * block ends there and the interrupt is taken where the interpreter
+ * takes it, at the next instruction -- the store and the read in one asm,
+ * so the compiler puts nothing between them.
+ */
+__attribute__((noinline)) static int work2(int n)
+{
+    int acc = 0;
+
+    for (int i = 0; i < n; i++) {
+        const uint32_t at = (i == n / 3) ? NOWHERE : (uint32_t)&g_traps;
+        uint32_t v = 0u;
+
+        __asm__ volatile(".option push\n\t.option norvc\n\t"
+                         "lw %0, 0(%1)\n\t.option pop"
+                         : "+r"(v)
+                         : "r"(at)
+                         : "memory");
+        __asm__ volatile("sw %0, 0(%1)\n\tcsrr zero, mscratch"
+                         :
+                         : "r"((i == (2 * n) / 3) ? 1u : 0u), "r"(&MSIP)
+                         : "memory");
+        acc += (int)v + i;
+    }
+    return acc;
+}
+
+/*
+ * trTeControl written in a loop, by a store or by an AMO: with tracing
+ * off until the last iteration (on), or on until it (off) -- started and
+ * stopped from a translated block, which ends at the instruction, so the
+ * trace starts and stops where the interpreter's does.
+ */
+__attribute__((noinline)) static void te_in_loop(uint32_t last, uint32_t others)
+{
+    for (int i = 0; i < 64; i++) {
+        TE(0x000) = (i == 63) ? last : others;
+    }
+}
+
+__attribute__((noinline)) static void te_amo_loop(uint32_t last, uint32_t others)
+{
+    for (int i = 0; i < 64; i++) {
+        __asm__ volatile("amoswap.w zero, %0, (%1)"
+                         :
+                         : "r"((i == 63) ? last : others), "r"(&TE(0x000))
+                         : "memory");
+    }
+}
+
+/*
+ * Run once before tracing starts and once while it traces, with no PMP
+ * write between (which flushes every block): the second call must not
+ * find the blocks the first built, which report nothing. Its count is
+ * read from a volatile, or GCC, seeing a pure function called twice with
+ * one constant, keeps the first call's result and drops the second.
+ */
+static volatile int g_spins = ETRACE_N;
+
+__attribute__((noinline)) static int spin(int n)
+{
+    int acc = 1;
+
+    for (int i = 0; i < n; i++) {
+        acc = ((acc & 1) != 0) ? 3 * acc + 1 : acc >> 1;
+        if (acc == 1) {
+            acc = i + 7;
+        }
+    }
+    return acc;
+}
+
 static void traps(void)
 {
     register uint32_t a7 __asm__("a7") = 0x7777u; /* no semihosting call */
@@ -208,18 +296,32 @@ int main(void)
 
     TE(0x000) = TE_ACTIVE;
     impl |= TE(0x004) << 16;
-    TE(0x000) = TE_ACTIVE | TE_ENABLE | TE_INST_TRACING;
+    int r = spin(g_spins);
+    te_in_loop(TE_ACTIVE | TE_ENABLE | TE_INST_TRACING, TE_ACTIVE | TE_ENABLE);
 
     arm_soft();
-    const int r = work(ETRACE_N);
+    r += work(ETRACE_N);
+    r += spin(g_spins);
     traps();
     to_user();
+    arm_soft();
+    r += work2(ETRACE_N);
 
-    TE(0x000) = TE_ACTIVE | TE_ENABLE; /* tracing off */
+    te_amo_loop(TE_ACTIVE | TE_ENABLE, TE_ACTIVE | TE_ENABLE | TE_INST_TRACING);
+
+    /* A second session, started by an AMO and stopped by a store: each
+     * writer starts one, where its block must end. */
+    te_amo_loop(TE_ACTIVE | TE_ENABLE | TE_INST_TRACING, TE_ACTIVE | TE_ENABLE);
+    r += spin(g_spins);
+    te_in_loop(TE_ACTIVE | TE_ENABLE, TE_ACTIVE | TE_ENABLE | TE_INST_TRACING);
     TE(0x000) = TE_ACTIVE;
     RAM(0x000) = RAM_ACTIVE; /* the sink disabled: flushed */
 
     const uint32_t wp = RAM(0x020);
+    uint32_t instret;
+
+    /* the count a JIT keeps for a block, a store that ended one included */
+    __asm__ volatile("csrr %0, minstret" : "=r"(instret));
 
     ps_("ETRACE-BEGIN impl=");
     phex(impl, 8);
@@ -233,6 +335,8 @@ int main(void)
     phex(g_traps, 8);
     ps_(" irqs=");
     phex(g_irqs, 8);
+    ps_(" instret=");
+    phex(instret, 8);
     pc_('\n');
 
     const uint8_t *const p = (const uint8_t *)&g_buf[0];
@@ -245,5 +349,5 @@ int main(void)
         }
     }
     ps_("ETRACE-END\n");
-    return (g_traps == 4u && g_irqs == 1u) ? 0 : 1;
+    return (g_traps == 5u && g_irqs == 2u) ? 0 : 1;
 }

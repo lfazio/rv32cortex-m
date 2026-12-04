@@ -220,6 +220,14 @@ Each has cost more than one session, and every one recurred.
 - **A staleness test shows reuse in its counters, or it has not
   asked**: fuzz-rv32-vm fenced after every run and reported 76,295
   translations and 76,295 block entries -- nothing found twice.
+- **A trap from `ecall` or an illegal CSR is the interpreter's**: SYSTEM
+  is declined, so E-Trace's stage-2 guest faulted none in translated
+  code until a load in a hot loop did (`etrace.c` `work2`); and an
+  interrupt a block's store raises comes at the block's end -- follow
+  the store with a declined CSR read in the same `asm` to make both
+  backends take it at one place. And a pure function a guest calls
+  twice with one constant is called once: GCC dropped the traced
+  `spin()` (rows +1 where 1,800 were due); pass a volatile.
 - **Put the event where the behaviours differ.** A fault at a block's
   first instruction cannot see a translator's mistake about the middle;
   a reserved PTE at the leaf cannot see a skipped check; a cache test
@@ -1115,7 +1123,8 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   F746 -- 0.4% once out of line; ARMv7-M's exception-return faults,
   1.5%, by pushing `t32_dp_reg` out of the loop in their place).
 - **A new call site of something the loop inlines is a decision handed to
-  LTO**; check `nm` and measure on the board (21% on the F746). Code
+  LTO**; check `nm` and measure on the board (21% on the F746; 14.8% when
+  E-Trace's walk called `rv_decode_expand_c`, and `expand_q0` left ITCM). Code
   nothing runs can tip it too: G4MH's FXU moved the JIT's per-block
   hooks, 2.7% on CoreMark. A hook called once a block goes in ITCM
   (`EMU_HOT_TEXT`): `EMU_ALWAYS_INLINE` does not reach through a

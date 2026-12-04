@@ -22,6 +22,10 @@
 extern "C" {
 #endif
 
+/* rv_hart_t::etrace (rv_trace.c) */
+#define RV_ETRACE_ON 0x01u
+#define RV_ETRACE_HOLD 0x02u
+
 /*
  * The RISC-V frontend's core state -- what emu_cpu_t is a pointer to when
  * rv32_frontend is the active frontend. It is reached through the ops
@@ -258,15 +262,19 @@ typedef struct rv_hart {
      */
     bool data_guard;
     /*
-     * E-Trace (rv_trace.c, docs/trace.md): whether the encoder is
-     * tracing, which puts every fetch through fetch_guard's slow path,
-     * where the hart reports each instruction; and jit_blocked, that and
-     * Sdtrig, which keep translated code off (the encoder is fed from the
-     * interpreter). In the padding before hartid: at the struct's end,
-     * with a pointer, the hart grew and RV32 CoreMark under the JIT was
-     * 0.48% slower on the F746 at two layouts.
+     * E-Trace (rv_trace.c, docs/trace.md): RV_ETRACE_ON while the
+     * encoder traces, which puts every fetch through fetch_guard's slow
+     * path, where the hart reports each instruction, and is part of a
+     * block's context, so a block built to report its control transfers
+     * is entered only while they are wanted; RV_ETRACE_HOLD from
+     * tracing's start to the first instruction interpreted after it,
+     * which tells the encoder where the hart is before translated code
+     * may run (rv_trace_resume). jit_blocked is the hold and Sdtrig,
+     * which keep translated code off. In the padding before hartid: at
+     * the struct's end, with a pointer, the hart grew and RV32 CoreMark
+     * under the JIT was 0.48% slower on the F746 at two layouts.
      */
-    bool etrace_on;
+    uint8_t etrace;
     bool jit_blocked;
 
     uint32_t hartid;
@@ -636,10 +644,10 @@ static EMU_ALWAYS_INLINE void rv_hart_refresh_fetch_guard(rv_hart_t *h)
 #if RV_EXT_SV32
     g = g || h->vm_active;
 #endif
-    g = g || h->etrace_on;
+    g = g || h->etrace != 0u;
     h->fetch_guard = g;
 
-    bool b = h->etrace_on;
+    bool b = (h->etrace & RV_ETRACE_HOLD) != 0u;
 #if RV_EXT_SDTRIG
     b = b || h->trig_active;
 #endif

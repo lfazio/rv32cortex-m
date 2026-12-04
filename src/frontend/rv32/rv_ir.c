@@ -37,6 +37,7 @@
 #include "rv32/rv_decode.h"
 #include "rv32/rv_ir.h"
 #include "rv32/rv_jit.h"
+#include "rv32/rv_trace.h"
 #include "rv32/rv_vec.h"
 
 #include <stddef.h>
@@ -81,6 +82,43 @@ static void ir_trap(rv_hart_t *h, uint32_t cause, uint32_t tval)
     rv_hart_trap(h, cause, tval);
 }
 
+static bool ir_fetch16(rv_hart_t *h, uint32_t va, uint16_t *out);
+
+/*
+ * E-Trace (docs/trace.md, stage 2): a store or an AMO that started or
+ * stopped tracing ends its block there, at the instruction after it --
+ * where the interpreter's next fetch is the first traced, or the first
+ * not. The block was built for the other state, and running on, or on
+ * through its chains, would start the trace late or report into a
+ * stopped one. The instruction completed: pc moves past it, and it is
+ * charged as retired, the RETIRE after it in the block being skipped --
+ * one unit of the budget (emu_jit_hot_t::charged) and the counters
+ * rv_jit_count would have moved.
+ */
+static EMU_COLD_NOINLINE uint32_t ir_stop_after(rv_hart_t *h, uint32_t len)
+{
+    h->pc += len;
+    h->ir_traps++;
+#if RV_EXT_ZICNTR
+    if ((h->mcountinhibit & 0x1u) == 0u) {
+        h->mcycle++;
+    }
+    if ((h->mcountinhibit & 0x4u) == 0u) {
+        h->minstret++;
+    }
+#endif
+    return 1u;
+}
+
+/* The store at pc: 2 bytes or 4. */
+static EMU_COLD_NOINLINE uint32_t ir_stop_after_store(rv_hart_t *h)
+{
+    uint16_t lo = 0u;
+
+    (void)ir_fetch16(h, h->pc, &lo);
+    return ir_stop_after(h, rv_is_32bit(lo) ? 4u : 2u);
+}
+
 /*
  * The generic accessors the shared lowering calls.
  *
@@ -112,11 +150,15 @@ EMU_HOT_TEXT static uint32_t rv_ir_store(emu_cpu_t *cpu, uint32_t addr,
                                          uint32_t spec, uint32_t val)
 {
     rv_hart_t *const h = (rv_hart_t *)cpu;
+    const uint8_t etrace = h->etrace;
     const rv_exc_t exc = rv_hart_store(h, addr, EMU_IR_MEM_SIZE(spec), val);
 
     if (EMU_UNLIKELY(exc != RV_EXC_NONE)) {
         ir_trap(h, exc, addr);
         return 1u;
+    }
+    if (EMU_UNLIKELY(h->etrace != etrace)) {
+        return ir_stop_after_store(h); /* trTeControl: see ir_stop_after */
     }
     return 0u;
 }
@@ -440,11 +482,15 @@ static uint32_t rv_ir_amo_helper(emu_cpu_t *cpu, uint32_t insn, uint32_t unused)
 
     (void)unused;
 
+    const uint8_t etrace = h->etrace;
     const rv_exc_t exc = rv_hart_atomic(h, insn, &tval);
 
     if (EMU_UNLIKELY(exc != RV_EXC_NONE)) {
         ir_trap(h, exc, tval);
         return 1u;
+    }
+    if (EMU_UNLIKELY(h->etrace != etrace)) {
+        return ir_stop_after(h, 4u); /* trTeControl: see ir_stop_after */
     }
     return 0u;
 }
@@ -832,10 +878,21 @@ static uint32_t rv_ir_vmems_helper(emu_cpu_t *cpu, uint32_t imm, uint32_t addr,
 #define RV_IR_H_VMEMS ((const void *)rv_ir_helper_absent)
 #endif
 
+/*
+ * E-Trace, stage 2 (docs/trace.md): a block built while the encoder
+ * traces reports each control transfer it makes, and the encoder walks
+ * the image to it. Never fails: a report is not an instruction.
+ */
+static uint32_t rv_ir_trace_helper(emu_cpu_t *cpu, uint32_t pc, uint32_t v)
+{
+    rv_trace_jit((rv_hart_t *)cpu, pc, v);
+    return 0u;
+}
+
 static const void *const rv_ir_helpers[] = {
     RV_IR_H_FP,     RV_IR_H_AMO,   (const void *)rv_ir_csr_helper,
     (const void *)rv_ir_muldiv_helper, RV_IR_H_BITOP, RV_IR_H_CRYPTO,
-    RV_IR_H_VEC,    RV_IR_H_VMEMS};
+    RV_IR_H_VEC,    RV_IR_H_VMEMS, (const void *)rv_ir_trace_helper};
 #define RV_IR_HELPER_FP 0u
 #define RV_IR_HELPER_AMO 1u
 #define RV_IR_HELPER_CSR 2u
@@ -844,6 +901,24 @@ static const void *const rv_ir_helpers[] = {
 #define RV_IR_HELPER_CRYPTO 5u
 #define RV_IR_HELPER_VEC 6u
 #define RV_IR_HELPER_VMEMS 7u
+#define RV_IR_HELPER_TRACE 8u
+
+/*
+ * Whether this block reports to the encoder: read at translation, and
+ * part of the context (rv_jit_ctx_key bit 43), so a block that reports is
+ * entered only while tracing and one that does not only while not.
+ */
+static bool traced(const emu_cpu_t *cpu)
+{
+    return (((const rv_hart_t *)cpu)->etrace & RV_ETRACE_ON) != 0u;
+}
+
+/* The transfer at `pc`: a branch's outcome (0 or 1), a jump's target. */
+static void trace_report(emu_ir_block_t *b, uint32_t pc, uint16_t v)
+{
+    (void)emu_ir_emit(b, EMU_IR_HELPER, 0u, emu_ir_const(b, pc), v,
+                      RV_IR_HELPER_TRACE, 0u);
+}
 
 /* One instruction, handed whole to rv_ir_bitop_helper. */
 static bool rv_ir_bitop_call(emu_ir_block_t *b, uint32_t insn)
@@ -2261,6 +2336,11 @@ static bool lower_one(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
         const uint16_t x = emu_ir_get(b, rs1);
         const uint16_t y = emu_ir_get(b, rs2);
 
+        if (traced(cpu)) {
+            trace_report(b, pc,
+                         emu_ir_emit(b, EMU_IR_SETCC, k_cond[f3], x, y, 0u, 0u));
+        }
+
         /*
          * Retire before the exit, not after. A taken branch *does*
          * retire -- it is the trapping helper above that does not -- and
@@ -2282,6 +2362,9 @@ static bool lower_one(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
          * than assumed, because the expansion produces a 32-bit encoding
          * that looks four bytes long.
          */
+        if (traced(cpu)) {
+            trace_report(b, pc, emu_ir_const(b, pc + (uint32_t)rv_imm_j(insn)));
+        }
         emu_ir_put(b, rd, emu_ir_const(b, pc + len));
         (void)emu_ir_emit(b, EMU_IR_RETIRE, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP,
                           0u, 0u);
@@ -2307,6 +2390,9 @@ static bool lower_one(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
         const uint16_t tgt =
             emu_ir_alu(b, EMU_IR_AND, sum, emu_ir_const(b, ~1u));
 
+        if (traced(cpu)) {
+            trace_report(b, pc, tgt);
+        }
         emu_ir_put(b, rd, emu_ir_const(b, pc + len));
         (void)emu_ir_emit(b, EMU_IR_RETIRE, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP,
                           0u, 0u);
@@ -2892,6 +2978,11 @@ static void rv_jit_after_interp(emu_cpu_t *cpu)
      * this covers everything else, frm and mstatus.FS included.
      */
     h->jit_ctx = rv_jit_ctx_key(h);
+    /* E-Trace: where the interpreter left the hart, for the walk from
+     * the next block's reports (rv_trace_resume). */
+    if (EMU_UNLIKELY(h->etrace != 0u)) {
+        rv_trace_resume(h);
+    }
 }
 
 static void rv_jit_bind(emu_cpu_t *cpu, emu_jit_hot_t *out)
@@ -2961,9 +3052,10 @@ static void rv_jit_bind(emu_cpu_t *cpu, emu_jit_hot_t *out)
      * virtual address, and there is nowhere in a translated block to do
      * that.
      */
-    /* And E-Trace: while the encoder traces, the interpreter feeds it
-     * (docs/trace.md, stage 1). jit_blocked is the two, derived with
-     * fetch_guard. */
+    /* And E-Trace's hold: from tracing's start until the interpreter has
+     * run once, so the encoder knows where the hart is before a block
+     * reports (docs/trace.md, stage 2). jit_blocked is the two, derived
+     * with fetch_guard. */
     out->blocked = &h->jit_blocked;
     out->context = &h->jit_ctx;
     out->generation = &h->jit_gen;
@@ -3010,8 +3102,15 @@ static bool rv_jit_take_irq(emu_cpu_t *cpu)
     return true;
 }
 
-/* Once a block, from emu_jit_run: in ITCM beside it (EMU_HOT_TEXT). */
-EMU_HOT_TEXT static void rv_jit_count(emu_cpu_t *cpu, uint32_t n)
+/*
+ * Once a block, from emu_jit_run: in ITCM beside it (EMU_HOT_TEXT), and
+ * on an 8-byte boundary -- the M7 fetches ITCM 64 bits at a time, and
+ * entered at 4 mod 8 it made RV32 CoreMark under the JIT 0.36% slower
+ * on the F746 at five layouts, once E-Trace's 20 bytes in rv_ir_store
+ * and 8 in the interpreter had moved it 28.
+ */
+EMU_HOT_TEXT __attribute__((aligned(8))) static void rv_jit_count(emu_cpu_t *cpu,
+                                                                  uint32_t n)
 {
 #if RV_EXT_ZICNTR
     rv_hart_t *const h = (rv_hart_t *)cpu;

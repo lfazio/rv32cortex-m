@@ -10,6 +10,11 @@
  * (RHTI), runs E-Trace's reference algorithm over them and writes the
  * packets, framed by the encapsulation, into the sink's buffer in guest
  * memory.
+ *
+ * Translated code reports less: a block built while tracing reports
+ * each control transfer it makes -- the branch's outcome, the jump's
+ * target -- and the encoder walks the image from where the hart was to
+ * it, making the rows the interpreter would have made (stage 2).
  */
 #ifndef RV32_RV_TRACE_H
 #define RV32_RV_TRACE_H
@@ -66,6 +71,24 @@ typedef struct rv_trace {
     bool updiscon; /* as the last encode computed it */
 
     uint32_t packets; /* sent since tracing began */
+
+    /*
+     * Where translated code has taken the hart: the next instruction to
+     * walk to the next report, the trap or the interpreted instruction.
+     * Known after a report, a trap's entry and an interpreted stretch
+     * (rv_trace_resume); unknown while the interpreter feeds the rows
+     * itself, and from tracing's start until the hold ends.
+     */
+    bool walk;
+    uint32_t walk_pc;
+    /* For the tests (EMU_ETRACE_LOG): what stage 2 did, and whether the
+     * walk ever missed where it was going. */
+    uint32_t reports;
+    uint32_t walked;
+    uint32_t lost;
+    uint32_t walk_exc;  /* exceptions, interrupts and a stop that ended */
+    uint32_t walk_irq;  /* a walk: met where translated code ran */
+    uint32_t walk_stop;
 } rv_trace_t;
 
 #define RV_TRACE_ENCODER_SIZE 0x1000u
@@ -80,5 +103,13 @@ void rv_trace_init(rv_trace_t *t, struct rv_hart *h, emu_bus_t *bus);
  * address the bus reads it at), and a trap as it is taken. */
 void rv_trace_fetch(struct rv_hart *h, uint32_t pc, uint32_t fpc);
 void rv_trace_trap(struct rv_hart *h, uint32_t cause, uint32_t tval, uint32_t epc);
+
+/* From a block built while tracing: the control transfer at `pc` -- for a
+ * conditional branch `v` is 1 if taken, for a jump its target. */
+void rv_trace_jit(struct rv_hart *h, uint32_t pc, uint32_t v);
+
+/* The hart is at h->pc: after a trap's entry, and after the interpreter
+ * ran (the JIT's after_interp). Ends the hold tracing starts with. */
+void rv_trace_resume(struct rv_hart *h);
 
 #endif /* RV32_RV_TRACE_H */

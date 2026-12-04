@@ -26,11 +26,23 @@
  * extension), privilege_width_p 2, ecause_width_p 5, notime_p and
  * nocontext_p 1, itype_width_p 3; no branch predictor, jump target cache
  * or implicit return. Resync by packet count, every 2^(SyncMax + 4).
+ *
+ * **Under the JIT** (stage 2) a block built while tracing reports its
+ * control transfers -- a conditional branch's outcome, a jump's target
+ * -- through rv_trace_jit, and the encoder walks the image from where
+ * the hart was to the report, opening each instruction as the
+ * interpreter's fetch would have: the same rows, so the same packets.
+ * Between reports the hart went straight on, since every transfer
+ * reports; a trap or an interpreted instruction ends a walk where it
+ * happened, and a trap's entry and the interpreter's return
+ * (rv_trace_resume) say where the next begins.
  */
 
 #include "rv32/rv_trace.h"
 
+#include "rv32/rv_decode.h"
 #include "rv32/rv_hart.h"
+#include "rv32/rv_jit.h"
 
 #include <string.h>
 
@@ -390,25 +402,39 @@ static void encode(rv_trace_t *t)
 #if EMU_ETRACE_LOG
 /*
  * The rows, as the reference encoder reads them (its encoder input CSV),
- * for the tests: EMU_ETRACE_RHTI names the file. Host builds only.
+ * for the tests: EMU_ETRACE_RHTI names the file of the first session of
+ * tracing, and the n-th goes to that name and ".n" -- the reference
+ * encoder takes one session a file. Host builds only.
  */
 static FILE *g_rhti;
-static bool g_rhti_tried;
+static unsigned g_rhti_session;
+
+static void rhti_open(void)
+{
+    const char *const path = getenv("EMU_ETRACE_RHTI");
+    char name[512];
+
+    if (g_rhti != NULL) {
+        fclose(g_rhti);
+        g_rhti = NULL;
+    }
+    if (path == NULL) {
+        return;
+    }
+    if (++g_rhti_session == 1u) {
+        (void)snprintf(name, sizeof(name), "%s", path);
+    } else {
+        (void)snprintf(name, sizeof(name), "%s.%u", path, g_rhti_session);
+    }
+    g_rhti = fopen(name, "w");
+    if (g_rhti != NULL) {
+        fprintf(g_rhti, "itype_0,cause,tval,priv,iaddr_0,context,ctype,"
+                        "iretire_0,ilastsize_0\n");
+    }
+}
 
 static void rhti_log(const rv_trace_row_t *r)
 {
-    if (!g_rhti_tried) {
-        const char *const path = getenv("EMU_ETRACE_RHTI");
-
-        g_rhti_tried = true;
-        if (path != NULL) {
-            g_rhti = fopen(path, "w");
-            if (g_rhti != NULL) {
-                fprintf(g_rhti, "itype_0,cause,tval,priv,iaddr_0,context,ctype,"
-                                "iretire_0,ilastsize_0\n");
-            }
-        }
-    }
     if (g_rhti != NULL) {
         fprintf(g_rhti, "%u,%u,%x,%u,%x,0,0,%u,%u\n", r->itype, r->cause, r->tval,
                 r->priv, r->iaddr, r->iretire, r->ilastsize);
@@ -433,6 +459,16 @@ static void push(rv_trace_t *t, const rv_trace_row_t *r)
 
 static void start(rv_trace_t *t)
 {
+#if EMU_ETRACE_LOG
+    rhti_open();
+#endif
+    t->walk = false;
+    t->reports = 0u;
+    t->walked = 0u;
+    t->lost = 0u;
+    t->walk_exc = 0u;
+    t->walk_irq = 0u;
+    t->walk_stop = 0u;
     memset(t->pipe, 0, sizeof(t->pipe)); /* unqualified */
     t->rows = 0u;
     t->branches = 0u;
@@ -457,8 +493,18 @@ static void stop(rv_trace_t *t)
     }
     t->tracing = false;
     t->open = false;
+    t->walk = false;
     support(t, false, 1u); /* ended_rep */
     ram_flush(t);
+#if EMU_ETRACE_LOG
+    if (g_rhti != NULL) {
+        fprintf(stderr,
+                "etrace: rows %u, walked %u, reports %u, lost %u; walks ended by "
+                "%u exceptions, %u interrupts, %u stop\n",
+                t->rows, t->walked, t->reports, t->lost, t->walk_exc, t->walk_irq,
+                t->walk_stop);
+    }
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -467,6 +513,25 @@ static void stop(rv_trace_t *t)
 
 /* The one hart's encoder: RV32 here is single-hart (rv32_frontend.c). */
 static rv_trace_t *g_trace;
+
+/*
+ * EMU_ETRACE_STAND_ASIDE keeps translated code off while tracing, as
+ * stage 1 did, so the tests can hold the two stages' rows and packets
+ * equal for one run. Host builds only.
+ */
+static bool stand_aside(void)
+{
+#if EMU_ETRACE_LOG
+    static int set = -1;
+
+    if (set < 0) {
+        set = (getenv("EMU_ETRACE_STAND_ASIDE") != NULL) ? 1 : 0;
+    }
+    return set != 0;
+#else
+    return false;
+#endif
+}
 
 static bool is_32(uint16_t lo)
 {
@@ -525,27 +590,163 @@ static void retire(rv_trace_t *t, uint32_t next)
     push(t, &r);
 }
 
+/* The instruction at `pc`, of halfwords `lo` and `hi`, fetched: the one
+ * open before it retires with this as its successor. */
+static void open_insn(rv_trace_t *t, uint32_t pc, uint16_t lo, uint16_t hi)
+{
+    if (t->open) {
+        retire(t, pc);
+    }
+    t->insn_lo = lo;
+    t->insn_hi = is_32(lo) ? hi : 0u;
+    memset(&t->row, 0, sizeof(t->row));
+    t->row.iaddr = pc;
+    t->row.priv = t->hart->priv;
+    t->row.ilastsize = is_32(lo) ? 1u : 0u;
+    t->open = true;
+}
+
+/*
+ * A halfword of the image at `va`, through the translation the hart
+ * fetched it with -- the current one: a walk is made before a trap moves
+ * the privilege, and a satp write is an instruction the translator
+ * declines, so the interpreter's fetch has ended the walk before it. 0
+ * where nothing answers, as the interpreter's fetch leaves it.
+ */
+static uint16_t walk_fetch16(rv_trace_t *t, uint32_t va)
+{
+    uint32_t pa = va;
+    uint16_t v = 0u;
+
+#if RV_EXT_SV32
+    if (t->hart->vm_active &&
+        rv_mmu_translate(t->hart, va, EMU_ACC_FETCH, &pa) != RV_EXC_NONE) {
+        return 0u;
+    }
+#endif
+    if (emu_bus_fetch16(t->bus, pa, &v) != EMU_FAULT_NONE) {
+        return 0u;
+    }
+    return v;
+}
+
+/* One instruction the hart ran in translated code, opened; its length. */
+static uint32_t walk_one(rv_trace_t *t, uint32_t pc)
+{
+    const uint16_t lo = walk_fetch16(t, pc);
+    const uint16_t hi = is_32(lo) ? walk_fetch16(t, pc + 2u) : 0u;
+
+    open_insn(t, pc, lo, hi);
+    t->walked++;
+    return is_32(lo) ? 4u : 2u;
+}
+
+/* The longest straight line a walk believes, in bytes. */
+#define WALK_MAX_BYTES 0x40000u
+
+/*
+ * Every instruction from where the hart was up to `until`, not that one:
+ * a straight line, since every transfer in translated code reports, so
+ * forwards. A walk that would go backwards or further than that, or
+ * that steps over `until`, has lost its place: it says so (`lost`) and
+ * makes no rows it cannot vouch for, and the next report starts afresh.
+ */
+static void catch_up(rv_trace_t *t, uint32_t until)
+{
+    if (!t->walk) {
+        return;
+    }
+    uint32_t pc = t->walk_pc;
+
+    if (until - pc > WALK_MAX_BYTES) {
+        t->lost++;
+        return;
+    }
+    while ((int32_t)(until - pc) > 0) {
+        pc += walk_one(t, pc);
+    }
+    if (pc != until) {
+        t->lost++;
+    }
+}
+
+/*
+ * A conditional branch's offset: B-type, or c.beqz's and c.bnez's CB
+ * form, offset[8|4:3] in bits 12|11:10 and offset[7:6|2:1|5] in bits
+ * 6:5|4:3|2. Decoded here, not by rv_decode_expand_c: a second caller
+ * of the expansion the interpreter's loop inlines made LTO put part of
+ * it out of the loop, in flash -- RV32 CoreMark interpreted 14.8% slower
+ * on the F746.
+ */
+static uint32_t branch_offset(uint16_t lo, uint16_t hi)
+{
+    if (is_32(lo)) {
+        return (uint32_t)rv_imm_b((uint32_t)lo | ((uint32_t)hi << 16));
+    }
+    const uint32_t c = lo;
+    const uint32_t off = (((c >> 12) & 1u) << 8) | (((c >> 10) & 3u) << 3) |
+                         (((c >> 5) & 3u) << 6) | (((c >> 3) & 3u) << 1) |
+                         (((c >> 2) & 1u) << 5);
+
+    return (uint32_t)((int32_t)(off << 23) >> 23);
+}
+
 /* Out of line and cold: the interpreter's loop is in ITCM, and LTO had
  * inlined this into it -- the F746's default build 88 bytes past. */
 EMU_COLD_NOINLINE void rv_trace_fetch(struct rv_hart *h, uint32_t pc, uint32_t fpc)
 {
     rv_trace_t *const t = g_trace;
+    uint16_t lo = 0u;
+    uint16_t hi = 0u;
 
     (void)h;
-    if (t->open) {
-        retire(t, pc);
+    catch_up(t, pc); /* what translated code ran before it */
+    t->walk = false; /* the interpreter has the hart */
+    (void)emu_bus_fetch16(t->bus, fpc, &lo);
+    if (is_32(lo)) {
+        (void)emu_bus_fetch16(t->bus, fpc + 2u, &hi);
     }
-    t->insn_lo = 0u;
-    t->insn_hi = 0u;
-    (void)emu_bus_fetch16(t->bus, fpc, &t->insn_lo);
-    if (is_32(t->insn_lo)) {
-        (void)emu_bus_fetch16(t->bus, fpc + 2u, &t->insn_hi);
+    open_insn(t, pc, lo, hi);
+}
+
+EMU_COLD_NOINLINE void rv_trace_jit(struct rv_hart *h, uint32_t pc, uint32_t v)
+{
+    rv_trace_t *const t = g_trace;
+
+    (void)h;
+    if (!t->tracing) {
+        return; /* stopped by a store earlier in the block reporting */
     }
-    memset(&t->row, 0, sizeof(t->row));
-    t->row.iaddr = pc;
-    t->row.priv = t->hart->priv;
-    t->row.ilastsize = is_32(t->insn_lo) ? 1u : 0u;
-    t->open = true;
+    if (!t->walk) {
+        t->lost++; /* cannot happen: the hold */
+        t->walk = true;
+        t->walk_pc = pc;
+    }
+    catch_up(t, pc);
+
+    const uint32_t len = walk_one(t, pc);
+
+    t->reports++;
+    if (kind(t->insn_lo, t->insn_hi) == K_BRANCH) {
+        t->walk_pc = pc + ((v != 0u) ? branch_offset(t->insn_lo, t->insn_hi) : len);
+    } else {
+        t->walk_pc = v; /* jal's target, or jalr's */
+    }
+}
+
+EMU_COLD_NOINLINE void rv_trace_resume(struct rv_hart *h)
+{
+    rv_trace_t *const t = g_trace;
+
+    if (!t->tracing) {
+        return;
+    }
+    t->walk = true;
+    t->walk_pc = h->pc;
+    if ((h->etrace & RV_ETRACE_HOLD) != 0u && !stand_aside()) {
+        h->etrace = (uint8_t)(h->etrace & ~RV_ETRACE_HOLD);
+        rv_hart_refresh_fetch_guard(h);
+    }
 }
 
 EMU_COLD_NOINLINE void rv_trace_trap(struct rv_hart *h, uint32_t cause, uint32_t tval,
@@ -557,6 +758,22 @@ EMU_COLD_NOINLINE void rv_trace_trap(struct rv_hart *h, uint32_t cause, uint32_t
     const bool interrupt = (cause & RV_CAUSE_INTERRUPT) != 0u;
     rv_trace_row_t r;
 
+    if (t->walk) {
+        /*
+         * From translated code, or between blocks: the instructions up
+         * to it, and an exception's own, opened as the interpreter's
+         * fetch would have -- where the fetch is what failed, the
+         * halfwords read 0, as they do there.
+         */
+        catch_up(t, epc);
+        if (!interrupt) {
+            (void)walk_one(t, epc);
+            t->walk_exc++;
+        } else {
+            t->walk_irq++;
+        }
+        t->walk = false;
+    }
     if (!interrupt && t->open && t->row.iaddr == epc) {
         /* The instruction raised it: ecall and ebreak count as retired,
          * as the reference flow has them. */
@@ -603,10 +820,29 @@ static void te_set(rv_trace_t *t, uint32_t v)
         }
         start(t);
     } else if (was && !te_tracing(t)) {
+        if (t->walk) {
+            /* Stopped from translated code: up to the store that stopped
+             * it, opened -- and, as from the interpreter, never retired. */
+            catch_up(t, t->hart->pc);
+            (void)walk_one(t, t->hart->pc);
+            t->walk_stop++;
+        }
         stop(t);
     }
-    t->hart->etrace_on = t->tracing;
+
+    uint8_t e = 0u;
+
+    if (t->tracing) {
+        /* Held from the start, until the interpreter has said where the
+         * hart is (rv_trace_resume). */
+        e = (uint8_t)(RV_ETRACE_ON |
+                      (was ? (t->hart->etrace & RV_ETRACE_HOLD) : RV_ETRACE_HOLD));
+    }
+    t->hart->etrace = e;
     rv_hart_refresh_fetch_guard(t->hart);
+#if EMU_HAVE_JIT
+    t->hart->jit_ctx = rv_jit_ctx_key(t->hart);
+#endif
 }
 
 static emu_fault_t te_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)

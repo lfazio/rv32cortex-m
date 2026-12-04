@@ -381,6 +381,9 @@ add_guest_image(hello    SOURCES start.S hello.c)
 # objdump's text and knows no Zba's sh2add, nor the other B forms.
 add_guest_image(etrace   SOURCES start.S etrace.c
                 FLAGS -march=rv32imac_zicsr -mabi=ilp32)
+# The same, traced for 1.9M instructions: what tracing costs a backend.
+add_guest_image(etrace-long SOURCES start.S etrace.c
+                FLAGS -march=rv32imac_zicsr -mabi=ilp32 -DETRACE_N=40000)
 
 # The test finisher, three ways: what a supervisor payload powers off
 # through, and what a bare guest can stop with too.

@@ -168,12 +168,15 @@ endif()
 #
 # E-Trace (docs/trace.md). The etrace guest drives the Trace Control
 # Interface and checks its own traps (exit 0); on both backends, since
-# tracing holds the JIT off and turning it on from translated code is a
-# path of its own. Then the encoder against the specification's reference
-# flow -- the same packets from the same rows, the reference decoder
-# recovering every retired instruction -- **skipped, not passed, when the
-# reference flow is not there** (scripts/fetch-etrace-ref.sh), as the
-# probes are without Sail and Spike.
+# under the JIT translated code reports its transfers and the encoder
+# walks the image (stage 2). Then the encoder against the specification's
+# reference flow -- the same packets from the same rows, the reference
+# decoder recovering every retired instruction -- and under the JIT the
+# two stages against each other, the walked rows and the sink the same as
+# with the interpreter feeding the encoder, the walks shown to have met
+# an exception, an interrupt and a stop in translated code: **skipped, not
+# passed, when the reference flow is not there**
+# (scripts/fetch-etrace-ref.sh), as the probes are without Sail and Spike.
 #
 if(EMU_GUEST_ARCH_RV32 AND TARGET emu-host AND TARGET guest-etrace)
     foreach(_j "" "--jit")
@@ -189,7 +192,7 @@ if(EMU_GUEST_ARCH_RV32 AND TARGET emu-host AND TARGET guest-etrace)
                          "${CMAKE_BINARY_DIR}/guest/etrace.bin")
         set_tests_properties(${_n} PROPERTIES
             LABELS fast
-            PASS_REGULAR_EXPRESSION "traps=00000004 irqs=00000001.*ETRACE-END.*exit=0 ")
+            PASS_REGULAR_EXPRESSION "traps=00000005 irqs=00000002.*ETRACE-END.*exit=0 ")
     endforeach()
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_FOUND)
@@ -204,6 +207,20 @@ if(EMU_GUEST_ARCH_RV32 AND TARGET emu-host AND TARGET guest-etrace)
             LABELS "fast;oracle"
             SKIP_RETURN_CODE 2
             PASS_REGULAR_EXPRESSION "ETRACE-CHECK PASS")
+        if(EMU_JIT)
+            add_test(NAME etrace-reference-jit
+                     COMMAND ${Python3_EXECUTABLE}
+                             ${CMAKE_SOURCE_DIR}/tests/trace/etrace_check.py
+                             --emu $<TARGET_FILE:emu-host> --jit
+                             --elf "${CMAKE_BINARY_DIR}/guest/etrace.elf"
+                             --bin "${CMAKE_BINARY_DIR}/guest/etrace.bin"
+                             --out "${CMAKE_BINARY_DIR}/etrace-check-jit")
+            set_tests_properties(etrace-reference-jit PROPERTIES
+                LABELS "fast;oracle"
+                SKIP_RETURN_CODE 2
+                PASS_REGULAR_EXPRESSION
+                    "ended by [1-9][0-9]* exceptions, [1-9][0-9]* interrupts, [1-9][0-9]* stop.*ETRACE-CHECK PASS")
+        endif()
     endif()
 endif()
 

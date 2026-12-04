@@ -220,16 +220,27 @@ From the last measurements in [linux.md](linux.md).
 - [ ] Implement the Risc-V trace peripheral, and the trace buffer in the
       JIT. The trace peripheral should be able to capture the execution
       of a guest program, including the instructions executed, the value
-      of registers, and any memory accesses. Stage 1 is done
-      ([trace.md](trace.md#stage-1-what-it-does-and-how-it-was-checked)):
-      E-Trace instruction trace through the Trace Control Interface and a
-      RAM sink, fed by the interpreter with the JIT standing aside, held
-      to the specification's reference flow. Left: stage 2, the trace
-      buffer in the JIT (blocks recording their exits, the encoder walking
-      the image from them, against stage 1's packets); stage 3, data
-      trace (E-Trace chapter 8); a source ID and a funnel for more than
-      one hart; and the 0.24-0.35% the untraced RV32 CoreMark pays on the
-      F746 for the hook's place in ITCM.
+      of registers, and any memory accesses. Stages 1 and 2 are done
+      ([trace.md](trace.md#stage-2-translated-code-reporting)): E-Trace
+      instruction trace through the Trace Control Interface and a RAM
+      sink, held to the specification's reference flow, fed by the
+      interpreter or by translated code reporting its transfers. Left:
+      the Debug specification's trace actions -- Sdtrig `action` 2, 3 and
+      4 (trace on, off, notify) with `trTeInstTrigEnable`, TCI 6.2.1; the
+      triggers take action 0 alone today -- and the support packet in
+      chapter 13's form, which the reference decoder does not read;
+      the encoder's own cost -- under stage 2 it is about 90% of a
+      traced run's host instructions (`encode` 27%, the walk 20%), and
+      stage 2 only 1.23x fewer than stage 1 (callgrind); on the F746 a
+      traced instruction costs 362 cycles under the JIT and 445
+      interpreted: a cheap exit from `encode`
+      for a row that cannot send a packet, a ring for the pipeline
+      ([trace.md](trace.md#stage-2-translated-code-reporting)); stage 3,
+      data trace (E-Trace chapter 8); a source ID and a funnel for more
+      than one hart; and the 0.24-0.35% the untraced RV32 CoreMark pays
+      on the F746 for the hook's place in ITCM. No Debug
+      Module (Sdext, DMI, system bus access): a debugger reaches the TCI
+      through the gdb stub's memory accesses.
 - [ ] **The vector extension past Zve32f**: Zve64x/f/d, then V and its
       `misa` bit ([frontend/rv32-vector.md](frontend/rv32-vector.md)); the
       UDB and Sail configurations wait for an arch-test pin with vector

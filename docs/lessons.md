@@ -5661,6 +5661,59 @@ session, and every one of them recurred:
   extension, and a timer interrupt cannot fall in a trace shorter than
   one of the host's run slices.
 
+- **A trap a guest takes with `ecall` or an illegal CSR is the
+  interpreter's.** E-Trace's stage 2 walks the image between the
+  reports translated code makes, and a trap ends a walk; the stage-1
+  guest's four traps were two ecalls, an illegal CSR access and the
+  U-mode ecall, all SYSTEM instructions the translator declines, and
+  its interrupt was raised in an `if` that ran once and was never
+  translated. The new summary line said so on the first run: under the
+  JIT, walks ended by 0 exceptions. A load at an address nothing
+  answers, on one iteration of a hot loop, faults in the middle of a
+  block; that is `etrace.c`'s `work2`. **To test a trap inside
+  translated code, fault an ordinary instruction in a loop, and count
+  where it was taken.**
+
+- **An interrupt a block's store raises is taken at the block's end;
+  the interpreter takes it at the next instruction.** Both are
+  permitted, and they make two different runs, so a test comparing a
+  JIT's trace with the interpreter's must put them at one place:
+  `work2` follows the MSIP store with a CSR read the translator
+  declines, in the same `asm` so the compiler puts nothing between
+  them, and both take the interrupt at the read. And a state change a
+  store makes inside a block -- tracing turned on -- reaches the
+  dispatcher only when control does: the block and its chains run on
+  as built, which is why tracing starts with a hold until the
+  interpreter has said where the hart is.
+
+- **A pure function a guest calls twice with one argument is called
+  once.** Two of stage 2's mutants survived: dropping tracing from the
+  JIT's context, because `to_user`'s PMP writes flush every block, so
+  nothing built untraced was still there when traced code ran; and
+  dropping the hold, because a CSR instruction, always interpreted,
+  followed the start. A `spin()` run before tracing and again while
+  tracing, with no PMP write between, was to catch the first -- and the
+  rows went from 7,997 to 7,998 where 1,800 were due: GCC saw a pure
+  function called with one constant and kept the first call's result.
+  Its count is a volatile read now, and the mutant is caught. **When a
+  row count does not move by what the change should add, the code did
+  not run; read the disassembly for the call.**
+
+- **A helper that decodes for a cold path must not call the hot path's
+  decoder.** Stage 2's walk took a compressed branch's offset from
+  `rv_decode_expand_c`, which the interpreter's loop inlines; with a
+  second caller LTO kept `expand_q0` -- `c.lw`, `c.sw`, `c.addi4spn` --
+  out of the loop, in flash behind a veneer, inlined `rv_csr_write` and
+  `rv_hart_amocas_d` into ITCM instead, and RV32 CoreMark interpreted
+  was 14.8% slower on the F746 at both layouts, the JIT unmoved. `nm`
+  showed `interp_run` 2,672 bytes larger and two veneers gone. Marking
+  the two rare functions `EMU_NOINLINE` brought `interp_run` within 198
+  bytes and left `expand_q0` out; decoding the CB offset in place, held
+  to the expansion over all 4,096 `c.beqz` and `c.bnez` encodings, gave
+  back the same 9,528 bytes and the same ITCM, and the out-of-line marks
+  came off again. The rule was already here; the instance is that the
+  new caller was in a file the loop never reaches.
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status
