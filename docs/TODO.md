@@ -227,16 +227,16 @@ From the last measurements in [linux.md](linux.md).
       interpreter or by translated code reporting its transfers. Left:
       the Debug specification's trace actions -- Sdtrig `action` 2, 3 and
       4 (trace on, off, notify) with `trTeInstTrigEnable`, TCI 6.2.1; the
-      triggers take action 0 alone today -- and the support packet in
-      chapter 13's form, which the reference decoder does not read;
-      the encoder's own cost -- under stage 2 it is about 90% of a
-      traced run's host instructions (`encode` 27%, the walk 20%), and
-      stage 2 only 1.23x fewer than stage 1 (callgrind); on the F746 a
-      traced instruction costs 362 cycles under the JIT and 445
-      interpreted: a cheap exit from `encode`
-      for a row that cannot send a packet, a ring for the pipeline
-      ([trace.md](trace.md#stage-2-translated-code-reporting)); stage 3,
-      data trace (E-Trace chapter 8); a source ID and a funnel for more
+      triggers take action 0 alone today; which `trTeImpl` values say
+      protocol 2.1 -- chapter 2 has 0.0 for 2.0.x and chapter 13 ties
+      2.1 to the Standard Support Packet without saying, so
+      `RV32_ETRACE_STD_SUPPORT` reads it as 0.1
+      ([trace.md](trace.md#the-standard-support-packet)); what tracing
+      still costs -- an interpreted run's is now mostly the
+      interpreter's own guarded path (`fetch_check`, the compressed
+      expansion it repeats), a translated run's about 130 host
+      instructions a walked row ([trace.md](trace.md#what-the-encoder-costs));
+      stage 3, data trace (E-Trace chapter 8); a source ID and a funnel for more
       than one hart; and the 0.24-0.35% the untraced RV32 CoreMark pays
       on the F746 for the hook's place in ITCM. No Debug
       Module (Sdext, DMI, system bus access): a debugger reaches the TCI

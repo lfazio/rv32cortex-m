@@ -17,7 +17,10 @@
  * **The packet layouts are the reference flow's**: format 1 and 2 with
  * irdepth -- zero bits wide here, so the same as chapter 14's irets --
  * and chapter 7's support packet, which chapter 13 deprecates; the
- * reference decoder reads these and no other. Framed by one header byte,
+ * reference decoder reads these and no other. With
+ * RV32_ETRACE_STD_SUPPORT the support packet is chapter 13's Standard
+ * Support Packet instead, and trTeImpl says protocol 2.1, which the
+ * chapter ties to it both ways (std_support). Framed by one header byte,
  * the payload's length in bytes, flow 0 and no extension (no timestamp),
  * no source ID (one encoder, trTeSrcBits 0); the payload sign-compressed
  * and sent least significant byte first.
@@ -87,6 +90,37 @@ enum { S_START = 0, S_TRAP = 1, S_SUPPORT = 3 };
 #define TE_WRITABLE (TE_ACTIVE | TE_ENABLE | TE_INST_TRACING | TE_SYNC_MAX)
 /* trTeImpl: version 1.0, a trace encoder, E-Trace protocol 0.0 */
 #define TE_IMPL 0x00000101u
+#define TE_PROTOCOL_MINOR_SHIFT 20u
+
+#ifndef RV_ETRACE_STD_SUPPORT
+#define RV_ETRACE_STD_SUPPORT 0
+#endif
+
+/*
+ * Chapter 13's Standard Support Packet, or chapter 7's support packet.
+ * Chapter 13: "if this extension is implemented, the protocol version
+ * must be 2.1 or higher; if the protocol version is 2.1 or higher, this
+ * extension must be implemented". How 2.1 reads in trTeImpl neither
+ * document says -- chapter 2 still has trTeProtocolMajor 0 and Minor 0
+ * for "this version (2.0.x)" -- so 2.1 is read as Minor 1, the 2.0.x
+ * numbering carried on. A host build takes EMU_ETRACE_STD_SUPPORT=0 or 1
+ * from the environment over the build's choice, so one runner tests both.
+ */
+static bool std_support(void)
+{
+#if EMU_ETRACE_LOG
+    static int set = -1;
+
+    if (set < 0) {
+        const char *const e = getenv("EMU_ETRACE_STD_SUPPORT");
+
+        set = (e != NULL) ? (e[0] == '1') : RV_ETRACE_STD_SUPPORT;
+    }
+    return set != 0;
+#else
+    return RV_ETRACE_STD_SUPPORT != 0;
+#endif
+}
 
 /* trRamControl */
 #define RAM_ACTIVE (1u << 0)
@@ -157,47 +191,58 @@ typedef struct {
     uint32_t n;
 } bits_t;
 
-/* Append the low `n` bits of v: fields go least significant first. */
+/*
+ * Append the low `n` bits of v (n at most 32): fields go least
+ * significant first. The longest packet, a trap's sync, is 77 bits.
+ */
 static void put(bits_t *b, uint64_t v, uint32_t n)
 {
-    for (uint32_t i = 0u; i < n; i++, b->n++) {
-        if (((v >> i) & 1u) != 0u) {
-            b->w[b->n >> 6] |= 1ull << (b->n & 63u);
-        }
-    }
-}
+    const uint32_t at = b->n & 63u;
+    const uint32_t w = b->n >> 6;
 
-static uint32_t bit(const bits_t *b, uint32_t i)
-{
-    return (uint32_t)((b->w[i >> 6] >> (i & 63u)) & 1u);
+    v &= (1ull << n) - 1u;
+    b->w[w] |= v << at;
+    if (at + n > 64u) {
+        b->w[w + 1u] |= v >> (64u - at);
+    }
+    b->n += n;
 }
 
 /*
  * Sign-based compression (chapter 7): the run of bits equal to the most
  * significant is cut to one, and the payload sign-extended to whole
  * bytes. Then the header byte and the payload, least significant first.
+ *
+ * With the payload sign-extended from its last bit, what is kept is
+ * every bit up to the highest that differs from the sign, and one sign
+ * bit above it; the bytes sent are the extended value's.
  */
 static void emit(rv_trace_t *t, const bits_t *b)
 {
-    const uint32_t msb = bit(b, b->n - 1u);
-    uint32_t run = 1u;
+    const uint32_t n = b->n;
+    uint64_t lo = b->w[0];
+    uint64_t hi = b->w[1];
+    const uint64_t msb = (n <= 64u) ? (lo >> (n - 1u)) & 1u : (hi >> (n - 65u)) & 1u;
+    const uint64_t s = 0u - msb;
 
-    while (run < b->n && bit(b, b->n - 1u - run) == msb) {
-        run++;
+    if (n < 64u) {
+        lo |= s << n;
+        hi = s;
+    } else if (n == 64u) {
+        hi = s;
+    } else {
+        hi |= s << (n - 64u);
     }
-    const uint32_t keep = b->n - run + 1u;
+    const uint64_t dlo = lo ^ s;
+    const uint64_t dhi = hi ^ s;
+    const uint32_t keep = (dhi != 0u)   ? 64u + 65u - (uint32_t)__builtin_clzll(dhi)
+                          : (dlo != 0u) ? 65u - (uint32_t)__builtin_clzll(dlo)
+                                        : 1u;
     const uint32_t bytes = (keep + 7u) / 8u;
 
     ram_byte(t, (uint8_t)bytes); /* flow 0, extend 0 */
     for (uint32_t i = 0u; i < bytes; i++) {
-        uint8_t v = 0u;
-
-        for (uint32_t k = 0u; k < 8u; k++) {
-            const uint32_t at = 8u * i + k;
-
-            v |= (uint8_t)(((at < keep) ? bit(b, at) : msb) << k);
-        }
-        ram_byte(t, v);
+        ram_byte(t, (uint8_t)((i < 8u) ? lo >> (8u * i) : hi >> (8u * (i - 8u))));
     }
     t->packets++;
 }
@@ -232,12 +277,40 @@ static void support(rv_trace_t *t, bool ienable, uint32_t qual)
     put(&b, F_SYNC, 2u);
     put(&b, S_SUPPORT, 2u);
     put(&b, ienable ? 1u : 0u, 1u);
-    put(&b, 0u, 1u);    /* encoder_mode: branch trace */
-    put(&b, qual, 2u);  /* qual_status */
-    put(&b, 0u, OPT_BITS);
-    put(&b, 0u, 1u);    /* denable */
-    put(&b, 0u, 1u);    /* dloss */
-    put(&b, 0u, 4u);    /* doptions */
+    if (!std_support()) {
+        put(&b, 0u, 1u);   /* encoder_mode: branch trace */
+        put(&b, qual, 2u); /* qual_status */
+        put(&b, 0u, OPT_BITS);
+        put(&b, 0u, 1u); /* denable */
+        put(&b, 0u, 1u); /* dloss */
+        put(&b, 0u, 4u); /* doptions */
+    } else {
+        /* Chapter 13's table, field by field: no optional mode, no
+         * timestamp, no return stack, predictor or cache, no data trace. */
+        put(&b, 0u, 2u);   /* encoder_mode: branch trace */
+        put(&b, qual, 2u); /* qual_status */
+        put(&b, 0u, 1u);   /* sijump */
+        put(&b, 0u, 1u);   /* implicit_return */
+        put(&b, 0u, 1u);   /* branch_predictor */
+        put(&b, 0u, 1u);   /* jump_target_cache */
+        put(&b, 0u, 1u);   /* implicit_except */
+        put(&b, 0u, 1u);   /* full_iaddress */
+        put(&b, 0u, 1u);   /* resync_disabled: trTeInstSyncMode is 1 */
+        put(&b, 0u, 1u);   /* iret_ext: irdepth, zero bits wide */
+        put(&b, 0u, 3u);   /* time_width */
+        put(&b, 0u, 2u);   /* f0s_width */
+        put(&b, 0u, 3u);   /* return_stack_size */
+        put(&b, 0u, 4u);   /* call_counter_size */
+        put(&b, 0u, 3u);   /* bpred_size */
+        put(&b, 0u, 3u);   /* cache_size */
+        put(&b, 0u, 1u);   /* denable */
+        put(&b, 0u, 1u);   /* dloss */
+        put(&b, 0u, 1u);   /* mmacas_ext */
+        put(&b, 0u, 1u);   /* noaddr */
+        put(&b, 0u, 1u);   /* nodata */
+        put(&b, 0u, 1u);   /* full_daddress */
+        put(&b, 0u, 1u);   /* full_data */
+    }
     emit(t, &b);
     sent(t);
 }
@@ -326,20 +399,79 @@ static bool is_updiscon(const rv_trace_row_t *r)
     return r->itype == IT_UJ; /* with itype_width_p 3, the one there is */
 }
 
-static void encode(rv_trace_t *t)
-{
-    const rv_trace_row_t *const prev = &t->pipe[0];
-    const rv_trace_row_t *const cur = &t->pipe[1];
-    const rv_trace_row_t *const next = &t->pipe[2];
+/*
+ * A row's class, a byte: its privilege, and what its itype is to the
+ * tests below -- an exception or interrupt, an uninferable jump, a
+ * branch taken or not -- and whether it is qualified. The classes of the
+ * previous, current and next rows are kept together in `win`, a byte
+ * each, the next lowest, shifted in as each row is pushed.
+ */
+#define CLS_PRIV 0x03u
+#define CLS_EXC 0x04u
+#define CLS_UJ 0x08u
+#define CLS_Q 0x10u
+#define CLS_NT 0x20u
+#define CLS_TK 0x40u
+#define CLS_BR (CLS_NT | CLS_TK)
 
-    if (!cur->qualified) {
-        return;
-    }
-    if (cur->itype == IT_NT || cur->itype == IT_TK) {
-        if (cur->itype == IT_NT) {
+static const uint8_t k_cls[8] = {
+    [IT_EXC] = CLS_EXC, [IT_INT] = CLS_EXC, [IT_NT] = CLS_NT,
+    [IT_TK] = CLS_TK,   [IT_UJ] = CLS_UJ,
+};
+
+/*
+ * What `win` must hold for a row to send nothing, but the privilege: the
+ * previous row qualified, no exception, no uninferable jump; the current
+ * and the next qualified, no exception. Branches anywhere, and jumps in
+ * the current and next, are masked out.
+ */
+#define WIN_QUIET_MASK \
+    (0xFFFFFFu & ~((CLS_BR << 16) | ((CLS_UJ | CLS_BR) << 8) | (CLS_UJ | CLS_BR)))
+
+static void encode_slow(rv_trace_t *t);
+
+/*
+ * The row just pushed is the next; the one before it is encoded.
+ *
+ * Nearly every row sends nothing: the window holds one privilege and none
+ * of the classes encode_slow acts on, resync is not due, the branch map
+ * is not full. Each is one of encode_slow's tests negated -- the count
+ * cannot stand at MAX_BRANCHES here, since reaching it sends, but is
+ * asked anyway -- and such a row changes nothing but the branch map.
+ * `trap_reported` is read only after an exception's row, which is never
+ * quiet. `updiscon` is read only by stop, after its last encode, and is
+ * false whenever a row is quiet: the row after one that set it is an
+ * exception, at another privilege, or follows the packet that made
+ * resync overdue, and so is never quiet itself.
+ */
+static inline void encode(rv_trace_t *t)
+{
+    const uint32_t w = t->win;
+    const uint32_t cur = (w >> 8) & 0xFFu;
+
+    if ((cur & CLS_BR) != 0u) {
+        if ((cur & CLS_NT) != 0u) {
             t->branch_map |= 1u << t->branches;
         }
         t->branches++;
+    }
+    if (EMU_LIKELY((w & WIN_QUIET_MASK) == (CLS_Q | (cur & CLS_PRIV)) * 0x010101u &&
+                   t->resync_count < t->resync_max && t->branches != MAX_BRANCHES)) {
+        return;
+    }
+    encode_slow(t);
+}
+
+/* The reference encoder's decisions, for a row that may send. */
+static EMU_NOINLINE void encode_slow(rv_trace_t *t)
+{
+    const uint32_t k = t->rows - 1u;
+    const rv_trace_row_t *const prev = &t->pipe[(k - 2u) & 3u];
+    const rv_trace_row_t *const cur = &t->pipe[(k - 1u) & 3u];
+    const rv_trace_row_t *const next = &t->pipe[k & 3u];
+
+    if (!cur->qualified) {
+        return;
     }
 
     const bool prev_updiscon = is_updiscon(prev);
@@ -443,15 +575,32 @@ static void rhti_log(const rv_trace_row_t *r)
 }
 #endif
 
-static void push(rv_trace_t *t, const rv_trace_row_t *r)
+/* The row being written: the next in the ring, which no encode reads. */
+static inline rv_trace_row_t *row_open(rv_trace_t *t)
 {
+    return &t->pipe[t->rows & 3u];
+}
+
+static inline rv_trace_row_t *row_new(rv_trace_t *t, uint32_t iaddr)
+{
+    rv_trace_row_t *const r = row_open(t);
+
+    memset(r, 0, sizeof(*r));
+    r->iaddr = iaddr;
+    r->priv = t->hart->priv;
+    return r;
+}
+
+/* The open row goes into the pipeline, and the one before it is encoded. */
+static inline void push(rv_trace_t *t)
+{
+    rv_trace_row_t *const r = row_open(t);
+
 #if EMU_ETRACE_LOG
     rhti_log(r);
 #endif
-    t->pipe[0] = t->pipe[1];
-    t->pipe[1] = t->pipe[2];
-    t->pipe[2] = *r;
-    t->pipe[2].qualified = true;
+    r->qualified = true;
+    t->win = (t->win << 8) | CLS_Q | (r->priv & CLS_PRIV) | k_cls[r->itype & 7u];
     if (++t->rows != 1u) {
         encode(t);
     }
@@ -471,6 +620,7 @@ static void start(rv_trace_t *t)
     t->walk_stop = 0u;
     memset(t->pipe, 0, sizeof(t->pipe)); /* unqualified */
     t->rows = 0u;
+    t->win = 0u; /* the rows before the first: unqualified */
     t->branches = 0u;
     t->branch_map = 0u;
     t->resync_count = 0u;
@@ -486,10 +636,13 @@ static void start(rv_trace_t *t)
 static void stop(rv_trace_t *t)
 {
     if (t->rows != 0u) {
-        t->pipe[0] = t->pipe[1];
-        t->pipe[1] = t->pipe[2];
+        /* The last row pushed once more, as the next, encoded, and the
+         * current's address sent: the reference encoder's close(). */
+        t->pipe[t->rows & 3u] = t->pipe[(t->rows - 1u) & 3u];
+        t->win = (t->win << 8) | (t->win & 0xFFu);
+        t->rows++;
         encode(t);
-        branch_packet(t, &t->pipe[1], true, t->updiscon);
+        branch_packet(t, &t->pipe[(t->rows - 2u) & 3u], true, t->updiscon);
     }
     t->tracing = false;
     t->open = false;
@@ -533,7 +686,7 @@ static bool stand_aside(void)
 #endif
 }
 
-static bool is_32(uint16_t lo)
+static inline bool is_32(uint16_t lo)
 {
     return (lo & 3u) == 3u;
 }
@@ -541,7 +694,7 @@ static bool is_32(uint16_t lo)
 /* The instruction's own type, before its outcome is known. */
 enum { K_PLAIN, K_BRANCH, K_UJ, K_ECALL };
 
-static uint32_t kind(uint16_t lo, uint16_t hi)
+static inline uint32_t kind(uint16_t lo, uint16_t hi)
 {
     if (is_32(lo)) {
         const uint32_t w = (uint32_t)lo | ((uint32_t)hi << 16);
@@ -576,33 +729,33 @@ static uint32_t kind(uint16_t lo, uint16_t hi)
 }
 
 /* The open instruction retired, and the next one is at `next`. */
-static void retire(rv_trace_t *t, uint32_t next)
+static inline void retire(rv_trace_t *t, uint32_t next)
 {
-    rv_trace_row_t r = t->row;
-    const uint32_t k = kind(t->insn_lo, t->insn_hi);
-    const uint32_t len = is_32(t->insn_lo) ? 4u : 2u;
+    rv_trace_row_t *const r = row_open(t);
+    const uint32_t k = t->kind;
+    const uint32_t len = (r->ilastsize != 0u) ? 4u : 2u;
 
-    r.iretire = 1u;
-    r.itype = (k == K_BRANCH) ? ((next != r.iaddr + len) ? IT_TK : IT_NT)
-              : (k == K_UJ)   ? IT_UJ
-                              : IT_NONE;
+    r->iretire = 1u;
+    r->itype = (k == K_BRANCH) ? ((next != r->iaddr + len) ? IT_TK : IT_NT)
+               : (k == K_UJ)   ? IT_UJ
+                               : IT_NONE;
     t->open = false;
-    push(t, &r);
+    push(t);
 }
 
 /* The instruction at `pc`, of halfwords `lo` and `hi`, fetched: the one
  * open before it retires with this as its successor. */
-static void open_insn(rv_trace_t *t, uint32_t pc, uint16_t lo, uint16_t hi)
+static inline void open_insn(rv_trace_t *t, uint32_t pc, uint16_t lo, uint16_t hi)
 {
     if (t->open) {
         retire(t, pc);
     }
+    const bool w = is_32(lo);
+
     t->insn_lo = lo;
-    t->insn_hi = is_32(lo) ? hi : 0u;
-    memset(&t->row, 0, sizeof(t->row));
-    t->row.iaddr = pc;
-    t->row.priv = t->hart->priv;
-    t->row.ilastsize = is_32(lo) ? 1u : 0u;
+    t->insn_hi = w ? hi : 0u;
+    t->kind = (uint8_t)kind(lo, t->insn_hi);
+    row_new(t, pc)->ilastsize = w ? 1u : 0u;
     t->open = true;
 }
 
@@ -613,7 +766,7 @@ static void open_insn(rv_trace_t *t, uint32_t pc, uint16_t lo, uint16_t hi)
  * declines, so the interpreter's fetch has ended the walk before it. 0
  * where nothing answers, as the interpreter's fetch leaves it.
  */
-static uint16_t walk_fetch16(rv_trace_t *t, uint32_t va)
+static inline uint16_t walk_fetch16(rv_trace_t *t, uint32_t va)
 {
     uint32_t pa = va;
     uint16_t v = 0u;
@@ -631,7 +784,7 @@ static uint16_t walk_fetch16(rv_trace_t *t, uint32_t va)
 }
 
 /* One instruction the hart ran in translated code, opened; its length. */
-static uint32_t walk_one(rv_trace_t *t, uint32_t pc)
+static inline uint32_t walk_one(rv_trace_t *t, uint32_t pc)
 {
     const uint16_t lo = walk_fetch16(t, pc);
     const uint16_t hi = is_32(lo) ? walk_fetch16(t, pc + 2u) : 0u;
@@ -651,7 +804,7 @@ static uint32_t walk_one(rv_trace_t *t, uint32_t pc)
  * that steps over `until`, has lost its place: it says so (`lost`) and
  * makes no rows it cannot vouch for, and the next report starts afresh.
  */
-static void catch_up(rv_trace_t *t, uint32_t until)
+static EMU_HOT EMU_NOINLINE void catch_up(rv_trace_t *t, uint32_t until)
 {
     if (!t->walk) {
         return;
@@ -691,17 +844,23 @@ static uint32_t branch_offset(uint16_t lo, uint16_t hi)
     return (uint32_t)((int32_t)(off << 23) >> 23);
 }
 
-/* Out of line and cold: the interpreter's loop is in ITCM, and LTO had
- * inlined this into it -- the F746's default build 88 bytes past. */
-EMU_COLD_NOINLINE void rv_trace_fetch(struct rv_hart *h, uint32_t pc, uint32_t fpc)
+/*
+ * The entry points are cold, for their callers: the interpreter's loop is
+ * in ITCM, and LTO had inlined this one into it -- the F746's default
+ * build 88 bytes past. The work behind each is hot and its own: GCC
+ * optimises what only cold code reaches for size, and had inlined
+ * nothing of the row path -- every row a chain of calls, `encode` 72
+ * host instructions of it.
+ */
+static EMU_HOT EMU_NOINLINE void trace_fetch(rv_trace_t *t, uint32_t pc, uint32_t fpc)
 {
-    rv_trace_t *const t = g_trace;
     uint16_t lo = 0u;
     uint16_t hi = 0u;
 
-    (void)h;
-    catch_up(t, pc); /* what translated code ran before it */
-    t->walk = false; /* the interpreter has the hart */
+    if (t->walk) {
+        catch_up(t, pc); /* what translated code ran before it */
+        t->walk = false; /* the interpreter has the hart */
+    }
     (void)emu_bus_fetch16(t->bus, fpc, &lo);
     if (is_32(lo)) {
         (void)emu_bus_fetch16(t->bus, fpc + 2u, &hi);
@@ -709,11 +868,14 @@ EMU_COLD_NOINLINE void rv_trace_fetch(struct rv_hart *h, uint32_t pc, uint32_t f
     open_insn(t, pc, lo, hi);
 }
 
-EMU_COLD_NOINLINE void rv_trace_jit(struct rv_hart *h, uint32_t pc, uint32_t v)
+EMU_COLD_NOINLINE void rv_trace_fetch(struct rv_hart *h, uint32_t pc, uint32_t fpc)
 {
-    rv_trace_t *const t = g_trace;
-
     (void)h;
+    trace_fetch(g_trace, pc, fpc);
+}
+
+static EMU_HOT EMU_NOINLINE void trace_report(rv_trace_t *t, uint32_t pc, uint32_t v)
+{
     if (!t->tracing) {
         return; /* stopped by a store earlier in the block reporting */
     }
@@ -727,11 +889,17 @@ EMU_COLD_NOINLINE void rv_trace_jit(struct rv_hart *h, uint32_t pc, uint32_t v)
     const uint32_t len = walk_one(t, pc);
 
     t->reports++;
-    if (kind(t->insn_lo, t->insn_hi) == K_BRANCH) {
+    if (t->kind == K_BRANCH) {
         t->walk_pc = pc + ((v != 0u) ? branch_offset(t->insn_lo, t->insn_hi) : len);
     } else {
         t->walk_pc = v; /* jal's target, or jalr's */
     }
+}
+
+EMU_COLD_NOINLINE void rv_trace_jit(struct rv_hart *h, uint32_t pc, uint32_t v)
+{
+    (void)h;
+    trace_report(g_trace, pc, v);
 }
 
 EMU_COLD_NOINLINE void rv_trace_resume(struct rv_hart *h)
@@ -756,7 +924,7 @@ EMU_COLD_NOINLINE void rv_trace_trap(struct rv_hart *h, uint32_t cause, uint32_t
 
     (void)h;
     const bool interrupt = (cause & RV_CAUSE_INTERRUPT) != 0u;
-    rv_trace_row_t r;
+    rv_trace_row_t *r;
 
     if (t->walk) {
         /*
@@ -774,28 +942,26 @@ EMU_COLD_NOINLINE void rv_trace_trap(struct rv_hart *h, uint32_t cause, uint32_t
         }
         t->walk = false;
     }
-    if (!interrupt && t->open && t->row.iaddr == epc) {
+    if (!interrupt && t->open && row_open(t)->iaddr == epc) {
         /* The instruction raised it: ecall and ebreak count as retired,
          * as the reference flow has them. */
-        r = t->row;
-        r.itype = IT_EXC;
-        r.cause = (uint8_t)(cause & 31u);
-        r.tval = tval;
-        r.iretire = (kind(t->insn_lo, t->insn_hi) == K_ECALL) ? 1u : 0u;
+        r = row_open(t);
+        r->itype = IT_EXC;
+        r->cause = (uint8_t)(cause & 31u);
+        r->tval = tval;
+        r->iretire = (t->kind == K_ECALL) ? 1u : 0u;
         t->open = false;
-        push(t, &r);
+        push(t);
         return;
     }
     if (t->open) {
         retire(t, epc);
     }
-    memset(&r, 0, sizeof(r));
-    r.iaddr = epc;
-    r.priv = t->hart->priv;
-    r.itype = interrupt ? IT_INT : IT_EXC;
-    r.cause = (uint8_t)(cause & 31u);
-    r.tval = interrupt ? 0u : tval;
-    push(t, &r);
+    r = row_new(t, epc);
+    r->itype = interrupt ? IT_INT : IT_EXC;
+    r->cause = (uint8_t)(cause & 31u);
+    r->tval = interrupt ? 0u : tval;
+    push(t);
 }
 
 /* ------------------------------------------------------------------ */
@@ -857,7 +1023,7 @@ static emu_fault_t te_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out
         *out = t->te_control | TE_EMPTY | TE_INST_MODE | TE_SYNC_MODE;
         return EMU_FAULT_NONE;
     case 0x004u:
-        *out = TE_IMPL;
+        *out = TE_IMPL | (std_support() ? 1u << TE_PROTOCOL_MINOR_SHIFT : 0u);
         return EMU_FAULT_NONE;
     default:
         *out = 0u; /* trTeInstFeatures and the rest: nothing optional */

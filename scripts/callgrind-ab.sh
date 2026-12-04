@@ -27,6 +27,9 @@
 # code the moment it is rebuilt (CLAUDE.md).
 #
 # Rows are LABEL names from the table below; with none, all of them.
+# etrace-long.bin, the E-Trace guest traced for 1.9M instructions
+# (docs/trace.md), is not among the figures' guests: point GUESTS at
+# a host build's guest/ directory for its rows.
 # g4mh-coremark.bin is not built by the tree -- it needs CC-RH: build it
 # with scripts/g4mh-build-coremark.sh and copy it into GUESTS, or its
 # rows say the image is missing.
@@ -54,6 +57,8 @@ rv-cm-interp|coremark.bin
 rv-cm-jit|--jit coremark.bin
 rv-bench-jit|--jit bench.bin
 rv-isatest-jit|--jit isatest.bin
+rv-etrace-interp|etrace-long.bin
+rv-etrace-jit|--jit etrace-long.bin
 a7-dhry-interp|--frontend armv7m armv7m-dhrystone.bin
 a7-dhry-jit|--frontend armv7m --jit armv7m-dhrystone.bin
 a7-cm-interp|--frontend armv7m armv7m-coremark.bin

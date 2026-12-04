@@ -571,6 +571,14 @@ option(RV32_EXT_PMP "Physical memory protection" ON)
 option(RV32_MISALIGNED "Emulate misaligned load/store instead of trapping" ON)
 option(RV32_EXT_ZCB "Zcb compressed instructions" ON)
 #
+# E-Trace's support packet in chapter 13's form, the Standard Support
+# Packet, and trTeImpl saying protocol 2.1, which requires it (docs/trace.md).
+# OFF by default: chapter 7's form is the one the specification's
+# reference decoder reads. A host build also takes EMU_ETRACE_STD_SUPPORT
+# from the environment, for the tests.
+#
+option(RV32_ETRACE_STD_SUPPORT "E-Trace: the Standard Support Packet, protocol 2.1" OFF)
+#
 # The bit-manipulation set. Declared here and not only in rv_config.h,
 # because two places were reading them and only one of them existed:
 # rv32_frontend.c builds RV32_ISA_STRING from the C macros and got
@@ -993,6 +1001,7 @@ if(EMU_GUEST_ARCH_RV32)
         RV_EXT_ZBS=$<BOOL:${RV32_EXT_ZBS}>
         RV_EXT_PMP=$<BOOL:${RV32_EXT_PMP}>
         RV_MISALIGNED_OK=$<BOOL:${RV32_MISALIGNED}>
+        RV_ETRACE_STD_SUPPORT=$<BOOL:${RV32_ETRACE_STD_SUPPORT}>
         RV_EXT_SDTRIG=$<BOOL:${RV32_EXT_SDTRIG}>
         RV_FPU_SOFTFLOAT=1
         RV_EXT_M=$<BOOL:${RV32_EXT_M}>

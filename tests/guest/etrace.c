@@ -146,6 +146,12 @@ static void to_user(void)
                      "csrc  mstatus, t0\n\t" /* MPP = U */
                      "la    t0, etrace_user\n\t"
                      "csrw  mepc, t0\n\t"
+                     /* branches in the map at the mret: a privilege
+                      * change with branches to report (ppccd_br) */
+                     "li    t2, 3\n"
+                     "2:\n\t"
+                     "addi  t2, t2, -1\n\t"
+                     "bnez  t2, 2b\n\t"
                      "mret\n"
                      "1:\n\t"
                      :
@@ -284,6 +290,7 @@ static void traps(void)
 int main(void)
 {
     uint32_t impl;
+    uint32_t te_impl;
 
     __asm__ volatile("csrw mtvec, %0" : : "r"((uint32_t)&etrace_trap));
 
@@ -295,7 +302,8 @@ int main(void)
     RAM(0x000) = RAM_ACTIVE | RAM_ENABLE;
 
     TE(0x000) = TE_ACTIVE;
-    impl |= TE(0x004) << 16;
+    te_impl = TE(0x004);
+    impl |= te_impl << 16;
     int r = spin(g_spins);
     te_in_loop(TE_ACTIVE | TE_ENABLE | TE_INST_TRACING, TE_ACTIVE | TE_ENABLE);
 
@@ -325,6 +333,8 @@ int main(void)
 
     ps_("ETRACE-BEGIN impl=");
     phex(impl, 8);
+    ps_(" te=");
+    phex(te_impl, 8);
     ps_(" start=");
     phex((uint32_t)&g_buf[0], 8);
     ps_(" wp=");

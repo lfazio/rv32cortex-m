@@ -47,9 +47,11 @@ their defaults:
   extension), `notime_p` and `nocontext_p` 1, no branch predictor, no
   jump target cache, no implicit return (`return_stack_size_p`,
   `call_counter_size_p` 0, so `irreport` always equals `updiscon`);
-- packets in their current forms: the standard support packet (chapter
-  13) and formats 1 and 2 with `irets` (chapter 14), which supersede the
-  deprecated tables of chapter 7;
+- formats 1 and 2 with `irdepth` zero bits wide, which is chapter 14's
+  `irets` too, and chapter 7's support packet, which the reference
+  decoder reads; chapter 13's Standard Support Packet, which supersedes
+  it, with `-DRV32_ETRACE_STD_SUPPORT=ON`
+  ([below](#the-standard-support-packet));
 - sign-based compression of every packet, as chapter 7 recommends;
 - framed by the encapsulation: one header byte, no source ID (one
   encoder a sink, `trTeSrcBits` 0), no timestamp;
@@ -99,8 +101,9 @@ message type -- and does the reference decoder turn this encoder's
 packets back into the rows' retired addresses? The packet layouts are
 the ones the reference flow reads: formats 1 and 2 with `irdepth`, zero
 bits wide here and so chapter 14's too, and chapter 7's support packet,
-which chapter 13 deprecates. Then the usual: mutants of the encoder,
-and the JIT's second stage against the first.
+which chapter 13 deprecates (chapter 13's is checked against its table
+and translated, [below](#the-standard-support-packet)). Then the usual:
+mutants of the encoder, and the JIT's second stage against the first.
 
 The rows follow the reference flow's convention for Spike's commit log:
 a row per instruction at its fetch, its branch outcome from the next
@@ -315,12 +318,128 @@ under stage 2, 630.2M under stage 1 and 675.0M interpreted, by callgrind:
 1.23x fewer than stage 1. Translated code is 2-3% of stage 2's host
 instructions and the trace unit about 90% -- `encode` 27%, the row
 bookkeeping (`open_insn`, `retire`, `push`) 21%, the walk about 20%,
-`emit` 6% -- so the reference algorithm, run row by row, is now the cost
-of tracing, on both stages (docs/TODO.md). The F746 says the same:
+`emit` 6% -- so the reference algorithm, run row by row, was then the
+cost of tracing, on both stages ([taken down since](#what-the-encoder-costs)).
+The F746 said the same:
 `etrace-long` traced is 362.37 host cycles a guest instruction under the
 JIT and 444.91 interpreted (3.15 s and 3.86 s by the host's clock),
 1.23x, the same 514-line sink as the host from both, and 1,907,119
 retired by all three.
+
+### What the encoder costs
+
+Stage 2 left the reference algorithm as the cost of tracing. It was
+chapter 9's flowchart as written: fifteen conditions computed for every
+row, three 16-byte rows shifted down a pipeline, a loop a bit for each
+packet field, and every step a call -- GCC compiled what only the cold
+entry points reach as a chain of out-of-line functions. Nearly every row
+sends nothing. What it is now:
+
+- **One test for a quiet row.** Each row's class -- privilege,
+  qualified, an exception or interrupt, an uninferable jump, a branch
+  taken or not -- is a byte, and the last three rows' are a word
+  (`win`), shifted as each row is pushed. A row sends nothing when the
+  window holds one privilege and none of the classes the algorithm acts
+  on, resync is not due and the branch map not full: a mask, a compare
+  and two counters, each term one of `encode_slow`'s tests negated.
+  Such a row changes nothing but the branch map. `trap_reported` is
+  read only after an exception's row, never quiet; `updiscon` is read
+  only at stop, and is false whenever a row is quiet, because the row
+  after one that set it is an exception, at another privilege, or after
+  the packet that made resync overdue -- never quiet itself.
+- **A ring, not a pipeline.** Row k of a session is at `pipe[k & 3]`,
+  the three the algorithm reads and the one being filled; each is
+  written where it stays.
+- **Packets a word at a time**: `put` ORs a field in at its offset, and
+  `emit` sign-extends the payload from its last bit and keeps what lies
+  below the highest bit that differs from it, plus one -- held to the
+  bit-by-bit code it replaced on 4,000,000 random packets of every
+  length from 1 to 127 bits.
+- **The work in hot functions behind cold entry points.** The entry
+  points stay cold, so the interpreter's loop and its trap path, which
+  call them, are compiled as before; each hands its work to a hot,
+  out-of-line function (`trace_fetch`, `trace_report`, `catch_up`) in
+  which the row path inlines. The entry points made hot alone were worth
+  1.0-1.4%.
+
+`etrace-long` traced, against stage 2 as committed (1fa545d):
+
+| | host instructions (callgrind) | F746, host cycles an instruction | F746, wall |
+|---|---|---|---|
+| interpreted | 637.5M to 485.7M (-23.8%) | 444.91 to 304.66 (-31.5%) | 3.86 to 2.64 s |
+| under the JIT | 448.5M to 291.4M (-35.0%) | 362.37 to 221.34 (-38.9%) | 3.15 to 1.93 s |
+
+The JIT is 1.38x the interpreter traced, where it was 1.23x. The
+interpreter's own guarded path -- `fetch_check`, the compressed
+expansion it repeats each time, the cold half of `interp_run` -- is now
+most of an interpreted run's cost, and the walk and the row path most of
+the JIT's: about 130 host instructions a walked row, spread across its
+bookkeeping, since a walk averages two rows and a straight run of plain
+rows has nothing to skip. Untraced code is unchanged: RV32 CoreMark
+by callgrind +0.00% both ways; on the F746 against 1fa545d, under the
+JIT 8.41 to 8.41 at both layouts and interpreted 97.04 to 97.03 at both,
+retired counts and CRCs the same, the default firmware's ITCM 16,328
+bytes as before.
+
+**How it was checked**: the five checks on both backends, the F746's
+sinks the host's on both, and 19 mutants of the new code through
+`etrace_check.py --jit` -- each term of the quiet test made to accept a
+row it should not, the branch map's bit, the class table, the ring's
+slots, the packing's spill, its compression, its sign extension, the
+walk left on after a fetch. Sixteen caught; three cannot change a
+packet: the final branch packet read from either of two slots that hold
+the same row at stop, a spill test off by one where no packet has a
+field ending at bit 64 (the random packing check catches it), and a
+clear of `updiscon` at stop, the argument above, which was then
+removed. The privilege term survived the first run: privilege changes
+at a trap, never quiet, or at an `mret`, which sends only with branches
+pending, and the guest had none there; `to_user` runs three branches
+before its `mret` now, and the mutant writes 303 packets where the
+reference writes 304.
+
+### The Standard Support Packet
+
+Chapter 13 (Standard Support Packet v1.0, ratified) replaces chapter
+7's support packet, whose option fields were each implementation's own,
+with a fixed 42-bit layout that also carries what a self-hosted decoder
+cannot discover: the optional modes, `time_width`, `f0s_width`, the
+return stack, predictor and cache sizes, whether the Implicit Return and
+MMA/CAS extensions are implemented. "If this extension is implemented,
+the protocol version must be 2.1 or higher; if the protocol version is
+2.1 or higher, this extension must be implemented."
+
+`-DRV32_ETRACE_STD_SUPPORT=ON` sends it, and `trTeImpl` says protocol
+2.1. **Which field values say 2.1 neither document gives**: chapter 2
+of the same E-Trace 2.1, and its sources at the pinned commit, still
+require `trTeProtocolMajor` 0 "to indicate this version (2.0.x)" and
+`trTeProtocolMinor` 0, and the TCI defers to the protocol's
+specification. Read here as Major 0, Minor 1 -- the 2.0.x numbering
+carried on -- and to be changed if the specification says otherwise.
+OFF by default, because the reference decoder reads chapter 7's form
+only.
+
+Every field is 0 here but `ienable` and `qual_status`: no optional mode,
+no time, no return stack, predictor or cache, no data trace, resync on
+(`trTeInstSyncMode` 1), `iret_ext` 0 (`irdepth`, zero bits wide). After
+compression the two forms differ only where `encoder_mode` grew from one
+bit to two: a start is `1f` in both, a stop `4f` in chapter 7's and
+`8f 00` in chapter 13's.
+
+**How it is checked.** No reference reads it, so `etrace_check.py
+--std-support` reads each one from chapter 13's table -- every field
+what this encoder can say, the bytes those fields compressed -- and
+rewrites it in chapter 7's form, after which the reference encoder and
+decoder check everything else as before; the guest prints `trTeImpl`
+(`te=`), and the protocol must be 0.1 with the option and 0.0 without.
+A host build takes `EMU_ETRACE_STD_SUPPORT=0` or `1` from the
+environment over its own setting, so ctest `etrace-reference-std` and
+the plain checks run both forms from one runner. Eight mutants --
+`encoder_mode` a bit, `qual_status` not sent, the form never chosen,
+`ienable` always set, the protocol in the major field, always 0.1,
+never 0.1, the switch ignored -- all caught. A wrong width for any field
+past `qual_status` cannot show: they are all 0, and compress away. On
+the F746 a firmware built with the option writes the host's sink, byte
+for byte.
 
 ## ARMv7-M: the ETM
 

@@ -6,6 +6,7 @@ reference flow (docs/trace.md).
     tests/trace/etrace_check.py --emu RUNNER --elf GUEST.elf [--bin GUEST.bin]
                                 [--ref build/etrace-ref/referenceFlow]
                                 [--out DIR] [--jit] [--resync N]
+                                [--std-support]
 
 Runs the guest (tests/guest/etrace.c, or any that prints its sink between
 ETRACE-BEGIN and ETRACE-END) with EMU_ETRACE_RHTI set, so the encoder also
@@ -40,6 +41,15 @@ asks, of every session:
      under test walked (stage 2 ran) and never lost its place.
 
 The reference flow is fetched by scripts/fetch-etrace-ref.sh (BSD-2).
+With --std-support the encoder writes chapter 13's Standard Support
+Packet (EMU_ETRACE_STD_SUPPORT=1), which neither reference reads: each one
+is read here from chapter 13's table, every field must be what this
+encoder can say -- enabled at a session's start, qualification ended at
+its stop, no optional mode, no size -- and the bytes must be the fields
+compressed as chapter 7 says; then it is rewritten in chapter 7's form,
+and the five checks run on the rest as before. trTeImpl must say
+protocol 0.1 then, 0.0 without (the guest prints it, te=).
+
 Exit 0 and "ETRACE-CHECK PASS" when all of them hold.
 """
 
@@ -106,6 +116,75 @@ use-rv32-isa = true
 """
 
 
+# Chapter 13's Standard Support Packet, from its table (E-Trace 2.1, 13.1),
+# and chapter 7's support packet as the reference flow writes and reads it.
+STD_FIELDS = (("format", 2), ("subformat", 2), ("ienable", 1), ("encoder_mode", 2),
+              ("qual_status", 2), ("sijump", 1), ("implicit_return", 1),
+              ("branch_predictor", 1), ("jump_target_cache", 1), ("implicit_except", 1),
+              ("full_iaddress", 1), ("resync_disabled", 1), ("iret_ext", 1),
+              ("time_width", 3), ("f0s_width", 2), ("return_stack_size", 3),
+              ("call_counter_size", 4), ("bpred_size", 3), ("cache_size", 3),
+              ("denable", 1), ("dloss", 1), ("mmacas_ext", 1), ("noaddr", 1), ("nodata", 1),
+              ("full_daddress", 1), ("full_data", 1))
+CH7_FIELDS = (("format", 2), ("subformat", 2), ("ienable", 1), ("encoder_mode", 1),
+              ("qual_status", 2), ("ioptions", 5), ("denable", 1), ("dloss", 1),
+              ("doptions", 4))
+
+
+def unpack(payload, fields):
+    """The fields of a sign-compressed payload, least significant first."""
+    v = int.from_bytes(payload, "little")
+    n = 8 * len(payload)
+    if v >> (n - 1):
+        v |= -1 << n
+    out = {}
+    for name, w in fields:
+        out[name] = v & ((1 << w) - 1)
+        v >>= w
+    return out
+
+
+def pack(values, fields):
+    """The fields packed, sign-compressed to whole bytes (chapter 7)."""
+    v, n = 0, 0
+    for name, w in fields:
+        v |= (values.get(name, 0) & ((1 << w) - 1)) << n
+        n += w
+    msb = (v >> (n - 1)) & 1
+    keep = n
+    while keep > 1 and ((v >> (keep - 2)) & 1) == msb:
+        keep -= 1
+    nbytes = (keep + 7) // 8
+    if msb:
+        v |= ((1 << (8 * nbytes)) - 1) & ~((1 << n) - 1)
+    return (v & ((1 << (8 * nbytes)) - 1)).to_bytes(nbytes, "little")
+
+
+def std_to_ch7(session):
+    """A session's packets with each Standard Support Packet checked and
+    rewritten in chapter 7's form: (packets, complaints)."""
+    out, bad = [], []
+    for i, (h, p) in enumerate(session):
+        if kind(p) != "f33":
+            out.append((h, p))
+            continue
+        f = unpack(p, STD_FIELDS)
+        start = i == 0
+        want = dict((name, 0) for name, _ in STD_FIELDS)
+        want.update(format=3, subformat=3, ienable=1 if start else 0,
+                    qual_status=0 if start else 1)
+        if f != want:
+            bad.append("packet %d: %s" % (i, ", ".join(
+                "%s %d (want %d)" % (k, f[k], want[k]) for k in want if f[k] != want[k])))
+        if pack(f, STD_FIELDS) != p:
+            bad.append("packet %d: %s is not its fields compressed (%s)" %
+                       (i, p.hex(), pack(f, STD_FIELDS).hex()))
+        q = pack(dict((k, f[k]) for k in ("format", "subformat", "ienable", "encoder_mode",
+                                          "qual_status", "denable", "dloss")), CH7_FIELDS)
+        out.append(((h & ~0x1F) | len(q), q))
+    return out, bad
+
+
 def packets(data):
     """(header without bits 6:5, payload) for each packet; null packets skipped."""
     out = []
@@ -141,6 +220,8 @@ def main():
     ap.add_argument("--jit", action="store_true")
     ap.add_argument("--resync", type=int, default=0, help="trTeInstSyncMax the guest sets")
     ap.add_argument("--trace-emu", help="a runner built -DEMU_ENABLE_TRACE=ON, for check 4")
+    ap.add_argument("--std-support", action="store_true",
+                    help="chapter 13's Standard Support Packet (EMU_ETRACE_STD_SUPPORT=1)")
     a = ap.parse_args()
 
     ref = os.path.abspath(a.ref)
@@ -170,6 +251,7 @@ def main():
         cmd = [a.emu] + (["--jit"] if jit else []) + [a.bin or a.elf]
         env = dict(os.environ, EMU_ETRACE_RHTI=base)
         env.pop("EMU_ETRACE_STAND_ASIDE", None)
+        env["EMU_ETRACE_STD_SUPPORT"] = "1" if a.std_support else "0"
         if aside:
             env["EMU_ETRACE_STAND_ASIDE"] = "1"
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -210,6 +292,25 @@ def main():
         print("etrace-check: %d sessions of packets, %d of rows" % (len(split), len(files)))
         print("ETRACE-CHECK FAIL")
         return 1
+
+    # the support packets' form, and the protocol trTeImpl says
+    te = re.search(r"\bte=([0-9a-f]{8})", m.group(1))
+    protocol = None if te is None else ((int(te.group(1), 16) >> 16) & 15,
+                                        (int(te.group(1), 16) >> 20) & 15)
+    std_ok = protocol == ((0, 1) if a.std_support else (0, 0))
+    print("trTeImpl: protocol %s, %s" % ("%d.%d" % protocol if protocol else "not printed",
+                                         "as expected" if std_ok else "WRONG"))
+    if a.std_support:
+        complaints = []
+        for k in range(len(split)):
+            split[k], bad = std_to_ch7(split[k])
+            complaints += ["session %d %s" % (k + 1, b) for b in bad]
+        nstd = sum(1 for s in split for _, p in s if kind(p) == "f33")
+        for c in complaints:
+            print("standard support packet, %s" % c)
+        print("standard support packets: %d, %s" %
+              (nstd, "every field chapter 13's" if not complaints else "WRONG"))
+        std_ok = std_ok and not complaints and nstd > 0
 
     same = good = True
     kinds = collections.Counter()
@@ -340,7 +441,7 @@ def main():
                    (retired_of(run), retired_of(ro))))
         print("stage 2: %s, never lost" % ("walked" if walked else "NOTHING WALKED"))
 
-    ok = same and good and not missing and whole and agree
+    ok = same and good and not missing and whole and agree and std_ok
     print("ETRACE-CHECK %s" % ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 

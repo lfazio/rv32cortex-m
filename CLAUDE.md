@@ -250,7 +250,9 @@ Each has cost more than one session, and every one recurred.
   four SysTick-flag mutants passed a latency test written for them,
   because `scs_write` sets the flag for every SCS write first. Read the
   path for another line doing the same, and break that one (80
-  instructions late; 380 without it).
+  instructions late; 380 without it). And a fast path's test is mutated
+  term by term: E-Trace's quiet row kept its privilege term unasked
+  until the guest put branches before an `mret`.
 - **A check named for a bug starts from the value the bug destroys**, and
   resets what it depends on inside the case -- a model too: `efpu.py`
   cleared SPEFSCR's SOVH and OVH on every FP instruction, and agreed
@@ -1150,6 +1152,11 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   25% of its interpreter). The firmware links the speed variant now --
   every JIT 1.0-5.4% faster -- except the N6, which has no room for it.
   Grep a hot path's disassembly for `bl memset`.
+- **A specification's flowchart, transcribed, runs in full for every
+  row**: E-Trace's `encode` computed fifteen conditions a row, 72 host
+  instructions, where nearly every row sends nothing; one test of the
+  quiet case, its terms the slow path's negated, took a traced run from
+  362 to 221 host cycles an instruction on the F746 (`win`).
 - **Compressed guest code is slower to interpret** (Zcb in the guest's
   march, 9%); `-Os` is 33% smaller and 8.8% slower; a last-block cache in
   front of the hash was 1.2% slower.

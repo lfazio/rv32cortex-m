@@ -53,15 +53,20 @@ typedef struct rv_trace {
     uint32_t word;   /* bytes not yet written, LSB first */
     uint32_t nbytes;
 
-    /* the hart side: the instruction fetched last, waiting for the next */
+    /* the hart side: the instruction fetched last, waiting for the next;
+     * its row is pipe[rows & 3], and kind what its encoding says it is */
     bool open;
-    rv_trace_row_t row;
+    uint8_t kind;
     uint16_t insn_lo, insn_hi;
 
     /* the reference algorithm (E-Trace chapter 9) */
     bool tracing;
-    rv_trace_row_t pipe[3]; /* previous, current, next */
-    uint32_t rows;
+    /* A ring, row k of the session at pipe[k & 3]: the three the
+     * algorithm reads -- previous, current, next -- and the open one.
+     * Each row is written where it stays; none is copied. */
+    rv_trace_row_t pipe[4];
+    uint32_t rows; /* rows pushed */
+    uint32_t win;  /* the last three rows' classes, a byte each, next lowest */
     uint32_t branches;
     uint32_t branch_map; /* bit i the i-th oldest: 0 taken, 1 not */
     uint32_t resync_count;

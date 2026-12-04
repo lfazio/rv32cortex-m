@@ -5714,6 +5714,33 @@ session, and every one of them recurred:
   came off again. The rule was already here; the instance is that the
   new caller was in a file the loop never reaches.
 
+- **A specification's flowchart, transcribed, is run in full for every
+  row.** E-Trace's encoder was chapter 9 as drawn: fifteen conditions
+  computed a row, three 16-byte rows shifted down a pipeline, a loop a
+  bit for each packet field -- `encode` 72 host instructions a row, and
+  the trace unit 90% of a traced run, where nearly every row sends
+  nothing. One test whose terms are the slow path's conditions negated
+  (a byte of class a row, three in a word), a ring written in place and
+  packets packed a word at a time took a traced run on the F746 from
+  362 to 221 host cycles an instruction under the JIT, 445 to 305
+  interpreted, packets byte for byte the same. Making the cold entry
+  points hot was worth 1.0-1.4% of it; a line-level profile of an
+  `-O3 -g` build of the same configuration said where the rest was --
+  the quiet test's own loads, the window's shift, the retire's type --
+  where the per-function one had said only `encode`. **Find the case
+  that does nothing, and make it one test.**
+
+- **A fast path is mutated term by term, and a term no mutant can see
+  is an argument to write down or a line to remove.** The quiet test's
+  privilege term survived: privilege changes at a trap, which is never
+  quiet, or at an `mret`, which sends a packet only with branches in the
+  map, and the guest's `mret` had none -- three branches before it, and
+  the mutant cost a packet. A clear of `updiscon` at stop survived
+  because it could not matter: the row after one that sets it is an
+  exception, at another privilege, or follows the packet a due resync
+  sent, so a quiet row never finds it set. It is gone, and the reason
+  is beside the test.
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

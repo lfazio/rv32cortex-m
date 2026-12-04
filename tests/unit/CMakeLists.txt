@@ -221,6 +221,26 @@ if(EMU_GUEST_ARCH_RV32 AND TARGET emu-host AND TARGET guest-etrace)
                 PASS_REGULAR_EXPRESSION
                     "ended by [1-9][0-9]* exceptions, [1-9][0-9]* interrupts, [1-9][0-9]* stop.*ETRACE-CHECK PASS")
         endif()
+        # Chapter 13's Standard Support Packet, whatever the build's
+        # RV32_ETRACE_STD_SUPPORT: the check sets the runner's switch, and
+        # the plain checks above clear it.
+        if(EMU_JIT)
+            set(_etrace_std_jit --jit)
+        else()
+            set(_etrace_std_jit)
+        endif()
+        add_test(NAME etrace-reference-std
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_SOURCE_DIR}/tests/trace/etrace_check.py
+                         --emu $<TARGET_FILE:emu-host> ${_etrace_std_jit} --std-support
+                         --elf "${CMAKE_BINARY_DIR}/guest/etrace.elf"
+                         --bin "${CMAKE_BINARY_DIR}/guest/etrace.bin"
+                         --out "${CMAKE_BINARY_DIR}/etrace-check-std")
+        set_tests_properties(etrace-reference-std PROPERTIES
+            LABELS "fast;oracle"
+            SKIP_RETURN_CODE 2
+            PASS_REGULAR_EXPRESSION
+                "protocol 0.1, as expected.*standard support packets: [1-9][0-9]*, every field.*ETRACE-CHECK PASS")
     endif()
 endif()
 
