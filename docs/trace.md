@@ -398,6 +398,23 @@ pending, and the guest had none there; `to_user` runs three branches
 before its `mret` now, and the mutant writes 303 packets where the
 reference writes 304.
 
+**Tried since, not kept (2026-12-04).** A `retire` that skips the push
+and the encode for a plain row into a window of three plain rows at its
+privilege -- the one case where the two change only the row count --
+ran for 280,000 of etrace-long's 1.4 million rows, loops branching every
+few instructions, and its test cost more than it saved: 492.7 to 497.9
+million host instructions interpreted, 293.6 to 295.1 under the JIT.
+Where a traced run goes now (callgrind on a `-g` build): interpreted,
+the encoder 33% -- 125 host instructions a row, the quiet test 12, the
+class window 10, the row's length and type 18, the call's frame 14, the
+halfword reads 9 -- and the interpreter's guarded path 27%, with the
+compressed expansion 6% and `fetch_check` 5%: on the host, GCC moves the
+whole iteration after a taken guard into a cold copy of the loop.
+Under the JIT the walk is 62% (`catch_up` 118 million and
+`trace_report` 63 million of 294 million). What the F746 spends in each
+wants a PC profile of a traced firmware (`-DEMU_PC_PROFILE`), not the
+host's.
+
 ### The Standard Support Packet
 
 Chapter 13 (Standard Support Packet v1.0, ratified) replaces chapter

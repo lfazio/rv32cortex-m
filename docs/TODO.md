@@ -235,10 +235,12 @@ From the last measurements in [linux.md](linux.md).
       2.1 to the Standard Support Packet without saying, so
       `RV32_ETRACE_STD_SUPPORT` reads it as 0.1
       ([trace.md](trace.md#the-standard-support-packet)); what tracing
-      still costs -- an interpreted run's is now mostly the
-      interpreter's own guarded path (`fetch_check`, the compressed
-      expansion it repeats), a translated run's about 130 host
-      instructions a walked row ([trace.md](trace.md#what-the-encoder-costs));
+      still costs -- an interpreted run's is the encoder's 125 host
+      instructions a row, spread thin, and the interpreter's guarded
+      path, a translated run's the walk, about 130 a row; a fast path
+      for plain rows did not pay (2026-12-04), and the next step is a PC
+      profile of a traced firmware on the F746
+      ([trace.md](trace.md#what-the-encoder-costs));
       stage 3, data trace (E-Trace chapter 8); a source ID and a funnel for more
       than one hart; and the 0.24-0.35% the untraced RV32 CoreMark pays
       on the F746 for the hook's place in ITCM. No Debug
