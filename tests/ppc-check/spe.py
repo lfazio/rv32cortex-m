@@ -24,10 +24,11 @@ evmwssf saturates on the movl it computes.
 What neither can see is a misreading both share: no e200 runs SPE for
 this project, and no other model is consulted (docs/frontend/ppc.md).
 
-Under the JIT every SPE instruction runs through the step helper, the
-interpreter's own code, so the JIT column checks the block around it --
-that a helper writing both halves and ACC leaves the block's view of r
-right -- and not SPE.
+Under the JIT the SPE is translated inline in blocks built with MSR[SPE]
+on (ppc_ir.c, lower_ev) -- everything but the evfs* and the accesses
+under a TLB (modes bl and vl), which go through ppc_ir_spe, the
+interpreter's code -- so the JIT column checks the lowering against the
+interpreter, case by case.
 """
 
 import argparse
@@ -573,7 +574,10 @@ def g_alu(rng, st, v):
         # 0x80000000 squared), which random halves meet once in 1,600
         for lane in (0, 1):
             if rng.random() < 0.6:
-                w = rng.choice([0x80008000, 0x80000000, 0x8000FFFF, 0xFFFF8000])
+                # a word multiply's -1.0 is the whole word: one choice in
+                # four left evmwhssf's saturation unasked in 6,000 cases
+                w = (0x80000000 if mn.startswith("evmw") and rng.random() < 0.7 else
+                     rng.choice([0x80008000, 0x80000000, 0x8000FFFF, 0xFFFF8000]))
                 sh = 32 * (1 - lane)
                 st.r[a] = (st.r[a] & ~(M32 << sh) & M64) | (w << sh)
                 st.r[b] = (st.r[b] & ~(M32 << sh) & M64) | (w << sh)

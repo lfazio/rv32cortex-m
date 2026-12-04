@@ -5741,6 +5741,41 @@ session, and every one of them recurred:
   sent, so a quiet row never finds it set. It is gone, and the reason
   is beside the test.
 
+- **A second document is a second reading, and its first page can
+  disagree.** The SPE was written from the e200z759n3 manual's RTL,
+  `spe.py`'s model too; spedsp's references were written from the SPE
+  Programming Environments Manual instead, and on the first instruction
+  read the two said different things: SPEPEM's x-sf keeps 32 bits of a
+  halfword product and sign-extends them, so a guarded MAC's -1.0
+  squared is -1.0, where the core's `EXTS(prod || 0)` keeps the guard
+  bit and makes it +1.0. Then `evmwssfaa`: the core's manual saturates
+  the 64-bit sum and sets OV for it, in its RTL and its prose; SPEPEM
+  does neither. And SPEPEM's `evsubfusiaaw` extends its two words two
+  ways, a typo. It also settled one reading the core's manual had left
+  to inference -- `brinc`'s `a | (¬mask)`, printed without the
+  negation there. **Where two documents disagree, follow the one for
+  the core modelled, write the difference down, and name the silicon
+  that would settle it.**
+
+- **A mixed random run spreads one mnemonic's corner thin.** `spe.py`
+  draws 200 mnemonics into 3,000 cases, about fifteen each, and puts
+  -1.0 into an operand's lane one time in sixteen; `evmwhssf`'s
+  saturation in the high lane needs it in both, and 8,000 mixed cases
+  met it none -- the mutant that dropped it survived. The arithmetic
+  class alone, 4,000 cases, caught it six times; a ctest runs that
+  class by itself now, and the injection picks the whole word for the
+  word multiplies. **Count a corner's expected hits before trusting a
+  mixed run with it.**
+
+- **A check two layers make survives a mutant of either.** The SPE's
+  word and halfword loads went inline only aligned to their width, and
+  the mutant that checked bit 0 alone survived a test written for it:
+  the backends' inline guard tests each access's own alignment, which
+  for these forms is the instruction's, and sent the access to the slow
+  path anyway. Only the doubleword forms, two word accesses aligned to
+  four, depend on the frontend's check -- and spebench's alignment test
+  caught the mutant there.
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

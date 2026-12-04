@@ -1089,6 +1089,7 @@ if(EMU_GUEST_ARCH_PPC)
                "coremark-tlbmiss:Correct operation validated"
                "crypto:failures 0x00000000"
                "spebench:SPEBENCH-END checks=[0-9a-f]+ fails=00000000"
+               "spedsp:SPEDSP-END checks=[0-9a-f]+ fails=00000000"
                "dhrystone:Dhrystones per Second"
                "whetstone:Single Precision Whetstones")
         string(FIND "${_g}" ":" _at)
@@ -1121,11 +1122,11 @@ if(EMU_GUEST_ARCH_PPC)
     endforeach()
     #
     # The SPE inline, and not through its helper: spebench's SPE
-    # instructions are translated as IR where MSR[SPE] is on, and only the
-    # multiply-accumulates (and the lazy test's SPE-off copy) stay in
-    # ppc_ir_spe -- 12 translations. A translator that stopped inlining
-    # would still pass every check, at twice the time on the F746, so the
-    # helper's count is the assertion: 20 or more fails.
+    # instructions are translated as IR where MSR[SPE] is on, and only
+    # the lazy test's SPE-off copy stays in ppc_ir_spe -- 4 translations.
+    # A translator that stopped inlining would still pass every check, at
+    # twice the time on the F746, so the helper's count is the assertion:
+    # 20 or more fails. spedsp the same, for the rest of the SPE.
     #
     if(EMU_JIT AND TARGET guest-ppc-spebench)
         add_test(NAME guest-ppc-spebench-inline
@@ -1134,6 +1135,15 @@ if(EMU_GUEST_ARCH_PPC)
         set_tests_properties(guest-ppc-spebench-inline PROPERTIES
             LABELS fast
             PASS_REGULAR_EXPRESSION "SPEBENCH-END checks=[0-9a-f]+ fails=00000000.*helper +EV:[0-9]+"
+            FAIL_REGULAR_EXPRESSION "EV:[2-9][0-9]|EV:[0-9][0-9][0-9]")
+    endif()
+    if(EMU_JIT AND TARGET guest-ppc-spedsp)
+        add_test(NAME guest-ppc-spedsp-inline
+                 COMMAND emu-host --jit --max-insn 400000000
+                         "${CMAKE_BINARY_DIR}/guest/ppc-spedsp.elf")
+        set_tests_properties(guest-ppc-spedsp-inline PROPERTIES
+            LABELS fast
+            PASS_REGULAR_EXPRESSION "SPEDSP-END checks=[0-9a-f]+ fails=00000000.*lowered"
             FAIL_REGULAR_EXPRESSION "EV:[2-9][0-9]|EV:[0-9][0-9][0-9]")
     endif()
     #
@@ -1351,8 +1361,12 @@ if(EMU_GUEST_ARCH_PPC)
             # The SPE APU 1.1 the same way: every instruction against a
             # model written from its page's RTL, in both encodings and
             # through a little-endian page (tests/ppc-check/spe.py). The
-            # JIT runs SPE through its step helper, the interpreter's
-            # code, so its column checks the blocks around it.
+            # JIT translates the SPE inline where MSR[SPE] is on and runs
+            # the evfs* and every access under a TLB through ppc_ir_spe,
+            # so its column checks the lowering. A second run of the
+            # arithmetic alone gives the multiplies' corners the volume a
+            # mixed run spreads thin (evmwhssf's -1.0 squared, in the
+            # high lane, was met by none of 8,000 mixed cases).
             #
             add_test(NAME ppc-spe-model
                      COMMAND ${Python3_EXECUTABLE}
@@ -1361,6 +1375,13 @@ if(EMU_GUEST_ARCH_PPC)
                              --seed 1 --count 4000
                              --out "${CMAKE_BINARY_DIR}/ppc-spe")
             set_tests_properties(ppc-spe-model PROPERTIES LABELS fast)
+            add_test(NAME ppc-spe-model-alu
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${CMAKE_SOURCE_DIR}/tests/ppc-check/spe.py"
+                             --emu $<TARGET_FILE:emu-host>
+                             --seed 2 --count 4000 --only alu --mode b,v
+                             --out "${CMAKE_BINARY_DIR}/ppc-spe-alu")
+            set_tests_properties(ppc-spe-model-alu PROPERTIES LABELS fast)
         endif()
         if(TARGET guest-ppc-alu AND TARGET guest-ppc-coremark AND
            TARGET guest-ppc-crypto)

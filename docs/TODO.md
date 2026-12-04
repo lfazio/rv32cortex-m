@@ -259,12 +259,11 @@ From the last measurements in [linux.md](linux.md).
 
 - [ ] **SPE under the JIT, what is left** ([frontend/ppc.md](frontend/ppc.md#the-spe-under-the-jit)):
       spebench runs at 19.13 host cycles an instruction on the F746, from
-      496 through the step helper (2026-11-29). Still in `ppc_ir_spe`:
-      the saturating and fractional word multiplies, the guarded halfword
-      forms, the divides, `brinc`, the halfword loads and the splats, the
-      `evfs*`, and every load and store under a TLB, where an E page
-      reverses `evldd`'s words (a page window that knows its byte order
-      would let them in). The halfword multiply-accumulates are 15-20 IR
+      496 through the step helper (2026-11-29), and the rest of the
+      integer SPE since (spedsp -50.8% host instructions, 2026-12-04).
+      Still in `ppc_ir_spe`: the `evfs*`, and every load and store under
+      a TLB, where an E page reverses each element (a page window that
+      knows its byte order would let them in). The halfword multiply-accumulates are 15-20 IR
       operations a lane; Thumb-2's DSP (`SMULBB`, `QADD`, `QDADD`) and MVE
       on the N6 would do one in two or three, as IR operations neither
       backend has. And PowerPC CoreMark under the JIT, which runs no SPE,
@@ -273,10 +272,15 @@ From the last measurements in [linux.md](linux.md).
       doubleword elements, ~530 mnemonics): its manual,
       `docs/ppc/e200z760RM.pdf`, lists it only as one-line tables; the
       definitions are NXP's SPE2 Programming Interface Manual, which is
-      not here.
+      not here (`docs/nxp/SPEPEM.pdf` is SPE 1.x's Programming
+      Environments Manual).
 - [ ] **Anything to compare it with.** No e200 is attached and no
       other emulator is consulted, so a shared misreading of the manual
-      is invisible to every check there is. The only second document,
+      is invisible to every check there is. SPEPEM is a second document
+      for the SPE, and disagrees with the core's manual on the guarded
+      fractional MACs' -1.0 squared and on `evmwssfaa`'s saturation
+      ([frontend/ppc.md](frontend/ppc.md#the-rest-of-the-spe)): only
+      silicon can say which it does. The only second document,
       the MPC5675K reference manual, agrees on the MMU except where it
       describes a different core: its e200z7 has 64 TLB entries and
       SPE2.1 (its own manual is `docs/ppc/e200z760RM.pdf` now), this

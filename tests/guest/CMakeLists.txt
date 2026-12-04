@@ -253,6 +253,13 @@ if(EMU_GUEST_ARCH_PPC)
         set(PPC_SPEBENCH_ITERATIONS "1000" CACHE STRING "spebench iterations")
         add_ppc_guest(spebench SOURCES spebench.c spe_kernels.S
                       FLAGS -Wa,-mspe -DITERATIONS=${PPC_SPEBENCH_ITERATIONS})
+        # The SPE spebench does not use -- the guarded and word multiplies,
+        # the accumulates, the halfword loads and word stores, the
+        # divides, brinc -- checked against C from the SPE Programming
+        # Environments Manual, and timed.
+        set(PPC_SPEDSP_ITERATIONS "1000" CACHE STRING "spedsp iterations")
+        add_ppc_guest(spedsp SOURCES spedsp.c spedsp_kernels.S spe_kernels.S
+                      FLAGS -Wa,-mspe -DITERATIONS=${PPC_SPEDSP_ITERATIONS})
         if(PPC_CLANG_EFPU2)
             add_ppc_guest(efpu2 EFPU2_SOURCES efpu2.c)
         else()

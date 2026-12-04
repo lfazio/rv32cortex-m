@@ -1753,6 +1753,52 @@ static uint16_t mh_half(B *b, uint16_t w, uint32_t f)
     return OPI(b, s ? EMU_IR_SARI : EMU_IR_SHRI, w, 16u);
 }
 
+/*
+ * A word into an accumulator's word, or out of it: modulo, or saturated
+ * signed (an overflow is the sum's sign against the operands', the
+ * bound by ACC's sign) or unsigned (a carry to all ones, a borrow to
+ * zero) -- sat_s32 and sat_u32 (ppc_spe.c). *aov the overflow when sat.
+ */
+static uint16_t acc_word(B *b, uint16_t acc, uint16_t p, bool sub, bool sat, bool s,
+                         uint16_t *aov)
+{
+    uint16_t r = OP(b, sub ? EMU_IR_SUB : EMU_IR_ADD, acc, p);
+
+    *aov = NOT;
+    if (!sat) {
+        return r;
+    }
+    if (s) {
+        const uint16_t x2 = sub ? OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, acc, p),
+                                     OP(b, EMU_IR_XOR, acc, r))
+                                : OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, acc, r),
+                                     OP(b, EMU_IR_XOR, p, r));
+        const uint16_t bound = XORK(b, OPI(b, EMU_IR_SARI, acc, 31u), 0x7FFFFFFFu);
+
+        *aov = SHR(b, x2, 31u);
+        r = OP(b, EMU_IR_XOR, r,
+               OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, r, bound), U(b, EMU_IR_NEG, *aov)));
+    } else if (!sub) {
+        *aov = CC(b, EMU_IR_C_LTU, r, acc);
+        r = OP(b, EMU_IR_OR, r, U(b, EMU_IR_NEG, *aov));
+    } else {
+        *aov = CC(b, EMU_IR_C_LTU, acc, p);
+        r = OP(b, EMU_IR_AND, r, OP(b, EMU_IR_SUB, *aov, K(b, 1u)));
+    }
+    return r;
+}
+
+/* SPEFSCR as overflow() leaves it: OVH and OV written, SOVH and SOV
+ * accumulated. */
+static void put_ov(B *b, uint16_t ovh, uint16_t ovl)
+{
+    uint16_t fs = ANDK(b, G(b, R_SPEFSCR), ~(PPC_SPEFSCR_OVH | PPC_SPEFSCR_OV));
+
+    fs = OP(b, EMU_IR_OR, fs, OP(b, EMU_IR_OR, SHL(b, ovh, 30u), SHL(b, ovh, 31u)));
+    fs = OP(b, EMU_IR_OR, fs, OP(b, EMU_IR_OR, SHL(b, ovl, 14u), SHL(b, ovl, 15u)));
+    P(b, R_SPEFSCR, fs);
+}
+
 static uint16_t mh_elem(B *b, uint32_t f, uint16_t acc, uint16_t x, uint16_t y,
                         uint16_t *ov)
 {
@@ -1772,31 +1818,13 @@ static uint16_t mh_elem(B *b, uint32_t f, uint16_t acc, uint16_t x, uint16_t y,
     if (use != PPC_SPE_MH_ACC_ADD && use != PPC_SPE_MH_ACC_SUB) {
         return p;
     }
-    const bool sub = use == PPC_SPE_MH_ACC_SUB;
-    uint16_t r = OP(b, sub ? EMU_IR_SUB : EMU_IR_ADD, acc, p);
     uint16_t aov;
+    const uint16_t r = acc_word(b, acc, p, use == PPC_SPE_MH_ACC_SUB, sat,
+                                (f & PPC_SPE_MH_S) != 0u, &aov);
 
-    if (!sat) {
-        return r;
+    if (sat) {
+        *ov = OP(b, EMU_IR_OR, mov, aov);
     }
-    if ((f & PPC_SPE_MH_S) != 0u) {
-        const uint16_t x2 = sub ? OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, acc, p),
-                                     OP(b, EMU_IR_XOR, acc, r))
-                                : OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, acc, r),
-                                     OP(b, EMU_IR_XOR, p, r));
-        const uint16_t bound = XORK(b, OPI(b, EMU_IR_SARI, acc, 31u), 0x7FFFFFFFu);
-
-        aov = SHR(b, x2, 31u);
-        r = OP(b, EMU_IR_XOR, r,
-               OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, r, bound), U(b, EMU_IR_NEG, aov)));
-    } else if (!sub) {
-        aov = CC(b, EMU_IR_C_LTU, r, acc);
-        r = OP(b, EMU_IR_OR, r, U(b, EMU_IR_NEG, aov));
-    } else {
-        aov = CC(b, EMU_IR_C_LTU, acc, p);
-        r = OP(b, EMU_IR_AND, r, OP(b, EMU_IR_SUB, aov, K(b, 1u)));
-    }
-    *ov = OP(b, EMU_IR_OR, mov, aov);
     return r;
 }
 
@@ -1822,11 +1850,7 @@ static bool lower_ev_mh(T *t, const I *d, uint32_t f)
         P(b, R_ACCL, l);
     }
     if ((f & PPC_SPE_MH_SAT) != 0u) {
-        uint16_t fs = ANDK(b, G(b, R_SPEFSCR), ~(PPC_SPEFSCR_OVH | PPC_SPEFSCR_OV));
-
-        fs = OP(b, EMU_IR_OR, fs, OP(b, EMU_IR_OR, SHL(b, ovh, 30u), SHL(b, ovh, 31u)));
-        fs = OP(b, EMU_IR_OR, fs, OP(b, EMU_IR_OR, SHL(b, ovl, 14u), SHL(b, ovl, 15u)));
-        P(b, R_SPEFSCR, fs);
+        put_ov(b, ovh, ovl);
     }
     return true;
 }
@@ -1872,6 +1896,311 @@ static bool lower_ev_mw(T *t, const I *d, bool s, uint32_t use)
     return true;
 }
 
+/* A 64-bit sum or difference of two halves pairs, the carry between. */
+static void add64(B *b, uint16_t ah, uint16_t al, uint16_t bh, uint16_t bl, bool sub,
+                  uint16_t *rh, uint16_t *rl)
+{
+    if (sub) {
+        *rh = OP(b, EMU_IR_SUB, OP(b, EMU_IR_SUB, ah, bh), CC(b, EMU_IR_C_LTU, al, bl));
+        *rl = OP(b, EMU_IR_SUB, al, bl);
+    } else {
+        const uint16_t sum = OP(b, EMU_IR_ADD, al, bl);
+
+        *rh = OP(b, EMU_IR_ADD, OP(b, EMU_IR_ADD, ah, bh), CC(b, EMU_IR_C_LTU, sum, al));
+        *rl = sum;
+    }
+}
+
+/*
+ * ev<add|subf><s|u><m|s>iaaw (ev_acc): rA's words into ACC's, rD and ACC
+ * both written, subf ACC - rA; the ssi and usi forms saturate and write
+ * the overflow bits.
+ */
+static bool lower_ev_acc(T *t, const I *d, bool sub, bool sat, bool s)
+{
+    B *const b = t->b;
+    uint16_t ovh;
+    uint16_t ovl;
+    const uint16_t h = acc_word(b, G(b, R_ACCH), GH(b, d->ra), sub, sat, s, &ovh);
+    const uint16_t l = acc_word(b, G(b, R_ACCL), G(b, d->ra), sub, sat, s, &ovl);
+
+    put2(b, d->rd, h, l);
+    P(b, R_ACCH, h);
+    P(b, R_ACCL, l);
+    if (sat) {
+        put_ov(b, ovh, ovl);
+    }
+    return true;
+}
+
+/*
+ * evmwl<umi|smiaaw|...|usianw>[a] (ev_mwl): the low word of each
+ * element's product -- the same signed or not -- alone, or into ACC's
+ * word, modulo or saturated as the s bit reads it.
+ */
+static bool lower_ev_mwl(T *t, const I *d, uint32_t use, bool sat, bool s)
+{
+    B *const b = t->b;
+
+    if (!emu_ir_can_lower(EMU_IR_MUL, 0u)) {
+        return false;
+    }
+    uint16_t h = OP(b, EMU_IR_MUL, GH(b, d->ra), GH(b, d->rb));
+    uint16_t l = OP(b, EMU_IR_MUL, G(b, d->ra), G(b, d->rb));
+    uint16_t ovh = NOT;
+    uint16_t ovl = NOT;
+
+    if (use == PPC_SPE_MH_ACC_ADD || use == PPC_SPE_MH_ACC_SUB) {
+        const bool sub = use == PPC_SPE_MH_ACC_SUB;
+
+        h = acc_word(b, G(b, R_ACCH), h, sub, sat, s, &ovh);
+        l = acc_word(b, G(b, R_ACCL), l, sub, sat, s, &ovl);
+    }
+    put2(b, d->rd, h, l);
+    if (use != PPC_SPE_MH_ACC_NONE) {
+        P(b, R_ACCH, h);
+        P(b, R_ACCL, l);
+    }
+    if (sat) {
+        put_ov(b, ovh, ovl);
+    }
+    return true;
+}
+
+/*
+ * The fractional high word of a signed 64-bit product, bits 1:32 -- the
+ * product shifted left one -- and whether it was 0x80000000 squared, the
+ * one product whose shift leaves the range.
+ */
+static uint16_t mw_frac_hi(B *b, uint16_t x, uint16_t y, uint16_t *mov)
+{
+    const uint16_t hi = OP(b, EMU_IR_MULHS, x, y);
+    const uint16_t lo = OP(b, EMU_IR_MUL, x, y);
+
+    *mov = OP(b, EMU_IR_AND, CC(b, EMU_IR_C_EQ, x, K(b, 0x80000000u)),
+              CC(b, EMU_IR_C_EQ, y, K(b, 0x80000000u)));
+    return OP(b, EMU_IR_OR, SHL(b, hi, 1u), SHR(b, lo, 31u));
+}
+
+/*
+ * evmwh<s|u><m|s><i|f>[a] (ev_mwh): the high word of each element's
+ * 64-bit product, or bits 1:32 of it for the fractional forms; the ssf
+ * pair saturates 0x80000000 squared to 0x7FFFFFFF and writes the
+ * overflow bits.
+ */
+static bool lower_ev_mwh(T *t, const I *d, bool s, bool f, bool sat, bool a)
+{
+    B *const b = t->b;
+    const emu_ir_op_t mh = s ? EMU_IR_MULHS : EMU_IR_MULHU;
+
+    if (!emu_ir_can_lower(EMU_IR_MUL, 0u) || !emu_ir_can_lower(mh, 0u)) {
+        return false;
+    }
+    const uint16_t ah = GH(b, d->ra);
+    const uint16_t al = G(b, d->ra);
+    const uint16_t bh = GH(b, d->rb);
+    const uint16_t bl = G(b, d->rb);
+    uint16_t movh = NOT;
+    uint16_t movl = NOT;
+    uint16_t h;
+    uint16_t l;
+
+    if (f) {
+        h = mw_frac_hi(b, ah, bh, &movh);
+        l = mw_frac_hi(b, al, bl, &movl);
+        if (sat) {
+            h = OP(b, EMU_IR_SUB, h, movh); /* 0x80000000 - 1 */
+            l = OP(b, EMU_IR_SUB, l, movl);
+        }
+    } else {
+        h = OP(b, mh, ah, bh);
+        l = OP(b, mh, al, bl);
+    }
+    put2(b, d->rd, h, l);
+    if (a) {
+        P(b, R_ACCH, h);
+        P(b, R_ACCL, l);
+    }
+    if (sat) {
+        put_ov(b, movh, movl);
+    }
+    return true;
+}
+
+/*
+ * evmw<smf|ssf><""|a|aa|an> (ev_mw with f): one 64-bit product of the
+ * lower words shifted left one; ssf saturates 0x80000000 squared to
+ * 0x7FFFFFFFFFFFFFFF, and its aa and an forms saturate the 64-bit sum
+ * (sat_s64) -- OVH written 0, OV and SOV the saturation.
+ */
+static bool lower_ev_mwf(T *t, const I *d, bool sat, uint32_t use)
+{
+    B *const b = t->b;
+
+    if (!emu_ir_can_lower(EMU_IR_MUL, 0u) || !emu_ir_can_lower(EMU_IR_MULHS, 0u)) {
+        return false;
+    }
+    const uint16_t x = G(b, d->ra);
+    const uint16_t y = G(b, d->rb);
+    uint16_t mov;
+    uint16_t h = mw_frac_hi(b, x, y, &mov);
+    uint16_t l = SHL(b, OP(b, EMU_IR_MUL, x, y), 1u);
+    uint16_t ov = NOT;
+
+    if (sat) {
+        /* 0x8000000000000000 less one, where it is the square */
+        h = OP(b, EMU_IR_SUB, h, mov);
+        l = OP(b, EMU_IR_SUB, l, mov);
+    }
+    if (use == PPC_SPE_MH_ACC_ADD || use == PPC_SPE_MH_ACC_SUB) {
+        const bool sub = use == PPC_SPE_MH_ACC_SUB;
+        const uint16_t ah = G(b, R_ACCH);
+        uint16_t rh;
+        uint16_t rl;
+
+        add64(b, ah, G(b, R_ACCL), h, l, sub, &rh, &rl);
+        if (sat) {
+            const uint16_t x2 = sub ? OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, ah, h),
+                                         OP(b, EMU_IR_XOR, ah, rh))
+                                    : OP(b, EMU_IR_AND, INV(b, OP(b, EMU_IR_XOR, ah, h)),
+                                         OP(b, EMU_IR_XOR, ah, rh));
+            const uint16_t sign = OPI(b, EMU_IR_SARI, ah, 31u);
+            const uint16_t m = U(b, EMU_IR_NEG, SHR(b, x2, 31u));
+
+            ov = SHR(b, x2, 31u);
+            rh = OP(b, EMU_IR_XOR, rh,
+                    OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, rh, XORK(b, sign, 0x7FFFFFFFu)), m));
+            rl = OP(b, EMU_IR_XOR, rl, OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, rl, INV(b, sign)), m));
+        }
+        h = rh;
+        l = rl;
+    }
+    put2(b, d->rd, h, l);
+    if (use != PPC_SPE_MH_ACC_NONE) {
+        P(b, R_ACCH, h);
+        P(b, R_ACCL, l);
+    }
+    if (sat) {
+        const uint16_t o = (ov == NOT) ? mov : OP(b, EMU_IR_OR, mov, ov);
+        uint16_t fs = ANDK(b, G(b, R_SPEFSCR), ~(PPC_SPEFSCR_OVH | PPC_SPEFSCR_OV));
+
+        fs = OP(b, EMU_IR_OR, fs, OP(b, EMU_IR_OR, SHL(b, o, 14u), SHL(b, o, 15u)));
+        P(b, R_SPEFSCR, fs);
+    }
+    return true;
+}
+
+/*
+ * evmh<e|o>g<smf|smi|umi><aa|an> (ev_mhg), the guarded forms: one
+ * halfword pair of the lower words, its product extended to 64 bits --
+ * signed, doubled for smf, where 0x8000 squared is +1.0 -- into the whole
+ * accumulator, modulo; rD and ACC the sum.
+ */
+static bool lower_ev_mhg(T *t, const I *d, bool odd, bool s, bool f, bool sub)
+{
+    B *const b = t->b;
+
+    if (!emu_ir_can_lower(EMU_IR_MUL, 0u)) {
+        return false;
+    }
+    const uint16_t wa = G(b, d->ra);
+    const uint16_t wb = G(b, d->rb);
+    const uint16_t x = odd ? (s ? U(b, EMU_IR_SEXT16, wa) : ANDK(b, wa, 0xFFFFu))
+                           : OPI(b, s ? EMU_IR_SARI : EMU_IR_SHRI, wa, 16u);
+    const uint16_t y = odd ? (s ? U(b, EMU_IR_SEXT16, wb) : ANDK(b, wb, 0xFFFFu))
+                           : OPI(b, s ? EMU_IR_SARI : EMU_IR_SHRI, wb, 16u);
+    const uint16_t q = OP(b, EMU_IR_MUL, x, y);
+    /* the product's high word: its sign for the signed forms (2q's too,
+     * since |q| is at most 2^30), nothing for the unsigned */
+    const uint16_t ph = s ? OPI(b, EMU_IR_SARI, q, 31u) : K(b, 0u);
+    const uint16_t pl = f ? SHL(b, q, 1u) : q;
+    uint16_t h;
+    uint16_t l;
+
+    add64(b, G(b, R_ACCH), G(b, R_ACCL), ph, pl, sub, &h, &l);
+    put2(b, d->rd, h, l);
+    P(b, R_ACCH, h);
+    P(b, R_ACCL, l);
+    return true;
+}
+
+/*
+ * evdivws and evdivwu (divws, divwu): the IR's divide must not see a zero
+ * divisor nor 0x80000000 / -1, so the divisor is made 1 there and the
+ * quotient replaced by the SPE's answer -- the largest value of the
+ * dividend's sign, 0x7FFFFFFF for the signed overflow, all ones unsigned
+ * -- and the element's overflow bit set.
+ */
+static uint16_t ev_div(B *b, uint16_t n, uint16_t m, bool sgn, uint16_t *bad)
+{
+    const uint16_t z = CC(b, EMU_IR_C_EQ, m, K(b, 0u));
+    uint16_t sv;
+
+    *bad = z;
+    if (sgn) {
+        *bad = OP(b, EMU_IR_OR, z,
+                  OP(b, EMU_IR_AND, CC(b, EMU_IR_C_EQ, n, K(b, 0x80000000u)),
+                     CC(b, EMU_IR_C_EQ, m, K(b, 0xFFFFFFFFu))));
+        /* 0x7FFFFFFF, plus one where the dividend over 0 is negative */
+        sv = ADDK(b, OP(b, EMU_IR_AND, z, SHR(b, n, 31u)), 0x7FFFFFFFu);
+    } else {
+        sv = K(b, 0xFFFFFFFFu);
+    }
+    const uint16_t keep = OP(b, EMU_IR_SUB, *bad, K(b, 1u)); /* ~0 where it is fine */
+    const uint16_t mm = OP(b, EMU_IR_OR, OP(b, EMU_IR_AND, m, keep), *bad);
+    const uint16_t q = OP(b, EMU_IR_AND, OP(b, sgn ? EMU_IR_DIVS : EMU_IR_DIVU, n, mm), keep);
+
+    return OP(b, EMU_IR_OR, q, OP(b, EMU_IR_AND, sv, U(b, EMU_IR_NEG, *bad)));
+}
+
+static bool lower_ev_div(T *t, const I *d, bool sgn)
+{
+    B *const b = t->b;
+
+    if (!emu_ir_can_lower(sgn ? EMU_IR_DIVS : EMU_IR_DIVU, 0u)) {
+        return false;
+    }
+    uint16_t ovh;
+    uint16_t ovl;
+    const uint16_t h = ev_div(b, GH(b, d->ra), GH(b, d->rb), sgn, &ovh);
+    const uint16_t l = ev_div(b, G(b, d->ra), G(b, d->rb), sgn, &ovl);
+
+    put2(b, d->rd, h, l);
+    put_ov(b, ovh, ovl);
+    return true;
+}
+
+/* The low halfword's bits reversed (rev16, ppc_spe.c). */
+static uint16_t ev_rev16(B *b, uint16_t v)
+{
+    static const uint32_t k[4] = {0x5555u, 0x3333u, 0x0F0Fu, 0x00FFu};
+
+    for (uint32_t i = 0u; i < 4u; i++) {
+        const uint32_t n = 1u << i;
+
+        v = OP(b, EMU_IR_OR, SHL(b, ANDK(b, v, k[i]), n), ANDK(b, SHR(b, v, n), k[i]));
+    }
+    return v;
+}
+
+/*
+ * brinc: the bit-reversed increment of rA's low halfword under rB's,
+ * d = rev(rev(a | ~mask) + 1), into the lower word under rA's top half;
+ * the upper word is left alone.
+ */
+static bool lower_brinc(T *t, const I *d)
+{
+    B *const b = t->b;
+    const uint16_t a = G(b, d->ra);
+    const uint16_t mask = ANDK(b, G(b, d->rb), 0xFFFFu);
+    const uint16_t x = OP(b, EMU_IR_OR, ANDK(b, a, 0xFFFFu), XORK(b, mask, 0xFFFFu));
+    const uint16_t inc = ANDK(b, ADDK(b, ev_rev16(b, x), 1u), 0xFFFFu);
+    const uint16_t r = ev_rev16(b, inc);
+
+    P(b, d->rd, OP(b, EMU_IR_OR, ANDK(b, a, 0xFFFF0000u), OP(b, EMU_IR_AND, r, mask)));
+    return true;
+}
+
 /* A field's bit (8 for ch, 4 for cl) as a mask: all ones when set. */
 static uint16_t ev_pick(B *b, uint16_t f, uint32_t bit, uint16_t x, uint16_t y)
 {
@@ -1882,45 +2211,135 @@ static uint16_t ev_pick(B *b, uint16_t f, uint32_t bit, uint16_t x, uint16_t y)
 }
 
 /*
- * The doubleword loads and stores (evldd, evldw, evstdd, evstdw and
- * their indexed forms), with the MMU off, where nothing is little-
- * endian -- under a TLB a page marked E reverses evldd's two words,
- * which only the access can know, so they stay in ppc_ir_spe. Inline
- * only aligned to eight and inside the block's window: anything else
- * is given an address below the window, so its first element takes
- * the slow path, and spe_whole runs the instruction there.
+ * The SPE's loads and stores, with the MMU off, where nothing is
+ * little-endian -- under a TLB a page marked E reverses each element in
+ * its own width, and evldd's two words with it, which only the access
+ * can know, so they stay in ppc_ir_spe. Inline only aligned to the
+ * access's whole width (d->size, as ev_load and ev_store ask it) and
+ * inside the block's window: anything else is given an address below
+ * the window, so its first element takes the slow path, and spe_whole
+ * runs the instruction there.
+ *
+ * In big-endian RAM an aligned access is the same bytes whatever its
+ * elements' width, so each is one or two word accesses, or one
+ * halfword: evldh and evstdh are evldw and evstdw byte for byte, the
+ * word forms one word split or composed by halves, the halfword splats
+ * one halfword. The elements' widths matter only to a device, which is
+ * the slow path's.
  */
+static uint16_t ev_word_load(B *b, uint32_t id, uint16_t w, uint16_t *l)
+{
+    switch (id) {
+    case PPC_M_EVLWHE:
+    case PPC_M_EVLWHEX:
+        *l = SHL(b, w, 16u);
+        return ANDK(b, w, 0xFFFF0000u);
+    case PPC_M_EVLWHOU:
+    case PPC_M_EVLWHOUX:
+        *l = ANDK(b, w, 0xFFFFu);
+        return SHR(b, w, 16u);
+    case PPC_M_EVLWHOS:
+    case PPC_M_EVLWHOSX:
+        *l = U(b, EMU_IR_SEXT16, w);
+        return OPI(b, EMU_IR_SARI, w, 16u);
+    case PPC_M_EVLWHSPLAT:
+    case PPC_M_EVLWHSPLATX:
+        *l = OP(b, EMU_IR_OR, SHL(b, w, 16u), ANDK(b, w, 0xFFFFu));
+        return OP(b, EMU_IR_OR, ANDK(b, w, 0xFFFF0000u), SHR(b, w, 16u));
+    default: /* evlwwsplat */
+        *l = w;
+        return w;
+    }
+}
+
+static uint16_t ev_word_store(B *b, uint32_t id, uint16_t h, uint16_t l)
+{
+    switch (id) {
+    case PPC_M_EVSTWWE:
+    case PPC_M_EVSTWWEX:
+        return h;
+    case PPC_M_EVSTWWO:
+    case PPC_M_EVSTWWOX:
+        return l;
+    case PPC_M_EVSTWHE:
+    case PPC_M_EVSTWHEX:
+        return OP(b, EMU_IR_OR, ANDK(b, h, 0xFFFF0000u), SHR(b, l, 16u));
+    default: /* evstwho */
+        return OP(b, EMU_IR_OR, SHL(b, h, 16u), ANDK(b, l, 0xFFFFu));
+    }
+}
+
 static bool lower_ev_mem(T *t, const I *d, bool store)
 {
     B *const b = t->b;
-    const uint8_t spec = (uint8_t)(EMU_IR_MEM_AUX(4u, 0u) | PPC_MEM_SPE);
+    const uint32_t size = d->size;
+    const uint8_t spec = (uint8_t)(EMU_IR_MEM_AUX((size == 2u) ? 2u : 4u, 0u) | PPC_MEM_SPE);
 
-    if (t->c->mmu_on || !b->has_fast || b->fast.size < 16u) {
+    if (t->c->mmu_on || !b->has_fast || b->fast.size < 16u ||
+        (size != 2u && size != 4u && size != 8u) ||
+        (size == 2u && !emu_ir_can_lower(EMU_IR_BSWAP16, 0u))) {
         return false;
     }
     const uint16_t base = (d->ra == 0u) ? K(b, 0u) : G(b, d->ra);
     const uint16_t ea = d->idx ? OP(b, EMU_IR_ADD, base, G(b, d->rb)) : ADDK(b, base, d->imm);
     const uint16_t inwin = CC(b, EMU_IR_C_LTU, OP(b, EMU_IR_SUB, ea, K(b, b->fast.base)),
-                              K(b, b->fast.size - 7u));
-    const uint16_t ok = OP(b, EMU_IR_AND, inwin, CC(b, EMU_IR_C_EQ, ANDK(b, ea, 7u), K(b, 0u)));
+                              K(b, b->fast.size - (size - 1u)));
+    const uint16_t ok =
+        OP(b, EMU_IR_AND, inwin, CC(b, EMU_IR_C_EQ, ANDK(b, ea, size - 1u), K(b, 0u)));
     const uint16_t m = OP(b, EMU_IR_SUB, ok, K(b, 1u)); /* 0 inline, all ones not */
     const uint16_t acc = OP(b, EMU_IR_OR, OP(b, EMU_IR_AND, ea, INV(b, m)),
                             ANDK(b, m, b->fast.base - 8u));
 
-    if (store) {
-        const uint16_t h = U(b, EMU_IR_BSWAP32, GH(b, d->rd));
-        const uint16_t l = U(b, EMU_IR_BSWAP32, G(b, d->rd));
+    if (size == 8u) {
+        if (store) {
+            const uint16_t h = U(b, EMU_IR_BSWAP32, GH(b, d->rd));
+            const uint16_t l = U(b, EMU_IR_BSWAP32, G(b, d->rd));
 
-        (void)emu_ir_emit(b, EMU_IR_STORE, spec, acc, h, 0u, 0u);
-        (void)emu_ir_emit(b, EMU_IR_STORE, spec, acc, l, 4u, 0u);
-    } else {
-        const uint16_t h = U(b, EMU_IR_BSWAP32,
-                             emu_ir_emit(b, EMU_IR_LOAD, spec, acc, NOT, 0u, 0u));
-        const uint16_t l = U(b, EMU_IR_BSWAP32,
-                             emu_ir_emit(b, EMU_IR_LOAD, spec, acc, NOT, 4u, 0u));
+            (void)emu_ir_emit(b, EMU_IR_STORE, spec, acc, h, 0u, 0u);
+            (void)emu_ir_emit(b, EMU_IR_STORE, spec, acc, l, 4u, 0u);
+        } else {
+            const uint16_t h = U(b, EMU_IR_BSWAP32,
+                                 emu_ir_emit(b, EMU_IR_LOAD, spec, acc, NOT, 0u, 0u));
+            const uint16_t l = U(b, EMU_IR_BSWAP32,
+                                 emu_ir_emit(b, EMU_IR_LOAD, spec, acc, NOT, 4u, 0u));
 
-        put2(b, d->rd, h, l);
+            put2(b, d->rd, h, l);
+        }
+        return true;
     }
+    if (size == 4u) {
+        if (store) {
+            const uint16_t v = ev_word_store(b, d->id, GH(b, d->rd), G(b, d->rd));
+
+            (void)emu_ir_emit(b, EMU_IR_STORE, spec, acc, U(b, EMU_IR_BSWAP32, v), 0u, 0u);
+        } else {
+            const uint16_t w = U(b, EMU_IR_BSWAP32,
+                                 emu_ir_emit(b, EMU_IR_LOAD, spec, acc, NOT, 0u, 0u));
+            uint16_t l;
+            const uint16_t h = ev_word_load(b, d->id, w, &l);
+
+            put2(b, d->rd, h, l);
+        }
+        return true;
+    }
+    /* the halfword splats: one halfword, zero-extended by the load */
+    const uint16_t hw = U(b, EMU_IR_BSWAP16, emu_ir_emit(b, EMU_IR_LOAD, spec, acc, NOT, 0u, 0u));
+    uint16_t v;
+
+    switch (d->id) {
+    case PPC_M_EVLHHESPLAT:
+    case PPC_M_EVLHHESPLATX:
+        v = SHL(b, hw, 16u);
+        break;
+    case PPC_M_EVLHHOUSPLAT:
+    case PPC_M_EVLHHOUSPLATX:
+        v = hw;
+        break;
+    default: /* evlhhossplat */
+        v = U(b, EMU_IR_SEXT16, hw);
+        break;
+    }
+    put2(b, d->rd, v, v);
     return true;
 }
 
@@ -1936,11 +2355,39 @@ static bool lower_ev(T *t, const I *d)
     case PPC_M_EVLDDX:
     case PPC_M_EVLDW:
     case PPC_M_EVLDWX:
+    case PPC_M_EVLDH:
+    case PPC_M_EVLDHX:
+    case PPC_M_EVLWHE:
+    case PPC_M_EVLWHEX:
+    case PPC_M_EVLWHOU:
+    case PPC_M_EVLWHOUX:
+    case PPC_M_EVLWHOS:
+    case PPC_M_EVLWHOSX:
+    case PPC_M_EVLWWSPLAT:
+    case PPC_M_EVLWWSPLATX:
+    case PPC_M_EVLWHSPLAT:
+    case PPC_M_EVLWHSPLATX:
+    case PPC_M_EVLHHESPLAT:
+    case PPC_M_EVLHHESPLATX:
+    case PPC_M_EVLHHOUSPLAT:
+    case PPC_M_EVLHHOUSPLATX:
+    case PPC_M_EVLHHOSSPLAT:
+    case PPC_M_EVLHHOSSPLATX:
         return lower_ev_mem(t, d, false);
     case PPC_M_EVSTDD:
     case PPC_M_EVSTDDX:
     case PPC_M_EVSTDW:
     case PPC_M_EVSTDWX:
+    case PPC_M_EVSTDH:
+    case PPC_M_EVSTDHX:
+    case PPC_M_EVSTWWE:
+    case PPC_M_EVSTWWEX:
+    case PPC_M_EVSTWWO:
+    case PPC_M_EVSTWWOX:
+    case PPC_M_EVSTWHE:
+    case PPC_M_EVSTWHEX:
+    case PPC_M_EVSTWHO:
+    case PPC_M_EVSTWHOX:
         return lower_ev_mem(t, d, true);
     case PPC_M_EVSPLATI:
         put2(b, d->rd, K(b, d->ui), K(b, d->ui));
@@ -1983,6 +2430,100 @@ static bool lower_ev(T *t, const I *d)
         return lower_ev_mw(t, d, false, PPC_SPE_MH_ACC_ADD);
     case PPC_M_EVMWUMIAN:
         return lower_ev_mw(t, d, false, PPC_SPE_MH_ACC_SUB);
+    case PPC_M_EVADDSMIAAW:
+    case PPC_M_EVADDUMIAAW:
+        return lower_ev_acc(t, d, false, false, false);
+    case PPC_M_EVADDSSIAAW:
+        return lower_ev_acc(t, d, false, true, true);
+    case PPC_M_EVADDUSIAAW:
+        return lower_ev_acc(t, d, false, true, false);
+    case PPC_M_EVSUBFSMIAAW:
+    case PPC_M_EVSUBFUMIAAW:
+        return lower_ev_acc(t, d, true, false, false);
+    case PPC_M_EVSUBFSSIAAW:
+        return lower_ev_acc(t, d, true, true, true);
+    case PPC_M_EVSUBFUSIAAW:
+        return lower_ev_acc(t, d, true, true, false);
+    case PPC_M_EVMWLUMI:
+        return lower_ev_mwl(t, d, PPC_SPE_MH_ACC_NONE, false, false);
+    case PPC_M_EVMWLUMIA:
+        return lower_ev_mwl(t, d, PPC_SPE_MH_ACC_SET, false, false);
+    case PPC_M_EVMWLSMIAAW:
+    case PPC_M_EVMWLUMIAAW:
+        return lower_ev_mwl(t, d, PPC_SPE_MH_ACC_ADD, false, false);
+    case PPC_M_EVMWLSMIANW:
+    case PPC_M_EVMWLUMIANW:
+        return lower_ev_mwl(t, d, PPC_SPE_MH_ACC_SUB, false, false);
+    case PPC_M_EVMWLSSIAAW:
+        return lower_ev_mwl(t, d, PPC_SPE_MH_ACC_ADD, true, true);
+    case PPC_M_EVMWLSSIANW:
+        return lower_ev_mwl(t, d, PPC_SPE_MH_ACC_SUB, true, true);
+    case PPC_M_EVMWLUSIAAW:
+        return lower_ev_mwl(t, d, PPC_SPE_MH_ACC_ADD, true, false);
+    case PPC_M_EVMWLUSIANW:
+        return lower_ev_mwl(t, d, PPC_SPE_MH_ACC_SUB, true, false);
+    case PPC_M_EVMWHSMF:
+        return lower_ev_mwh(t, d, true, true, false, false);
+    case PPC_M_EVMWHSMFA:
+        return lower_ev_mwh(t, d, true, true, false, true);
+    case PPC_M_EVMWHSMI:
+        return lower_ev_mwh(t, d, true, false, false, false);
+    case PPC_M_EVMWHSMIA:
+        return lower_ev_mwh(t, d, true, false, false, true);
+    case PPC_M_EVMWHSSF:
+        return lower_ev_mwh(t, d, true, true, true, false);
+    case PPC_M_EVMWHSSFA:
+        return lower_ev_mwh(t, d, true, true, true, true);
+    case PPC_M_EVMWHUMI:
+        return lower_ev_mwh(t, d, false, false, false, false);
+    case PPC_M_EVMWHUMIA:
+        return lower_ev_mwh(t, d, false, false, false, true);
+    case PPC_M_EVMWSMF:
+        return lower_ev_mwf(t, d, false, PPC_SPE_MH_ACC_NONE);
+    case PPC_M_EVMWSMFA:
+        return lower_ev_mwf(t, d, false, PPC_SPE_MH_ACC_SET);
+    case PPC_M_EVMWSMFAA:
+        return lower_ev_mwf(t, d, false, PPC_SPE_MH_ACC_ADD);
+    case PPC_M_EVMWSMFAN:
+        return lower_ev_mwf(t, d, false, PPC_SPE_MH_ACC_SUB);
+    case PPC_M_EVMWSSF:
+        return lower_ev_mwf(t, d, true, PPC_SPE_MH_ACC_NONE);
+    case PPC_M_EVMWSSFA:
+        return lower_ev_mwf(t, d, true, PPC_SPE_MH_ACC_SET);
+    case PPC_M_EVMWSSFAA:
+        return lower_ev_mwf(t, d, true, PPC_SPE_MH_ACC_ADD);
+    case PPC_M_EVMWSSFAN:
+        return lower_ev_mwf(t, d, true, PPC_SPE_MH_ACC_SUB);
+    case PPC_M_EVMHEGSMFAA:
+        return lower_ev_mhg(t, d, false, true, true, false);
+    case PPC_M_EVMHEGSMFAN:
+        return lower_ev_mhg(t, d, false, true, true, true);
+    case PPC_M_EVMHEGSMIAA:
+        return lower_ev_mhg(t, d, false, true, false, false);
+    case PPC_M_EVMHEGSMIAN:
+        return lower_ev_mhg(t, d, false, true, false, true);
+    case PPC_M_EVMHEGUMIAA:
+        return lower_ev_mhg(t, d, false, false, false, false);
+    case PPC_M_EVMHEGUMIAN:
+        return lower_ev_mhg(t, d, false, false, false, true);
+    case PPC_M_EVMHOGSMFAA:
+        return lower_ev_mhg(t, d, true, true, true, false);
+    case PPC_M_EVMHOGSMFAN:
+        return lower_ev_mhg(t, d, true, true, true, true);
+    case PPC_M_EVMHOGSMIAA:
+        return lower_ev_mhg(t, d, true, true, false, false);
+    case PPC_M_EVMHOGSMIAN:
+        return lower_ev_mhg(t, d, true, true, false, true);
+    case PPC_M_EVMHOGUMIAA:
+        return lower_ev_mhg(t, d, true, false, false, false);
+    case PPC_M_EVMHOGUMIAN:
+        return lower_ev_mhg(t, d, true, false, false, true);
+    case PPC_M_EVDIVWS:
+        return lower_ev_div(t, d, true);
+    case PPC_M_EVDIVWU:
+        return lower_ev_div(t, d, false);
+    case PPC_M_BRINC:
+        return lower_brinc(t, d);
     default: {
         const uint32_t f = ppc_spe_mh_flags(d->id);
 

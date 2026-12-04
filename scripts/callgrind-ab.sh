@@ -27,9 +27,10 @@
 # code the moment it is rebuilt (CLAUDE.md).
 #
 # Rows are LABEL names from the table below; with none, all of them.
-# etrace-long.bin, the E-Trace guest traced for 1.9M instructions
-# (docs/trace.md), is not among the figures' guests: point GUESTS at
-# a host build's guest/ directory for its rows.
+# etrace-long.bin (the E-Trace guest traced for 1.9M instructions,
+# docs/trace.md), ppc-spebench.elf and ppc-spedsp.elf are not among the
+# figures' guests: point GUESTS at a host build's guest/ directory for
+# their rows.
 # g4mh-coremark.bin is not built by the tree -- it needs CC-RH: build it
 # with scripts/g4mh-build-coremark.sh and copy it into GUESTS, or its
 # rows say the image is missing.
@@ -68,6 +69,8 @@ ppc-cm-interp|ppc-coremark.elf
 ppc-cm-jit|--jit ppc-coremark.elf
 ppc-whet-interp|ppc-whetstone.elf
 ppc-whet-jit|--jit ppc-whetstone.elf
+ppc-spebench-jit|--jit ppc-spebench.elf
+ppc-spedsp-jit|--jit ppc-spedsp.elf
 g4-cm-interp|--frontend g4mh --load 0x80000000 g4mh-coremark.bin
 g4-cm-jit|--frontend g4mh --load 0x80000000 --jit g4mh-coremark.bin'
 

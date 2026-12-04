@@ -1344,9 +1344,10 @@ written after both are read, line for line `ppc_spe_exec`'s:
   and the block stops after it, the instruction counted there when it
   completed.
 
-What saturates a word product, the guarded halfword forms, the divides,
-`brinc`, the halfword loads and the splats, `evfs*` and anything under
-a TLB stay in `ppc_ir_spe`.
+What saturated a word product, the guarded halfword forms, the
+divides, `brinc`, the halfword loads and the splats stayed in
+`ppc_ir_spe` until [the rest of the SPE](#the-rest-of-the-spe) was
+lowered too; `evfs*` and every access under a TLB still do.
 
 **What it cost the code that runs none of it**: PowerPC CoreMark against
 280e5ad, JIT 9.65 to 9.68 and 9.65 to 9.67 (+0.31% / +0.21%), interpreted
@@ -1382,6 +1383,99 @@ compare's SO as 0 -- on 280e5ad too; `sets_so` names it now
 
 **On the F746**, spebench passes all 1,717 checks under the JIT
 (Thumb-2) and interpreted.
+
+### The rest of the SPE
+
+**Lowered since (2026-12-04)**, in blocks built with MSR[SPE] on, each
+`ppc_spe.c`'s function line for line:
+
+- **every load and store** but under a TLB: in big-endian RAM an aligned
+  access is the same bytes whatever its elements' width, so `evldh` and
+  `evstdh` are `evldw` and `evstdw`, the word forms one word split or
+  composed by halves (`evlwhe`, `evlwhou`, `evlwhos`, `evlwwsplat`,
+  `evlwhsplat`; `evstwwe`, `evstwwo`, `evstwhe`, `evstwho`), the halfword
+  splats one halfword -- aligned to the access's whole width and in the
+  window, or `spe_whole` as before;
+- **the accumulates** (`ev<add|subf><s|u><m|s>iaaw`) and **the low-word
+  multiplies** (`evmwl*`), through one saturating word (`acc_word`,
+  factored out of the halfword multiplies, whose IR is unchanged);
+- **the high-word multiplies** (`evmwh*`): MULHS or MULHU, the
+  fractional forms' bits 1:32 from both halves of the product, the ssf
+  pair's 0x80000000 squared made 0x7FFFFFFF by subtracting the
+  comparison;
+- **the 64-bit fractional multiplies** (`evmwsmf*`, `evmwssf*`): the
+  product shifted across the halves, and for `ssfaa` and `ssfan` the
+  64-bit sum saturated (`sat_s64`) with OV and SOV;
+- **the guarded multiply-accumulates** (`evmh<e|o>g*`, all twelve):
+  one halfword product, its high word its sign, into the whole
+  accumulator with the carry;
+- **the divides**, the divisor made 1 where the IR's divide would trap
+  and the SPE's answer put in its place, as `divw` does; and **`brinc`**,
+  the two bit reversals as four mask-and-shift stages each.
+
+Under the JIT nothing of spe.py's arithmetic takes the helper now: its
+mode `b` run went from 1,182 SPE translations through `ppc_ir_spe` to
+0, the 434 `evfs*` aside; modes `bl` and `vl` keep all their 6,000, by
+design.
+
+**spedsp** (`tests/guest/ppc/spedsp.c`, `spedsp_kernels.S`) is the
+program for this half, as spebench was for the first: a Q15 FIR into
+the 64-bit accumulator through the guarded fractional forms, the
+guarded integer forms as an energy, a Q31 gain with a saturating running
+sum (`evmwhssf`, `evaddssiaaw`), a word MAC (`evmwlssiaaw`), a 64-bit
+Q31 dot product (`evmwssfaa`), a Q15 scaling unpacked and packed by
+halfwords (`evlwhos`, `evlwwsplat`, `evlhhossplat`, `evstwho`), an FFT's
+bit-reversed reorder by `brinc`, and a division at its corners; then
+the alignment interrupt of the word and halfword forms, as spebench
+checks the doubleword ones. 969 checks, on both backends;
+`guest-ppc-spedsp-inline` fails if the helper takes 20 translations.
+
+| spedsp, 1,000 iterations, 4.60M instructions | F746, host cycles an instruction | wall |
+|---|---|---|
+| interpreted | 203.50 | 4.25 s |
+| JIT, against 7be6f50 (50 translations through `ppc_ir_spe`) | 90.25 | 1.89 s |
+| **JIT, the rest lowered (none)** | **19.09** | **0.38 s** |
+
+By callgrind on the host, 311.1M to 153.2M host instructions (-50.8%).
+spebench on the F746 21.15 to 21.11, its translated code the same 45,516
+bytes -- the halfword multiplies' IR unchanged by the refactoring -- and
+PowerPC CoreMark under the JIT 9.69 to 9.66 and 9.68 to 9.66 at the two
+layouts, interpreted 113.50 and 113.49 both sides, CRCs the same.
+
+**A second reading.** spedsp's references are written from the SPE
+Programming Environments Manual (SPEPEM, Rev. 0, 2008; `docs/nxp`, a
+vendor download, not tracked) -- not from the e200z759n3 manual that
+`ppc_spe.c` and `spe.py`'s model were. It agrees with them on every
+instruction these kernels use but three places, where the two documents
+disagree with each other and the emulator follows the core's manual:
+
+| | SPEPEM | e200z759n3 manual (followed) |
+|---|---|---|
+| `evmh<e\|o>gsmf<aa\|an>`, -1.0 x -1.0 | x-sf leaves 32 bits, EXTS: -1.0 | EXTS(prod \|\| 0): +1.0, the guard bit kept |
+| `evmwssfaa`, `evmwssfan` | the 64-bit sum not saturated; OV only the multiply's | SATURATE_ACC, OV = mov \| ov, in its RTL and its prose |
+| `evsubfusiaaw` | the low word EXTS, the high EXTZ | EXTZ both |
+
+The third is SPEPEM's own typo; the first two are the core's documents
+against the family's, and only an e200 could say which the silicon does.
+SPEPEM settles one reading the core's manual left open: `brinc`'s page
+prints `a | (mask)`, and `ppc_spe.c` took the negation as the
+operation's -- SPEPEM prints `a | (¬mask)`.
+
+**How it was checked.** spe.py on nine seeds in both encodings and one
+through a little-endian page, 60,000 cases, interpreter against model and JIT against interpreter, 0 wrong;
+33 mutants of the new lowering, each a corner -- the sign of a halfword,
+a half swapped, a carry or borrow reversed, a saturation dropped, an
+overflow bit moved, the brinc mask read as printed -- all caught: 31 by
+spe.py, one by spedsp and by a new run of spe.py's arithmetic alone
+(`ppc-spe-model-alu`; `evmwhssf`'s -1.0 squared in the high lane was met
+by none of 8,000 mixed cases, and the -1.0 injection now picks the whole
+word for the word multiplies), and one by spebench: the alignment test
+of the access's width, which for the word and halfword forms the
+backends' inline guard already makes -- each tests its access's own
+alignment -- and only the doubleword's two word accesses need.
+`fuzz-ppc-jit`, five minutes: 72,116 inputs, 65,194 compared, no
+divergence. On the F746 spedsp passes all 969 checks under the JIT
+(Thumb-2) with no helper translation, and interpreted.
 
 ### What the SPE cost the code that runs none of it
 

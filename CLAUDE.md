@@ -245,14 +245,18 @@ Each has cost more than one session, and every one recurred.
   from `spe.py`, built on it, until three of 46 mutants survived -- and
   ties: a clip's rounding shows only on small values
   at an exact half, which no fuzz-ir input reached; `vecround.c` builds
-  them. Mutation testing finds the class; put the relation in.
+  them. Mutation testing finds the class; put the relation in. And a
+  mixed run spreads a corner thin: `evmwhssf`'s -1.0 squared met none of
+  8,000 mixed `spe.py` cases, and six of 4,000 of its class alone.
 - **A surviving mutant may be a line that does nothing**: three of
   four SysTick-flag mutants passed a latency test written for them,
   because `scs_write` sets the flag for every SCS write first. Read the
   path for another line doing the same, and break that one (80
   instructions late; 380 without it). And a fast path's test is mutated
   term by term: E-Trace's quiet row kept its privilege term unasked
-  until the guest put branches before an `mret`.
+  until the guest put branches before an `mret`. A check two layers make
+  survives a mutant of either: the SPE word loads' alignment, which the
+  backends' inline guard tests too.
 - **A check named for a bug starts from the value the bug destroys**, and
   resets what it depends on inside the case -- a model too: `efpu.py`
   cleared SPEFSCR's SOVH and OVH on every FP instruction, and agreed
@@ -1183,7 +1187,9 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
 - **Two documents from one vendor are still two readings**: the G4MH
   virtualization manual put FPE at EI level (the frontend had FE) and
   said when MDP's MS applies; and a chip manual can describe a different
-  core (the MPC5675K's e200z7: 64 TLB entries, against 32).
+  core (the MPC5675K's e200z7: 64 TLB entries, against 32). SPEPEM and
+  the e200z759n3 manual give the guarded MACs' -1.0 squared opposite
+  signs, and only the core's saturates `evmwssfaa`.
 
 ### Editing hazards
 
