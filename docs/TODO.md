@@ -211,11 +211,13 @@ From the last measurements in [linux.md](linux.md).
 
 - [ ] **The vector unit's SIMD lowering, what is next**
       ([backend/thumb2.md](backend/thumb2.md#the-guests-vector-registers-the-dsp-extension)):
-      .wv narrowing (a count a lane: AVX2's on x86-64, an extraction a
-      lane on Thumb-2); shifts by a vector of counts, and at 8 bits, on
-      both; Thumb-2's widening from bytes and narrowing to bytes (four
-      elements a word, more registers than a block has free -- its 16-bit
-      shifts and unsigned clip are done, 2026-12-04); on the N6's Helium,
+      .wv narrowing on x86-64 (a count a lane: AVX2's, which this host
+      lacks, or a lane at a time -- Thumb-2's is done, 2026-12-04, and
+      held by vecops alone until x86-64 lowers it and fuzz-ir draws it);
+      shifts by a vector of counts, and at 8 bits, on both; Thumb-2's
+      widening from bytes and narrowing to bytes (four elements a word,
+      more registers than a block has free -- its 16-bit shifts and
+      unsigned clip are done, 2026-12-04); on the N6's Helium,
       the masked single-width operations (`VPSEL` on `mve_active`'s P0),
       waiting for the N6 to be attached; and a loop over an m4 or m8
       group's words on Thumb-2 -- vecbench runs the same at a 32 KB buffer

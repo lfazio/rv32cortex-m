@@ -2221,17 +2221,18 @@ static bool vop_lowerable(uint8_t aux)
     case EMU_IR_V_WMACCUS:
         return sew == 1u;
     /*
-     * Narrowing to halfwords by one count: the shifts, and the clips by
-     * SSAT and USAT, whose Q flag is the saturation -- the unsigned one's
-     * input halved first where its top bit is set, since USAT reads it
-     * signed. Not to bytes: four elements a word and the rounding's
-     * temporaries are more registers than a block has free.
+     * Narrowing to halfwords, by one count or each element's own (.wv,
+     * vs1's halfword loaded before each element): the shifts, and the
+     * clips by SSAT and USAT, whose Q flag is the saturation -- the
+     * unsigned one's input halved first where its top bit is set, since
+     * USAT reads it signed. Not to bytes: four elements a word and the
+     * rounding's temporaries are more registers than a block has free.
      */
     case EMU_IR_V_NSRL:
     case EMU_IR_V_NSRA:
     case EMU_IR_V_NCLIP:
     case EMU_IR_V_NCLIPU:
-        return sew == 1u && EMU_IR_VOP_VX(aux);
+        return sew == 1u;
     default:
         return false;
     }
@@ -3255,10 +3256,14 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
     const uint32_t vd = EMU_IR_VOP_VD(in->imm);
     const uint32_t vs2 = EMU_IR_VOP_VS2(in->imm);
+    const uint32_t vs1 = EMU_IR_VOP_VS1(in->imm);
+    const bool vx = EMU_IR_VOP_VX(in->aux);
     const bool clip = op == EMU_IR_V_NCLIP || op == EMU_IR_V_NCLIPU;
 
-    ld_operand(T2_R12, in->a);
-    t2_and_imm(T2_R12, T2_R12, 31u); /* the count, mod 32 */
+    if (vx) {
+        ld_operand(T2_R12, in->a);
+        t2_and_imm(T2_R12, T2_R12, 31u); /* the count, mod 32 */
+    }
     ld_operand(T2_R3, in->b);
     t2_shift_imm(T2_LSL, T2_R3, T2_R3, 1u); /* vl in vd's bytes */
     t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
@@ -3274,9 +3279,23 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         const uint32_t o1 =
             t->vreg_offset(vs2 + (2u * k + 1u) / 4u) + 4u * ((2u * k + 1u) % 4u);
 
+        /* .wv: vs1's word k, the counts of elements 2k and 2k + 1, a
+         * halfword each -- loaded before each, since the rounding takes
+         * every free register; read before vd's word k is written, which
+         * vs1's may be */
+        const uint32_t oc = t->vreg_offset(vs1 + k / 4u) + 4u * (k % 4u);
+
         t2_ldr_imm(T2_R0, T2_CPU, o0);
         t2_ldr_imm(T2_R1, T2_CPU, o1);
+        if (!vx) {
+            t2_ldr_imm(T2_R12, T2_CPU, oc);
+            t2_and_imm(T2_R12, T2_R12, 31u);
+        }
         vop_narrow_word(op, T2_R0, EMU_IR_VOP_RM(in->imm));
+        if (!vx) {
+            t2_ldr_imm(T2_R12, T2_CPU, oc);
+            t2_ubfx(T2_R12, T2_R12, 16u, 5u);
+        }
         vop_narrow_word(op, T2_R1, EMU_IR_VOP_RM(in->imm));
         if (in->op == (uint8_t)EMU_IR_VOPM) {
             /* lr: word k's elements' bits; r2 and lr are free here */

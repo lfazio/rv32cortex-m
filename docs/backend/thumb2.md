@@ -269,6 +269,18 @@ corpus inputs that build one replay with no difference. The N6 keeps
 Helium's for the shifts and for the clip at rnu and rdn; at rne and rod
 its clip takes this path, which only the F746 has run.
 
+**The `.wv` narrowing forms** (`vnsrl`, `vnsra`, `vnclip` and `vnclipu.wv`
+to halfwords), the same day: each element's count is vs1's halfword, and
+it is loaded into r12 before each element -- `LDR` and `AND #31` for the
+first of a word's two, `LDR` and `UBFX #16, #5` for the second -- since
+the rounding takes every other free register. vs1's word is read before
+vd's is written, which it may be. x86-64 still declines them (a count a
+lane is AVX2's, which the host here does not have), so fuzz-ir draws
+none and the replay cannot ask; `vecops`, which has all four, is their
+test: the host's 36 checksums on the F746, and 9 different with the
+second element's count from the low halfword, 9 with the first's left
+unmasked.
+
 A reduction (`EMU_IR_VRED`) goes a word of vs2's group at a time into r0,
 its inactive lanes set to the identity -- cleared, set, or r12's signed
 maximum or minimum -- and combined into r1 with the operation's
