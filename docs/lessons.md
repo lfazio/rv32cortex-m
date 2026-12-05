@@ -5813,6 +5813,41 @@ session, and every one of them recurred:
   test that every operation has a name. **When a count of something new
   is zero, make one by hand and look at how it prints.**
 
+- **A change is measured on the path it changes, not only on the
+  default build's.** Sdtrig's trace actions (01d9402) were checked
+  against the reference flow, on the board's sink, and by untraced
+  CoreMark on both backends, all unchanged. Three commits later a PC
+  profile taken for another question showed the walk calling
+  `open_insn` once a traced row: `rv_trace_trigger` had become its
+  third caller, and GCC for the M7 stopped inlining it -- etrace-long
+  traced under the JIT 221.40 to 241.91 host cycles an instruction,
+  bisected on the board to that commit. x86-64's GCC still inlined it
+  (+0.44% by callgrind), and each fix was the other host's loss: the
+  walk out of line cost x86-64 5.8%, inlined it cost the M7 3.7%; so
+  `WALK_ONE` places it by host. **A commit that adds a caller to a hot
+  path's inline function measures that path, on the board, with the
+  figure it was last quoted at.**
+
+- **The default firmware is linked by the commit that changes the
+  loop, every time.** Sdtrig's trace actions (01d9402) were measured on
+  the F746 with `board-measure.sh`, which builds with the network off,
+  and the firmware the board ships -- RV32 with the network, whose
+  uploads' flash programming shares ITCM with the interpreter -- was 440
+  bytes past ITCM from then on, through three more commits, until a
+  link check made for another change failed. The lesson had been
+  written once already, at 56 bytes. What took the room: the fetch
+  guard's new callee, `rv_trig_fetch`, had one caller, so LTO inlined
+  it, `rv_trig_check` with it, into `interp_run` (112 bytes, out of line
+  again); and the CSR write, inlined whole into the loop since it too
+  has one caller, had grown with each CSR given a rule. Out of line,
+  `interp_run` is 3.7 KB smaller, RV32 CoreMark on the F746 8.42 to
+  8.41 under the JIT and 96.90 to 96.69 interpreted at two layouts, and
+  the network firmware has the room for the loop cap's check again.
+  **A function with one caller in the loop is inlined into it whatever
+  it costs: mark the rare ones `EMU_NOINLINE` when they are written,
+  and run `build-matrix.sh f746` before a commit that touches a
+  frontend's interpreter.**
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

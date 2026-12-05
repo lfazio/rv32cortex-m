@@ -209,7 +209,14 @@ bool rv_trig_check(rv_hart_t *h, uint32_t addr, emu_access_t acc)
     return brk;
 }
 
-bool rv_trig_fetch(rv_hart_t *h, uint32_t pc)
+/*
+ * Out of line: the interpreter's fetch guard is its only caller, and LTO
+ * inlined it there, rv_trig_check with it -- 478 bytes more of
+ * interp_run in ITCM, and the default F746 firmware, with the network,
+ * 440 bytes past it from 01d9402 on. The guard called rv_trig_check
+ * before, which its other callers kept out of line.
+ */
+EMU_NOINLINE bool rv_trig_fetch(rv_hart_t *h, uint32_t pc)
 {
     const uint8_t was = h->trig_fire;
 

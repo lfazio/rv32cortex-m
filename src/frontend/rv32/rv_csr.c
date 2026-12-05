@@ -664,7 +664,14 @@ rv_exc_t rv_csr_read(rv_hart_t *h, uint32_t csr, uint32_t *out)
 /* Write                                                               */
 /* ------------------------------------------------------------------ */
 
-rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
+/*
+ * Out of line: the interpreter's CSR instruction is its only caller, and
+ * LTO inlined all of it there -- about 500 instructions of interp_run in
+ * the F746's ITCM, for an instruction the loop rarely meets, and which
+ * grew with every CSR given a rule (Sdtrig's actions took the default
+ * firmware past ITCM, 01d9402).
+ */
+EMU_NOINLINE rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
 {
     if (EMU_UNLIKELY(csr_min_priv(csr) > h->priv || csr_is_readonly(csr))) {
         return RV_EXC_ILLEGAL_INSN;

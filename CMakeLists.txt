@@ -1348,17 +1348,17 @@ endif()
 # interpreter and the dispatcher, and with the network the uploads' flash
 # programming (the linker script) -- the RV32 network build was 56 bytes
 # past it with the check in, the default build, which did not link at
-# ed0c41e. So that build keeps the check in flash -- the PowerPC and
+# ed0c41e. So that build kept the check in flash -- the PowerPC and
 # ARMv7-M network builds have the room, at 88% and 59%; G4MH's gives up its C
 # kernels instead, which its CoreMark never makes (1.7% faster for it).
+# Since RV32's CSR write left the interpreter's loop (rv_csr_write,
+# EMU_NOINLINE) its network build has the room too: the check is in.
 # ---------------------------------------------------------------------
 set(_emu_cap_hot ON)
 set(_emu_kernel_hot ON)
 if(EMU_PLATFORM STREQUAL "stm32f746")
     if(EMU_GUEST_ARCH_G4MH)
         set(_emu_kernel_hot OFF)
-    elseif(EMU_NET AND EMU_GUEST_ARCH_RV32)
-        set(_emu_cap_hot OFF) # PowerPC's and ARMv7-M's have the room (88%, 59%)
     endif()
 endif()
 target_compile_definitions(emucore PUBLIC

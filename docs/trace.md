@@ -415,6 +415,67 @@ Under the JIT the walk is 62% (`catch_up` 118 million and
 wants a PC profile of a traced firmware (`-DEMU_PC_PROFILE`), not the
 host's.
 
+**The F746's profile, and a regression it found (2026-12-05).**
+etrace-long traced, sampled a millisecond apart (2,839 samples
+interpreted, 2,177 under the JIT):
+
+| | interpreted | under the JIT |
+|---|---|---|
+| the encoder: the walk, the row path, the packets | 33% | 52% |
+| the interpreter's loop, and its guarded fetch | 36%, 7% | 2% |
+| translated code | -- | 4% |
+| the console | 13% | 17% |
+
+**The console is in every traced figure here.** The guest prints its
+sink, 35.5 KB at 921,600 baud: 0.39 s of a 2.1-2.8 s run, the same on
+both sides of every A/B above, so a percentage there understates the
+change to the encoder by that much.
+
+**The encoder runs from flash**, behind the M7's 4 KB I-cache. In ITCM
+-- `catch_up`, `trace_fetch`, `trace_report` and `open_insn`, room made
+by taking the C loop kernels out, which this guest never makes -- the
+JIT's run was 6.0% faster (242.03 to 227.55 host cycles an instruction,
+against a firmware with the kernels out alone) and the interpreter's
+3.0% slower. Not kept: the default firmware has 688 bytes of ITCM free,
+and the walk is about a kilobyte.
+
+**Since 01d9402 the walk called `open_insn` once a row.** At 7be6f50,
+where the 221.34 above was measured, `walk_one` was a function of its
+own with `open_insn` inside it; the profile at HEAD had `catch_up` with
+`walk_one` inside, calling `open_insn`. etrace-long under the JIT, by
+commit, on the F746: 7be6f50 221.40, e824ad5 221.40, **01d9402 241.91**,
+87bbabc 242.95. 01d9402 added Sdtrig's trace actions, and
+`rv_trace_trigger` became a third caller of `open_insn` and of `retire`;
+GCC for the M7 then chose otherwise, and x86-64's did not (+0.44% by
+callgrind). The commit measured untraced CoreMark and the trace's bytes,
+and nothing asked what tracing then cost.
+
+Fixed: `open_insn` is inlined by force, and `walk_one` placed by host
+(`WALK_ONE`) -- a function of its own on ARM, inlined on x86-64. Each
+is the other's worse choice: inlined into `catch_up` and `trace_report`
+on the M7, 230.79; out of line on x86-64, 5.8% more host instructions
+under the JIT. And the notify bit left `push`: every row loaded its
+trigger byte and ORed `CLS_NTF` into the window, for the one row in a
+session that has it -- 1.1% of the host instructions interpreted, 1.8%
+under the JIT. `rv_trace_trigger` retires the row it marks, with the
+successor the next fetch or the trap would have given it, and puts the
+bit into the window itself; two mutants (the bit left out, the row
+left open) fail the reference checks on both backends.
+
+On 7be6f50's guest, against 7be6f50: under the JIT on the F746 221.35
+against 221.40; by callgrind -1.48% under the JIT and +0.44%
+interpreted. Interpreted on the F746, 313.12 against 304.72 at the
+default layout -- and 301.50 against 305.02 and 300.74 against 305.45
+with `.text` moved 512 and 1,588 bytes: the new firmware follows the
+layout and the old does not (`interp_run`'s registers moved with 01d9402's
+fetch guard), and at two layouts of three the new one is faster.
+Untraced, by callgrind: CoreMark +0.00% both ways, Dhrystone -0.00%
+interpreted, +0.13% under the JIT (it reads the clock: 4 instructions
+apart). With the CSR write also out of the interpreter's loop, as
+committed ([jit/README.md](jit/README.md)), etrace-long's own guest
+reads 218.97 under the JIT, and 308.99 and 299.47 interpreted with
+`.text` at 0 and 512 bytes; the sinks are the host's on both backends.
+
 ### The Standard Support Packet
 
 Chapter 13 (Standard Support Packet v1.0, ratified) replaces chapter

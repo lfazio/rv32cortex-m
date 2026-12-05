@@ -499,7 +499,10 @@ Each has cost more than one session, and every one recurred.
   of ITCM, was worth 2.3% on RV32 instead of 5.7%; per build now
   (`EMU_JIT_CAP_HOT`) -- and the default build is one of the builds: the
   twelve linked had the network off, and the default, with it, was 56
-  bytes past ITCM.
+  bytes past ITCM. It recurred: Sdtrig's actions (01d9402), measured
+  with the network off as `board-measure.sh` builds, left the default
+  firmware 440 bytes past ITCM for four commits; `build-matrix.sh f746`
+  has its row (`f746-rv32`).
 - **A row that builds is not a row that runs** (`board_argv` passed
   `--jit` to a JIT-less build); a board change is not done until a board
   row has linked (libatomic's `__atomic_load_8`) -- every board's, not
@@ -1132,7 +1135,11 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   1.5%, by pushing `t32_dp_reg` out of the loop in their place).
 - **A new call site of something the loop inlines is a decision handed to
   LTO**; check `nm` and measure on the board (21% on the F746; 14.8% when
-  E-Trace's walk called `rv_decode_expand_c`, and `expand_q0` left ITCM). Code
+  E-Trace's walk called `rv_decode_expand_c`, and `expand_q0` left ITCM)
+  -- on the path the callee serves, not only the default build's: a
+  third caller of E-Trace's `open_insn` made the M7 call it once a
+  traced row, 9.3% under the JIT, while the commit measured untraced
+  CoreMark (`WALK_ONE`). Code
   nothing runs can tip it too: G4MH's FXU moved the JIT's per-block
   hooks, 2.7% on CoreMark. A hook called once a block goes in ITCM
   (`EMU_HOT_TEXT`): `EMU_ALWAYS_INLINE` does not reach through a

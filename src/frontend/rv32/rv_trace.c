@@ -418,7 +418,14 @@ static bool is_updiscon(const rv_trace_row_t *r)
 #define CLS_Q 0x10u
 #define CLS_NT 0x20u
 #define CLS_TK 0x40u
-#define CLS_NTF 0x80u /* a notification asked for (trigger[2]) */
+/*
+ * A notification asked for (trigger[2]): put in the window by
+ * rv_trace_trigger, which retires the row it marks to do it, never by
+ * push -- the one row in a session that has it, against a load and an
+ * OR in every row's push: 1.1% of a traced run's host instructions
+ * interpreted, 1.8% under the JIT.
+ */
+#define CLS_NTF 0x80u
 #define CLS_BR (CLS_NT | CLS_TK)
 
 static const uint8_t k_cls[8] = {
@@ -628,8 +635,7 @@ static inline void push(rv_trace_t *t)
     rhti_log(r);
 #endif
     r->qualified = true;
-    t->win = (t->win << 8) | CLS_Q | (r->priv & CLS_PRIV) | k_cls[r->itype & 7u] |
-             ((uint32_t)(r->trigger & RV_TRIG_NOTIFY) << 5); /* CLS_NTF */
+    t->win = (t->win << 8) | CLS_Q | (r->priv & CLS_PRIV) | k_cls[r->itype & 7u];
     if (++t->rows != 1u) {
         encode(t);
     }
@@ -795,9 +801,18 @@ static inline void retire(rv_trace_t *t, uint32_t next)
     push(t);
 }
 
-/* The instruction at `pc`, of halfwords `lo` and `hi`, fetched: the one
- * open before it retires with this as its successor. */
-static inline void open_insn(rv_trace_t *t, uint32_t pc, uint16_t lo, uint16_t hi)
+/*
+ * The instruction at `pc`, of halfwords `lo` and `hi`, fetched: the one
+ * open before it retires with this as its successor.
+ *
+ * Inlined into every caller by force, and walk_one placed by host
+ * (WALK_ONE): GCC chose otherwise once rv_trace_trigger became a third
+ * caller (01d9402). On the F746 it then called this from the walk once a
+ * row, and etrace-long traced under the JIT went from 221.40 host cycles
+ * an instruction to 241.91, interpreted from 304.66 to 320.24; x86-64's
+ * GCC still inlined both.
+ */
+static EMU_ALWAYS_INLINE void open_insn(rv_trace_t *t, uint32_t pc, uint16_t lo, uint16_t hi)
 {
     if (t->open) {
         retire(t, pc);
@@ -835,8 +850,21 @@ static inline uint16_t walk_fetch16(rv_trace_t *t, uint32_t va)
     return v;
 }
 
+/*
+ * walk_one by host: on the M7 a function of its own, called once a
+ * walked row, as it was before 01d9402 -- inlined into catch_up and
+ * trace_report as well, etrace-long under the JIT read 230.79 host
+ * cycles an instruction on the F746 against 225.00; on x86-64 inlined --
+ * out of line, 5.8% more host instructions under the JIT.
+ */
+#if defined(__arm__)
+#define WALK_ONE static EMU_HOT EMU_NOINLINE
+#else
+#define WALK_ONE static EMU_ALWAYS_INLINE
+#endif
+
 /* One instruction the hart ran in translated code, opened; its length. */
-static inline uint32_t walk_one(rv_trace_t *t, uint32_t pc)
+WALK_ONE uint32_t walk_one(rv_trace_t *t, uint32_t pc)
 {
     const uint16_t lo = walk_fetch16(t, pc);
     const uint16_t hi = is_32(lo) ? walk_fetch16(t, pc + 2u) : 0u;
@@ -1130,13 +1158,25 @@ bool rv_trace_trigger(struct rv_hart *h, uint32_t sig, uint32_t pc, uint32_t pri
         return false;
     }
     rv_trace_row_t *const r = row_open(t);
+    const bool off = trig && (sig & RV_TRIG_OFF) != 0u;
 
     r->trigger = (uint8_t)(r->trigger | (sig & (trig ? RV_TRIG_SIGNALS : RV_TRIG_NOTIFY)));
-    if (trig && (sig & RV_TRIG_OFF) != 0u) {
-        retire(t, next); /* the last traced, unless the next turns it on */
-        return true;
+    if (!off && (r->trigger & RV_TRIG_NOTIFY) == 0u) {
+        return false;
     }
-    return false;
+    /*
+     * Retired here, with the successor the next fetch would have given
+     * it -- or the trap: rv_trace_trap retires an open row with the same
+     * pc -- so that a notification's class goes into the window now, as
+     * the newest row's, where encode masks it until the next push makes
+     * the row the current one. A trace-off's is the last traced, unless
+     * the next turns tracing back on.
+     */
+    retire(t, next);
+    if ((r->trigger & RV_TRIG_NOTIFY) != 0u) {
+        t->win |= CLS_NTF;
+    }
+    return off;
 }
 
 static emu_fault_t te_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
