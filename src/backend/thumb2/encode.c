@@ -332,6 +332,12 @@ void t2_ubfx(uint32_t rd, uint32_t rn, uint32_t lsb, uint32_t width)
     t2_emit32((uint16_t)(0xF3C0u | rn),
               (uint16_t)(((lsb >> 2) << 12) | (rd << 8) | ((lsb & 3u) << 6) | (width - 1u)));
 }
+/* SBFX rd, rn, #lsb, #width: UBFX's field, sign-extended. */
+void t2_sbfx(uint32_t rd, uint32_t rn, uint32_t lsb, uint32_t width)
+{
+    t2_emit32((uint16_t)(0xF340u | rn),
+              (uint16_t)(((lsb >> 2) << 12) | (rd << 8) | ((lsb & 3u) << 6) | (width - 1u)));
+}
 void t2_bfi(uint32_t rd, uint32_t rn, uint32_t lsb, uint32_t width)
 {
     t2_emit32((uint16_t)(0xF360u | rn),
@@ -737,6 +743,12 @@ void t2_msr_apsr_nzcvq(uint32_t rn)
 void t2_pkhbt16(uint32_t rd, uint32_t rn, uint32_t rm)
 {
     t2_emit32((uint16_t)(0xEAC0u | rn), (uint16_t)(0x4000u | (rd << 8) | rm));
+}
+
+/* PKHTB rd, rn, rm, ASR #16: rn's high halfword, rm's high one below it. */
+void t2_pkhtb16(uint32_t rd, uint32_t rn, uint32_t rm)
+{
+    t2_emit32((uint16_t)(0xEAC0u | rn), (uint16_t)(0x4020u | (rd << 8) | rm));
 }
 
 /* BIC.W rd, rn, rm. */

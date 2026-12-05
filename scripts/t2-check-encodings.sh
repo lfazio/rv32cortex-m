@@ -181,6 +181,11 @@ smulbt    r2, r0, r1
 smultb    r9, r10, r11
 usat      r0, #16, r1
 usat      r12, #16, lr
+pkhtb     r0, r0, r2, asr #16
+pkhtb     r12, lr, r3, asr #16
+sbfx      lr, r0, #8, #8
+sbfx      r2, r12, #24, #8
+sbfx      r9, r1, #0, #3
 EOF
 
 # MVE (Helium), the N6's Cortex-M55 only: assembled for that core, Q7
@@ -506,6 +511,11 @@ int main(void)
     t2_smulxy(9u, 10u, 11u, true, false);
     t2_usat16(0u, 1u); /* the unsigned clip */
     t2_usat16(12u, 14u);
+    t2_pkhtb16(0u, 0u, 2u); /* the 16-bit right shifts by a vector */
+    t2_pkhtb16(12u, 14u, 3u);
+    t2_sbfx(14u, 0u, 8u, 8u); /* the 8-bit arithmetic one */
+    t2_sbfx(2u, 12u, 24u, 8u);
+    t2_sbfx(9u, 1u, 0u, 3u);
 
     for (uint8_t *p = buf; p < emu_jit_cursor; p++) {
         printf("%02x", *p);

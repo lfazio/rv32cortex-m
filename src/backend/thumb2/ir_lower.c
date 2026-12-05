@@ -2167,9 +2167,10 @@ static bool bisect_allows(uint8_t op)
  * and at 8 and 16 bits what the DSP extension has lanes for: UADD8/16
  * and USUB8/16 for the adds, USUB or SSUB setting GE then SEL for the
  * minimum and maximum, SMULBB and SMULTT packed by PKHBT for a 16-bit
- * multiply. No 8-bit multiply, and no shift narrower than a word: the
- * frontend's helper. A Cortex-M without the DSP extension (M3, M0) is
- * not a host this backend builds for.
+ * multiply, and the shifts at every width by a scalar or a vector
+ * (vop_shift_word). No 8-bit multiply: the frontend's helper. A
+ * Cortex-M without the DSP extension (M3, M0) is not a host this
+ * backend builds for.
  */
 static bool vop_lowerable(uint8_t aux)
 {
@@ -2193,15 +2194,11 @@ static bool vop_lowerable(uint8_t aux)
         return true;
     case EMU_IR_V_MUL:
         return sew != 0u;
-    /*
-     * By a scalar: a word's shift, and at 16 bits each halfword shifted
-     * from its own bits and packed by PKHBT. Not bytes -- four lanes --
-     * nor by a vector of counts.
-     */
+    /* every width, by a scalar or a vector: vop_shift_word */
     case EMU_IR_V_SLL:
     case EMU_IR_V_SRL:
     case EMU_IR_V_SRA:
-        return sew >= 1u && EMU_IR_VOP_VX(aux);
+        return true;
     case EMU_IR_V_AADDU:
     case EMU_IR_V_AADD:
         return true;
@@ -2831,13 +2828,119 @@ static const uint8_t k_vop_window[256] = {
 #define T2_CC_GT 12u
 
 /*
- * One word's operation: r0 = r0 op rb, by lane. r2 is free to use: the
- * mask goes into it after. The DSP forms set GE and nothing else; the
+ * A word's shift, r0 by rb: the count when vx, masked to the element's
+ * bits by lower_vop (and at 16 bits, for a right shift, plus 16) and
+ * kept for the next word; else vs1's word, whose counts are masked here
+ * and which may be written. r2 and lr are free.
+ *
+ * At 32 bits the word's own shift. At 16 bits each halfword from its own
+ * bits: by a scalar, packed by PKHBT -- a left shift by c, the low
+ * halfword in place and the high one from the word moved down; a right
+ * shift by c + 16, which takes each halfword from the top of a register
+ * to the bottom shifted by c, the low one moved up first. By a vector,
+ * both counts masked at once (0x000F000F): a register shift reads only
+ * its count's low byte, which is the low lane's, and the high lane's is
+ * the word moved down; a right shift leaves each result at the top of
+ * its register, and PKHTB packs the two.
+ *
+ * At 8 bits by a scalar, the word shifted and the bits that crossed into
+ * a lane cleared: 0x01010101 << c less 0x01010101 is each lane's low c
+ * bits -- each lane holds 1 << c, so none borrows -- and RBIT of it each
+ * lane's top c bits. The arithmetic shift is the logical one of the word
+ * biased by 0x80 a lane, less 0x80 >> c a lane by USUB8: for a byte s
+ * and c at most 7, (s + 128) >> c less 128 >> c is s >> c rounded down.
+ * By a vector, a lane at a time -- its count by UBFX, the lane by UBFX
+ * or SBFX, shifted, put back by BFI: in place, each lane read before it
+ * is written.
+ */
+static void vop_shift_word(uint32_t op, uint32_t sew, uint32_t rb, bool vx)
+{
+    const uint32_t type = (op == EMU_IR_V_SLL)   ? T2_LSL
+                          : (op == EMU_IR_V_SRL) ? T2_LSR
+                                                 : T2_ASR;
+    uint16_t enc;
+
+    if (sew == 2u) {
+        if (!vx) {
+            t2_and_imm(rb, rb, 31u);
+        }
+        t2_shift_reg(type, T2_R0, T2_R0, rb);
+        return;
+    }
+    if (sew == 1u && vx) {
+        if (op == EMU_IR_V_SLL) {
+            t2_shift_reg(T2_LSL, T2_R2, T2_R0, rb);
+            t2_shift_imm(T2_LSR, T2_R0, T2_R0, 16u);
+            t2_shift_reg(T2_LSL, T2_R0, T2_R0, rb);
+        } else {
+            t2_shift_imm(T2_LSL, T2_R2, T2_R0, 16u);
+            t2_shift_reg(type, T2_R2, T2_R2, rb);
+            t2_shift_reg(type, T2_R0, T2_R0, rb);
+        }
+        t2_pkhbt16(T2_R0, T2_R2, T2_R0);
+        return;
+    }
+    if (sew == 1u) {
+        (void)t2_expand_imm(0x000F000Fu, &enc);
+        t2_and_imm(rb, rb, enc);
+        if (op == EMU_IR_V_SLL) {
+            t2_shift_reg(T2_LSL, T2_R2, T2_R0, rb); /* the low lane's */
+            t2_shift_imm(T2_LSR, rb, rb, 16u);
+            t2_shift_imm(T2_LSR, T2_R0, T2_R0, 16u);
+            t2_shift_reg(T2_LSL, T2_R0, T2_R0, rb); /* the high lane's */
+            t2_pkhbt16(T2_R0, T2_R2, T2_R0);
+        } else {
+            t2_shift_imm(T2_LSL, T2_R2, T2_R0, 16u);
+            t2_shift_reg(type, T2_R2, T2_R2, rb); /* the low lane's, on top */
+            t2_shift_imm(T2_LSR, rb, rb, 16u);
+            t2_shift_reg(type, T2_R0, T2_R0, rb); /* the high lane's */
+            t2_pkhtb16(T2_R0, T2_R0, T2_R2);
+        }
+        return;
+    }
+    if (vx) {
+        uint16_t bias;
+
+        (void)t2_expand_imm(0x01010101u, &enc);
+        (void)t2_expand_imm(0x80808080u, &bias);
+        if (op == EMU_IR_V_SRA) {
+            t2_eor_imm(T2_R0, T2_R0, bias);
+        }
+        t2_shift_reg((op == EMU_IR_V_SLL) ? T2_LSL : T2_LSR, T2_R0, T2_R0, rb);
+        t2_mov_imm(T2_R2, enc);
+        t2_shift_reg(T2_LSL, T2_R2, T2_R2, rb);
+        t2_sub_imm(T2_R2, T2_R2, enc); /* each lane's low c bits */
+        if (op != EMU_IR_V_SLL) {
+            t2_rbit(T2_R2, T2_R2); /* its top c bits */
+        }
+        t2_bic(T2_R0, T2_R0, T2_R2);
+        if (op == EMU_IR_V_SRA) {
+            t2_mov_imm(T2_R2, bias);
+            t2_shift_reg(T2_LSR, T2_R2, T2_R2, rb);
+            t2_par(T2_PAR_SUB8, true, T2_R0, T2_R0, T2_R2); /* USUB8 */
+        }
+        return;
+    }
+    for (uint32_t i = 0; i < 4u; i++) {
+        t2_ubfx(T2_R2, rb, 8u * i, 3u);
+        if (op == EMU_IR_V_SRA) {
+            t2_sbfx(T2_LR, T2_R0, 8u * i, 8u);
+        } else {
+            t2_ubfx(T2_LR, T2_R0, 8u * i, 8u);
+        }
+        t2_shift_reg(type, T2_LR, T2_LR, T2_R2);
+        t2_bfi(T2_R0, T2_LR, 8u * i, 8u);
+    }
+}
+
+/*
+ * One word's operation: r0 = r0 op rb, by lane -- rb the scalar when vx.
+ * r2 is free to use: the mask goes into it after. The DSP forms set GE and nothing else; the
  * 32-bit minimum and maximum compare and so write NZCV, which no IR
  * instruction here carries to the next -- EXIT_IF compares for itself,
  * SETF recomputes its result.
  */
-static void vop_word(uint32_t op, uint32_t sew, uint32_t rb, uint32_t rm)
+static void vop_word(uint32_t op, uint32_t sew, uint32_t rb, bool vx, uint32_t rm)
 {
     const uint32_t add = (sew == 0u) ? T2_PAR_ADD8 : T2_PAR_ADD16;
     const uint32_t subp = (sew == 0u) ? T2_PAR_SUB8 : T2_PAR_SUB16;
@@ -2993,37 +3096,11 @@ static void vop_word(uint32_t op, uint32_t sew, uint32_t rb, uint32_t rm)
             t2_mla(T2_R0, rb, T2_R2, T2_R0, true);
         }
         break;
-    /*
-     * At 16 bits each halfword from its own bits, packed by PKHBT: a left
-     * shift by the count c (lower_vop leaves it in rb), the low halfword
-     * in place and the high one from the word moved down; a right shift
-     * by c + 16, which takes each halfword from the top of a register to
-     * the bottom shifted by c -- the low one moved up first. r2 is free.
-     */
     case EMU_IR_V_SLL:
-        if (sew == 1u) {
-            t2_shift_reg(T2_LSL, T2_R2, T2_R0, rb);
-            t2_shift_imm(T2_LSR, T2_R0, T2_R0, 16u);
-            t2_shift_reg(T2_LSL, T2_R0, T2_R0, rb);
-            t2_pkhbt16(T2_R0, T2_R2, T2_R0);
-            break;
-        }
-        t2_shift_reg(T2_LSL, T2_R0, T2_R0, rb);
-        break;
     case EMU_IR_V_SRL:
-    case EMU_IR_V_SRA: {
-        const uint32_t type = (op == EMU_IR_V_SRL) ? T2_LSR : T2_ASR;
-
-        if (sew == 1u) {
-            t2_shift_imm(T2_LSL, T2_R2, T2_R0, 16u);
-            t2_shift_reg(type, T2_R2, T2_R2, rb);
-            t2_shift_reg(type, T2_R0, T2_R0, rb);
-            t2_pkhbt16(T2_R0, T2_R2, T2_R0);
-            break;
-        }
-        t2_shift_reg(type, T2_R0, T2_R0, rb);
+    case EMU_IR_V_SRA:
+        vop_shift_word(op, sew, rb, vx);
         break;
-    }
     default:
         break;
     }
@@ -3421,7 +3498,7 @@ static void lower_vop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
                 t2_and(T2_R2, rb, T2_LR);
                 t2_orr(T2_R0, T2_R0, T2_R2);
             } else {
-                vop_word(op, sew, rb, EMU_IR_VOP_RM(in->imm));
+                vop_word(op, sew, rb, vx, EMU_IR_VOP_RM(in->imm));
                 if (masked) {
                     vop_word_mask(t, EMU_IR_VOP_MREG(in->imm), sew, 4u * r + w);
                 }
@@ -3879,7 +3956,7 @@ static void lower_vred(const emu_ir_insn_t *in, const emu_ir_target_t *t)
                 t2_xta(kind, T2_R1, T2_R1, T2_R0, 0u);
                 t2_xta(kind, T2_R1, T2_R1, T2_R0, (sew == 0u) ? 1u : 2u);
             } else {
-                vop_word(vop, sew, T2_R1, EMU_IR_RM_RNU);
+                vop_word(vop, sew, T2_R1, false, EMU_IR_RM_RNU);
                 t2_mov(T2_R1, T2_R0);
             }
         }
@@ -3887,11 +3964,11 @@ static void lower_vred(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     /* r1's lanes into lane 0: with itself rotated by 16, then by 8. */
     for (uint32_t rot = 16u; rot >= (8u << rsew); rot >>= 1) {
         t2_shift_imm(T2_ROR, T2_R0, T2_R1, rot);
-        vop_word(vop, rsew, T2_R1, EMU_IR_RM_RNU);
+        vop_word(vop, rsew, T2_R1, false, EMU_IR_RM_RNU);
         t2_mov(T2_R1, T2_R0);
     }
     t2_ldr_imm(T2_R0, T2_CPU, t->vreg_offset(EMU_IR_VOP_VS1(in->imm)));
-    vop_word(vop, rsew, T2_R1, EMU_IR_RM_RNU);
+    vop_word(vop, rsew, T2_R1, false, EMU_IR_RM_RNU);
 
     ld_operand(T2_R2, in->b);
     (void)t2_cmp_imm8(T2_R2, 0u);

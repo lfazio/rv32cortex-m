@@ -214,16 +214,14 @@ From the last measurements in [linux.md](linux.md).
       .wv narrowing on x86-64 (a count a lane: AVX2's, which this host
       lacks, or a lane at a time -- Thumb-2's is done, 2026-12-04, and
       held by vecops alone until x86-64 lowers it and fuzz-ir draws it);
-      shifts by a vector of counts, and at 8 bits, on both; Thumb-2's
-      widening from bytes and narrowing to bytes (four elements a word,
-      more registers than a block has free -- its 16-bit shifts and
-      unsigned clip are done, 2026-12-04); on the N6's Helium,
+      Thumb-2's widening from bytes and narrowing to bytes (four
+      elements a word, more registers than a block has free); on the
+      N6's Helium,
       the masked single-width operations (`VPSEL` on `mve_active`'s P0),
       waiting for the N6 to be attached; and a loop over an m4 or m8
       group's words on Thumb-2 -- vecbench runs the same at a 32 KB buffer
-      as at 64. No benchmark here uses the declined ones: vecbench and
-      vector CoreMark contain no vector shift at all, and no unsigned
-      clip (vecbench's one clip is the signed `vnclip.wi`).
+      as at 64. vecbench and vector CoreMark contain no unsigned clip
+      (vecbench's one clip is the signed `vnclip.wi`).
 - [ ] Implement the Risc-V trace peripheral, and the trace buffer in the
       JIT. The trace peripheral should be able to capture the execution
       of a guest program, including the instructions executed, the value

@@ -180,6 +180,7 @@ void x86_movdqu_ld_cpu(int xmm, uint32_t disp);
 void x86_movdqu_st_cpu(uint32_t disp, int xmm);
 void x86_movdqu_ld_reg(int xmm, int base);
 void x86_sse_66(uint8_t op, int dst, int src);
+void x86_pinsr(uint32_t bytes, int xmm, int gpr, uint8_t lane);
 void x86_sub64_rr(int dst, int src);
 void x86_movdqu_store(int base, uint8_t disp, int xmm);
 void x86_add64_rr(int dst, int src);

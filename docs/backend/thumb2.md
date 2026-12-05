@@ -160,9 +160,9 @@ no IR instruction here carries to the next. A shift by a scalar at 16
 bits takes each halfword from its own bits and packs them by `PKHBT`:
 left, the low one shifted in place and the high one moved down first;
 right, by the count plus 16, which brings each from the top of a
-register down -- four instructions a word ([below](#the-halfword-shifts-and-the-unsigned-clip)).
-No 8-bit multiply or shift, and no shift by a vector of counts: the
-frontend's helper. The averages under
+register down -- four instructions a word ([below](#the-halfword-shifts-and-the-unsigned-clip));
+by a vector, and at 8 bits, [the shifts at every width](#the-shifts-at-every-width).
+No 8-bit multiply: the frontend's helper. The averages under
 rnu are the halving add (`UHADD8`/`16`, `SHADD8`/`16`, which truncate)
 plus each lane's lost bit, `(a ^ b) & 1`, added with `UADD8`/`16` -- a
 lane cannot carry out -- and at 32 bits `(a | b) - ((a ^ b) >> 1)`; the
@@ -280,6 +280,50 @@ none and the replay cannot ask; `vecops`, which has all four, is their
 test: the host's 36 checksums on the F746, and 9 different with the
 second element's count from the low halfword, 9 with the first's left
 unmasked.
+
+### The shifts at every width
+
+By a vector of counts, and at 8 bits by a scalar, lowered on 2026-12-05
+(`vop_shift_word`); vs1's word, which holds the counts, is reloaded for
+each word, so it is written freely.
+
+- **32 bits by a vector**: `AND #31` of the count, the word's shift.
+- **16 bits by a vector**: both counts masked by one `AND` with
+  0x000F000F. A register shift reads only its count's low byte, which is
+  the low lane's; the high lane's is the word moved down 16. A left
+  shift is the scalar form's, each count its own; a right one shifts
+  the low halfword moved up, and the word, so each result is at the top
+  of its register, and `PKHTB ..., ASR #16` packs the two -- six
+  instructions a word.
+- **8 bits by a scalar**: the word shifted, then the bits that crossed
+  into a lane cleared by `BIC`. 0x01010101 shifted left by the count c,
+  less 0x01010101, is each lane's low c bits: each lane holds 1 << c, so
+  none borrows. `RBIT` of it is each lane's top c bits. The arithmetic
+  shift is the logical one of the word biased by 0x80 a lane, then less
+  0x80 >> c a lane by `USUB8`: for a byte s and c at most 7, (s + 128)
+  >> c less 128 >> c is s >> c, rounded down. Five, six and ten
+  instructions a word.
+- **8 bits by a vector**: a lane at a time -- its count by `UBFX`, the
+  lane by `UBFX` or `SBFX`, the shift, `BFI` back in place; each lane is
+  read before it is written. Sixteen instructions a word.
+
+`SBFX` and `PKHTB` are new encoders, both in `t2-check-encodings`
+(139). The N6 keeps Helium's `VSHL` for unmasked shifts; its masked ones
+take this path, which only the F746 has run.
+
+**Checked**: on the F746 `vecops` -- every width and group, each
+`vxrm`, counts past the width, a masked `.vx` and `.vv` -- prints the
+host's 36 checksums. Eight mutants, one a sequence, each change the 12
+lines of their width: the 32-bit count unmasked; the 16-bit counts
+masked to five bits; the high lane shifted by the low lane's count; the
+right shift's results packed by `PKHBT`; the 8-bit arithmetic shift
+unbiased; the 8-bit right shift's mask not reversed; the 8-bit lane
+taken unsigned for `SRA`; the 8-bit count four bits wide. fuzz-ir draws
+them now that x86-64 lowers them too ([x86_64.md](x86_64.md#the-guests-vector-registers-sse2-and-sse41)):
+after 593,829 runs 207 corpus inputs build one, and they replay on the
+F746 with none differing (157 compared); through that replay the 8-bit
+count four bits wide differs in 38 and the right shift packed by
+`PKHBT` in 5.
 
 A reduction (`EMU_IR_VRED`) goes a word of vs2's group at a time into r0,
 its inactive lanes set to the identity -- cleared, set, or r12's signed

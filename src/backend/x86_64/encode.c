@@ -391,6 +391,26 @@ void x86_pclmulqdq(int dst, int src, uint8_t imm)
     emu_jit_emit8(imm);
 }
 
+/*
+ * pinsrb, pinsrw, pinsrd xmm, r32, imm8: an element of `bytes` from a
+ * general register into lane `lane` -- 66 0F 3A 20 and 66 0F 3A 22 /r ib
+ * (SSE4.1), 66 0F C4 /r ib (SSE2).
+ */
+void x86_pinsr(uint32_t bytes, int xmm, int gpr, uint8_t lane)
+{
+    emu_jit_emit8(0x66);
+    emit_rex(0u, (unsigned)xmm, (unsigned)gpr);
+    emu_jit_emit8(0x0F);
+    if (bytes == 2u) {
+        emu_jit_emit8(0xC4);
+    } else {
+        emu_jit_emit8(0x3A);
+        emu_jit_emit8((bytes == 1u) ? 0x20 : 0x22);
+    }
+    modrm_rr(xmm, gpr);
+    emu_jit_emit8(lane);
+}
+
 /* pshufd xmm, xmm, imm8: 66 0F 70 /r ib. */
 void x86_pshufd(int dst, int src, uint8_t imm)
 {

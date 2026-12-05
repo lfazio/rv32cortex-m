@@ -1528,10 +1528,13 @@ static bool vfop_native(uint8_t aux)
 /*
  * Which EMU_IR_VOP forms this host lowers. SSE2 has the adds, the
  * logic, an 8-bit unsigned and a 16-bit signed minimum and maximum, a
- * 16-bit multiply and the 16- and 32-bit shifts by one count; SSE4.1
- * the rest of the minimum and maximum and a 32-bit multiply. Not here:
- * an 8-bit multiply or shift, which x86 has no lane for, and a shift by
- * a vector of counts, which needs AVX2 -- each keeps the helper.
+ * 16-bit multiply and the shifts by one count -- at 8 bits a word's
+ * shift and a mask, or for the arithmetic one each byte widened
+ * (vop_shift8); SSE4.1 the rest of the minimum and maximum, a 32-bit
+ * multiply, and the shifts by a vector of counts, an element at a time
+ * through a general register and PINSRB or PINSRD (vop_shift_elems):
+ * SSE has one count for every lane, AVX2 a count a lane at 32 bits only.
+ * Not here: an 8-bit multiply, which x86 has no lane for -- the helper.
  */
 static bool vop_lowerable(uint8_t aux)
 {
@@ -1562,7 +1565,7 @@ static bool vop_lowerable(uint8_t aux)
     case EMU_IR_V_SLL:
     case EMU_IR_V_SRL:
     case EMU_IR_V_SRA:
-        return sew != 0u && EMU_IR_VOP_VX(aux);
+        return EMU_IR_VOP_VX(aux) || sse41;
     case EMU_IR_V_AADDU:
     case EMU_IR_V_AADD:
         return true;
@@ -1948,6 +1951,69 @@ static void vop_const(int xmm, const uint8_t *k)
 {
     x86_mov_imm64(T0, (uint64_t)(uintptr_t)k);
     x86_movdqu_ld_reg(xmm, T0);
+}
+
+/*
+ * An 8-bit shift by one count, on xmm0: a word's shift, the bits that
+ * cross into a byte cleared by xmm6, each byte's 0xFF >> c (lower_vop
+ * makes it) -- before a left shift, after a right one. The arithmetic
+ * one has no word form to borrow: each byte widened to the top of a word
+ * by unpacking it with itself, PSRAW by c + 8 (lower_vop adds the 8),
+ * and packed back by PACKSSWB, which cannot saturate what fits a byte.
+ */
+static void vop_shift8(uint32_t op)
+{
+    if (op == EMU_IR_V_SLL) {
+        x86_sse_66(0xDBu, X86_XMM0, X86_XMM6); /* pand */
+        x86_sse_66(0xF1u, X86_XMM0, X86_XMM1); /* psllw */
+    } else if (op == EMU_IR_V_SRL) {
+        x86_sse_66(0xD1u, X86_XMM0, X86_XMM1); /* psrlw */
+        x86_sse_66(0xDBu, X86_XMM0, X86_XMM6);
+    } else {
+        x86_sse_66(0x6Fu, X86_XMM4, X86_XMM0); /* movdqa */
+        x86_sse_66(0x60u, X86_XMM4, X86_XMM4); /* punpcklbw */
+        x86_sse_66(0x68u, X86_XMM0, X86_XMM0); /* punpckhbw */
+        x86_sse_66(0xE1u, X86_XMM4, X86_XMM1); /* psraw */
+        x86_sse_66(0xE1u, X86_XMM0, X86_XMM1);
+        x86_sse_66(0x63u, X86_XMM4, X86_XMM0); /* packsswb */
+        x86_sse_66(0x6Fu, X86_XMM0, X86_XMM4);
+    }
+}
+
+/*
+ * A shift by a vector of counts into xmm0, an element at a time: vs2's
+ * at o2 into eax, sign-extended for the arithmetic shift and
+ * zero-extended otherwise, shifted by cl, the low byte of vs1's element
+ * at o1 -- masked to the element's bits at 8 and 16, where the 32-bit
+ * shift's own mask of 5 bits is too wide -- and put in its lane.
+ */
+static void vop_shift_elems(uint32_t op, uint32_t sew, uint32_t o2, uint32_t o1)
+{
+    const uint32_t size = 1u << sew;
+    const unsigned ext = (op == EMU_IR_V_SLL)   ? X86_SHL
+                         : (op == EMU_IR_V_SRL) ? X86_SHR
+                                                : X86_SAR;
+
+    for (uint32_t k = 0; k < 16u / size; k++) {
+        if (sew == 2u) {
+            x86_ld_cpu(T0, o2 + 4u * k);
+        } else {
+            x86_movzx_cpu(T0, o2 + size * k, sew == 1u);
+            if (op == EMU_IR_V_SRA) {
+                if (sew == 1u) {
+                    x86_movsx16(T0, T0);
+                } else {
+                    x86_movsx8(T0, T0);
+                }
+            }
+        }
+        x86_movzx_cpu(T1, o1 + size * k, false);
+        if (sew != 2u) {
+            x86_alu_imm32(4u, T1, (8u << sew) - 1u); /* and */
+        }
+        x86_shift_cl(T0, ext);
+        x86_pinsr(size, X86_XMM0, T0, (uint8_t)k);
+    }
 }
 
 /*
@@ -2385,7 +2451,17 @@ static void lower_vop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         ld_operand(T0, in->a);
         if (shift) {
             x86_alu_imm32(4u, T0, (8u << sew) - 1u); /* and: the count */
+            if (sew == 0u && op == EMU_IR_V_SRA) {
+                x86_alu_imm32(0u, T0, 8u); /* add: vop_shift8's words */
+            }
             x86_movd_to_xmm(X86_XMM1, T0);
+            if (sew == 0u && op != EMU_IR_V_SRA) {
+                /* xmm6 = 0xFF >> c a byte, for vop_shift8 */
+                x86_sse_66(0x75u, X86_XMM6, X86_XMM6);      /* pcmpeqw */
+                x86_sse_shift_imm(0x71u, 2u, X86_XMM6, 8u); /* psrlw */
+                x86_sse_66(0xD1u, X86_XMM6, X86_XMM1);      /* psrlw by c */
+                x86_sse_66(0x67u, X86_XMM6, X86_XMM6);      /* packuswb */
+            }
         } else {
             if (sew == 0u) {
                 x86_alu_imm32(4u, T0, 0xFFu);
@@ -2419,6 +2495,11 @@ static void lower_vop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             x86_sse_66(0x6Fu, X86_XMM0, X86_XMM4);
         } else if (op == EMU_IR_V_MV) {
             x86_sse_66(0x6Fu, X86_XMM0, X86_XMM1); /* movdqa */
+        } else if (shift && !vx) {
+            vop_shift_elems(op, sew, t->vreg_offset(vs2 + r), t->vreg_offset(vs1 + r));
+        } else if (shift && sew == 0u) {
+            x86_movdqu_ld_cpu(X86_XMM0, t->vreg_offset(vs2 + r));
+            vop_shift8(op);
         } else {
             x86_movdqu_ld_cpu(X86_XMM0, t->vreg_offset(vs2 + r));
             if (op == EMU_IR_V_RSUB) {
