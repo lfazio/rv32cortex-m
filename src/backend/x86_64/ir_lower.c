@@ -1586,16 +1586,18 @@ static bool vop_lowerable(uint8_t aux)
     case EMU_IR_V_WMACCUS:
         return sew == 0u;
     /*
-     * Narrowing, by one count only: SSE2's shifts take it from a register,
-     * a vector of counts is AVX2's. The unsigned clip clamps with PMINUD
-     * or PMINUW before packing, which are SSE4.1's.
+     * Narrowing. By one count, SSE2's shifts, which take it from a
+     * register; by a vector of counts (.wv), which is AVX2's, a lane at
+     * a time in a general register, inserted by PINSRW or PINSRD -- the
+     * second SSE4.1's (vop_narrow_shift_elems). The unsigned clip clamps
+     * with PMINUD or PMINUW before packing, which are SSE4.1's.
      */
     case EMU_IR_V_NSRL:
     case EMU_IR_V_NSRA:
     case EMU_IR_V_NCLIP:
-        return sew <= 1u && EMU_IR_VOP_VX(aux);
+        return sew <= 1u && (EMU_IR_VOP_VX(aux) || sse41);
     case EMU_IR_V_NCLIPU:
-        return sew <= 1u && EMU_IR_VOP_VX(aux) && sse41;
+        return sew <= 1u && sse41;
     default:
         return false;
     }
@@ -2300,6 +2302,81 @@ static void vop_narrow_exact(uint32_t op, uint32_t sew, int x, int eq)
 }
 
 /*
+ * Whether any bit of `r` is set, as 0 or 1 in `r`: the top bit of
+ * r | -r, which is set for every non-zero 32-bit value. `tmp` is lost.
+ */
+static void nonzero01(int r, int tmp)
+{
+    x86_mov_rr(tmp, r);
+    x86_unary(X86_NEG, tmp);
+    x86_alu_rr(X86_OR, r, tmp);
+    x86_shift_imm(r, X86_SHR, 31u);
+}
+
+/*
+ * The .wv form's shift, which SSE has no per-lane count for: each of xmm
+ * x's wide lanes in turn, built in eax -- s2's element at `o2`, extended
+ * as the operation reads it -- shifted by its own count, vs1's element at
+ * d's width (`o1`, from element k0), modulo 2 * SEW, and for a clip
+ * rounded as vop_narrow_shift does it, then inserted by PINSRD or
+ * PINSRW. Every lane is written, so x need not be loaded first; what
+ * follows is the .wx form's, unchanged. The round bit, v[c-1], is
+ * ((v << 1) >> c) & 1 in r8, 0 for a count of 0; r9 the bits below it
+ * (rne) or below c (rod), from (1 << c) - 1; ecx the count, edx, which
+ * holds vl, untouched.
+ */
+static void vop_narrow_shift_elems(uint32_t op, uint32_t sew, uint32_t rm, int x,
+                                   uint32_t o2, uint32_t o1, uint32_t k0)
+{
+    const uint32_t wide = 2u << sew; /* a source lane's bytes */
+    const bool sign = op == EMU_IR_V_NSRA || op == EMU_IR_V_NCLIP;
+    const bool clip = op == EMU_IR_V_NCLIP || op == EMU_IR_V_NCLIPU;
+
+    for (uint32_t k = 0; k < 16u / wide; k++) {
+        if (sew == 1u) {
+            x86_ld_cpu(T0, o2 + 4u * k);
+        } else {
+            x86_movzx_cpu(T0, o2 + 2u * k, true);
+            if (sign) {
+                x86_movsx16(T0, T0);
+            }
+        }
+        x86_movzx_cpu(T1, o1 + (1u << sew) * (k0 + k), sew == 1u);
+        x86_alu_imm32(X86_X_AND, T1, (16u << sew) - 1u); /* mod 2 * SEW */
+        if (clip && rm != EMU_IR_RM_RDN) {
+            x86_mov_rr(X86_R8, T0);
+            x86_alu_rr(X86_ADD, X86_R8, X86_R8); /* << 1 */
+            x86_shift_cl(X86_R8, X86_SHR);
+            x86_alu_imm32(X86_X_AND, X86_R8, 1u);
+        }
+        if (clip && (rm == EMU_IR_RM_RNE || rm == EMU_IR_RM_ROD)) {
+            x86_mov_imm32(X86_R9, 1u);
+            x86_shift_cl(X86_R9, X86_SHL);
+            x86_alu_imm32(X86_X_SUB, X86_R9, 1u);
+            if (rm == EMU_IR_RM_RNE) {
+                x86_shift_imm(X86_R9, X86_SHR, 1u); /* below v[c-1] */
+            }
+            x86_alu_rr(X86_AND, X86_R9, T0);
+            nonzero01(X86_R9, X86_R10);
+        }
+        x86_shift_cl(T0, sign ? X86_SAR : X86_SHR);
+        if (clip && rm == EMU_IR_RM_RNU) {
+            x86_alu_rr(X86_ADD, T0, X86_R8);
+        } else if (clip && rm == EMU_IR_RM_RNE) {
+            /* v[c-1] and (below or v[c]), v[c] the result's bit 0 */
+            x86_mov_rr(X86_R10, T0);
+            x86_alu_imm32(X86_X_AND, X86_R10, 1u);
+            x86_alu_rr(X86_OR, X86_R9, X86_R10);
+            x86_alu_rr(X86_AND, X86_R8, X86_R9);
+            x86_alu_rr(X86_ADD, T0, X86_R8);
+        } else if (clip && rm == EMU_IR_RM_ROD) {
+            x86_alu_rr(X86_OR, T0, X86_R9); /* jam */
+        }
+        x86_pinsr(wide, x, T0, (uint8_t)k);
+    }
+}
+
+/*
  * The narrowing operations, a register of vd at a time from s2's two:
  * each shifted (and for a clip rounded) as wide lanes, then packed --
  * PACKSS for the signed clip, which saturates as it should; the unsigned
@@ -2313,9 +2390,11 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
     const uint32_t op = EMU_IR_VOP_OP(in->aux);
     const uint32_t sew = EMU_IR_VOP_SEW(in->aux);
+    const bool vx = EMU_IR_VOP_VX(in->aux);
     const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
     const uint32_t vd = EMU_IR_VOP_VD(in->imm);
     const uint32_t vs2 = EMU_IR_VOP_VS2(in->imm);
+    const uint32_t vs1 = EMU_IR_VOP_VS1(in->imm);
     const bool clip = op == EMU_IR_V_NCLIP || op == EMU_IR_V_NCLIPU;
     const uint8_t packs = (sew == 1u) ? 0x6Bu : 0x63u; /* packssdw / packsswb */
     const uint32_t rm = EMU_IR_VOP_RM(in->imm);
@@ -2324,10 +2403,12 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     if (sew != 0u) {
         x86_shift_imm(T2, X86_SHL, sew); /* vl in d's bytes */
     }
-    ld_operand(T0, in->a);
-    x86_alu_imm32(4u, T0, (16u << sew) - 1u); /* the count, mod 2 * SEW */
-    x86_movd_to_xmm(X86_XMM6, T0);
-    if (clip && (rm == EMU_IR_RM_RNE || rm == EMU_IR_RM_ROD)) {
+    if (vx) {
+        ld_operand(T0, in->a);
+        x86_alu_imm32(4u, T0, (16u << sew) - 1u); /* the count, mod 2 * SEW */
+        x86_movd_to_xmm(X86_XMM6, T0);
+    }
+    if (vx && clip && (rm == EMU_IR_RM_RNE || rm == EMU_IR_RM_ROD)) {
         /* esi = (1 << count) - 1, in each 16-bit half for 16-bit lanes */
         x86_mov_rr(X86_ECX, T0);
         x86_mov_imm32(X86_ESI, 1u);
@@ -2338,16 +2419,27 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         }
     }
     if (clip) {
-        x86_mov_imm32(T1, 0u); /* the saturated lanes, gathered */
+        /* the saturated lanes, gathered: in edi, as .wv's lanes need ecx */
+        x86_mov_imm32(X86_EDI, 0u);
     }
     for (uint32_t r = 0; r < nregs; r++) {
-        x86_movdqu_ld_cpu(X86_XMM0, t->vreg_offset(vs2 + 2u * r));
-        x86_movdqu_ld_cpu(X86_XMM1, t->vreg_offset(vs2 + 2u * r + 1u));
-        if (clip) {
-            vop_const(X86_XMM7, (sew == 1u) ? k_vop_one32 : k_vop_one16);
+        if (vx) {
+            x86_movdqu_ld_cpu(X86_XMM0, t->vreg_offset(vs2 + 2u * r));
+            x86_movdqu_ld_cpu(X86_XMM1, t->vreg_offset(vs2 + 2u * r + 1u));
+            if (clip) {
+                vop_const(X86_XMM7, (sew == 1u) ? k_vop_one32 : k_vop_one16);
+            }
+            vop_narrow_shift(op, sew, X86_XMM0, rm);
+            vop_narrow_shift(op, sew, X86_XMM1, rm);
+        } else {
+            const uint32_t half = 8u >> sew; /* wide lanes an xmm holds */
+
+            vop_narrow_shift_elems(op, sew, rm, X86_XMM0, t->vreg_offset(vs2 + 2u * r),
+                                   t->vreg_offset(vs1 + r), 0u);
+            vop_narrow_shift_elems(op, sew, rm, X86_XMM1,
+                                   t->vreg_offset(vs2 + 2u * r + 1u),
+                                   t->vreg_offset(vs1 + r), half);
         }
-        vop_narrow_shift(op, sew, X86_XMM0, rm);
-        vop_narrow_shift(op, sew, X86_XMM1, rm);
         if (clip) {
             if (op == EMU_IR_V_NCLIPU) {
                 vop_const(X86_XMM7, (sew == 1u) ? k_vop_max16 : k_vop_max8);
@@ -2395,7 +2487,7 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         if (clip) {
             x86_sse_66(0xDFu, X86_XMM4, X86_XMM3); /* pandn: inexact & active */
             x86_pmovmskb(X86_EAX, X86_XMM4);
-            x86_alu_rr(0x09u, X86_ECX, X86_EAX); /* or ecx, eax */
+            x86_alu_rr(X86_OR, X86_EDI, X86_EAX);
         }
         x86_movdqu_ld_cpu(X86_XMM2, t->vreg_offset(vd + r));
         x86_sse_66(0xDBu, X86_XMM0, X86_XMM3);
@@ -2404,7 +2496,7 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         x86_movdqu_st_cpu(t->vreg_offset(vd + r), X86_XMM0);
     }
     if (clip) {
-        x86_alu_rr(X86_TEST, X86_ECX, X86_ECX);
+        x86_alu_rr(X86_TEST, X86_EDI, X86_EDI);
         uint8_t *const none = x86_jcc8(X86_CC_E);
 
         x86_st_cpu_imm32(t->vsat_offset, 1u);

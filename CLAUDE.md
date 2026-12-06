@@ -244,8 +244,11 @@ Each has cost more than one session, and every one recurred.
   zero divisors -- named in `cases.py`'s docstring and still missing
   from `spe.py`, built on it, until three of 46 mutants survived -- and
   ties: a clip's rounding shows only on small values
-  at an exact half, which no fuzz-ir input reached; `vecround.c` builds
-  them. Mutation testing finds the class; put the relation in. And a
+  at an exact half, which no fuzz-ir input reached until kind 17 moved
+  one small value into the source (63 s, against none in 120 s) --
+  small counts alone had not: put in the whole relation; `vecround.c`
+  builds ties by construction. Mutation testing finds the class; put the
+  relation in. And a
   mixed run spreads a corner thin: `evmwhssf`'s -1.0 squared met none of
   8,000 mixed `spe.py` cases, and six of 4,000 of its class alone.
 - **A surviving mutant may be a line that does nothing**: three of

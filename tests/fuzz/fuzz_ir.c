@@ -1221,6 +1221,30 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
                                 ? emu_ir_const(&g_built, pick(in, 4u))
                                 : val(in);
 
+        /*
+         * And for the .wv forms, whose counts are vs1's elements: half the
+         * time vs1 holds one such count throughout, moved in first. A
+         * clip's rounding shows only where the result is in range, which
+         * a random wide value shifted by 2 never is: half the time vs2's
+         * group holds one value below 256 throughout, either form. From
+         * random bytes, a tie at a count of 2 -- where rne and rnu differ,
+         * and where x86-64's v[c] term in vop_narrow_shift_elems matters --
+         * met none of 120 s of a fresh run.
+         */
+        const uint8_t mv = EMU_IR_VOP_AUX(EMU_IR_V_MV, sew, true);
+        const uint8_t mvw = EMU_IR_VOP_AUX(EMU_IR_V_MV, sew + 1u, true);
+
+        if (narrow && !vx && (byte(in) & 1u) != 0u && emu_ir_can_lower(EMU_IR_VOP, mv)) {
+            (void)E(EMU_IR_VOP, mv, emu_ir_const(&g_built, pick(in, 4u)),
+                    emu_ir_const(&g_built, lanes), EMU_IR_VOP_IMM(vs1, 0u, 0u, lg), 0u);
+        }
+        if (narrow && sew < 2u && (byte(in) & 1u) != 0u &&
+            emu_ir_can_lower(EMU_IR_VOP, mvw)) {
+            (void)E(EMU_IR_VOP, mvw, emu_ir_const(&g_built, pick(in, 256u)),
+                    emu_ir_const(&g_built, lanes), EMU_IR_VOP_IMM(vs2, 0u, 0u, lg + 1u),
+                    0u);
+        }
+
         if (masked && emu_ir_can_lower(EMU_IR_VOPM, maux)) {
             (void)E(EMU_IR_VOPM, maux, sc,
                     emu_ir_const(&g_built, vl),

@@ -274,12 +274,13 @@ to halfwords), the same day: each element's count is vs1's halfword, and
 it is loaded into r12 before each element -- `LDR` and `AND #31` for the
 first of a word's two, `LDR` and `UBFX #16, #5` for the second -- since
 the rounding takes every other free register. vs1's word is read before
-vd's is written, which it may be. x86-64 still declines them (a count a
-lane is AVX2's, which the host here does not have), so fuzz-ir draws
-none and the replay cannot ask; `vecops`, which has all four, is their
-test: the host's 36 checksums on the F746, and 9 different with the
-second element's count from the low halfword, 9 with the first's left
-unmasked.
+vd's is written, which it may be. `vecops`, which has all four, was
+their only test while x86-64 declined them -- the host's 36 checksums on
+the F746, and 9 different with the second element's count from the low
+halfword, 9 with the first's left unmasked. x86-64 lowers them since
+2026-12-06 ([x86_64.md](x86_64.md)), so fuzz-ir draws them and the
+replay asks: 161 corpus inputs build one, 139 compared with no
+difference, and the same two mutants differ in 60 and 61 of them.
 
 ### The shifts at every width
 

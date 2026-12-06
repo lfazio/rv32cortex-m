@@ -211,14 +211,11 @@ From the last measurements in [linux.md](linux.md).
 
 - [ ] **The vector unit's SIMD lowering, what is next**
       ([backend/thumb2.md](backend/thumb2.md#the-guests-vector-registers-the-dsp-extension)):
-      .wv narrowing on x86-64 (a count a lane: AVX2's, which this host
-      lacks, or a lane at a time -- Thumb-2's is done, 2026-12-04, and
-      held by vecops alone until x86-64 lowers it and fuzz-ir draws it);
       Thumb-2's widening from bytes and narrowing to bytes (four
       elements a word, more registers than a block has free); on the
       N6's Helium,
-      the masked single-width operations (`VPSEL` on `mve_active`'s P0),
-      waiting for the N6 to be attached; and a loop over an m4 or m8
+      the masked single-width operations (`VPSEL` on `mve_active`'s P0);
+      and a loop over an m4 or m8
       group's words on Thumb-2 -- vecbench runs the same at a 32 KB buffer
       as at 64. vecbench and vector CoreMark contain no unsigned clip
       (vecbench's one clip is the signed `vnclip.wi`).

@@ -5889,6 +5889,20 @@ session, and every one of them recurred:
   **Place a path, not a function: read the profile for every hop
   between the caller's memory and the callee's.**
 
+- **A relation put into a generator is put in whole.** x86-64 lowers the
+  `.wv` narrowing forms now, a lane at a time, so fuzz-ir draws them; a
+  mutant dropping the round-to-even term's v[c] went unfound for 120 s.
+  The `.wx` form's draw already had the known remedy, a count of 0 to 3
+  half the time, and giving `.wv`'s vs1 the same found nothing in another
+  120 s: a random 32-bit value shifted by 2 is far outside 16 bits, the
+  clip saturates, and saturation hides the rounding -- the second half of
+  the same relation, which `docs/fuzzing.md` had recorded as the reason
+  no fuzzing reached it. With one value below 256 moved into vs2's group
+  half the time as well, the mutant diverged in 85 s, and the `.wx`
+  form's own rne mutant, not found in 120 s without it, in 63 s. **A tie
+  is a property of the operands together: make every operand it depends
+  on small, not the one that was easiest to reach.**
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

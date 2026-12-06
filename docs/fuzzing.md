@@ -520,6 +520,13 @@ bits. `tests/guest/vecround.c` is that test instead, ties by
 construction, on both host backends and the F746. The rv32-vec seed
 `rounding-modes.S` runs each mode's averages and clips.
 
+**And the relation itself (2026-12-06)**: half the time kind 17 moves one
+value below 256 into the whole of a narrowing's vs2 group first, and for
+a `.wv` form one count of 0 to 3 into vs1's. The `.wx` signed clip's
+rne term dropped, not found in 120 s of a fresh run without it, diverges
+in 63 s; x86-64's new `.wv` one in 85 s, where the small counts alone
+found nothing in 120 s -- the values still saturated.
+
 The corpus outgrew the replay's flash during these sessions -- 7,086
 inputs, 1,015,565 bytes packed, the link 29,484 bytes over -- so
 `ir-board.sh` given no slice runs one as large as `IR_BOARD_MAX` allows
