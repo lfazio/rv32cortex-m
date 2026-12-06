@@ -350,6 +350,9 @@ SECTIONS
     . = ALIGN(8);
     __itcm_start = .;
     *(.itcm)
+    /* Then what only some runs make hot (EMU_HOT_TEXT_LATE): E-Trace's
+       walk, after everything an untraced run fetches from here. */
+    *(.itcm.late)
     *(.itcm*)
     . = ALIGN(8);
     __itcm_end = .;

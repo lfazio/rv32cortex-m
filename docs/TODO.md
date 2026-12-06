@@ -243,10 +243,7 @@ From the last measurements in [linux.md](linux.md).
       still costs -- an interpreted run's is the encoder's 125 host
       instructions a row, spread thin, and the interpreter's guarded
       path, a translated run's the walk, about 130 a row; a fast path
-      for plain rows did not pay (2026-12-04); on the F746 the encoder
-      runs from flash behind a 4 KB I-cache, and in ITCM the walk under
-      the JIT was 6% faster, where the default firmware has 688 bytes of
-      it free (2026-12-05,
+      for plain rows did not pay (2026-12-04,
       [trace.md](trace.md#what-the-encoder-costs));
       stage 3, data trace (E-Trace chapter 8); a source ID and a funnel for more
       than one hart; and the 0.24-0.35% the untraced RV32 CoreMark pays

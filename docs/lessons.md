@@ -5870,6 +5870,25 @@ session, and every one of them recurred:
   count where that count is known: the board's at its compile, the
   frontend's in a host test.**
 
+- **Code moved to fast memory takes the calls into it along, or pays
+  them twice.** E-Trace's walk -- 1,626 bytes the profile put at a third
+  of a traced run on the F746 interpreted and half under the JIT -- went
+  into ITCM once the CSR write had made room, in a sub-section after
+  everything an untraced run fetches there. The JIT's run was 3.6%
+  faster and the interpreter's 0.6% *slower*: the walk's entry points
+  are cold for their callers, 16 bytes each, and had stayed in flash,
+  so the interpreter, in ITCM, reached the walk, in ITCM, through a
+  function 128 MB away -- a veneer out and a veneer back, every traced
+  instruction; the profile had put 3.1% of the samples in that one
+  16-byte function. Placed with the walk and still cold
+  (`EMU_IN_HOT_TEXT_LATE`), the traced run was 6.2% faster under the
+  JIT and 5.3% interpreted, faster at every layout tried, untraced
+  CoreMark within 0.02%. An experiment the day before had moved the
+  walk without them and recorded the interpreter 3% slower without
+  asking why.
+  **Place a path, not a function: read the profile for every hop
+  between the caller's memory and the callee's.**
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

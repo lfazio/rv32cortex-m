@@ -455,7 +455,8 @@ firmware -- the default build -- was 56 bytes past it and did not link
 at ed0c41e, so it kept the check in flash until RV32's CSR write left
 the interpreter's loop (`rv_csr_write`, `EMU_NOINLINE`, 2026-12-05):
 `interp_run` 3.7 KB smaller, and that firmware's ITCM 13,336 bytes with
-the check in; G4MH's firmware, whose
+the check in -- 15,008 since E-Trace's walk joined it (docs/trace.md,
+2026-12-06); G4MH's firmware, whose
 CoreMark makes no kernel, moves its C kernels to flash instead
 (`EMU_IR_KERNEL_HOT`) and has the check in ITCM, 11.96 to 11.76 (-1.7%).
 

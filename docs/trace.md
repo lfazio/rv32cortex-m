@@ -431,13 +431,15 @@ sink, 35.5 KB at 921,600 baud: 0.39 s of a 2.1-2.8 s run, the same on
 both sides of every A/B above, so a percentage there understates the
 change to the encoder by that much.
 
-**The encoder runs from flash**, behind the M7's 4 KB I-cache. In ITCM
+**The encoder ran from flash**, behind the M7's 4 KB I-cache. In ITCM
 -- `catch_up`, `trace_fetch`, `trace_report` and `open_insn`, room made
 by taking the C loop kernels out, which this guest never makes -- the
 JIT's run was 6.0% faster (242.03 to 227.55 host cycles an instruction,
 against a firmware with the kernels out alone) and the interpreter's
-3.0% slower. Not kept: the default firmware has 688 bytes of ITCM free,
-and the walk is about a kilobyte.
+3.0% slower. Not kept then: the default firmware had 688 bytes of ITCM
+free, and the walk is about a kilobyte. It is there now; the
+interpreter's loss came back with it, and went once the entry point
+joined it (below).
 
 **Since 01d9402 the walk called `open_insn` once a row.** At 7be6f50,
 where the 221.34 above was measured, `walk_one` was a function of its
@@ -475,6 +477,41 @@ apart). With the CSR write also out of the interpreter's loop, as
 committed ([jit/README.md](jit/README.md)), etrace-long's own guest
 reads 218.97 under the JIT, and 308.99 and 299.47 interpreted with
 `.text` at 0 and 512 bytes; the sinks are the host's on both backends.
+
+**The walk in ITCM (2026-12-06).** With RV32's CSR write out of the
+interpreter's loop the default firmware had 3,048 bytes of ITCM free,
+and the walk -- `walk_one`, `catch_up`, `trace_report`, `trace_fetch`,
+1,626 bytes -- went in, in a sub-section the linker scripts place after
+everything else there (`EMU_HOT_TEXT_LATE`, emu_types.h), so that what
+an untraced run fetches from ITCM keeps its address. That alone made the
+JIT's run 3.6% faster and the interpreter's 0.6% *slower*, as the
+experiment above had: a fresh PC profile had the 16-byte
+`rv_trace_fetch` -- the cold entry point between the interpreter's loop
+and the walk, left in flash -- at 3.1% of the interpreter's samples by
+itself. ITCM is at 0 and flash 128 MB away, so every traced instruction
+went through a veneer out to it and another back. Placed beside the
+walk, still cold for its callers (`EMU_IN_HOT_TEXT_LATE`), with
+`rv_trace_jit` and the JIT's `rv_ir_trace_helper`, on the F746:
+
+| etrace-long, F746 | before | walk | walk and entries | |
+|---|---|---|---|---|
+| under the JIT | 218.98 | 211.06 | 205.31 | -6.2% |
+| under the JIT, `.text` +512 | 217.97 | | 205.15 | -5.9% |
+| interpreted | 309.04 | 311.02 | 292.60 | -5.3% |
+| interpreted, `.text` +512 | 300.02 | | 289.24 | -3.6% |
+| interpreted, ITCM +32 | 308.02 | | 290.47 | -5.7% |
+
+Untraced RV32 CoreMark at `.text` 0 and 64: 8.41 and 8.41 under the JIT,
+96.69 to 96.70 and 96.71 interpreted, retired counts and CRCs the same.
+The default firmware's ITCM is 15,008 bytes of 16,384. On the N6, whose
+M55 has a 32 KB I-cache, the same sub-section of its ITCM: traced under
+the JIT 290.84 to 291.74 (+0.31%), interpreted 386.23 to 371.56 (-3.8%),
+untraced CoreMark 11.85 to 11.83 and 119.17 to 117.63 -- one layout,
+the N6 having no pad. A traced run there is mostly the console: 0.39 s
+of a 0.93 s run. Every sink is the host's, on both boards and both
+backends. On the host nothing changes: the attributes name a section
+only where a platform has one, and the runner's `.text` is the same
+byte for byte.
 
 ### The Standard Support Packet
 

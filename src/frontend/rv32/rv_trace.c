@@ -858,7 +858,7 @@ static inline uint16_t walk_fetch16(rv_trace_t *t, uint32_t va)
  * out of line, 5.8% more host instructions under the JIT.
  */
 #if defined(__arm__)
-#define WALK_ONE static EMU_HOT EMU_NOINLINE
+#define WALK_ONE static EMU_HOT_TEXT_LATE
 #else
 #define WALK_ONE static EMU_ALWAYS_INLINE
 #endif
@@ -884,7 +884,7 @@ WALK_ONE uint32_t walk_one(rv_trace_t *t, uint32_t pc)
  * that steps over `until`, has lost its place: it says so (`lost`) and
  * makes no rows it cannot vouch for, and the next report starts afresh.
  */
-static EMU_HOT EMU_NOINLINE void catch_up(rv_trace_t *t, uint32_t until)
+static EMU_HOT_TEXT_LATE void catch_up(rv_trace_t *t, uint32_t until)
 {
     if (!t->walk) {
         return;
@@ -931,8 +931,20 @@ static uint32_t branch_offset(uint16_t lo, uint16_t hi)
  * optimises what only cold code reaches for size, and had inlined
  * nothing of the row path -- every row a chain of calls, `encode` 72
  * host instructions of it.
+ *
+ * Where they run from (EMU_HOT_TEXT_LATE): on the F746 the walk and the
+ * row path ran from flash behind the 4 KB I-cache, a third of a traced
+ * run's samples interpreted and half under the JIT. In ITCM, after
+ * everything an untraced run fetches there, etrace-long read 205.31
+ * host cycles an instruction under the JIT against 218.98, and 292.60
+ * interpreted against 309.04 -- the entry points too, cold for their
+ * callers and placed with what they call (EMU_IN_HOT_TEXT_LATE). With
+ * those left in flash the JIT's run was 211.06, and the interpreter's
+ * 311.02, slower than with nothing moved: the 16-byte rv_trace_fetch,
+ * between the loop and the walk, two veneers a traced instruction, had
+ * been 3.1% of the samples by itself. The N6: docs/trace.md.
  */
-static EMU_HOT EMU_NOINLINE void trace_fetch(rv_trace_t *t, uint32_t pc, uint32_t fpc)
+static EMU_HOT_TEXT_LATE void trace_fetch(rv_trace_t *t, uint32_t pc, uint32_t fpc)
 {
     uint16_t lo = 0u;
     uint16_t hi = 0u;
@@ -948,13 +960,14 @@ static EMU_HOT EMU_NOINLINE void trace_fetch(rv_trace_t *t, uint32_t pc, uint32_
     open_insn(t, pc, lo, hi);
 }
 
-EMU_COLD_NOINLINE void rv_trace_fetch(struct rv_hart *h, uint32_t pc, uint32_t fpc)
+EMU_COLD_NOINLINE EMU_IN_HOT_TEXT_LATE void rv_trace_fetch(struct rv_hart *h, uint32_t pc,
+                                                         uint32_t fpc)
 {
     (void)h;
     trace_fetch(g_trace, pc, fpc);
 }
 
-static EMU_HOT EMU_NOINLINE void trace_report(rv_trace_t *t, uint32_t pc, uint32_t v)
+static EMU_HOT_TEXT_LATE void trace_report(rv_trace_t *t, uint32_t pc, uint32_t v)
 {
     if (!t->tracing) {
         return; /* stopped by a store earlier in the block reporting */
@@ -976,7 +989,8 @@ static EMU_HOT EMU_NOINLINE void trace_report(rv_trace_t *t, uint32_t pc, uint32
     }
 }
 
-EMU_COLD_NOINLINE void rv_trace_jit(struct rv_hart *h, uint32_t pc, uint32_t v)
+EMU_COLD_NOINLINE EMU_IN_HOT_TEXT_LATE void rv_trace_jit(struct rv_hart *h, uint32_t pc,
+                                                       uint32_t v)
 {
     (void)h;
     trace_report(g_trace, pc, v);

@@ -58,6 +58,11 @@ here is empty. The M55's 32 KB I-cache already holds the 8.6 KB loop;
 why ITCM is slower than that is not established. See
 [../frontend/armv7m.md](../frontend/armv7m.md#the-run-loop-in-itcm-and-the-decode-cache-that-lost).
 
+**E-Trace's walk is here, as on the F746** (`EMU_HOT_TEXT_LATE`, after
+the rest of `.itcm`): a traced RV32 run 3.8% faster interpreted and
+0.31% slower under the JIT, untraced CoreMark 0.17% and 1.29% faster at
+the one layout this part has ([../trace.md](../trace.md#what-the-encoder-costs)).
+
 ## The fix
 
 `board_itcm_init` fills all 64 KiB with `uint32_t` writes before copying

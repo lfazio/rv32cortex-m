@@ -1150,7 +1150,11 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   function pointer, and `nm` said so (1.4-6.3% on four frontends). A
   helper called once an instruction goes there too: PowerPC's FP path,
   3.7 KB in flash, was worth 17% of Whetstone in ITCM, where the call
-  itself was 11%.
+  itself was 11%. And so does the stub in front of it: E-Trace's walk
+  in ITCM behind its 16-byte cold entry point left in flash -- a veneer
+  out and one back every traced instruction -- made the interpreter
+  0.6% slower; with the entry beside it, 5.3% faster
+  (`EMU_IN_HOT_TEXT_LATE`).
 - **An out-parameter on a hot function is not free** (+1.3%), and cold
   state goes at the end of a hot struct -- unless the struct's size
   places what follows it: E-Trace's flags at `rv_hart_t`'s end cost the

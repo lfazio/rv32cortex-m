@@ -105,6 +105,9 @@ SECTIONS
            reshuffle under them (EMU_INTERP_HELPER, emu_types.h). */
         *(.itcm.0helper)
         *(.itcm)
+        /* Then what only some runs make hot (EMU_HOT_TEXT_LATE): E-Trace's
+           walk, after everything an untraced run fetches from here. */
+        *(.itcm.late)
         *(.itcm*)
 
         /*

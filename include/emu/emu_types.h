@@ -177,6 +177,28 @@ typedef void (*emu_print_fn)(void *ctx, const char *s);
 #endif
 
 /*
+ * EMU_HOT_TEXT_LATE -- EMU_HOT_TEXT for code that only some runs make
+ * hot, in a sub-section the linker scripts place after the rest of the
+ * hot section: what every run fetches from there keeps its address
+ * whether this code is there or not. E-Trace's walk (rv_trace.c).
+ * Out of line everywhere, a host's too: where it goes is the
+ * platform's, and whether it is a function of its own is the caller's.
+ *
+ * EMU_IN_HOT_TEXT_LATE is the placement alone, for a function that
+ * keeps its own attributes -- a cold entry point between a caller and
+ * a callee that are both there. Left in flash, each call through it is
+ * two veneers on the F746 (ITCM is at 0, flash 128 MB away): E-Trace's
+ * 16-byte entry points, so placed, made a traced run 2.7% faster under
+ * the JIT and 5.9% interpreted, on top of the walk's own move.
+ */
+#if defined(__GNUC__) && defined(EMU_HOT_TEXT_SECTION)
+#define EMU_IN_HOT_TEXT_LATE __attribute__((section(EMU_HOT_TEXT_SECTION ".late")))
+#else
+#define EMU_IN_HOT_TEXT_LATE
+#endif
+#define EMU_HOT_TEXT_LATE EMU_HOT EMU_NOINLINE EMU_IN_HOT_TEXT_LATE
+
+/*
  * EMU_HOT_DATA -- a frontend's core state, in the memory the platform
  * names for data that every guest instruction touches.
  *

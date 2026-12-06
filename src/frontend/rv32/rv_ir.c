@@ -881,9 +881,11 @@ static uint32_t rv_ir_vmems_helper(emu_cpu_t *cpu, uint32_t imm, uint32_t addr,
 /*
  * E-Trace, stage 2 (docs/trace.md): a block built while the encoder
  * traces reports each control transfer it makes, and the encoder walks
- * the image to it. Never fails: a report is not an instruction.
+ * the image to it. Never fails: a report is not an instruction. Placed
+ * with the walk it calls (rv_trace.c, "Where they run from").
  */
-static uint32_t rv_ir_trace_helper(emu_cpu_t *cpu, uint32_t pc, uint32_t v)
+static EMU_IN_HOT_TEXT_LATE uint32_t rv_ir_trace_helper(emu_cpu_t *cpu, uint32_t pc,
+                                                        uint32_t v)
 {
     rv_trace_jit((rv_hart_t *)cpu, pc, v);
     return 0u;
