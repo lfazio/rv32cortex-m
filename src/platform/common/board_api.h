@@ -141,6 +141,26 @@ typedef struct board_region {
 const board_region_t *board_regions(unsigned *count);
 
 /*
+ * What a board's table may hold, for its platform.c to assert against
+ * at build time (BOARD_REGIONS_FIT): emu_build_address_space adds the
+ * guest RAM, a flat image and the console before the table, and the
+ * frontend its devices after it, up to EMU_REGIONS_FRONTEND, which
+ * test_cpu holds each frontend to. A full table fails at start-up with
+ * "could not bring the cores up" -- a message about cores -- and did
+ * four times: the last was the N6, 18 regions where 16 were counted,
+ * living on two that RV32 did not use until E-Trace's encoder and sink
+ * took them (1ed5be1), after which no RV32 guest started on it.
+ */
+#define BOARD_BASE_REGIONS 3u
+#define BOARD_REGIONS_FIT(table)                                          \
+    _Static_assert(sizeof(table) / sizeof((table)[0]) + BOARD_BASE_REGIONS + \
+                           EMU_REGIONS_FRONTEND <=                        \
+                       EMU_MAX_REGIONS,                                   \
+                   "the board's windows, the base regions and the "      \
+                   "frontend's devices do not fit EMU_MAX_REGIONS "      \
+                   "(CMakeLists.txt, _regions_platform)")
+
+/*
  * The display, or NULL if this platform has none.
  *
  * Weak, defaulting to NULL, because most platforms have no screen and

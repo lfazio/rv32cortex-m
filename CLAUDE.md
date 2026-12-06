@@ -510,7 +510,11 @@ Each has cost more than one session, and every one recurred.
   bytes past its ROM, with no vector unit there to use it
   (`EMU_IR_VECTOR`). And with the row's own guest: the N6 ran Dhrystone
   for the kernels' figure while its default build, carrying isatest, sat
-  13.5 KB past its ROM.
+  13.5 KB past its ROM. And a row that links may not start: from
+  1ed5be1 the N6 started no RV32 guest -- its region table two short,
+  hidden by the two RV32 left spare until E-Trace took them -- through
+  every matrix run, until a board run was made there for something else
+  (`BOARD_REGIONS_FIT`, `test_devices_fit_their_share`).
 - **An index past a row is undefined even where the rows are adjacent**:
   `v[vd][i]` for a group's i past 15 computed the wrong bytes at -O3 and
   the right ones at -O2, in a test's reference; address the file as

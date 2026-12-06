@@ -225,6 +225,8 @@ bool board_nmi_pending(void)
  * what its datasheet says reaches the real peripheral -- the point of
  * this emulator, and necessarily per-part.
  */
+BOARD_REGIONS_FIT(g_periph_map);
+
 const board_region_t *board_regions(unsigned *count)
 {
     *count = (unsigned)(sizeof(g_periph_map) / sizeof(g_periph_map[0]));

@@ -165,6 +165,8 @@ void TIM6_DAC_IRQHandler(void)
  * the windows differ per part, and so does which of them a guest may
  * write.
  */
+BOARD_REGIONS_FIT(g_periph_map);
+
 const board_region_t *board_regions(unsigned *count)
 {
     *count = (unsigned)(sizeof(g_periph_map) / sizeof(g_periph_map[0]));

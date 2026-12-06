@@ -704,19 +704,36 @@ set(G4MH_PE_COUNT "1" CACHE STRING "G4MH processing elements (1..3)")
 # 30 where it had 24, and the two terms below are what those 30 are: 15
 # for the N6's policy and 15 for G4MH with one PE.
 #
+# The platform's term is its board_regions() table plus the three that
+# emu_build_address_space adds before it (RAM, the image, the console):
+# 7 + 3 on the F746 and the F446, 15 + 3 on the N6. The N6's was 16, and
+# RV32's spare two hid it until E-Trace took them: from 1ed5be1 no RV32
+# guest started there -- a fourth time, and a build row the matrix only
+# built. Each board's platform.c now asserts the sum at compile time
+# (BOARD_REGIONS_FIT), and test_cpu holds each frontend to its term.
+#
 if(EMU_PLATFORM STREQUAL "stm32n6")
-    set(_regions_platform 16)
+    set(_regions_platform 18)
 else()
     set(_regions_platform 10)
 endif()
-if(EMU_GUEST_ARCH_G4MH)
-    # Its shared devices, plus the INTC and timers each PE gets. The
-    # shared ones include the four KCRC units, the three OS timers and
-    # the three watchdogs.
-    math(EXPR _regions_frontend "22 + 4 * ${G4MH_PE_COUNT}")
-else()
-    set(_regions_frontend 6)
-endif()
+# Each frontend's term, and the build's the largest of those compiled in;
+# test_cpu holds each frontend to its own (24, 6, 4 and 2 used at one PE).
+# G4MH: its shared devices, plus the INTC and timers each PE gets. The
+# shared ones include the four KCRC units, the three OS timers and the
+# three watchdogs. RV32: the APLIC, the finisher, the ACLINT's MSWI and
+# MTIMER, and E-Trace's encoder and sink.
+math(EXPR _regions_g4mh "22 + 4 * ${G4MH_PE_COUNT}")
+set(_regions_rv32 6)
+set(_regions_ppc 6)
+set(_regions_armv7m 6)
+set(_regions_frontend 0)
+foreach(_fe RV32 G4MH PPC ARMV7M)
+    string(TOLOWER "${_fe}" _fe_l)
+    if(EMU_GUEST_ARCH_${_fe} AND _regions_${_fe_l} GREATER _regions_frontend)
+        set(_regions_frontend ${_regions_${_fe_l}})
+    endif()
+endforeach()
 math(EXPR _regions_default "${_regions_platform} + ${_regions_frontend}")
 set(EMU_MAX_REGIONS "${_regions_default}" CACHE STRING "Bus region table size")
 
@@ -899,6 +916,7 @@ target_compile_definitions(emucore PUBLIC
     EMU_GUEST_ARCH_PPC=$<BOOL:${EMU_GUEST_ARCH_PPC}>
     EMU_GUEST_ARCH_ARMV7M=$<BOOL:${EMU_GUEST_ARCH_ARMV7M}>
     EMU_MAX_REGIONS=${EMU_MAX_REGIONS}
+    EMU_REGIONS_FRONTEND=${_regions_frontend}
     EMU_ENABLE_TRACE=$<BOOL:${EMU_ENABLE_TRACE}>
     EMU_ENABLE_STATS=$<BOOL:${EMU_ENABLE_STATS}>
     EMU_PAIR_STATS=$<BOOL:${EMU_PAIR_STATS}>

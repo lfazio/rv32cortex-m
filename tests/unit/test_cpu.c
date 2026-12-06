@@ -12,6 +12,7 @@
 #include "emu/emu_bus.h"
 #include "emu/emu_cpu.h"
 
+#include <stdio.h>
 #include <string.h>
 
 /*
@@ -55,7 +56,71 @@ static void test_status_starts_clear(void)
     }
 }
 
+/*
+ * A frontend's devices fit its share of the bus's region table
+ * (CMakeLists.txt, _regions_<frontend>), the TCM its guest map asks
+ * emu_build_address_space for included. A full table fails at start-up,
+ * as "could not bring the cores up", and on a board, where no test runs:
+ * each board asserts its own share at compile time (BOARD_REGIONS_FIT),
+ * and this holds the frontends to theirs -- each to its own, not to the
+ * build's largest, or with G4MH compiled in every other frontend would
+ * have G4MH's 26 and the check would hold nothing. A frontend with no
+ * term has a share of 0.
+ */
+static unsigned region_share(const char *name)
+{
+    static const struct {
+        const char *name;
+        unsigned share;
+    } k_shares[] = {
+        {"rv32", EMU_REGIONS_RV32},
+        {"g4mh", EMU_REGIONS_G4MH},
+        {"ppc", EMU_REGIONS_PPC},
+        {"armv7m", EMU_REGIONS_ARMV7M},
+    };
+
+    for (unsigned i = 0; i < sizeof(k_shares) / sizeof(k_shares[0]); i++) {
+        if (strcmp(name, k_shares[i].name) == 0) {
+            return k_shares[i].share;
+        }
+    }
+    return 0u;
+}
+
+static void test_devices_fit_their_share(void)
+{
+    static emu_bus_t buses[EMU_MAX_CORES];
+    static emu_system_t sys;
+
+    for (const emu_cpu_ops_t *const *p = emu_frontends; *p != NULL; p++) {
+        const emu_cpu_ops_t *const ops = *p;
+        const unsigned share = region_share(ops->name);
+        const unsigned tcm =
+            (ops->guest_map != NULL && ops->guest_map->tcm_size != 0u) ? 1u : 0u;
+
+        for (unsigned i = 0; i < EMU_MAX_CORES; i++) {
+            emu_bus_init(&buses[i]);
+        }
+        if (!emu_system_open(&sys, ops, buses, 0u)) {
+            CHECK(false);
+            continue;
+        }
+        for (unsigned i = 0; i < sys.ncores; i++) {
+            const unsigned n = emu_bus_region_count(&buses[i]) + tcm;
+
+            if (n > share) {
+                printf("  %s, core %u: %u regions, its share %u\n", ops->name, i, n,
+                       share);
+            }
+            CHECK(n <= share);
+            /* And the build's table holds the largest share. */
+            CHECK(share <= EMU_REGIONS_FRONTEND);
+        }
+    }
+}
+
 void test_cpu(void)
 {
     test_status_starts_clear();
+    test_devices_fit_their_share();
 }

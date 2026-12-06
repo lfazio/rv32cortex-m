@@ -613,6 +613,11 @@ foreach(_g crypto:failures\ 0x00000000 dhrystone:Dhrystones\ per\ Second)
 endforeach()
 
 target_link_libraries(emu-unit PRIVATE emucore)
+# Each frontend's share of the bus's region table (the root CMakeLists),
+# which test_cpu holds it to.
+target_compile_definitions(emu-unit PRIVATE
+    EMU_REGIONS_RV32=${_regions_rv32} EMU_REGIONS_G4MH=${_regions_g4mh}
+    EMU_REGIONS_PPC=${_regions_ppc} EMU_REGIONS_ARMV7M=${_regions_armv7m})
 target_include_directories(emu-unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # -Wundef with the rest, and it earns its place here rather than being
 # tidiness: it is the warning that catches a capability macro read

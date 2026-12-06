@@ -5848,6 +5848,28 @@ session, and every one of them recurred:
   and run `build-matrix.sh f746` before a commit that touches a
   frontend's interpreter.**
 
+- **A row that links may not start, and a share counted by hand is
+  spent by whoever is next.** The bus's region table is sized as the
+  platform's share plus the frontend's, both written in CMakeLists.txt
+  (166768a, the third time a full table had read as "could not bring
+  the cores up"). The N6's share said 16 and its table needed 18 -- 15
+  policy windows, the RAM, the image, the console -- which worked
+  because RV32's share was 6 and it used 4. E-Trace's encoder and sink
+  (1ed5be1, 2026-11-30) took the two, and from then on the N6 started no
+  RV32 guest -- the devices are mapped before an image is read, and
+  etrace-long stopped at "could not bring the cores up". `build-matrix.sh n6` built its rows every time;
+  nothing ran one until the walk's ITCM placement was to be measured
+  there, six days later. Now each board's platform.c asserts at compile
+  time that its table, the three base regions and the frontend's share
+  fit (`BOARD_REGIONS_FIT`; the old 16 stops the build), and
+  `test_devices_fit_their_share` holds each frontend to its own share
+  (`_regions_rv32` and the rest) -- not to the build's largest, which in
+  the default host build is G4MH's 26 for all four and held nothing: a
+  mutant cutting RV32's share to 5 passed it until each had its own.
+  **A budget split between two owners is checked against each owner's
+  count where that count is known: the board's at its compile, the
+  frontend's in a host test.**
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status
