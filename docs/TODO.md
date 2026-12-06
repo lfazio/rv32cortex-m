@@ -99,9 +99,8 @@ What the fuzzers do not reach yet ([fuzzing.md](fuzzing.md)):
       of line (ARMv7-M +1.8%, RV32 and PowerPC two points worse) nor by
       marking the two tests unlikely (ARMv7-M -0.6%, RV32 +0.95%:
       `wip/jit-cap-unlikely`). (ARMv7-M has a horizon now and is 3.74%
-      faster for it, so only RV32's case is left.) The RV32
-      network firmware keeps the check in flash (2.3% where ITCM gives
-      5.7%). The F446's 32 KB default gets none of it. Two mutants no
+      faster for it, so only RV32's case is left.) The F446's 32 KB
+      default gets none of it. Two mutants no
       host test sees: the stub ignoring the interrupt flag, and the limit
       ignoring the budget.
 - [ ] **The peripheral window for PowerPC**, only for a little-endian
@@ -155,11 +154,13 @@ What the fuzzers do not reach yet ([fuzzing.md](fuzzing.md)):
       there is no JIT ([frontend/armv7m.md](frontend/armv7m.md#what-the-board-corrected)).
       What the interpreter's profile leaves: the loop's state, pending and
       Thumb-bit tests, and the fetch's MPU and execute-never test.
-- [ ] **ITCM headroom on the F746** (2026-11-28): the RV32 network
-      firmware, the default build, is at 16,248 of 16,384 bytes of ITCM
-      with the cap's check in flash -- it did not link at ed0c41e with it
-      in; the next thing placed there may not fit. G4MH's, its C kernels
-      in flash, has 2.4 KB (85%, 91% with the network). The N6's ROM
+- [ ] **ITCM headroom on the F746** (2026-12-06): the RV32 network
+      firmware, the default build, is at 15,008 of 16,384 bytes of ITCM
+      with the cap's check and E-Trace's walk in -- it was 440 bytes past
+      from 01d9402 to dacf782, unseen by builds with the network off; the
+      next thing placed there may not fit. Without the network RV32's is
+      13,944; G4MH's, its C kernels in flash, has 2.4 KB (85%, 91% with
+      the network). The N6's ROM
       has room since its JIT buffer left AXISRAM2 (85% for the default
       build, 87% with the network, which fits now).
 - [ ] **DBG_SLEEP on the F446, what is not shown**: its firmware sets
