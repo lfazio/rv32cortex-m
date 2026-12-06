@@ -241,10 +241,96 @@ mask's expansion using r2 where d is. `vwmaccu`, `vwmaccsu` and
 `LSR`/`ASR #16` (high) and `MLA`, through whichever of r1 and r12 holds
 no operand. The replay, 12,667 inputs, clean; the high product from the
 wrong half, 11 different in a slice, the unsigned operand sign-extended,
-2. Still the helper's: the widening forms from bytes (four lanes
-extended and two products a halfword is more registers than a block
-has free) and narrowing to bytes (four elements a word with the
-rounding's temporaries, the same).
+2. The forms from and to bytes, which this paragraph called more
+registers than a block has free, are below.
+
+### From bytes and to bytes
+
+Lowered on 2026-12-06, each by giving up something the halfword forms
+keep a register for.
+
+**The widening multiply-adds from bytes** -- all four signs, `.vv` and
+`.vx`, masked or not -- take a source word's four elements as two pairs
+of halfwords, the even bytes by `SXTB16` or `UXTB16` and the odd ones
+by the same with `ROR #8`, multiply each pair by `SMULBB` and `SMULTT`
+(`SMULTB` against a scalar), pack the products' low halves by `PKHBT`
+and add them to vd's two words by `UADD16`. `SMUL` reads halfwords
+signed, and an unsigned byte is a positive halfword, so one sequence
+serves every sign. Four extended pairs and four products leave no
+register for the tail's merge, and there is none: **an element that
+must not change -- past vl, or masked off -- has its vs2 byte cleared
+first**, by the window's mask at vs2's width ANDed with the mask
+register's bits spread to bytes, so its product is 0 and the add
+keeps vd's element. Twenty instructions a source word.
+
+**The narrowing shifts and clips to bytes** go an element at a time: a
+source halfword loaded extended (`LDRSH` for the arithmetic shift and
+the signed clip, `LDRH` for the others), shifted and rounded in 32 bits
+by the halfword forms' own sequence (`vop_narrow_word`), the count
+mod 16 in r12 (vs1's byte for `.wv`, read before vd's byte is written),
+saturated by `SSAT` or `USAT #8` -- exact here: the value fits 17 bits
+and is never negative for `USAT` -- and stored by `STRB`. **The
+saturation and the store go under `IT NE`** on the element's byte of a
+word mask, the tail's and v0's, so an element not written cannot set Q
+either, which is vxsat as for halfwords; nothing is zeroed and nothing
+merged. Ten to twenty instructions an element, by mode. Where vd starts
+at vs2, element e is written at byte e after the halfword at 2e is
+read, and the ones still to be read are at 2e + 2 and above.
+
+New encoders, `LDRH`/`LDRSH` and `STRB` with an immediate, `SSAT` at
+any width and `TST` with a modified immediate, are
+`t2-check-encodings`' (163), as are the sequences with r12 and lr in
+them and `ITT NE` around a conditional `SSAT` and `STRB`.
+
+**On the N6 it also reaches Helium's byte clips, for the first time.**
+`emu_ir_can_lower` answers by operation, and a clip's mode is in imm,
+where it does not look: it may promise a form only if some path lowers
+it at every mode. Helium has the clips at rnu and rdn alone, and the
+DSP path had no byte forms, so a byte clip was the helper's on the N6
+at every mode, and Helium's byte clips (faf9079), described as lowered,
+had never run. Now the DSP path covers rne and rod: Helium takes the
+unmasked clips at rnu and rdn, and the DSP path the rest and every
+masked form.
+
+**Checked on both boards.** `vecops` -- the four widening forms and the
+eight narrowing ones at e8 under m1 and m2, masked forms among them,
+each `vxrm`, vl at its edges -- prints the host's 36 checksums on the
+F746 and the N6. Nine mutants on the F746 each change exactly the 8
+lines those groups print and no other: the third product from the
+wrong halves, the tail's bytes not cleared, the scalar extended with
+the wrong sign, the mask not ANDed in; `SSAT #9`, the signed source
+loaded unsigned, the count mod 32, the mask not ANDed in, and an
+unconditional `SSAT` beside the conditional one -- which changes no
+value, only Q, for an inactive element. On the N6, `SSAT #9` changes
+all 8 lines -- rne and rod, and the masked clip at every mode -- and
+Helium's byte clip one low at its maximum the 4 under rnu and rdn
+alone, which is the routing above. fuzz-ir draws both forms, x86-64
+lowering them, and the corpus replays through them on the F746 with
+none of 25,294 inputs differing (25,153 compared); through the replay,
+the widening's mask not applied differs in 202 inputs, and the
+unconditional `SSAT` -- vxsat alone -- in 6.
+
+**What it is worth**: vecbench has neither form, so a kernel was added
+that has both, `blend` -- an 8-bit alpha blend, two `vwmaccu.vx` from
+bytes and a `vnclipu.wi` back -- behind a bit its default leaves out
+(`-DVECBENCH_ONLY=0x100`), so that the default's figures stay
+comparable. At 2,000 rounds, host cycles a guest instruction, the
+checksum the host's on each side:
+
+| | before | after | wall clock |
+|---|---|---|---|
+| F746 | 664.18 | 57.28 | 10.41 s to 0.89 s |
+| N6 | 308.17 | 31.14 | 1.76 s to 0.18 s |
+
+The N6's before is Helium's widening and the helper's clip. The
+default vecbench translates byte-identical code (61,388 bytes on the
+F746, 45,292 on the N6) with every counter the same: the F746 at 4,000
+rounds 15.30 to 15.24; the N6 at 400 rounds 16.04 to 16.16, 15.99 to
+16.09 and 15.96 to 16.07 at three layout pads, and at 4,000 14.72 to
+14.82. A PC profile of each (40,000 rounds) puts the difference inside
+translated code, no emulator function's share moving; what moved is
+`.text` and `.rodata` past the new code, 3,376 bytes, which a pad --
+moving everything together -- cannot reproduce. Recorded, not chased.
 
 ### The halfword shifts and the unsigned clip
 
@@ -506,7 +592,9 @@ with `VMIN`/`VMAX`, finds its saturated active lanes by comparing with
 the unclamped value (`VCMP` into P0, ANDed with `VCTP`'s), and stores
 the active elements by a predicated narrowing store. From and to 8 and
 16 bits, every form; the clips under rnu and rdn, the DSP path keeping
-rne and rod where it has them. vecbench 19.83 to 18.72 and 18.69; dot
+rne and rod where it has them -- which for bytes it had not, so the
+byte clips here were never promised and never ran until the DSP path
+had them on 2026-12-06 ([from bytes and to bytes](#from-bytes-and-to-bytes)). vecbench 19.83 to 18.72 and 18.69; dot
 13.5M cycles to 11.5M, clip 16.9M to 13.9M. Since the first MVE
 lowering, 25.02 to 18.72: 25% fewer cycles.
 
@@ -915,7 +1003,14 @@ would load its neighbour's bytes. And **`LDR.W` reaches 4095 bytes
 forward**, which the end of a block may not be within; once the oldest
 load waiting on the pool is 3 KB back, the pool is laid down in line
 behind a branch, and a load still out of reach refuses the block rather
-than loading the wrong word. No guest here has a block that long.
+than loading the wrong word. That leaves 1,023 bytes for the IR
+instruction lowered when it is checked, under a comment saying no guest
+had a block that long -- and an m8 vector operation is over a kilobyte.
+`vecops` declined 163 blocks on the F746 and 54 on the N6; the vector
+lowerings check the pool between words now (`pool_check_reach`, where
+the branch over it disturbs nothing live), and the same tree with only
+those checks declines 64 and 36. The byte narrowing, before it
+checked, had added 12 to the F746's.
 `t2exec` checks the load from both halfword alignments with a decoy
 word beside the literal, and the patcher's refusals; a mutant that
 forgets the alignment loads `0x5678bd00` and fails by name.

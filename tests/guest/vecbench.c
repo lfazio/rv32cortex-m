@@ -17,6 +17,10 @@
  *   clip    vnclip from 32 to 16 bits with saturation (vxsat)
  *   max     vmax.vv and vredmax
  *   gather  vlse32, a strided load, and vmul
+ *   blend   an 8-bit alpha blend: vwmaccu.vx from bytes into halfwords,
+ *           twice, and vnclipu.wi back to bytes -- bit 8, which the
+ *           default leaves out, so that its figures, older than this
+ *           kernel, stay what they were
  *
  * Every kernel's result goes into one checksum, printed with minstret's
  * count between the markers; the host divides its cycles by that. A
@@ -35,7 +39,8 @@
 
 /*
  * Which kernels run, a bit each in the order of the loop below: add,
- * axpy, dot, copy, avg, clip, max, gather. All by default; one at a
+ * axpy, dot, copy, avg, clip, max, gather, blend. The first eight by
+ * default (blend is 0x100); one at a
  * time says what each costs on a board, where a PC profile of
  * translated code cannot name the kernel it is in. The checksum is the
  * default's only with all of them.
@@ -267,6 +272,30 @@ static void k_gather(int32_t *c, const int32_t *a, const int32_t *b, size_t n)
     }
 }
 
+/*
+ * d = (a * w + b * (255 - w) + 128) >> 8, saturated to a byte: the
+ * products summed in halfwords (vwmaccu.vx, e8 into e16), rounded,
+ * shifted and clipped back by vnclipu.wi under rnu.
+ */
+static void k_blend(uint8_t *d, const uint8_t *a, const uint8_t *b, size_t n,
+                    uint8_t w)
+{
+    while (n > 0u) {
+        const size_t vl = __riscv_vsetvl_e8m2(n);
+        vuint16m4_t acc = __riscv_vmv_v_x_u16m4(0, vl);
+
+        acc = __riscv_vwmaccu_vx_u16m4(acc, w, __riscv_vle8_v_u8m2(a, vl), vl);
+        acc = __riscv_vwmaccu_vx_u16m4(acc, (uint8_t)(255u - w),
+                                       __riscv_vle8_v_u8m2(b, vl), vl);
+        __riscv_vse8_v_u8m2(d, __riscv_vnclipu_wx_u8m2(acc, 8, __RISCV_VXRM_RNU, vl),
+                            vl);
+        a += vl;
+        b += vl;
+        d += vl;
+        n -= vl;
+    }
+}
+
 int main(void)
 {
     __asm__ volatile("csrw mtvec, %0" : : "r"(on_trap));
@@ -314,6 +343,9 @@ int main(void)
         }
         if (K_ON(7)) {
             k_gather(g_c, g_a, g_b, N / 4u);
+        }
+        if (K_ON(8)) {
+            k_blend(g_d, g_d, g_s + 3, 4u * N - 3u - (size_t)q, (uint8_t)(1 + 4 * q));
         }
     }
     sum = mix(sum, sum_words(g_c, sizeof(g_c)));

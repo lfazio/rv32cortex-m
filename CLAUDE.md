@@ -305,7 +305,10 @@ Each has cost more than one session, and every one recurred.
   on the board: `vecops`, reached on the host, ran translated only in its
   first group on both boards, whose buffer compacts before the run and
   then waits for 8 entries a context (vxrm in it). A mutant must change
-  the lines it should, each line its own checksum.
+  the lines it should, each line its own checksum. And trace a path back
+  through the admission in front of it: Helium's byte clips, "lowered"
+  since faf9079, never ran -- `emu_ir_can_lower` answers per operation,
+  not per rounding mode, and no path had the byte clip at all four.
 - **A promise one backend keeps by construction is untested where only
   it runs**: x86-64's SETF writes the flag word's four bits alone, so
   once Thumb-2 left Q and GE beside them, a pack trusting the word clean
@@ -670,6 +673,12 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   segfaulted once blocks moved (`host-evict` compacts on the host).
 - **A table that drops its Nth entry in silence is a wrong program
   waiting for an Nth entry** (64 exit patch sites).
+- **A margin justified by nothing being that big binds what comes
+  later**: the constant pool left one IR instruction 1,023 bytes ("no
+  guest here has a block that long"), and an m8 vector operation is
+  more -- 99 of vecops' 163 declined blocks on the F746, 111 of the
+  replay's 185 "past the exit table" (`pool_check_reach` between words).
+  Split a refusal count before naming its cause.
 - **A stepped instruction that may write the pc ends the block** --
   including a writeback to the pc (`helper_falls_through`).
 - **The framework owns the host's conventions** (the Thumb bit, table

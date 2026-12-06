@@ -186,6 +186,32 @@ pkhtb     r12, lr, r3, asr #16
 sbfx      lr, r0, #8, #8
 sbfx      r2, r12, #24, #8
 sbfx      r9, r1, #0, #3
+sxtb16    r2, r0
+sxtb16    r0, r0, ror #8
+uxtb16    lr, r1
+uxtb16    r1, r1, ror #8
+smulbb    r12, r2, lr
+smultb    r2, r2, r12
+smultb    r0, r0, r12
+pkhbt     r12, r12, lr, lsl #16
+uadd16    r1, r1, r2
+ldrh      r0, [r4, #62]
+ldrh.w    r0, [r4, #64]
+ldrh.w    r0, [r4, #2100]
+ldrsh.w   r0, [r4, #2100]
+ldrsh.w   r12, [r4, #8]
+tst.w     r1, #0xFF00
+tst.w     r1, #0xFF0000
+tst.w     r1, #0xFF000000
+tst.w     r1, #255
+itt       ne
+ssatne    r0, #8, r0
+strbne    r0, [r4, #31]
+it        ne
+strbne.w  r0, [r4, #2100]
+ssat      r12, #8, lr
+usat      r0, #8, r0
+strb.w    r12, [r4, #8]
 EOF
 
 # MVE (Helium), the N6's Cortex-M55 only: assembled for that core, Q7
@@ -516,6 +542,41 @@ int main(void)
     t2_sbfx(14u, 0u, 8u, 8u); /* the 8-bit arithmetic one */
     t2_sbfx(2u, 12u, 24u, 8u);
     t2_sbfx(9u, 1u, 0u, 3u);
+    /* The widening multiply-adds from bytes, and the narrowing to bytes. */
+    t2_xta(T2_XTA_SXTAB16, 2u, 15u, 0u, 0u);
+    t2_xta(T2_XTA_SXTAB16, 0u, 15u, 0u, 1u);
+    t2_xta(T2_XTA_UXTAB16, 14u, 15u, 1u, 0u);
+    t2_xta(T2_XTA_UXTAB16, 1u, 15u, 1u, 1u);
+    t2_smulxy(12u, 2u, 14u, false, false);
+    t2_smulxy(2u, 2u, 12u, true, false);
+    t2_smulxy(0u, 0u, 12u, true, false);
+    t2_pkhbt16(12u, 12u, 14u);
+    t2_par(T2_PAR_ADD16, true, 1u, 1u, 2u);
+    t2_ldrh_imm(0u, 4u, 62u, false);
+    t2_ldrh_imm(0u, 4u, 64u, false);
+    t2_ldrh_imm(0u, 4u, 2100u, false);
+    t2_ldrh_imm(0u, 4u, 2100u, true);
+    t2_ldrh_imm(12u, 4u, 8u, true);
+    {
+        uint16_t enc;
+
+        (void)t2_expand_imm(0xFF00u, &enc);
+        t2_tst_imm(1u, enc);
+        (void)t2_expand_imm(0xFF0000u, &enc);
+        t2_tst_imm(1u, enc);
+        (void)t2_expand_imm(0xFF000000u, &enc);
+        t2_tst_imm(1u, enc);
+        (void)t2_expand_imm(0xFFu, &enc);
+        t2_tst_imm(1u, enc);
+    }
+    t2_emit16(0xBF1Cu); /* ITT NE */
+    t2_ssat(0u, 8u, 0u);
+    t2_strb_imm(0u, 4u, 31u);
+    t2_emit16(0xBF18u); /* IT NE */
+    t2_strb_imm(0u, 4u, 2100u);
+    t2_ssat(12u, 8u, 14u);
+    t2_usat(0u, 8u, 0u);
+    t2_strb_imm(12u, 4u, 8u);
 
     for (uint8_t *p = buf; p < emu_jit_cursor; p++) {
         printf("%02x", *p);

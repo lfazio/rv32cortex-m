@@ -168,10 +168,10 @@ forms are masked too, the bit by vd's element (twice the width for a
 widening one), and a masked-off clip element cannot set vxsat.
 `tests/guest/vecmask.c` runs them all under masks of both values in
 every byte: one checksum interpreted, translated, and on the F746.
-Which forms a host lowers differs: Thumb-2 has no 8-bit widening,
-no narrowing to bytes and no unsigned clip
-([backend/thumb2.md](../backend/thumb2.md#the-guests-vector-registers-the-dsp-extension)),
-and those stay the helper there. vecbench has no masked operation, and
+Which forms a host lowers differed when this was written: Thumb-2 had
+no 8-bit widening, no narrowing to bytes and no unsigned clip, and has
+all three now ([backend/thumb2.md](../backend/thumb2.md#from-bytes-and-to-bytes)),
+masked as well. vecbench has no masked operation, and
 on the F746 its figure moved only with the layout: 27.85 with the same
 translated code, 28.02 and 27.67 with the code moved 1 KB and 2.8 KB.
 
@@ -207,6 +207,14 @@ the host's in every row:
 | reductions and strided accesses (`EMU_IR_VRED`, `EMU_IR_VMEMS`); the same at two layouts | | 25.44 |
 | a short last trip inline: 62,728 bytes translated against 56,104, every access carrying it | | 25.57 |
 | the short trip a `memcpy` call instead of an element loop: 61,264 bytes, the same at two layouts | | 24.98 |
+
+**From and to bytes**, the last of the widening and narrowing forms,
+since 2026-12-06 on both boards ([backend/thumb2.md](../backend/thumb2.md#from-bytes-and-to-bytes)):
+vecbench's `blend` kernel (`-DVECBENCH_ONLY=0x100`, outside the
+default, which these rows measure), two `vwmaccu.vx` from bytes and a
+`vnclipu.wi` back, 664.18 to 57.28 host cycles a guest instruction on
+the F746 and 308.17 to 31.14 on the N6, where the clip had been the
+helper's.
 
 **Unit-stride loads and stores are inline too** (`rv_ir_vmem`): an
 unmasked access of one field, in a block that knows vtype and has the

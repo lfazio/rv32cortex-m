@@ -140,6 +140,31 @@ void t2_ldrb_imm(uint32_t rt, uint32_t rn, uint32_t off)
               (uint16_t)((rt << 12) | (off & 0xFFFu)));
 }
 
+/*
+ * LDRH and LDRSH rt, [rn, #off]: LDRH's 16-bit form for low registers
+ * and an even offset to 62, otherwise LDRH.W or LDRSH.W (which has no
+ * 16-bit immediate form) to 4095. Checked against arm-none-eabi-as.
+ */
+void t2_ldrh_imm(uint32_t rt, uint32_t rn, uint32_t off, bool sign)
+{
+    if (!sign && rt < 8u && rn < 8u && off <= 62u && (off & 1u) == 0u) {
+        t2_emit16((uint16_t)(0x8800u | ((off >> 1) << 6) | (rn << 3) | rt));
+        return;
+    }
+    t2_emit32((uint16_t)((sign ? 0xF9B0u : 0xF8B0u) | rn),
+              (uint16_t)((rt << 12) | (off & 0xFFFu)));
+}
+
+/* STRB rt, [rn, #off]: 16 bits for low registers and an offset to 31. */
+void t2_strb_imm(uint32_t rt, uint32_t rn, uint32_t off)
+{
+    if (rt < 8u && rn < 8u && off <= 31u) {
+        t2_emit16((uint16_t)(0x7000u | (off << 6) | (rn << 3) | rt));
+        return;
+    }
+    t2_emit32((uint16_t)(0xF880u | rn), (uint16_t)((rt << 12) | (off & 0xFFFu)));
+}
+
 void t2_str_imm(uint32_t rt, uint32_t rn, uint32_t off)
 {
     if (ldst_short(rt, rn, off, 0x9000u, 0x6000u)) {
@@ -317,6 +342,11 @@ void t2_mrs_apsr(uint32_t rd)
 void t2_sub_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
 {
     t2_dp_imm(0xF1A0u, rd, rn, imm12);
+}
+/* TST.W rn, #const: ANDS with rd 1111. */
+void t2_tst_imm(uint32_t rn, uint16_t imm12)
+{
+    t2_dp_imm(0xF010u, 15u, rn, imm12);
 }
 void t2_and_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
 {
@@ -1074,6 +1104,12 @@ void t2_vmrs_p0(uint32_t rt)
 void t2_usat(uint32_t rd, uint32_t sat, uint32_t rn)
 {
     t2_emit32((uint16_t)(0xF380u | rn), (uint16_t)((rd << 8) | (sat & 31u)));
+}
+
+/* SSAT Rd, #sat, Rn: the field holds sat - 1, where USAT's holds sat. */
+void t2_ssat(uint32_t rd, uint32_t sat, uint32_t rn)
+{
+    t2_emit32((uint16_t)(0xF300u | rn), (uint16_t)((rd << 8) | ((sat - 1u) & 31u)));
 }
 
 /* VMRS Rt, FPSCR and VMSR FPSCR, Rt. */

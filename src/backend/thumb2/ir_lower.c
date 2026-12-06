@@ -1104,10 +1104,18 @@ static void patch_branch_n(uint8_t *at, const uint8_t *target, bool cond)
  * LDR.W reaches 4095 bytes forward, and how far the end of a block is
  * from a load is not known when the load is emitted. So the pool is
  * laid down early -- in line, behind a branch -- once the oldest load
- * waiting on it is POOL_REACH back; what is left of the reach is for
- * the IR instruction being lowered when that is checked, and for the
- * pool. No guest here has a block that long, which is why it is a
- * margin and not a measurement.
+ * waiting on it is POOL_REACH back; what is left of the reach, 1023
+ * bytes, is for the IR instruction being lowered when that is checked,
+ * and for the pool. A load out of reach refuses the block.
+ *
+ * The vector lowerings are longer than that: an m8 single-width
+ * operation is 32 words of ten or more instructions, a narrowing to
+ * bytes at m2 32 elements of up to 80 bytes. They check again between
+ * words (pool_check_reach), where the branch over the pool disturbs
+ * nothing live. Until they did, vecops declined 163 blocks on the F746
+ * and 54 on the N6, and 64 and 36 once they did; "no guest here has a
+ * block that long" was this comment's reason for a margin rather than
+ * a measurement.
  */
 #define POOL_VALUES 4u
 #define POOL_SITES 64u
@@ -2209,27 +2217,29 @@ static bool vop_lowerable(uint8_t aux)
         return sew >= 1u;
     /*
      * From halfwords: SMLABB and SMLATT signed, MLA after UXTH/SXTH and
-     * LSR/ASR for the rest. Not from bytes: two products a halfword
-     * lane, four lanes extended, is more registers than a block has.
+     * LSR/ASR for the rest. From bytes: SXTB16/UXTB16 and SMULBB/SMULTT
+     * a lane pair, the tail's and the mask's elements zeroed in vs2
+     * beforehand, so that their products add nothing (lower_vop_wide8).
      */
     case EMU_IR_V_WMACC:
     case EMU_IR_V_WMACCU:
     case EMU_IR_V_WMACCSU:
     case EMU_IR_V_WMACCUS:
-        return sew == 1u;
+        return sew <= 1u;
     /*
      * Narrowing to halfwords, by one count or each element's own (.wv,
      * vs1's halfword loaded before each element): the shifts, and the
      * clips by SSAT and USAT, whose Q flag is the saturation -- the
      * unsigned one's input halved first where its top bit is set, since
-     * USAT reads it signed. Not to bytes: four elements a word and the
-     * rounding's temporaries are more registers than a block has free.
+     * USAT reads it signed. To bytes, an element at a time, its
+     * saturation and its store under IT on its bit of the word's mask
+     * (lower_vop_narrow8).
      */
     case EMU_IR_V_NSRL:
     case EMU_IR_V_NSRA:
     case EMU_IR_V_NCLIP:
     case EMU_IR_V_NCLIPU:
-        return sew == 1u;
+        return sew <= 1u;
     default:
         return false;
     }
@@ -3137,6 +3147,109 @@ static void vop_wide_elem_bit(const emu_ir_target_t *t, uint32_t mreg, uint32_t 
     t2_emit16(0x2000u);                                  /* MOV r0, #0 */
 }
 
+/*
+ * vwmacc and its kin from bytes: source word k holds elements 4k to
+ * 4k + 3, whose 16-bit sums go to vd's words 2k and 2k + 1. A word's
+ * lanes are extended to halfwords a pair at a time -- SXTB16 or UXTB16
+ * of the even bytes, then of the odd ones (ROR #8) -- and multiplied by
+ * SMULBB and SMULTT, exact in 32 bits for every sign, an unsigned byte
+ * being a positive halfword; the products' low halves are packed by
+ * PKHBT, element 4k + 1's above 4k's, and added to vd's words by UADD16.
+ *
+ * Six products and four extended pairs leave no register for the tail's
+ * merge, so there is none: an element past vl, or masked off, has its
+ * vs2 byte cleared before anything is multiplied -- the window's byte
+ * mask at vs2's width, ANDed with the mask register's bits spread to
+ * bytes -- and its product is 0, which the add keeps vd's element by.
+ * vd is disjoint from both sources, so its words are written freely.
+ */
+static void vop_word_mask(const emu_ir_target_t *t, uint32_t mreg, uint32_t sew,
+                          uint32_t k);
+
+static void lower_vop_wide8(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const bool masked = in->op == (uint8_t)EMU_IR_VOPM;
+    const uint32_t op = EMU_IR_VOP_OP(in->aux);
+    /* a is vs2's element, b vs1's or the scalar, as emu_ir_vop_ref */
+    const uint32_t xa = (op == EMU_IR_V_WMACC || op == EMU_IR_V_WMACCUS)
+                            ? T2_XTA_SXTAB16
+                            : T2_XTA_UXTAB16;
+    const bool sign_b = op == EMU_IR_V_WMACC || op == EMU_IR_V_WMACCSU;
+    const bool vx = EMU_IR_VOP_VX(in->aux);
+    const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
+    const uint32_t vd = EMU_IR_VOP_VD(in->imm);
+    const uint32_t vs2 = EMU_IR_VOP_VS2(in->imm);
+    const uint32_t vs1 = EMU_IR_VOP_VS1(in->imm);
+
+    if (vx) {
+        /* the scalar's byte, extended: SMULBB and SMULTB read its bottom */
+        ld_operand(T2_R12, in->a);
+        if (sign_b) {
+            t2_sxtb(T2_R12, T2_R12);
+        } else {
+            t2_uxtb(T2_R12, T2_R12);
+        }
+    }
+    ld_operand(T2_R3, in->b); /* vl, in vs2's bytes */
+    t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
+    t2_sub(T2_R3, T2_R2, T2_R3);
+
+    for (uint32_t k = 0; k < 4u * nregs; k++) {
+        const uint32_t oa = t->vreg_offset(vs2 + k / 4u) + 4u * (k % 4u);
+        const uint32_t ob = t->vreg_offset(vs1 + k / 4u) + 4u * (k % 4u);
+        const uint32_t olo = t->vreg_offset(vd + (2u * k) / 4u) + 4u * ((2u * k) % 4u);
+        const uint32_t ohi =
+            t->vreg_offset(vd + (2u * k + 1u) / 4u) + 4u * ((2u * k + 1u) % 4u);
+        uint32_t lo;
+        uint32_t hi;
+
+        pool_check_reach(); /* nothing live but r3 and r12 between words */
+        if (masked) {
+            vop_word_mask(t, EMU_IR_VOP_MREG(in->imm), 0u, k); /* lr, by r2 */
+        }
+        t2_ldr_imm(T2_R2, T2_R3, 4u * k); /* the elements below vl */
+        if (masked) {
+            t2_and(T2_R2, T2_R2, T2_LR);
+        }
+        t2_ldr_imm(T2_R0, T2_CPU, oa);
+        t2_and(T2_R0, T2_R0, T2_R2);
+        if (vx) {
+            t2_xta(xa, T2_R2, 15u, T2_R0, 0u);                 /* a0, a2 */
+            t2_smulxy(T2_LR, T2_R2, T2_R12, false, false);     /* p0 */
+            t2_smulxy(T2_R2, T2_R2, T2_R12, true, false);      /* p2 */
+            t2_xta(xa, T2_R0, 15u, T2_R0, 1u);                 /* a1, a3 */
+            t2_smulxy(T2_R1, T2_R0, T2_R12, false, false);     /* p1 */
+            t2_smulxy(T2_R0, T2_R0, T2_R12, true, false);      /* p3 */
+            t2_pkhbt16(T2_LR, T2_LR, T2_R1);
+            t2_pkhbt16(T2_R2, T2_R2, T2_R0);
+            lo = T2_LR;
+            hi = T2_R2;
+        } else {
+            const uint32_t xb = sign_b ? T2_XTA_SXTAB16 : T2_XTA_UXTAB16;
+
+            t2_ldr_imm(T2_R1, T2_CPU, ob);
+            t2_xta(xa, T2_R2, 15u, T2_R0, 0u);                 /* a0, a2 */
+            t2_xta(xb, T2_LR, 15u, T2_R1, 0u);                 /* b0, b2 */
+            t2_smulxy(T2_R12, T2_R2, T2_LR, false, false);     /* p0 */
+            t2_smulxy(T2_R2, T2_R2, T2_LR, true, true);        /* p2 */
+            t2_xta(xa, T2_R0, 15u, T2_R0, 1u);                 /* a1, a3 */
+            t2_xta(xb, T2_R1, 15u, T2_R1, 1u);                 /* b1, b3 */
+            t2_smulxy(T2_LR, T2_R0, T2_R1, false, false);      /* p1 */
+            t2_smulxy(T2_R1, T2_R0, T2_R1, true, true);        /* p3 */
+            t2_pkhbt16(T2_R12, T2_R12, T2_LR);
+            t2_pkhbt16(T2_R2, T2_R2, T2_R1);
+            lo = T2_R12;
+            hi = T2_R2;
+        }
+        t2_ldr_imm(T2_R0, T2_CPU, olo);
+        t2_par(T2_PAR_ADD16, true, T2_R0, T2_R0, lo);
+        t2_str_imm(T2_R0, T2_CPU, olo);
+        t2_ldr_imm(T2_R1, T2_CPU, ohi);
+        t2_par(T2_PAR_ADD16, true, T2_R1, T2_R1, hi);
+        t2_str_imm(T2_R1, T2_CPU, ohi);
+    }
+}
+
 static void lower_vop_wide(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
     const bool masked = in->op == (uint8_t)EMU_IR_VOPM;
@@ -3151,6 +3264,10 @@ static void lower_vop_wide(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     const uint32_t vs2 = EMU_IR_VOP_VS2(in->imm);
     const uint32_t vs1 = EMU_IR_VOP_VS1(in->imm);
 
+    if (EMU_IR_VOP_SEW(in->aux) == 0u) {
+        lower_vop_wide8(in, t);
+        return;
+    }
     if (vx) {
         ld_operand(T2_R12, in->a);
         t2_uxth(T2_R12, T2_R12);
@@ -3170,6 +3287,7 @@ static void lower_vop_wide(const emu_ir_insn_t *in, const emu_ir_target_t *t)
                                  4u * ((k + 1u) % 4u);
             uint32_t rb = T2_R12;
 
+            pool_check_reach(); /* r3 and r12 live; see lower_vop */
             t2_ldr_imm(T2_R0, T2_CPU, t->vreg_offset(vs2 + r) + 4u * w);
             if (!vx) {
                 t2_ldr_imm(T2_R1, T2_CPU, t->vreg_offset(vs1 + r) + 4u * w);
@@ -3320,6 +3438,106 @@ static void vop_narrow_word(uint32_t op, uint32_t x, uint32_t rm)
 }
 
 /*
+ * The narrowing operations to bytes, an element at a time: a word of vd
+ * is four, more than the registers the rounding leaves. Each source
+ * halfword is loaded extended -- LDRSH for the arithmetic shift and the
+ * signed clip, LDRH for the rest -- then shifted and rounded in 32 bits
+ * as the halfword forms' words are (vop_narrow_word), the count mod 16
+ * in r12; a clip saturated by SSAT or USAT #8, exact here, the value
+ * being at most 0x10000 and never negative for USAT; and stored by
+ * STRB. The saturation and the store go under IT on the element's byte
+ * of r1 -- the window's mask at vd's width, ANDed with the mask
+ * register's bits -- so an element past vl or masked off is neither
+ * written nor able to set Q, which is vxsat as for halfwords.
+ *
+ * Elements go in order and each is read before it is written: where vd
+ * starts at vs2, element e's byte is at e and the halfwords still to be
+ * read at 2e + 2 and above; vs1's counts (.wv) are at vd's width, and
+ * e's is read before e is stored.
+ */
+static void lower_vop_narrow8(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t op = EMU_IR_VOP_OP(in->aux);
+    const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
+    const uint32_t vd = EMU_IR_VOP_VD(in->imm);
+    const uint32_t vs2 = EMU_IR_VOP_VS2(in->imm);
+    const uint32_t vs1 = EMU_IR_VOP_VS1(in->imm);
+    const bool vx = EMU_IR_VOP_VX(in->aux);
+    const bool masked = in->op == (uint8_t)EMU_IR_VOPM;
+    const bool clip = op == EMU_IR_V_NCLIP || op == EMU_IR_V_NCLIPU;
+    const bool sign = op == EMU_IR_V_NSRA || op == EMU_IR_V_NCLIP;
+
+    if (vx) {
+        ld_operand(T2_R12, in->a);
+        t2_and_imm(T2_R12, T2_R12, 15u); /* the count, mod 16 */
+    }
+    ld_operand(T2_R3, in->b); /* vl, in vd's bytes */
+    t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
+    t2_sub(T2_R3, T2_R2, T2_R3);
+    if (clip) {
+        t2_imm32(T2_R0, 0u);
+        t2_msr_apsr_nzcvq(T2_R0);
+    }
+    for (uint32_t k = 0; k < 4u * nregs; k++) {
+        /*
+         * Up to 80 bytes an element, 2.5 KB for an m2 group: past what
+         * POOL_REACH leaves an IR instruction, so the pool may have to
+         * come down in the middle. Between words only r3 and r12 are
+         * live, and the branch over the pool keeps both.
+         */
+        pool_check_reach();
+        if (masked) {
+            vop_word_mask(t, EMU_IR_VOP_MREG(in->imm), 0u, k); /* lr, by r2 */
+        }
+        t2_ldr_imm(T2_R1, T2_R3, 4u * k); /* the elements below vl */
+        if (masked) {
+            t2_and(T2_R1, T2_R1, T2_LR);
+        }
+        for (uint32_t j = 0; j < 4u; j++) {
+            const uint32_t e = 4u * k + j; /* the element, in the group */
+            const uint32_t os =
+                t->vreg_offset(vs2 + (2u * e) / EMU_IR_VREG_BYTES) +
+                (2u * e) % EMU_IR_VREG_BYTES;
+            const uint32_t od =
+                t->vreg_offset(vd + e / EMU_IR_VREG_BYTES) + e % EMU_IR_VREG_BYTES;
+            uint16_t lane;
+
+            t2_ldrh_imm(T2_R0, T2_CPU, os, sign);
+            if (!vx) {
+                t2_ldrb_imm(T2_R12, T2_CPU,
+                            t->vreg_offset(vs1 + e / EMU_IR_VREG_BYTES) +
+                                e % EMU_IR_VREG_BYTES);
+                t2_and_imm(T2_R12, T2_R12, 15u);
+            }
+            vop_narrow_word(op, T2_R0, EMU_IR_VOP_RM(in->imm));
+            (void)t2_expand_imm(0xFFu << (8u * j), &lane);
+            t2_tst_imm(T2_R1, lane);
+            if (clip) {
+                t2_emit16(0xBF1Cu); /* ITT NE */
+                if (op == EMU_IR_V_NCLIP) {
+                    t2_ssat(T2_R0, 8u, T2_R0);
+                } else {
+                    t2_usat(T2_R0, 8u, T2_R0);
+                }
+            } else {
+                t2_emit16(0xBF18u); /* IT NE */
+            }
+            t2_strb_imm(T2_R0, T2_CPU, od);
+        }
+    }
+    if (clip) {
+        t2_mrs_apsr(T2_R0);
+        t2_shift_imm(T2_LSR, T2_R0, T2_R0, 27u);
+        t2_and_imm(T2_R0, T2_R0, 1u); /* Q */
+        t2_ldr_imm(T2_R1, T2_CPU, t->vsat_offset);
+        t2_orr(T2_R1, T2_R1, T2_R0);
+        t2_str_imm(T2_R1, T2_CPU, t->vsat_offset);
+        t2_imm32(T2_R0, 0u);
+        t2_msr_apsr_nzcvq(T2_R0);
+    }
+}
+
+/*
  * The narrowing operations to halfwords, a word of vd at a time from two
  * source words. The clips saturate by SSAT and USAT, and Q is vxsat: cleared
  * first, and the tail's inputs zeroed by the word's mask before the SSAT
@@ -3337,6 +3555,10 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     const bool vx = EMU_IR_VOP_VX(in->aux);
     const bool clip = op == EMU_IR_V_NCLIP || op == EMU_IR_V_NCLIPU;
 
+    if (EMU_IR_VOP_SEW(in->aux) == 0u) {
+        lower_vop_narrow8(in, t);
+        return;
+    }
     if (vx) {
         ld_operand(T2_R12, in->a);
         t2_and_imm(T2_R12, T2_R12, 31u); /* the count, mod 32 */
@@ -3362,6 +3584,7 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
          * vs1's may be */
         const uint32_t oc = t->vreg_offset(vs1 + k / 4u) + 4u * (k % 4u);
 
+        pool_check_reach(); /* r3 and r12 live; see lower_vop */
         t2_ldr_imm(T2_R0, T2_CPU, o0);
         t2_ldr_imm(T2_R1, T2_CPU, o1);
         if (!vx) {
@@ -3474,6 +3697,14 @@ static void lower_vop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             const uint32_t od = t->vreg_offset(vd + r) + 4u * w;
             uint32_t rb = T2_R12;
 
+            /*
+             * An m8 operation is 32 words of ten or more instructions,
+             * past what POOL_REACH leaves one IR instruction: a load
+             * before it lost its literal, and the block was refused. So
+             * the pool may come down between words, where only r3 and
+             * r12 are live and the branch over it keeps both.
+             */
+            pool_check_reach();
             if (!vx) {
                 t2_ldr_imm(T2_R1, T2_CPU, t->vreg_offset(vs1 + r) + 4u * w);
                 rb = T2_R1;
@@ -3929,6 +4160,7 @@ static void lower_vred(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     }
     for (uint32_t r = 0; r < nregs; r++) {
         for (uint32_t w = 0; w < EMU_IR_VREG_BYTES / 4u; w++) {
+            pool_check_reach(); /* r1, r3 and r12 live; see lower_vop */
             t2_ldr_imm(T2_R0, T2_CPU, t->vreg_offset(vs2 + r) + 4u * w);
             if (masked) {
                 vop_word_mask(t, EMU_IR_VOP_MREG(in->imm), sew, 4u * r + w);

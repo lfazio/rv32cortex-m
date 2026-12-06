@@ -558,6 +558,17 @@ board 25,044 of 25,294, none different; what neither compares is size
 -- 84 and 185 blocks past the 64 exits, 21 past the board's 32 KB of
 code.
 
+**And 111 of the board's 185 were not the exits** (the same day). "Past
+a table of the lowering's" is every refusal the lowering did not
+report -- the exit table, and also a pooled `LDR` whose literal ended
+up beyond its 4 KB reach, which refuses the block the same way. The
+pool comes down once its oldest load is 3 KB back, leaving 1 KB for the
+IR instruction being lowered, and an m8 vector operation is more
+([backend/thumb2.md](backend/thumb2.md#from-bytes-and-to-bytes)). With
+the vector lowerings checking the pool between words, and lowering the
+forms from and to bytes, the replay compares 25,153 of 25,294, none
+different: 74 past a table, 23 past the code buffer.
+
 **What the corpus could not ask, written by hand** (2026-11-18): the
 Thumb-2 lowering's lazy guest pc was clean over 14,457 inputs, and two
 of its four mutants went unseen -- no input looped back into a block

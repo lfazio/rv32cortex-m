@@ -5919,6 +5919,41 @@ session, and every one of them recurred:
   refused why it refused; a classifier built from a second component's
   answers classifies that component.**
 
+- **A margin justified by nothing being that big binds whatever comes
+  later.** A Thumb-2 block keeps its constant pool at its end and
+  lays it down early once the oldest load waiting on it is 3,072 bytes
+  back, leaving 1,023 of `LDR.W`'s reach for the IR instruction being
+  lowered -- "no guest here has a block that long", the comment said,
+  "which is why it is a margin and not a measurement". The vector
+  lowerings came after it: an m8 single-width operation is 32 words of
+  ten instructions or more, and behind a pooled load its block lost the
+  literal and was refused. That went into `declined`, which counts
+  every refusal, where vecops' 163 on the F746 read as the harness's own;
+  and into fuzz-ir's "past a table", where the board's 185 had just been
+  recorded as the 64-exit table. The byte narrowing, up to 2.5 KB for an
+  m2 group, added 12 to vecops' count, and that difference, read against
+  HEAD's count rather than alone, is what showed it. With the pool
+  checked between words, HEAD's tree declines 64 on the F746 and 36 on
+  the N6 instead of 163 and 54, and 111 of the replay's 185 compare.
+  **When a comment justifies a limit by the absence of something, grep
+  for what has been added since; and split a refusal count before
+  naming its cause.**
+
+- **A lowering behind a promise that cannot be made never runs.**
+  `emu_ir_can_lower` answers by operation; a clip's rounding mode is in
+  the instruction's immediate, where it does not look, so it may promise
+  a clip only if some path lowers it at all four modes. Helium has the
+  clips at rnu and rdn; for halfwords the DSP path had rne and rod, and
+  for bytes it had nothing -- so a byte clip was the helper's on the N6
+  at every mode, and Helium's byte clips, written in faf9079 and
+  described as lowered beside the rest ("from and to 8 and 16 bits,
+  every form"), were never once reached. That commit's clip mutants
+  were found -- at 16 bits, the only width a clip could run at. Lowering bytes on the DSP path made the
+  promise possible, and a mutant of Helium's byte clip then changed
+  exactly the lines under rnu and rdn. **Trace a new path back through
+  every gate in front of it, the admission included, and show a mutant
+  of it found on the board.**
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

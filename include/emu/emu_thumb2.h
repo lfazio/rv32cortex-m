@@ -87,6 +87,12 @@ void t2_cmp_imm(uint32_t rn, uint16_t imm12);
 void t2_cmn_imm(uint32_t rn, uint16_t imm12);
 void t2_mov_imm(uint32_t rd, uint16_t imm12);
 void t2_ldrb_imm(uint32_t rt, uint32_t rn, uint32_t off);
+/* LDRH or LDRSH rt, [rn, #off] (to 4095), and STRB rt, [rn, #off]: an
+ * element of the guest's vector registers at a time. */
+void t2_ldrh_imm(uint32_t rt, uint32_t rn, uint32_t off, bool sign);
+void t2_strb_imm(uint32_t rt, uint32_t rn, uint32_t off);
+/* TST.W rn, #const, const an encoded modified immediate (t2_expand_imm). */
+void t2_tst_imm(uint32_t rn, uint16_t imm12);
 bool t2_sp_adjust(bool sub, uint32_t bytes);
 bool t2_add_sp_imm(uint32_t rd, uint32_t off);
 bool t2_movs_imm8(uint32_t rd, uint32_t imm);
@@ -306,6 +312,8 @@ void t2_vshl(uint32_t sew, bool u, uint32_t qd, uint32_t qval, uint32_t qshift);
 void t2_vneg(uint32_t sew, uint32_t qd, uint32_t qm);
 void t2_vdup(uint32_t sew, uint32_t qd, uint32_t rt);
 void t2_usat(uint32_t rd, uint32_t sat, uint32_t rn);
+/* SSAT Rd, #sat, Rn: Rn clamped to -2^(sat-1)..2^(sat-1) - 1, Q set if it was. */
+void t2_ssat(uint32_t rd, uint32_t sat, uint32_t rn);
 void t2_vctp(uint32_t sew, uint32_t rn);
 void t2_vpst(void);
 void t2_vldr_widen(uint32_t sew, bool sign, uint32_t qd, uint32_t rn, uint32_t off);
