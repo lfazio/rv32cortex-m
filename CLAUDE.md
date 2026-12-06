@@ -619,7 +619,11 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
 - **"Declined", "overflowed" and "cache full" are three outcomes**;
   conflating any two retranslated one block 957 times. Remember
   refusals keyed on (pc, context), with an epoch, not a memset (1.42x on
-  Linux).
+  Linux). A count of blocks not lowered is four, split by the lowering's
+  own account (`emu_ir_refused`): 2,945 of fuzz-ir's 3,154 on the board
+  were Zbs operations no frontend emits, drawn anyway, and 634 of the host's 718
+  memory bit operations on targets with no flags -- 12% of the board's
+  replay compared nothing for it.
 - **A kernel that leaves the last iteration to the scalar body must
   leave it one that completes**: an array ending one element short of
   the window trapped that iteration, and the register each iteration

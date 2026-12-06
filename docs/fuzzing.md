@@ -532,6 +532,32 @@ inputs, 1,015,565 bytes packed, the link 29,484 bytes over -- so
 `ir-board.sh` given no slice runs one as large as `IR_BOARD_MAX` allows
 (700,000 bytes) after another, and is clean only if each is.
 
+**What the blocks not compared were (2026-12-06).** "Not lowered" was
+one count, and the replay's 3,154 of 24,237 read as Thumb-2 refusing
+what x86-64 lowers. fuzz-ir splits it now by the lowering's own account
+of each refusal (`emu_ir_refused`, beside the `unkept` count of broken
+promises): an operation refused that `emu_ir_can_lower` declines too, a
+broken promise, the code buffer full, or a table of the lowering's own,
+the 64 exits a block may have -- and counts the refusals by operation.
+The first instruction `emu_ir_can_lower` declines is not the answer:
+its default declines everything unlisted, `CONST` among them.
+
+- On the board, every refusal was `BSET`, `BCLR`, `BINV` or `BEXT`:
+  2,945 blocks of Zbs's IR operations, which Thumb-2 refuses and no
+  frontend emits (RV32 open-codes Zbs because of it). The generator
+  drew them there regardless; on the board it no longer does.
+- On the host, 634 of 718 were x86-64 refusing a memory bit operation
+  (`BITOP_*`) on a target with no Z to report the bit in -- as it
+  should, and which `emu_ir_can_lower` cannot know: no frontend without
+  flags emits one, and the generator drew them on such targets. It
+  draws them only where the target has the flag now.
+- Neither backend broke a promise: 0 unkept on either.
+
+Since: the host compares 24,154 of the corpus's 24,238 inputs, the
+board 25,044 of 25,294, none different; what neither compares is size
+-- 84 and 185 blocks past the 64 exits, 21 past the board's 32 KB of
+code.
+
 **What the corpus could not ask, written by hand** (2026-11-18): the
 Thumb-2 lowering's lazy guest pc was clean over 14,457 inputs, and two
 of its four mutants went unseen -- no input looped back into a block

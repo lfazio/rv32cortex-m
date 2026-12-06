@@ -5903,6 +5903,22 @@ session, and every one of them recurred:
   is a property of the operands together: make every operand it depends
   on small, not the one that was easiest to reach.**
 
+- **A count of what was not tested is split by its reasons before it is
+  read.** fuzz-ir printed one number, "not lowered", and the board's
+  replay had 3,154 of 24,237 -- recorded since its first run as "what
+  Thumb-2 refuses and x86-64 lowers", the replay's blind spot, and left
+  there. Split by the lowering's own account of each refusal, it was
+  2,945 blocks of four operations no frontend emits (Zbs's `BSET` and
+  siblings, which RV32 open-codes because Thumb-2 refuses them), drawn
+  by the generator on the board anyway; on the host 634 of 718 were
+  memory bit operations drawn on targets with no flags, which x86-64
+  rightly refuses. Two generator lines, and the board compares 99.0% of
+  the corpus instead of 86.8%. The first attempt at the split asked
+  `emu_ir_can_lower` which instruction it declined, and it named
+  `CONST`: it answers only what frontends ask. **Ask the thing that
+  refused why it refused; a classifier built from a second component's
+  answers classifies that component.**
+
 ## G4MH, from the frontend's scope notes
 Moved to [`docs/frontend/g4mh.md`](frontend/g4mh.md) -- what is
 implemented, what is not, and what is *simplified* is project status

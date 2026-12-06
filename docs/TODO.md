@@ -27,10 +27,13 @@ What the fuzzers do not reach yet ([fuzzing.md](fuzzing.md)):
       ([fuzzing.md](fuzzing.md#devices-and-interrupts)); self-modifying
       code on RV32, G4MH and PowerPC, where a sync instruction must sit
       between the store and the fetch.
-- [ ] **The IR**: what Thumb-2 alone refuses (305 inputs of the corpus
-      replayed on the board), and inputs only a fuzzer guided by the
-      Thumb-2 lowering would build; `pass_mac`, which x86-64 does not
-      lower; the FP exception flags, which the reference does not compute.
+- [ ] **The IR**: the blocks past a lowering's 64 exits, which neither
+      backend compares (84 of the corpus on the host, 185 on the board,
+      2026-12-06) -- and whether a real block reaches it, a 64-instruction
+      RV32 block of nearly nothing but accesses and branches, interpreted
+      for good once refused; inputs only a fuzzer guided by the Thumb-2
+      lowering would build; `pass_mac`, which x86-64 does not lower; the
+      FP exception flags, which the reference does not compute.
 - [ ] **Translation and protection**: PowerPC VLE pages, `lwarx`/`stwcx.`,
       `dcbz` and the cache instructions under the MMU, and a TLB change on
       one core retiring another's blocks; RV32 compressed code, and

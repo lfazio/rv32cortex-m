@@ -2205,9 +2205,17 @@ void emu_ir_opt_totals(emu_ir_opt_stats_t *out)
 static uint32_t g_unkept;
 static uint8_t g_unkept_op;
 static uint8_t g_unkept_aux;
+static uint32_t g_refused;
+static uint8_t g_refused_op;
+static uint8_t g_refused_aux;
 
 void emu_ir_note_refused(uint8_t op, uint8_t aux)
 {
+    emu_lock(&g_opt_lock);
+    g_refused++;
+    g_refused_op = op;
+    g_refused_aux = aux;
+    emu_unlock(&g_opt_lock);
     if (op >= (uint8_t)EMU_IR_OP_COUNT ||
         !emu_ir_can_lower((emu_ir_op_t)op, aux)) {
         return; /* refused as promised */
@@ -2219,6 +2227,17 @@ void emu_ir_note_refused(uint8_t op, uint8_t aux)
     }
     g_unkept++;
     emu_unlock(&g_opt_lock);
+}
+
+uint32_t emu_ir_refused(uint8_t *op, uint8_t *aux)
+{
+    emu_lock(&g_opt_lock);
+    const uint32_t n = g_refused;
+
+    *op = g_refused_op;
+    *aux = g_refused_aux;
+    emu_unlock(&g_opt_lock);
+    return n;
 }
 
 uint32_t emu_ir_unkept(uint8_t *op, uint8_t *aux)

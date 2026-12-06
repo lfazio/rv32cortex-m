@@ -1600,6 +1600,14 @@ void emu_ir_note_refused(uint8_t op, uint8_t aux);
 /* The promises broken so far; *op and *aux the first one's. */
 uint32_t emu_ir_unkept(uint8_t *op, uint8_t *aux);
 
+/*
+ * Every refusal so far, promised or not; *op and *aux the last one's.
+ * emu_ir_can_lower answers only what frontends ask -- it says no to a
+ * CONST -- so the instruction a block was refused for is this, not the
+ * first one emu_ir_can_lower declines (fuzz-ir's statistics).
+ */
+uint32_t emu_ir_refused(uint8_t *op, uint8_t *aux);
+
 /* Defined under Lowering below; the passes read one field of it. */
 typedef struct emu_ir_target emu_ir_target_t;
 

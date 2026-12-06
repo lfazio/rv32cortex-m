@@ -108,6 +108,20 @@ static uint32_t g_dev_log; /* every write, hashed in order         */
 static struct {
     unsigned long long inputs, compared, declined, unlowered, loops, traps,
         helpers, mem_helper, dev;
+    /*
+     * The blocks not lowered, by why, as the lowering reports its
+     * refusals (emu_ir_note_refused): an operation it refused that
+     * emu_ir_can_lower declines too -- by `default:` for whatever is not
+     * listed, so this is not "a frontend would have kept its helper" --
+     * one it had promised, the code buffer full, or none of those: a
+     * table of the lowering's own, the 64 exits a block may have. A
+     * refused promise is a defect (CLAUDE.md, "Every default: that
+     * declines").
+     */
+    unsigned long long unl_asked, unl_unkept, unl_full, unl_table;
+    /* the operation refused, by operation: what the corpus builds that
+     * this backend does not lower */
+    unsigned long long asked_op[EMU_IR_OP_COUNT];
 } g_st;
 
 static uint32_t fault(fcpu_t *c, uint32_t addr)
@@ -682,9 +696,12 @@ static uint16_t addr_of(in_t *in, uint32_t *disp)
  * asks about; its default is false, so asked about ADD it says no. The
  * rest are what every frontend emits unasked, and BEXT and its three
  * siblings, which x86-64 lowers and does not list (a lie in the safe
- * direction: a frontend that asked would use a helper). POPCNT and ROTL
- * are lowered by neither backend and SELECT only for EQ and NE by
- * x86-64, so no frontend emits them and neither does this.
+ * direction: a frontend that asked would use a helper). Not on the
+ * board: Thumb-2 refuses all four, and no frontend emits them -- RV32
+ * open-codes Zbs for that reason -- so there they only cost the replay
+ * its blocks: 2,945 of 24,237 not lowered, every refusal one of these.
+ * POPCNT and ROTL are lowered by neither backend and SELECT only for EQ
+ * and NE by x86-64, so no frontend emits them and neither does this.
  */
 static bool lowerable(emu_ir_op_t op, uint8_t aux)
 {
@@ -709,7 +726,11 @@ static bool lowerable(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_BSET:
     case EMU_IR_BCLR:
     case EMU_IR_BINV:
+#if defined(EMU_IR_BOARD)
+        return false;
+#else
         return true;
+#endif
     case EMU_IR_POPCNT:
     case EMU_IR_ROTL:
     case EMU_IR_SELECT:
@@ -933,7 +954,13 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         uint32_t disp;
         const uint16_t a = addr_of(in, &disp);
 
-        if (lowerable((emu_ir_op_t)op, 1u)) {
+        /*
+         * On a target with a Z to report the old bit in, as G4MH's, the
+         * only frontend that emits these: x86-64 refuses one without, as
+         * it should, which emu_ir_can_lower cannot know -- 634 of the
+         * corpus's 718 unlowered blocks on the host were these.
+         */
+        if (lowerable((emu_ir_op_t)op, 1u) && g_tgt->flag_bit[0] != 0u) {
             emu_ir_bitop(&g_built, (emu_ir_op_t)op, a, val(in), disp, 1u);
         }
         break;
@@ -1833,6 +1860,19 @@ static void print_stats(void)
             g_st.inputs, g_st.compared, g_st.declined, g_st.unlowered,
             g_st.loops, g_st.traps, g_st.helpers, g_st.mem_helper, g_st.dev);
     fprintf(stderr,
+            "fuzz-ir: not lowered: %llu refused as declined, %llu unkept, "
+            "%llu past the code buffer, %llu past a table of the lowering's\n",
+            g_st.unl_asked, g_st.unl_unkept, g_st.unl_full, g_st.unl_table);
+    if (g_st.unl_asked + g_st.unl_unkept != 0u) {
+        fprintf(stderr, "fuzz-ir: refused, by operation:");
+        for (uint32_t op = 0; op < (uint32_t)EMU_IR_OP_COUNT; op++) {
+            if (g_st.asked_op[op] != 0u) {
+                fprintf(stderr, " %s %llu", op_name((uint8_t)op), g_st.asked_op[op]);
+            }
+        }
+        fprintf(stderr, "\n");
+    }
+    fprintf(stderr,
             "fuzz-ir: passes over %u blocks: gets %u puts %u setpcs %u "
             "flags %u dead %u folded %u addr %u identities %u mac %u "
             "retires %u zero %u cond %u branch %u\n",
@@ -1925,9 +1965,32 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     memset(&emu_jit_layout, 0, sizeof(emu_jit_layout));
     emu_jit_emit_begin(g_code, CODE_BYTES);
+
+    uint8_t uop = 0u, uaux = 0u;
+    const uint32_t unkept0 = emu_ir_unkept(&uop, &uaux);
+    const uint32_t refused0 = emu_ir_refused(&uop, &uaux);
+
     if (!emu_ir_lower(&g_opt, t) || emu_jit_overflowed()) {
+        const bool refused = emu_ir_refused(&uop, &uaux) != refused0;
+
         g_st.unlowered++;
         lowered = false;
+        if (refused && uop < (uint8_t)EMU_IR_OP_COUNT) {
+            g_st.asked_op[uop]++;
+        }
+        if (refused && emu_ir_unkept(&uop, &uaux) == unkept0) {
+            g_st.unl_asked++;
+        } else if (refused) {
+            /* named on the board too, where nothing shows the block */
+            if (++g_st.unl_unkept <= 8u) {
+                fprintf(stderr, "fuzz-ir: unkept at input %llu\n", g_st.inputs);
+                dump("promised, refused", &g_opt);
+            }
+        } else if (emu_jit_overflowed()) {
+            g_st.unl_full++;
+        } else {
+            g_st.unl_table++;
+        }
         if (g_show) {
             dump("optimised, not lowered", &g_opt);
             for (uint32_t i = 0; i < g_opt.count; i++) {
