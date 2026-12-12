@@ -2471,6 +2471,185 @@ static void test_lower_vred(void)
 }
 
 /*
+ * EMU_IR_VCMP, lowered and run: every comparison, width and form, masked
+ * and not, groups of 1 to 8, vl of 0, 1, a register's last element and
+ * the next's first, all but one and all -- vd disjoint from the sources,
+ * at vs2's first register, at vs1's, and at the mask register -- against
+ * emu_ir_vcmp_ref and against the test's own reading, an element at a
+ * time in order, as the interpreter has it, through C's int64_t. The
+ * operands carry the relations random bytes miss: vs1 equal to vs2 or
+ * one either side of it, a scalar equal to an element, and the values
+ * either side of the sign bit, where signed and unsigned disagree.
+ */
+static void cmp_mine(vop_cpu_t *c, uint32_t cmp, uint32_t sew, bool vx,
+                     bool masked, uint32_t vd, uint32_t vs2, uint32_t vs1,
+                     uint32_t vmr, uint32_t scalar, uint32_t vl)
+{
+    uint8_t *const file = (uint8_t *)c->v;
+    const uint32_t w = 1u << sew;
+
+    for (uint32_t i = 0; i < vl; i++) {
+        if (masked && ((file[vmr * EMU_IR_VREG_BYTES + i / 8u] >> (i % 8u)) & 1u) == 0u) {
+            continue;
+        }
+        const uint64_t ua = red_elem(file + vs2 * EMU_IR_VREG_BYTES + i * w, w, false);
+        const int64_t sa = (int64_t)red_elem(file + vs2 * EMU_IR_VREG_BYTES + i * w, w, true);
+        uint8_t sb_bytes[4];
+
+        for (uint32_t k = 0; k < 4u; k++) {
+            sb_bytes[k] = (uint8_t)(scalar >> (8u * k));
+        }
+        const uint8_t *const bp =
+            vx ? sb_bytes : file + vs1 * EMU_IR_VREG_BYTES + i * w;
+        const uint64_t ub = red_elem(bp, w, false);
+        const int64_t sb = (int64_t)red_elem(bp, w, true);
+        bool m;
+
+        switch (cmp) {
+        case EMU_IR_VC_EQ: m = ua == ub; break;
+        case EMU_IR_VC_NE: m = ua != ub; break;
+        case EMU_IR_VC_LTU: m = ua < ub; break;
+        case EMU_IR_VC_LT: m = sa < sb; break;
+        case EMU_IR_VC_LEU: m = ua <= ub; break;
+        case EMU_IR_VC_LE: m = sa <= sb; break;
+        case EMU_IR_VC_GTU: m = ua > ub; break;
+        default: m = sa > sb; break;
+        }
+        uint8_t *const at = file + vd * EMU_IR_VREG_BYTES + i / 8u;
+
+        *at = (uint8_t)((*at & ~(1u << (i % 8u))) | ((m ? 1u : 0u) << (i % 8u)));
+    }
+}
+
+static void test_lower_vcmp(void)
+{
+    uint32_t seed = 0xBB67AE85u;
+    unsigned ran = 0u;
+    unsigned lowerable = 0u;
+    unsigned bad = 0u;
+    unsigned cases = 0u;
+
+    for (uint32_t cmp = 0; cmp < EMU_IR_VC_COUNT; cmp++) {
+        for (uint32_t sew = 0; sew < 3u; sew++) {
+            for (uint32_t form = 0; form < 4u; form++) {
+                const bool vx = (form & 1u) != 0u;
+                const bool masked = (form & 2u) != 0u;
+                const uint8_t aux = EMU_IR_VCMP_AUX(cmp, sew, vx, masked);
+                const uint32_t w = 1u << sew;
+
+                if (!emu_ir_can_lower(EMU_IR_VCMP, aux)) {
+                    continue;
+                }
+                lowerable++;
+                for (uint32_t lg = 0; lg < 4u; lg++) {
+                    for (uint32_t pat = 0; pat < 24u; pat++) {
+                        const uint32_t nregs = 1u << lg;
+                        const uint32_t per = EMU_IR_VREG_BYTES / w;
+                        const uint32_t lanes = nregs * per;
+                        const uint32_t vls[6] = {0u, 1u, per - 1u, per + 1u, lanes - 1u,
+                                                 lanes};
+                        const uint32_t vl = (vls[pat % 6u] > lanes) ? lanes : vls[pat % 6u];
+                        const uint32_t vs2 = 8u, vs1 = 16u, vmr = 0u;
+                        /* disjoint; vs2's first; vs1's (or v0 when vx); the mask */
+                        const uint32_t vds[4] = {28u, vs2, vx ? 30u : vs1,
+                                                 masked ? vmr : 29u};
+                        const uint32_t vd = vds[pat / 6u];
+                        uint32_t scalar;
+                        vop_cpu_t got, want, ref;
+
+                        memset(&got, 0, sizeof(got));
+                        for (uint32_t i = 0; i < sizeof(got.v); i++) {
+                            seed = seed * 1103515245u + 12345u;
+                            ((uint8_t *)got.v)[i] = (uint8_t)(seed >> 16);
+                        }
+                        /* vs2: random, or the values about the sign bit */
+                        if ((pat & 1u) != 0u) {
+                            static const uint8_t k_edge[4] = {0x7Fu, 0x80u, 0xFFu, 0x00u};
+
+                            for (uint32_t i = 0; i < nregs * EMU_IR_VREG_BYTES; i++) {
+                                seed = seed * 1103515245u + 12345u;
+                                ((uint8_t *)got.v[vs2])[i] =
+                                    ((i + 1u) % w == 0u) ? k_edge[(seed >> 16) & 3u]
+                                                         : (uint8_t)(seed >> 20);
+                            }
+                        }
+                        /* vs1: vs2's element, one below it or one above it, or random */
+                        for (uint32_t i = 0; i < lanes; i++) {
+                            seed = seed * 1103515245u + 12345u;
+                            const uint32_t how = (seed >> 16) & 3u;
+                            uint64_t e = red_elem((uint8_t *)got.v[vs2] + i * w, w, false);
+
+                            if (how == 3u) {
+                                continue;
+                            }
+                            e += (how == 0u) ? 0u : (how == 1u) ? (uint64_t)-1 : 1u;
+                            for (uint32_t k = 0; k < w; k++) {
+                                ((uint8_t *)got.v[vs1])[i * w + k] = (uint8_t)(e >> (8u * k));
+                            }
+                        }
+                        /* the scalar: an element of vs2, with junk above SEW, or random */
+                        seed = seed * 1103515245u + 12345u;
+                        scalar = (uint32_t)red_elem((uint8_t *)got.v[vs2] +
+                                                        ((seed >> 16) % lanes) * w, w, false);
+                        if (w < 4u) {
+                            scalar |= (seed | 1u) << (8u * w); /* junk above SEW */
+                        }
+                        if ((pat % 3u) == 2u) {
+                            scalar = seed ^ 0x5A5A5A5Au;
+                        }
+                        /* the mask: all, none, alternate, random */
+                        for (uint32_t i = 0; i < EMU_IR_VREG_BYTES; i++) {
+                            const uint32_t q = (pat + lg + sew) % 4u;
+
+                            got.v[vmr][i] = (q == 0u) ? 0xFFu : (q == 1u) ? 0x00u
+                                            : (q == 2u) ? 0xAAu : got.v[vmr][i];
+                        }
+                        got.pc = 0u;
+                        want = got;
+                        want.pc = 0x1000u;
+                        cmp_mine(&want, cmp, sew, vx, masked, vd, vs2, vs1, vmr, scalar, vl);
+                        ref = got;
+                        ref.pc = 0x1000u;
+                        emu_ir_vcmp_ref((uint8_t *)ref.v + vd * EMU_IR_VREG_BYTES,
+                                        (uint8_t *)ref.v + vs2 * EMU_IR_VREG_BYTES,
+                                        (uint8_t *)ref.v + vs1 * EMU_IR_VREG_BYTES,
+                                        masked ? (uint8_t *)ref.v + vmr * EMU_IR_VREG_BYTES
+                                               : NULL,
+                                        scalar, aux, nregs, vl);
+                        emu_ir_reset(&g_b);
+                        (void)emu_ir_emit(&g_b, EMU_IR_VCMP, aux,
+                                          vx ? emu_ir_const(&g_b, scalar) : EMU_IR_NO_TEMP,
+                                          emu_ir_const(&g_b, vl),
+                                          EMU_IR_VOPM_IMM(vd, vs2, vs1, lg, vmr), 0u);
+                        (void)emu_ir_emit(&g_b, EMU_IR_EXIT, 0u, EMU_IR_NO_TEMP,
+                                          EMU_IR_NO_TEMP, 0x1000u, 0u);
+                        cases++;
+                        if (!vop_run(&got)) {
+                            bad++;
+                            continue;
+                        }
+                        ran++;
+                        if (memcmp(&got, &want, sizeof(got)) != 0 ||
+                            memcmp(&ref, &want, sizeof(ref)) != 0) {
+                            if (bad++ < 4u) {
+                                printf("  vcmp %u sew %u vx %u masked %u nregs %u vl %u vd %u: "
+                                       "lowered %s, ref %s\n", cmp, sew, vx, masked, nregs, vl,
+                                       vd, memcmp(&got, &want, sizeof(got)) ? "WRONG" : "ok",
+                                       memcmp(&ref, &want, sizeof(ref)) ? "WRONG" : "ok");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CHECK_EQ(bad, 0u);
+    CHECK_EQ(lowerable, EMU_IR_VC_COUNT * 3u * 4u);
+    CHECK_EQ(ran, cases);
+    CHECK_EQ(ran, lowerable * 4u * 24u);
+}
+
+/*
  * EMU_IR_VMEM, lowered and run: the inline copy where vl fills the group
  * and every byte is in the window, the element loop where vl is short
  * and its bytes are, the helper everywhere else -- vl 0, an address
@@ -4856,6 +5035,7 @@ void test_ir(void)
     test_lower_vop();
     test_lower_vopm();
     test_lower_vred();
+    test_lower_vcmp();
     test_lower_vmems();
     test_lower_vmem();
     test_lower_vfop();

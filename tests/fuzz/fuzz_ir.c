@@ -801,10 +801,12 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
      * The kind: byte % 23, as every input before the DSP's was read, and
      * the three highest bytes for those, so no older input -- a
      * regression in tests/fuzz/regressions/ir/ above all -- builds
-     * another block for their sake unless it drew one of the three.
+     * another block for their sake unless it drew one of the three; and
+     * 252, a single-precision vector operation before, for the vector
+     * compares (none of the regressions is one).
      */
     const uint32_t k8 = byte(in);
-    const uint32_t kind = (k8 >= 253u) ? 23u : k8 % 23u;
+    const uint32_t kind = (k8 >= 253u) ? 23u : (k8 == 252u) ? 24u : k8 % 23u;
     uint16_t d = EMU_IR_NO_TEMP;
 
     if (byte(in) < 200u) {
@@ -1283,6 +1285,36 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         }
         (void)E(EMU_IR_VOP, aux, sc, emu_ir_const(&g_built, vl),
                 EMU_IR_VOP_IMM(vd, vs2, vs1, lg) | rmi, 0u);
+        break;
+    }
+    case 24: { /* a vector compare into a mask, vd where the contract allows */
+        const uint32_t cmp = pick(in, EMU_IR_VC_COUNT);
+        const uint32_t sew = pick(in, 3u);
+        const uint32_t lg = pick(in, 4u);
+        const bool vx = (byte(in) & 1u) != 0u;
+        const bool masked = (byte(in) & 1u) != 0u;
+        const uint8_t aux = EMU_IR_VCMP_AUX(cmp, sew, vx, masked);
+        const uint32_t vs2 = pick(in, 32u >> lg) << lg;
+        const uint32_t vs1 = pick(in, 32u >> lg) << lg;
+        const uint32_t vmr = pick(in, 32u);
+        const uint32_t sel = byte(in);
+        const uint32_t lanes = (EMU_IR_VREG_BYTES << lg) >> sew;
+        const uint32_t vl = (byte(in) < 64u) ? lanes : pick(in, lanes + 1u);
+        uint32_t vd = (sel < 48u) ? vs2 : (sel < 96u) ? vs1 : (sel < 144u) ? vmr
+                                                                         : pick(in, 32u);
+
+        /* inside a source group but not at its start: the start */
+        if (vd > vs2 && vd < vs2 + (1u << lg)) {
+            vd = vs2;
+        }
+        if (!vx && vd > vs1 && vd < vs1 + (1u << lg)) {
+            vd = vs1;
+        }
+        if (!emu_ir_can_lower(EMU_IR_VCMP, aux)) {
+            break;
+        }
+        (void)E(EMU_IR_VCMP, aux, vx ? val(in) : EMU_IR_NO_TEMP,
+                emu_ir_const(&g_built, vl), EMU_IR_VOPM_IMM(vd, vs2, vs1, lg, vmr), 0u);
         break;
     }
     case 23: { /* the DSP's: a halfword product, a saturating sum */

@@ -469,6 +469,12 @@ add_guest_image(vecbench SOURCES start.S vecbench.c
 add_guest_image(vecops SOURCES start.S vecops.c
                 FLAGS -march=${RV_GUEST_MARCH}_zve32x)
 
+# The integer compares into a mask, every form, plain and masked, with
+# the mask written in place (veccmp.c): one checksum a group on each
+# backend and board -- EMU_IR_VCMP's lowerings.
+add_guest_image(veccmp SOURCES start.S veccmp.c
+                FLAGS -march=${RV_GUEST_MARCH}_zve32x)
+
 # The fixed-point rounding modes on data made of ties (vecround.c): what
 # random words hardly reach, so the JIT's lowerings of rne, rdn and rod
 # get a checksum to agree with -- on the host's two backends, and on the

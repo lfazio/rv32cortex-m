@@ -350,6 +350,14 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         set_tests_properties(guest-vecops-both PROPERTIES
             LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
     endif()
+    # Every integer compare, form and mask placement (veccmp.c).
+    if(TARGET guest-veccmp AND RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32)
+        add_test(NAME guest-veccmp-both
+                 COMMAND ${Python3_EXECUTABLE} "${_both}" $<TARGET_FILE:emu-host>
+                         "${CMAKE_BINARY_DIR}/guest/veccmp.bin" VECCMP-END)
+        set_tests_properties(guest-veccmp-both PROPERTIES
+            LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
+    endif()
     # Every rounding mode on ties (vecround.c): one checksum, both backends.
     if(TARGET guest-vecround AND RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32)
         add_test(NAME guest-vecround-both

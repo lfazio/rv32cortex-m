@@ -250,6 +250,19 @@ void t2_eor(uint32_t rd, uint32_t rn, uint32_t rm)
 }
 
 /*
+ * ORR.W rd, rn, rm, <LSL|LSR> #sh, sh 1 to 31: an amount of 0 is a
+ * plain ORR's, and LSR's 0 means 32 (t2_shift_imm). Checked against
+ * arm-none-eabi-as: orr.w r2, r2, r0, lsr #12 is EA42 3210, orr.w r2,
+ * r2, r0, lsl #4 is EA42 1200.
+ */
+void t2_orr_shift(uint32_t rd, uint32_t rn, uint32_t rm, uint32_t type, uint32_t sh)
+{
+    t2_emit32((uint16_t)(0xEA40u | rn),
+              (uint16_t)((((sh >> 2) & 7u) << 12) | (rd << 8) | ((sh & 3u) << 6) |
+                         ((type & 3u) << 4) | rm));
+}
+
+/*
  * ARM's "modified immediate": a byte, rotated, or one of three repeating
  * patterns. Returns false for a constant that has no such form.
  *

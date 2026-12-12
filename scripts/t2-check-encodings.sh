@@ -212,6 +212,29 @@ strbne.w  r0, [r4, #2100]
 ssat      r12, #8, lr
 usat      r0, #8, r0
 strb.w    r12, [r4, #8]
+usub8     r0, r0, r1
+ssub8     r0, r12, r0
+usub16    r0, lr, r0
+ssub16    r0, r0, r12
+mrs       r0, apsr
+ubfx      r2, r0, #16, #4
+ubfx      r2, r0, #17, #2
+and.w     r0, r0, #0xF0000
+and.w     r0, r0, #0x60000
+orr.w     r2, r2, r0, lsr #12
+orr.w     r2, r2, r0, lsr #1
+orr.w     r2, r2, r0, lsl #4
+orr.w     r2, r2, r0, lsl #13
+it        lo
+orrlo.w   r2, r2, #1
+it        gt
+orrgt.w   r2, r2, #0x80000000
+mvn.w     r2, r2
+usat      r0, #8, r3
+sub.w     r0, r3, #96
+mov.w     r1, #0xFFFFFFFF
+lsl.w     r1, r1, r0
+bic.w     r1, r0, r1
 EOF
 
 # MVE (Helium), the N6's Cortex-M55 only: assembled for that core, Q7
@@ -577,6 +600,40 @@ int main(void)
     t2_ssat(12u, 8u, 14u);
     t2_usat(0u, 8u, 0u);
     t2_strb_imm(12u, 4u, 8u);
+    /* the vector compares (lower_vcmp) */
+    t2_par(T2_PAR_SUB8, true, 0u, 0u, 1u);
+    t2_par(T2_PAR_SUB8, false, 0u, 12u, 0u);
+    t2_par(T2_PAR_SUB16, true, 0u, 14u, 0u);
+    t2_par(T2_PAR_SUB16, false, 0u, 0u, 12u);
+    t2_mrs_apsr(0u);
+    t2_ubfx(2u, 0u, 16u, 4u);
+    t2_ubfx(2u, 0u, 17u, 2u);
+    {
+        uint16_t enc;
+
+        (void)t2_expand_imm(0xF0000u, &enc);
+        t2_and_imm(0u, 0u, enc);
+        (void)t2_expand_imm(0x60000u, &enc);
+        t2_and_imm(0u, 0u, enc);
+        t2_orr_shift(2u, 2u, 0u, T2_LSR, 12u);
+        t2_orr_shift(2u, 2u, 0u, T2_LSR, 1u);
+        t2_orr_shift(2u, 2u, 0u, T2_LSL, 4u);
+        t2_orr_shift(2u, 2u, 0u, T2_LSL, 13u);
+        t2_emit16((uint16_t)(0xBF08u | (0x3u << 4))); /* IT LO */
+        (void)t2_expand_imm(1u, &enc);
+        t2_orr_imm(2u, 2u, enc);
+        t2_emit16((uint16_t)(0xBF08u | (0xCu << 4))); /* IT GT */
+        (void)t2_expand_imm(0x80000000u, &enc);
+        t2_orr_imm(2u, 2u, enc);
+        t2_mvn(2u, 2u);
+        t2_usat(0u, 8u, 3u);
+        (void)t2_expand_imm(96u, &enc);
+        t2_sub_imm(0u, 3u, enc);
+        (void)t2_expand_imm(0xFFFFFFFFu, &enc);
+        t2_mov_imm(1u, enc);
+        t2_shift_reg(T2_LSL, 1u, 1u, 0u);
+        t2_bic(1u, 0u, 1u);
+    }
 
     for (uint8_t *p = buf; p < emu_jit_cursor; p++) {
         printf("%02x", *p);

@@ -294,6 +294,46 @@ void emu_ir_vred_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *vs1,
     }
 }
 
+void emu_ir_vcmp_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *vs1,
+                     const uint8_t *mask, uint32_t scalar, uint8_t aux,
+                     uint32_t nregs, uint32_t vl)
+{
+    const uint32_t w = 1u << EMU_IR_VCMP_SEW(aux);
+    const uint32_t bits = 8u * w;
+    const uint32_t xs = 32u - bits; /* an element as a signed word */
+    const uint32_t lanes = nregs * EMU_IR_VREG_BYTES / w;
+    const uint32_t n = (vl < lanes) ? vl : lanes;
+    uint8_t res[EMU_IR_VREG_BYTES];
+
+    /* every source read before vd is written: vd may be one of them */
+    memcpy(res, vd, sizeof(res));
+    for (uint32_t i = 0; i < n; i++) {
+        if (mask != NULL && ((mask[i >> 3] >> (i & 7u)) & 1u) == 0u) {
+            continue;
+        }
+        const uint32_t a = vred_get(vs2 + i * w, w);
+        const uint32_t b = EMU_IR_VCMP_VX(aux) ? (scalar << xs) >> xs /* low SEW bits */
+                                               : vred_get(vs1 + i * w, w);
+        const int32_t sa = (int32_t)(a << xs) >> xs;
+        const int32_t sb = (int32_t)(b << xs) >> xs;
+        bool m;
+
+        switch (EMU_IR_VCMP_OP(aux)) {
+        case EMU_IR_VC_EQ: m = a == b; break;
+        case EMU_IR_VC_NE: m = a != b; break;
+        case EMU_IR_VC_LTU: m = a < b; break;
+        case EMU_IR_VC_LT: m = sa < sb; break;
+        case EMU_IR_VC_LEU: m = a <= b; break;
+        case EMU_IR_VC_LE: m = sa <= sb; break;
+        case EMU_IR_VC_GTU: m = a > b; break;
+        default: m = sa > sb; break; /* GT */
+        }
+        res[i >> 3] = (uint8_t)((res[i >> 3] & ~(1u << (i & 7u))) |
+                                ((m ? 1u : 0u) << (i & 7u)));
+    }
+    memcpy(vd, res, sizeof(res));
+}
+
 bool emu_ir_vop_narrow_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *vs1,
                            const uint8_t *mask, uint32_t scalar, uint8_t aux,
                            uint32_t nregs, uint32_t vl, uint32_t rm)
@@ -546,7 +586,7 @@ const char *emu_ir_op_name(uint8_t op)
         N(FCLASS),  N(HELPER),    N(HELPER_TRAP), N(RETIRE),  N(SETPC),
         N(EXIT),    N(EXIT_IF),   N(VOP),       N(VOPM),      N(VMEM),
         N(VRED),      N(VMEMS),     N(VFOP),      N(CMP3),      N(KERNEL),
-        N(SMUL16),    N(QADD),      N(QSUB)};
+        N(SMUL16),    N(QADD),      N(QSUB),      N(VCMP)};
 #undef N
     return (op < EMU_IR_OP_COUNT && k[op] != NULL) ? k[op] : "?";
 }
@@ -585,6 +625,7 @@ static bool op_writes(emu_ir_op_t op)
     case EMU_IR_VRED:
     case EMU_IR_VMEMS:
     case EMU_IR_VFOP:
+    case EMU_IR_VCMP:
         return false;
     default:
         return true;
@@ -2953,6 +2994,7 @@ bool emu_ir_loop_shape(const emu_ir_block_t *b, emu_ir_loop_t *out)
         case EMU_IR_VOPM:
         case EMU_IR_VRED:
         case EMU_IR_VFOP:
+        case EMU_IR_VCMP:
         case EMU_IR_BITOP_SET:
         case EMU_IR_BITOP_CLR:
         case EMU_IR_BITOP_INV:

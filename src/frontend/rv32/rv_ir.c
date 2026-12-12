@@ -1671,6 +1671,48 @@ static bool rv_ir_vfop_tr(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
 }
 #endif
 
+/*
+ * The integer compares -- vmseq, vmsne, vmsltu, vmslt, vmsleu, vmsle,
+ * vmsgtu, vmsgt (OPIVV, OPIVX, OPIVI; funct6 0x18 to 0x1F) -- to
+ * EMU_IR_VCMP, in the forms rv_vec.c's opi_forms gives each; the rest is
+ * the helper's illegal instruction. vd is a mask, any register -- v0
+ * under a mask too -- but over a source group only at its first
+ * register, the overlap RISC-V allows a mask written over a wider
+ * source; any other the helper has, element by element.
+ */
+static bool rv_ir_vcmp(emu_ir_block_t *b, uint32_t f3, uint32_t f6, bool vm,
+                       uint32_t vd, uint32_t vs2, uint32_t r1)
+{
+    static const uint8_t k_forms[8] = {7u, 7u, 3u, 3u, 7u, 7u, 6u, 6u};
+    const uint32_t cmp = f6 - 0x18u; /* EMU_IR_VC_*, in funct6 order */
+    const uint32_t form = (f3 == 0u) ? 1u : (f3 == 4u) ? 2u : 4u;
+    const uint32_t sew = (g_vt >> 3) & 7u;
+    const int32_t lg = ((g_vt & 7u) >= 4u) ? (int32_t)(g_vt & 7u) - 8
+                                           : (int32_t)(g_vt & 7u);
+    const uint32_t nlg = (lg > 0) ? (uint32_t)lg : 0u;
+    const uint32_t grp = 1u << nlg;
+    const uint8_t aux = EMU_IR_VCMP_AUX(cmp, sew, form != 1u, !vm);
+
+    if ((k_forms[cmp] & form) == 0u || vs2 % grp != 0u ||
+        (form == 1u && r1 % grp != 0u) || (vd > vs2 && vd < vs2 + grp) ||
+        (form == 1u && vd > r1 && vd < r1 + grp) ||
+        !emu_ir_can_lower(EMU_IR_VCMP, aux)) {
+        return false;
+    }
+
+    uint16_t scalar = EMU_IR_NO_TEMP;
+
+    if (form == 2u) {
+        scalar = emu_ir_get(b, r1);
+    } else if (form == 4u) {
+        scalar = emu_ir_const(b, (uint32_t)((int32_t)(r1 << 27) >> 27)); /* simm5 */
+    }
+    vs_mark(b);
+    (void)emu_ir_emit(b, EMU_IR_VCMP, aux, scalar, emu_ir_get(b, RV_IR_VL),
+                      EMU_IR_VOPM_IMM(vd, vs2, r1, nlg, 0u), 0u);
+    return true;
+}
+
 static bool rv_ir_vec(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
 {
     const uint32_t f3 = (insn >> 12) & 7u;
@@ -1694,6 +1736,10 @@ static bool rv_ir_vec(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
     if (g_vt != RV_IR_VT_UNKNOWN &&
         ((f3 == 2u && f6 <= 0x07u) || (f3 == 0u && (f6 == 0x30u || f6 == 0x31u)))) {
         return rv_ir_vred(b, f3, f6, vm, vd, vs2, r1);
+    }
+    if (g_vt != RV_IR_VT_UNKNOWN && (f3 == 0u || f3 == 3u || f3 == 4u) &&
+        f6 >= 0x18u && f6 <= 0x1Fu) {
+        return rv_ir_vcmp(b, f3, f6, vm, vd, vs2, r1);
     }
     /*
      * Masked (vm 0) forms are EMU_IR_VOPM, under v0; a masked operation

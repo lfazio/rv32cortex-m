@@ -2141,6 +2141,7 @@ static bool bisect_allows(uint8_t op)
     case EMU_IR_VRED:
     case EMU_IR_VMEMS:
     case EMU_IR_VFOP:
+    case EMU_IR_VCMP:
         return T2_BISECT >= 11;
     default:
         return false;
@@ -2461,6 +2462,9 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
                (!EMU_IR_R_IS_WIDE(EMU_IR_VRED_OP(aux)) || EMU_IR_VRED_SEW(aux) <= 1u);
     case EMU_IR_VMEMS: /* a loop of moves; without a window, the helper */
         return true;
+    /* every comparison at every width: the DSP's lane-wise subtractions */
+    case EMU_IR_VCMP:
+        return EMU_IR_VCMP_SEW(aux) <= 2u;
     /*
      * VFP, all fifteen, under round-to-nearest as the scalar FP: another
      * mode is the helper's. Tininess is detected before rounding here,
@@ -2476,6 +2480,7 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_VRED:
     case EMU_IR_VMEMS:
     case EMU_IR_VFOP:
+    case EMU_IR_VCMP:
         return false;
 #endif
 
@@ -4211,6 +4216,141 @@ static void lower_vred(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     patch_branch(none, emu_jit_here(), true);
 }
 
+/*
+ * EMU_IR_VCMP, a word of vs2's group at a time into r0, against vs1's
+ * word (r1) or the scalar repeated across the word's lanes (r12). At 8
+ * and 16 bits a lane-wise subtraction -- USUB8, SSUB8, USUB16, SSUB16 --
+ * whose GE flags are the comparison: a >= b, one way round or the other,
+ * and for EQ and NE 0 >= a ^ b unsigned (lr 0); MRS reads them, and they
+ * go into r2, the current word of vd, a bit a lane. LT, NE and GT are
+ * the complements of GE, EQ and LE, so r2 is inverted once its word is
+ * complete. At 32 bits, CMP and the element's bit ORed in under IT.
+ * A word of vd is written once its elements are read -- vd at a source's
+ * first register has had those bytes read by then (emu_ir.h): the bits
+ * below vl, ~(-1 << usat(vl - 32j)) -- an LSL by 32 or more is 0 -- and
+ * under a mask only those set in the mask's word j, from r2, the rest
+ * from vd. r3 holds vl throughout.
+ */
+static void lower_vcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    /* the condition each comparison sets a 32-bit element's bit under */
+    static const uint8_t k_cc[EMU_IR_VC_COUNT] = {
+        0x0u /* EQ */, 0x1u /* NE */, 0x3u /* LO */, 0xBu /* LT */,
+        0x9u /* LS */, 0xDu /* LE */, 0x8u /* HI */, 0xCu /* GT */,
+    };
+    const uint32_t cmp = EMU_IR_VCMP_OP(in->aux);
+    const uint32_t sew = EMU_IR_VCMP_SEW(in->aux);
+    const bool vx = EMU_IR_VCMP_VX(in->aux);
+    const bool masked = EMU_IR_VCMP_MASKED(in->aux);
+    const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
+    const uint32_t vd = EMU_IR_VOP_VD(in->imm);
+    const uint32_t vs2 = EMU_IR_VOP_VS2(in->imm);
+    const uint32_t vs1 = EMU_IR_VOP_VS1(in->imm);
+    const uint32_t lanes = 4u >> sew; /* elements, and bits, a source word */
+    const uint32_t words = 4u * nregs;
+    const bool eq = cmp == EMU_IR_VC_EQ || cmp == EMU_IR_VC_NE;
+    const bool u = eq || cmp == EMU_IR_VC_LTU || cmp == EMU_IR_VC_LEU ||
+                   cmp == EMU_IR_VC_GTU;
+    const bool ab = cmp == EMU_IR_VC_LTU || cmp == EMU_IR_VC_LT; /* GE(a, b) */
+    const bool inv = cmp == EMU_IR_VC_NE || ab || cmp == EMU_IR_VC_GTU ||
+                     cmp == EMU_IR_VC_GT;
+    const uint32_t ge = (sew == 0u) ? 16u : 17u; /* the lanes' first GE bit */
+    const uint32_t sub = (sew == 0u) ? T2_PAR_SUB8 : T2_PAR_SUB16;
+    uint16_t enc;
+
+    if (vx) {
+        ld_operand(T2_R12, in->a);
+        if (sew == 0u) {
+            t2_uxtb(T2_R12, T2_R12);
+            t2_add_lsl(T2_R12, T2_R12, T2_R12, 8u);
+            t2_add_lsl(T2_R12, T2_R12, T2_R12, 16u);
+        } else if (sew == 1u) {
+            t2_uxth(T2_R12, T2_R12);
+            t2_add_lsl(T2_R12, T2_R12, T2_R12, 16u);
+        }
+    }
+    ld_operand(T2_R3, in->b);
+    if (eq && sew != 2u) {
+        t2_imm32(T2_LR, 0u);
+    }
+    for (uint32_t k = 0; k < words; k++) {
+        const uint32_t pos = (k * lanes) & 31u; /* the word's first bit in r2 */
+        const uint32_t off = 4u * (k & 3u);
+        uint32_t rb = T2_R12;
+
+        pool_check_reach();
+        t2_ldr_imm(T2_R0, T2_CPU, t->vreg_offset(vs2 + k / 4u) + off);
+        if (!vx) {
+            t2_ldr_imm(T2_R1, T2_CPU, t->vreg_offset(vs1 + k / 4u) + off);
+            rb = T2_R1;
+        }
+        if (sew == 2u) {
+            if (pos == 0u) {
+                t2_imm32(T2_R2, 0u); /* before the CMP: MOVW leaves the flags */
+            }
+            t2_cmp(T2_R0, rb);
+            t2_emit16((uint16_t)(0xBF08u | ((uint32_t)k_cc[cmp] << 4))); /* IT cc */
+            (void)t2_expand_imm(1u << pos, &enc);
+            t2_orr_imm(T2_R2, T2_R2, enc);
+        } else {
+            if (eq) {
+                t2_eor(T2_R0, T2_R0, rb);
+                t2_par(sub, true, T2_R0, T2_LR, T2_R0);
+            } else if (ab) {
+                t2_par(sub, u, T2_R0, T2_R0, rb);
+            } else {
+                t2_par(sub, u, T2_R0, rb, T2_R0);
+            }
+            t2_mrs_apsr(T2_R0);
+            if (pos == 0u) {
+                t2_ubfx(T2_R2, T2_R0, ge, lanes);
+            } else {
+                (void)t2_expand_imm(((1u << lanes) - 1u) << ge, &enc);
+                t2_and_imm(T2_R0, T2_R0, enc);
+                if (pos < ge) {
+                    t2_orr_shift(T2_R2, T2_R2, T2_R0, T2_LSR, ge - pos);
+                } else if (pos > ge) {
+                    t2_orr_shift(T2_R2, T2_R2, T2_R0, T2_LSL, pos - ge);
+                } else {
+                    t2_orr(T2_R2, T2_R2, T2_R0);
+                }
+            }
+        }
+        /* a word of vd complete, or the group's last */
+        if (pos + lanes == 32u || k + 1u == words) {
+            const uint32_t j = (k * lanes) / 32u;
+            const uint32_t od = t->vreg_offset(vd) + 4u * j;
+
+            if (inv && sew != 2u) {
+                t2_mvn(T2_R2, T2_R2);
+            }
+            if (j == 0u) {
+                t2_usat(T2_R0, 8u, T2_R3);
+            } else {
+                (void)t2_expand_imm(32u * j, &enc);
+                t2_sub_imm(T2_R0, T2_R3, enc);
+                t2_usat(T2_R0, 8u, T2_R0);
+            }
+            (void)t2_expand_imm(0xFFFFFFFFu, &enc);
+            t2_mov_imm(T2_R1, enc);
+            t2_shift_reg(T2_LSL, T2_R1, T2_R1, T2_R0); /* the bits at or past vl */
+            if (masked) {
+                t2_ldr_imm(T2_R0, T2_CPU, t->vreg_offset(EMU_IR_VOP_MREG(in->imm)) + 4u * j);
+                t2_bic(T2_R1, T2_R0, T2_R1); /* the bits it writes */
+                t2_ldr_imm(T2_R0, T2_CPU, od);
+                t2_bic(T2_R0, T2_R0, T2_R1);
+                t2_and(T2_R2, T2_R2, T2_R1);
+            } else {
+                t2_ldr_imm(T2_R0, T2_CPU, od);
+                t2_and(T2_R0, T2_R0, T2_R1);
+                t2_bic(T2_R2, T2_R2, T2_R1);
+            }
+            t2_orr(T2_R0, T2_R0, T2_R2);
+            t2_str_imm(T2_R0, T2_CPU, od);
+        }
+    }
+}
+
 /* A nibble's bits each doubled, and each quadrupled: a mask's element
  * bits spread to P0's byte bits at 16 and 32 bits. */
 static const uint8_t k_spread2[16] = {
@@ -5474,6 +5614,13 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             break;
         }
         lower_vred(in, t);
+        break;
+
+    case EMU_IR_VCMP:
+        if (!emu_ir_can_lower(EMU_IR_VCMP, in->aux) || t->vreg_offset == NULL) {
+            return false;
+        }
+        lower_vcmp(in, t);
         break;
 
     case EMU_IR_VMEMS:

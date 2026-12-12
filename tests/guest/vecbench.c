@@ -21,6 +21,9 @@
  *           twice, and vnclipu.wi back to bytes -- bit 8, which the
  *           default leaves out, so that its figures, older than this
  *           kernel, stay what they were
+ *   absdiff |a - b| in 16 bits, those under a threshold zeroed: two
+ *           compares into v0 (vmslt.vx), a masked vrsub (the absolute
+ *           value) and vmerge -- bit 9, outside the default too
  *
  * Every kernel's result goes into one checksum, printed with minstret's
  * count between the markers; the host divides its cycles by that. A
@@ -39,8 +42,8 @@
 
 /*
  * Which kernels run, a bit each in the order of the loop below: add,
- * axpy, dot, copy, avg, clip, max, gather, blend. The first eight by
- * default (blend is 0x100); one at a
+ * axpy, dot, copy, avg, clip, max, gather, blend, absdiff. The first
+ * eight by default (blend is 0x100, absdiff 0x200); one at a
  * time says what each costs on a board, where a PC profile of
  * translated code cannot name the kernel it is in. The checksum is the
  * default's only with all of them.
@@ -296,6 +299,27 @@ static void k_blend(uint8_t *d, const uint8_t *a, const uint8_t *b, size_t n,
     }
 }
 
+static void k_absdiff(int16_t *d, const int16_t *a, const int16_t *b, size_t n,
+                      int16_t t)
+{
+    while (n > 0u) {
+        const size_t vl = __riscv_vsetvl_e16m2(n);
+        vint16m2_t x = __riscv_vsub_vv_i16m2(__riscv_vle16_v_i16m2(a, vl),
+                                             __riscv_vle16_v_i16m2(b, vl), vl);
+        const vbool8_t neg = __riscv_vmslt_vx_i16m2_b8(x, 0, vl);
+
+        x = __riscv_vrsub_vx_i16m2_mu(neg, x, x, 0, vl);
+
+        const vbool8_t small = __riscv_vmslt_vx_i16m2_b8(x, t, vl);
+
+        __riscv_vse16_v_i16m2(d, __riscv_vmerge_vxm_i16m2(x, 0, small, vl), vl);
+        a += vl;
+        b += vl;
+        d += vl;
+        n -= vl;
+    }
+}
+
 int main(void)
 {
     __asm__ volatile("csrw mtvec, %0" : : "r"(on_trap));
@@ -347,10 +371,16 @@ int main(void)
         if (K_ON(8)) {
             k_blend(g_d, g_d, g_s + 3, 4u * N - 3u - (size_t)q, (uint8_t)(1 + 4 * q));
         }
+        if (K_ON(9)) {
+            k_absdiff(g_k, g_h, g_k, N - (size_t)q, (int16_t)(64 + 32 * q));
+        }
     }
     sum = mix(sum, sum_words(g_c, sizeof(g_c)));
     sum = mix(sum, sum_words(g_h, sizeof(g_h)));
     sum = mix(sum, sum_words(g_d, sizeof(g_d)));
+    if (K_ON(9)) { /* only then: the default's checksum stays what it was */
+        sum = mix(sum, sum_words(g_k, sizeof(g_k)));
+    }
     sum = mix(sum, csr_read("vxsat"));
 
     const uint32_t i1 = csr_read("minstret");

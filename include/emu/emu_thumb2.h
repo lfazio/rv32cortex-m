@@ -65,6 +65,7 @@ void t2_adds_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
 void t2_mrs_apsr(uint32_t rd);
 void t2_and(uint32_t rd, uint32_t rn, uint32_t rm);
 void t2_orr(uint32_t rd, uint32_t rn, uint32_t rm);
+void t2_orr_shift(uint32_t rd, uint32_t rn, uint32_t rm, uint32_t type, uint32_t sh);
 void t2_eor(uint32_t rd, uint32_t rn, uint32_t rm);
 void t2_cmp(uint32_t rn, uint32_t rm);
 /* CMP.W Rn, #imm for imm <= 255; false if it will not encode. */

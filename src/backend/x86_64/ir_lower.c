@@ -1646,6 +1646,8 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
         return (host_simd() & HOST_SIMD_SSE2) != 0u;
     case EMU_IR_VRED:
         return vred_lowerable(aux);
+    case EMU_IR_VCMP: /* SSE2's compares, packs and PMOVMSKB, every form */
+        return EMU_IR_VCMP_SEW(aux) <= 2u && (host_simd() & HOST_SIMD_SSE2) != 0u;
     case EMU_IR_VMEMS: /* a loop of moves; without a window, the helper */
         return true;
     case EMU_IR_VFOP: /* natively or by emu_ir_vfop_call */
@@ -1658,6 +1660,7 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_VRED:
     case EMU_IR_VMEMS:
     case EMU_IR_VFOP:
+    case EMU_IR_VCMP:
         return false;
 #endif
     /*
@@ -2851,6 +2854,138 @@ static void lower_vred(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     x86_sse_66(0xEBu, X86_XMM6, X86_XMM3); /* por */
     x86_movdqu_st_cpu(t->vreg_offset(vd), X86_XMM6);
     x86_patch_rel32(none, emu_jit_here());
+}
+
+/*
+ * EMU_IR_VCMP. A register of vs2's group at a time into xmm0, compared
+ * lane by lane with vs1's register or the broadcast scalar (xmm1) into a
+ * lane mask: PCMPEQ, or PCMPGT -- signed, or for an unsigned comparison
+ * on both operands biased by the sign bit -- one way round or the other,
+ * and inverted for NE and LE (a <= b is not a > b). The lanes it may
+ * write, xmm3: below vl, from the window at the element's width, and
+ * under a mask only those whose bit is set (vop_elem_mask). Both packed
+ * to a byte a lane (PACKSSDW, PACKSSWB: all ones or none, which nothing
+ * saturates) and read as bits by PMOVMSKB into the current word of vd,
+ * edi the comparisons and esi the bits they may set; each word of vd is
+ * written once its elements are read -- vd at either source's first
+ * register reads them first (emu_ir.h) -- (old & ~esi) | (edi & esi).
+ */
+static void lower_vcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t cmp = EMU_IR_VCMP_OP(in->aux);
+    const uint32_t sew = EMU_IR_VCMP_SEW(in->aux);
+    const bool vx = EMU_IR_VCMP_VX(in->aux);
+    const bool masked = EMU_IR_VCMP_MASKED(in->aux);
+    const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
+    const uint32_t vd = EMU_IR_VOP_VD(in->imm);
+    const uint32_t vs2 = EMU_IR_VOP_VS2(in->imm);
+    const uint32_t vs1 = EMU_IR_VOP_VS1(in->imm);
+    const bool unsig = cmp == EMU_IR_VC_LTU || cmp == EMU_IR_VC_LEU ||
+                       cmp == EMU_IR_VC_GTU;
+    const bool eq = cmp == EMU_IR_VC_EQ || cmp == EMU_IR_VC_NE;
+    const bool neg = cmp == EMU_IR_VC_NE || cmp == EMU_IR_VC_LEU ||
+                     cmp == EMU_IR_VC_LE;
+    const bool swap = cmp == EMU_IR_VC_LTU || cmp == EMU_IR_VC_LT; /* b > a */
+    const uint32_t per = EMU_IR_VREG_BYTES >> sew; /* bits a register */
+    const uint8_t pcmpeq = (uint8_t)(0x74u + sew);
+    const uint8_t pcmpgt = (uint8_t)(0x64u + sew);
+
+    ld_operand(T2, in->b);
+    if (sew != 0u) {
+        x86_shift_imm(T2, X86_SHL, sew); /* vl in bytes */
+    }
+    if (unsig && !eq) {
+        vop_const(X86_XMM6, k_vred_smin[sew]); /* the sign bias */
+    }
+    if (vx) {
+        ld_operand(T0, in->a);
+        if (sew == 0u) {
+            x86_alu_imm32(4u, T0, 0xFFu);
+            x86_imul_imm32(T0, 0x01010101u);
+        } else if (sew == 1u) {
+            x86_alu_imm32(4u, T0, 0xFFFFu);
+            x86_imul_imm32(T0, 0x00010001u);
+        }
+        x86_movd_to_xmm(X86_XMM1, T0);
+        x86_pshufd(X86_XMM1, X86_XMM1, 0x00u);
+        if (unsig && !eq) {
+            x86_sse_66(0xEFu, X86_XMM1, X86_XMM6); /* pxor */
+        }
+    }
+    x86_alu_rr(X86_XOR, X86_EDI, X86_EDI);
+    x86_alu_rr(X86_XOR, X86_ESI, X86_ESI);
+    for (uint32_t r = 0; r < nregs; r++) {
+        const uint32_t pos = (per * r) & 31u;
+
+        x86_movdqu_ld_cpu(X86_XMM0, t->vreg_offset(vs2 + r));
+        if (!vx) {
+            x86_movdqu_ld_cpu(X86_XMM1, t->vreg_offset(vs1 + r));
+            if (unsig && !eq) {
+                x86_sse_66(0xEFu, X86_XMM1, X86_XMM6);
+            }
+        }
+        if (unsig && !eq) {
+            x86_sse_66(0xEFu, X86_XMM0, X86_XMM6);
+        }
+        if (eq) {
+            x86_sse_66(pcmpeq, X86_XMM0, X86_XMM1);
+        } else if (swap) {
+            x86_sse_66(0x6Fu, X86_XMM4, X86_XMM1); /* movdqa */
+            x86_sse_66(pcmpgt, X86_XMM4, X86_XMM0);
+            x86_sse_66(0x6Fu, X86_XMM0, X86_XMM4);
+        } else {
+            x86_sse_66(pcmpgt, X86_XMM0, X86_XMM1);
+        }
+        if (neg) {
+            x86_sse_66(0x74u, X86_XMM4, X86_XMM4); /* pcmpeqb: all ones */
+            x86_sse_66(0xEFu, X86_XMM0, X86_XMM4);
+        }
+        /* the lanes it may write: below vl, and under a mask, set */
+        if (masked) {
+            vop_elem_mask(t, EMU_IR_VOP_MREG(in->imm), sew, r);
+        }
+        x86_mov_imm64(T0, (uint64_t)(uintptr_t)(k_vop_window + 128u + 16u * r));
+        x86_sub64_rr(T0, T2);
+        x86_movdqu_ld_reg(X86_XMM3, T0);
+        if (masked) {
+            x86_sse_66(0xDBu, X86_XMM3, X86_XMM5); /* pand */
+        }
+        x86_sse_66(0xDBu, X86_XMM0, X86_XMM3);
+        if (sew == 2u) {
+            x86_sse_66(0x6Bu, X86_XMM0, X86_XMM0); /* packssdw */
+            x86_sse_66(0x6Bu, X86_XMM3, X86_XMM3);
+        }
+        if (sew != 0u) {
+            x86_sse_66(0x63u, X86_XMM0, X86_XMM0); /* packsswb */
+            x86_sse_66(0x63u, X86_XMM3, X86_XMM3);
+        }
+        x86_pmovmskb(T0, X86_XMM0);
+        x86_pmovmskb(T1, X86_XMM3);
+        if (sew != 0u) {
+            x86_alu_imm32(4u, T0, (1u << per) - 1u); /* and: one copy */
+            x86_alu_imm32(4u, T1, (1u << per) - 1u);
+        }
+        if (pos != 0u) {
+            x86_shift_imm(T0, X86_SHL, pos);
+            x86_shift_imm(T1, X86_SHL, pos);
+        }
+        x86_alu_rr(X86_OR, X86_EDI, T0);
+        x86_alu_rr(X86_OR, X86_ESI, T1);
+        /* a word of vd complete, or the group's last */
+        if (pos + per == 32u || r + 1u == nregs) {
+            const uint32_t od = t->vreg_offset(vd) + 4u * ((per * r) / 32u);
+
+            x86_ld_cpu(T0, od);
+            x86_unary(X86_NOT, X86_ESI);
+            x86_alu_rr(X86_AND, T0, X86_ESI);
+            x86_alu_rr(X86_OR, T0, X86_EDI);
+            x86_st_cpu(T0, od);
+            if (r + 1u != nregs) {
+                x86_alu_rr(X86_XOR, X86_EDI, X86_EDI);
+                x86_alu_rr(X86_XOR, X86_ESI, X86_ESI);
+            }
+        }
+    }
 }
 
 /*
@@ -4189,6 +4324,13 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             return false;
         }
         lower_vred(in, t);
+        break;
+
+    case EMU_IR_VCMP:
+        if (!emu_ir_can_lower(EMU_IR_VCMP, in->aux) || t->vreg_offset == NULL) {
+            return false;
+        }
+        lower_vcmp(in, t);
         break;
 
     case EMU_IR_VMEMS:

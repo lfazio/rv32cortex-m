@@ -219,6 +219,29 @@ extern "C" {
 #define EMU_IR_VRED_SEW(aux) (((uint32_t)(aux) >> 5) & 3u) /* log2 bytes */
 
 /*
+ * EMU_IR_VCMP's comparisons: bit i of the mask = s2[i] cmp s1[i] (or the
+ * scalar's low SEW bits), each element read at its width -- the RISC-V
+ * vmseq to vmsgt, in their funct6 order (0x18 to 0x1F).
+ */
+#define EMU_IR_VC_EQ 0u
+#define EMU_IR_VC_NE 1u
+#define EMU_IR_VC_LTU 2u
+#define EMU_IR_VC_LT 3u
+#define EMU_IR_VC_LEU 4u
+#define EMU_IR_VC_LE 5u
+#define EMU_IR_VC_GTU 6u
+#define EMU_IR_VC_GT 7u
+#define EMU_IR_VC_COUNT 8u
+
+#define EMU_IR_VCMP_AUX(cmp, sew, vx, masked)                                  \
+    ((uint8_t)((cmp) | ((masked) ? 0x10u : 0u) | ((uint32_t)(sew) << 5) |      \
+               ((vx) ? 0x80u : 0u)))
+#define EMU_IR_VCMP_OP(aux) ((uint32_t)(aux) & 7u)
+#define EMU_IR_VCMP_MASKED(aux) (((uint32_t)(aux) & 0x10u) != 0u)
+#define EMU_IR_VCMP_SEW(aux) (((uint32_t)(aux) >> 5) & 3u) /* log2 bytes */
+#define EMU_IR_VCMP_VX(aux) (((uint32_t)(aux) & 0x80u) != 0u)
+
+/*
  * EMU_IR_VFOP's operations on single-precision elements, element i of vd
  * from a = vs2[i], b = vs1[i] or the scalar, and c = vd[i] as it was.
  */
@@ -308,6 +331,18 @@ bool emu_ir_vopm_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *vs1,
 void emu_ir_vred_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *vs1,
                      const uint8_t *mask, uint8_t aux, uint32_t nregs,
                      uint32_t vl);
+
+/*
+ * EMU_IR_VCMP's meaning: bit i of vd (a register), for the first vl
+ * elements of the group at vs2 -- under a mask (not NULL) only those
+ * whose bit in it is set -- the comparison of element i with vs1's (vs1
+ * ignored for a .vx form) or with the scalar's low SEW bits. Every other
+ * bit of vd is left as it was. Every source is read before vd is
+ * written.
+ */
+void emu_ir_vcmp_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *vs1,
+                     const uint8_t *mask, uint32_t scalar, uint8_t aux,
+                     uint32_t nregs, uint32_t vl);
 
 struct emu_ir_target;
 
@@ -890,6 +925,30 @@ typedef enum emu_ir_op {
     EMU_IR_SMUL16,
     EMU_IR_QADD,
     EMU_IR_QSUB,
+
+    /*
+     * A comparison of a register group, element by element, into a mask
+     * register: RISC-V's vmseq to vmsgt.
+     *
+     *   aux  EMU_IR_VCMP_AUX(cmp, sew, vx, masked): the comparison
+     *        (EMU_IR_VC_*), log2 of the element's bytes, whether the
+     *        second operand is the scalar, and whether the mask register
+     *        in imm selects the elements
+     *   imm  EMU_IR_VOPM_IMM(vd, vs2, vs1, lg, vm): vs2 and vs1 the first
+     *        registers of groups of 1 << lg, vd a single register; vm
+     *        read only when aux says masked
+     *   a    the scalar for a .vx form, or EMU_IR_NO_TEMP
+     *   b    vl, at most the group's element count
+     *
+     * Bit i of vd, for each active element below vl, is the comparison;
+     * every other bit of vd is left as it was. vd may be vm, or the
+     * first register of either source's group, and no other register of
+     * them -- RISC-V's rule for a mask written over a wider source, which
+     * lets a lowering write vd a word at a time once that word's elements
+     * are read. As EMU_IR_VOP, it reads and writes only the vector
+     * registers. emu_ir_vcmp_ref is its meaning.
+     */
+    EMU_IR_VCMP,
 
     EMU_IR_OP_COUNT
 } emu_ir_op_t;
