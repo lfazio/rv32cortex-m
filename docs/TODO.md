@@ -28,9 +28,10 @@ What the fuzzers do not reach yet ([fuzzing.md](fuzzing.md)):
       code on RV32, G4MH and PowerPC, where a sync instruction must sit
       between the store and the fetch.
 - [ ] **The IR**: the blocks past a lowering's 64 exits, which neither
-      backend compares (84 of the corpus on the host, 74 on the board,
-      where "past a table" counted the constant pool's reach too until
-      the vector lowerings checked it: 185 before, 2026-12-06) -- and
+      backend compares (84 of the corpus on the host; on the board 80
+      of 26,195, 2026-12-12, where "past a table" counted the constant
+      pool's reach too until the vector lowerings checked it: 185 of
+      25,294 before, 2026-12-06) -- and
       whether a real block reaches it, a 64-instruction
       RV32 block of nearly nothing but accesses and branches, interpreted
       for good once refused; inputs only a fuzzer guided by the Thumb-2
@@ -217,13 +218,20 @@ From the last measurements in [linux.md](linux.md).
 
 - [ ] **The vector unit's SIMD lowering, what is next**
       ([backend/thumb2.md](backend/thumb2.md#the-guests-vector-registers-the-dsp-extension)):
-      on the N6's Helium, the masked single-width operations (`VPSEL`
-      on `mve_active`'s P0) -- no benchmark has a masked vector
-      instruction, and the compares that make a mask (`vmseq`, `vmslt`
-      and the rest) are the helper's on every backend, so a masked
-      operation follows a helper call whatever it is lowered to; and a
-      loop over an m4 or m8 group's words on Thumb-2 -- vecbench runs
-      the same at a 32 KB buffer as at 64. The default vecbench and
+      the mask-logical operations (`vmand` and the rest), `vcpop`,
+      `vfirst`, `vid`, `viota` and the single-precision compares
+      (`vmfeq` ...), which are the helper's on every backend; on the
+      N6's Helium the masked widening and narrowing forms, which keep
+      the DSP path. A loop over an m4 or m8 group's words on Thumb-2
+      matters only where the buffer is under 32 KB, which no firmware
+      with the vector unit has (F746 64 KB, N6 128 KB): vecbench is
+      15.25 host cycles an instruction at 64 KB, 39.41 at 16 KB and
+      685.14 at 8 KB, and of its 62,152 bytes translated the 77
+      accesses (`EMU_IR_VMEM`) are 29% and the 38 operations 25%, the
+      m4 ones a few of them (2026-12-12) -- the accesses' copies first,
+      if ever. No compiled guest has a compare or a masked operation
+      (vector CoreMark: none); vecbench's `absdiff`
+      (`-DVECBENCH_ONLY=0x200`) has both. The default vecbench and
       vector CoreMark contain no unsigned clip; vecbench's `blend`
       (`-DVECBENCH_ONLY=0x100`) has one, to bytes.
 - [ ] Implement the Risc-V trace peripheral, and the trace buffer in the

@@ -175,6 +175,29 @@ masked as well. vecbench has no masked operation, and
 on the F746 its figure moved only with the layout: 27.85 with the same
 translated code, 28.02 and 27.67 with the code moved 1 KB and 2.8 KB.
 
+**The compares into masks are inline too** (`EMU_IR_VCMP`, since
+2026-12-12): `vmseq`, `vmsne`, `vmsltu`, `vmslt`, `vmsleu`, `vmsle`,
+`vmsgtu` and `vmsgt`, each in the forms it has, plain and under v0.
+Bit i of vd for each active element below vl, the rest of vd kept --
+a mask's tail is agnostic, and undisturbed is what Spike and the
+interpreter leave. vd may be v0 under its own mask, or the first
+register of either source's group: RISC-V lets a mask be written over
+the lowest-numbered part of a wider source, which is what lets a
+lowering write vd a word at a time once that word's elements are read.
+Any other overlap -- vd inside a group past its first register, which
+RISC-V reserves and the interpreter computes element by element --
+stays the helper's (`rv_ir_vcmp`). Until then a masked operation in
+compiled code followed a helper call almost always: v0 comes from a
+compare. `tests/guest/veccmp.c` runs every form at e8 (mf2 to m8),
+e16 and e32, vd at v24, at v0, at vs2 and at vs1, and in the reserved
+place: one checksum a group, interpreted, translated, and on both
+boards. vecbench's `absdiff` kernel (`-DVECBENCH_ONLY=0x200`, outside
+the default) -- two `vmslt.vx` into v0, a masked `vrsub` and a
+`vmerge` at e16 -- is 163.71 to 44.70 host cycles a guest instruction
+on the F746, and 235.18 to 26.78 on the N6, where the masked
+operations and the compares are Helium's
+([backend/thumb2.md](../backend/thumb2.md#helium-mve-on-the-n6)).
+
 **Reductions and strided accesses are inline too.** The eight
 single-width reductions and the two widening sums, masked or not, become
 `EMU_IR_VRED` wherever the block knows vtype: vd's element 0 from vs1's

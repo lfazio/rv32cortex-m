@@ -2451,11 +2451,15 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
                                vop_wide_mve(EMU_IR_VOP_OP(aux), EMU_IR_VOP_SEW(aux))));
     case EMU_IR_VMEM: /* word moves; without a window, the helper alone */
         return true;
-    case EMU_IR_VOPM: /* every form as unmasked, and the merge */
+    case EMU_IR_VOPM: /* every form as unmasked, and the merge -- the DSP's,
+                       * or MVE's, whose averages lower_vop has at rne and
+                       * rod, as unmasked */
         if (EMU_IR_VOP_OP(aux) == EMU_IR_V_MERGE) {
             return EMU_IR_VOP_SEW(aux) <= 2u;
         }
-        return vop_lowerable(aux);
+        return vop_lowerable(aux) ||
+               (have_mve() &&
+                vop_mve(EMU_IR_VOP_OP(aux), EMU_IR_VOP_SEW(aux), EMU_IR_RM_RNU));
     /* every reduction at every width; the widening sums from 8 and 16 */
     case EMU_IR_VRED:
         return EMU_IR_VRED_OP(aux) < EMU_IR_R_COUNT && EMU_IR_VRED_SEW(aux) <= 2u &&
@@ -3763,7 +3767,16 @@ static void lower_vop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
  * A shift's count is masked to the element's bits and, for a right
  * shift, negated: VSHL shifts by a signed count. Q0-Q3 only: Q4-Q7 are
  * S16-S31, which the block's caller expects kept.
+ *
+ * Under a mask (EMU_IR_VOPM) r3 is vl itself, and P0 each register's
+ * active elements -- below vl and their bit set (mve_active, which takes
+ * r1, r2 and lr) -- chooses between the result and vd's old value by
+ * VPSEL, which needs no window and no flag. vmerge chooses twice: vs1
+ * over vs2 where P0 has the mask's bits, then that over vd's old value
+ * where it has vl's alone.
  */
+static void mve_active(uint32_t sew, uint32_t r, bool masked, uint32_t mreg);
+
 static void lower_vop_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
     const uint32_t op = EMU_IR_VOP_OP(in->aux);
@@ -3778,6 +3791,8 @@ static void lower_vop_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     const bool right = op == EMU_IR_V_SRL || op == EMU_IR_V_SRA;
     const uint16_t sz = T2_MVE_SZ(sew);
     const uint32_t base = t->vreg_offset(0u);
+    const bool masked = in->op == (uint8_t)EMU_IR_VOPM;
+    const uint32_t mreg = EMU_IR_VOP_MREG(in->imm);
 
     if (vx) {
         ld_operand(T2_R0, in->a);
@@ -3792,11 +3807,13 @@ static void lower_vop_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         (void)t2_movs_imm8(T2_R0, (8u << sew) - 1u);
     }
     ld_operand(T2_R3, in->b);
-    if (sew != 0u) {
-        t2_shift_imm(T2_LSL, T2_R3, T2_R3, sew); /* vl in bytes */
+    if (!masked) {
+        if (sew != 0u) {
+            t2_shift_imm(T2_LSL, T2_R3, T2_R3, sew); /* vl in bytes */
+        }
+        t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
+        t2_sub(T2_R3, T2_R2, T2_R3);
     }
-    t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
-    t2_sub(T2_R3, T2_R2, T2_R3);
     if (base < 4096u) {
         t2_addw(T2_R12, T2_CPU, (uint16_t)base);
     } else {
@@ -3809,7 +3826,7 @@ static void lower_vop_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
      * operations, loads and stores do not), so each register's blend is
      * branched over on it.
      */
-    {
+    if (!masked) {
         uint16_t enc;
 
         (void)t2_expand_imm(EMU_IR_VREG_BYTES * nregs, &enc);
@@ -3820,6 +3837,10 @@ static void lower_vop_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         const int32_t od = (int32_t)(EMU_IR_VREG_BYTES * (vd + r));
         const bool reads_d = op == EMU_IR_V_MACC || op == EMU_IR_V_NMSAC ||
                              op == EMU_IR_V_MADD || op == EMU_IR_V_NMSUB;
+
+        /* between registers, where the pool's branch keeps r0, r3, r12
+         * and the flags (lower_vop's words) */
+        pool_check_reach();
 
         if (op != EMU_IR_V_MV) {
             t2_vldrw(0u, T2_R12, (int32_t)(EMU_IR_VREG_BYTES * (vs2 + r)));
@@ -3857,6 +3878,10 @@ static void lower_vop_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         case EMU_IR_V_SRL: t2_vshl(sew, true, 0u, 0u, 1u); break;
         case EMU_IR_V_SRA: t2_vshl(sew, false, 0u, 0u, 1u); break;
         case EMU_IR_V_MV: t2_mve3(T2_MVE_VORR_HI, T2_MVE_VLOGIC_LO, 0u, 1u, 1u); break;
+        case EMU_IR_V_MERGE: /* vs1 over vs2 where the mask's bit is set */
+            mve_active(sew, r, true, mreg);
+            t2_mve3(T2_MVE_VPSEL_HI, T2_MVE_VPSEL_LO, 0u, 1u, 0u);
+            break;
         case EMU_IR_V_AADDU:
         case EMU_IR_V_AADD: {
             const uint16_t u = (op == EMU_IR_V_AADDU) ? T2_MVE_U : 0u;
@@ -3885,7 +3910,15 @@ static void lower_vop_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             t2_mve3(T2_MVE_VSUB_HI | sz, T2_MVE_VSUB_LO, 0u, 0u, 3u);
             break;
         }
-        {
+        if (masked) {
+            /* the active elements -- vl's alone for the merge, whose
+             * choice by the mask is made -- over vd's old value */
+            mve_active(sew, r, op != EMU_IR_V_MERGE, mreg);
+            if (!reads_d) {
+                t2_vldrw(2u, T2_R12, od);
+            }
+            t2_mve3(T2_MVE_VPSEL_HI, T2_MVE_VPSEL_LO, 0u, 0u, 2u);
+        } else {
             uint8_t *const full = t2_bcond_forward(0x0u); /* EQ: no tail */
 
             if (!reads_d) {
@@ -4231,6 +4264,42 @@ static void lower_vred(const emu_ir_insn_t *in, const emu_ir_target_t *t)
  * under a mask only those set in the mask's word j, from r2, the rest
  * from vd. r3 holds vl throughout.
  */
+/*
+ * Word j of vd's mask from r2, the comparisons of its elements: the bits
+ * below vl (r3) -- ~(-1 << usat(vl - 32j)), an LSL by 32 or more being 0
+ * -- and under a mask only those set in the mask's word j, the rest from
+ * vd as it was. r0 and r1 are scratch.
+ */
+static void vcmp_keep(const emu_ir_insn_t *in, const emu_ir_target_t *t, uint32_t j)
+{
+    const uint32_t od = t->vreg_offset(EMU_IR_VOP_VD(in->imm)) + 4u * j;
+    uint16_t enc;
+
+    if (j == 0u) {
+        t2_usat(T2_R0, 8u, T2_R3);
+    } else {
+        (void)t2_expand_imm(32u * j, &enc);
+        t2_sub_imm(T2_R0, T2_R3, enc);
+        t2_usat(T2_R0, 8u, T2_R0);
+    }
+    (void)t2_expand_imm(0xFFFFFFFFu, &enc);
+    t2_mov_imm(T2_R1, enc);
+    t2_shift_reg(T2_LSL, T2_R1, T2_R1, T2_R0); /* the bits at or past vl */
+    if (EMU_IR_VCMP_MASKED(in->aux)) {
+        t2_ldr_imm(T2_R0, T2_CPU, t->vreg_offset(EMU_IR_VOP_MREG(in->imm)) + 4u * j);
+        t2_bic(T2_R1, T2_R0, T2_R1); /* the bits it writes */
+        t2_ldr_imm(T2_R0, T2_CPU, od);
+        t2_bic(T2_R0, T2_R0, T2_R1);
+        t2_and(T2_R2, T2_R2, T2_R1);
+    } else {
+        t2_ldr_imm(T2_R0, T2_CPU, od);
+        t2_and(T2_R0, T2_R0, T2_R1);
+        t2_bic(T2_R2, T2_R2, T2_R1);
+    }
+    t2_orr(T2_R0, T2_R0, T2_R2);
+    t2_str_imm(T2_R0, T2_CPU, od);
+}
+
 static void lower_vcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
     /* the condition each comparison sets a 32-bit element's bit under */
@@ -4241,9 +4310,7 @@ static void lower_vcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     const uint32_t cmp = EMU_IR_VCMP_OP(in->aux);
     const uint32_t sew = EMU_IR_VCMP_SEW(in->aux);
     const bool vx = EMU_IR_VCMP_VX(in->aux);
-    const bool masked = EMU_IR_VCMP_MASKED(in->aux);
     const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
-    const uint32_t vd = EMU_IR_VOP_VD(in->imm);
     const uint32_t vs2 = EMU_IR_VOP_VS2(in->imm);
     const uint32_t vs1 = EMU_IR_VOP_VS1(in->imm);
     const uint32_t lanes = 4u >> sew; /* elements, and bits, a source word */
@@ -4319,34 +4386,81 @@ static void lower_vcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         /* a word of vd complete, or the group's last */
         if (pos + lanes == 32u || k + 1u == words) {
             const uint32_t j = (k * lanes) / 32u;
-            const uint32_t od = t->vreg_offset(vd) + 4u * j;
 
             if (inv && sew != 2u) {
                 t2_mvn(T2_R2, T2_R2);
             }
-            if (j == 0u) {
-                t2_usat(T2_R0, 8u, T2_R3);
-            } else {
-                (void)t2_expand_imm(32u * j, &enc);
-                t2_sub_imm(T2_R0, T2_R3, enc);
-                t2_usat(T2_R0, 8u, T2_R0);
-            }
-            (void)t2_expand_imm(0xFFFFFFFFu, &enc);
-            t2_mov_imm(T2_R1, enc);
-            t2_shift_reg(T2_LSL, T2_R1, T2_R1, T2_R0); /* the bits at or past vl */
-            if (masked) {
-                t2_ldr_imm(T2_R0, T2_CPU, t->vreg_offset(EMU_IR_VOP_MREG(in->imm)) + 4u * j);
-                t2_bic(T2_R1, T2_R0, T2_R1); /* the bits it writes */
-                t2_ldr_imm(T2_R0, T2_CPU, od);
-                t2_bic(T2_R0, T2_R0, T2_R1);
-                t2_and(T2_R2, T2_R2, T2_R1);
-            } else {
-                t2_ldr_imm(T2_R0, T2_CPU, od);
-                t2_and(T2_R0, T2_R0, T2_R1);
-                t2_bic(T2_R2, T2_R2, T2_R1);
-            }
-            t2_orr(T2_R0, T2_R0, T2_R2);
-            t2_str_imm(T2_R0, T2_CPU, od);
+            vcmp_keep(in, t, j);
+        }
+    }
+}
+
+/* Each lane's bit, at 16 and 32 bits: what a predicated VADDV sums. */
+static const uint16_t k_vcmp_w16[8] __attribute__((aligned(16))) = {1u,  2u,  4u,  8u,
+                                                                    16u, 32u, 64u, 128u};
+static const uint32_t k_vcmp_w32[4] __attribute__((aligned(16))) = {1u, 2u, 4u, 8u};
+
+/*
+ * EMU_IR_VCMP in MVE, a register of vs2's group at a time: Q0 from vs2,
+ * Q1 from vs1 or the scalar duplicated once, and VCMP setting P0 -- EQ
+ * and NE, CS and HI unsigned, GE, LT, GT and LE signed; a < b and a <= b
+ * unsigned as b > a and b >= a, the operands swapped. At 8 bits P0 is
+ * the register's 16 bits (VMRS); at 16 and 32 each lane's own bit (Q3,
+ * k_vcmp_w16 or _w32) summed by VADDV under it -- the lanes it does not
+ * hold add nothing. Into r2 at the register's place, and each word of vd
+ * kept as lower_vcmp keeps it (vcmp_keep). r12 the register file, r3 vl.
+ */
+static void lower_vcmp_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    static const uint8_t k_cc[EMU_IR_VC_COUNT] = {
+        T2_VCC_EQ, T2_VCC_NE, T2_VCC_HI /* swapped */, T2_VCC_LT,
+        T2_VCC_CS /* swapped */, T2_VCC_LE, T2_VCC_HI, T2_VCC_GT,
+    };
+    const uint32_t cmp = EMU_IR_VCMP_OP(in->aux);
+    const uint32_t sew = EMU_IR_VCMP_SEW(in->aux);
+    const bool vx = EMU_IR_VCMP_VX(in->aux);
+    const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
+    const uint32_t vs2 = EMU_IR_VOP_VS2(in->imm);
+    const uint32_t vs1 = EMU_IR_VOP_VS1(in->imm);
+    const uint32_t per = EMU_IR_VREG_BYTES >> sew; /* elements, and bits, a register */
+    const bool swap = cmp == EMU_IR_VC_LTU || cmp == EMU_IR_VC_LEU;
+
+    if (vx) {
+        ld_operand(T2_R0, in->a);
+        t2_vdup(sew, 1u, T2_R0);
+    }
+    ld_operand(T2_R3, in->b);
+    mve_vfile(t);
+    if (sew != 0u) {
+        emit_pooled(T2_R1, (sew == 1u) ? (uint32_t)(uintptr_t)k_vcmp_w16
+                                       : (uint32_t)(uintptr_t)k_vcmp_w32);
+        t2_vldrw(3u, T2_R1, 0);
+    }
+    for (uint32_t r = 0; r < nregs; r++) {
+        const uint32_t pos = (per * r) & 31u; /* the register's first bit in r2 */
+        const uint32_t into = (pos == 0u) ? T2_R2 : T2_R0;
+
+        pool_check_reach();
+        t2_vldrw(0u, T2_R12, (int32_t)(EMU_IR_VREG_BYTES * (vs2 + r)));
+        if (!vx) {
+            t2_vldrw(1u, T2_R12, (int32_t)(EMU_IR_VREG_BYTES * (vs1 + r)));
+        }
+        if (swap) {
+            t2_vcmp_mve(sew, k_cc[cmp], 1u, 0u);
+        } else {
+            t2_vcmp_mve(sew, k_cc[cmp], 0u, 1u);
+        }
+        if (sew == 0u) {
+            t2_vmrs_p0(into);
+        } else {
+            t2_vpst();
+            t2_vredv(T2_MVE_VADDVA_HI, T2_MVE_VADDV_LO, sew, true, into, 3u);
+        }
+        if (pos != 0u) {
+            t2_orr_shift(T2_R2, T2_R2, T2_R0, T2_LSL, pos);
+        }
+        if (pos + per == 32u || r + 1u == nregs) {
+            vcmp_keep(in, t, (per * r) / 32u);
         }
     }
 }
@@ -5573,6 +5687,16 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             t->vreg_offset == NULL) {
             return false;
         }
+        if (in->op == (uint8_t)EMU_IR_VOPM && have_mve() && vfile_mve(t)) {
+            const uint32_t vop = EMU_IR_VOP_OP(in->aux);
+
+            /* the single-width forms and the merge, under P0 (VPSEL) */
+            if (vop == EMU_IR_V_MERGE ||
+                vop_mve(vop, EMU_IR_VOP_SEW(in->aux), EMU_IR_VOP_RM(in->imm))) {
+                lower_vop_mve(in, t);
+                break;
+            }
+        }
         if (in->op == (uint8_t)EMU_IR_VOP && have_mve() && vfile_mve(t)) {
             const uint32_t vop = EMU_IR_VOP_OP(in->aux);
             const uint32_t vsew = EMU_IR_VOP_SEW(in->aux);
@@ -5591,7 +5715,7 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
                 break;
             }
         }
-        if (!vop_lowerable(in->aux) && in->op == (uint8_t)EMU_IR_VOP) {
+        if (!vop_lowerable(in->aux) && EMU_IR_VOP_OP(in->aux) != EMU_IR_V_MERGE) {
             return false; /* MVE's alone, and MVE cannot here */
         }
         lower_vop(in, t);
@@ -5619,6 +5743,10 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     case EMU_IR_VCMP:
         if (!emu_ir_can_lower(EMU_IR_VCMP, in->aux) || t->vreg_offset == NULL) {
             return false;
+        }
+        if (have_mve() && vfile_mve(t)) {
+            lower_vcmp_mve(in, t);
+            break;
         }
         lower_vcmp(in, t);
         break;

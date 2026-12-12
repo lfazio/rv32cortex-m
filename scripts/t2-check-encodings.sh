@@ -321,6 +321,19 @@ vmlava.s16 r0, q0, q1
 vmlava.s16 r2, q3, q4
 vmlava.s16 r12, q7, q0
 vmlava.s16 r6, q1, q2
+vcmp.i8   eq, q0, q1
+vcmp.i16  ne, q0, q1
+vcmp.u16  hi, q1, q0
+vcmp.u32  cs, q1, q0
+vcmp.s8   lt, q0, q1
+vcmp.s32  le, q0, q1
+vcmp.u8   hi, q0, q1
+vcmp.s16  gt, q0, q1
+vcmp.s32  ge, q2, q3
+vpst
+vaddvt.u16 r2, q3
+vaddv.u32 r0, q3
+vmrs      r2, p0
 EOF
 
 cat >"$work/emit.c" <<'EOF'
@@ -720,6 +733,20 @@ int main(void)
     t2_vmlava16(2u, 3u, 4u);
     t2_vmlava16(12u, 7u, 0u);
     t2_vmlava16(6u, 1u, 2u);
+    /* the compares (lower_vcmp_mve), after the rest of ref-mve.s */
+    t2_vcmp_mve(0u, T2_VCC_EQ, 0u, 1u);
+    t2_vcmp_mve(1u, T2_VCC_NE, 0u, 1u);
+    t2_vcmp_mve(1u, T2_VCC_HI, 1u, 0u);
+    t2_vcmp_mve(2u, T2_VCC_CS, 1u, 0u);
+    t2_vcmp_mve(0u, T2_VCC_LT, 0u, 1u);
+    t2_vcmp_mve(2u, T2_VCC_LE, 0u, 1u);
+    t2_vcmp_mve(0u, T2_VCC_HI, 0u, 1u);
+    t2_vcmp_mve(1u, T2_VCC_GT, 0u, 1u);
+    t2_vcmp_mve(2u, T2_VCC_GE, 2u, 3u);
+    t2_vpst();
+    t2_vredv(T2_MVE_VADDVA_HI, T2_MVE_VADDV_LO, 1u, true, 2u, 3u);
+    t2_vredv(T2_MVE_VADDVA_HI, T2_MVE_VADDV_LO, 2u, true, 0u, 3u);
+    t2_vmrs_p0(2u);
     for (uint8_t *p = buf; p < emu_jit_cursor; p++) {
         printf("%02x", *p);
     }

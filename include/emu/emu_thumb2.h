@@ -297,6 +297,7 @@ void t2_vsqrt(uint32_t sd, uint32_t sm);
 /* the across-vector reductions, for t2_vredv */
 #define T2_MVE_VADDVA_HI 0xEEF1u
 #define T2_MVE_VADDVA_LO 0x0F20u
+#define T2_MVE_VADDV_LO 0x0F00u /* VADDVA without the accumulate: Rda = the sum */
 #define T2_MVE_VMINV_HI 0xEEE2u
 #define T2_MVE_VMINV_LO 0x0F80u
 #define T2_MVE_VMAXV_HI 0xEEE2u
@@ -320,6 +321,16 @@ void t2_vpst(void);
 void t2_vldr_widen(uint32_t sew, bool sign, uint32_t qd, uint32_t rn, uint32_t off);
 void t2_vstr_narrow(uint32_t sew, uint32_t qd, uint32_t rn, uint32_t off);
 void t2_vcmp_ne(uint32_t sew, uint32_t qn, uint32_t qm);
+/* VCMP's conditions: EQ, NE (I); CS, HI (U); GE, LT, GT, LE (S) */
+#define T2_VCC_EQ 0u
+#define T2_VCC_NE 2u
+#define T2_VCC_CS 1u
+#define T2_VCC_HI 3u
+#define T2_VCC_GE 4u
+#define T2_VCC_LT 6u
+#define T2_VCC_GT 5u
+#define T2_VCC_LE 7u
+void t2_vcmp_mve(uint32_t sew, uint32_t cc, uint32_t qn, uint32_t qm);
 void t2_vredv(uint16_t hi, uint16_t lo, uint32_t sew, bool u, uint32_t rda,
               uint32_t qm);
 void t2_vmsr_p0(uint32_t rt);

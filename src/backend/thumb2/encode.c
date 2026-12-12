@@ -1080,6 +1080,20 @@ void t2_vcmp_ne(uint32_t sew, uint32_t qn, uint32_t qm)
     t2_emit32((uint16_t)(0xFE01u | (sew << 4) | (qn << 1)), (uint16_t)(0x0F80u | (qm << 1)));
 }
 
+/*
+ * VCMP.<I|U|S><size> cc, Qn, Qm: P0's bytes set for each lane where the
+ * condition holds (T2_VCC_*: bit 2 signed, bit 1 the encoding's bit 7,
+ * bit 0 its bit 0). From arm-none-eabi-as -mcpu=cortex-m55: vcmp.i8 eq,
+ * q0, q1 is FE01 0F02, vcmp.u8 hi, q0, q1 FE01 0F83, vcmp.s8 le, q0, q1
+ * FE01 1F83, vcmp.i32 eq, q3, q1 FE27 0F02.
+ */
+void t2_vcmp_mve(uint32_t sew, uint32_t cc, uint32_t qn, uint32_t qm)
+{
+    t2_emit32((uint16_t)(0xFE01u | (sew << 4) | (qn << 1)),
+              (uint16_t)(0x0F00u | (((cc >> 2) & 1u) << 12) | (((cc >> 1) & 1u) << 7) |
+                         (cc & 1u) | (qm << 1)));
+}
+
 /* VPST: the next instruction predicated on P0. */
 void t2_vpst(void)
 {

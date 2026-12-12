@@ -332,6 +332,47 @@ translated code, no emulator function's share moving; what moved is
 `.text` and `.rodata` past the new code, 3,376 bytes, which a pad --
 moving everything together -- cannot reproduce. Recorded, not chased.
 
+### The compares into a mask
+
+`EMU_IR_VCMP` (2026-12-12): `vmseq` to `vmsgt` into a mask register,
+each active element's bit below vl, the rest of vd kept. A word of
+vs2's group at a time, against vs1's word or the scalar repeated
+across the word's lanes. At 8 and 16 bits a lane-wise subtraction sets
+the GE flags, which are the comparison: `USUB8`/`USUB16` for a >= b
+unsigned, `SSUB8`/`SSUB16` signed, one way round or the other, and for
+EQ and NE `0 >= a ^ b` unsigned, lr holding the 0. `MRS` reads them,
+and the lanes' GE bits -- 19:16 at 8 bits, 17 and 18 at 16 (GE[1] and
+GE[2], one of each pair) -- go to their place in r2 by an `AND` and an
+`ORR` with a shift (`t2_orr_shift`, new); LT, NE and GT are the
+complements of GE, EQ and LE, so r2 is inverted once its word is
+complete. At 32 bits a `CMP` and the element's bit ORed in under `IT`.
+Five or six instructions a source word.
+
+**A word of vd is written once its elements are read**: the bits below
+vl are `~(-1 << usat(vl - 32j))` -- an `LSL` by 32 or more gives 0, and
+`USAT` keeps a negative count from wrapping -- ANDed under a mask with
+the mask register's word j, which lines up with vd's bit for bit;
+`(old & ~bits) | (cmp & bits)`. vd may be the mask register, or the
+first register of either source's group, which holds the elements of
+word j and none past it when word j is written; the IR states it
+(`emu_ir.h`) and the translator holds to it, leaving any other overlap
+to the helper.
+
+**Checked on the F746**: `t2-check-encodings` (185, the subtractions,
+`MRS`, the shifted `ORR`, `ORR` under `IT LO` and `IT GT`, the keep's
+`USAT`, `LSL` by a register and `BIC`); `tests/guest/veccmp.c` --
+every compare and form at e8 from mf2 to m8, e16 and e32, plain and
+masked, vd at v24, v0, vs2's first and vs1's first and, at m2 and over,
+in the reserved place the helper keeps -- prints the host's eleven
+checksums. Eight mutants each change exactly their lines: the GE bit's
+place at 8 bits the five e8 groups, at 16 the three e16, LE made LT at
+32 the three e32, lr not 0 the eight at 8 and 16, the mask ignored all
+eleven, the second word of vd misplaced the three groups with one
+(e8m4, e8m8, e16m8), no complement at 16 bits the three e16, and a
+shift one place off where a word's bits move left the four whose bits
+reach past GE's (e8m2, e8m4, e8m8, e16m8). The corpus replay, with
+1,264 compares fuzz-ir drew, is in [validation.md](../validation.md).
+
 ### The halfword shifts and the unsigned clip
 
 Both lowered on 2026-12-04, from the corpus's x86-64-only list.
@@ -608,11 +649,55 @@ error. Four mutants of the new paths are each found: saturation never
 recorded, the signed clip's maximum one low, `vwmaccsu`'s vs1 unsigned,
 the count masked to the narrow width.
 
-Not yet in MVE: the masked single-width operations (`VPSEL` on the same
-P0), and the vector FP -- which MVE computes flushing subnormals to
-zero whatever FPSCR says (`vfmul` of 0x3F7FFFFF and 0x00800000 gave 0
-and UF), and which was at most 5.6% of vfbench even without the guard
-that would need ([TODO](../TODO.md)).
+**The masked single-width operations and `vmerge`** (2026-12-12) take
+`lower_vop_mve` too, with no window and no flag: r3 is vl itself, P0
+each register's active elements -- below vl, their bit set
+(`mve_active`, the reductions' own) -- and `VPSEL` keeps vd's old
+value where P0 is clear. `vmerge` selects twice: vs1 over vs2 under the
+mask's P0, then that over vd's old value under vl's. `emu_ir_can_lower`
+promises a masked form where the DSP path has it or MVE has it at every
+mode, as for unmasked ones -- which adds the 8-bit multiply and
+multiply-adds, which were the helper's under a mask. The registers are
+written one at a time, so `pool_check_reach` comes between them now,
+masked or not: an m8 under a mask is eight of `mve_active`'s pooled
+loads. Three mutants on the N6 -- the keep's `VPSEL` operands swapped,
+the merge's swapped, and P0 from vl alone -- each change all 36 lines
+of `vecops`, every width, group and vxrm.
+
+**The compares into a mask in MVE** (`lower_vcmp_mve`): `VCMP` into
+P0 a register at a time -- EQ and NE, CS and HI unsigned, GE, LT, GT
+and LE signed, with a < b and a <= b unsigned as b > a and b >= a, the
+operands swapped, the scalar duplicated into Q1 once -- then P0 to the
+mask's bits: at 8 bits it is them (`VMRS`); at 16 and 32 a table of
+each lane's bit in Q3, summed by a `VADDV` under `VPST`, to which a
+lane P0 does not hold adds nothing. Each word of vd is kept as the DSP
+path keeps it (`vcmp_keep`). Five mutants on the N6 each change exactly
+their lines of `veccmp`: the unsigned operands not swapped all 11, the
+8-bit `VMRS` replaced by the sum the five e8 lines, the tables swapped
+the six at 16 and 32, `VPST` dropped the same six, and a register's
+bits one place off the seven groups with more than one register to a
+word.
+
+**What they are worth**: vecbench's `absdiff` kernel (bit 9, outside the
+default) -- two compares into v0, a masked `vrsub` and `vmerge` at e16
+-- 2,000 rounds, host cycles a guest instruction, the host's checksum
+`4c23a3fe` in each row:
+
+| | F746 | N6 |
+|---|---|---|
+| 4724944: the compares the helper's | 163.71 | 235.18 |
+| the compares the DSP path's (`EMU_IR_VCMP`) | **44.70** | 54.60 |
+| the masked operations and `vmerge` in MVE | | 35.07 |
+| the compares in MVE | | **26.78** |
+
+The default vecbench, which has neither, translates the same code: on
+the N6 at 4,000 rounds 14.85 to 14.75, on the F746 15.24 to 15.25.
+
+Not yet in MVE: the vector FP -- which MVE computes flushing subnormals
+to zero whatever FPSCR says (`vfmul` of 0x3F7FFFFF and 0x00800000 gave
+0 and UF), and which was at most 5.6% of vfbench even without the
+guard that would need ([TODO](../TODO.md)) -- and the masked widening
+and narrowing forms, which keep the DSP path.
 
 ## The guest pc, stored lazily
 

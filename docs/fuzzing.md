@@ -569,6 +569,17 @@ the vector lowerings checking the pool between words, and lowering the
 forms from and to bytes, the replay compares 25,153 of 25,294, none
 different: 74 past a table, 23 past the code buffer.
 
+**The vector compares** (`EMU_IR_VCMP`, 2026-12-12) are fuzz-ir's 24th
+kind, drawn on the byte 252 -- a single-precision vector operation's
+before, which none of the regressions is -- with vd where the IR lets
+it be: the mask register, a source's first register, or any register
+outside the groups. 300 s on the host, 608,424 runs, none different;
+`rv32-vec` 27,864 with the frontend's translator emitting them. The
+corpus grew to 26,195 inputs, 389 of them building a compare, and the
+replay on the F746 compares 26,048, none different: 80 past a table,
+23 past the code buffer. Replayed through those 389 alone, the 8-bit
+GE bit taken one place up differs in 50, and the mask ignored in 46.
+
 **What the corpus could not ask, written by hand** (2026-11-18): the
 Thumb-2 lowering's lazy guest pc was clean over 14,457 inputs, and two
 of its four mutants went unseen -- no input looped back into a block
