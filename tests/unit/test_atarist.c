@@ -1879,11 +1879,36 @@ static void test_geometry(void)
         uint32_t want_sides;
         uint32_t want_tracks;
     } k[] = {
-        {737280u, 9u, 2u, 9u, 2u, 80u},  {737280u, 0u, 0u, 9u, 2u, 80u},
-        {368640u, 0u, 0u, 9u, 1u, 80u},  {368640u, 9u, 1u, 9u, 1u, 80u},
-        {409600u, 0u, 0u, 10u, 1u, 80u}, {737280u, 7u, 2u, 9u, 2u, 80u},
-        {737280u, 9u, 3u, 9u, 2u, 80u},  {512u, 0u, 0u, 0u, 0u, 0u},
-        {737279u, 9u, 2u, 0u, 0u, 0u},   {368640u, 9u, 2u, 9u, 2u, 40u},
+        {737280u, 9u, 2u, 9u, 2u, 80u},
+        {737280u, 0u, 0u, 9u, 2u, 80u},
+        {368640u, 0u, 0u, 9u, 1u, 80u},
+        {368640u, 9u, 1u, 9u, 1u, 80u},
+        {409600u, 0u, 0u, 10u, 1u, 80u},
+        {737280u, 7u, 2u, 9u, 2u, 80u},
+        {737280u, 9u, 3u, 9u, 2u, 80u},
+        {512u, 0u, 0u, 0u, 0u, 0u},
+        {737279u, 9u, 2u, 0u, 0u, 0u},
+        {368640u, 9u, 2u, 9u, 2u, 40u},
+        /* by the size alone: more tracks, more sectors, and the higher
+         * densities, on two sides before one */
+        {819200u, 0u, 0u, 10u, 2u, 80u},
+        {901120u, 0u, 0u, 11u, 2u, 80u},
+        {1474560u, 0u, 0u, 18u, 2u, 80u},
+        {1638400u, 0u, 0u, 20u, 2u, 80u},
+        {1720320u, 0u, 0u, 21u, 2u, 80u},
+        {2949120u, 0u, 0u, 36u, 2u, 80u},
+        {718848u, 0u, 0u, 9u, 2u, 78u},
+        {792576u, 0u, 0u, 9u, 2u, 86u},
+        {801792u, 0u, 0u, 0u, 0u, 0u},
+        {184320u, 0u, 0u, 9u, 1u, 40u},
+        {552960u, 0u, 0u, 9u, 2u, 60u},
+        /* and what a boot sector may say */
+        {512u, 1u, 1u, 1u, 1u, 1u},
+        {44032u, 1u, 1u, 1u, 1u, 86u},
+        {44544u, 1u, 1u, 0u, 0u, 0u},
+        {49152u, 48u, 2u, 48u, 2u, 1u},
+        {50176u, 49u, 2u, 0u, 0u, 0u},
+        {92160u, 9u, 2u, 9u, 2u, 10u},
     };
 
     for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
@@ -1927,6 +1952,550 @@ static void test_no_disk(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* When it comes by                                                    */
+/* ------------------------------------------------------------------ */
+
+/* Nothing here happens but at an event's time, so a loop from one to the
+ * next has the cycle of anything. */
+#define UNTIL(what)                                                            \
+    do {                                                                       \
+        const uint64_t from_ = c->cycles;                                      \
+                                                                               \
+        while (!(what) && c->cycles < from_ + 20u * (uint64_t)TURN) {          \
+            at(c->deadline);                                                   \
+        }                                                                      \
+        CHECK(what);                                                           \
+    } while (0)
+
+#define NEAR(got, want, within)                                                \
+    do {                                                                       \
+        const uint64_t g_ = (got);                                             \
+        const uint64_t w_ = (want);                                            \
+                                                                               \
+        if (g_ + (within) < w_ || g_ > w_ + (within)) {                        \
+            CHECK_EQ64(g_, w_);                                                \
+        }                                                                      \
+    } while (0)
+
+static uint64_t bytes_of(uint32_t n, uint32_t turn)
+{
+    return (uint64_t)n * TURN / turn;
+}
+
+/* The front of an index pulse, as a program finds it: in the status after
+ * a type I command, or a forced interrupt with none going on. */
+static uint64_t index_pulse(void)
+{
+    const uint64_t t = c->cycles;
+
+    wr(DMA, 2u, 0x80u);
+    wr(FDC, 2u, 0xD0u);
+    wr(FDC, 2u, 0xD0u);
+    while ((rd(FDC, 2u) & 2u) != 0u && c->cycles < t + 2u * (uint64_t)TURN) {
+        later(4u);
+    }
+    while ((rd(FDC, 2u) & 2u) == 0u && c->cycles < t + 2u * (uint64_t)TURN) {
+        later(4u);
+    }
+    CHECK(c->cycles < t + 2u * (uint64_t)TURN);
+    return c->cycles;
+}
+
+static void start_command(uint32_t v, bool write)
+{
+    wr(DMA, 2u, write ? 0x180u : 0x80u);
+    wr(FDC, 2u, v);
+}
+
+/* Drive A with 20 tracks' sides of `spt` sectors, two to a track. */
+static void drive_of(uint32_t spt)
+{
+    drive(false);
+    g_disk[0][0x18] = (uint8_t)spt;
+    g_io.floppy[0].size = spt * 20u * 512u;
+    fresh(NULL);
+    wb(0xFF8001u, 5u);
+    wb(0xFF8800u, 14u);
+    wb(0xFF8802u, 0x05u);
+    (void)command(0x03u);
+}
+
+typedef struct {
+    uint32_t spt;
+    uint32_t turn; /* its bytes */
+    uint32_t gap; /* ... before the first sector's */
+    uint32_t zeros;
+    uint32_t each;
+} format_t;
+
+/* TOS's format, and what is left of the gaps with eleven to a track; and
+ * both on a disk that goes by at twice and at four times the rate. */
+static const format_t k_format[] = {
+    {9u, 6250u, 60u, 12u, 614u},  {10u, 6250u, 60u, 12u, 614u},
+    {11u, 6250u, 10u, 3u, 566u},  {18u, 12500u, 60u, 12u, 614u},
+    {21u, 12500u, 10u, 3u, 566u}, {36u, 25000u, 60u, 12u, 614u},
+};
+
+static void test_when(void)
+{
+    for (uint32_t i = 0u; i < sizeof(k_format) / sizeof(k_format[0]); i++) {
+        const format_t *const k = &k_format[i];
+        const uint32_t n[3] = {1u, 2u, k->spt};
+
+        drive_of(k->spt);
+        CHECK_EQ(s->fdc.drive[0].tracks, 10u);
+        for (uint32_t j = 0u; j < 3u; j++) {
+            /* the zeros, A1 A1 A1 FE, the ID and its CRC; a gap of 22,
+             * twelve zeros, A1 A1 A1 FB; and the first sixteen */
+            const uint32_t id = k->gap + k->zeros + 4u + k->each * (n[j] - 1u);
+            uint64_t t;
+
+            dma(0x10000u, 1u, false);
+            set(2u, n[j]);
+            t = index_pulse() +
+                bytes_of(id + 6u + 22u + 12u + 4u + 16u, k->turn);
+            start_command(0x80u, false);
+            UNTIL(dma_address() == 0x10010u);
+            NEAR(c->cycles, t, 12u);
+            UNTIL(done());
+            if (k->turn == 6250u) {
+                NEAR(c->cycles, t + bytes_of(512u - 16u + 2u, k->turn), 50u);
+            }
+            CHECK_EQ(
+                memcmp(&g_ram[0x10000u], &g_disk[0][(n[j] - 1u) * 512u], 512u),
+                0);
+        }
+    }
+
+    /* The head settles for 30 ms, where that is asked for: the third
+     * sector's ID a little after, and a little before. */
+    drive(false);
+    (void)command(0x03u);
+    for (uint32_t i = 0u; i < 2u; i++) {
+        const uint32_t third = 76u + 2u * 614u;
+        const uint64_t settled = TURN + bytes_of(third, 6250u) +
+                                 ((i == 0u) ? 0u : 2u * ST_US(300u)) -
+                                 ST_US(300u);
+        uint64_t t;
+
+        dma(0x10000u, 1u, false);
+        set(2u, 3u);
+        t = index_pulse();
+        at(t + settled - ST_MS(30u) - ST_US(20u));
+        start_command(0x84u, false);
+        UNTIL(dma_address() == 0x10010u);
+        NEAR(c->cycles,
+             t + (1u + i) * (uint64_t)TURN + bytes_of(third + 60u, 6250u), 12u);
+        UNTIL(done());
+
+        /* and after a seek, before the ID that verifies it */
+        t = index_pulse();
+        set(3u, 0u);
+        at(t + settled - ST_MS(30u) - ST_US(120u));
+        start_command(0x17u, false);
+        UNTIL(done());
+        NEAR(c->cycles, t + TURN + bytes_of(third + 614u * i + 6u, 6250u), 12u);
+        CHECK_EQ(rd(FDC, 2u) & 0x1Cu, 0x04u);
+
+        t = index_pulse();
+        at(t + settled - ST_US(20u));
+        start_command(0xC0u, false);
+        UNTIL(done());
+        NEAR(c->cycles, t + TURN + bytes_of(third + 614u * i + 6u, 6250u), 12u);
+    }
+}
+
+/* A turn of a track, whole, held against one laid out here. */
+static uint8_t g_want[12800];
+
+static uint32_t fill(uint32_t to, uint32_t v, uint32_t n)
+{
+    CHECK(to + n <= sizeof(g_want));
+    memset(&g_want[to], (int)v, n);
+    return to + n;
+}
+
+static uint32_t copy(uint32_t to, const uint8_t *v, uint32_t n)
+{
+    CHECK(to + n <= sizeof(g_want));
+    memcpy(&g_want[to], v, n);
+    return to + n;
+}
+
+/* The CRC of what is in it from `from`, marks and all, `flip`ped. */
+static uint32_t add_crc(uint32_t from, uint32_t to, uint32_t flip)
+{
+    uint32_t v = 0xFFFFu;
+
+    for (uint32_t i = from; i < to; i++) {
+        v = ((v >> 8) | (v << 8)) & 0xFFFFu;
+        v ^= g_want[i];
+        v ^= (v & 0xFFu) >> 4;
+        v ^= (v << 12) & 0xFFFFu;
+        v ^= (v & 0xFFu) << 5;
+    }
+    v ^= flip;
+    to = fill(to, v >> 8, 1u);
+    return fill(to, v & 0xFFu, 1u);
+}
+
+/* From the zeros before its ID; `id` with its CRC, or NULL to make one. */
+static uint32_t lay_id(uint32_t to, uint32_t zeros, const uint8_t *id,
+                       uint32_t given)
+{
+    uint32_t from;
+
+    to = fill(to, 0u, zeros);
+    from = to;
+    to = fill(to, 0xA1u, 3u);
+    to = fill(to, 0xFEu, 1u);
+    to = copy(to, id, given);
+    return (given == 4u) ? add_crc(from, to, 0u) : to;
+}
+
+static uint32_t lay_data(uint32_t to, uint32_t mark, const uint8_t *v,
+                         uint32_t n, uint32_t flip)
+{
+    uint32_t from;
+
+    to = fill(to, 0x4Eu, 22u);
+    to = fill(to, 0u, 12u);
+    from = to;
+    to = fill(to, 0xA1u, 3u);
+    to = fill(to, mark, 1u);
+    to = copy(to, v, n);
+    return add_crc(from, to, flip);
+}
+
+static uint32_t track_wrong(uint32_t bytes)
+{
+    uint32_t wrong = 0u;
+
+    for (uint32_t i = 0u; i < bytes / 16u * 16u; i++) {
+        wrong += g_ram[0x10000u + i] != g_want[i];
+    }
+    return wrong;
+}
+
+static void test_track_layout(void)
+{
+    for (uint32_t i = 0u; i < 5u; i++) { /* the last's is past what is kept */
+        const format_t *const k = &k_format[i];
+        const uint32_t blocks = (k->turn + 15u) / 16u;
+        uint64_t t;
+
+        drive_of(k->spt);
+        wb(0xFF8802u, 0x04u);
+        set(3u, 3u);
+        (void)command(0x13u);
+        (void)fill(0u, 0x4Eu, sizeof(g_want));
+        for (uint32_t n = 0u; n < k->spt; n++) {
+            const uint8_t id[4] = {3u, 1u, (uint8_t)(n + 1u), 2u};
+            const uint32_t to = lay_id(k->gap + n * k->each, k->zeros, id, 4u);
+
+            (void)lay_data(to, 0xFBu, &g_disk[0][(7u * k->spt + n) * 512u],
+                           512u, 0u);
+        }
+        dma(0x10000u, 25u, false);
+        t = index_pulse() + TURN;
+        start_command(0xE0u, false);
+        UNTIL(done());
+        NEAR(c->cycles, t + blocks * ((uint64_t)TURN * 16u / k->turn), 12u);
+        CHECK_EQ(rd(FDC, 2u) & 0x7Fu, 0u);
+        CHECK_EQ(dma_address() - 0x10000u, k->turn / 16u * 16u);
+        CHECK_EQ(track_wrong(k->turn), 0u);
+    }
+}
+
+/* What a format sends for one sector, from 0x10000 + `to`. */
+static uint32_t send_sector(uint32_t to, uint32_t track, uint32_t side,
+                            uint32_t sector, uint32_t v)
+{
+    uint8_t *const q = &g_ram[0x10000u + to];
+
+    memset(q, 0x4E, 614u);
+    memset(q, 0x00, 12u);
+    memset(q + 12, 0xF5, 3u);
+    q[15] = 0xFEu;
+    q[16] = (uint8_t)track;
+    q[17] = (uint8_t)side;
+    q[18] = (uint8_t)sector;
+    q[19] = 2u;
+    q[20] = 0xF7u;
+    memset(q + 43, 0x00, 12u);
+    memset(q + 55, 0xF5, 3u);
+    q[58] = 0xFBu;
+    memset(q + 59, (int)v, 512u);
+    q[571] = 0xF7u;
+    return to + 614u;
+}
+
+/* How many of the disk's bytes a format changed that it should not have:
+ * `sectors` has a bit for each of track 0, side 0's that should be. */
+static uint32_t format_wrong(uint32_t sectors)
+{
+    uint32_t wrong = 0u;
+
+    for (uint32_t i = 0u; i < 20u * 512u; i++) {
+        const uint32_t n = i / 512u;
+        const uint32_t was = (i == 0x18u)                 ? 9u
+                             : (i == 0x1Au)               ? 2u
+                             : (i == 0x19u || i == 0x1Bu) ? 0u
+                                                          : disk_byte(i);
+
+        wrong +=
+            g_disk[0][i] != (((sectors >> n & 1u) != 0u) ? 0xA0u + n : was);
+    }
+    return wrong;
+}
+
+static void test_format(void)
+{
+    uint8_t *const p = &g_ram[0x10000u];
+    uint32_t to = 60u;
+    uint64_t t;
+
+    /* A tenth sector on a disk whose file has nine, and one of another
+     * track: this disk has nowhere to keep either. */
+    drive(false);
+    (void)command(0x03u);
+    memset(p, 0x4E, 0x3000u);
+    for (uint32_t n = 0u; n < 10u; n++) {
+        to = send_sector(to, (n == 4u) ? 1u : 0u, 0u, n + 1u, 0xA0u + n);
+    }
+    dma(0x10000u, 13u, true);
+    (void)command_dma(0xF0u, true);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0u);
+    CHECK_EQ(format_wrong(0x1EFu), 0u);
+
+    /* A mark that no address follows, and data that none came before. */
+    drive(false);
+    (void)command(0x03u);
+    (void)send_sector(60u, 0u, 0u, 3u, 0xA2u);
+    p[60u + 14u] = 0x4Eu; /* F5 F5 4E FE: the FE is a byte like another */
+    dma(0x10000u, 13u, true);
+    (void)command_dma(0xF0u, true);
+    CHECK_EQ(format_wrong(0u), 0u);
+
+    /* Less than a turn sent: the rest is zeros, and it says so. */
+    memset(p, 0x4E, 0x3000u);
+    to = 60u;
+    for (uint32_t n = 0u; n < 9u; n++) {
+        to = send_sector(to, 0u, 0u, n + 1u, 0xA0u + n);
+    }
+    dma(0x10000u, 12u, true);
+    (void)command_dma(0xF0u, true);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0x04u);
+    CHECK_EQ(format_wrong(0x1FFu), 0u);
+
+    /* And nothing: over with the first bytes that do not come. */
+    drive(false);
+    (void)command(0x03u);
+    dma(0x10000u, 1u, true);
+    wr(FDC, 2u, 0u);
+    t = index_pulse() + TURN;
+    dma(0x10000u, 0u, true);
+    start_command(0xF0u, true);
+    UNTIL(done());
+    NEAR(c->cycles, t + bytes_of(16u, 6250u), 12u);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0x04u);
+    CHECK_EQ(format_wrong(0u), 0u);
+}
+
+/* The motor, the head and what stops them. */
+static void test_drive(void)
+{
+    uint64_t t;
+    uint32_t seen = 0u;
+
+    drive(false);
+    set(0u, 0x03u);
+    later(ST_MS(500u)); /* on, and not yet at speed */
+    CHECK_EQ(reg(0u) & 0xA1u, 0x81u);
+    UNTIL(done());
+    CHECK_EQ(reg(0u) & 0xA1u, 0xA0u);
+
+    set(3u, 0u);
+    t = c->cycles;
+    start_command(0x13u, false); /* to where it is: no step */
+    UNTIL(done());
+    NEAR(c->cycles, t + ST_US(120u), 1u);
+    /* Ten turns more, to the cycle. */
+    t = c->cycles + 10u * (uint64_t)TURN;
+    at(t - 1u);
+    CHECK_EQ(rd(FDC, 2u) & 0x80u, 0x80u);
+    at(t);
+    CHECK_EQ(rd(FDC, 2u) & 0x80u, 0u);
+    for (uint32_t i = 0u; i < 100u; i++) {
+        later(TURN / 100u);
+        seen |= rd(FDC, 2u);
+    }
+    CHECK_EQ(seen, 0x04u); /* no index pulse from a disk that is still */
+    wr(FDC, 2u, 0xD4u); /* nor an interrupt at one */
+    later(2u * (uint64_t)TURN);
+    CHECK_EQ(done(), false);
+
+    /* A pulse is 4 ms, and the interrupt at one is at its front. */
+    (void)command(0x03u);
+    t = index_pulse();
+    while ((rd(FDC, 2u) & 2u) != 0u) {
+        later(4u);
+    }
+    NEAR(c->cycles, t + ST_MS(4u), 8u);
+    wr(FDC, 2u, 0xD4u);
+    for (uint32_t i = 1u; i <= 3u; i++) {
+        UNTIL(done());
+        NEAR(c->cycles, t + i * (uint64_t)TURN, 8u);
+        (void)rd(FDC, 2u);
+        CHECK_EQ(done(), false);
+    }
+
+    /* Stopped while it looks for a sector: that command's status, which
+     * has no track 0 in it; and once more, a type I's, which has. */
+    dma(0x10000u, 1u, false);
+    set(2u, 77u);
+    start_command(0x80u, false);
+    later(ST_MS(5u));
+    wr(FDC, 2u, 0xD0u);
+    t = c->cycles + 10u * (uint64_t)TURN;
+    CHECK_EQ(rd(FDC, 2u) & 0xFDu, 0x80u);
+    wr(FDC, 2u, 0xD0u);
+    CHECK_EQ(rd(FDC, 2u) & 0xFDu, 0xA4u);
+    at(t - 1u);
+    CHECK_EQ(rd(FDC, 2u) & 0x80u, 0x80u);
+    at(t);
+    CHECK_EQ(rd(FDC, 2u) & 0x80u, 0u);
+
+    /* A step goes the way the last one went, or the last seek -- if it
+     * went anywhere. */
+    (void)command(0x03u);
+    s->fdc.drive[0].head = 10u;
+    set(1u, 10u);
+    set(3u, 12u);
+    (void)command(0x13u);
+    t = c->cycles;
+    start_command(0x33u, false);
+    UNTIL(done());
+    NEAR(c->cycles, t + ST_MS(3u) + ST_US(120u), 1u);
+    CHECK_EQ(s->fdc.drive[0].head, 13u);
+    set(3u, 5u);
+    (void)command(0x13u);
+    (void)command(0x33u);
+    CHECK_EQ(s->fdc.drive[0].head, 4u);
+    set(3u, 4u);
+    (void)command(0x13u);
+    (void)command(0x33u);
+    CHECK_EQ(s->fdc.drive[0].head, 3u);
+    CHECK_EQ(reg(1u) & 0xFFu, 3u);
+
+    /* It stops at both ends. */
+    for (uint32_t i = 0u; i < 5u; i++) {
+        (void)command(0x63u);
+        CHECK_EQ(s->fdc.drive[0].head, (i < 3u) ? 2u - i : 0u);
+    }
+    s->fdc.drive[0].head = 83u;
+    for (uint32_t i = 0u; i < 4u; i++) {
+        (void)command(0x43u);
+        CHECK_EQ(s->fdc.drive[0].head, (i < 2u) ? 84u + i : 85u);
+    }
+    wb(0xFF8802u, 0x07u); /* no drive: 255 steps for a track 0 */
+    t = c->cycles;
+    start_command(0x03u, false);
+    UNTIL(done());
+    NEAR(c->cycles, t + ST_MS(3u * 255u) + ST_US(120u), 1u);
+    dma(0x10000u, 1u, false);
+    set(2u, 1u);
+    (void)command_dma(0x80u, false);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0x10u);
+
+    /* Reset, in the middle of a sector: stopped, and nothing asked for. */
+    drive(false);
+    (void)command(0x03u);
+    memset(&g_ram[0x10000u], 0, 0x400u);
+    dma(0x10000u, 1u, false);
+    set(2u, 1u);
+    start_command(0x80u, false);
+    UNTIL(dma_address() == 0x10100u);
+    c->reset_out(c->reset_ctx);
+    wb(0xFF8001u, 5u);
+    wb(0xFF8800u, 14u);
+    wb(0xFF8802u, 0x05u);
+    CHECK_EQ(done(), false);
+    CHECK_EQ(reg(0u) & 0xFFu, 0x04u);
+    later(2u * (uint64_t)TURN);
+    CHECK_EQ(done(), false);
+    CHECK_EQ(dma_address(), 0x10100u);
+    CHECK_EQ(g_ram[0x10100u], 0u);
+    set(1u, 55u);
+    set(2u, 66u);
+    set(3u, 77u);
+    drive(false); /* and switched on it knows nothing */
+    CHECK_EQ(reg(1u) | reg(2u) | reg(3u), 0u);
+    CHECK_EQ(dma_address(), 0u);
+}
+
+/* The DMA chip pointed the wrong way, or nowhere. */
+static void test_dma(void)
+{
+    drive(false);
+    (void)command(0x03u);
+    memset(&g_ram[0x10000u], 0x55, 0x400u);
+
+    CHECK_EQ(rb(FDC), 0u); /* the high halves */
+    CHECK_EQ(rb(DMA), 0u);
+    CHECK_EQ(rb(0xFF8608u), 0xFFu);
+    CHECK_EQ(rb(0xFF860Au), 0xFFu);
+    CHECK_EQ(rb(0xFF860Cu), 0xFFu);
+    dma(0x10000u, 3u, false);
+    CHECK_EQ(rd(DMA, 2u), 3u);
+    wr(DMA, 2u, 0x190u); /* turned round, it has forgotten its count */
+    CHECK_EQ(rd(DMA, 2u), 1u);
+
+    dma(0x10000u, 1u, false); /* off: the disk's bytes go nowhere */
+    set(2u, 1u);
+    wr(DMA, 2u, 0xC0u);
+    wr(FDC, 2u, 0x80u);
+    UNTIL(done());
+    CHECK_EQ(rd(FDC, 2u) & 0x7Fu, 0x04u);
+    CHECK_EQ(dma_address(), 0x10000u);
+    CHECK_EQ(g_ram[0x10000u], 0x55u);
+
+    dma(0x10000u, 1u, false); /* to memory, and a sector to be written */
+    set(2u, 3u);
+    start_command(0xA0u, false);
+    UNTIL(done());
+    CHECK_EQ(rd(FDC, 2u) & 0x7Fu, 0x04u);
+    CHECK_EQ(dma_address(), 0x10000u);
+    CHECK_EQ(format_wrong(0u), 0u);
+
+    dma(0xFFF00u, 1u, true); /* from the end of memory: then it is ones */
+    memset(&g_ram[0xFFF00u], 0xA2, 0x100u);
+    memset(&g_ram[0x100000u], 0xA2, 0x100u);
+    wr(DMA, 2u, 0x184u);
+    wr(FDC, 2u, 3u);
+    start_command(0xA0u, true);
+    UNTIL(done());
+    CHECK_EQ(rd(FDC, 2u) & 0x7Fu, 0u);
+    CHECK_EQ(g_disk[0][2u * 512u + 255u], 0xA2u);
+    CHECK_EQ(g_disk[0][2u * 512u + 256u], 0xFFu);
+    CHECK_EQ(g_disk[0][2u * 512u + 511u], 0xFFu);
+
+    /* An ID off track 0, and its track in the sector register. */
+    drive(false);
+    (void)command(0x03u);
+    wb(0xFF8802u, 0x04u);
+    set(3u, 5u);
+    (void)command(0x13u);
+    dma(0x10000u, 1u, false);
+    for (uint32_t i = 0u; i < 3u; i++) {
+        (void)command_dma(0xC0u, false);
+    }
+    CHECK_EQ(g_ram[0x10000u], 5u);
+    CHECK_EQ(g_ram[0x10001u], 1u);
+    CHECK_EQ(reg(2u) & 0xFFu, 5u);
+}
+
+/* ------------------------------------------------------------------ */
 /* A disk as it was read: .STX                                         */
 /* ------------------------------------------------------------------ */
 
@@ -1934,7 +2503,7 @@ static void test_no_disk(void)
  * Written here from the format's description, a field at a time, and read
  * by the controller: three tracks of it.
  */
-static uint8_t g_stx[32768];
+static uint8_t g_stx[131072];
 static uint32_t g_stx_end;
 
 static void le(uint32_t at_byte, uint32_t v, uint32_t n)
@@ -1963,6 +2532,17 @@ static uint8_t fuzzy_mask(uint32_t n, uint32_t i)
 }
 
 #define STX_IMAGE 6240u
+#define STX_ALONE 6001u
+
+/* How a track's record is: with an image of it, that says where its first
+ * sync is or that does not, or with its timing left out. */
+enum { NO_IMAGE, IMAGE, IMAGE_ALONE, NO_TIMING };
+
+/* The ticks of block b of a track's nth sector, where it is uneven. */
+static uint32_t uneven_ticks(uint32_t n, uint32_t b)
+{
+    return (n == 0u) ? ((b < 8u) ? 200u : 100u) : 250u + 9u * n + b * 5u % 16u;
+}
 
 static uint8_t image_byte(uint32_t i)
 {
@@ -1970,7 +2550,7 @@ static uint8_t image_byte(uint32_t i)
 }
 
 static void stx_track(uint8_t track, const stx_sector_t *t, uint32_t n,
-                      bool image)
+                      uint32_t how, uint32_t turn)
 {
     const uint32_t start = g_stx_end;
     const uint32_t about = start + 16u;
@@ -1989,7 +2569,14 @@ static void stx_track(uint8_t track, const stx_sector_t *t, uint32_t n,
         uneven = uneven || (t[i].flags & 1u) != 0u;
     }
     data = at_byte;
-    if (image) {
+    if (how == IMAGE_ALONE) {
+        le(at_byte, STX_ALONE, 2u);
+        at_byte += 2u;
+        for (uint32_t i = 0u; i < STX_ALONE; i++) {
+            g_stx[at_byte++] = image_byte(i);
+        }
+    }
+    if (how == IMAGE) {
         le(at_byte, 0x20u, 2u); /* a sync's place, and how long it is */
         le(at_byte + 2u, STX_IMAGE, 2u);
         at_byte += 4u;
@@ -2000,7 +2587,8 @@ static void stx_track(uint8_t track, const stx_sector_t *t, uint32_t n,
     for (uint32_t i = 0u; i < n; i++) {
         const uint32_t d = about + 16u * i;
 
-        le(d, at_byte - data, 4u);
+        le(d, (how == IMAGE_ALONE) ? 2u + t[i].bits / 8u + 44u : at_byte - data,
+           4u);
         le(d + 4u, t[i].bits, 2u);
         le(d + 6u, t[i].us, 2u);
         g_stx[d + 8u] = t[i].track;
@@ -2011,25 +2599,37 @@ static void stx_track(uint8_t track, const stx_sector_t *t, uint32_t n,
         g_stx[d + 13u] = (uint8_t)i;
         g_stx[d + 14u] = t[i].flags;
         g_stx[d + 15u] = 0u;
-        for (uint32_t b = 0u;
-             b < (128u << t[i].size) && (t[i].flags & 0x10u) == 0u; b++) {
+        for (uint32_t b = 0u; b < (128u << t[i].size) &&
+                              (t[i].flags & 0x10u) == 0u && how != IMAGE_ALONE;
+             b++) {
             g_stx[at_byte++] = stx_byte(i, b);
         }
     }
-    if (uneven && g_stx[11] == 2u) {
-        le(at_byte, 5u, 2u);
-        le(at_byte + 2u, 4u + 64u, 2u);
+    at_byte += (at_byte - data) & 1u;
+    if (uneven && g_stx[11] == 2u && how != NO_TIMING) {
+        const uint32_t head = at_byte;
+
         at_byte += 4u;
-        for (uint32_t i = 0u; i < 32u; i++) { /* the other way round, these */
-            g_stx[at_byte++] = 0u;
-            g_stx[at_byte++] = (i < 8u) ? 200u : 100u;
+        for (uint32_t i = 0u; i < n; i++) {
+            for (uint32_t b = 0u;
+                 b < (8u << t[i].size) && (t[i].flags & 1u) != 0u; b++) {
+                /* the other way round, these */
+                g_stx[at_byte++] = (uint8_t)(uneven_ticks(i, b) >> 8);
+                g_stx[at_byte++] = (uint8_t)uneven_ticks(i, b);
+            }
         }
+        le(head, 5u, 2u);
+        le(head + 2u, at_byte - head, 2u);
     }
     le(start, at_byte - start, 4u);
     le(start + 4u, fuzzy, 4u);
     le(start + 8u, n, 2u);
-    le(start + 10u, 0x21u | (image ? 0xC0u : 0u), 2u);
-    le(start + 12u, 6250u, 2u);
+    le(start + 10u,
+       0x21u | ((how == IMAGE)         ? 0xC0u
+                : (how == IMAGE_ALONE) ? 0x40u
+                                       : 0u),
+       2u);
+    le(start + 12u, turn, 2u);
     g_stx[start + 14u] = track;
     g_stx[start + 15u] = 0u;
     g_stx_end = at_byte;
@@ -2058,7 +2658,8 @@ static void stx_file(uint8_t revision)
     le(6u, 0xCCu, 2u);
     g_stx[11] = revision;
     g_stx_end = 16u;
-    stx_track(0x00u, k_first, sizeof(k_first) / sizeof(k_first[0]), true);
+    stx_track(0x00u, k_first, sizeof(k_first) / sizeof(k_first[0]), IMAGE,
+              6250u);
     /* one with nothing to say of its sectors: only their bytes */
     le(g_stx_end, 16u + 3u * 512u, 4u);
     le(g_stx_end + 8u, 3u, 2u);
@@ -2069,7 +2670,7 @@ static void stx_file(uint8_t revision)
     }
     g_stx_end += 16u + 3u * 512u;
     g_stx[10]++;
-    stx_track(0x02u, k_uneven, 1u, false);
+    stx_track(0x02u, k_uneven, 1u, NO_IMAGE, 6250u);
 }
 
 static void stx_drive(uint32_t size)
@@ -2275,6 +2876,210 @@ static void test_stx(void)
 }
 
 /*
+ * More of the format: tracks of other lengths, several sectors of uneven
+ * speed and of several sizes, an image without its sync's place that the
+ * sector is part of, and records that say nothing or lie past the last
+ * track; and each sector's bytes at the time the file gives them.
+ */
+static const stx_sector_t k_mixed[] = {
+    {0u, 0u, 1u, 2u, 80u, 0u, 0x00u}, /* right behind the index */
+    {0u, 0u, 2u, 2u, 8000u, 0u, 0x81u},
+    {0u, 0u, 3u, 3u, 14000u, 0u, 0x01u}, /* 1,024 bytes */
+    {0u, 0u, 4u, 2u, 24000u, 0u, 0x81u},
+    {0u, 0u, 5u, 1u, 30000u, 0u, 0x28u}, /* deleted, its CRC wrong */
+    {0u, 0u, 6u, 2u, 36000u, 0u, 0x10u}, /* an ID alone */
+};
+#define MIXED (sizeof(k_mixed) / sizeof(k_mixed[0]))
+
+static const stx_sector_t k_inside[] = {{1u, 0u, 1u, 2u, 16000u, 0u, 0x01u}};
+static const stx_sector_t k_short[] = {{2u, 0u, 1u, 2u, 16000u, 0u, 0u}};
+static const stx_sector_t k_least[] = {{4u, 0u, 1u, 2u, 16000u, 0u, 0u}};
+static const stx_sector_t k_untimed[] = {{6u, 0u, 1u, 2u, 16000u, 0u, 1u}};
+static const stx_sector_t k_empty[] = {{5u, 0u, 1u, 2u, 16000u, 0u, 0x10u}};
+
+static void stx_mixed(void)
+{
+    memset(g_stx, 0, sizeof(g_stx));
+    memcpy(g_stx, "RSY", 4u);
+    le(4u, 3u, 2u);
+    g_stx[11] = 2u;
+    /* a track no drive reaches, and long; and one with nothing at all */
+    le(16u, 70000u, 4u);
+    le(16u + 8u, 1u, 2u);
+    g_stx[16u + 14u] = 0x56u;
+    le(70016u, 16u, 4u);
+    g_stx[70016u + 14u] = 3u;
+    g_stx[10] = 2u;
+    g_stx_end = 70032u;
+    stx_track(0u, k_mixed, MIXED, NO_IMAGE, 6000u);
+    stx_track(1u, k_inside, 1u, IMAGE_ALONE, 6250u);
+    stx_track(2u, k_short, 1u, NO_IMAGE, 3999u); /* not a length */
+    stx_track(4u, k_least, 1u, NO_IMAGE, 4000u);
+    stx_track(6u, k_untimed, 1u, NO_TIMING, 6250u);
+    stx_track(5u, k_empty, 1u, NO_IMAGE, 6250u); /* the last in the file */
+}
+
+static void to_track(uint32_t track)
+{
+    set(3u, track);
+    (void)command(0x13u);
+}
+
+/* The one sector of a track, from its ID's place in the turn: where that
+ * is, and how long each sixteen bytes take, in ticks of 4 us. */
+static void one_sector(uint32_t sector, uint64_t id, uint32_t turn,
+                       uint32_t blocks, uint32_t (*ticks)(uint32_t, uint32_t),
+                       uint32_t which)
+{
+    uint64_t t;
+
+    dma(0x10000u, 2u, false);
+    set(2u, sector);
+    t = index_pulse() + id + bytes_of(44u, turn);
+    start_command(0x80u, false);
+    for (uint32_t b = 0u; b < blocks; b++) {
+        t +=
+            (ticks != NULL) ? ST_US(4u * ticks(which, b)) : bytes_of(16u, turn);
+        UNTIL(dma_address() == 0x10010u + 16u * b);
+        NEAR(c->cycles, t, 12u + b);
+    }
+    UNTIL(done());
+}
+
+static uint32_t quarters(uint32_t which, uint32_t b)
+{
+    static const uint8_t k[4] = {127u, 133u, 121u, 127u};
+
+    (void)which;
+    return k[b / 8u];
+}
+
+static uint32_t eighths(uint32_t which, uint32_t b)
+{
+    return uneven_ticks(which, b);
+}
+
+static void test_stx_mixed(void)
+{
+    uint32_t wrong = 0u;
+    uint32_t to;
+
+    stx_mixed();
+    stx_drive(g_stx_end);
+    (void)command(0x03u);
+    for (uint32_t i = 0u; i < 5u; i++) {
+        const stx_sector_t *const k = &k_mixed[i];
+
+        memset(&g_ram[0x10000u], 0, 0x400u);
+        one_sector(k->number, bytes_of(k->bits / 8u, 6000u), 6000u,
+                   8u << k->size, (k->flags & 1u) != 0u ? eighths : NULL, i);
+        wrong = 0u;
+        for (uint32_t b = 0u; b < 128u << k->size; b++) {
+            wrong +=
+                ((g_ram[0x10000u + b] ^ stx_byte(i, b)) &
+                 ((k->flags & 0x80u) != 0u ? fuzzy_mask(i, b) : 0xFFu)) != 0u;
+        }
+        CHECK_EQ(wrong, 0u);
+        CHECK_EQ(reg(0u) & 0x7Fu, k->flags & 0x28u);
+    }
+
+    /* The track, which the file does not have: from its sectors. */
+    (void)fill(0u, 0x4Eu, sizeof(g_want));
+    for (uint32_t i = 0u; i < MIXED; i++) {
+        const stx_sector_t *const k = &k_mixed[i];
+        const uint8_t id[6] = {0u, 0u, k->number, k->size, 0xC5u, (uint8_t)i};
+        const uint32_t start = k->bits / 8u; /* of the ID, past its marks */
+        uint8_t data[1024];
+
+        for (uint32_t b = 0u; b < sizeof(data); b++) {
+            data[b] = stx_byte(i, b);
+        }
+        to = lay_id((start > 16u) ? start - 16u : 0u, 12u, id, 6u);
+        if ((k->flags & 0x10u) == 0u) {
+            (void)lay_data(to, (k->flags & 0x20u) != 0u ? 0xF8u : 0xFBu, data,
+                           128u << k->size,
+                           (k->flags & 0x08u) != 0u ? 0xFFFFu : 0u);
+        }
+    }
+    dma(0x10000u, 13u, false);
+    (void)command_dma(0xE0u, false);
+    CHECK_EQ(dma_address() - 0x10000u, 6000u);
+    CHECK_EQ(track_wrong(6000u), 0u);
+
+    to_track(1u); /* in the image, and timed all the same */
+    one_sector(1u, bytes_of(2000u, 6250u), 6250u, 32u, eighths, 0u);
+    wrong = 0u;
+    for (uint32_t b = 0u; b < 512u; b++) {
+        wrong += g_ram[0x10000u + b] != image_byte(2044u + b);
+    }
+    CHECK_EQ(wrong, 0u);
+    dma(0x10000u, 13u, false);
+    (void)command_dma(0xE0u, false);
+    CHECK_EQ(dma_address() - 0x10000u, 6000u); /* of 6001 */
+    wrong = 0u;
+    for (uint32_t b = 0u; b < 6000u; b++) {
+        wrong += g_ram[0x10000u + b] != image_byte(b);
+    }
+    CHECK_EQ(wrong, 0u);
+
+    to_track(2u);
+    one_sector(1u, bytes_of(2000u, 6250u), 6250u, 32u, NULL, 0u);
+    CHECK_EQ(stx_wrong(0x10000u, 0u, 512u), 0u);
+    to_track(4u);
+    one_sector(1u, bytes_of(2000u, 4000u), 4000u, 32u, NULL, 0u);
+    to_track(6u);
+    one_sector(1u, bytes_of(2000u, 6250u), 6250u, 32u, quarters, 0u);
+
+    to_track(3u); /* a record of nothing */
+    CHECK_EQ(read_one(1u), 0x10u);
+    dma(0x10000u, 1u, false);
+    (void)command_dma(0xC0u, false);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0x10u);
+    to_track(5u); /* the file ends with this ID */
+    dma(0x10000u, 1u, false);
+    for (uint32_t i = 0u; i < 3u; i++) {
+        (void)command_dma(0xC0u, false);
+        CHECK_EQ(reg(0u) & 0x7Fu, 0u);
+    }
+    CHECK_EQ(g_ram[0x10000u], 5u);
+    CHECK_EQ(g_ram[0x10004u], 0xC5u);
+    to_track(0u);
+    wb(0xFF8802u, 0x04u); /* side 1 has no track, 86 being no track of it */
+    CHECK_EQ(read_one(1u), 0x10u);
+
+    /* More bytes than the DMA was told of, in the middle of a sector: what
+     * is written then is zeros. */
+    wb(0xFF8802u, 0x05u);
+    memset(&g_ram[0x11000u], 0xA7, 1024u);
+    dma(0x11000u, 1u, true);
+    wr(DMA, 2u, 0x184u);
+    wr(FDC, 2u, 3u);
+    (void)command_dma(0xA0u, true);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0x04u);
+    dma(0x10000u, 2u, false);
+    set(2u, 3u);
+    (void)command_dma(0x80u, false);
+    CHECK_EQ(g_ram[0x101FFu], 0xA7u);
+    CHECK_EQ(g_ram[0x10200u], 0u);
+    CHECK_EQ(g_ram[0x103FFu], 0u);
+
+    /* What is not one: too short to say, or of another version. */
+    stx_drive(16u);
+    CHECK_EQ(s->fdc.drive[0].pasti, true);
+    stx_drive(15u);
+    CHECK_EQ(s->fdc.drive[0].pasti, false);
+    g_stx[4] = 4u;
+    stx_drive(512u);
+    CHECK_EQ(s->fdc.drive[0].pasti, false);
+    drive(false);
+    g_disk[0][4] = 3u; /* a boot sector may have a 3 there */
+    g_disk[0][5] = 0u;
+    fresh(NULL);
+    CHECK_EQ(s->fdc.drive[0].pasti, false);
+    CHECK_EQ(s->fdc.drive[0].tracks, 80u);
+}
+
+/*
  * What a file says is where to look, and it may say anything: cut short at
  * every length, and with bytes changed at random, each asked for a sector,
  * the IDs and the track. The sanitizers are what fails here.
@@ -2372,10 +3177,25 @@ static void test_change_disk(void)
     while (s->video.frames < g_change_at + 1u) {
         later(1000u);
     }
+    CHECK_EQ(done(), false); /* it was doing nothing, and has nothing to say */
     (void)command(0x0Bu);
     CHECK_EQ(reg(0u) & 0x40u, 0x40u);
     later(ST_MS(1000u));
     CHECK_EQ(reg(0u) & 0x40u, 0u);
+
+    /* Taken out while its sectors are being read. */
+    dma(0x10000u, 9u, false);
+    set(2u, 1u);
+    (void)index_pulse();
+    start_command(0x90u, false);
+    g_change_at = s->video.frames + 3u;
+    while (s->video.frames < g_change_at) {
+        CHECK_EQ(done(), false);
+        later(1000u);
+    }
+    later(1000u);
+    CHECK_EQ(done(), true);
+    CHECK_EQ(rd(FDC, 2u) & 0x7Fu, 0x14u);
     g_io.new_disk = NULL;
     memset(g_io.floppy, 0, sizeof(g_io.floppy));
 }
@@ -2597,6 +3417,16 @@ static void test_envelopes(void)
             CHECK(got >= (int32_t)level - 1 && got <= (int32_t)level + 2);
         }
     }
+    /* Its shortest: a ramp is 32 ticks of 250 kHz, 0 the same as 1. */
+    psg(13u, 8u);
+    for (uint32_t p = 0u; p <= 4u; p++) {
+        const uint32_t want = 250664u / 32u / ((p != 0u) ? p : 1u);
+
+        psg(11u, p);
+        psg(12u, 0u);
+        listen(1000u);
+        CHECK(rises() + 10u >= want && rises() <= want + 10u);
+    }
     /* Written with what it already has, it begins again. */
     psg(13u, 13u);
     later(ST_MS(300u));
@@ -2637,6 +3467,40 @@ static void test_noise(void)
     }
     CHECK(n[0] > 1700u && n[0] < 2500u); /* a quarter of 8355 steps */
     CHECK(n[1] > n[0] * 9u / 20u && n[1] < n[0] * 11u / 20u);
+
+    /* Each channel's own switch lets it in. */
+    for (uint32_t i = 0u; i < 3u; i++) {
+        psg(7u, 0x3Fu & ~(8u << i));
+        for (uint32_t k = 0u; k < 3u; k++) {
+            for (uint32_t v = 0u; v < 3u; v++) {
+                psg(8u + v, (v == k) ? 15u : 0u);
+            }
+            listen(200u); /* what held the level before is forgotten */
+            listen(100u);
+            CHECK_EQ(rises() > 50u, i == k);
+        }
+    }
+
+    /* More than there is room for is given as it fills. */
+    listen(100u);
+    g_npcm = 0u;
+    c->cycles += ST_MS(60u); /* with no frame to ask for it */
+    st_psg_run(s);
+    CHECK_EQ(g_npcm, 2048u);
+    CHECK(s->psg.have > 800u && s->psg.have < 850u);
+
+    /* Nobody listening, or at no rate: nothing is made. */
+    for (uint32_t i = 0u; i < 2u; i++) {
+        g_io.audio = (i == 0u) ? NULL : audio;
+        g_io.audio_hz = (i == 0u) ? 48000u : 0u;
+        fresh(NULL);
+        g_npcm = 0u;
+        psg(8u, 15u);
+        later(ST_MS(50u));
+        st_psg_run(s);
+        CHECK_EQ(s->psg.have, 0u);
+        CHECK_EQ(g_npcm, 0u);
+    }
     g_io.audio = NULL;
     g_io.audio_hz = 0u;
 }
@@ -2652,6 +3516,11 @@ static void test_psg(void)
                                        0xFFu, 0x0Fu, 0xFFu, 0xFFu};
 
     fresh(NULL);
+    for (uint32_t i = 0u; i < 16u; i++) { /* the ports' pins are pulled up */
+        wb(0xFF8800u, i);
+        CHECK_EQ(rb(0xFF8800u), (i < 14u) ? 0u : 0xFFu);
+        CHECK_EQ(rb(0xFF8802u), 0xFFu); /* to write to, not to read */
+    }
     for (uint32_t i = 0u; i < 16u; i++) {
         wb(0xFF8800u, i);
         wb(0xFF8802u, 0xFFu);
@@ -2848,7 +3717,13 @@ void test_atarist(void)
     test_force_interrupt();
     test_geometry();
     test_no_disk();
+    test_when();
+    test_track_layout();
+    test_format();
+    test_drive();
+    test_dma();
     test_stx();
+    test_stx_mixed();
     test_stx_damaged();
     test_change_disk();
 

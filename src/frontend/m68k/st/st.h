@@ -212,7 +212,6 @@ typedef struct {
     uint32_t left; /* bytes, of the count's last one */
     uint8_t fifo[16];
     uint32_t held;
-    bool error;
 
     uint32_t reads; /* sectors, for the report */
     uint32_t writes;

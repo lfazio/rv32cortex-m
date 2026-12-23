@@ -170,14 +170,19 @@ static void measure(st_drive_t *d)
         d->tracks = all / (spt * sides);
         return;
     }
-    /* 80 tracks, or a few more, on two sides or on one; then 40, which no
-     * Atari drive wrote: 360 KB is one side of 80 */
-    for (uint32_t few = 78u; few >= 40u; few -= 38u) {
+    /* 80 tracks, on two sides or on one; then about as many, 21 sectors on
+     * 80 being also 20 on 84; then 40, which no Atari drive wrote: 360 KB
+     * is one side of 80 */
+    for (uint32_t pass = 0u; pass < 3u; pass++) {
+        static const uint8_t k_least[3] = {80u, 78u, 40u};
+        const uint32_t most = (pass == 0u) ? 80u : ST_TRACKS;
+
         for (sides = 2u; sides != 0u; sides--) {
             for (uint32_t i = 0u; i < sizeof(k_sectors); i++) {
                 spt = k_sectors[i];
-                if (all % (spt * sides) == 0u && all / (spt * sides) >= few &&
-                    all / (spt * sides) <= ST_TRACKS) {
+                if (all % (spt * sides) == 0u &&
+                    all / (spt * sides) >= k_least[pass] &&
+                    all / (spt * sides) <= most) {
                     d->sectors = spt;
                     d->sides = sides;
                     d->tracks = all / (spt * sides);
@@ -1107,14 +1112,15 @@ static void write_mode(st_t *s, uint32_t v)
         f->held = 0u;
         f->count = 0u;
         f->left = SECTOR;
-        f->error = false;
     }
     f->mode = (uint16_t)(v & 0x1FEu);
 }
 
+/* Bit 0 is that there was no error, and here the chip always gets the bus
+ * in time. */
 static uint8_t read_status_of_dma(const st_fdc_t *f)
 {
-    return (uint8_t)((f->error ? 0u : 1u) | ((f->count != 0u) ? 2u : 0u));
+    return (f->count != 0u) ? 3u : 1u;
 }
 
 bool st_fdc_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out)
