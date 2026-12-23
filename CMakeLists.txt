@@ -671,6 +671,14 @@ option(G4MH_ENABLE_DISASM "Build the G4MH disassembler" ON)
 option(ARMV7M_ENABLE_DISASM "Build the ARMv7-M disassembler" ON)
 option(PPC_ENABLE_DISASM "Build the e200z7 disassembler" ON)
 option(M68K_ENABLE_DISASM "Build the 68000 disassembler" ON)
+# The Atari ST round the 68000 (docs/frontend/atarist.md), as a frontend
+# of its own. Off on a board until one runs it.
+if(EMU_PLATFORM STREQUAL "host")
+    set(_atari_st_default ON)
+else()
+    set(_atari_st_default OFF)
+endif()
+option(M68K_ATARI_ST "The Atari ST as a frontend, atari-st" ${_atari_st_default})
 
 # e200z7 cores to model. The MPC5675K has two, and in its decoupled
 # parallel mode core 1 is held in reset until core 0 writes SSCM_DPMBOOT
@@ -1096,8 +1104,19 @@ if(EMU_GUEST_ARCH_M68K)
         src/frontend/m68k/mc68901.c
     )
 
+    if(M68K_ATARI_ST)
+        target_sources(emucore PRIVATE
+            src/frontend/m68k/st/st_fdc.c
+            src/frontend/m68k/st/st_ikbd.c
+            src/frontend/m68k/st/st_machine.c
+            src/frontend/m68k/st/st_psg.c
+            src/frontend/m68k/st/st_video.c
+        )
+    endif()
+
     target_compile_definitions(emucore PUBLIC
         M68K_ENABLE_DISASM=$<BOOL:${M68K_ENABLE_DISASM}>
+        M68K_ATARI_ST=$<BOOL:${M68K_ATARI_ST}>
     )
 endif()
 

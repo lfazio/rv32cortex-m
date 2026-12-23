@@ -1,0 +1,287 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * st.h - the Atari ST and STE, round the frontend's 68000.
+ *
+ * One structure for the machine and a file for each of its chips:
+ *
+ *   st_machine.c  the memory map, the I/O page, the clock and the
+ *                 frontend's operations
+ *   st_video.c    GLUE's counters, the MMU's address counter, the shifter
+ *   st_ikbd.c     the two 6850 ACIAs and the keyboard's processor
+ *   st_fdc.c      the DMA chip and the WD1772 floppy controller
+ *   st_psg.c      the YM2149's registers and the lines its port drives
+ *
+ * Written from Atari's "Engineering Hardware Specification of the ST
+ * Computer System" (7 January 1986), its STE developer notes, the
+ * "Intelligent Keyboard (ikbd) Protocol", and the chips' data sheets. What
+ * none of them says -- where in a line the picture starts -- is marked
+ * where it is used. docs/frontend/atarist.md has what is and is not
+ * modelled.
+ *
+ * **Time is the processor's**: m68k_cpu_t::cycles, at 8.021247 MHz. A
+ * device that will do something by itself says when, in st_at(); the core
+ * runs to the soonest of those and st_events() calls it. Everything else
+ * is worked out from the time when a register is touched.
+ */
+#ifndef ST_H
+#define ST_H
+
+#include "emu/emu_dev.h"
+#include "emu/emu_machine.h"
+
+#include "m68k/m68k_cpu.h"
+#include "m68k/mc68901.h"
+
+/* 32.084988 MHz, a PAL machine's crystal, by four. */
+#define ST_HZ 8021247u
+#define ST_MFP_HZ 2457600u
+#define ST_NEVER UINT64_MAX
+#define ST_US(us) ((uint64_t)(us) * (ST_HZ / 1000u) / 1000u)
+#define ST_MS(ms) ((uint64_t)(ms) * (ST_HZ / 1000u))
+
+/* What can happen by itself. */
+enum {
+    ST_EV_VIDEO, /* the next thing in a line                */
+    ST_EV_MFP,   /* a timer, or the serial port             */
+    ST_EV_KBD,   /* a byte of the keyboard's, either way    */
+    ST_EV_MIDI,
+    ST_EV_IKBD, /* the keyboard has something to say       */
+    ST_EV_FDC,
+    ST_EV_COUNT
+};
+
+/* The MFP's inputs (hardware specification, 10). */
+enum {
+    ST_LINE_PRINTER = 0, /* busy                            */
+    ST_LINE_DCD = 1,
+    ST_LINE_CTS = 2,
+    ST_LINE_BLITTER = 3,
+    ST_LINE_ACIA = 4, /* either of them, active low          */
+    ST_LINE_DISK = 5, /* floppy or hard, active low          */
+    ST_LINE_RING = 6,
+    ST_LINE_MONO = 7, /* low with a monochrome monitor       */
+};
+
+/* ------------------------------------------------------------------ */
+/* The chips                                                           */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    /* registers */
+    uint32_t base;       /* the picture's address, for the next frame */
+    uint8_t sync;        /* bit 1: 50 Hz                             */
+    uint8_t mode;        /* 0 low, 1 medium, 2 high                  */
+    uint8_t line_offset; /* STE: words to skip after a line          */
+    uint8_t hscroll;     /* STE: pixels to skip before one           */
+    bool prefetch;       /* ... with the fetch that makes up for it  */
+    uint16_t palette[16];
+
+    /* where the beam is */
+    uint64_t line_at; /* when this line started                      */
+    uint32_t line;    /* of the frame                                */
+    uint32_t cycles;  /* of this line                                */
+    uint32_t de_on;   /* the picture, in this line                   */
+    uint32_t de_off;
+    uint8_t phase;    /* what the next event is                      */
+    bool rows;        /* a line with picture in it                   */
+    bool shown;       /* a frame that will be                        */
+    uint32_t counter; /* the address the line is fetched from        */
+    uint64_t frames;
+
+    uint32_t rgb[16];
+    uint32_t spread[256]; /* a byte's bits, a nibble each            */
+} st_video_t;
+
+/* A 6850, and what is on the other end of its two wires. */
+typedef struct {
+    uint8_t control;
+    uint8_t rx_data;
+    uint8_t tx_data;
+    uint8_t tx_shift;
+    bool rx_full;
+    bool overrun;
+    bool tx_full;
+    bool tx_busy;
+    uint64_t tx_end;
+} st_acia_t;
+
+#define ST_IKBD_QUEUE 256u /* a power of two */
+#define ST_IKBD_COMMAND 8u
+
+typedef struct {
+    uint8_t out[ST_IKBD_QUEUE]; /* to the ACIA */
+    uint32_t head;
+    uint32_t count;
+    uint64_t wire_free; /* when the last byte sent will have arrived */
+    bool on_wire;       /* out[head] is on its way                   */
+
+    uint8_t command[ST_IKBD_COMMAND];
+    uint32_t have;
+    uint32_t want;
+    uint32_t skip; /* a memory load's data */
+
+    uint64_t reset_at; /* the self-test's answer is due, or ST_NEVER */
+    bool paused;
+
+    uint8_t mouse_mode; /* 0x08, 0x09 or 0x0A; 0x12 off */
+    uint8_t mouse_last; /* the mode a status inquiry reports */
+    uint8_t button_action;
+    uint8_t threshold[2];
+    uint8_t scale[2];
+    uint8_t key_delta[2];
+    uint16_t max[2];
+    int32_t pos[2];
+    int32_t moved[2]; /* not reported yet, in ticks */
+    bool y_up;
+    uint8_t buttons;      /* bit 1 left, bit 0 right: as reported */
+    uint8_t button_edges; /* since the last interrogation         */
+
+    uint8_t joy_mode; /* 0x14, 0x15; 0x17 to 0x19; 0x1A off */
+    uint8_t joy_rate;
+    uint8_t joy[2];
+    uint64_t joy_next;
+
+    bool joy_keys; /* option: the arrows are a joystick */
+    uint32_t host_x;
+    uint32_t host_y;
+    bool host_seen;
+
+    int64_t clock_base; /* seconds since 1970, at `clock_at` */
+    uint64_t clock_at;
+    bool clock_known;
+} st_ikbd_t;
+
+typedef struct {
+    const emu_media_t *media;
+    uint8_t *data;
+    uint32_t tracks;
+    uint32_t sides;
+    uint32_t sectors; /* a track; 0: nothing in it that can be read */
+    uint32_t head;
+    bool present; /* the drive, not the disk */
+} st_drive_t;
+
+typedef struct {
+    /* the WD1772 */
+    uint8_t command;
+    uint8_t status; /* but for the bits that are lines */
+    uint8_t track;
+    uint8_t sector;
+    uint8_t data;
+    bool intrq;
+    bool intrq_held; /* by a forced interrupt's condition */
+    bool step_out;
+    uint8_t step; /* of the command being executed */
+    uint64_t motor_until;
+    uint64_t index_at; /* a time an index pulse passed */
+    st_drive_t drive[EMU_MACHINE_FLOPPIES];
+
+    /* the DMA chip */
+    uint16_t mode;
+    uint32_t address;
+    uint8_t count;
+    uint32_t left; /* bytes, of the count's last one */
+    uint8_t fifo[16];
+    uint32_t held;
+    bool error;
+
+    uint32_t reads; /* sectors, for the report */
+    uint32_t writes;
+} st_fdc_t;
+
+typedef struct {
+    uint8_t select;
+    uint8_t reg[16];
+} st_psg_t;
+
+/* ------------------------------------------------------------------ */
+/* The machine                                                         */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    m68k_cpu_t *cpu;
+    emu_bus_t *bus;
+    emu_machine_io_t io;
+
+    uint8_t *ram; /* the platform's; never NULL once started */
+    uint32_t ram_size;
+    uint8_t bank[2]; /* what is fitted: 0, or 1 to 3 for 128K to 2M */
+    uint8_t memory;  /* FF8001                                     */
+    bool aliased;    /* it does not say what is fitted             */
+
+    bool ste;
+    bool mono;
+
+    uint64_t at[ST_EV_COUNT];
+    bool leave; /* a frame is over: back to the platform */
+
+    /* The wall's clock, from set_time, in microseconds. */
+    uint64_t host_now;
+    uint64_t host_epoch;
+    bool host_known;
+
+    mc68901_t mfp;
+    st_acia_t acia[2]; /* the keyboard's, MIDI's */
+    st_video_t video;
+    st_ikbd_t ikbd;
+    st_fdc_t fdc;
+    st_psg_t psg;
+
+    uint32_t bus_errors; /* I/O addresses nothing answers at */
+} st_t;
+
+/* An event's time, or ST_NEVER. */
+void st_at(st_t *s, uint32_t event, uint64_t when);
+/* Everything that was due by now, soonest first. */
+void st_events(st_t *s);
+/* One of the MFP's input lines. */
+void st_line(st_t *s, uint32_t line, bool high);
+
+static inline uint64_t st_now(const st_t *s)
+{
+    return s->cpu->cycles;
+}
+
+/* A word of the machine's memory, for the chips that fetch their own. */
+static inline uint32_t st_ram16(const st_t *s, uint32_t addr)
+{
+    return (addr + 1u < s->ram_size)
+               ? ((uint32_t)s->ram[addr] << 8) | s->ram[addr + 1u]
+               : 0xFFFFu;
+}
+
+/* ------------------------------------------------------------------ */
+/* Each chip: at reset, at its event, and its registers. The register  */
+/* functions return false where nothing answers, which is a bus error. */
+/* ------------------------------------------------------------------ */
+
+void st_video_init(st_t *s);
+void st_video_reset(st_t *s);
+void st_video_event(st_t *s, uint64_t when);
+bool st_video_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out);
+bool st_video_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v);
+
+void st_acia_event(st_t *s, uint32_t i, uint64_t when);
+uint8_t st_acia_read(st_t *s, uint32_t reg);
+void st_acia_write(st_t *s, uint32_t reg, uint8_t v);
+
+void st_ikbd_init(st_t *s);
+void st_ikbd_event(st_t *s, uint64_t when);
+/* A byte the keyboard's ACIA has sent it. */
+void st_ikbd_receive(st_t *s, uint8_t v);
+/* Once a frame: what the platform's keyboard and mouse have. */
+void st_ikbd_poll(st_t *s);
+
+void st_fdc_init(st_t *s);
+void st_fdc_reset(st_t *s);
+void st_fdc_event(st_t *s, uint64_t when);
+bool st_fdc_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out);
+bool st_fdc_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v);
+
+void st_psg_reset(st_t *s);
+uint8_t st_psg_read(st_t *s, uint32_t reg);
+void st_psg_write(st_t *s, uint32_t reg, uint8_t v);
+/* The drive its port A selects, or NULL, and the side. */
+st_drive_t *st_psg_drive(st_t *s, uint32_t *side);
+
+#endif /* ST_H */

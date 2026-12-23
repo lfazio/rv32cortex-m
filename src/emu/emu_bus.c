@@ -119,6 +119,21 @@ bool emu_bus_add(emu_bus_t *bus, const emu_region_t *r)
     return true;
 }
 
+bool emu_bus_remove(emu_bus_t *bus, uint32_t base)
+{
+    for (uint32_t i = 0; i < bus->count; i++) {
+        if (bus->regions[i].base == base) {
+            bus->count--;
+            bus->regions[i] = bus->regions[bus->count];
+            bus->last = 0u;
+            bus->epoch = ++g_bus_epoch;
+            emu_bus_flush(bus);
+            return true;
+        }
+    }
+    return false;
+}
+
 bool emu_bus_add_ram(emu_bus_t *bus, const char *name, uint32_t base, void *buf,
                      uint32_t size)
 {
@@ -538,9 +553,21 @@ emu_fault_t emu_bus_fetch16_slow(emu_bus_t *bus, uint32_t addr, uint16_t *out)
                                                                 off);
         return EMU_FAULT_NONE;
 
-    default:
-        /* Executing from a virtual device is never legitimate. */
-        return EMU_FAULT_FETCH;
+    default: {
+        /*
+         * A device a program may run in is memory with something to say
+         * about each access -- an Atari ST's first 2 KB, which user mode
+         * may not touch -- and is mapped with EMU_PERM_X, which
+         * emu_bus_add_mmio never gives: check() has refused every other.
+         */
+        uint32_t v;
+
+        if (r->ops->read(r->ctx, off, 2u, &v) != EMU_FAULT_NONE) {
+            return EMU_FAULT_FETCH;
+        }
+        *out = (uint16_t)v;
+        return EMU_FAULT_NONE;
+    }
     }
 }
 

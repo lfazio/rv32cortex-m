@@ -1,0 +1,245 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * autotest.c - a program in the AUTO folder of a floppy disk, which the
+ * operating system runs before its desktop. What it asks is asked of the
+ * whole machine through somebody else's drivers: that files come off the
+ * disk and go back on it, that a format and a track read agree, that the
+ * timers keep the time the video does, that the keyboard's processor
+ * answers, and that every line of this came out of the serial port.
+ *
+ * boot-emutos.py makes the disk, checks the lines, and then the disk.
+ */
+
+#include "tos.h"
+
+#define HZ_200 (*(volatile uint32_t *)0x4BAu)
+#define FRAMES (*(volatile uint32_t *)0x466u)
+
+static uint8_t g_buf[16384] __attribute__((aligned(4)));
+static uint32_t g_fails;
+
+/* An address in the data, which is right only if the loader moved it. */
+static const char *const k_words[] = {"moved", "by", "the", "loader"};
+
+static void out(const char *s)
+{
+    for (; *s != '\0'; s++) {
+        if (*s == '\n') {
+            Bconout(1, '\r');
+        }
+        Bconout(1, *s);
+    }
+}
+
+static void out_dec(uint32_t v)
+{
+    char b[11];
+    char *p = &b[10];
+
+    *p = '\0';
+    do {
+        *--p = (char)('0' + v % 10u);
+        v /= 10u;
+    } while (v != 0u);
+    out(p);
+}
+
+static void check(const char *what, int ok, uint32_t v)
+{
+    out(ok ? "  ok   " : "  FAIL ");
+    out(what);
+    out(" ");
+    out_dec(v);
+    out("\n");
+    g_fails += ok ? 0u : 1u;
+}
+
+/* The bytes of DATA.BIN, which boot-emutos.py makes the same way. */
+static uint32_t next(uint32_t *x)
+{
+    *x ^= *x << 13;
+    *x ^= *x >> 17;
+    *x ^= *x << 5;
+    return *x;
+}
+
+static void test_read(void)
+{
+    const long h = Fopen("A:\\DATA.BIN", 0);
+    uint32_t x = 2463534242u;
+    uint32_t total = 0u;
+    uint32_t wrong = 0u;
+    long n;
+
+    if (h < 0) {
+        check("open DATA.BIN", 0, (uint32_t)-h);
+        return;
+    }
+    while ((n = Fread(h, sizeof(g_buf), g_buf)) > 0) {
+        for (long i = 0; i < n; i++) {
+            wrong += g_buf[i] != (uint8_t)next(&x);
+        }
+        total += (uint32_t)n;
+    }
+    Fclose(h);
+    check("DATA.BIN bytes read", total == 100003u, total);
+    check("DATA.BIN bytes wrong", wrong == 0u, wrong);
+}
+
+static void test_write(void)
+{
+    const long h = Fcreate("A:\\OUT.BIN", 0);
+    uint32_t x = 88172645u;
+    uint32_t total = 0u;
+
+    if (h < 0) {
+        check("create OUT.BIN", 0, (uint32_t)-h);
+        return;
+    }
+    for (uint32_t part = 0u; part < 3u; part++) {
+        const uint32_t n = (part < 2u) ? sizeof(g_buf) : 5000u;
+        long did;
+
+        for (uint32_t i = 0u; i < n; i++) {
+            g_buf[i] = (uint8_t)next(&x);
+        }
+        did = Fwrite(h, n, g_buf);
+        total += (did > 0) ? (uint32_t)did : 0u;
+    }
+    Fclose(h);
+    check("OUT.BIN bytes written", total == 37768u, total);
+}
+
+static void test_directory(void)
+{
+    static uint8_t dta[44];
+    uint32_t files = 0u;
+    uint32_t bytes = 0u;
+
+    Fsetdta(dta);
+    for (long e = Fsfirst("A:\\*.*", 0); e == 0; e = Fsnext()) {
+        files++;
+        bytes += *(const uint32_t *)(const void *)&dta[26];
+    }
+    check("files found", files == 2u, files);
+    check("bytes in them", bytes == 137771u, bytes);
+}
+
+/* The last track, which no file has reached. */
+static void test_tracks(void)
+{
+    uint32_t wrong = 0u;
+    long e = Flopfmt(g_buf, 0, 9, 79, 1, 0xE5E5u);
+
+    check("a track formatted", e == 0, (uint32_t)-e);
+    for (uint32_t i = 0u; i < 9u * 512u; i++) {
+        g_buf[i] = 0u;
+    }
+    e = Floprd(g_buf, 0, 1, 79, 1, 9);
+    for (uint32_t i = 0u; i < 9u * 512u; i++) {
+        wrong += g_buf[i] != 0xE5u;
+    }
+    check("and read back", e == 0 && wrong == 0u, wrong);
+
+    for (uint32_t i = 0u; i < 1024u; i++) {
+        g_buf[i] = (uint8_t)(i * 7u + (i >> 8));
+    }
+    e = Flopwr(g_buf, 0, 4, 79, 1, 2);
+    check("two sectors written", e == 0, (uint32_t)-e);
+    e = Floprd(g_buf, 0, 3, 79, 1, 4);
+    wrong = e != 0;
+    for (uint32_t i = 0u; i < 512u; i++) {
+        wrong += g_buf[i] != 0xE5u;
+        wrong += g_buf[512u + i] != (uint8_t)(i * 7u + (i >> 8));
+        wrong += g_buf[1024u + i] != (uint8_t)((512u + i) * 7u + ((512u + i) >> 8));
+        wrong += g_buf[1536u + i] != 0xE5u;
+    }
+    check("between two that were not", wrong == 0u, wrong);
+    e = Floprd(g_buf, 0, 10, 79, 1, 1);
+    check("a tenth sector is not there", e == -8, (uint32_t)-e);
+}
+
+static volatile uint32_t g_ticks;
+
+static void __attribute__((interrupt_handler)) on_timer_a(void)
+{
+    g_ticks++;
+    *(volatile uint8_t *)0xFFFFFA0Fu = 0xDFu;
+}
+
+/* The system's 200 Hz clock, a timer of our own and the frames, over the
+ * same second or so: two crystals, and the video's lines counted down from
+ * one of them. The ROM chose the rate: a frame of 501 lines of 224 cycles
+ * of 8.021247 MHz, 313 of 512 or 263 of 508. */
+static void test_time(void)
+{
+    const uint32_t due = (Getrez() == 2) ? 168u
+                         : (*(volatile uint8_t *)0xFFFF820Au & 2u) != 0u ? 240u
+                                                                         : 200u;
+    uint32_t hz;
+    uint32_t ticks;
+
+    Xbtimer(0, 7, 123, on_timer_a); /* 2457600 / 200 / 123: 99.9 Hz */
+    Vsync();
+    hz = HZ_200;
+    ticks = g_ticks;
+    for (uint32_t i = 0u; i < 60u; i++) {
+        Vsync();
+    }
+    hz = HZ_200 - hz;
+    ticks = g_ticks - ticks;
+    Xbtimer(0, 0, 0, on_timer_a);
+    check("200 Hz ticks in 60 frames", hz + 1u >= due && hz <= due + 1u, hz);
+    check("timer A's, at half that",
+          2u * ticks + 2u >= hz && 2u * ticks <= hz + 2u, ticks);
+}
+
+/* The date goes to the keyboard and comes back: seven bytes each way. */
+static void test_keyboard(void)
+{
+    /* 23 December 2026, 21:43:10 */
+    const uint32_t t = ((46u << 9 | 12u << 5 | 23u) << 16) | 21u << 11 | 43u << 5 | 5u;
+    uint32_t got;
+
+    Settime(t);
+    got = (uint32_t)Gettime();
+    check("the keyboard's clock, 2 s", got - t <= 2u, got - t);
+}
+
+static void test_screen(void)
+{
+    const long base = Physbase();
+
+    Setcolor(3, 0x0123);
+    check("a colour kept", (Setcolor(3, -1) & 0x0777) == 0x0123,
+          (uint32_t)Setcolor(3, -1));
+    check("the screen on a page", (base & 0xFF) == 0 && base > 0x8000, (uint32_t)Getrez());
+}
+
+int main(void)
+{
+    uint32_t moved = 0u;
+
+    out("ATARI-ST-AUTOTEST\n");
+    for (uint32_t i = 0u; i < 4u; i++) {
+        moved += (uint32_t)k_words[i][0];
+    }
+    check("the loader's list", moved == 'm' + 'b' + 't' + 'l', moved);
+    test_read();
+    test_write();
+    test_directory();
+    test_tracks();
+    test_keyboard();
+    test_screen();
+
+    Super(0);
+    test_time();
+    out_dec(g_fails);
+    out(" failures\nATARI-ST-AUTOTEST-END\n");
+    /* The serial port is an interrupt's, behind a buffer: a STOP that
+     * masks it would keep what is left of this in there. */
+    for (uint32_t i = 0u; i < 60u; i++) {
+        Vsync();
+    }
+    park();
+}

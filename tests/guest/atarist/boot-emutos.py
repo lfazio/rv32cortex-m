@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Boot EmuTOS on the emulated Atari ST and run a program from its disk.
+
+usage: boot-emutos.py RUNNER ROM.img PROGRAM.PRG [RUNNER OPTION...]
+
+The disk is made here, with the program in its AUTO folder and a file for
+it to read. What the program printed on the serial port is checked, then
+the file it left on the disk: that one never went through the program's own
+reading of it. EmuTOS is fetched by scripts/fetch-emutos.sh.
+"""
+
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from disk import Disk  # noqa: E402
+
+BEGIN, END = "ATARI-ST-AUTOTEST\n", "ATARI-ST-AUTOTEST-END\n"
+CHECKS = 16
+
+
+def stream(x, n):
+    """autotest.c's next(), which is Marsaglia's 32-bit xorshift."""
+    out = bytearray()
+    for _ in range(n):
+        x ^= x << 13 & 0xFFFFFFFF
+        x ^= x >> 17
+        x ^= x << 5 & 0xFFFFFFFF
+        out.append(x & 0xFF)
+    return bytes(out)
+
+
+def main():
+    if len(sys.argv) < 4:
+        sys.exit(__doc__)
+    runner, rom, program, *options = sys.argv[1:]
+    disk = Disk()
+    disk.mkdir("AUTO")
+    disk.write("AUTO/AUTOTEST.PRG", Path(program).read_bytes())
+    disk.write("DATA.BIN", stream(2463534242, 100003))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        image = Path(tmp) / "disk.st"
+        image.write_bytes(disk.image)
+        run = subprocess.run(
+            [runner, "--frontend", "atari-st", "--warp", "--floppy", str(image),
+             "--max-insn", "400000000", *options, rom],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
+        after = image.read_bytes()
+
+    text = run.stdout.decode("latin-1").replace("\r\n", "\n").replace("\r", "\n")
+    report = run.stderr.decode("latin-1") + text
+    print(text)
+    bad = []
+    if run.returncode != 0:
+        bad.append(f"the runner exited with {run.returncode}")
+        print(run.stderr.decode("latin-1"))
+    if BEGIN not in text or END not in text:
+        bad.append("the program did not run to its end")
+    else:
+        lines = text[text.index(BEGIN):text.index(END)].splitlines()
+        ok = sum(line.startswith("  ok ") for line in lines)
+        if ok != CHECKS or any("FAIL" in line for line in lines):
+            bad.append(f"{ok} checks passed of {CHECKS}")
+    if "capped=1" in report:
+        bad.append("the run was stopped by its cap")
+
+    try:
+        if Disk(after).read("OUT.BIN") != stream(88172645, 37768):
+            bad.append("OUT.BIN on the disk is not what the program wrote")
+    except (KeyError, ValueError) as e:
+        bad.append(f"the disk afterwards: {e!r}")
+    if bad:
+        sys.exit("boot-emutos: " + "; ".join(bad))
+    print(f"boot-emutos: {CHECKS} checks, and the file on the disk")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,2094 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * test_atarist.c - the Atari ST, a chip at a time and through its registers.
+ *
+ * Expected values are Atari's hardware specification's, its STE notes',
+ * the keyboard protocol's and the WD1772's data sheet, as st.h lists them;
+ * where a number is nobody's but a measurement repeated everywhere -- the
+ * cycle a line's picture starts at -- the test says so. What an operating
+ * system makes of all this together is boot-emutos.py's to ask.
+ *
+ * No program runs but where an interrupt is taken: the clock is moved by
+ * hand, to a cycle, and what was due by then happens.
+ */
+
+#include "tests.h"
+
+#include "emu/emu_cpu.h"
+#include "emu/emu_dev.h"
+#include "emu/emu_machine.h"
+#include "m68k/m68k_cpu.h"
+
+#include "../../src/frontend/m68k/st/st.h"
+
+#include <stdio.h>
+#include <string.h>
+
+extern const emu_cpu_ops_t atari_st_frontend;
+
+#define ROM 0xE00000u
+#define ROM_SMALL 0xFC0000u
+#define LOOP 0x20u      /* in the ROM: bra.s * */
+#define HANDLER 0x4000u /* in RAM: one for each vector, the same */
+#define PAL_FRAME (512u * 313u)
+#define NTSC_FRAME (508u * 263u)
+#define MONO_FRAME (224u * 501u)
+
+static uint8_t g_ram[4u << 20];
+static uint8_t g_rom[0x100];
+static uint32_t g_pixels[640u * 400u];
+static uint8_t g_disk[2][80u * 2u * 9u * 512u];
+
+static emu_bus_t g_bus;
+static emu_fb_t g_fb;
+static emu_input_t g_keys;
+static emu_input_t g_mouse;
+static emu_machine_io_t g_io;
+static uint32_t g_shown;
+static m68k_cpu_t *c;
+static st_t *s;
+
+static uint8_t g_sent[64];
+static uint32_t g_nsent;
+static const char *g_typed;
+
+static void shown(void *ctx, const emu_fb_frame_t *f)
+{
+    CHECK(ctx == &g_fb);
+    CHECK(f->pixels == g_pixels);
+    CHECK_EQ(f->width, 640u);
+    CHECK_EQ(f->height, 400u);
+    CHECK_EQ(f->stride, 2560u);
+    CHECK_EQ(f->format, EMU_FB_FMT_XRGB8888);
+    g_shown++;
+}
+
+static void serial_tx(void *ctx, uint8_t byte)
+{
+    CHECK(ctx == &g_nsent);
+    if (g_nsent < sizeof(g_sent)) {
+        g_sent[g_nsent] = byte;
+    }
+    g_nsent++;
+}
+
+static int serial_rx(void *ctx)
+{
+    CHECK(ctx == &g_nsent);
+    return (g_typed != NULL && *g_typed != '\0') ? (uint8_t)*g_typed++ : -1;
+}
+
+/* ------------------------------------------------------------------ */
+/* The machine                                                         */
+/* ------------------------------------------------------------------ */
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+static bool switch_on(uint32_t ram, uint32_t rom_at, const char *options)
+{
+    const emu_cpu_ops_t *const ops = &atari_st_frontend;
+    emu_cpu_t *const cpu = ops->instance(0u);
+    emu_boot_info_t info;
+
+    memset(g_ram, 0, sizeof(g_ram));
+    memset(g_rom, 0, sizeof(g_rom));
+    put32(&g_rom[0], 0x00008000u);
+    put32(&g_rom[4], rom_at + LOOP);
+    g_rom[LOOP] = 0x60u; /* bra.s * */
+    g_rom[LOOP + 1u] = 0xFEu;
+
+    c = (m68k_cpu_t *)(void *)cpu;
+    emu_bus_init(&g_bus);
+    CHECK(emu_bus_add_ram(&g_bus, "ram", 0u, g_ram, ram));
+    CHECK(emu_bus_add_rom(&g_bus, "flash", ROM, g_rom, sizeof(g_rom)));
+
+    memset(&g_fb, 0, sizeof(g_fb));
+    g_fb.pixels = g_pixels;
+    g_fb.bytes = sizeof(g_pixels);
+    g_fb.present = shown;
+    g_fb.ctx = &g_fb;
+    g_shown = 0u;
+    g_nsent = 0u;
+    g_typed = NULL;
+    emu_input_init(&g_keys, EMU_INPUT_ID_KEYBOARD);
+    emu_input_init(&g_mouse, EMU_INPUT_ID_MOUSE);
+    g_io.display = &g_fb;
+    g_io.keyboard = &g_keys;
+    g_io.mouse = &g_mouse;
+    g_io.serial_tx = serial_tx;
+    g_io.serial_rx = serial_rx;
+    g_io.serial_ctx = &g_nsent;
+    g_io.options = options;
+
+    if (ops->attach(&g_io) != NULL) {
+        return false;
+    }
+    ops->init(cpu, &g_bus, 0u);
+    CHECK(ops->add_core_devices(cpu, &g_bus, 0u));
+    s = c->iack_ctx;
+    ops->reset(cpu, ROM);
+    memset(&info, 0, sizeof(info));
+    info.ram_base = 0u;
+    info.ram_size = ram;
+    ops->boot(cpu, &info);
+    if (c->state == EMU_STATE_HALTED) {
+        return false;
+    }
+    /* the handlers, which are all one instruction */
+    for (uint32_t v = 2u; v < 256u; v++) {
+        put32(&g_ram[4u * v], HANDLER + 16u * v);
+        g_ram[HANDLER + 16u * v] = 0x60u;
+        g_ram[HANDLER + 16u * v + 1u] = 0xFEu;
+    }
+    return true;
+}
+
+static void fresh(const char *options)
+{
+    CHECK(switch_on(1u << 20, ROM, options));
+}
+
+/* What the processor's bus cycle of `size` says, whoever is asking. */
+static emu_fault_t load(uint32_t addr, uint32_t size, uint32_t *v)
+{
+    *v = 0xDEADBEEFu;
+    return emu_bus_read_slow(&g_bus, addr, size, v);
+}
+
+static uint32_t rd(uint32_t addr, uint32_t size)
+{
+    uint32_t v;
+
+    CHECK_EQ(load(addr, size, &v), EMU_FAULT_NONE);
+    return v;
+}
+
+static uint32_t rb(uint32_t addr)
+{
+    return rd(addr, 1u);
+}
+
+static void wr(uint32_t addr, uint32_t size, uint32_t v)
+{
+    CHECK_EQ(emu_bus_write_slow(&g_bus, addr, size, v), EMU_FAULT_NONE);
+}
+
+static void wb(uint32_t addr, uint32_t v)
+{
+    wr(addr, 1u, v);
+}
+
+/* The clock, moved to `t` and everything due by then done at its time. */
+static void at(uint64_t t)
+{
+    while (c->deadline <= t) {
+        c->cycles = c->deadline;
+        st_events(s);
+    }
+    CHECK(c->cycles <= t);
+    c->cycles = t;
+}
+
+static void later(uint64_t t)
+{
+    at(c->cycles + t);
+}
+
+/* Instructions, with no device getting its turn between them. */
+static void run_insns(uint32_t n)
+{
+    const uint64_t due = c->deadline;
+    uint32_t did;
+
+    c->deadline = ST_NEVER;
+    (void)m68k_run_until(c, n, &did);
+    c->deadline = (due < c->deadline) ? due : c->deadline;
+}
+
+/* The vector the processor goes to if it runs with the mask at `mask`, or
+ * 0 if it is not interrupted. */
+static uint32_t vector_taken(uint32_t mask)
+{
+    c->pc = ROM + LOOP;
+    c->r[15] = 0x8000u;
+    c->sr_sys = M68K_SR_S | (mask << M68K_SR_I_SHIFT);
+    c->attn.why.irq = 1u;
+    run_insns(2u);
+    c->sr_sys = M68K_SR_S | M68K_SR_I;
+    return (c->pc >= HANDLER && c->pc < HANDLER + 0x1000u) ? (c->pc - HANDLER) / 16u : 0u;
+}
+
+/* ------------------------------------------------------------------ */
+/* Memory                                                              */
+/* ------------------------------------------------------------------ */
+
+static void test_start(void)
+{
+    fresh(NULL);
+    CHECK_EQ(c->pc, ROM + LOOP);
+    CHECK_EQ(c->r[15], 0x8000u);
+    CHECK_EQ(c->sr_sys, M68K_SR_S | M68K_SR_I);
+    CHECK_EQ(rd(0u, 4u), 0x8000u);     /* the ROM's first eight bytes */
+    CHECK_EQ(rd(4u, 4u), ROM + LOOP);
+    CHECK_EQ(emu_bus_write_slow(&g_bus, 0u, 2u, 0u), EMU_FAULT_STORE);
+    CHECK_EQ(emu_bus_write_slow(&g_bus, ROM, 2u, 0u), EMU_FAULT_STORE);
+    CHECK_EQ(rd(ROM + LOOP, 2u), 0x60FEu);
+
+    /* the smaller ROM, where it says it is */
+    CHECK(switch_on(1u << 20, ROM_SMALL, NULL));
+    CHECK_EQ(c->pc, ROM_SMALL + LOOP);
+    CHECK_EQ(rd(ROM_SMALL + LOOP, 2u), 0x60FEu);
+    CHECK_EQ(rd(4u, 4u), ROM_SMALL + LOOP);
+    {
+        uint32_t v;
+
+        CHECK_EQ(load(ROM, 2u, &v), EMU_FAULT_LOAD);
+    }
+
+    CHECK(!switch_on(0x1F000u, ROM, NULL)); /* less than one ever had */
+    CHECK(!switch_on(1u << 20, ROM, "model=tt"));
+    CHECK(!switch_on(1u << 20, ROM, "monitor=green"));
+}
+
+/* RAM goes down to what a machine could have; past it nothing answers and
+ * nothing objects, up to 4 MB. */
+static void test_sizes(void)
+{
+    static const struct {
+        uint32_t given;
+        uint32_t has;
+    } k[] = {
+        {0x20000u, 0x20000u},   {0x3FFFFu, 0x20000u},   {0x40000u, 0x40000u},
+        {0x80000u, 0x80000u},   {0xFFFFFu, 0x80000u},   {0x100000u, 0x100000u},
+        {0x200000u, 0x200000u}, {0x280000u, 0x280000u}, {0x3FFFFFu, 0x280000u},
+        {0x400000u, 0x400000u},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        CHECK(switch_on(k[i].given, ROM, NULL));
+        CHECK_EQ(s->ram_size, k[i].has);
+        s->memory = 0u;
+        wb(0xFF8001u, (uint32_t)(((s->bank[0] - 1u) << 2) |
+                                 (s->bank[1] != 0u ? s->bank[1] - 1u : 0u)));
+        wr(k[i].has - 2u, 2u, 0x1234u);
+        CHECK_EQ(g_ram[k[i].has - 2u], 0x12u);
+        CHECK_EQ(g_ram[k[i].has - 1u], 0x34u);
+        if (k[i].has < 0x400000u) {
+            wr(k[i].has, 2u, 0x1234u);
+            CHECK_EQ(rd(k[i].has, 2u), 0xFFFFu);
+            CHECK_EQ(rb(0x3FFFFFu), 0xFFu);
+            if (k[i].has < k[i].given) {
+                CHECK_EQ(g_ram[k[i].has], 0u);
+            }
+        }
+        {
+            uint32_t v;
+
+            CHECK_EQ(load(0x400000u, 2u, &v), EMU_FAULT_LOAD);
+            CHECK_EQ(load(0xDFFFFEu, 2u, &v), EMU_FAULT_LOAD);
+        }
+    }
+}
+
+static void test_protection(void)
+{
+    static const uint32_t k_io[] = {0xFF8001u, 0xFF8201u, 0xFF8240u, 0xFF8606u,
+                                    0xFF8800u, 0xFFFA01u, 0xFFFC00u};
+    uint32_t v;
+
+    fresh(NULL);
+    wb(0xFF8001u, 5u); /* two of 512 KB */
+    wr(0x7FEu, 2u, 0x5AA5u);
+    wr(0x800u, 2u, 0x600Du);
+    CHECK_EQ(rd(0x7FEu, 2u), 0x5AA5u);
+    CHECK_EQ(emu_bus_write_slow(&g_bus, 0x6FFu, 1u, 0x77u), EMU_FAULT_NONE);
+    CHECK_EQ(g_ram[0x6FFu], 0x77u);
+    CHECK_EQ(rb(0x6FFu), 0x77u);
+
+    c->sr_sys = 0u;
+    CHECK_EQ(load(0x7FEu, 2u, &v), EMU_FAULT_LOAD);
+    CHECK_EQ(load(8u, 1u, &v), EMU_FAULT_LOAD);
+    CHECK_EQ(emu_bus_write_slow(&g_bus, 0x7FEu, 2u, 0u), EMU_FAULT_STORE);
+    CHECK_EQ(load(0x800u, 2u, &v), EMU_FAULT_NONE);
+    CHECK_EQ(v, 0x600Du);
+    for (uint32_t i = 0u; i < sizeof(k_io) / sizeof(k_io[0]); i++) {
+        CHECK_EQ(load(k_io[i], 1u, &v), EMU_FAULT_LOAD);
+        CHECK_EQ(emu_bus_write_slow(&g_bus, k_io[i], 1u, 0u), EMU_FAULT_STORE);
+    }
+    c->sr_sys = M68K_SR_S;
+    CHECK_EQ(g_ram[0x7FEu], 0x5Au);
+    for (uint32_t i = 0u; i < sizeof(k_io) / sizeof(k_io[0]); i++) {
+        CHECK_EQ(load(k_io[i], 1u, &v), EMU_FAULT_NONE);
+    }
+    /* told the wrong memory, it protects the same 2 KB */
+    wb(0xFF8001u, 0x0Au);
+    c->sr_sys = 0u;
+    CHECK_EQ(load(0x7FEu, 2u, &v), EMU_FAULT_LOAD);
+    CHECK_EQ(emu_bus_write_slow(&g_bus, 0x7FEu, 2u, 0u), EMU_FAULT_STORE);
+    CHECK_EQ(load(0x800u, 2u, &v), EMU_FAULT_NONE);
+    c->sr_sys = M68K_SR_S;
+}
+
+/* A program can be run in the first 2 KB, and TOS does, from its handlers
+ * there: the fetch asks the same question. */
+static void test_low_code(void)
+{
+    uint16_t w;
+
+    fresh(NULL);
+    wb(0xFF8001u, 5u);
+    wr(0x600u, 2u, 0x7055u); /* moveq #$55,d0 */
+    wr(0x602u, 2u, 0x60FEu);
+    c->pc = 0x600u;
+    run_insns(2u);
+    CHECK_EQ(c->r[0], 0x55u);
+    CHECK_EQ(c->pc, 0x602u);
+    c->sr_sys = 0u;
+    CHECK_EQ(emu_bus_fetch16_slow(&g_bus, 0x600u, &w), EMU_FAULT_FETCH);
+    c->sr_sys = M68K_SR_S;
+    CHECK_EQ(emu_bus_fetch16_slow(&g_bus, 0xFF8800u, &w), EMU_FAULT_FETCH);
+}
+
+/*
+ * How a ROM finds out what memory it has: two banks of 2 MB, says it, and
+ * looks for where a word written comes back. 128 KB chips do not have the
+ * tenth and ninth of the ten address pins, 512 KB ones the tenth, so what
+ * is at 8 is at 208H too, or at 408H, or nowhere else.
+ */
+static void test_sizing(void)
+{
+    static const struct {
+        uint32_t ram;
+        uint32_t back[2]; /* where each bank's word comes back; 0: not */
+    } k[] = {
+        {0x20000u, {0x200u, 0u}},  {0x40000u, {0x200u, 0x200u}},
+        {0x80000u, {0x400u, 0u}},  {0x100000u, {0x400u, 0x400u}},
+        {0x280000u, {0u, 0x400u}}, {0x400000u, {0u, 0u}},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        CHECK(switch_on(k[i].ram, ROM, NULL));
+        wb(0xFF8001u, 0x0Au);
+        CHECK_EQ(rb(0xFF8001u), 0x0Au);
+        for (uint32_t b = 0u; b < 2u; b++) {
+            const uint32_t base = b * 0x200000u + 0x1000u;
+
+            for (uint32_t step = 0x200u; step <= 0x400u; step <<= 1) {
+                wr(base + step, 2u, 0u);
+            }
+            wr(base, 2u, 0xA5C3u);
+            wb(base + 3u, 0x3Cu);
+            if (s->bank[b] == 0u) {
+                CHECK_EQ(rd(base, 2u), 0xFFFFu);
+                continue;
+            }
+            CHECK_EQ(rd(base, 2u), 0xA5C3u);
+            CHECK_EQ(rb(base + 3u), 0x3Cu);
+            CHECK_EQ(rd(base + 0x200u, 2u),
+                     k[i].back[b] == 0x200u ? 0xA5C3u : 0u);
+            CHECK_EQ(rd(base + 0x400u, 2u), k[i].back[b] != 0u ? 0xA5C3u : 0u);
+            /* The high half of the address goes to the same pins after it.
+             * 128 KB: 17 bits, so 20000H is bit 6 of the high half here,
+             * and 80000H and 100000H the ones no pin takes. */
+            CHECK_EQ(rd(base + 0x100000u, 2u), s->bank[b] == 3u ? 0u : 0xA5C3u);
+        }
+        /* and told the truth, every byte has one place again */
+        wb(0xFF8001u, (uint32_t)(((s->bank[0] - 1u) << 2) |
+                                 (s->bank[1] != 0u ? s->bank[1] - 1u : 0u)));
+        wr(0x1200u, 2u, 0x1111u);
+        wr(0x1400u, 2u, 0x2222u);
+        wr(0x1000u, 2u, 0x3333u);
+        CHECK_EQ(rd(0x1200u, 2u), 0x1111u);
+        CHECK_EQ(rd(0x1400u, 2u), 0x2222u);
+        CHECK_EQ(g_ram[0x1000u], 0x33u);
+    }
+
+    /* Every address of the bank reaches a byte of it, and none twice:
+     * smaller chips told to be larger, and larger told to be smaller. */
+    CHECK(switch_on(0x80000u, ROM, NULL));
+    wb(0xFF8001u, 0x00u); /* 128 KB each, of a machine with one of 512 */
+    for (uint32_t a = 0x1000u; a < 0x20000u; a += 2u) {
+        wr(a, 2u, a >> 1);
+    }
+    {
+        uint32_t wrong = 0u;
+
+        for (uint32_t a = 0x1000u; a < 0x20000u; a += 2u) {
+            wrong += rd(a, 2u) != a >> 1;
+        }
+        CHECK_EQ(wrong, 0u);
+        CHECK_EQ(rd(0x20000u, 2u), 0xFFFFu); /* the bank that is not there */
+    }
+}
+
+static void test_io_map(void)
+{
+    static const uint32_t k_nothing[] = {
+        0xFF8002u, 0xFF8210u, 0xFF8262u, 0xFF8264u, 0xFF8600u, 0xFF860Eu,
+        0xFF8900u, 0xFF8A00u, 0xFF9200u, 0xFFFA00u, 0xFFFA40u, 0xFFFE00u,
+        0xFF0000u, 0xFEFFFEu, 0xF00000u};
+    uint32_t v;
+
+    fresh(NULL);
+    for (uint32_t i = 0u; i < sizeof(k_nothing) / sizeof(k_nothing[0]); i++) {
+        CHECK_EQ(load(k_nothing[i], 1u, &v), EMU_FAULT_LOAD);
+        CHECK_EQ(emu_bus_write_slow(&g_bus, k_nothing[i], 1u, 0u), EMU_FAULT_STORE);
+    }
+    CHECK_EQ(s->bus_errors, 24u); /* the last three are not the page's */
+    /* the cartridge port, empty */
+    CHECK_EQ(rd(0xFA0000u, 2u), 0xFFFFu);
+    CHECK_EQ(rb(0xFBFFFFu), 0xFFu);
+    CHECK_EQ(emu_bus_write_slow(&g_bus, 0xFA0000u, 2u, 0u), EMU_FAULT_STORE);
+    /* a word of a chip that has one half of the bus */
+    wb(0xFF8001u, 0x05u);
+    CHECK_EQ(rd(0xFF8000u, 2u) & 0xFFu, 0x05u);
+    CHECK_EQ(rd(0xFFFA02u, 2u) & 0xFFu, rb(0xFFFA03u));
+    wr(0xFFFA16u, 2u, 0x1248u);
+    CHECK_EQ(rb(0xFFFA17u), 0x48u); /* the vector register */
+    wr(0xFF8800u, 2u, 0x00AAu); /* select 0 */
+    wr(0xFF8802u, 2u, 0x3CFFu);
+    CHECK_EQ(rd(0xFF8800u, 2u), 0x3CFFu);
+    CHECK_EQ(rb(0xFF8801u), 0xFFu);
+    CHECK_EQ(rd(0xFFFC04u, 2u) >> 8, rb(0xFFFC04u));
+    CHECK_EQ(rb(0xFFFC01u), 0xFFu);
+}
+
+/* ------------------------------------------------------------------ */
+/* The picture                                                         */
+/* ------------------------------------------------------------------ */
+
+/* At the start of a frame: the first cycle of line 0. */
+static uint64_t frame_start(void)
+{
+    const uint64_t was = s->video.frames;
+
+    while (s->video.frames == was) {
+        c->cycles = c->deadline;
+        st_events(s);
+    }
+    return c->cycles;
+}
+
+static void test_frame(void)
+{
+    static const struct {
+        uint8_t sync;
+        uint8_t mode;
+        uint32_t lines;
+        uint32_t line;
+        uint32_t first;
+        uint32_t rows;
+        uint32_t on;
+        uint32_t wide;
+    } k[] = {
+        /* 50 Hz, 60 Hz, and 71 of the monochrome monitor */
+        {2u, 0u, 313u, 512u, 63u, 200u, 56u, 320u},
+        {0u, 1u, 263u, 508u, 34u, 200u, 52u, 320u},
+        {0u, 2u, 501u, 224u, 34u, 400u, 4u, 160u},
+        {2u, 2u, 501u, 224u, 34u, 400u, 4u, 160u}, /* whatever the rate */
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        uint64_t t;
+        uint32_t lines = 0u;
+        uint32_t pictures = 0u;
+
+        fresh(NULL);
+        wb(0xFF8001u, 5u);
+        wb(0xFF820Au, k[i].sync);
+        wb(0xFF8260u, k[i].mode);
+        CHECK_EQ(rb(0xFF820Au), k[i].sync);
+        CHECK_EQ(rb(0xFF8260u), k[i].mode);
+        wb(0xFF8201u, 0x02u);
+        wb(0xFF8203u, 0x34u);
+        (void)frame_start();
+        t = frame_start();
+
+        /* The vertical blank is level 4, vector 28, once a frame; it and
+         * the horizontal one, level 2, vector 26, are cleared by being
+         * taken. */
+        CHECK_EQ(vector_taken(4u), 0u);
+        CHECK_EQ(vector_taken(3u), 28u);
+        CHECK_EQ(vector_taken(3u), 0u);
+        CHECK_EQ(vector_taken(1u), 26u);
+        CHECK_EQ(vector_taken(1u), 0u);
+        c->cycles = t;
+        at(t + k[i].line - 1u);
+        CHECK_EQ(vector_taken(1u), 0u);
+        c->cycles = t + k[i].line - 1u;
+        at(t + k[i].line);
+        CHECK_EQ(vector_taken(1u), 26u);
+        c->cycles = t + k[i].line;
+
+        for (uint32_t l = 1u; l < k[i].lines; l++) {
+            const uint64_t line = t + (uint64_t)l * k[i].line;
+            const bool picture = l >= k[i].first && l < k[i].first + k[i].rows;
+            const uint32_t bytes = k[i].wide / 2u;
+            const uint32_t addr =
+                0x023400u + ((l < k[i].first)                 ? 0u
+                             : (l < k[i].first + k[i].rows) ? l - k[i].first
+                                                             : k[i].rows) *
+                                bytes;
+
+            at(line);
+            m68k_set_line(c, 2u, false);
+            lines++;
+            /* the address counter: two bytes fetched in four cycles, from
+             * the picture's start to its end */
+            at(line + k[i].on);
+            if (rd(0xFF8204u, 2u) % 0x100u != addr >> 16 || rb(0xFF8207u) != ((addr >> 8) & 0xFFu) ||
+                rb(0xFF8209u) != (addr & 0xFFu)) {
+                CHECK_EQ(l, 0xFFFFFFFFu);
+                break;
+            }
+            at(line + k[i].on + 40u);
+            if (rb(0xFF8209u) != ((addr + (picture ? 20u : 0u)) & 0xFFu)) {
+                CHECK_EQ(l, 0xFFFFFFFEu);
+                break;
+            }
+            at(line + k[i].on + k[i].wide);
+            if (rb(0xFF8209u) != ((addr + (picture ? bytes : 0u)) & 0xFFu)) {
+                CHECK_EQ(l, 0xFFFFFFFDu);
+                break;
+            }
+            pictures += picture ? 1u : 0u;
+        }
+        CHECK_EQ(lines, k[i].lines - 1u);
+        CHECK_EQ(pictures, k[i].rows);
+        CHECK_EQ(vector_taken(3u), 0u); /* not before its time */
+        {
+            const uint64_t frames = s->video.frames;
+            const uint64_t end = t + (uint64_t)k[i].lines * k[i].line;
+
+            c->cycles = end - 20u;
+            at(end - 1u);
+            CHECK_EQ64(s->video.frames, frames);
+            at(end);
+            CHECK_EQ64(s->video.frames, frames + 1u);
+        }
+    }
+}
+
+/* The base is taken for the frame that begins and not before. */
+static void test_base(void)
+{
+    uint64_t t;
+
+    fresh(NULL);
+    wb(0xFF820Au, 2u);
+    wb(0xFF8201u, 0x01u);
+    wb(0xFF8203u, 0x20u);
+    CHECK_EQ(rb(0xFF8201u), 0x01u);
+    CHECK_EQ(rb(0xFF8203u), 0x20u);
+    CHECK_EQ(rb(0xFF820Du), 0xFFu); /* an STE's */
+    t = frame_start();
+    wb(0xFF8203u, 0x55u);
+    CHECK_EQ(rb(0xFF8207u), 0x20u);
+    wb(0xFF8207u, 0x77u); /* read only, but on an STE */
+    CHECK_EQ(rb(0xFF8207u), 0x20u);
+    at(t + PAL_FRAME);
+    CHECK_EQ(rb(0xFF8207u), 0x55u);
+    CHECK_EQ(rb(0xFF8205u), 0x01u);
+
+    fresh("model=ste");
+    wb(0xFF8201u, 0x01u);
+    wb(0xFF8203u, 0x20u);
+    wb(0xFF820Du, 0x47u);
+    CHECK_EQ(rb(0xFF820Du), 0x46u);
+    wb(0xFF8203u, 0x21u); /* clears it: an ST's program does not know it */
+    CHECK_EQ(rb(0xFF820Du), 0x00u);
+    wb(0xFF820Du, 0x47u);
+    wb(0xFF8201u, 0x02u);
+    CHECK_EQ(rb(0xFF820Du), 0x00u);
+    wb(0xFF820Du, 0x47u);
+    (void)frame_start();
+    CHECK_EQ(rb(0xFF8205u), 0x02u);
+    CHECK_EQ(rb(0xFF8207u), 0x21u);
+    CHECK_EQ(rb(0xFF8209u), 0x46u);
+    wb(0xFF8205u, 0x03u); /* and the counter can be written, at once */
+    wb(0xFF8207u, 0x45u);
+    wb(0xFF8209u, 0x67u);
+    CHECK_EQ(rb(0xFF8205u), 0x03u);
+    CHECK_EQ(rb(0xFF8207u), 0x45u);
+    CHECK_EQ(rb(0xFF8209u), 0x66u);
+}
+
+static void test_palette(void)
+{
+    fresh(NULL);
+    wr(0xFF8240u, 2u, 0xFFFFu);
+    CHECK_EQ(rd(0xFF8240u, 2u), 0x0777u);
+    wr(0xFF825Eu, 2u, 0x0123u);
+    CHECK_EQ(rd(0xFF825Eu, 2u), 0x0123u);
+    CHECK_EQ(rb(0xFF825Eu), 0x01u);
+    CHECK_EQ(rb(0xFF825Fu), 0x23u);
+    wb(0xFF825Eu, 0x07u);
+    CHECK_EQ(rd(0xFF825Eu, 2u), 0x0723u);
+    wb(0xFF825Fu, 0x55u);
+    CHECK_EQ(rd(0xFF825Eu, 2u), 0x0755u);
+    CHECK_EQ(rd(0xFF8240u, 2u), 0x0777u);
+    /* a reset does not touch the colours, and does the mode */
+    wb(0xFF8260u, 1u);
+    c->reset_out(c->reset_ctx);
+    CHECK_EQ(rd(0xFF825Eu, 2u), 0x0755u);
+    CHECK_EQ(rb(0xFF8260u), 0u);
+
+    fresh("model=ste");
+    wr(0xFF8240u, 2u, 0xFFFFu);
+    CHECK_EQ(rd(0xFF8240u, 2u), 0x0FFFu);
+}
+
+static uint32_t pixel(uint32_t x, uint32_t y)
+{
+    return g_pixels[640u * y + x];
+}
+
+static void test_colours(void)
+{
+    static const struct {
+        uint16_t reg;
+        uint32_t st;
+        uint32_t ste;
+    } k[] = {
+        /* of three bits, 0 is none and 7 all of it; the STE's fourth is
+         * the lowest and sits above the other three */
+        {0x000u, 0x000000u, 0x000000u}, {0x777u, 0xFFFFFFu, 0xEEEEEEu},
+        {0x700u, 0xFF0000u, 0xEE0000u}, {0x070u, 0x00FF00u, 0x00EE00u},
+        {0x007u, 0x0000FFu, 0x0000EEu}, {0x888u, 0x000000u, 0x111111u},
+        {0xFFFu, 0xFFFFFFu, 0xFFFFFFu}, {0x100u, 0x240000u, 0x220000u},
+        {0x9A4u, 0x244891u, 0x335588u},
+    };
+
+    for (uint32_t ste = 0u; ste < 2u; ste++) {
+        for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+            fresh(ste != 0u ? "model=ste" : NULL);
+            wr(0xFF8240u, 2u, k[i].reg);
+            (void)frame_start();
+            CHECK_EQ(g_shown, 1u);
+            CHECK_EQ(pixel(0u, 0u), ste != 0u ? k[i].ste : k[i].st);
+            CHECK_EQ(pixel(639u, 399u), ste != 0u ? k[i].ste : k[i].st);
+        }
+    }
+}
+
+/* A different colour in each register, so that a pixel names its own. */
+static void name_colours(void)
+{
+    for (uint32_t i = 0u; i < 16u; i++) {
+        wr(0xFF8240u + 2u * i, 2u, ((i >> 3) << 8) | (i & 7u));
+    }
+}
+
+static uint32_t colour_at(uint32_t x, uint32_t y)
+{
+    for (uint32_t i = 0u; i < 16u; i++) {
+        if (pixel(x, y) == s->video.rgb[i]) {
+            return i;
+        }
+    }
+    return 99u;
+}
+
+#define SCREEN 0x010000u
+
+static void screen(uint8_t mode)
+{
+    wb(0xFF8001u, 5u);
+    wb(0xFF8201u, SCREEN >> 16);
+    wb(0xFF8203u, (SCREEN >> 8) & 0xFFu);
+    wb(0xFF8260u, mode);
+    name_colours();
+}
+
+static void word_at(uint32_t off, uint32_t v)
+{
+    g_ram[SCREEN + off] = (uint8_t)(v >> 8);
+    g_ram[SCREEN + off + 1u] = (uint8_t)v;
+}
+
+/*
+ * Low resolution: four words are sixteen pixels, a bit of each word in
+ * order from the lowest; medium, two. The same pixel is looked for at both
+ * ends of the first line, of the second and of the last.
+ */
+static void test_pixels(void)
+{
+    static const uint32_t k_line[] = {0u, 1u, 199u};
+
+    fresh(NULL);
+    screen(0u);
+    for (uint32_t i = 0u; i < 3u; i++) {
+        const uint32_t at_line = 160u * k_line[i];
+
+        word_at(at_line + 0u, 0x8001u); /* x 0: 1+4+8, x 15: 1+2 */
+        word_at(at_line + 2u, 0x0001u);
+        word_at(at_line + 4u, 0x8000u);
+        word_at(at_line + 6u, 0x8000u);
+        word_at(at_line + 152u, 0x0100u); /* x 311: 1+2 */
+        word_at(at_line + 154u, 0x0101u); /* x 319: 2+8 */
+        word_at(at_line + 158u, 0x0001u);
+    }
+    (void)frame_start(); /* whose base was read before it was written */
+    (void)frame_start();
+    for (uint32_t i = 0u; i < 3u; i++) {
+        for (uint32_t two = 0u; two < 2u; two++) { /* two rows, two wide */
+            const uint32_t y = 2u * k_line[i] + two;
+
+            CHECK_EQ(colour_at(0u, y), 13u);
+            CHECK_EQ(colour_at(1u, y), 13u);
+            CHECK_EQ(colour_at(2u, y), 0u);
+            CHECK_EQ(colour_at(29u, y), 0u);
+            CHECK_EQ(colour_at(30u, y), 3u);
+            CHECK_EQ(colour_at(31u, y), 3u);
+            CHECK_EQ(colour_at(32u, y), 0u);
+            CHECK_EQ(colour_at(622u, y), 3u);
+            CHECK_EQ(colour_at(638u, y), 10u);
+            CHECK_EQ(colour_at(639u, y), 10u);
+        }
+    }
+    CHECK_EQ(colour_at(0u, 4u), 0u);
+
+    fresh(NULL);
+    screen(1u);
+    for (uint32_t i = 0u; i < 3u; i++) {
+        const uint32_t at_line = 160u * k_line[i];
+
+        word_at(at_line + 0u, 0x8001u); /* x 0: 1, x 15: 1+2 */
+        word_at(at_line + 2u, 0x0001u);
+        word_at(at_line + 4u, 0x0000u); /* x 16: 2 */
+        word_at(at_line + 6u, 0x8000u);
+        word_at(at_line + 158u, 0x0001u); /* x 639: 2 */
+    }
+    (void)frame_start();
+    (void)frame_start();
+    for (uint32_t i = 0u; i < 3u; i++) {
+        for (uint32_t two = 0u; two < 2u; two++) {
+            const uint32_t y = 2u * k_line[i] + two;
+
+            CHECK_EQ(colour_at(0u, y), 1u);
+            CHECK_EQ(colour_at(1u, y), 0u);
+            CHECK_EQ(colour_at(15u, y), 3u);
+            CHECK_EQ(colour_at(16u, y), 2u);
+            CHECK_EQ(colour_at(17u, y), 0u);
+            CHECK_EQ(colour_at(639u, y), 2u);
+        }
+    }
+
+    /* High: a bit a pixel, and register 0's lowest bit which is ink. */
+    for (uint32_t white = 0u; white < 2u; white++) {
+        const uint32_t ink = white != 0u ? 0u : 0xFFFFFFu;
+
+        fresh("monitor=mono");
+        screen(2u);
+        wr(0xFF8240u, 2u, white);
+        word_at(0u, 0x8001u);
+        word_at(78u, 0x0001u);
+        word_at(80u * 399u, 0x4000u);
+        word_at(80u * 399u + 78u, 0x0002u);
+        (void)frame_start();
+        (void)frame_start();
+        CHECK_EQ(pixel(0u, 0u), ink);
+        CHECK_EQ(pixel(1u, 0u), ink ^ 0xFFFFFFu);
+        CHECK_EQ(pixel(15u, 0u), ink);
+        CHECK_EQ(pixel(639u, 0u), ink);
+        CHECK_EQ(pixel(0u, 1u), ink ^ 0xFFFFFFu);
+        CHECK_EQ(pixel(1u, 399u), ink);
+        CHECK_EQ(pixel(638u, 399u), ink);
+        CHECK_EQ(pixel(639u, 399u), ink ^ 0xFFFFFFu);
+    }
+}
+
+/* A colour changed between two lines, as a horizontal blank handler does,
+ * is the lines' after it. */
+static void test_raster(void)
+{
+    uint64_t t;
+
+    fresh(NULL);
+    screen(0u);
+    wb(0xFF820Au, 2u);
+    wr(0xFF8240u, 2u, 0x700u);
+    (void)frame_start();
+    t = c->cycles;
+    at(t + 512u * (63u + 100u) + 20u);
+    wr(0xFF8240u, 2u, 0x007u);
+    at(t + PAL_FRAME);
+    CHECK_EQ(pixel(320u, 199u), 0xFF0000u);
+    CHECK_EQ(pixel(320u, 200u), 0x0000FFu);
+}
+
+/* The STE's scrolling: pixels to the left, by a register that fetches the
+ * words that come in on the right, or by the one that does not. */
+static void test_scroll(void)
+{
+    static const struct {
+        uint32_t reg;
+        uint8_t mode;
+        uint32_t next; /* where the second line begins */
+    } k[] = {
+        {0xFF8265u, 0u, 160u + 8u + 20u}, {0xFF8264u, 0u, 160u + 20u},
+        {0xFF8265u, 1u, 160u + 4u + 20u}, {0xFF8265u, 2u, 80u + 2u + 20u},
+        {0xFF8264u, 2u, 80u + 20u},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        const uint32_t wide = k[i].mode == 0u ? 2u : 1u;
+        const uint32_t high = k[i].mode == 2u ? 1u : 2u;
+        const uint32_t line = k[i].mode == 2u ? 80u : 160u;
+
+        fresh("model=ste");
+        screen(k[i].mode);
+        wr(0xFF8240u, 2u, 0u);
+        wb(k[i].reg, 0xF5u);
+        CHECK_EQ(rb(0xFF8265u), 0x05u);
+        wb(0xFF820Fu, 10u); /* words */
+        CHECK_EQ(rb(0xFF820Fu), 10u);
+        word_at(0u, 0x0600u);        /* x 5 and 6: at 0 and 1 */
+        word_at(line, 0x0800u);      /* the word past the line's: its x 4 */
+        word_at(k[i].next, 0x0400u); /* x 5 of the second line */
+        (void)frame_start();
+        (void)frame_start();
+        if (k[i].mode == 2u) {
+            CHECK_EQ(pixel(0u, 0u), 0xFFFFFFu);
+            CHECK_EQ(pixel(1u, 0u), 0xFFFFFFu);
+            CHECK_EQ(pixel(2u, 0u), 0u);
+            CHECK_EQ(pixel(639u, 0u), 0xFFFFFFu);
+            CHECK_EQ(pixel(638u, 0u), 0u);
+            CHECK_EQ(pixel(0u, 1u), 0xFFFFFFu);
+        } else {
+            CHECK_EQ(colour_at(0u, 0u), 1u);
+            CHECK_EQ(colour_at(wide, 0u), 1u);
+            CHECK_EQ(colour_at(2u * wide, 0u), 0u);
+            CHECK_EQ(colour_at(639u, 0u), 1u);
+            CHECK_EQ(colour_at(639u - wide, 0u), 0u);
+            CHECK_EQ(colour_at(0u, high), 1u);
+            CHECK_EQ(colour_at(wide, high), 0u);
+        }
+    }
+}
+
+/* Timer B counts the ends of the picture's lines. */
+static void test_timer_b(void)
+{
+    uint64_t t;
+
+    fresh(NULL);
+    wb(0xFF820Au, 2u);
+    t = frame_start();
+    wb(0xFFFA21u, 5u);
+    wb(0xFFFA1Bu, 8u);
+    wb(0xFFFA07u, 1u);
+    wb(0xFFFA13u, 1u);
+    wb(0xFFFA17u, 0x40u);
+    at(t + 512u * 66u + 100u);
+    CHECK_EQ(rb(0xFFFA21u), 2u);
+    at(t + 512u * 67u + 376u - 1u); /* the fifth's end, but one */
+    CHECK_EQ(vector_taken(5u), 0u);
+    c->cycles = t + 512u * 67u + 375u;
+    at(t + 512u * 67u + 376u);
+    CHECK_EQ(vector_taken(6u), 0u);
+    CHECK_EQ(vector_taken(5u), 0x48u);
+    c->cycles = t + 512u * 67u + 376u;
+    at(t + PAL_FRAME - 1u);
+    CHECK_EQ(rb(0xFFFA21u), 5u); /* 200 lines are forty of them */
+}
+
+/* One frame in so many, for a run nobody watches. */
+static void test_show_every(void)
+{
+    g_io.show_every = 4u;
+    fresh(NULL);
+    for (uint32_t i = 0u; i < 9u; i++) {
+        (void)frame_start();
+    }
+    CHECK_EQ64(s->video.frames, 9u);
+    CHECK_EQ(g_shown, 3u);
+    g_io.show_every = 0u;
+}
+
+/* ------------------------------------------------------------------ */
+/* The keyboard                                                        */
+/* ------------------------------------------------------------------ */
+
+#define KBD 0xFFFC00u
+#define KBD_DATA 0xFFFC02u
+#define MIDI 0xFFFC04u
+#define KBD_BYTE 10240u /* cycles: ten bits at 7812.5 baud, 1.28 ms */
+
+/* What the keyboard says in `t` cycles, up to 64 bytes. */
+static uint8_t g_said[64];
+
+static uint32_t hear(uint64_t t)
+{
+    const uint64_t end = c->cycles + t;
+    uint32_t n = 0u;
+
+    memset(g_said, 0, sizeof(g_said));
+    while (c->cycles < end) {
+        at(c->cycles + 256u);
+        while ((rb(KBD) & 1u) != 0u) {
+            const uint8_t v = (uint8_t)rb(KBD_DATA);
+
+            if (n < sizeof(g_said)) {
+                g_said[n] = v;
+            }
+            n++;
+        }
+    }
+    return n;
+}
+
+static void say(const uint8_t *v, uint32_t n)
+{
+    for (uint32_t i = 0u; i < n; i++) {
+        while ((rb(KBD) & 2u) == 0u) {
+            later(256u);
+        }
+        wb(KBD_DATA, v[i]);
+    }
+}
+
+#define SAY(...)                              \
+    do {                                      \
+        const uint8_t v_[] = {__VA_ARGS__};   \
+        say(v_, sizeof(v_));                  \
+    } while (0)
+
+/* All of what was heard, and nothing else. */
+#define HEARD(ms, ...)                                             \
+    do {                                                           \
+        const uint8_t v_[] = {__VA_ARGS__};                        \
+        CHECK_EQ(hear(ST_MS(ms)), sizeof(v_));                     \
+        for (uint32_t i_ = 0u; i_ < sizeof(v_); i_++) {            \
+            CHECK_EQ(g_said[i_], v_[i_]);                          \
+        }                                                          \
+    } while (0)
+
+static void keyboard(const char *options)
+{
+    fresh(options);
+    wb(KBD, 3u);
+    wb(KBD, 0x96u); /* by 64, 8 bits and one stop, receiver's interrupt */
+}
+
+static void test_acia(void)
+{
+    uint64_t t;
+
+    fresh(NULL);
+    CHECK_EQ(rb(KBD) & 1u, 0u);
+    wb(KBD, 3u);
+    wb(KBD, 0x16u);
+    CHECK_EQ(rb(KBD), 0x02u); /* room for a byte, and none come */
+    wb(KBD_DATA, 0x80u);
+    CHECK_EQ(rb(KBD), 0x02u); /* it is on its way already */
+    wb(KBD_DATA, 0x01u);
+    CHECK_EQ(rb(KBD), 0x00u);
+    t = c->cycles;
+    at(t + KBD_BYTE - 1u);
+    CHECK_EQ(rb(KBD), 0x00u);
+    at(t + KBD_BYTE);
+    CHECK_EQ(rb(KBD), 0x02u);
+    /* The reset's answer, F1, within 300 ms of the command's end. */
+    at(t + 2u * KBD_BYTE + ST_MS(300u));
+    CHECK_EQ(rb(KBD), 0x03u);
+    CHECK_EQ(rb(0xFFFA01u) & 0x10u, 0x10u); /* no interrupt was asked for */
+    wb(KBD, 0x96u);
+    CHECK_EQ(rb(KBD), 0x83u);
+    CHECK_EQ(rb(0xFFFA01u) & 0x10u, 0u);
+    CHECK_EQ(rb(KBD_DATA), 0xF1u);
+    CHECK_EQ(rb(KBD), 0x02u);
+    CHECK_EQ(rb(0xFFFA01u) & 0x10u, 0x10u);
+
+    /* Two keys unread: the second is lost, and the status says so until
+     * the data is read. */
+    emu_input_post(&g_keys, 30u, 1u);
+    (void)frame_start();
+    later(2u * KBD_BYTE);
+    emu_input_post(&g_keys, 48u, 1u);
+    (void)frame_start();
+    later(2u * KBD_BYTE);
+    CHECK_EQ(rb(KBD), 0xA3u);
+    CHECK_EQ(rb(KBD_DATA), 30u);
+    CHECK_EQ(rb(KBD), 0x02u);
+
+    /* The transmitter's interrupt, which is on with bits 6-5 at 01. */
+    wb(KBD, 0x36u);
+    CHECK_EQ(rb(KBD), 0x82u);
+    CHECK_EQ(rb(0xFFFA01u) & 0x10u, 0u);
+    wb(KBD, 0x76u);
+    CHECK_EQ(rb(KBD), 0x02u);
+    wb(KBD, 0x36u);
+    wb(KBD_DATA, 0x08u);
+    wb(KBD_DATA, 0x08u);
+    CHECK_EQ(rb(KBD), 0x00u);
+    CHECK_EQ(rb(0xFFFA01u) & 0x10u, 0x10u);
+    wb(KBD, 3u); /* a master reset forgets both */
+    wb(KBD, 0x16u);
+    CHECK_EQ(rb(KBD), 0x02u);
+
+    /* MIDI's is the other half of the address, and sixteen times slower
+     * than its clock: 31250 baud, 320 us a byte. */
+    wb(MIDI, 3u);
+    wb(MIDI, 0x15u);
+    CHECK_EQ(rb(MIDI), 0x02u);
+    wb(MIDI + 2u, 0x90u);
+    wb(MIDI + 2u, 0x40u);
+    CHECK_EQ(rb(MIDI), 0x00u);
+    CHECK_EQ(rb(KBD), 0x02u);
+    later(2559u);
+    CHECK_EQ(rb(MIDI), 0x00u);
+    later(1u);
+    CHECK_EQ(rb(MIDI), 0x02u);
+    wb(MIDI, 0x35u); /* either of the two pulls the one line */
+    CHECK_EQ(rb(0xFFFA01u) & 0x10u, 0u);
+}
+
+/* An interrupt a byte: channel 6 of the MFP, on the line's fall. */
+static void test_keyboard_interrupt(void)
+{
+    keyboard(NULL);
+    wb(0xFFFA09u, 0x40u);
+    wb(0xFFFA15u, 0x40u);
+    wb(0xFFFA17u, 0x48u);
+    emu_input_post(&g_keys, 57u, 1u);
+    (void)frame_start();
+    m68k_set_line(c, 4u, false);
+    CHECK_EQ(vector_taken(5u), 0u);
+    later(KBD_BYTE);
+    CHECK_EQ(vector_taken(5u), 0x46u);
+    CHECK_EQ(rb(KBD_DATA), 0x39u);
+}
+
+/* Codes are positions: what a PC has under one, where they differ. */
+static void test_keys(void)
+{
+    static const struct {
+        uint16_t ev;
+        uint8_t st;
+    } k[] = {
+        {1u, 0x01u},   {2u, 0x02u},   {14u, 0x0Eu},  {15u, 0x0Fu},  {28u, 0x1Cu},
+        {29u, 0x1Du},  {42u, 0x2Au},  {44u, 0x2Cu},  {54u, 0x36u},  {56u, 0x38u},
+        {57u, 0x39u},  {58u, 0x3Au},  {59u, 0x3Bu},  {68u, 0x44u},  {55u, 0x66u},
+        {74u, 0x4Au},  {78u, 0x4Eu},  {71u, 0x67u},  {82u, 0x70u},  {83u, 0x71u},
+        {96u, 0x72u},  {98u, 0x65u},  {102u, 0x47u}, {103u, 0x48u}, {105u, 0x4Bu},
+        {106u, 0x4Du}, {108u, 0x50u}, {110u, 0x52u}, {111u, 0x53u}, {87u, 0x62u},
+        {88u, 0x61u},  {86u, 0x60u},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        keyboard(NULL);
+        emu_input_post(&g_keys, k[i].ev, 1u);
+        emu_input_post(&g_keys, k[i].ev, 0u);
+        HEARD(40u, k[i].st, (uint8_t)(k[i].st | 0x80u));
+    }
+    keyboard(NULL);
+    emu_input_post(&g_keys, 113u, 1u); /* a volume key: nothing here is */
+    CHECK_EQ(hear(ST_MS(40u)), 0u);
+}
+
+static void move(uint32_t x, uint32_t y)
+{
+    emu_input_motion(&g_mouse, x, y);
+    (void)frame_start();
+}
+
+static void test_mouse(void)
+{
+    keyboard(NULL);
+    wb(0xFF8260u, 1u); /* a pixel of the window across is one of these */
+    move(100u, 100u);  /* where it is to begin with is not a movement */
+    CHECK_EQ(hear(ST_MS(20u)), 0u);
+    move(105u, 100u);
+    HEARD(20u, 0xF8u, 5u, 0u);
+    move(105u, 110u); /* down is positive; two of its lines are one here */
+    HEARD(20u, 0xF8u, 0u, 5u);
+    move(95u, 90u);
+    HEARD(20u, 0xF8u, 0xF6u, 0xF6u);
+    move(395u, 90u); /* 300 is more than a byte says */
+    HEARD(40u, 0xF8u, 127u, 0u, 0xF8u, 127u, 0u, 0xF8u, 46u, 0u);
+
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_LEFT, 1u);
+    HEARD(40u, 0xFAu, 0u, 0u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_RIGHT, 1u);
+    HEARD(40u, 0xFBu, 0u, 0u);
+    move(394u, 90u);
+    HEARD(20u, 0xFBu, 0xFFu, 0u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_LEFT, 0u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_RIGHT, 0u);
+    HEARD(40u, 0xF9u, 0u, 0u, 0xF8u, 0u, 0u);
+
+    SAY(0x0Fu); /* Y=0 at the bottom */
+    later(ST_MS(5u));
+    move(394u, 100u);
+    HEARD(20u, 0xF8u, 0u, 0xFBu);
+    SAY(0x10u);
+    SAY(0x0Bu, 4u, 3u); /* thresholds: X 4, Y 3 */
+    later(ST_MS(5u));
+    move(397u, 104u);
+    CHECK_EQ(hear(ST_MS(20u)), 0u);
+    move(398u, 104u);
+    HEARD(20u, 0xF8u, 4u, 2u); /* either reached sends both */
+    move(398u, 108u);
+    CHECK_EQ(hear(ST_MS(20u)), 0u);
+    move(398u, 110u);
+    HEARD(20u, 0xF8u, 0u, 3u);
+    SAY(0x12u);
+    later(ST_MS(5u));
+    move(300u, 200u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_LEFT, 1u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_LEFT, 0u);
+    CHECK_EQ(hear(ST_MS(40u)), 0u);
+    SAY(0x08u);
+    later(ST_MS(5u));
+    move(300u, 210u); /* and what it did meanwhile is gone */
+    HEARD(20u, 0xF8u, 0u, 5u);
+
+    /* In low resolution a pixel is two of the window's each way. */
+    keyboard(NULL);
+    move(100u, 100u);
+    move(110u, 110u);
+    HEARD(20u, 0xF8u, 5u, 5u);
+    /* and in high, one */
+    keyboard(NULL);
+    wb(0xFF8260u, 2u);
+    move(100u, 100u);
+    move(110u, 110u);
+    HEARD(20u, 0xF8u, 10u, 10u);
+}
+
+static void test_mouse_absolute(void)
+{
+    keyboard(NULL);
+    wb(0xFF8260u, 2u);
+    move(10u, 10u);
+    SAY(0x09u, 0x01u, 0x2Cu, 0x00u, 0xC8u); /* to 300, 200 */
+    SAY(0x0Eu, 0x00u, 0x00u, 0x64u, 0x00u, 0x32u); /* at 100, 50 */
+    SAY(0x0Du);
+    HEARD(40u, 0xF7u, 0u, 0u, 100u, 0u, 50u);
+    move(20u, 5u);
+    SAY(0x0Du);
+    HEARD(40u, 0xF7u, 0u, 0u, 110u, 0u, 45u);
+    move(320u, 5u); /* to the edge and no further */
+    SAY(0x0Du);
+    HEARD(40u, 0xF7u, 0u, 0x01u, 0x2Cu, 0u, 45u);
+    move(0u, 400u);
+    SAY(0x0Du);
+    HEARD(40u, 0xF7u, 0u, 0u, 0u, 0u, 200u);
+    SAY(0x0Cu, 2u, 5u); /* so many counts to one of its own */
+    later(ST_MS(5u));
+    move(11u, 388u);
+    SAY(0x0Du);
+    HEARD(40u, 0xF7u, 0u, 0u, 5u, 0u, 198u);
+    move(12u, 385u); /* the counts left over were kept */
+    SAY(0x0Du);
+    HEARD(40u, 0xF7u, 0u, 0u, 6u, 0u, 197u);
+
+    /* Buttons since the last question: right down 1, up 2; left 4, 8. */
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_LEFT, 1u);
+    (void)frame_start();
+    SAY(0x0Du);
+    HEARD(40u, 0xF7u, 4u, 0u, 6u, 0u, 197u);
+    SAY(0x0Du);
+    HEARD(40u, 0xF7u, 0u, 0u, 6u, 0u, 197u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_LEFT, 0u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_RIGHT, 1u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_RIGHT, 0u);
+    (void)frame_start();
+    SAY(0x0Du);
+    HEARD(40u, 0xF7u, 11u, 0u, 6u, 0u, 197u);
+    /* or without being asked: 1 at a press, 2 at a release */
+    SAY(0x07u, 1u);
+    later(ST_MS(5u));
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_RIGHT, 1u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_RIGHT, 0u);
+    HEARD(40u, 0xF7u, 1u, 0u, 6u, 0u, 197u);
+    SAY(0x0Du);
+    HEARD(40u, 0xF7u, 2u, 0u, 6u, 0u, 197u);
+    SAY(0x07u, 2u);
+    later(ST_MS(5u));
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_RIGHT, 1u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_RIGHT, 0u);
+    HEARD(40u, 0xF7u, 3u, 0u, 6u, 0u, 197u);
+
+    SAY(0x0Au, 3u, 2u); /* as cursor keys, one for so many */
+    later(ST_MS(5u));
+    move(18u, 382u);
+    HEARD(40u, 0x4Du, 0xCDu, 0x4Du, 0xCDu, 0x48u, 0xC8u);
+    move(15u, 385u);
+    HEARD(40u, 0x4Bu, 0xCBu, 0x50u, 0xD0u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_LEFT, 1u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_LEFT, 0u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_RIGHT, 1u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_RIGHT, 0u);
+    HEARD(40u, 0x74u, 0xF4u, 0x75u, 0xF5u);
+}
+
+static void test_joystick(void)
+{
+    keyboard("joystick");
+    emu_input_post(&g_keys, 103u, 1u);
+    HEARD(40u, 0xFFu, 0x01u);
+    emu_input_post(&g_keys, 97u, 1u);
+    HEARD(40u, 0xFFu, 0x81u);
+    emu_input_post(&g_keys, 97u, 1u); /* a key repeating */
+    CHECK_EQ(hear(ST_MS(40u)), 0u);
+    emu_input_post(&g_keys, 103u, 0u);
+    emu_input_post(&g_keys, 108u, 1u);
+    emu_input_post(&g_keys, 105u, 1u);
+    emu_input_post(&g_keys, 97u, 0u);
+    emu_input_post(&g_keys, 105u, 0u);
+    emu_input_post(&g_keys, 106u, 1u);
+    HEARD(80u, 0xFFu, 0x80u, 0xFFu, 0x82u, 0xFFu, 0x86u, 0xFFu, 0x06u, 0xFFu, 0x02u,
+          0xFFu, 0x0Au);
+    SAY(0x16u); /* asked for both */
+    HEARD(40u, 0xFDu, 0x00u, 0x0Au);
+    SAY(0x15u); /* and only when asked */
+    later(ST_MS(5u));
+    emu_input_post(&g_keys, 106u, 0u);
+    CHECK_EQ(hear(ST_MS(40u)), 0u);
+    SAY(0x16u);
+    HEARD(40u, 0xFDu, 0x00u, 0x02u);
+    emu_input_post(&g_keys, 30u, 1u); /* another key is a key */
+    HEARD(40u, 0x1Eu);
+
+    /* Monitoring: every so many hundredths, the buttons, then the sticks. */
+    emu_input_post(&g_keys, 97u, 1u);
+    (void)frame_start();
+    SAY(0x17u, 5u);
+    later(2u * KBD_BYTE + 256u);
+    HEARD(149u, 0x01u, 0x02u, 0x01u, 0x02u, 0x01u, 0x02u);
+    SAY(0x14u);
+    (void)hear(ST_MS(60u));
+    CHECK_EQ(hear(ST_MS(100u)), 0u);
+}
+
+static void test_ikbd_commands(void)
+{
+    static const struct {
+        uint8_t say[8];
+        uint8_t n;
+        uint8_t back[8];
+    } k_status[] = {
+        /* A report is the command that would set what is, from a header */
+        {{0x07u, 0x04u, 0x87u}, 3u, {0xF6u, 0x07u, 0x04u}},
+        {{0x88u}, 1u, {0xF6u, 0x08u}},
+        {{0x09u, 1u, 2u, 3u, 4u, 0x89u}, 6u, {0xF6u, 0x09u, 1u, 2u, 3u, 4u}},
+        {{0x0Au, 7u, 8u, 0x8Au}, 4u, {0xF6u, 0x0Au, 7u, 8u}},
+        {{0x0Bu, 7u, 8u, 0x8Bu}, 4u, {0xF6u, 0x0Bu, 7u, 8u}},
+        {{0x0Cu, 7u, 8u, 0x8Cu}, 4u, {0xF6u, 0x0Cu, 7u, 8u}},
+        {{0x0Fu, 0x8Fu}, 2u, {0xF6u, 0x0Fu}},
+        {{0x90u}, 1u, {0xF6u, 0x10u}},
+        {{0x92u}, 1u, {0xF6u, 0x00u}},
+        {{0x12u, 0x92u}, 2u, {0xF6u, 0x12u}},
+        {{0x94u}, 1u, {0xF6u, 0x14u}},
+        {{0x15u, 0x95u}, 2u, {0xF6u, 0x15u}},
+        {{0x9Au}, 1u, {0xF6u, 0x00u}},
+        {{0x1Au, 0x9Au}, 2u, {0xF6u, 0x1Au}},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k_status) / sizeof(k_status[0]); i++) {
+        keyboard(NULL);
+        say(k_status[i].say, k_status[i].n);
+        CHECK_EQ(hear(ST_MS(40u)), 8u);
+        for (uint32_t b = 0u; b < 8u; b++) {
+            CHECK_EQ(g_said[b], k_status[i].back[b]);
+        }
+    }
+
+    /* A reset puts all of it back, and answers. */
+    keyboard(NULL);
+    SAY(0x0Fu);
+    SAY(0x0Bu, 9u, 9u);
+    SAY(0x12u);
+    SAY(0x80u, 0x01u);
+    HEARD(300u, 0xF1u);
+    SAY(0x8Bu);
+    HEARD(40u, 0xF6u, 0x0Bu, 1u, 1u, 0u, 0u, 0u, 0u);
+    SAY(0x8Fu);
+    HEARD(40u, 0xF6u, 0x10u, 0u, 0u, 0u, 0u, 0u, 0u);
+    SAY(0x92u);
+    HEARD(40u, 0xF6u, 0x00u, 0u, 0u, 0u, 0u, 0u, 0u);
+    SAY(0x80u, 0x02u); /* not a reset without its second byte */
+    CHECK_EQ(hear(ST_MS(300u)), 0u);
+
+    /* Paused, it keeps what it has until any other command. */
+    SAY(0x13u);
+    later(ST_MS(5u));
+    emu_input_post(&g_keys, 30u, 1u);
+    emu_input_post(&g_keys, 30u, 0u);
+    CHECK_EQ(hear(ST_MS(40u)), 0u);
+    SAY(0x11u);
+    HEARD(40u, 0x1Eu, 0x9Eu);
+
+    /* A program for its memory is taken and not run; what follows it is
+     * a command again. */
+    SAY(0x20u, 0x00u, 0xB0u, 3u, 0x16u, 0x16u, 0x16u, 0x88u);
+    HEARD(40u, 0xF6u, 0x08u, 0u, 0u, 0u, 0u, 0u, 0u);
+}
+
+static void test_clock(void)
+{
+    keyboard(NULL); /* the platform has no date: it has none */
+    SAY(0x1Cu);
+    HEARD(40u, 0xFCu, 0u, 0u, 0u, 0u, 0u, 0u);
+    SAY(0x1Bu, 0x99u, 0x12u, 0x31u, 0x23u, 0x59u, 0x58u);
+    later(ST_HZ * 3u + ST_HZ / 2u);
+    SAY(0x1Cu);
+    HEARD(40u, 0xFCu, 0x00u, 0x01u, 0x01u, 0x00u, 0x00u, 0x01u);
+    SAY(0x1Bu, 0x04u, 0x02u, 0x28u, 0x23u, 0x59u, 0x59u); /* a leap year's */
+    later(ST_HZ * 2u + ST_HZ / 2u);
+    SAY(0x1Cu);
+    HEARD(40u, 0xFCu, 0x04u, 0x02u, 0x29u, 0x00u, 0x00u, 0x01u);
+    /* a digit that is not decimal leaves the one that was there */
+    SAY(0x1Bu, 0xFFu, 0xFFu, 0xF7u, 0x1Fu, 0xF5u, 0x30u);
+    SAY(0x1Cu);
+    HEARD(40u, 0xFCu, 0x04u, 0x02u, 0x27u, 0x10u, 0x05u, 0x30u);
+
+    g_io.wall_time = 951782399u; /* 28 February 2000, 23:59:59 */
+    keyboard(NULL);
+    later(ST_HZ + 1000u);
+    SAY(0x1Cu);
+    HEARD(40u, 0xFCu, 0x00u, 0x02u, 0x29u, 0x00u, 0x00u, 0x00u);
+    g_io.wall_time = 0u;
+}
+
+/* ------------------------------------------------------------------ */
+/* The disk                                                            */
+/* ------------------------------------------------------------------ */
+
+#define FDC 0xFF8604u
+#define DMA 0xFF8606u
+#define TURN (ST_HZ / 5u)
+
+static uint8_t disk_byte(uint32_t i)
+{
+    return (uint8_t)(i * 31u + (i >> 9) * 7u + (i >> 5));
+}
+
+/* A drive with a disk of 9 sectors, 2 sides and 80 tracks in it, side 0
+ * selected, the head somewhere over it. */
+static void drive(bool read_only)
+{
+    for (uint32_t d = 0u; d < 2u; d++) {
+        for (uint32_t i = 0u; i < sizeof(g_disk[0]); i++) {
+            g_disk[d][i] = (uint8_t)(disk_byte(i) ^ (d != 0u ? 0xFFu : 0u));
+        }
+        g_disk[d][0x18] = 9u;
+        g_disk[d][0x19] = 0u;
+        g_disk[d][0x1A] = 2u;
+        g_disk[d][0x1B] = 0u;
+        g_io.floppy[d].data = g_disk[d];
+        g_io.floppy[d].size = sizeof(g_disk[d]);
+        g_io.floppy[d].read_only = read_only;
+    }
+    fresh(NULL);
+    wb(0xFF8001u, 5u);
+    wb(0xFF8800u, 7u);
+    wb(0xFF8802u, 0xC0u);
+    wb(0xFF8800u, 14u);
+    wb(0xFF8802u, 0x05u); /* drive A, side 0: active low, both */
+}
+
+static uint32_t reg(uint32_t n)
+{
+    wr(DMA, 2u, 0x80u | (n << 1));
+    return rd(FDC, 2u);
+}
+
+static void set(uint32_t n, uint32_t v)
+{
+    wr(DMA, 2u, 0x80u | (n << 1));
+    wr(FDC, 2u, v);
+}
+
+static bool done(void)
+{
+    return (rb(0xFFFA01u) & 0x20u) == 0u;
+}
+
+/* A command, to its interrupt: how long it took. */
+static uint64_t command(uint32_t v)
+{
+    const uint64_t t = c->cycles;
+
+    set(0u, v);
+    CHECK_EQ(done(), false);
+    while (!done() && c->cycles < t + 100u * (uint64_t)TURN) {
+        later(1000u);
+    }
+    CHECK_EQ(done(), true);
+    return c->cycles - t;
+}
+
+static void dma(uint32_t addr, uint32_t sectors, bool write)
+{
+    const uint32_t mode = write ? 0x190u : 0x90u;
+
+    wb(0xFF860Du, addr & 0xFFu);
+    wb(0xFF860Bu, (addr >> 8) & 0xFFu);
+    wb(0xFF8609u, addr >> 16);
+    wr(DMA, 2u, mode ^ 0x100u); /* its direction changed is its reset */
+    wr(DMA, 2u, mode);
+    wr(FDC, 2u, sectors);
+}
+
+/* With the direction bit as the DMA has it, which every access carries. */
+static uint64_t command_dma(uint32_t v, bool write)
+{
+    const uint64_t t = c->cycles;
+
+    wr(DMA, 2u, write ? 0x180u : 0x80u);
+    wr(FDC, 2u, v);
+    CHECK_EQ(done(), false);
+    while (!done() && c->cycles < t + 100u * (uint64_t)TURN) {
+        later(1000u);
+    }
+    CHECK_EQ(done(), true);
+    return c->cycles - t;
+}
+
+static uint32_t dma_address(void)
+{
+    return (rb(0xFF8609u) << 16) | (rb(0xFF860Bu) << 8) | rb(0xFF860Du);
+}
+
+static uint32_t sector_wrong(uint32_t mem, uint32_t track, uint32_t side, uint32_t sector)
+{
+    const uint32_t from = ((track * 2u + side) * 9u + sector - 1u) * 512u;
+    uint32_t wrong = 0u;
+
+    for (uint32_t i = 0u; i < 512u; i++) {
+        wrong += g_ram[mem + i] != g_disk[0][from + i];
+    }
+    return wrong;
+}
+
+static void test_fdc_registers(void)
+{
+    drive(false);
+    set(1u, 0x12u);
+    set(2u, 0x34u);
+    set(3u, 0x56u);
+    CHECK_EQ(reg(1u) & 0xFFu, 0x12u);
+    CHECK_EQ(reg(2u) & 0xFFu, 0x34u);
+    CHECK_EQ(reg(3u) & 0xFFu, 0x56u);
+    wb(0xFF8609u, 0xFFu); /* 22 bits, and even */
+    wb(0xFF860Bu, 0x5Au);
+    wb(0xFF860Du, 0xFFu);
+    CHECK_EQ(dma_address(), 0x3F5AFEu);
+    /* the count, and the DMA status: no error, and whether it is zero */
+    dma(0x8000u, 3u, false);
+    CHECK_EQ(rd(DMA, 2u) & 3u, 3u);
+    wr(FDC, 2u, 0u);
+    CHECK_EQ(rd(DMA, 2u) & 3u, 1u);
+    wr(DMA, 2u, 0x88u); /* the hard disk's, which is not there */
+    CHECK_EQ(rd(FDC, 2u) & 0xFFu, 0xFFu);
+}
+
+static void test_seek(void)
+{
+    uint64_t t;
+
+    drive(false);
+    s->fdc.drive[0].head = 10u;
+    /* The motor starts, six turns go by, and ten steps of 3 ms. */
+    t = command(0x03u);
+    CHECK(t >= 6u * (uint64_t)TURN + ST_MS(30u));
+    CHECK(t <= 6u * (uint64_t)TURN + ST_MS(31u));
+    /* turning, up to speed, at track 0, and an index pulse somewhere */
+    CHECK_EQ(reg(0u) & 0xFDu, 0xA4u);
+    CHECK_EQ(done(), false); /* reading the status takes the interrupt */
+    CHECK_EQ(reg(1u) & 0xFFu, 0u);
+
+    set(3u, 40u);
+    t = command(0x13u); /* already turning */
+    CHECK(t >= ST_MS(120u) && t <= ST_MS(121u));
+    CHECK_EQ(s->fdc.drive[0].head, 40u);
+    CHECK_EQ(reg(0u) & 0xFDu, 0xA0u);
+    CHECK_EQ(reg(1u) & 0xFFu, 40u);
+    set(3u, 30u);
+    t = command(0x10u); /* at 6 ms */
+    CHECK(t >= ST_MS(60u) && t <= ST_MS(61u));
+    CHECK_EQ(s->fdc.drive[0].head, 30u);
+    set(3u, 35u);
+    t = command(0x12u); /* 2 ms: the 1772's own */
+    CHECK(t >= ST_MS(10u) && t <= ST_MS(11u));
+    set(3u, 30u);
+    t = command(0x11u); /* 12 */
+    CHECK(t >= ST_MS(60u) && t <= ST_MS(61u));
+
+    (void)command(0x53u); /* step in, and tell the register */
+    CHECK_EQ(s->fdc.drive[0].head, 31u);
+    CHECK_EQ(reg(1u) & 0xFFu, 31u);
+    (void)command(0x43u); /* in, and do not */
+    CHECK_EQ(s->fdc.drive[0].head, 32u);
+    CHECK_EQ(reg(1u) & 0xFFu, 31u);
+    (void)command(0x33u); /* as before */
+    CHECK_EQ(s->fdc.drive[0].head, 33u);
+    CHECK_EQ(reg(1u) & 0xFFu, 32u);
+    (void)command(0x73u); /* out */
+    CHECK_EQ(s->fdc.drive[0].head, 32u);
+    CHECK_EQ(reg(1u) & 0xFFu, 31u);
+    (void)command(0x23u);
+    CHECK_EQ(s->fdc.drive[0].head, 31u);
+    CHECK_EQ(reg(1u) & 0xFFu, 31u);
+    CHECK_EQ(reg(0u) & 0x10u, 0u);
+
+    /* Verified: the ID says 31 and so does the register; and then not. */
+    t = command(0x17u);
+    CHECK_EQ(reg(0u) & 0x10u, 0u);
+    set(1u, 50u);
+    set(3u, 50u);
+    t = command(0x17u);
+    CHECK(t >= 5u * (uint64_t)TURN); /* five turns of looking */
+    CHECK_EQ(reg(0u) & 0x10u, 0x10u);
+
+    /* The motor stops ten turns after the last command. */
+    later(9u * (uint64_t)TURN);
+    CHECK_EQ(reg(0u) & 0x80u, 0x80u);
+    later(2u * (uint64_t)TURN);
+    CHECK_EQ(reg(0u) & 0x80u, 0u);
+    /* and a command that says it need not wait does not */
+    t = command(0x0Bu);
+    CHECK(t < 2u * (uint64_t)TURN);
+
+    /* Nothing selected: a Restore gives up, no track 0 and no index. */
+    wb(0xFF8802u, 0x07u);
+    t = command(0x03u);
+    CHECK(t >= ST_MS(255u * 3u));
+    CHECK_EQ(reg(0u) & 0xDFu, 0x80u);
+}
+
+static void test_read_sectors(void)
+{
+    uint64_t t;
+
+    drive(false);
+    (void)command(0x03u);
+    memset(&g_ram[0x10000u], 0, 0x3000u);
+    dma(0x10000u, 1u, false);
+    set(2u, 4u);
+    t = command_dma(0x80u, false);
+    CHECK(t <= TURN + TURN / 9u); /* it comes round once a turn */
+    CHECK_EQ(reg(0u) & 0x7Fu, 0u);
+    CHECK_EQ(sector_wrong(0x10000u, 0u, 0u, 4u), 0u);
+    CHECK_EQ(g_ram[0x10200u], 0u);
+    CHECK_EQ(dma_address(), 0x10200u);
+    CHECK_EQ(rd(DMA, 2u) & 3u, 1u);
+
+    /* the other side, another track */
+    wb(0xFF8802u, 0x04u);
+    set(3u, 42u);
+    (void)command(0x13u);
+    dma(0x10000u, 1u, false);
+    set(2u, 9u);
+    (void)command_dma(0x80u, false);
+    CHECK_EQ(sector_wrong(0x10000u, 42u, 1u, 9u), 0u);
+
+    /* the second drive, whose disk is another */
+    wb(0xFF8802u, 0x03u);
+    (void)command(0x03u);
+    dma(0x10000u, 1u, false);
+    set(2u, 9u);
+    (void)command_dma(0x80u, false);
+    CHECK_EQ(g_ram[0x10003u], g_disk[1][8u * 512u + 3u]);
+
+    /* All of a track in a turn; it looks for a tenth until it gives up. */
+    wb(0xFF8802u, 0x05u);
+    set(3u, 7u);
+    set(1u, 42u);
+    (void)command(0x13u);
+    dma(0x10000u, 9u, false);
+    set(2u, 1u);
+    t = command_dma(0x90u, false);
+    CHECK(t >= 6u * (uint64_t)TURN && t <= 7u * (uint64_t)TURN + TURN / 9u);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0x10u);
+    for (uint32_t i = 1u; i <= 9u; i++) {
+        CHECK_EQ(sector_wrong(0x10000u + 512u * (i - 1u), 7u, 0u, i), 0u);
+    }
+    CHECK_EQ(g_ram[0x11200u], 0u);
+    CHECK_EQ(dma_address(), 0x11200u);
+
+    /* Fewer asked of the DMA than come: the rest is lost, and says so. */
+    memset(&g_ram[0x10000u], 0, 0x3000u);
+    dma(0x10000u, 1u, false);
+    set(2u, 8u);
+    (void)command_dma(0x90u, false);
+    CHECK_EQ(reg(0u) & 0x04u, 0x04u);
+    CHECK_EQ(sector_wrong(0x10000u, 7u, 0u, 8u), 0u);
+    CHECK_EQ(g_ram[0x10200u], 0u);
+
+    /* Sectors that are not there, and a track that is not this one. */
+    static const uint8_t k_none[] = {0u, 10u, 255u};
+    for (uint32_t i = 0u; i < sizeof(k_none); i++) {
+        dma(0x10000u, 1u, false);
+        set(2u, k_none[i]);
+        t = command_dma(0x80u, false);
+        CHECK(t >= 5u * (uint64_t)TURN && t <= 5u * (uint64_t)TURN + ST_MS(1u));
+        CHECK_EQ(reg(0u) & 0x7Fu, 0x10u);
+        CHECK_EQ(dma_address(), 0x10000u);
+    }
+    dma(0x10000u, 1u, false);
+    set(2u, 1u);
+    set(1u, 8u);
+    (void)command_dma(0x80u, false);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0x10u);
+
+    /* memory that is not there is not written, and the DMA goes on */
+    set(1u, 7u);
+    dma(0x0FFF00u, 1u, false);
+    (void)command_dma(0x80u, false);
+    CHECK_EQ(g_ram[0x0FFFFFu], g_disk[0][7u * 18u * 512u + 255u]);
+    CHECK_EQ(g_ram[0x100000u], 0u);
+    CHECK_EQ(dma_address(), 0x100100u);
+}
+
+static void test_write_sectors(void)
+{
+    const uint32_t at_disk = (3u * 2u * 9u + 4u) * 512u; /* 3, 0, 5 */
+
+    drive(false);
+    (void)command(0x03u);
+    set(3u, 3u);
+    (void)command(0x13u);
+    for (uint32_t i = 0u; i < 1024u; i++) {
+        g_ram[0x10000u + i] = (uint8_t)(i * 13u + (i >> 8) + 1u);
+    }
+    dma(0x10000u, 2u, true);
+    wr(DMA, 2u, 0x184u);
+    wr(FDC, 2u, 5u);
+    (void)command_dma(0xB0u, true); /* two, then it asks and gets nothing */
+    CHECK_EQ(memcmp(&g_disk[0][at_disk], &g_ram[0x10000u], 1024u), 0);
+    CHECK_EQ(g_disk[0][at_disk - 1u], disk_byte(at_disk - 1u));
+    CHECK_EQ(g_disk[0][at_disk + 1024u], disk_byte(at_disk + 1024u));
+    CHECK_EQ(reg(0u) & 0x04u, 0x04u);
+    CHECK_EQ(dma_address(), 0x10400u);
+
+    drive(true); /* protected: at once, and nothing written */
+    (void)command(0x03u);
+    CHECK_EQ(reg(0u) & 0x40u, 0x40u);
+    dma(0x10000u, 1u, true);
+    wr(DMA, 2u, 0x184u);
+    wr(FDC, 2u, 1u);
+    (void)command_dma(0xA0u, true);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0x40u);
+    CHECK_EQ(g_disk[0][100], disk_byte(100u));
+    dma(0x10000u, 1u, false);
+    (void)command_dma(0x80u, false); /* and it reads */
+    CHECK_EQ(reg(0u) & 0x7Fu, 0u);
+}
+
+/*
+ * An ID field, six bytes: they are in the DMA chip until sixteen are. The
+ * CRC of track 0, side 0, sector 1 of 512 bytes is CA6F on every disk of
+ * that format there is.
+ */
+static void test_read_address(void)
+{
+    uint32_t seen = 0u;
+    uint32_t first;
+
+    drive(false);
+    (void)command(0x03u);
+    memset(&g_ram[0x10000u], 0, 0x3000u);
+    dma(0x10000u, 1u, false);
+    for (uint32_t i = 0u; i < 16u; i++) { /* 96 bytes: six of its sixteens */
+        (void)command_dma(0xC0u, false);
+    }
+    CHECK_EQ(dma_address(), 0x10060u);
+    first = g_ram[0x10002u];
+    for (uint32_t i = 0u; i < 16u; i++) {
+        const uint8_t *const id = &g_ram[0x10000u + 6u * i];
+
+        CHECK_EQ(id[0], 0u);
+        CHECK_EQ(id[1], 0u);
+        CHECK_EQ(id[2], (first - 1u + i) % 9u + 1u); /* as they come by */
+        CHECK_EQ(id[3], 2u);
+        if (id[2] == 1u) {
+            CHECK_EQ(id[4], 0xCAu);
+            CHECK_EQ(id[5], 0x6Fu);
+            seen++;
+        }
+    }
+    CHECK(seen >= 1u);
+    CHECK_EQ(reg(2u) & 0xFFu, 0u); /* the track goes in the sector register */
+}
+
+static void test_tracks(void)
+{
+    static const uint8_t k_id[] = {0xA1u, 0xA1u, 0xA1u, 0xFEu, 0x00u,
+                                   0x00u, 0x01u, 0x02u, 0xCAu, 0x6Fu};
+    uint32_t n = 0u;
+    uint32_t fields = 0u;
+    uint32_t wrong = 0u;
+    const uint8_t *p;
+
+    drive(false);
+    (void)command(0x03u);
+    memset(&g_ram[0x10000u], 0, 0x3000u);
+    dma(0x10000u, 13u, false);
+    (void)command_dma(0xE0u, false);
+    CHECK_EQ(dma_address() - 0x10000u, 6250u / 16u * 16u); /* one turn */
+    p = &g_ram[0x10000u];
+    for (uint32_t i = 0u; i < 6200u; i++) {
+        if (memcmp(&p[i], k_id, 4u) == 0) {
+            CHECK_EQ(p[i + 6u], ++fields);
+            if (fields == 1u) {
+                CHECK_EQ(memcmp(&p[i], k_id, sizeof(k_id)), 0);
+            }
+            while (memcmp(&p[i], "\xA1\xA1\xA1\xFB", 4u) != 0) {
+                i++;
+            }
+            wrong += memcmp(&p[i + 4u], &g_disk[0][(fields - 1u) * 512u], 512u) != 0;
+        }
+    }
+    CHECK_EQ(fields, 9u);
+    CHECK_EQ(wrong, 0u);
+
+    /* A format, as the data sheet has it: F5 writes A1, F7 two of CRC. */
+    memset(&g_ram[0x10000u], 0x4E, 0x3000u);
+    for (uint32_t sector = 1u; sector <= 9u; sector++) {
+        uint8_t *q = &g_ram[0x10000u + 60u + 610u * (sector - 1u)];
+
+        memset(q, 0x00, 12u);
+        memset(q + 12, 0xF5, 3u);
+        q[15] = 0xFEu;
+        q[16] = 5u;
+        q[17] = 1u;
+        q[18] = (uint8_t)sector;
+        q[19] = 2u;
+        q[20] = 0xF7u;
+        memset(q + 21, 0x4E, 22u);
+        memset(q + 43, 0x00, 12u);
+        memset(q + 55, 0xF5, 3u);
+        q[58] = 0xFBu;
+        memset(q + 59, (int)(0x10u + sector), 512u);
+        q[571] = 0xF7u;
+    }
+    wb(0xFF8802u, 0x04u); /* side 1 */
+    set(3u, 5u);
+    (void)command(0x13u);
+    dma(0x10000u, 13u, true);
+    (void)command_dma(0xF0u, true);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0u);
+    n = (5u * 2u + 1u) * 9u * 512u;
+    CHECK_EQ(g_disk[0][n - 1u], disk_byte(n - 1u));
+    wrong = 0u;
+    for (uint32_t i = 0u; i < 9u * 512u; i++) {
+        wrong += g_disk[0][n + i] != 0x11u + i / 512u;
+    }
+    CHECK_EQ(wrong, 0u);
+    CHECK_EQ(g_disk[0][n + 9u * 512u], disk_byte(n + 9u * 512u));
+}
+
+static void test_force_interrupt(void)
+{
+    drive(false);
+    (void)command(0x03u);
+    (void)reg(0u);
+    dma(0x10000u, 9u, false);
+    set(2u, 10u);
+    wr(DMA, 2u, 0x80u);
+    wr(FDC, 2u, 0x80u);
+    later(ST_MS(5u));
+    CHECK_EQ(rd(FDC, 2u) & 1u, 1u);
+    wr(FDC, 2u, 0xD0u); /* stops, and says nothing */
+    CHECK_EQ(done(), false);
+    CHECK_EQ(rd(FDC, 2u) & 1u, 0u);
+    later(10u * (uint64_t)TURN);
+    CHECK_EQ(done(), false);
+    wr(FDC, 2u, 0xD8u); /* at once, and reading does not take it */
+    CHECK_EQ(done(), true);
+    (void)rd(FDC, 2u);
+    CHECK_EQ(done(), true);
+    wr(FDC, 2u, 0xD0u);
+    CHECK_EQ(done(), false);
+    (void)command(0x03u);
+    (void)reg(0u);
+    wr(FDC, 2u, 0xD4u); /* at each index pulse */
+    CHECK_EQ(done(), false);
+    later(TURN);
+    CHECK_EQ(done(), true);
+    CHECK_EQ(rd(FDC, 2u) & 0x82u, 0x80u | (rd(FDC, 2u) & 2u));
+    CHECK_EQ(done(), false);
+    later(TURN);
+    CHECK_EQ(done(), true);
+}
+
+/* What a disk is, where its boot sector does not say. */
+static void test_geometry(void)
+{
+    static const struct {
+        uint32_t size;
+        uint8_t spt;
+        uint8_t sides;
+        uint32_t want_spt;
+        uint32_t want_sides;
+        uint32_t want_tracks;
+    } k[] = {
+        {737280u, 9u, 2u, 9u, 2u, 80u},  {737280u, 0u, 0u, 9u, 2u, 80u},
+        {368640u, 0u, 0u, 9u, 1u, 80u},  {368640u, 9u, 1u, 9u, 1u, 80u},
+        {409600u, 0u, 0u, 10u, 1u, 80u}, {737280u, 7u, 2u, 9u, 2u, 80u},
+        {737280u, 9u, 3u, 9u, 2u, 80u},  {512u, 0u, 0u, 0u, 0u, 0u},
+        {737279u, 9u, 2u, 0u, 0u, 0u},   {368640u, 9u, 2u, 9u, 2u, 40u},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        drive(false);
+        g_disk[0][0x18] = k[i].spt;
+        g_disk[0][0x1A] = k[i].sides;
+        g_io.floppy[0].size = k[i].size;
+        fresh(NULL);
+        CHECK_EQ(s->fdc.drive[0].sectors, k[i].want_spt);
+        if (k[i].want_spt != 0u) {
+            CHECK_EQ(s->fdc.drive[0].sides, k[i].want_sides);
+            CHECK_EQ(s->fdc.drive[0].tracks, k[i].want_tracks);
+        }
+    }
+    memset(g_io.floppy, 0, sizeof(g_io.floppy));
+}
+
+/* An empty drive: no index and nothing found, and it steps. */
+static void test_no_disk(void)
+{
+    memset(g_io.floppy, 0, sizeof(g_io.floppy));
+    fresh(NULL);
+    wb(0xFF8800u, 14u);
+    wb(0xFF8802u, 0x05u);
+    s->fdc.drive[0].head = 3u;
+    (void)command(0x03u);
+    CHECK_EQ(reg(0u) & 0xFFu, 0xA4u);
+    dma(0x10000u, 1u, false);
+    set(2u, 1u);
+    (void)command_dma(0x80u, false);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0x10u);
+    (void)command_dma(0xC0u, false);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0x10u);
+    (void)command_dma(0xE0u, false);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0x10u);
+    wb(0xFF8802u, 0x03u); /* and no second drive */
+    s->fdc.drive[1].head = 0u;
+    (void)command(0x03u);
+    CHECK_EQ(reg(0u) & 0x04u, 0u);
+}
+
+/* ------------------------------------------------------------------ */
+/* The rest                                                            */
+/* ------------------------------------------------------------------ */
+
+static void test_psg(void)
+{
+    static const uint8_t k_bits[16] = {0xFFu, 0x0Fu, 0xFFu, 0x0Fu, 0xFFu, 0x0Fu,
+                                       0x1Fu, 0xFFu, 0x1Fu, 0x1Fu, 0x1Fu, 0xFFu,
+                                       0xFFu, 0x0Fu, 0xFFu, 0xFFu};
+
+    fresh(NULL);
+    for (uint32_t i = 0u; i < 16u; i++) {
+        wb(0xFF8800u, i);
+        wb(0xFF8802u, 0xFFu);
+        CHECK_EQ(rb(0xFF8800u), k_bits[i]);
+        wb(0xFF8802u, i);
+        CHECK_EQ(rb(0xFF8800u), i & k_bits[i]);
+    }
+    wb(0xFF8800u, 5u);
+    CHECK_EQ(rb(0xFF8800u), 5u);
+    CHECK_EQ(rb(0xFF8804u), 5u); /* four bytes, over and over */
+    wb(0xFF88FCu, 6u);
+    CHECK_EQ(rb(0xFF8800u), 6u);
+    wb(0xFF8800u, 0x10u); /* there is no such one */
+    wb(0xFF8802u, 0x77u);
+    CHECK_EQ(rb(0xFF8800u), 0xFFu);
+    wb(0xFF8800u, 0u);
+    CHECK_EQ(rb(0xFF8800u), 0u);
+}
+
+/* The lines nothing moves: carrier and clear to send, no ring, no printer,
+ * and the monitor. */
+static void test_lines(void)
+{
+    fresh(NULL);
+    CHECK_EQ(rb(0xFFFA01u), 0xF9u);
+    fresh("monitor=mono");
+    CHECK_EQ(rb(0xFFFA01u), 0x79u);
+}
+
+/* The MFP's clock is its own crystal: 2457600 Hz against 8021247. */
+static void test_mfp_time(void)
+{
+    uint64_t t;
+
+    fresh(NULL);
+    wb(0xFFFA07u, 0x20u);
+    wb(0xFFFA13u, 0x20u);
+    wb(0xFFFA17u, 0x40u);
+    t = c->cycles;
+    wb(0xFFFA1Fu, 192u);
+    wb(0xFFFA19u, 6u); /* by 100: 7.8125 ms, which is 62666.0 cycles */
+    at(t + 62600u);
+    CHECK_EQ(rb(0xFFFA0Bu) & 0x20u, 0u);
+    at(t + 62680u);
+    CHECK_EQ(rb(0xFFFA0Bu) & 0x20u, 0x20u);
+    CHECK_EQ(vector_taken(5u), 0x4Du);
+    /* a hundred of them on, it is not a hundred errors late */
+    at(t + 100u * 62666u - 60u);
+    wb(0xFFFA0Bu, 0xDFu);
+    at(t + 100u * 62666u + 60u);
+    CHECK_EQ(rb(0xFFFA0Bu) & 0x20u, 0x20u);
+}
+
+static void test_serial(void)
+{
+    static const char k_in[] = "ab";
+
+    fresh(NULL);
+    wb(0xFFFA29u, 0x88u); /* by 16, 8 bits, one stop */
+    wb(0xFFFA25u, 1u);
+    wb(0xFFFA1Du, 1u); /* timer D by 4: 19200 baud */
+    wb(0xFFFA2Bu, 1u);
+    wb(0xFFFA2Du, 1u);
+    CHECK_EQ(rb(0xFFFA2Du) & 0x80u, 0x80u);
+    wb(0xFFFA2Fu, 'S');
+    later(ST_MS(1u));
+    CHECK_EQ(g_nsent, 1u);
+    CHECK_EQ(g_sent[0], 'S');
+    wb(0xFFFA2Fu, 'T');
+    later(ST_MS(1u));
+    CHECK_EQ(g_nsent, 2u);
+    CHECK_EQ(g_sent[1], 'T');
+
+    /* and what is typed comes in, as the machine runs */
+    g_typed = k_in;
+    for (uint32_t i = 0u; i < 2u; i++) {
+        uint32_t n = 0u;
+
+        while ((rb(0xFFFA2Bu) & 0x80u) == 0u && n < 50000u) {
+            (void)atari_st_frontend.run((emu_cpu_t *)(void *)c, 100u, NULL);
+            n += 100u;
+        }
+        CHECK_EQ(rb(0xFFFA2Fu), (uint8_t)k_in[i]);
+    }
+}
+
+static uint32_t g_slept;
+
+static void sleep_us(uint32_t us)
+{
+    g_slept += us;
+}
+
+/*
+ * The run hook: a budget kept, a frame at most, STOP as time that passes
+ * and not instructions, and a STOP that nothing can end as the end.
+ */
+static void test_run(void)
+{
+    const emu_cpu_ops_t *const ops = &atari_st_frontend;
+    emu_cpu_t *const cpu = ops->instance(0u);
+    uint64_t t;
+    uint32_t n;
+    uint32_t us;
+
+    fresh(NULL);
+    wb(0xFF8001u, 5u);
+    t = c->cycles; /* the 40 of the processor's own start */
+    CHECK_EQ64(t, 40u);
+    CHECK_EQ(ops->run(cpu, 100u, &n), EMU_RUN_BUDGET);
+    CHECK_EQ(n, 100u);
+    CHECK_EQ64(c->cycles - t, 1200u); /* bra.s is 10, and starts on a fourth */
+    n = 0u;
+    CHECK_EQ(ops->run(cpu, 1000000u, &n), EMU_RUN_BUDGET);
+    CHECK_EQ64(s->video.frames, 1u);
+    CHECK(c->cycles >= NTSC_FRAME && c->cycles < NTSC_FRAME + 12u);
+    CHECK_EQ(n, (NTSC_FRAME - 40u + 11u) / 12u - 100u);
+
+    wr(0x2000u, 2u, 0x4E72u); /* stop #$2500 */
+    wr(0x2002u, 2u, 0x2500u);
+    wr(0x2004u, 2u, 0x60FEu);
+    c->pc = 0x2000u;
+    t = c->cycles;
+    CHECK_EQ(ops->run(cpu, 1000000u, &n), EMU_RUN_BUDGET);
+    CHECK_EQ(n, 1u);
+    CHECK_EQ64(s->video.frames, 2u);
+    CHECK(c->cycles - t <= NTSC_FRAME + 4u && c->cycles - t >= NTSC_FRAME - 24u);
+    c->state = EMU_STATE_RUNNING;
+    c->attn.why.state = 0u;
+    wr(0x2002u, 2u, 0x2700u);
+    c->pc = 0x2000u;
+    CHECK_EQ(ops->run(cpu, 1000000u, &n), EMU_RUN_WFI);
+    CHECK_EQ(n, 1u);
+
+    /* The wall's clock, kept once a frame; without one, or without a way
+     * to wait, it does not. */
+    g_io.sleep_us = sleep_us;
+    fresh(NULL);
+    g_slept = 0u;
+    us = 5000000u;
+    ops->set_time(cpu, us);
+    (void)ops->run(cpu, 1000000u, &n);
+    CHECK_EQ(g_slept, 0u); /* the first says when it began */
+    (void)ops->run(cpu, 1000000u, &n);
+    CHECK(g_slept >= 16650u && g_slept <= 16660u); /* a frame, in us */
+    g_slept = 0u;
+    ops->set_time(cpu, us + 16656u + 10000u);
+    (void)ops->run(cpu, 1000000u, &n);
+    CHECK(g_slept >= 6640u && g_slept <= 6664u);
+    g_slept = 0u;
+    ops->set_time(cpu, us + 1000000u); /* a second away: it is let off */
+    (void)ops->run(cpu, 1000000u, &n);
+    CHECK_EQ(g_slept, 0u);
+    (void)ops->run(cpu, 1000000u, &n);
+    CHECK(g_slept >= 16650u && g_slept <= 16660u);
+    g_io.sleep_us = NULL;
+}
+
+void test_atarist(void)
+{
+    test_start();
+    test_sizes();
+    test_protection();
+    test_low_code();
+    test_sizing();
+    test_io_map();
+
+    test_frame();
+    test_base();
+    test_palette();
+    test_colours();
+    test_pixels();
+    test_raster();
+    test_scroll();
+    test_timer_b();
+    test_show_every();
+
+    test_acia();
+    test_keyboard_interrupt();
+    test_keys();
+    test_mouse();
+    test_mouse_absolute();
+    test_joystick();
+    test_ikbd_commands();
+    test_clock();
+
+    test_fdc_registers();
+    test_seek();
+    test_read_sectors();
+    test_write_sectors();
+    test_read_address();
+    test_tracks();
+    test_force_interrupt();
+    test_geometry();
+    test_no_disk();
+
+    test_psg();
+    test_lines();
+    test_mfp_time();
+    test_serial();
+    test_run();
+}

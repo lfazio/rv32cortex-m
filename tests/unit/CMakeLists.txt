@@ -63,6 +63,9 @@ if(EMU_GUEST_ARCH_ARMV7M)
 endif()
 if(EMU_GUEST_ARCH_M68K)
     target_sources(emu-unit PRIVATE test_m68k.c test_mc68901.c)
+    if(M68K_ATARI_ST)
+        target_sources(emu-unit PRIVATE test_atarist.c)
+    endif()
 endif()
 
 #

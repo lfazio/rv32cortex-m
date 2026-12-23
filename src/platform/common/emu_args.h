@@ -116,6 +116,16 @@ typedef struct emu_args {
      */
     const char *net_spec;
 
+    /*
+     * For a frontend that is a whole machine (emu_machine.h): the disk
+     * images in its floppy drives, its own options, and whether to run it
+     * as fast as it goes rather than at its own speed.
+     */
+    const char *floppy[2];
+    bool floppy_ro;
+    const char *machine;
+    bool warp;
+
     bool virtio_console;
 
     bool virtio_input;

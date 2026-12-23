@@ -32,6 +32,7 @@
 #include "emu/emu_cpu.h"
 #include "emu/emu_cycles.h"
 #include "emu/emu_gdb.h"
+#include "emu/emu_machine.h"
 #include "emu/emu_memmap.h"
 
 #include <errno.h>
@@ -40,7 +41,9 @@
 #include <poll.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/random.h>
+#include <sys/stat.h>
 #include <termios.h>
 #include <time.h>
 #include <unistd.h>
@@ -1233,6 +1236,68 @@ uint32_t board_ram_size = 0u;
  * find one. Everything after is the same sequence, in emu_main.c.
  */
 static emu_args_t g_opt;
+
+/* Pages of a file, so that what the machine writes on a disk is in the
+ * file without anything having to put it there; or of a copy of it, for a
+ * disk that is not to be written. */
+static bool map_media(const char *path, bool read_only, emu_media_t *m)
+{
+    struct stat st;
+    void *p;
+    const int fd = open(path, read_only ? O_RDONLY : O_RDWR);
+
+    if (fd < 0 || fstat(fd, &st) != 0 || st.st_size <= 0 ||
+        st.st_size > 0x7FFFFFFF) {
+        fprintf(stderr, "emu: cannot use %s as a disk: %s\n", path,
+                (fd < 0) ? strerror(errno) : "not a size a disk has");
+        if (fd >= 0) {
+            (void)close(fd);
+        }
+        return false;
+    }
+    p = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_WRITE,
+             read_only ? MAP_PRIVATE : MAP_SHARED, fd, 0);
+    (void)close(fd);
+    if (p == MAP_FAILED) {
+        fprintf(stderr, "emu: cannot map %s: %s\n", path, strerror(errno));
+        return false;
+    }
+    m->data = p;
+    m->size = (uint32_t)st.st_size;
+    m->read_only = read_only;
+    return true;
+}
+
+static void machine_sleep(uint32_t us)
+{
+    struct timespec ts = {(time_t)(us / 1000000u), (long)(us % 1000000u) * 1000L};
+
+    (void)nanosleep(&ts, NULL);
+}
+
+bool board_machine_io(emu_machine_io_t *io)
+{
+    const time_t now = time(NULL);
+    struct tm tm;
+
+    for (unsigned i = 0; i < EMU_MACHINE_FLOPPIES; i++) {
+        if (g_opt.floppy[i] != NULL &&
+            !map_media(g_opt.floppy[i], g_opt.floppy_ro, &io->floppy[i])) {
+            return false;
+        }
+    }
+    if (g_opt.warp) {
+        /* As fast as it goes, and so the same every time: no clock, and
+         * fewer pictures, which cost a third of an idle desktop. */
+        io->show_every = 8u;
+        return true;
+    }
+    io->sleep_us = machine_sleep;
+    if (localtime_r(&now, &tm) != NULL) {
+        io->wall_time = (uint64_t)((int64_t)now + tm.tm_gmtoff);
+    }
+    return true;
+}
 
 static void fb_dump_at_exit(void)
 {

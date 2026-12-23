@@ -40,6 +40,7 @@ void host_rate_init(bool quiet, bool force);
 #include "emu/emu_cpu.h"
 #include "emu/emu_jit.h"
 #include "emu/emu_dev.h"
+#include "emu/emu_machine.h"
 #include "emu/emu_memmap.h"
 
 #include <stdbool.h>
@@ -93,6 +94,48 @@ static int guest_rx(void *ctx)
 {
     (void)ctx;
     return emu_console_getchar();
+}
+
+__attribute__((weak)) bool board_machine_io(emu_machine_io_t *io)
+{
+    (void)io;
+    return true;
+}
+
+/*
+ * Plug in what a machine frontend asks for. Its serial port is the
+ * console: a program on it that wants to be read prints there.
+ */
+static bool attach_machine(const emu_cpu_ops_t *ops, const emu_args_t *args)
+{
+    emu_machine_io_t io = {
+        .display = board_fb(),
+        .keyboard = board_keyboard(),
+        .mouse = board_mouse(),
+        .serial_tx = guest_tx,
+        .serial_rx = guest_rx,
+        .options = args->machine,
+    };
+    const char *why;
+
+    if (ops->attach == NULL) {
+        if (args->machine != NULL || args->floppy[0] != NULL ||
+            args->floppy[1] != NULL) {
+            emu_console_printf("emu: --machine and --floppy are for a machine; "
+                               "%s is not one\n", ops->name);
+            return false;
+        }
+        return true;
+    }
+    if (!board_machine_io(&io)) {
+        return false;
+    }
+    why = ops->attach(&io);
+    if (why != NULL) {
+        emu_console_printf("emu: --machine: %s\n", why);
+        return false;
+    }
+    return true;
 }
 
 static void session_fail(const char *msg, const char *detail)
@@ -510,6 +553,9 @@ static int emu_main_body(int argc, char **argv)
         return 2;
     }
     emu_guest_map_select(g_cfg.ops->guest_map);
+    if (!attach_machine(g_cfg.ops, &args)) {
+        return 2;
+    }
 
     /*
      * The description is written out, not formatted: RV32's ISA string

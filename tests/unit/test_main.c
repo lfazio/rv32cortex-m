@@ -68,6 +68,9 @@ int main(void)
 #if EMU_GUEST_ARCH_M68K
     test_m68k();
     test_mc68901();
+#if M68K_ATARI_ST
+    test_atarist();
+#endif
 #endif
 #if EMU_GUEST_ARCH_PPC
     test_ppc();
