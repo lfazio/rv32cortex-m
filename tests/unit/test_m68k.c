@@ -20,6 +20,7 @@
 #include "m68k/m68k_decode.h"
 #include "m68k/m68k_disasm.h"
 #include "m68k/m68k_memmap.h"
+#include "m68k/m68k_pairstats.h"
 
 #include <string.h>
 
@@ -2500,6 +2501,91 @@ static void test_cycles_between(void)
 #endif
 }
 
+#if EMU_PAIR_STATS /* build-matrix.sh's host-pairs is the row that has it */
+/*
+ * What the pair histogram is told of an instruction, against the PRM's
+ * encodings by hand. D(n) and A(n) are the biased numbers it uses.
+ */
+static void test_pair_table(void)
+{
+#define D(n) (1u + (n))
+#define A(n) (9u + (n))
+#define NO EMU_PAIR_NO_REG
+    static const struct {
+        uint16_t w[4];
+        const char *name;
+        uint32_t rd;
+        uint32_t rs1;
+        uint32_t rs2;
+        bool mem;
+        bool alu;
+    } k[] = {
+        {{0x2001}, "move.l d,d", D(0), D(1), NO, false, false},
+        /* a word leaves the high half: it is read */
+        {{0x3001}, "move.w d,d", D(0), D(1), D(0), false, false},
+        {{0xD001}, "add.b d,d", D(0), D(1), D(0), false, true},
+        {{0xB69A}, "cmp.l (a)+,d", A(2), A(2), D(3), true, false},
+        {{0x2519}, "move.l (a)+,-(a)", A(2), A(1), A(2), true, false},
+        /* 4(a0,d1.w),d2 and #$12345678,4(a0,a1.l): the index is in a word
+         * whose place depends on what comes before it */
+        {{0x1430, 0x1004}, "move.b d(a,x),d", D(2), A(0), D(1), true, false},
+        {{0x21BC, 0x1234, 0x5678, 0x9804}, "move.l #,d(a,x)", 0, A(0), A(1), true, false},
+        {{0x203B, 0x4800}, "move.l d(pc,x),d", D(0), D(4), NO, false, false},
+        /* d2-d3/a4: from A7 down onto the stack, so A4 first; back up D2 */
+        {{0x48E7, 0x3008}, "movem-to-mem.l -(a)", A(7), A(7), A(4), true, false},
+        {{0x4CDF, 0x100C}, "movem-to-reg.l (a)+", D(2), A(7), NO, true, false},
+        {{0x41EB, 0x0008}, "lea.l d(a),a", A(0), A(3), NO, false, true},
+        {{0x4E92}, "jsr (a)", A(7), A(2), A(7), false, false},
+        {{0x4E75}, "rts", A(7), A(7), NO, false, false},
+        {{0x4E56, 0xFFFC}, "link.w a,#", A(6), A(6), NO, false, false},
+        {{0x4E5E}, "unlk a", A(6), A(6), NO, false, false},
+        {{0x51CD, 0xFFFC}, "dbf", D(5), D(5), NO, false, false},
+        {{0x6702}, "beq.b", 0, NO, NO, false, false},
+        {{0x56C1}, "sne d", D(1), D(1), NO, false, false},
+        {{0xC189}, "exg.l d,a", A(1), D(0), A(1), false, false},
+        {{0xE5AB}, "lsl.l d,d", D(3), D(2), D(3), false, true},
+        {{0x0800, 0x0004}, "btst.l #,d", 0, D(0), NO, false, false},
+        {{0x4A80}, "tst.l d", 0, D(0), NO, false, false},
+        {{0x5888}, "adda.l #q,a", A(0), A(0), NO, false, true},
+        {{0x4E71}, "nop", 0, NO, NO, false, false},
+    };
+#undef D
+#undef A
+#undef NO
+
+    for (uint32_t i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+        const uint64_t insn = (uint64_t)k[i].w[0] | ((uint64_t)k[i].w[1] << 16) |
+                              ((uint64_t)k[i].w[2] << 32) | ((uint64_t)k[i].w[3] << 48);
+        const uint32_t kind = m68k_pair_ops.kind(insn);
+        char name[24];
+
+        m68k_pair_ops.kind_name(kind, name, sizeof(name));
+        if (strcmp(name, k[i].name) != 0) {
+            printf("  pair table: %04x is \"%s\"\n", k[i].w[0], name);
+        }
+        CHECK(strcmp(name, k[i].name) == 0);
+        CHECK_EQ(m68k_pair_ops.rd(insn), k[i].rd);
+        CHECK_EQ(m68k_pair_ops.rs1(insn), k[i].rs1);
+        CHECK_EQ(m68k_pair_ops.rs2(insn), k[i].rs2);
+        CHECK_EQ((uint32_t)m68k_pair_ops.kind_is_mem(kind), (uint32_t)k[i].mem);
+        CHECK_EQ((uint32_t)m68k_pair_ops.kind_is_alu(kind), (uint32_t)k[i].alu);
+    }
+    /* the registers are not in the kind; the condition is */
+    CHECK_EQ(m68k_pair_ops.kind(0x2001u), m68k_pair_ops.kind(0x2E06u));
+    CHECK(m68k_pair_ops.kind(0x6702u) != m68k_pair_ops.kind(0x6602u));
+    /* every name fits the report's column, cut nowhere */
+    for (uint32_t w = 0; w < 0x10000u; w++) {
+        char full[64];
+        char name[24];
+        const uint32_t kind = m68k_pair_ops.kind(w);
+
+        m68k_pair_ops.kind_name(kind, full, sizeof(full));
+        m68k_pair_ops.kind_name(kind, name, sizeof(name));
+        CHECK(strcmp(full, name) == 0);
+    }
+}
+#endif
+
 void test_m68k(void)
 {
     test_alu_table();
@@ -2535,6 +2621,9 @@ void test_m68k(void)
     test_cycles_between();
 #if EMU_ENABLE_TRACE
     test_trace_hook();
+#endif
+#if EMU_PAIR_STATS
+    test_pair_table();
 #endif
     test_frontend();
 }
