@@ -670,10 +670,10 @@ static uint32_t rv_ir_muldiv_helper(emu_cpu_t *cpu, uint32_t insn,
  *                           instruction (x86-64 would need PCLMULQDQ
  *                           and a feature test, a Cortex-M has nothing)
  *   orc.b                   four compares
- *   cpop                    declined by both backends as EMU_IR_POPCNT
+ *   cpop                    EMU_IR_POPCNT, which only x86-64 lowers
  *   min, max, minu, maxu    five IR operations each without a select,
  *                           and EMU_IR_SELECT reads flags RISC-V lacks
- *   rol, ror                four, EMU_IR_ROTL being declined by both
+ *   rol, ror                four, EMU_IR_ROTL being x86-64's alone
  *
  * CoreMark does execute clmul -- 2,352 times, its CRC -- and that is the
  * case for the helper rather than against it: declined, each one ended

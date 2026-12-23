@@ -747,8 +747,8 @@ static bool can(emu_ir_op_t op, uint8_t aux)
  * board: Thumb-2 refuses all four, and no frontend emits them -- RV32
  * open-codes Zbs for that reason -- so there they only cost the replay
  * its blocks: 2,945 of 24,237 not lowered, every refusal one of these.
- * POPCNT and ROTL are lowered by neither backend and SELECT only for EQ
- * and NE by x86-64, so no frontend emits them and neither does this.
+ * SELECT is lowered only for EQ and NE, by x86-64, so no frontend emits it
+ * and neither does this.
  */
 static bool lowerable(emu_ir_op_t op, uint8_t aux)
 {
@@ -778,8 +778,6 @@ static bool lowerable(emu_ir_op_t op, uint8_t aux)
 #else
         return true;
 #endif
-    case EMU_IR_POPCNT:
-    case EMU_IR_ROTL:
     case EMU_IR_SELECT:
         return false;
     default:
@@ -915,13 +913,14 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
 
         if (op == EMU_IR_POPCNT) {
             /*
-             * Declined by both hosts, so this slot built nothing; it
-             * builds the crypto operations instead, which x86-64 lowers
-             * when its CPU has AES-NI, PCLMULQDQ and (for SM4) SSSE3.
-             * Here rather than a kind of their own so that every saved
-             * input not landing on it decodes as it did; one byte picks
-             * the operation and its aux, so those landing on it keep
-             * their streams.
+             * Declined by both hosts once, so this slot built nothing; it
+             * was given the crypto operations, which x86-64 lowers when
+             * its CPU has AES-NI, PCLMULQDQ and (for SM4) SSSE3. Here
+             * rather than a kind of their own so that every saved input
+             * not landing on it decodes as it did; one byte picks the
+             * operation and its aux, so those landing on it keep their
+             * streams. Its highest quarter is POPCNT, now that x86-64
+             * has it.
              */
             const uint32_t w = byte(in);
             static const emu_ir_op_t k_c[3] = {EMU_IR_CLMUL, EMU_IR_AESSB,
@@ -930,7 +929,9 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
             const emu_ir_op_t c = k_c[w % 3u];
             const uint8_t aux = (uint8_t)((w / 3u) % k_aux[w % 3u]);
 
-            if (lowerable(c, aux)) {
+            if (w >= 192u && lowerable(EMU_IR_POPCNT, 0u)) {
+                d = E(EMU_IR_POPCNT, 0u, val(in), EMU_IR_NO_TEMP, 0u, 0u);
+            } else if (lowerable(c, aux)) {
                 const uint16_t a = val(in);
 
                 d = E(c, aux, a, (c == EMU_IR_CLMUL) ? val(in) : EMU_IR_NO_TEMP,

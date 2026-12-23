@@ -1813,8 +1813,7 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
      * `default` here is false, so an operation lower_one handles has to
      * be named or the answer is a lie in the safe direction -- the
      * frontend routes to a helper an operation the backend would have
-     * lowered. ROTL keeps declining: nothing emits it, and it is not
-     * worth an encoder no measurement asked for.
+     * lowered.
      */
     case EMU_IR_ROTLI:
         return true;

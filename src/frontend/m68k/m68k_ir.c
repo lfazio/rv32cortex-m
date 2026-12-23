@@ -1836,7 +1836,8 @@ static bool fetch(m68k_cpu_t *c, uint32_t pc, uint16_t w[5], I *d, bool *in_ram)
     const emu_region_t *r = NULL;
     const uint8_t *const p = m68k_code_plain(c, pc, 2u, false, &r);
 
-    if (p == NULL || (r->perm & EMU_PERM_X) == 0u) {
+    /* not the supervisor's: a block is for either mode */
+    if (p == NULL || r == NULL || (r->perm & EMU_PERM_X) == 0u) {
         return false;
     }
     *in_ram = r->kind == (uint8_t)EMU_MEM_RAM;

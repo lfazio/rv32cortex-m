@@ -66,8 +66,8 @@ struct m68k_cpu;
 void m68k_code_forget(struct m68k_cpu *c);
 
 /* Plain memory at `a` -- 24 bits, and all `size` bytes of it -- or NULL.
- * The supervisor's own is only while it is one that asks; its region says
- * it has no memory. */
+ * The supervisor's own is only while it is one that asks, and `*region`,
+ * which has to be NULL before, is left so. */
 uint8_t *m68k_code_plain(struct m68k_cpu *c, uint32_t a, uint32_t size,
                          bool store, const emu_region_t **region);
 
@@ -75,7 +75,7 @@ uint8_t *m68k_code_plain(struct m68k_cpu *c, uint32_t a, uint32_t size,
 void m68k_code_window(struct m68k_cpu *c, emu_ir_block_t *b);
 
 /* An access to `addr`, all 32 bits of it, was plain memory in `r`: the
- * next one to its page may be made without asking. */
+ * next one to its page may be made without asking. Not if `r` is NULL. */
 void m68k_code_reach(struct m68k_cpu *c, uint32_t addr, const emu_region_t *r);
 
 /* A block is being made of code in RAM. */

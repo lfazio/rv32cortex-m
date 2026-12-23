@@ -462,8 +462,9 @@ loops for ever, in compiled code too); a divisor is never zero or -1; a
 predicated load's result is selected away with a mask, as ARMv7-M's IT
 blocks do. It asks `emu_ir_can_lower` exactly where a frontend would,
 and not otherwise -- its default is false, so asked about ADD it says
-no. SELECT, POPCNT and ROTL with a register amount are left out: no
-backend lowers all of them and no frontend emits them.
+no. SELECT is left out: no backend lowers all of it and no frontend
+emits it. POPCNT and ROTL with a register amount were too, until the
+68000's multiply and rotate had x86-64 lower them.
 
 ```sh
 scripts/fuzz.sh 600 ir     # its regressions are tests/fuzz/regressions/ir/

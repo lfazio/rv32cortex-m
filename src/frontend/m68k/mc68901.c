@@ -425,14 +425,15 @@ static uint16_t with_low(uint16_t v, uint8_t b)
 
 uint8_t mc68901_read(mc68901_t *m, uint32_t reg)
 {
-    const uint64_t now = m->clock(m->ctx);
+    uint64_t now;
     uint8_t v = 0u;
 
+    if (reg == MC68901_GPIP) { /* the pins, which no time moves: polled */
+        return pad(m);
+    }
+    now = m->clock(m->ctx);
     run_to(m, now);
     switch (reg) {
-    case MC68901_GPIP:
-        v = pad(m);
-        break;
     case MC68901_AER:
         v = m->aer;
         break;

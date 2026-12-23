@@ -107,15 +107,14 @@ void m68k_code_forget(m68k_cpu_t *c)
 uint8_t *m68k_code_plain(m68k_cpu_t *c, uint32_t a, uint32_t size, bool store,
                          const emu_region_t **region)
 {
-    const emu_region_t *const r = emu_bus_find(c->bus, a);
+    const emu_region_t *r;
 
-    if (r != NULL && r->kind == (uint8_t)EMU_MEM_MMIO &&
-        a - c->super_base < c->super_size &&
+    if (a - c->super_base < c->super_size &&
         c->super_size - (a - c->super_base) >= size &&
         (c->sr_sys & M68K_SR_S) != 0u) {
-        *region = r;
         return c->super_host + (a - c->super_base);
     }
+    r = emu_bus_find(c->bus, a);
     if (r == NULL || r->host == NULL || r->size < size ||
         a - r->base > r->size - size ||
         !(r->kind == (uint8_t)EMU_MEM_RAM ||
@@ -200,7 +199,7 @@ void m68k_code_reach(m68k_cpu_t *c, uint32_t addr, const emu_region_t *r)
     const uint32_t page = at >> PAGE_SHIFT;
     emu_dtlb_entry_t *const e = &c->code.dtlb[vpn & (M68K_DTLB_ENTRIES - 1u)];
 
-    if (r->host == NULL || at < r->base || r->size < PAGE_BYTES + 2u ||
+    if (r == NULL || at < r->base || r->size < PAGE_BYTES + 2u ||
         at - r->base > r->size - (PAGE_BYTES + 2u)) {
         return;
     }
@@ -238,8 +237,7 @@ void m68k_code_in_ram(m68k_cpu_t *c)
 void m68k_code_mark(m68k_cpu_t *c, uint32_t lo, uint32_t hi)
 {
     c->code.on = true;
-    for (uint32_t a = line_start(lo); a < hi;
-         a += 1u << M68K_CODE_LINE_SHIFT) {
+    for (uint32_t a = line_start(lo); a < hi; a += 1u << M68K_CODE_LINE_SHIFT) {
         const uint32_t line = line_of(a);
 
         if (marked(line)) {
