@@ -13,12 +13,23 @@
 #include "m68k/m68k_decode.h"
 #include "m68k/m68k_disasm.h"
 #include "m68k/m68k_memmap.h"
+#include "m68k/mc68901.h"
 
 #include <string.h>
 
 const emu_gdb_target_t *m68k_gdb_target(void);
 
 static m68k_cpu_t g_cpu EMU_HOT_DATA;
+
+/*
+ * The bare board's one device of its own: a multi-function peripheral, so
+ * that a guest has a clock and a timer interrupt without an NS16550's idea
+ * of either. The time in it is the platform's, in microseconds, brought up
+ * once a slice, as the other frontends' timers are.
+ */
+static mc68901_t g_mfp;
+static uint64_t g_now_us;
+static bool g_level6; /* the same level, asked for by the platform */
 
 static EMU_ALWAYS_INLINE m68k_cpu_t *cpu_of(const emu_cpu_t *cpu)
 {
@@ -36,8 +47,71 @@ static void m68k_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
     m68k_cpu_init(cpu_of(cpu), bus);
 }
 
+/* 2.4576 MHz of 1 MHz, exactly: 1536/625. */
+static uint64_t mfp_clock(void *ctx)
+{
+    (void)ctx;
+    return g_now_us * (M68K_MFP_HZ / 1600u) / (1000000u / 1600u);
+}
+
+static void mfp_irq(void *ctx, bool on)
+{
+    m68k_set_line(ctx, M68K_MFP_LEVEL, on || g_level6);
+}
+
+/* The acknowledge cycle: the peripheral's vector at its level while it is
+ * the one asking, and the level's own at any other. */
+static uint32_t board_iack(void *ctx, uint32_t level)
+{
+    (void)ctx;
+    return (level == M68K_MFP_LEVEL && g_mfp.irq_on) ? mc68901_iack(&g_mfp)
+                                                     : (uint32_t)M68K_VEC_AUTO + level;
+}
+
+/* The RESET instruction pulls the pin the devices are on. */
+static void board_reset_out(void *ctx)
+{
+    (void)ctx;
+    mc68901_reset(&g_mfp);
+}
+
+static bool m68k_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus, unsigned index)
+{
+    m68k_cpu_t *const c = cpu_of(cpu);
+
+    (void)index;
+    g_level6 = false;
+    mc68901_init(&g_mfp);
+    g_mfp.clock = mfp_clock;
+    g_mfp.irq = mfp_irq;
+    g_mfp.ctx = c;
+    c->iack = board_iack;
+    c->iack_ctx = c;
+    c->reset_out = board_reset_out;
+    c->reset_ctx = c;
+    return emu_bus_add_mmio(bus, "mfp", M68K_GUEST_MFP_BASE, MC68901_SIZE,
+                            &mc68901_dev_ops, &g_mfp);
+}
+
+static void m68k_ops_set_time(emu_cpu_t *cpu, uint64_t now)
+{
+    if (cpu_of(cpu)->iack == NULL) {
+        return; /* opened without its devices */
+    }
+    g_now_us = now;
+    mc68901_run(&g_mfp);
+}
+
+static void m68k_ops_advance_time(emu_cpu_t *cpu, uint32_t ticks)
+{
+    m68k_ops_set_time(cpu, g_now_us + ticks);
+}
+
 static void m68k_ops_reset(emu_cpu_t *cpu, uint32_t reset_pc)
 {
+    if (cpu_of(cpu)->iack != NULL) {
+        mc68901_reset(&g_mfp);
+    }
     m68k_cpu_reset(cpu_of(cpu), reset_pc);
     if (m68k_backend->reset != NULL) {
         m68k_backend->reset(cpu);
@@ -138,7 +212,10 @@ static void m68k_reg_write(emu_cpu_t *cpu, unsigned r, uint32_t v)
  */
 static void m68k_ops_set_irq(emu_cpu_t *cpu, uint32_t source, bool level)
 {
-    if (source >= 1u && source <= 7u) {
+    if (source == M68K_MFP_LEVEL) {
+        g_level6 = level;
+        m68k_set_line(cpu_of(cpu), source, level || g_mfp.irq_on);
+    } else if (source >= 1u && source <= 7u) {
         m68k_set_line(cpu_of(cpu), source, level);
     } else if (source == M68K_UART_SOURCE) {
         m68k_set_line(cpu_of(cpu), M68K_UART_LEVEL, level);
@@ -187,6 +264,40 @@ static void m68k_dump(const emu_cpu_t *cpu, emu_print_fn out, void *ctx)
     out(ctx, "\n");
 }
 
+/* What a part would have taken, by the manual's clock counts. */
+static void m68k_report(emu_print_fn out, void *ctx)
+{
+    const m68k_cpu_t *const c = &g_cpu;
+    char b[21];
+    uint32_t i = sizeof(b) - 1u;
+    uint64_t v = c->cycles;
+
+    if (c->retired == 0u) {
+        return;
+    }
+    b[i] = '\0';
+    do {
+        b[--i] = (char)('0' + (char)(v % 10u));
+        v /= 10u;
+    } while (v != 0u);
+    out(ctx, "\n-- m68k --\n  clock periods ");
+    out(ctx, &b[i]);
+    /* to two decimals; the counts are far from 2^64 / 100 */
+    v = c->cycles * 100u / c->retired;
+    out(ctx, ", an instruction ");
+    b[sizeof(b) - 2u] = (char)('0' + (char)(v % 10u));
+    b[sizeof(b) - 3u] = (char)('0' + (char)((v / 10u) % 10u));
+    b[sizeof(b) - 4u] = '.';
+    i = sizeof(b) - 4u;
+    v /= 100u;
+    do {
+        b[--i] = (char)('0' + (char)(v % 10u));
+        v /= 10u;
+    } while (v != 0u);
+    out(ctx, &b[i]);
+    out(ctx, "\n");
+}
+
 static void m68k_set_syscall(emu_cpu_t *cpu, emu_syscall_fn fn, void *user)
 {
     m68k_cpu_t *const c = cpu_of(cpu);
@@ -229,6 +340,10 @@ const emu_cpu_ops_t m68k_frontend = {
     .status = m68k_ops_status,
     .select_backend = m68k_select_backend,
     .guest_map = &k_m68k_map,
+    .add_core_devices = m68k_add_core_devices,
+    .advance_time = m68k_ops_advance_time,
+    .set_time = m68k_ops_set_time,
+    .report = m68k_report,
     .dump = m68k_dump,
 #if M68K_ENABLE_DISASM
     .disasm = m68k_disasm,

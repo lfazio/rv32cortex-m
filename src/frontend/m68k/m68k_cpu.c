@@ -32,6 +32,7 @@ void m68k_cpu_reset(m68k_cpu_t *c, uint32_t pc)
     c->sr_sys = M68K_SR_S | M68K_SR_I;
     c->pc = pc & ~1u;
     c->retired = 0u;
+    c->cycles = 0u;
     c->state = EMU_STATE_RUNNING;
     c->in_group0 = false;
     c->exc_group = 0u;
@@ -67,6 +68,7 @@ bool m68k_cpu_reset_vectors(m68k_cpu_t *c)
         return false;
     }
     c->pc = pc;
+    m68k_spend(c, 40u); /* table 8-14 */
     return true;
 }
 
@@ -224,9 +226,19 @@ static void vector_to(m68k_cpu_t *c, uint32_t vector)
     c->pc = pc;
 }
 
+/* Table 8-14. A divide's and CHK's have their operand's time to add, which
+ * the instruction does; the interrupt's and group 0's are where they are
+ * taken. */
+static uint32_t exception_cycles(uint32_t vector)
+{
+    return (vector == M68K_VEC_ZERO_DIVIDE) ? 38u : (vector == M68K_VEC_CHK) ? 40u : 34u;
+}
+
 void m68k_exception(m68k_cpu_t *c, uint32_t vector, uint32_t ret_pc)
 {
     const uint32_t sr = m68k_get_sr(c);
+
+    m68k_spend(c, exception_cycles(vector));
 
     c->exc_group = (vector >= M68K_VEC_ZERO_DIVIDE && vector <= M68K_VEC_TRAPV) ||
                            (vector >= M68K_VEC_TRAP && vector < M68K_VEC_TRAP + 16u)
@@ -247,6 +259,7 @@ void m68k_group0(m68k_cpu_t *c, uint32_t vector, uint32_t addr, uint32_t access,
         halt(c, "a bus or address error while taking one");
         return;
     }
+    m68k_spend(c, 50u);
     c->in_group0 = true;
     set_sys(c, (c->sr_sys | M68K_SR_S) & ~M68K_SR_T);
     c->exc_group = 0u;
@@ -278,6 +291,11 @@ void m68k_set_nmi(m68k_cpu_t *c)
     c->attn.why.irq = 1u;
 }
 
+void m68k_yield(m68k_cpu_t *c)
+{
+    c->attn.why.yield = 1u;
+}
+
 /* The level to take now, or 0. */
 static uint32_t pending(const m68k_cpu_t *c)
 {
@@ -305,6 +323,7 @@ static void take(m68k_cpu_t *c, uint32_t level)
     if (level == 7u) {
         c->nmi = 0u;
     }
+    m68k_spend(c, 44u);
     c->exc_group = 1u;
     /* The mask goes up before anything is stacked and the frame holds the
      * old one, so this is m68k_exception with one more thing in it. */
@@ -318,6 +337,10 @@ m68k_look_t m68k_look(m68k_cpu_t *c)
 {
     if (c->state == EMU_STATE_HALTED || c->state == EMU_STATE_HELD) {
         return M68K_LOOK_STOP;
+    }
+    if (c->attn.why.yield != 0u) {
+        c->attn.why.yield = 0u;
+        return M68K_LOOK_YIELD;
     }
     if (c->attn.why.irq != 0u) {
         uint32_t level;

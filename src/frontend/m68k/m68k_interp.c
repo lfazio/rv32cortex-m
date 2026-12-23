@@ -567,6 +567,7 @@ static bool divide(ex_t *x, bool sgn, uint32_t s)
 
     if (s == 0u) {
         c->ccr &= ~M68K_CCR_C; /* always cleared; the rest undefined */
+        c->cycles += m68k_ea_cycles(x->d->src, 2u);
         m68k_exception(c, M68K_VEC_ZERO_DIVIDE, next_pc(x));
         return false;
     }
@@ -841,11 +842,13 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
         if (!movem_to_mem(x)) {
             return false;
         }
+        c->cycles += 2u * size * (uint32_t)__builtin_popcount(w[1]);
         break;
     case M68K_OP_MOVEM_TO_REG:
         if (!movem_to_reg(x)) {
             return false;
         }
+        c->cycles += 2u * size * (uint32_t)__builtin_popcount(w[1]);
         break;
     case M68K_OP_MOVEP_TO_MEM:
     case M68K_OP_MOVEP_TO_REG:
@@ -969,9 +972,13 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
             return false;
         }
         v = r[d->dst] & 0xFFFFu;
-        res = (d->op == (uint8_t)M68K_OP_MULU)
-                  ? v * s
-                  : (uint32_t)(emu_sext(v, 16u) * emu_sext(s, 16u));
+        if (d->op == (uint8_t)M68K_OP_MULU) {
+            res = v * s;
+        } else {
+            res = (uint32_t)(emu_sext(v, 16u) * emu_sext(s, 16u));
+            s = (s ^ (s << 1)) & 0xFFFFu; /* its changes of bit, from a 0 */
+        }
+        c->cycles += 2u * (uint32_t)__builtin_popcount(s);
         r[d->dst] = res;
         c->ccr = flags_nz(res, 4u);
         break;
@@ -1063,9 +1070,13 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
         break;
     case M68K_OP_SCC:
         /* read first, as CLR is */
+        res = m68k_cond(c, d->cond) ? 0xFFu : 0u;
         if (!rmw_read(x, d->dst, 1u, &m, &v) ||
-            !rmw_write(x, d->dst, 1u, &m, m68k_cond(c, d->cond) ? 0xFFu : 0u)) {
+            !rmw_write(x, d->dst, 1u, &m, res)) {
             return false;
+        }
+        if (M68K_EA_MODE(d->dst) == 0u) {
+            c->cycles += res & 2u;
         }
         break;
 
@@ -1078,7 +1089,12 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
     case M68K_OP_ROXR:
     case M68K_OP_ROL:
     case M68K_OP_ROR:
-        s = (d->src == M68K_EA_QUICK) ? (uint32_t)d->quick : (r[d->src] & 63u);
+        if (d->src == M68K_EA_QUICK) {
+            s = (uint32_t)d->quick;
+        } else {
+            s = r[d->src] & 63u;
+            c->cycles += 2u * s;
+        }
         if (M68K_EA_MODE(d->dst) == 0u) {
             v = r[d->dst] & mask_of(size);
             set_dn(c, d->dst, size, shift(c, d->op, v, s, size));
@@ -1127,8 +1143,10 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
     /* --- control flow ---------------------------------------------- */
     case M68K_OP_BCC:
         if (!m68k_cond(c, d->cond)) {
+            c->cycles += 4u * (d->words - 1u);
             break;
         }
+        c->cycles += 2u;
         return jump(x, pc + 2u + ((size == 1u) ? (uint32_t)(int32_t)d->quick
                                                : (uint32_t)emu_sext(w[1], 16u)));
     case M68K_OP_BRA:
@@ -1147,7 +1165,9 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
             if (v != 0xFFFFu) {
                 return jump(x, pc + 2u + (uint32_t)emu_sext(w[1], 16u));
             }
+            c->cycles += 2u;
         }
+        c->cycles += 2u;
         break;
     case M68K_OP_JMP:
         return jump(x, ea_mem(x, d->src, 4u).addr);
@@ -1179,10 +1199,12 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
         /* N says which bound; Z, V and C are undefined, and left. */
         if (emu_sext(v, 16u) < 0) {
             c->ccr |= M68K_CCR_N;
+            c->cycles += m68k_ea_cycles(d->src, 2u);
             return trap(x, M68K_VEC_CHK);
         }
         if (emu_sext(v, 16u) > emu_sext(s, 16u)) {
             c->ccr &= ~M68K_CCR_N;
+            c->cycles += m68k_ea_cycles(d->src, 2u);
             return trap(x, M68K_VEC_CHK);
         }
         break;
@@ -1255,15 +1277,23 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
  * changed: what is stored is never an address. Indexed by the word's own
  * bits, the line folded over the register fields.
  */
-#ifndef M68K_DECODE_CACHE
-#define M68K_DECODE_CACHE 256u /* a power of two */
+#ifndef M68K_DECODE_CACHE /* a power of two, of ten bytes each */
+#if defined(__x86_64__) || defined(__aarch64__)
+#define M68K_DECODE_CACHE 1024u
+#else
+#define M68K_DECODE_CACHE 256u
+#endif
 #endif
 
 static m68k_insn_t g_dc[M68K_DECODE_CACHE];
 
 static EMU_ALWAYS_INLINE const m68k_insn_t *decoded(uint32_t w)
 {
-    m68k_insn_t *const e = &g_dc[(w ^ (w >> 7)) & (M68K_DECODE_CACHE - 1u)];
+    /* Which bits meet which decides how many of a program's 500 to 900
+     * different words share an entry. Of thirteen ways tried on CoreMark's
+     * and crypto's, this one misses 7% and 14% of the time at 256 entries
+     * and 2% and 1% at 1024, where >> 7 missed 10% and 18%, 5% and 6%. */
+    m68k_insn_t *const e = &g_dc[(w ^ (w >> 6)) & (M68K_DECODE_CACHE - 1u)];
 
     /* an entry never filled has no length */
     if (EMU_UNLIKELY(e->raw != w || e->words == 0u)) {
@@ -1297,6 +1327,9 @@ static EMU_INTERP_TEXT emu_run_reason_t m68k_run(emu_cpu_t *cpu, uint32_t budget
 
             if (l == M68K_LOOK_STOP) {
                 reason = (c->state == EMU_STATE_WFI) ? EMU_RUN_WFI : EMU_RUN_HALTED;
+                break;
+            }
+            if (l == M68K_LOOK_YIELD) {
                 break;
             }
             if (l == M68K_LOOK_TOOK) {
@@ -1345,6 +1378,7 @@ static EMU_INTERP_TEXT emu_run_reason_t m68k_run(emu_cpu_t *cpu, uint32_t budget
 
         if (EMU_LIKELY(m68k_exec(c, d, w, pc))) {
             c->retired++;
+            m68k_spend(c, d->cycles);
             if (EMU_UNLIKELY(traced)) {
                 /* STOP too: the trace is what ends the wait (PRM, STOP) */
                 if (c->state == EMU_STATE_WFI) {

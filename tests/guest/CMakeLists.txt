@@ -61,6 +61,8 @@ if(EMU_GUEST_ARCH_M68K)
 
         # Exceptions, their frames, user state, trace, STOP and an interrupt.
         add_m68k_guest(sys SOURCES sys.c sys_stubs.S)
+        # Its MC68901: time-outs that end a STOP, by their own vectors.
+        add_m68k_guest(mfp SOURCES mfp.c)
     else()
         message(STATUS "No 68000 compiler; its guests are skipped "
                        "(scripts/fetch-m68k-tools.sh)")
@@ -743,6 +745,25 @@ if(EXISTS "${COREMARK_DIR}/core_main.c")
                 -I "${guest_dir}/coremark"
                 -DPERFORMANCE_RUN=1
                 -DITERATIONS=${ARMV7M_COREMARK_ITERATIONS}
+                -Wno-unused-parameter -Wno-sign-compare
+                -Wno-implicit-fallthrough)
+    endif()
+    # And as a 68000 guest, with its MC68901's timer A for a clock.
+    if(EMU_GUEST_ARCH_M68K AND COMMAND add_m68k_guest AND M68K_GCC)
+        add_m68k_guest(coremark
+            OPT -O2
+            EXTRA_SOURCES
+                "${COREMARK_DIR}/core_main.c"
+                "${COREMARK_DIR}/core_list_join.c"
+                "${COREMARK_DIR}/core_matrix.c"
+                "${COREMARK_DIR}/core_state.c"
+                "${COREMARK_DIR}/core_util.c"
+                "${guest_dir}/coremark/core_portme.c"
+            FLAGS
+                -I "${COREMARK_DIR}"
+                -I "${guest_dir}/coremark"
+                -DPERFORMANCE_RUN=1
+                -DITERATIONS=${COREMARK_ITERATIONS}
                 -Wno-unused-parameter -Wno-sign-compare
                 -Wno-implicit-fallthrough)
     endif()

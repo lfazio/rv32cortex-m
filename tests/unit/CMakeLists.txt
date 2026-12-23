@@ -62,7 +62,7 @@ if(EMU_GUEST_ARCH_ARMV7M)
     target_sources(emu-unit PRIVATE test_armv7m.c)
 endif()
 if(EMU_GUEST_ARCH_M68K)
-    target_sources(emu-unit PRIVATE test_m68k.c)
+    target_sources(emu-unit PRIVATE test_m68k.c test_mc68901.c)
 endif()
 
 #
@@ -640,13 +640,17 @@ endif()
 # The 68000. The guests as a flat image and as an ELF, which start apart:
 # the flat one's stack is the loader's, its first vector being zero. An
 # unexpected exception prints its vector and exits 99, a check that failed
-# prints FAIL, and only a completed run prints the OK line.
+# prints FAIL, and only a completed run prints the OK line. `mfp` and
+# `coremark` run off the board's MC68901, which has to have counted for the
+# second to print a time and its checksums. (A dot for each colon there: a
+# colon ends the name.)
 #
 # Then its decoder, disassembler and unit test held to binutils, and
 # random C programs compiled for this machine and for the 68000, one seed
 # a level of optimisation (tests/m68k-check).
 #
-foreach(_g sys:M68K-SYS-OK crypto:failures\ 0x00000000)
+foreach(_g sys:M68K-SYS-OK crypto:failures\ 0x00000000 mfp:M68K-MFP-OK
+        "coremark:ticks +. [1-9].*crclist +. 0xe714.*crcmatrix +. 0x1fd7.*crcstate +. 0x8e3a")
     string(REPLACE ":" ";" _p "${_g}")
     list(GET _p 0 _name)
     list(GET _p 1 _want)

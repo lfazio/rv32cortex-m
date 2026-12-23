@@ -2085,6 +2085,406 @@ static void test_frontend(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Clock periods, against the User's Manual's section 8                */
+/* ------------------------------------------------------------------ */
+
+/* Tables 8-2 and 8-3 as they are printed: a row a source, a column a
+ * destination, both in the order of the modes' encodings. */
+static void test_cycles_move(void)
+{
+    /* Dn An (An) (An)+ -(An) d16(An) d8(An,Xn) xxx.W xxx.L */
+    static const uint8_t k_word[12][9] = {
+        {4, 4, 8, 8, 8, 12, 14, 12, 16},          /* Dn */
+        {4, 4, 8, 8, 8, 12, 14, 12, 16},          /* An */
+        {8, 8, 12, 12, 12, 16, 18, 16, 20},       /* (An) */
+        {8, 8, 12, 12, 12, 16, 18, 16, 20},       /* (An)+ */
+        {10, 10, 14, 14, 14, 18, 20, 18, 22},     /* -(An) */
+        {12, 12, 16, 16, 16, 20, 22, 20, 24},     /* d16(An) */
+        {14, 14, 18, 18, 18, 22, 24, 22, 26},     /* d8(An,Xn) */
+        {12, 12, 16, 16, 16, 20, 22, 20, 24},     /* xxx.W */
+        {16, 16, 20, 20, 20, 24, 26, 24, 28},     /* xxx.L */
+        {12, 12, 16, 16, 16, 20, 22, 20, 24},     /* d16(PC) */
+        {14, 14, 18, 18, 18, 22, 24, 22, 26},     /* d8(PC,Xn) */
+        {8, 8, 12, 12, 12, 16, 18, 16, 20},       /* #<data> */
+    };
+    /* its d16(PC) to xxx.L is printed 32(5/2), which is six reads */
+    static const uint8_t k_long[12][9] = {
+        {4, 4, 12, 12, 12, 16, 18, 16, 20},
+        {4, 4, 12, 12, 12, 16, 18, 16, 20},
+        {12, 12, 20, 20, 20, 24, 26, 24, 28},
+        {12, 12, 20, 20, 20, 24, 26, 24, 28},
+        {14, 14, 22, 22, 22, 26, 28, 26, 30},
+        {16, 16, 24, 24, 24, 28, 30, 28, 32},
+        {18, 18, 26, 26, 26, 30, 32, 30, 34},
+        {16, 16, 24, 24, 24, 28, 30, 28, 32},
+        {20, 20, 28, 28, 28, 32, 34, 32, 36},
+        {16, 16, 24, 24, 24, 28, 30, 28, 32},
+        {18, 18, 26, 26, 26, 30, 32, 30, 34},
+        {12, 12, 20, 20, 20, 24, 26, 24, 28},
+    };
+    static const uint8_t k_size[3] = {1u, 3u, 2u}; /* byte, word, long */
+
+    for (uint32_t z = 0u; z < 3u; z++) {
+        for (uint32_t s = 0u; s < 12u; s++) {
+            for (uint32_t to = 0u; to < 9u; to++) {
+                const uint32_t from = (s < 7u) ? (s << 3) | 1u : 0x38u | (s - 7u);
+                const uint32_t into = (to < 7u) ? (2u << 3) | to : ((to - 7u) << 3) | 7u;
+                const uint32_t w = ((uint32_t)k_size[z] << 12) | (into << 6) | from;
+                m68k_insn_t d;
+
+                if (z == 0u && (s == 1u || to == 1u)) {
+                    continue; /* no byte in an address register */
+                }
+                m68k_decode((uint16_t)w, &d);
+                CHECK(d.op == (uint8_t)((to == 1u) ? M68K_OP_MOVEA : M68K_OP_MOVE));
+                if (d.cycles != ((z == 2u) ? k_long : k_word)[s][to]) {
+                    printf("  %04x: %u clocks, the table has %u\n", (unsigned)w,
+                           d.cycles, ((z == 2u) ? k_long : k_word)[s][to]);
+                    CHECK(false);
+                }
+            }
+        }
+    }
+}
+
+/* Table 8-1, through every instruction that is "+ the address": one row
+ * an addressing mode. */
+static void test_cycles_address(void)
+{
+    static const struct {
+        uint16_t ea;
+        uint8_t word;
+        uint8_t l;
+    } k[] = {
+        {0x10u, 4, 8},   {0x18u, 4, 8},   {0x20u, 6, 10}, {0x28u, 8, 12},
+        {0x30u, 10, 14}, {0x38u, 8, 12},  {0x39u, 12, 16},
+        {0x3Au, 8, 12},  {0x3Bu, 10, 14}, {0x3Cu, 4, 8},
+    };
+    /* the operation words, with the time in front of the +, and the size */
+    static const struct {
+        uint16_t w;
+        uint8_t base;
+        bool l;
+        bool alterable; /* no PC-relative or immediate operand */
+    } op[] = {
+        {0xD040u, 4, false, false},   /* add.w <ea>,d0 */
+        {0xD080u, 6, true, false},    /* add.l <ea>,d0 */
+        {0xD0C0u, 8, false, false},   /* adda.w <ea>,a0 */
+        {0xD1C0u, 6, true, false},    /* adda.l <ea>,a0 */
+        {0xD140u, 8, false, true},    /* add.w d0,<ea> */
+        {0xD180u, 12, true, true},    /* add.l d0,<ea> */
+        {0x9000u, 4, false, false},   /* sub.b <ea>,d0 */
+        {0x9180u, 12, true, true},    /* sub.l d0,<ea> */
+        {0xC040u, 4, false, false},   /* and.w <ea>,d0 */
+        {0x8180u, 12, true, true},    /* or.l d0,<ea> */
+        {0xB140u, 8, false, true},    /* eor.w d0,<ea> */
+        {0xB040u, 4, false, false},   /* cmp.w <ea>,d0 */
+        {0xB080u, 6, true, false},    /* cmp.l <ea>,d0 */
+        {0xB0C0u, 6, false, false},   /* cmpa.w <ea>,a0 */
+        {0xB1C0u, 6, true, false},    /* cmpa.l <ea>,a0 */
+        {0x80C0u, 140, false, false}, /* divu */
+        {0x81C0u, 158, false, false}, /* divs */
+        {0xC0C0u, 38, false, false},  /* mulu, and 2n */
+        {0xC1C0u, 38, false, false},  /* muls */
+        {0x0640u, 12, false, true},   /* addi.w */
+        {0x0680u, 20, true, true},    /* addi.l */
+        {0x0280u, 20, true, true},    /* andi.l */
+        {0x0C40u, 8, false, true},    /* cmpi.w */
+        {0x0C80u, 12, true, true},    /* cmpi.l */
+        {0x5240u, 8, false, true},    /* addq.w */
+        {0x5380u, 12, true, true},    /* subq.l */
+        {0x4240u, 8, false, true},    /* clr.w */
+        {0x4280u, 12, true, true},    /* clr.l */
+        {0x4800u, 8, false, true},    /* nbcd */
+        {0x4440u, 8, false, true},    /* neg.w */
+        {0x4080u, 12, true, true},    /* negx.l */
+        {0x4640u, 8, false, true},    /* not.w */
+        {0x57C0u, 8, false, true},    /* seq */
+        {0x4AC0u, 10, false, true},   /* tas; the manual's 14, see decode */
+        {0x4A40u, 4, false, true},    /* tst.w */
+        {0x4A80u, 4, true, true},     /* tst.l */
+        {0xE1C0u, 8, false, true},    /* asl.w <ea> */
+        {0xE4C0u, 8, false, true},    /* roxr.w <ea> */
+        {0x0140u, 8, false, true},    /* bchg d0,<ea> */
+        {0x0180u, 8, false, true},    /* bclr */
+        {0x01C0u, 8, false, true},    /* bset */
+        {0x0840u, 12, false, true},   /* bchg #n,<ea> */
+        {0x0880u, 12, false, true},   /* bclr */
+        {0x0800u, 8, false, true},    /* btst #n,<ea> */
+        {0x0100u, 4, false, true},    /* btst d0,<ea> */
+        {0x4180u, 10, false, false},  /* chk */
+        {0x40C0u, 8, false, true},    /* move sr,<ea> */
+        {0x44C0u, 12, false, false},  /* move <ea>,ccr */
+        {0x46C0u, 12, false, false},  /* move <ea>,sr */
+    };
+
+    for (uint32_t o = 0u; o < sizeof(op) / sizeof(op[0]); o++) {
+        for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+            const uint16_t w = (uint16_t)(op[o].w | k[i].ea);
+            uint32_t want = op[o].base + (op[o].l ? k[i].l : k[i].word);
+            m68k_insn_t d;
+
+            if (op[o].alterable && k[i].ea > 0x39u) {
+                continue;
+            }
+            /* **: 8 for a long whose operand is immediate */
+            if (k[i].ea == 0x3Cu && (w == 0xD0BCu || w == 0xD1FCu)) {
+                want += 2u;
+            }
+            m68k_decode(w, &d);
+            CHECK(d.op != (uint8_t)M68K_OP_ILLEGAL);
+            if (d.cycles != want) {
+                printf("  %04x: %u clocks, the tables have %u\n", w, d.cycles,
+                       (unsigned)want);
+                CHECK(false);
+            }
+        }
+    }
+}
+
+/* What the data decides, and everything without an operand in memory:
+ * run, and the clock read. */
+static void test_cycles_run(void)
+{
+    static const struct {
+        insn_t i;
+        uint32_t d0;
+        uint32_t d1;
+        uint32_t ccr;
+        uint16_t cycles;
+    } k[] = {
+        /* table 8-4, registers; ** a long's 8 */
+        {{"add.w %d1,%d0", 1u, {0xD041u}}, 0, 0, 0, 4},
+        {{"add.l %d1,%d0", 1u, {0xD081u}}, 0, 0, 0, 8},
+        {{"adda.w %d1,%a0", 1u, {0xD0C1u}}, 0, 0, 0, 8},
+        {{"adda.l %d1,%a0", 1u, {0xD1C1u}}, 0, 0, 0, 8},
+        {{"and.l %d1,%d0", 1u, {0xC081u}}, 0, 0, 0, 8},
+        {{"cmp.l %d1,%d0", 1u, {0xB081u}}, 0, 0, 0, 6},
+        {{"cmpa.w %d1,%a0", 1u, {0xB0C1u}}, 0, 0, 0, 6},
+        {{"eor.w %d1,%d0", 1u, {0xB340u}}, 0, 0, 0, 4},
+        {{"eor.l %d1,%d0", 1u, {0xB380u}}, 0, 0, 0, 8},
+        {{"or.b %d1,%d0", 1u, {0x8001u}}, 0, 0, 0, 4},
+        /* 38 + 2n: the ones, and the changes of bit from a 0 below */
+        {{"mulu %d1,%d0", 1u, {0xC0C1u}}, 0, 0xFFFF0000, 0, 38},
+        {{"mulu %d1,%d0", 1u, {0xC0C1u}}, 0xFFFF, 0xFFFF, 0, 70},
+        {{"mulu %d1,%d0", 1u, {0xC0C1u}}, 0, 0x8001, 0, 42},
+        {{"muls %d1,%d0", 1u, {0xC1C1u}}, 0, 0, 0, 38},
+        {{"muls %d1,%d0", 1u, {0xC1C1u}}, 0, 0x5555, 0, 70},
+        {{"muls %d1,%d0", 1u, {0xC1C1u}}, 0, 0xFFFF, 0, 40},
+        {{"muls %d1,%d0", 1u, {0xC1C1u}}, 0, 0x8000, 0, 40},
+        {{"muls %d1,%d0", 1u, {0xC1C1u}}, 0, 0x7FFF, 0, 42},
+        {{"divu %d1,%d0", 1u, {0x80C1u}}, 9, 3, 0, 140},
+        {{"divs %d1,%d0", 1u, {0x81C1u}}, 9, 3, 0, 158},
+        /* table 8-5 */
+        {{"addi.w #1,%d0", 2u, {0x0640u, 0x0001u}}, 0, 0, 0, 8},
+        {{"addi.l #1,%d0", 3u, {0x0680u, 0x0000u, 0x0001u}}, 0, 0, 0, 16},
+        {{"andi.b #1,%d0", 2u, {0x0200u, 0x0001u}}, 0, 0, 0, 8},
+        {{"andi.l #1,%d0", 3u, {0x0280u, 0x0000u, 0x0001u}}, 0, 0, 0, 14},
+        {{"cmpi.w #1,%d0", 2u, {0x0C40u, 0x0001u}}, 0, 0, 0, 8},
+        {{"cmpi.l #1,%d0", 3u, {0x0C80u, 0x0000u, 0x0001u}}, 0, 0, 0, 14},
+        {{"eori.l #1,%d0", 3u, {0x0A80u, 0x0000u, 0x0001u}}, 0, 0, 0, 16},
+        {{"ori.l #1,%d0", 3u, {0x0080u, 0x0000u, 0x0001u}}, 0, 0, 0, 16},
+        {{"subi.l #1,%d0", 3u, {0x0480u, 0x0000u, 0x0001u}}, 0, 0, 0, 16},
+        {{"moveq #1,%d0", 1u, {0x7001u}}, 0, 0, 0, 4},
+        {{"addq.w #1,%d0", 1u, {0x5240u}}, 0, 0, 0, 4},
+        {{"addq.l #1,%d0", 1u, {0x5280u}}, 0, 0, 0, 8},
+        {{"subq.w #1,%a0", 1u, {0x5348u}}, 0, 0, 0, 8},
+        {{"addq.l #1,%a0", 1u, {0x5288u}}, 0, 0, 0, 8},
+        /* table 8-6 */
+        {{"clr.w %d0", 1u, {0x4240u}}, 0, 0, 0, 4},
+        {{"clr.l %d0", 1u, {0x4280u}}, 0, 0, 0, 6},
+        {{"nbcd %d0", 1u, {0x4800u}}, 0, 0, 0, 6},
+        {{"neg.b %d0", 1u, {0x4400u}}, 0, 0, 0, 4},
+        {{"negx.l %d0", 1u, {0x4080u}}, 0, 0, 0, 6},
+        {{"not.l %d0", 1u, {0x4680u}}, 0, 0, 0, 6},
+        {{"seq %d0", 1u, {0x57C0u}}, 0, 0, 0, 4},
+        {{"seq %d0", 1u, {0x57C0u}}, 0, 0, Z, 6},
+        {{"seq 0x3000.w", 2u, {0x57F8u, 0x3000u}}, 0, 0, 0, 16},
+        {{"seq 0x3000.w", 2u, {0x57F8u, 0x3000u}}, 0, 0, Z, 16},
+        {{"tas %d0", 1u, {0x4AC0u}}, 0, 0, 0, 4},
+        {{"tst.l %d0", 1u, {0x4A80u}}, 0, 0, 0, 4},
+        /* table 8-7: the count of 8, of a register, and what of it counts */
+        {{"asl.w #1,%d0", 1u, {0xE340u}}, 0, 0, 0, 8},
+        {{"lsr.b #8,%d0", 1u, {0xE008u}}, 0, 0, 0, 22},
+        {{"ror.l #8,%d0", 1u, {0xE098u}}, 0, 0, 0, 24},
+        {{"roxl.w %d1,%d0", 1u, {0xE370u}}, 0, 0, 0, 6},
+        {{"asr.l %d1,%d0", 1u, {0xE2A0u}}, 0, 63, 0, 134},
+        {{"rol.w %d1,%d0", 1u, {0xE378u}}, 0, 0xFFFFFF43, 0, 12},
+        /* table 8-8 */
+        {{"bchg %d1,%d0", 1u, {0x0340u}}, 0, 31, 0, 8},
+        {{"bclr %d1,%d0", 1u, {0x0380u}}, 0, 31, 0, 10},
+        {{"bset %d1,%d0", 1u, {0x03C0u}}, 0, 31, 0, 8},
+        {{"btst %d1,%d0", 1u, {0x0300u}}, 0, 31, 0, 6},
+        {{"bchg #31,%d0", 2u, {0x0840u, 0x001Fu}}, 0, 0, 0, 12},
+        {{"bclr #31,%d0", 2u, {0x0880u, 0x001Fu}}, 0, 0, 0, 14},
+        {{"bset #31,%d0", 2u, {0x08C0u, 0x001Fu}}, 0, 0, 0, 12},
+        {{"btst #31,%d0", 2u, {0x0800u, 0x001Fu}}, 0, 0, 0, 10},
+        /* table 8-9 */
+        {{"beq.s .+0x10", 1u, {0x670Eu}}, 0, 0, Z, 10},
+        {{"beq.s .+0x10", 1u, {0x670Eu}}, 0, 0, 0, 8},
+        {{"beq.w .+0x100", 2u, {0x6700u, 0x00FEu}}, 0, 0, Z, 10},
+        {{"beq.w .+0x100", 2u, {0x6700u, 0x00FEu}}, 0, 0, 0, 12},
+        {{"bra.s .+0x10", 1u, {0x600Eu}}, 0, 0, 0, 10},
+        {{"bra.w .+0x100", 2u, {0x6000u, 0x00FEu}}, 0, 0, 0, 10},
+        {{"bsr.s .+0x10", 1u, {0x610Eu}}, 0, 0, 0, 18},
+        {{"bsr.w .+0x100", 2u, {0x6100u, 0x00FEu}}, 0, 0, 0, 18},
+        {{"dbeq %d0,.+0x10", 2u, {0x57C8u, 0x000Eu}}, 5, 0, Z, 12},
+        {{"dbeq %d0,.+0x10", 2u, {0x57C8u, 0x000Eu}}, 5, 0, 0, 10},
+        {{"dbeq %d0,.+0x10", 2u, {0x57C8u, 0x000Eu}}, 0, 0, 0, 14},
+        /* table 8-10 */
+        {{"jmp (%a0)", 1u, {0x4ED0u}}, 0, 0, 0, 8},
+        {{"jmp (4,%a0)", 2u, {0x4EE8u, 0x0004u}}, 0, 0, 0, 10},
+        {{"jmp (4,%a0,%d1.w)", 2u, {0x4EF0u, 0x1004u}}, 0, 0, 0, 14},
+        {{"jmp 0x3000.w", 2u, {0x4EF8u, 0x3000u}}, 0, 0, 0, 10},
+        {{"jmp 0x3000.l", 3u, {0x4EF9u, 0x0000u, 0x3000u}}, 0, 0, 0, 12},
+        {{"jmp (4,%pc)", 2u, {0x4EFAu, 0x0004u}}, 0, 0, 0, 10},
+        {{"jmp (4,%pc,%d1.w)", 2u, {0x4EFBu, 0x1004u}}, 0, 0, 0, 14},
+        {{"jsr (%a0)", 1u, {0x4E90u}}, 0, 0, 0, 16},
+        {{"jsr (4,%a0)", 2u, {0x4EA8u, 0x0004u}}, 0, 0, 0, 18},
+        {{"jsr (4,%a0,%d1.w)", 2u, {0x4EB0u, 0x1004u}}, 0, 0, 0, 22},
+        {{"jsr 0x3000.w", 2u, {0x4EB8u, 0x3000u}}, 0, 0, 0, 18},
+        {{"jsr 0x3000.l", 3u, {0x4EB9u, 0x0000u, 0x3000u}}, 0, 0, 0, 20},
+        {{"jsr (4,%pc)", 2u, {0x4EBAu, 0x0004u}}, 0, 0, 0, 18},
+        {{"jsr (4,%pc,%d1.w)", 2u, {0x4EBBu, 0x1004u}}, 0, 0, 0, 22},
+        {{"lea (%a0),%a1", 1u, {0x43D0u}}, 0, 0, 0, 4},
+        {{"lea (4,%a0),%a1", 2u, {0x43E8u, 0x0004u}}, 0, 0, 0, 8},
+        {{"lea (4,%a0,%d1.w),%a1", 2u, {0x43F0u, 0x1004u}}, 0, 0, 0, 12},
+        {{"lea 0x3000.w,%a1", 2u, {0x43F8u, 0x3000u}}, 0, 0, 0, 8},
+        {{"lea 0x3000.l,%a1", 3u, {0x43F9u, 0x0000u, 0x3000u}}, 0, 0, 0, 12},
+        {{"lea (4,%pc),%a1", 2u, {0x43FAu, 0x0004u}}, 0, 0, 0, 8},
+        {{"lea (4,%pc,%d1.w),%a1", 2u, {0x43FBu, 0x1004u}}, 0, 0, 0, 12},
+        {{"pea (%a0)", 1u, {0x4850u}}, 0, 0, 0, 12},
+        {{"pea (4,%a0)", 2u, {0x4868u, 0x0004u}}, 0, 0, 0, 16},
+        {{"pea (4,%a0,%d1.w)", 2u, {0x4870u, 0x1004u}}, 0, 0, 0, 20},
+        {{"pea 0x3000.w", 2u, {0x4878u, 0x3000u}}, 0, 0, 0, 16},
+        {{"pea 0x3000.l", 3u, {0x4879u, 0x0000u, 0x3000u}}, 0, 0, 0, 20},
+        {{"pea (4,%pc,%d1.w)", 2u, {0x487Bu, 0x1004u}}, 0, 0, 0, 20},
+        {{"movem.w (%a0),%d0-%d2", 2u, {0x4C90u, 0x0007u}}, 0, 0, 0, 24},
+        {{"movem.l (%a0)+,%d0-%d2", 2u, {0x4CD8u, 0x0007u}}, 0, 0, 0, 36},
+        {{"movem.w (4,%a0),%d0-%d2", 3u, {0x4CA8u, 0x0007u, 0x0004u}}, 0, 0, 0, 28},
+        {{"movem.l (4,%a0,%d1.w),%d0-%d2", 3u, {0x4CF0u, 0x0007u, 0x1004u}}, 0, 0, 0, 42},
+        {{"movem.w 0x3000.w,%d0-%d2", 3u, {0x4CB8u, 0x0007u, 0x3000u}}, 0, 0, 0, 28},
+        {{"movem.l 0x3000.l,%d0-%d7/%a0-%a6", 4u, {0x4CF9u, 0x7FFFu, 0x0000u, 0x3000u}}, 0, 0, 0, 140},
+        {{"movem.l (4,%pc),%d0-%d2", 3u, {0x4CFAu, 0x0007u, 0x0004u}}, 0, 0, 0, 40},
+        {{"movem.w (4,%pc,%d1.w),%d0-%d2", 3u, {0x4CBBu, 0x0007u, 0x1004u}}, 0, 0, 0, 30},
+        {{"movem.w %d0-%d2,(%a0)", 2u, {0x4890u, 0x0007u}}, 0, 0, 0, 20},
+        {{"movem.l %d0-%d2,-(%a0)", 2u, {0x48E0u, 0xE000u}}, 0, 0, 0, 32},
+        {{"movem.w %d0-%d2,(4,%a0)", 3u, {0x48A8u, 0x0007u, 0x0004u}}, 0, 0, 0, 24},
+        {{"movem.l %d0-%d2,(4,%a0,%d1.w)", 3u, {0x48F0u, 0x0007u, 0x1004u}}, 0, 0, 0, 38},
+        {{"movem.w %d0-%d2,0x3000.w", 3u, {0x48B8u, 0x0007u, 0x3000u}}, 0, 0, 0, 24},
+        {{"movem.l %d0-%d2,0x3000.l", 4u, {0x48F9u, 0x0007u, 0x0000u, 0x3000u}}, 0, 0, 0, 40},
+        /* table 8-11 */
+        {{"addx.w %d1,%d0", 1u, {0xD141u}}, 0, 0, 0, 4},
+        {{"addx.l %d1,%d0", 1u, {0xD181u}}, 0, 0, 0, 8},
+        {{"addx.w -(%a0),-(%a1)", 1u, {0xD348u}}, 0, 0, 0, 18},
+        {{"subx.l -(%a0),-(%a1)", 1u, {0x9388u}}, 0, 0, 0, 30},
+        {{"cmpm.w (%a0)+,(%a1)+", 1u, {0xB348u}}, 0, 0, 0, 12},
+        {{"cmpm.l (%a0)+,(%a1)+", 1u, {0xB388u}}, 0, 0, 0, 20},
+        {{"abcd %d1,%d0", 1u, {0xC101u}}, 0, 0, 0, 6},
+        {{"sbcd -(%a0),-(%a1)", 1u, {0x8308u}}, 0, 0, 0, 18},
+        /* tables 8-12 and 8-13 */
+        {{"andi #0,%ccr", 2u, {0x023Cu, 0x0000u}}, 0, 0, 0, 20},
+        {{"ori #0,%sr", 2u, {0x007Cu, 0x0000u}}, 0, 0, 0, 20},
+        {{"eori #0,%sr", 2u, {0x0A7Cu, 0x0000u}}, 0, 0, 0, 20},
+        {{"chk %d1,%d0", 1u, {0x4181u}}, 1, 2, 0, 10},
+        {{"move %sr,%d0", 1u, {0x40C0u}}, 0, 0, 0, 6},
+        {{"move %d0,%ccr", 1u, {0x44C0u}}, 0, 0, 0, 12},
+        {{"exg %d0,%d1", 1u, {0xC141u}}, 0, 0, 0, 6},
+        {{"ext.w %d0", 1u, {0x4880u}}, 0, 0, 0, 4},
+        {{"ext.l %d0", 1u, {0x48C0u}}, 0, 0, 0, 4},
+        {{"link %a0,#-4", 2u, {0x4E50u, 0xFFFCu}}, 0, 0, 0, 16},
+        {{"move %usp,%a0", 1u, {0x4E68u}}, 0, 0, 0, 4},
+        {{"move %a0,%usp", 1u, {0x4E60u}}, 0, 0, 0, 4},
+        {{"nop", 1u, {0x4E71u}}, 0, 0, 0, 4},
+        {{"reset", 1u, {0x4E70u}}, 0, 0, 0, 132},
+        {{"rte", 1u, {0x4E73u}}, 0, 0, 0, 20},
+        {{"rtr", 1u, {0x4E77u}}, 0, 0, 0, 20},
+        {{"rts", 1u, {0x4E75u}}, 0, 0, 0, 16},
+        {{"stop #0x2700", 2u, {0x4E72u, 0x2700u}}, 0, 0, 0, 4},
+        {{"swap %d0", 1u, {0x4840u}}, 0, 0, 0, 4},
+        {{"trapv", 1u, {0x4E76u}}, 0, 0, 0, 4},
+        {{"unlk %a0", 1u, {0x4E58u}}, 0, 0, 0, 12},
+        {{"movep.w %d0,(4,%a0)", 2u, {0x0188u, 0x0004u}}, 0, 0, 0, 16},
+        {{"movep.l (4,%a0),%d0", 2u, {0x0148u, 0x0004u}}, 0, 0, 0, 24},
+        /* table 8-14: the exceptions an instruction makes */
+        {{"chk %d1,%d0", 1u, {0x4181u}}, 3, 2, 0, 40},
+        {{"chk 0x3000.w,%d0", 2u, {0x41B8u, 0x3000u}}, 0x8000, 0, 0, 48},
+        {{"divu %d1,%d0", 1u, {0x80C1u}}, 3, 0, 0, 38},
+        {{"divs 0x3000.w,%d0", 2u, {0x81F8u, 0x3000u}}, 3, 0, 0, 46},
+        {{"illegal", 1u, {0x4AFCu}}, 0, 0, 0, 34},
+        {{"0xA000", 1u, {0xA000u}}, 0, 0, 0, 34},
+        {{"trap #3", 1u, {0x4E43u}}, 0, 0, 0, 34},
+        {{"trapv", 1u, {0x4E76u}}, 0, 0, V, 34},
+        {{"tst.w 0x3001.w", 2u, {0x4A78u, 0x3001u}}, 0, 0, 0, 50},
+        {{"tst.w 0x20000.l", 3u, {0x4A79u, 0x0002u, 0x0000u}}, 0, 0, 0, 50},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        for (uint32_t round = 0u; round < 4u; round += 3u) {
+            m68k_cpu_t *const c = fresh();
+            const uint32_t want = (k[i].cycles + round) & ~round;
+            const int was = g_failures;
+
+            code(CODE, &k[i].i);
+            m68k_set_sr(c, 0x2700u | k[i].ccr);
+            put(SSP, 2u, 0x2700u); /* a frame of zeros below it, for RTE */
+            c->r[0] = k[i].d0;
+            c->r[1] = k[i].d1;
+            c->r[M68K_A0] = DATA;
+            c->r[M68K_A0 + 1u] = DATA + 0x100u;
+            c->bus_round = round;
+            CHECK_EQ64(c->cycles, 0u);
+            CHECK_EQ(go(1u), 1u);
+            CHECK_EQ64(c->cycles, want);
+            if (g_failures != was) {
+                fail_at(k[i].i.what);
+            }
+        }
+    }
+}
+
+/* An interrupt's 44, a trace's 34, the reset's 40; STOP's wait is not the
+ * core's to count; and the loop left when it is asked, not before the
+ * budget and not twice. */
+static void test_cycles_between(void)
+{
+    m68k_cpu_t *c = fresh();
+    const insn_t nop = {"nop", 1u, {0x4E71u}};
+
+    for (uint32_t i = 0u; i < 32u; i++) {
+        code(CODE + 2u * i, &nop);
+    }
+    m68k_set_sr(c, 0x2000u);
+    m68k_set_line(c, 3u, true);
+    CHECK_EQ(go(1u), 1u);
+    CHECK_EQ(c->pc, HANDLER(M68K_VEC_AUTO + 3u));
+    CHECK_EQ64(c->cycles, 44u);
+
+    c = fresh();
+    for (uint32_t i = 0u; i < 32u; i++) {
+        code(CODE + 2u * i, &nop);
+    }
+    m68k_set_sr(c, 0xA700u);
+    go(1u);
+    CHECK_EQ(c->pc, HANDLER(M68K_VEC_TRACE));
+    CHECK_EQ64(c->cycles, 4u + 34u);
+
+    c = fresh();
+    for (uint32_t i = 0u; i < 32u; i++) {
+        code(CODE + 2u * i, &nop);
+    }
+    CHECK(m68k_cpu_reset_vectors(c));
+    CHECK_EQ64(c->cycles, 40u);
+    c->pc = CODE;
+    m68k_yield(c);
+    CHECK_EQ(go(10u), 0u);
+    CHECK_EQ(c->pc, CODE);
+    CHECK_EQ(go(10u), 10u);
+    CHECK_EQ(c->pc, CODE + 20u);
+    CHECK_EQ64(c->cycles, 80u);
+}
+
 void test_m68k(void)
 {
     test_alu_table();
@@ -2114,6 +2514,10 @@ void test_m68k(void)
     test_reset();
     test_vector_refused();
     test_dump();
+    test_cycles_move();
+    test_cycles_address();
+    test_cycles_run();
+    test_cycles_between();
 #if EMU_ENABLE_TRACE
     test_trace_hook();
 #endif

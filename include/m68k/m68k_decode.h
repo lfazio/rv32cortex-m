@@ -141,6 +141,7 @@ typedef struct m68k_insn {
     int8_t quick;  /* MOVEQ's and a short branch's value, ADDQ's and a
                     * shift's 1 to 8, TRAP's number                   */
     uint8_t cond;  /* Bcc, DBcc, Scc                                  */
+    uint8_t cycles; /* clock periods, but for what the data adds      */
 } m68k_insn_t;
 
 /* Decode an operation word. An instruction this core does not have is
@@ -149,6 +150,17 @@ void m68k_decode(uint16_t raw, m68k_insn_t *d);
 
 /* Extension words an addressing mode takes, for an operand of `size`. */
 uint32_t m68k_ea_words(uint32_t ea, uint32_t size);
+
+/*
+ * Clock periods to calculate an address and fetch an operand of `size`
+ * from it (UM table 8-1). `cycles` above is the whole instruction's, by
+ * the tables of UM section 8, and what they leave to the data is added
+ * where the data is known: a shift count or a register list that is not
+ * in the operation word, a multiplier's bits, and which way a condition
+ * went. The divides are charged the manual's maximum, which it says is
+ * within 10% of the least.
+ */
+uint32_t m68k_ea_cycles(uint32_t ea, uint32_t size);
 
 /* The op's name, for reports. */
 const char *m68k_op_name(uint32_t op);

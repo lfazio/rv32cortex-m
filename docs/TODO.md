@@ -366,8 +366,8 @@ machines asked for:
 
 - [ ] **The 68000 frontend**: the core is in, interpreted
       ([frontend/m68k.md](frontend/m68k.md)). What is left:
-  - [ ] A clock for the bare board, the MC68901's timers, so that
-        CoreMark and Dhrystone can run. Its manual is not in `docs/`.
+  - [ ] Dhrystone as a guest: its report is in doubles, and the
+        toolchain's libgcc is a 68020's. CoreMark runs.
   - [ ] Something to hold it to. binutils answers for the encodings and
         nothing here for the semantics: no 68000 is attached, and a
         reference model waits for a decision on which one, by its licence.
@@ -379,8 +379,9 @@ machines asked for:
   - [ ] The machine as a frontend of its own on the same core, with its
         memory map: RAM, ROM, cartridge and I/O registers, and the bus
         error everywhere else, by which TOS finds what a machine has.
-  - [ ] The MFP: timers, interrupts and I/O port; the ACIAs behind it,
-        with the keyboard's 6301.
+  - [ ] The ACIAs behind the MFP, with the keyboard's 6301. (The MFP
+        itself is done, and so is the count of clock periods the machine
+        will take its time from.)
   - [ ] Video: the display modes, the palette, raster interrupts, and the
         STE's hardware scrolling and blitter.
   - [ ] Sound: the YM2149, and the STE's DMA sound.

@@ -62,6 +62,7 @@ void test_armv7m(void);
 #endif
 #if EMU_GUEST_ARCH_M68K
 void test_m68k(void);
+void test_mc68901(void);
 #endif
 #if EMU_GUEST_ARCH_PPC
 void test_ppc(void);

@@ -448,6 +448,224 @@ static void line_e(uint32_t w, m68k_insn_t *d)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Clock periods (UM section 8)                                        */
+/* ------------------------------------------------------------------ */
+
+uint32_t m68k_ea_cycles(uint32_t ea, uint32_t size)
+{
+    static const uint8_t k_mode[8] = {0u, 0u, 4u, 4u, 6u, 8u, 10u, 0u};
+    static const uint8_t k_seven[8] = {8u, 12u, 8u, 10u, 4u, 0u, 0u, 0u};
+    const uint32_t mode = M68K_EA_MODE(ea);
+    const uint32_t n = (mode > 7u)    ? 0u /* quick, none */
+                       : (mode == 7u) ? k_seven[M68K_EA_REG(ea)]
+                                      : k_mode[mode];
+
+    /* the second word of a long operand */
+    return (n != 0u && size == 4u) ? n + 4u : n;
+}
+
+/* In a register: nothing to read and nothing to write back. */
+static bool in_reg(uint32_t ea)
+{
+    return M68K_EA_MODE(ea) < 2u;
+}
+
+/*
+ * The two-operand instructions, tables 8-4 and 8-5, which are one rule:
+ * the operand fetches, then 4 clocks for the operation and 4 more a word
+ * written, or 2 more for a long in a register -- 4 when the other operand
+ * was no memory cycle to do it behind (footnote **). A word to an address
+ * register is a long's work and takes 8; of ADDQ.W and SUBQ.W to one,
+ * table 8-5 gives that to SUBQ alone, and they are one adder.
+ */
+static uint32_t two_operand(const m68k_insn_t *d)
+{
+    const bool l = d->size == 4u;
+    const uint32_t ea = m68k_ea_cycles(d->src, d->size);
+
+    if (!in_reg(d->dst)) {
+        return ea + m68k_ea_cycles(d->dst, d->size) + (l ? 12u : 8u);
+    }
+    if (l) {
+        /* ANDI.L alone is not lengthened (table 8-5) */
+        const bool wait = (in_reg(d->src) || d->src == M68K_EA_IMM ||
+                           d->src == M68K_EA_QUICK) &&
+                          (d->raw & 0xFF00u) != 0x0200u;
+
+        return ea + (wait ? 8u : 6u);
+    }
+    return ea + ((M68K_EA_MODE(d->dst) == 1u) ? 8u : 4u);
+}
+
+/* An address and no operand: LEA's and JMP's times, table 8-10. PEA is
+ * LEA and a push, JSR is JMP and a push. */
+static uint32_t address_only(uint32_t ea, bool jump)
+{
+    /* (An), d16(An), d8(An,Xn), xxx.W, xxx.L, d16(PC), d8(PC,Xn) */
+    static const uint8_t k_lea[7] = {4u, 8u, 12u, 8u, 12u, 8u, 12u};
+    static const uint8_t k_jmp[7] = {8u, 10u, 14u, 10u, 12u, 10u, 14u};
+    const uint32_t mode = M68K_EA_MODE(ea);
+    const uint32_t i = (mode == 2u)   ? 0u
+                       : (mode == 7u) ? 3u + M68K_EA_REG(ea)
+                                      : mode - 4u;
+
+    return jump ? k_jmp[i] : k_lea[i];
+}
+
+static uint32_t cycles_of(const m68k_insn_t *d)
+{
+    const bool l = d->size == 4u;
+    const bool reg = in_reg(d->dst);
+    const uint32_t src = m68k_ea_cycles(d->src, d->size);
+    const uint32_t dst = m68k_ea_cycles(d->dst, d->size);
+
+    switch ((m68k_op_t)d->op) {
+    case M68K_OP_MOVE:
+    case M68K_OP_MOVEA:
+        /* a destination's predecrement is done behind the fetch */
+        return 4u + src + dst - ((M68K_EA_MODE(d->dst) == 4u) ? 2u : 0u);
+
+    case M68K_OP_ADD:
+    case M68K_OP_ADDA:
+    case M68K_OP_SUB:
+    case M68K_OP_SUBA:
+    case M68K_OP_AND:
+    case M68K_OP_OR:
+    case M68K_OP_EOR:
+        return two_operand(d);
+    case M68K_OP_CMP: /* CMPM too, and CMPI to memory */
+        return src + dst + ((l && reg) ? 6u : 4u);
+    case M68K_OP_CMPA:
+        return src + 6u;
+    case M68K_OP_ADDX:
+    case M68K_OP_SUBX:
+        return reg ? (l ? 8u : 4u) : (l ? 30u : 18u);
+    case M68K_OP_ABCD:
+    case M68K_OP_SBCD:
+        return reg ? 6u : 18u;
+    case M68K_OP_MULU:
+    case M68K_OP_MULS:
+        return src + 38u; /* and 2 a one, or a change of bit */
+    case M68K_OP_DIVU:
+        return src + 140u;
+    case M68K_OP_DIVS:
+        return src + 158u;
+
+    case M68K_OP_NEG:
+    case M68K_OP_NEGX:
+    case M68K_OP_NOT:
+    case M68K_OP_CLR: /* which reads what it clears */
+        return reg ? (l ? 6u : 4u) : dst + (l ? 12u : 8u);
+    case M68K_OP_NBCD:
+    case M68K_OP_MOVE_FROM_SR:
+        return reg ? 6u : dst + 8u;
+    case M68K_OP_TST:
+        return dst + 4u;
+    case M68K_OP_TAS:
+        /* Table 8-6 has 14(2/1)+, whose two reads are the next
+         * instruction's and the operand's, and the + would be the operand's
+         * again: every other line of it has one. The read-modify-write
+         * cycle is ten clocks (figure 5-9), four of them that read. */
+        return reg ? 4u : dst + 10u;
+    case M68K_OP_SCC:
+        return reg ? 4u : dst + 8u; /* a register's: 2 more when true */
+
+    case M68K_OP_ASL:
+    case M68K_OP_ASR:
+    case M68K_OP_LSL:
+    case M68K_OP_LSR:
+    case M68K_OP_ROXL:
+    case M68K_OP_ROXR:
+    case M68K_OP_ROL:
+    case M68K_OP_ROR:
+        if (!reg) {
+            return dst + 8u;
+        }
+        /* and 2 a place: here for a count in the word */
+        return (l ? 8u : 6u) +
+               ((d->src == M68K_EA_QUICK) ? 2u * (uint32_t)d->quick : 0u);
+
+    case M68K_OP_BTST:
+    case M68K_OP_BCHG:
+    case M68K_OP_BCLR:
+    case M68K_OP_BSET: {
+        const uint32_t number = (d->src == M68K_EA_IMM) ? 4u : 0u;
+        const bool test = d->op == (uint8_t)M68K_OP_BTST;
+
+        if (!reg) {
+            return number + dst + (test ? 4u : 8u);
+        }
+        return number + (test ? 6u : (d->op == (uint8_t)M68K_OP_BCLR) ? 10u : 8u);
+    }
+
+    case M68K_OP_BCC: /* and 2 taken, or 4 to step over a word */
+        return 8u;
+    case M68K_OP_BRA:
+    case M68K_OP_DBCC: /* taken; 12 on the condition, 14 at the end */
+        return 10u;
+    case M68K_OP_BSR:
+        return 18u;
+    case M68K_OP_JMP:
+        return address_only(d->src, true);
+    case M68K_OP_JSR:
+        return address_only(d->src, true) + 8u;
+    case M68K_OP_LEA:
+        return address_only(d->src, false);
+    case M68K_OP_PEA:
+        return address_only(d->src, false) + 8u;
+    case M68K_OP_MOVEM_TO_REG: /* and 4 or 8 a register */
+        return m68k_ea_cycles(d->src, 2u) + 8u;
+    case M68K_OP_MOVEM_TO_MEM:
+        return m68k_ea_cycles(d->dst, 2u) + ((M68K_EA_MODE(d->dst) == 4u) ? 2u : 4u);
+    case M68K_OP_MOVEP_TO_MEM:
+    case M68K_OP_MOVEP_TO_REG:
+        return l ? 24u : 16u;
+
+    case M68K_OP_CHK:
+        return src + 10u;
+    case M68K_OP_MOVE_TO_CCR:
+    case M68K_OP_MOVE_TO_SR:
+        return src + 12u;
+    case M68K_OP_ANDI_CCR:
+    case M68K_OP_ORI_CCR:
+    case M68K_OP_EORI_CCR:
+    case M68K_OP_ANDI_SR:
+    case M68K_OP_ORI_SR:
+    case M68K_OP_EORI_SR:
+    case M68K_OP_RTE:
+    case M68K_OP_RTR:
+        return 20u;
+    case M68K_OP_EXG:
+        return 6u;
+    case M68K_OP_LINK:
+    case M68K_OP_RTS:
+        return 16u;
+    case M68K_OP_UNLK:
+        return 12u;
+    case M68K_OP_RESET:
+        return 132u;
+
+    case M68K_OP_MOVEQ:
+    case M68K_OP_EXT:
+    case M68K_OP_SWAP:
+    case M68K_OP_NOP:
+    case M68K_OP_STOP:
+    case M68K_OP_TRAPV:
+    case M68K_OP_MOVE_TO_USP:
+    case M68K_OP_MOVE_FROM_USP:
+        return 4u;
+
+    case M68K_OP_TRAP: /* an exception's, all of it (m68k_cpu.c) */
+    case M68K_OP_ILLEGAL:
+    case M68K_OP_LINE_A:
+    case M68K_OP_LINE_F:
+    case M68K_OP_COUNT:
+        break;
+    }
+    return 0u;
+}
+
 void m68k_decode(uint16_t raw, m68k_insn_t *d)
 {
     const uint32_t w = raw;
@@ -494,6 +712,7 @@ void m68k_decode(uint16_t raw, m68k_insn_t *d)
         line_arith(w, d);
         break;
     }
+    d->cycles = (uint8_t)cycles_of(d);
 }
 
 const char *m68k_op_name(uint32_t op)

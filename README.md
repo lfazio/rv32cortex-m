@@ -639,7 +639,7 @@ src/frontend/
                   the embedded FP unit, the MMU
   armv7m/         core, decoder, disassembler, interpreter, translator,
                   exceptions, NVIC
-  m68k/           core, decoder, disassembler, interpreter
+  m68k/           core, decoder, disassembler, interpreter, MC68901
 src/platform/
   common/         the session and run loop every platform shares
   host/           native runner (frontend-neutral)

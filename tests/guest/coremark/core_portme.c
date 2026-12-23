@@ -50,7 +50,11 @@ ee_u32 default_num_contexts = 1;
 /* Platform                                                            */
 /* ------------------------------------------------------------------ */
 
+#if defined(__m68k__)
+#define UART_THR   (*(volatile unsigned char *)0xFFFF8000u) /* a 24-bit bus */
+#else
 #define UART_THR   (*(volatile unsigned char *)0x10000000u)
+#endif
 
 static CORETIMETYPE start_time_val, stop_time_val;
 
@@ -70,6 +74,15 @@ static void clock_start(void)
 #define GETMYTIME(_t)        (*_t = ppc_clock_now())
 static void clock_start(void)
 {
+}
+#elif defined(__m68k__)
+/* A 68000 guest's clock is its MC68901's timer A; see the header. */
+#include "mfp_clock.h"
+
+#define GETMYTIME(_t)        (*_t = mfp_clock_now())
+static void clock_start(void)
+{
+    mfp_clock_start();
 }
 #elif defined(__CCRH__)
 /*

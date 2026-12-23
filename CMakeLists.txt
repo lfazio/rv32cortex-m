@@ -733,7 +733,7 @@ math(EXPR _regions_g4mh "22 + 4 * ${G4MH_PE_COUNT}")
 set(_regions_rv32 6)
 set(_regions_ppc 6)
 set(_regions_armv7m 6)
-set(_regions_m68k 6)
+set(_regions_m68k 7)
 set(_regions_frontend 0)
 foreach(_fe RV32 G4MH PPC ARMV7M M68K)
     string(TOLOWER "${_fe}" _fe_l)
@@ -1093,6 +1093,7 @@ if(EMU_GUEST_ARCH_M68K)
         src/frontend/m68k/m68k_frontend.c
         src/frontend/m68k/m68k_gdb.c
         src/frontend/m68k/m68k_interp.c
+        src/frontend/m68k/mc68901.c
     )
 
     target_compile_definitions(emucore PUBLIC

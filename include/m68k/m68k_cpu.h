@@ -54,7 +54,7 @@ typedef struct m68k_cpu {
             uint8_t state; /* not running: stopped or halted       */
             uint8_t irq;   /* a line or the mask moved: look again */
             uint8_t trace; /* SR's T bit                           */
-            uint8_t pad;
+            uint8_t yield; /* leave the loop: m68k_yield           */
         } why;
     } volatile attn;
 
@@ -63,6 +63,17 @@ typedef struct m68k_cpu {
 
     /* --- counters --- */
     uint64_t retired;
+    /*
+     * Clock periods, by the manual's tables (m68k_decode.h): the time a
+     * machine built round this core runs on. It moves with every
+     * instruction, so a device read in the middle of a slice can say what
+     * the time is. `bus_round` is 0, or 3 on a machine that starts every
+     * bus cycle on a multiple of four clocks -- the ST, whose memory is
+     * the video's every other time -- where an instruction of 6 or 10
+     * takes 8 or 12.
+     */
+    uint64_t cycles;
+    uint32_t bus_round;
 
     /* --- run control --- */
     emu_state_t state;
@@ -169,6 +180,15 @@ static inline uint32_t m68k_fc(const m68k_cpu_t *c, uint32_t space)
 void m68k_set_line(m68k_cpu_t *c, uint32_t level, bool on);
 /* A level 7 edge. */
 void m68k_set_nmi(m68k_cpu_t *c);
+/* Leave the run loop before the next instruction, whatever is left of its
+ * budget: for a device whose next event has just moved closer. */
+void m68k_yield(m68k_cpu_t *c);
+
+/* `n` clock periods, to the machine's bus. */
+static EMU_ALWAYS_INLINE void m68k_spend(m68k_cpu_t *c, uint32_t n)
+{
+    c->cycles = (c->cycles + n + c->bus_round) & ~(uint64_t)c->bus_round;
+}
 
 /* What the run loop does when `attn` is not zero. */
 typedef enum {
@@ -176,6 +196,7 @@ typedef enum {
     M68K_LOOK_TRACE, /* the next instruction, then a trace       */
     M68K_LOOK_TOOK,  /* an interrupt was taken                   */
     M68K_LOOK_STOP,  /* stopped or halted: leave the loop        */
+    M68K_LOOK_YIELD, /* asked to leave it, running               */
 } m68k_look_t;
 m68k_look_t m68k_look(m68k_cpu_t *c);
 
