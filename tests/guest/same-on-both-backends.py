@@ -26,8 +26,10 @@ import re
 import subprocess
 import sys
 
-# The runner's own lines: the banner, and the statistics after the run.
-OWN = re.compile(r"^(emu: |guest |ram |backend |-- |  )")
+# The runner's own lines, which come before `backend` and after `-- done`.
+# Nothing else is left out: this used to pass over every indented line, and
+# the checksums a guest indents were compared by nobody.
+OWN = re.compile(r"^(emu: |-- )")
 IGNORE = re.compile(os.environ["SAME_IGNORE"]) if os.environ.get("SAME_IGNORE") else None
 
 

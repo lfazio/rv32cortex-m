@@ -105,7 +105,9 @@ typedef struct m68k_cpu {
      * the time is. `bus_round` is 0, or 3 on a machine that starts every
      * bus cycle on a multiple of four clocks -- the ST, whose memory is
      * the video's every other time -- where an instruction of 6 or 10
-     * takes 8 or 12.
+     * takes 8 or 12. It and `timed` are the machine's, set as it is put
+     * together: a translated block has both of them in its code, and is
+     * not looked at again if they change.
      */
     uint64_t cycles;
     /*

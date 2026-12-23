@@ -62,7 +62,8 @@ if(EMU_GUEST_ARCH_ARMV7M)
     target_sources(emu-unit PRIVATE test_armv7m.c)
 endif()
 if(EMU_GUEST_ARCH_M68K)
-    target_sources(emu-unit PRIVATE test_m68k.c test_mc68901.c)
+    target_sources(emu-unit PRIVATE test_m68k.c test_m68k_jit.c
+                                           test_mc68901.c)
     if(M68K_ATARI_ST)
         target_sources(emu-unit PRIVATE test_atarist.c)
     endif()
@@ -666,6 +667,29 @@ foreach(_g sys:M68K-SYS-OK crypto:failures\ 0x00000000 mfp:M68K-MFP-OK
                          "${CMAKE_BINARY_DIR}/guest/m68k-${_name}.elf")
         set_tests_properties(guest-m68k-${_name} guest-m68k-${_name}-elf PROPERTIES
             LABELS fast PASS_REGULAR_EXPRESSION "${_want}")
+        if(EMU_JIT)
+            add_test(NAME guest-m68k-${_name}-jit
+                     COMMAND emu-host --frontend m68k --jit --max-insn 400000000
+                             "${CMAKE_BINARY_DIR}/guest/m68k-${_name}.bin")
+            set_tests_properties(guest-m68k-${_name}-jit PROPERTIES
+                LABELS fast PASS_REGULAR_EXPRESSION "${_want}")
+        endif()
+        # Both backends, the same output and run total. Not `mfp`, which
+        # waits for the wall clock; CoreMark's reads seconds, so that the
+        # ticks it prints are as many digits on both.
+        if(EMU_JIT AND Python3_EXECUTABLE AND NOT _name STREQUAL "mfp")
+            string(REPLACE "coremark" "crcfinal" _last "${_name}")
+            string(REPLACE "sys" "M68K-SYS-OK" _last "${_last}")
+            string(REPLACE "crypto" "failures 0x00000000" _last "${_last}")
+            add_test(NAME guest-m68k-${_name}-both
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${CMAKE_SOURCE_DIR}/tests/guest/same-on-both-backends.py"
+                             $<TARGET_FILE:emu-host>
+                             "${CMAKE_BINARY_DIR}/guest/m68k-${_name}.bin" "${_last}"
+                             --frontend m68k --timer-hz 1000000 --max-insn 400000000)
+            set_tests_properties(guest-m68k-${_name}-both PROPERTIES
+                LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
+        endif()
     endif()
 endforeach()
 # Not if(TARGET m68k-dis): the root CMakeLists adds it after this file.
@@ -693,6 +717,13 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                  COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/cdiff.py"
                          $<TARGET_FILE:emu-host> --cc ${M68K_GCC} --rounds 8)
         set_tests_properties(m68k-compiled-c PROPERTIES LABELS fast)
+        if(EMU_JIT)
+            add_test(NAME m68k-compiled-c-jit
+                     COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/cdiff.py"
+                             $<TARGET_FILE:emu-host> --cc ${M68K_GCC} --rounds 8
+                             --seed 101 --emu-args=--jit)
+            set_tests_properties(m68k-compiled-c-jit PROPERTIES LABELS fast)
+        endif()
     endif()
     # The Atari ST under EmuTOS: from the reset vector to a program in the
     # AUTO folder of a disk, whose own checks and whose file on that disk
@@ -713,6 +744,17 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                              --machine model=${_model})
             set_tests_properties(atari-st-emutos-${_rom}-${_model} PROPERTIES
                 LABELS fast SKIP_RETURN_CODE 77)
+            if(EMU_JIT)
+                add_test(NAME atari-st-emutos-${_rom}-${_model}-jit
+                         COMMAND ${Python3_EXECUTABLE}
+                                 "${CMAKE_SOURCE_DIR}/tests/guest/atarist/boot-emutos.py"
+                                 $<TARGET_FILE:emu-host>
+                                 "${CMAKE_SOURCE_DIR}/build/emutos/emutos-${_rom}-1.4/etos${_kb}us.img"
+                                 "${CMAKE_BINARY_DIR}/guest/atarist-autotest.prg"
+                                 --machine model=${_model} --jit)
+                set_tests_properties(atari-st-emutos-${_rom}-${_model}-jit PROPERTIES
+                    LABELS fast SKIP_RETURN_CODE 77)
+            endif()
         endforeach()
     endif()
 endif()

@@ -82,6 +82,7 @@ int main(int argc, char **argv)
 #endif
 #if EMU_GUEST_ARCH_M68K
     RUN(test_m68k);
+    RUN(test_m68k_jit);
     RUN(test_mc68901);
 #if M68K_ATARI_ST
     RUN(test_atarist);
