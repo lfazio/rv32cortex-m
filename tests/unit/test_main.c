@@ -65,6 +65,9 @@ int main(void)
 #if EMU_GUEST_ARCH_ARMV7M
     test_armv7m();
 #endif
+#if EMU_GUEST_ARCH_M68K
+    test_m68k();
+#endif
 #if EMU_GUEST_ARCH_PPC
     test_ppc();
     test_ppc_soc();

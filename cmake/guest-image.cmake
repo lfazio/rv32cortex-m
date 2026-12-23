@@ -121,6 +121,13 @@ function(emu_stage_guest_image out_bin)
         set(_src "${CMAKE_BINARY_DIR}/guest/armv7m-${ARMV7M_GUEST}.bin")
         set(_dep "${_src}" "guest-armv7m-${ARMV7M_GUEST}")
         set(_name "armv7m-${ARMV7M_GUEST}.bin")
+    elseif(EMU_GUEST_ARCH_M68K)
+        # A flat binary with its vectors first; the RAM's top is its stack.
+        set(M68K_GUEST "sys"
+            CACHE STRING "68000 guest to embed in the firmware (sys, crypto)")
+        set(_src "${CMAKE_BINARY_DIR}/guest/m68k-${M68K_GUEST}.bin")
+        set(_dep "${_src}" "guest-m68k-${M68K_GUEST}")
+        set(_name "m68k-${M68K_GUEST}.bin")
     else()
         #
         # Loud, because the alternative is a firmware that links against

@@ -1,0 +1,218 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * m68k_cpu.h - MC68000 core state.
+ *
+ * Shaped like ppc_cpu.h and rv_hart.h: the hot state first, and the cpu
+ * pointer the frontend hands out *is* this structure. What it models and
+ * what it does not is in docs/frontend/m68k.md.
+ */
+#ifndef M68K_CPU_H
+#define M68K_CPU_H
+
+#include "emu/emu_backend.h"
+#include "emu/emu_bus.h"
+#include "emu/emu_cpu.h"
+#include "emu/emu_jit.h"
+
+#include "m68k_types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct m68k_cpu {
+    /* --- hot state: keep first --- */
+
+    /* D0 to D7, then A0 to A7: the numbering of an index register and of
+     * MOVEM's list, so neither has to choose between two arrays. r[15] is
+     * the stack pointer of the mode the core is in. */
+    uint32_t r[M68K_NREGS];
+    uint32_t pc;
+
+    /*
+     * The condition codes: N Z V C where the architecture has them, bits
+     * 3 to 0, and nothing else in the word; X apart, 0 or 1. X is written
+     * by the arithmetic and by nothing else -- MOVE, TST and the logicals
+     * leave it -- so kept with the rest it would make each of those a
+     * read, a merge and a write where they are now one store.
+     */
+    uint32_t ccr;
+    uint32_t x;
+
+    struct emu_bus *bus;
+
+    /*
+     * Why the run loop has something to do before the next instruction,
+     * a byte a reason, tested as one word: nothing else is asked on the
+     * path of an instruction. Bytes and not bits because `irq` is set
+     * from a host's interrupt handler, and a byte store cannot lose
+     * another reason's.
+     */
+    union {
+        uint32_t any;
+        struct {
+            uint8_t state; /* not running: stopped or halted       */
+            uint8_t irq;   /* a line or the mask moved: look again */
+            uint8_t trace; /* SR's T bit                           */
+            uint8_t pad;
+        } why;
+    } volatile attn;
+
+    uint32_t sr_sys;   /* SR's T, S and I, in their places        */
+    uint32_t other_sp; /* the stack pointer of the other mode     */
+
+    /* --- counters --- */
+    uint64_t retired;
+
+    /* --- run control --- */
+    emu_state_t state;
+    /* A bus or address error is being taken: another one halts the core
+     * (UM 6.3.9.1). */
+    bool in_group0;
+    /* The group of the exception last taken, which is what says whether
+     * a trace exception follows it (UM 6.3.8). */
+    uint8_t exc_group;
+    const char *halt_why;
+    uint32_t halt_pc;
+
+    /*
+     * The interrupt request lines, one a level, 1 to 7; what the three
+     * IPL pins carry is the highest of them. Level 7 is not maskable and
+     * is an edge: `nmi` is that edge, latched until it is taken.
+     */
+    volatile uint8_t line[8];
+    volatile uint8_t nmi;
+    /*
+     * The interrupt acknowledge cycle: the vector number a device answers
+     * with. NULL is a board that ties VPA, where every level takes its
+     * autovector.
+     */
+    uint32_t (*iack)(void *ctx, uint32_t level);
+    void *iack_ctx;
+    /* The RESET instruction's pin, which resets the devices and not the
+     * core. NULL where nothing listens. */
+    void (*reset_out)(void *ctx);
+    void *reset_ctx;
+
+    emu_syscall_fn syscall;
+    void *syscall_user;
+#if EMU_ENABLE_TRACE
+    emu_trace_fn trace;
+    void *trace_user;
+#endif
+} m68k_cpu_t;
+
+/* ------------------------------------------------------------------ */
+/* Lifecycle                                                           */
+/* ------------------------------------------------------------------ */
+
+void m68k_cpu_init(m68k_cpu_t *c, struct emu_bus *bus);
+/* Supervisor, tracing off, mask 7, and `pc`. */
+void m68k_cpu_reset(m68k_cpu_t *c, uint32_t pc);
+/* The reset exception's own fetch: SSP from 0, the pc from 4. */
+bool m68k_cpu_reset_vectors(m68k_cpu_t *c);
+
+/* ------------------------------------------------------------------ */
+/* The status register                                                 */
+/* ------------------------------------------------------------------ */
+
+static inline uint32_t m68k_get_ccr(const m68k_cpu_t *c)
+{
+    return c->ccr | (c->x << 4);
+}
+
+static inline void m68k_set_ccr(m68k_cpu_t *c, uint32_t v)
+{
+    c->ccr = v & M68K_CCR_NZVC;
+    c->x = (v >> 4) & 1u;
+}
+
+static inline uint32_t m68k_get_sr(const m68k_cpu_t *c)
+{
+    return c->sr_sys | m68k_get_ccr(c);
+}
+
+/* All sixteen bits: the stack pointer follows S, and the run loop is told
+ * to look at what the mask and T now let through. */
+void m68k_set_sr(m68k_cpu_t *c, uint32_t v);
+
+/* The user stack pointer, from either mode. */
+uint32_t m68k_get_usp(const m68k_cpu_t *c);
+void m68k_set_usp(m68k_cpu_t *c, uint32_t v);
+
+/* ------------------------------------------------------------------ */
+/* Exceptions                                                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Groups 1 and 2: SR and `ret_pc` on the supervisor stack, and the vector.
+ * `ret_pc` is the instruction itself for an illegal or privileged one and
+ * the next for the traps, the trace and an interrupt.
+ */
+void m68k_exception(m68k_cpu_t *c, uint32_t vector, uint32_t ret_pc);
+
+/*
+ * Group 0: a bus error or an address error at `addr`. `access` is the
+ * frame's first word -- M68K_G0_READ, M68K_G0_NOT_INSN and the function
+ * code. Taken while one is being taken, the core halts.
+ */
+void m68k_group0(m68k_cpu_t *c, uint32_t vector, uint32_t addr, uint32_t access,
+                 uint32_t raw, uint32_t ret_pc);
+
+/* The function code of an access in the current mode. */
+static inline uint32_t m68k_fc(const m68k_cpu_t *c, uint32_t space)
+{
+    return space | ((c->sr_sys & M68K_SR_S) >> 11); /* S to FC2 */
+}
+
+/* An interrupt line, from a device or a host's handler. */
+void m68k_set_line(m68k_cpu_t *c, uint32_t level, bool on);
+/* A level 7 edge. */
+void m68k_set_nmi(m68k_cpu_t *c);
+
+/* What the run loop does when `attn` is not zero. */
+typedef enum {
+    M68K_LOOK_RUN,   /* the next instruction                     */
+    M68K_LOOK_TRACE, /* the next instruction, then a trace       */
+    M68K_LOOK_TOOK,  /* an interrupt was taken                   */
+    M68K_LOOK_STOP,  /* stopped or halted: leave the loop        */
+} m68k_look_t;
+m68k_look_t m68k_look(m68k_cpu_t *c);
+
+/* ------------------------------------------------------------------ */
+/* Memory                                                              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * One access, of 1, 2 or 4 bytes; false when the bus refused it. The
+ * address is any 32 bits and the low 24 are used. Alignment is the
+ * caller's. A long word is two word cycles, the high one first, wherever
+ * it is not plain memory: that is how a device sees it.
+ */
+bool m68k_bus_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t *out);
+bool m68k_bus_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t val);
+
+/* ------------------------------------------------------------------ */
+/* Execution                                                           */
+/* ------------------------------------------------------------------ */
+
+struct m68k_insn;
+
+/*
+ * Execute one instruction whose words are w[0..]. True if it completed,
+ * with c->pc where execution continues; false if it raised, with c->pc at
+ * the handler. The whole semantics, once.
+ */
+bool m68k_exec(m68k_cpu_t *c, const struct m68k_insn *d, const uint16_t *w, uint32_t pc);
+
+/* Condition `cc` (PRM table 3-19) of the current flags. */
+bool m68k_cond(const m68k_cpu_t *c, uint32_t cc);
+
+extern const emu_backend_t m68k_backend_interp;
+extern const emu_backend_t *m68k_backend;
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* M68K_CPU_H */

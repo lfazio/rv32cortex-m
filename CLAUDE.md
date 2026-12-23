@@ -29,7 +29,7 @@ Three axes, independent of each other:
 | axis | what it decides | selected by |
 |---|---|---|
 | platform | where it runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6` |
-| frontend | what it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M}` |
+| frontend | what it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,M68K}` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`; `--jit` on the host runner |
 
 ```
@@ -46,11 +46,13 @@ include/ppc/   src/frontend/ppc/   NXP e200z7: core, decoder, disassembler,
                                  interpreter, IR translator, EFPU2
 include/armv7m/ src/frontend/armv7m/  ARMv7E-M: core, decoder, interpreter,
                                  IR translator, NVIC
+include/m68k/  src/frontend/m68k/  MC68000: core, decoder, disassembler,
+                                 interpreter; no translator yet
                src/platform/     host runner; common/, stm32/ and one
                                  directory per board
 ```
 
-Every frontend has an interpreter and a translator to the shared IR;
+Every frontend but the 68000 has an interpreter and a translator to the shared IR;
 there is no per-host translator anywhere.
 
 **`include/emu/emu_cpu.h` is the contract**, and the note at the top of it is
@@ -121,6 +123,8 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # and see whether that fuzzer notices
 ./scripts/unit-mutant.sh BUILD FILE OLD NEW  # the same, for the unit
                                 # tests: a fix reverted, the failures named
+./scripts/mutate-file.py BUILD FILE --guest G.elf  # every line of a
+                                # file broken in turn; what nothing noticed
 ./scripts/probe-mutant.sh BUILD FILE OLD NEW PROBE.S...  # and for the
                                 # probes, both backends: the registers named
 ./scripts/fuzz-dict.py [--check] # the device dictionaries' tokens, from

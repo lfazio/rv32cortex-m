@@ -244,6 +244,9 @@ one_frontend armv7m "$BUILD/guest/armv7m-alu.elf" "" \
 one_frontend ppc "$BUILD/guest/ppc-alu.elf" "" \
     "file $BUILD/guest/ppc-alu.elf" main r3
 
+one_frontend m68k "$BUILD/guest/m68k-sys.elf" "" \
+    "file $BUILD/guest/m68k-sys.elf" main d3
+
 # G4MH: a flat image, so no symbols, no breakpoint by name and no file
 # for gdb to read. The step starts at the reset pc, which is where the
 # image is loaded, so the word there is the image's first: read here,

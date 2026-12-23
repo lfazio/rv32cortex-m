@@ -114,7 +114,7 @@ static void cfg_refresh(void)
     g_cfg.image_size = board_img_size;
     /* Less the TCM the address space takes from the front of it. */
     g_cfg.ram_base = map->ram_base;
-    g_cfg.ram_size = board_ram_size - map->tcm_size;
+    g_cfg.ram_size = emu_guest_ram_size(map, board_ram_size);
     g_cfg.ram_host = board_ram + map->tcm_size;
 }
 

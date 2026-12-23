@@ -364,11 +364,10 @@ machines asked for:
 [Amiga 3000](https://fr.wikipedia.org/wiki/Amiga_3000), with the
 [68881](https://fr.wikipedia.org/wiki/Motorola_68881).
 
-- [ ] **The 68000 frontend**, begun 2026-12-23 and not in the tree yet:
-  - [ ] The core, interpreted: decoder and disassembler, the exceptions
-        with their stack frames, a guest with a vector table that names
-        its trap, a compiled C guest, gdb, and
-        `docs/frontend/m68k.md`.
+- [ ] **The 68000 frontend**: the core is in, interpreted
+      ([frontend/m68k.md](frontend/m68k.md)). What is left:
+  - [ ] A clock for the bare board, the MC68901's timers, so that
+        CoreMark and Dhrystone can run. Its manual is not in `docs/`.
   - [ ] Something to hold it to. binutils answers for the encodings and
         nothing here for the semantics: no 68000 is attached, and a
         reference model waits for a decision on which one, by its licence.

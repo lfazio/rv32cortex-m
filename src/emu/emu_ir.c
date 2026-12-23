@@ -2411,6 +2411,7 @@ void emu_ir_note_refused(uint8_t op, uint8_t aux)
     g_refused_op = op;
     g_refused_aux = aux;
     emu_unlock(&g_opt_lock);
+#if EMU_HAVE_JIT /* the lowering's, and a Debug link keeps the reference */
     if (op >= (uint8_t)EMU_IR_OP_COUNT ||
         !emu_ir_can_lower((emu_ir_op_t)op, aux)) {
         return; /* refused as promised */
@@ -2422,6 +2423,7 @@ void emu_ir_note_refused(uint8_t op, uint8_t aux)
     }
     g_unkept++;
     emu_unlock(&g_opt_lock);
+#endif
 }
 
 uint32_t emu_ir_refused(uint8_t *op, uint8_t *aux)

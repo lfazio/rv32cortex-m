@@ -61,6 +61,9 @@ endif()
 if(EMU_GUEST_ARCH_ARMV7M)
     target_sources(emu-unit PRIVATE test_armv7m.c)
 endif()
+if(EMU_GUEST_ARCH_M68K)
+    target_sources(emu-unit PRIVATE test_m68k.c)
+endif()
 
 #
 # The ARMv7-M frontend's first guest, run through the host runner.
@@ -633,6 +636,59 @@ if(TARGET guest-armv7m-coremark)
     endif()
 endif()
 
+#
+# The 68000. The guests as a flat image and as an ELF, which start apart:
+# the flat one's stack is the loader's, its first vector being zero. An
+# unexpected exception prints its vector and exits 99, a check that failed
+# prints FAIL, and only a completed run prints the OK line.
+#
+# Then its decoder, disassembler and unit test held to binutils, and
+# random C programs compiled for this machine and for the 68000, one seed
+# a level of optimisation (tests/m68k-check).
+#
+foreach(_g sys:M68K-SYS-OK crypto:failures\ 0x00000000)
+    string(REPLACE ":" ";" _p "${_g}")
+    list(GET _p 0 _name)
+    list(GET _p 1 _want)
+    if(TARGET guest-m68k-${_name} AND TARGET emu-host)
+        add_test(NAME guest-m68k-${_name}
+                 COMMAND emu-host --frontend m68k --max-insn 400000000
+                         "${CMAKE_BINARY_DIR}/guest/m68k-${_name}.bin")
+        add_test(NAME guest-m68k-${_name}-elf
+                 COMMAND emu-host --max-insn 400000000
+                         "${CMAKE_BINARY_DIR}/guest/m68k-${_name}.elf")
+        set_tests_properties(guest-m68k-${_name} guest-m68k-${_name}-elf PROPERTIES
+            LABELS fast PASS_REGULAR_EXPRESSION "${_want}")
+    endif()
+endforeach()
+# Not if(TARGET m68k-dis): the root CMakeLists adds it after this file.
+if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    set(_m68k_hint "${CMAKE_SOURCE_DIR}/build/m68k-tools/bin")
+    find_program(M68K_OBJDUMP NAMES m68k-linux-gnu-objdump m68k-elf-objdump
+                 HINTS "${_m68k_hint}")
+    find_program(M68K_AS NAMES m68k-linux-gnu-as m68k-elf-as HINTS "${_m68k_hint}")
+    set(_m68k_check "${CMAKE_SOURCE_DIR}/tests/m68k-check")
+    if(Python3_FOUND AND M68K_OBJDUMP)
+        add_test(NAME m68k-decode
+                 COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/check.py"
+                         $<TARGET_FILE:m68k-dis> --objdump ${M68K_OBJDUMP})
+        set_tests_properties(m68k-decode PROPERTIES LABELS fast)
+    endif()
+    if(Python3_FOUND AND M68K_AS)
+        add_test(NAME m68k-unit-words
+                 COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/words.py"
+                         "${CMAKE_CURRENT_SOURCE_DIR}/test_m68k.c" --as ${M68K_AS})
+        set_tests_properties(m68k-unit-words PROPERTIES LABELS fast)
+    endif()
+    if(Python3_FOUND AND M68K_GCC AND TARGET emu-host)
+        add_test(NAME m68k-compiled-c
+                 COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/cdiff.py"
+                         $<TARGET_FILE:emu-host> --cc ${M68K_GCC} --rounds 8)
+        set_tests_properties(m68k-compiled-c PROPERTIES LABELS fast)
+    endif()
+endif()
+
 # --timer-hz divides the guest's clock. It was parsed and read by nothing
 # from 4d69448 on, so these ask CoreMark's own tick count: nonzero on the
 # wall clock, 0 with the clock in seconds for a run this short.
@@ -676,7 +732,8 @@ target_link_libraries(emu-unit PRIVATE emucore)
 # which test_cpu holds it to.
 target_compile_definitions(emu-unit PRIVATE
     EMU_REGIONS_RV32=${_regions_rv32} EMU_REGIONS_G4MH=${_regions_g4mh}
-    EMU_REGIONS_PPC=${_regions_ppc} EMU_REGIONS_ARMV7M=${_regions_armv7m})
+    EMU_REGIONS_PPC=${_regions_ppc} EMU_REGIONS_ARMV7M=${_regions_armv7m}
+    EMU_REGIONS_M68K=${_regions_m68k})
 target_include_directories(emu-unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # -Wundef with the rest, and it earns its place here rather than being
 # tidiness: it is the warning that catches a capability macro read

@@ -78,6 +78,10 @@ option(EMU_GUEST_ARCH_PPC "NXP PowerPC e200z7 frontend (VLE, big-endian)"
 #
 option(EMU_GUEST_ARCH_ARMV7M "ARM Cortex-M frontend (ARMv7E-M, Thumb-2)"
        ${_fe_default})
+# The MC68000, the plain one: a 24-bit bus and no part of what the 68010
+# and the 68020 added. Big-endian. See docs/frontend/m68k.md.
+option(EMU_GUEST_ARCH_M68K "Motorola MC68000 frontend (big-endian)"
+       ${_fe_default})
 
 #
 # A list a new frontend falls off, which is why it is written as a count
@@ -87,7 +91,7 @@ option(EMU_GUEST_ARCH_ARMV7M "ARM Cortex-M frontend (ARMv7E-M, Thumb-2)"
 # `default:` cases that silently decline.
 #
 set(_frontend_count 0)
-foreach(_fe RV32 G4MH PPC ARMV7M)
+foreach(_fe RV32 G4MH PPC ARMV7M M68K)
     if(EMU_GUEST_ARCH_${_fe})
         math(EXPR _frontend_count "${_frontend_count} + 1")
     endif()
@@ -666,6 +670,7 @@ set(G4MH_MPU_ENTRIES "32" CACHE STRING "G4MH MPU entries (1..32)")
 option(G4MH_ENABLE_DISASM "Build the G4MH disassembler" ON)
 option(ARMV7M_ENABLE_DISASM "Build the ARMv7-M disassembler" ON)
 option(PPC_ENABLE_DISASM "Build the e200z7 disassembler" ON)
+option(M68K_ENABLE_DISASM "Build the 68000 disassembler" ON)
 
 # e200z7 cores to model. The MPC5675K has two, and in its decoupled
 # parallel mode core 1 is held in reset until core 0 writes SSCM_DPMBOOT
@@ -718,7 +723,8 @@ else()
     set(_regions_platform 10)
 endif()
 # Each frontend's term, and the build's the largest of those compiled in;
-# test_cpu holds each frontend to its own (24, 6, 4 and 2 used at one PE).
+# test_cpu holds each frontend to its own (24, 6, 4, 2 and 0 used at one
+# PE; the 68000's devices are the Atari's, to come).
 # G4MH: its shared devices, plus the INTC and timers each PE gets. The
 # shared ones include the four KCRC units, the three OS timers and the
 # three watchdogs. RV32: the APLIC, the finisher, the ACLINT's MSWI and
@@ -727,8 +733,9 @@ math(EXPR _regions_g4mh "22 + 4 * ${G4MH_PE_COUNT}")
 set(_regions_rv32 6)
 set(_regions_ppc 6)
 set(_regions_armv7m 6)
+set(_regions_m68k 6)
 set(_regions_frontend 0)
-foreach(_fe RV32 G4MH PPC ARMV7M)
+foreach(_fe RV32 G4MH PPC ARMV7M M68K)
     string(TOLOWER "${_fe}" _fe_l)
     if(EMU_GUEST_ARCH_${_fe} AND _regions_${_fe_l} GREATER _regions_frontend)
         set(_regions_frontend ${_regions_${_fe_l}})
@@ -917,6 +924,7 @@ target_compile_definitions(emucore PUBLIC
     EMU_GUEST_ARCH_G4MH=$<BOOL:${EMU_GUEST_ARCH_G4MH}>
     EMU_GUEST_ARCH_PPC=$<BOOL:${EMU_GUEST_ARCH_PPC}>
     EMU_GUEST_ARCH_ARMV7M=$<BOOL:${EMU_GUEST_ARCH_ARMV7M}>
+    EMU_GUEST_ARCH_M68K=$<BOOL:${EMU_GUEST_ARCH_M68K}>
     EMU_MAX_REGIONS=${EMU_MAX_REGIONS}
     EMU_REGIONS_FRONTEND=${_regions_frontend}
     EMU_ENABLE_TRACE=$<BOOL:${EMU_ENABLE_TRACE}>
@@ -1070,6 +1078,25 @@ if(EMU_GUEST_ARCH_PPC)
     target_compile_definitions(emucore PUBLIC
         PPC_ENABLE_DISASM=$<BOOL:${PPC_ENABLE_DISASM}>
         PPC_CORE_COUNT=${PPC_CORE_COUNT}u
+    )
+endif()
+
+# ---------------------------------------------------------------------
+# Frontend: Motorola MC68000
+# ---------------------------------------------------------------------
+
+if(EMU_GUEST_ARCH_M68K)
+    target_sources(emucore PRIVATE
+        src/frontend/m68k/m68k_cpu.c
+        src/frontend/m68k/m68k_decode.c
+        src/frontend/m68k/m68k_disasm.c
+        src/frontend/m68k/m68k_frontend.c
+        src/frontend/m68k/m68k_gdb.c
+        src/frontend/m68k/m68k_interp.c
+    )
+
+    target_compile_definitions(emucore PUBLIC
+        M68K_ENABLE_DISASM=$<BOOL:${M68K_ENABLE_DISASM}>
     )
 endif()
 
@@ -1446,6 +1473,17 @@ if(EMU_PLATFORM STREQUAL "host" AND EMU_GUEST_ARCH_PPC)
 endif()
 
 #
+# m68k-dis: the 68000 decoder and disassembler, for tests/m68k-check, which
+# holds them equal to binutils' over every operation word.
+#
+if(EMU_PLATFORM STREQUAL "host" AND EMU_GUEST_ARCH_M68K)
+    add_executable(m68k-dis tests/tools/m68k_dis.c
+                   src/frontend/m68k/m68k_disasm.c
+                   src/frontend/m68k/m68k_decode.c)
+    target_include_directories(m68k-dis PRIVATE include)
+endif()
+
+#
 # armv7m-dis: the ARMv7-M disassembler over the code ranges of an image.
 # tests/armv7m-diff/disasm-check.py drives it and then assembles what it
 # printed, which is the disassembler's test.
@@ -1556,7 +1594,7 @@ endif()
 if(EMU_GUEST_ARCH_G4MH)
     list(APPEND _frontends "g4mh (RH850 G4MH, ${G4MH_PE_COUNT} PE)")
 endif()
-# Each of the four, or the summary under-reports what the runner accepts:
+# Each of them, or the summary under-reports what the runner accepts:
 # it listed two until the host built all four by default.
 if(EMU_GUEST_ARCH_PPC)
     if(PPC_CORE_COUNT EQUAL 1)
@@ -1568,6 +1606,9 @@ if(EMU_GUEST_ARCH_PPC)
 endif()
 if(EMU_GUEST_ARCH_ARMV7M)
     list(APPEND _frontends "armv7m (ARMv7E-M, Thumb-2)")
+endif()
+if(EMU_GUEST_ARCH_M68K)
+    list(APPEND _frontends "m68k (MC68000, big-endian)")
 endif()
 
 message(STATUS "")

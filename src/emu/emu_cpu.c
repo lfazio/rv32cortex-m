@@ -23,6 +23,9 @@ extern const emu_cpu_ops_t ppc_frontend;
 #if EMU_GUEST_ARCH_ARMV7M
 extern const emu_cpu_ops_t armv7m_frontend;
 #endif
+#if EMU_GUEST_ARCH_M68K
+extern const emu_cpu_ops_t m68k_frontend;
+#endif
 
 /*
  * Order is the default order: emu_frontend_default returns the first, so a
@@ -41,6 +44,9 @@ const emu_cpu_ops_t *const emu_frontends[] = {
 #endif
 #if EMU_GUEST_ARCH_ARMV7M
     &armv7m_frontend,
+#endif
+#if EMU_GUEST_ARCH_M68K
+    &m68k_frontend,
 #endif
     NULL,
 };

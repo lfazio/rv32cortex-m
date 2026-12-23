@@ -1,0 +1,340 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * m68k_cpu.c - the MC68000's state outside an instruction: the status
+ * register and its two stacks, exceptions (UM section 6), interrupts and
+ * the bus.
+ */
+
+#include "m68k/m68k_cpu.h"
+
+#include <string.h>
+
+/* ------------------------------------------------------------------ */
+/* Lifecycle                                                           */
+/* ------------------------------------------------------------------ */
+
+void m68k_cpu_init(m68k_cpu_t *c, struct emu_bus *bus)
+{
+    memset(c, 0, sizeof(*c));
+    c->bus = bus;
+    emu_bus_set_big_endian(bus, true);
+}
+
+void m68k_cpu_reset(m68k_cpu_t *c, uint32_t pc)
+{
+    /* The registers are not the reset's to clear, and a guest that reads
+     * one first is a guest with a bug; zeroed so that it is the same bug
+     * every run. */
+    memset(c->r, 0, sizeof(c->r));
+    c->other_sp = 0u;
+    c->ccr = 0u;
+    c->x = 0u;
+    c->sr_sys = M68K_SR_S | M68K_SR_I;
+    c->pc = pc & ~1u;
+    c->retired = 0u;
+    c->state = EMU_STATE_RUNNING;
+    c->in_group0 = false;
+    c->exc_group = 0u;
+    c->halt_why = NULL;
+    c->nmi = 0u;
+    for (uint32_t i = 0u; i < 8u; i++) {
+        c->line[i] = 0u;
+    }
+    c->attn.any = 0u;
+}
+
+static void halt(m68k_cpu_t *c, const char *why)
+{
+    c->state = EMU_STATE_HALTED;
+    c->attn.why.state = 1u;
+    c->halt_why = why;
+    c->halt_pc = c->pc;
+}
+
+bool m68k_cpu_reset_vectors(m68k_cpu_t *c)
+{
+    uint32_t sp;
+    uint32_t pc;
+
+    if (!m68k_bus_read(c, 4u * M68K_VEC_RESET_SSP, 4u, &sp) ||
+        !m68k_bus_read(c, 4u * M68K_VEC_RESET_PC, 4u, &pc)) {
+        halt(c, "a bus error reading the reset vector");
+        return false;
+    }
+    c->r[M68K_SP] = sp;
+    if ((pc & 1u) != 0u) {
+        halt(c, "an odd reset vector");
+        return false;
+    }
+    c->pc = pc;
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* The status register                                                 */
+/* ------------------------------------------------------------------ */
+
+static bool any_line(const m68k_cpu_t *c)
+{
+    bool on = c->nmi != 0u;
+
+    for (uint32_t i = 1u; i < 8u; i++) {
+        on = on || c->line[i] != 0u;
+    }
+    return on;
+}
+
+static void set_sys(m68k_cpu_t *c, uint32_t v)
+{
+    const uint32_t was = c->sr_sys;
+
+    v &= M68K_SR_SYS;
+    if (((was ^ v) & M68K_SR_S) != 0u) {
+        const uint32_t sp = c->r[M68K_SP];
+
+        c->r[M68K_SP] = c->other_sp;
+        c->other_sp = sp;
+    }
+    c->sr_sys = v;
+    c->attn.why.trace = (uint8_t)((v & M68K_SR_T) != 0u);
+    if (((was ^ v) & M68K_SR_I) != 0u && any_line(c)) {
+        c->attn.why.irq = 1u;
+    }
+}
+
+void m68k_set_sr(m68k_cpu_t *c, uint32_t v)
+{
+    m68k_set_ccr(c, v);
+    set_sys(c, v);
+}
+
+uint32_t m68k_get_usp(const m68k_cpu_t *c)
+{
+    return ((c->sr_sys & M68K_SR_S) != 0u) ? c->other_sp : c->r[M68K_SP];
+}
+
+void m68k_set_usp(m68k_cpu_t *c, uint32_t v)
+{
+    if ((c->sr_sys & M68K_SR_S) != 0u) {
+        c->other_sp = v;
+    } else {
+        c->r[M68K_SP] = v;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* The bus                                                             */
+/* ------------------------------------------------------------------ */
+
+static EMU_NOINLINE bool read_words(m68k_cpu_t *c, uint32_t addr, uint32_t *out)
+{
+    uint32_t hi;
+    uint32_t lo;
+
+    if (emu_bus_read_be(c->bus, addr & M68K_ADDR_MASK, 2u, &hi) != EMU_FAULT_NONE ||
+        emu_bus_read_be(c->bus, (addr + 2u) & M68K_ADDR_MASK, 2u, &lo) !=
+            EMU_FAULT_NONE) {
+        return false;
+    }
+    *out = (hi << 16) | lo;
+    return true;
+}
+
+static EMU_NOINLINE bool write_words(m68k_cpu_t *c, uint32_t addr, uint32_t val)
+{
+    return emu_bus_write_be(c->bus, addr & M68K_ADDR_MASK, 2u, val >> 16) ==
+               EMU_FAULT_NONE &&
+           emu_bus_write_be(c->bus, (addr + 2u) & M68K_ADDR_MASK, 2u, val & 0xFFFFu) ==
+               EMU_FAULT_NONE;
+}
+
+bool m68k_bus_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t *out)
+{
+    if (size == 4u) {
+        return emu_bus_read_be_hit(c->bus, addr & M68K_ADDR_MASK, 4u, out) ||
+               read_words(c, addr, out);
+    }
+    return emu_bus_read_be(c->bus, addr & M68K_ADDR_MASK, size, out) == EMU_FAULT_NONE;
+}
+
+bool m68k_bus_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t val)
+{
+    if (size == 4u) {
+        return emu_bus_write_be_hit(c->bus, addr & M68K_ADDR_MASK, 4u, val) ||
+               write_words(c, addr, val);
+    }
+    return emu_bus_write_be(c->bus, addr & M68K_ADDR_MASK, size, val) == EMU_FAULT_NONE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Exceptions                                                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * An access of exception processing itself: supervisor data, and what
+ * goes wrong is a group 0 exception of its own, which is not in the
+ * middle of an instruction unless the exception it interrupts is group
+ * 2's (UM 6.3.9.1). False when that happened.
+ */
+static bool exc_access(m68k_cpu_t *c, bool write, uint32_t addr, uint32_t size,
+                       uint32_t *v, uint32_t ret_pc)
+{
+    const bool odd = size != 1u && (addr & 1u) != 0u;
+
+    if (!odd && (write ? m68k_bus_write(c, addr, size, *v)
+                       : m68k_bus_read(c, addr, size, v))) {
+        return true;
+    }
+    m68k_group0(c, odd ? M68K_VEC_ADDRESS_ERROR : M68K_VEC_BUS_ERROR, addr,
+                (write ? 0u : M68K_G0_READ) |
+                    ((c->exc_group == 2u) ? 0u : M68K_G0_NOT_INSN) | M68K_FC_SUPER |
+                    M68K_FC_DATA,
+                0u, ret_pc);
+    return false;
+}
+
+static bool push(m68k_cpu_t *c, uint32_t size, uint32_t v, uint32_t ret_pc)
+{
+    const uint32_t sp = c->r[M68K_SP] - size;
+
+    if (!exc_access(c, true, sp, size, &v, ret_pc)) {
+        return false;
+    }
+    c->r[M68K_SP] = sp;
+    return true;
+}
+
+/* The vector, and the jump through it. */
+static void vector_to(m68k_cpu_t *c, uint32_t vector)
+{
+    const uint32_t at = 4u * vector;
+    uint32_t pc;
+
+    if (!exc_access(c, false, at, 4u, &pc, at)) {
+        return;
+    }
+    if ((pc & 1u) != 0u) {
+        /* the handler's first fetch, at an odd address */
+        m68k_group0(c, M68K_VEC_ADDRESS_ERROR, pc,
+                    M68K_G0_READ | ((c->exc_group == 2u) ? 0u : M68K_G0_NOT_INSN) |
+                        M68K_FC_SUPER | M68K_FC_PROGRAM,
+                    0u, at);
+        return;
+    }
+    c->pc = pc;
+}
+
+void m68k_exception(m68k_cpu_t *c, uint32_t vector, uint32_t ret_pc)
+{
+    const uint32_t sr = m68k_get_sr(c);
+
+    c->exc_group = (vector >= M68K_VEC_ZERO_DIVIDE && vector <= M68K_VEC_TRAPV) ||
+                           (vector >= M68K_VEC_TRAP && vector < M68K_VEC_TRAP + 16u)
+                       ? 2u
+                       : 1u;
+    set_sys(c, (c->sr_sys | M68K_SR_S) & ~M68K_SR_T);
+    if (push(c, 4u, ret_pc, ret_pc) && push(c, 2u, sr, ret_pc)) {
+        vector_to(c, vector);
+    }
+}
+
+void m68k_group0(m68k_cpu_t *c, uint32_t vector, uint32_t addr, uint32_t access,
+                 uint32_t raw, uint32_t ret_pc)
+{
+    const uint32_t sr = m68k_get_sr(c);
+
+    if (c->in_group0) {
+        halt(c, "a bus or address error while taking one");
+        return;
+    }
+    c->in_group0 = true;
+    set_sys(c, (c->sr_sys | M68K_SR_S) & ~M68K_SR_T);
+    c->exc_group = 0u;
+    if (push(c, 4u, ret_pc, ret_pc) && push(c, 2u, sr, ret_pc) &&
+        push(c, 2u, raw, ret_pc) && push(c, 4u, addr, ret_pc) &&
+        push(c, 2u, access, ret_pc)) {
+        vector_to(c, vector);
+    }
+    c->in_group0 = false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Interrupts                                                          */
+/* ------------------------------------------------------------------ */
+
+void m68k_set_line(m68k_cpu_t *c, uint32_t level, bool on)
+{
+    level &= 7u;
+    if (level == 7u && on && c->line[7] == 0u) {
+        c->nmi = 1u; /* the edge */
+    }
+    c->line[level] = (uint8_t)on;
+    c->attn.why.irq = 1u;
+}
+
+void m68k_set_nmi(m68k_cpu_t *c)
+{
+    c->nmi = 1u;
+    c->attn.why.irq = 1u;
+}
+
+/* The level to take now, or 0. */
+static uint32_t pending(const m68k_cpu_t *c)
+{
+    const uint32_t mask = (c->sr_sys & M68K_SR_I) >> M68K_SR_I_SHIFT;
+
+    if (c->nmi != 0u) {
+        return 7u;
+    }
+    for (uint32_t i = 7u; i > mask; i--) {
+        if (c->line[i] != 0u) {
+            return i;
+        }
+    }
+    return 0u;
+}
+
+static void take(m68k_cpu_t *c, uint32_t level)
+{
+    const uint32_t pc = c->pc;
+    const uint32_t sr = m68k_get_sr(c);
+    const uint32_t vector = (c->iack != NULL)
+                                ? (c->iack(c->iack_ctx, level) & 0xFFu)
+                                : (uint32_t)M68K_VEC_AUTO + level;
+
+    if (level == 7u) {
+        c->nmi = 0u;
+    }
+    c->exc_group = 1u;
+    /* The mask goes up before anything is stacked and the frame holds the
+     * old one, so this is m68k_exception with one more thing in it. */
+    set_sys(c, M68K_SR_S | (level << M68K_SR_I_SHIFT));
+    if (push(c, 4u, pc, pc) && push(c, 2u, sr, pc)) {
+        vector_to(c, vector);
+    }
+}
+
+m68k_look_t m68k_look(m68k_cpu_t *c)
+{
+    if (c->state == EMU_STATE_HALTED || c->state == EMU_STATE_HELD) {
+        return M68K_LOOK_STOP;
+    }
+    if (c->attn.why.irq != 0u) {
+        uint32_t level;
+
+        /* Cleared before it is acted on: a line raised by a host's handler
+         * in between is then looked at again, not lost. */
+        c->attn.why.irq = 0u;
+        level = pending(c);
+        if (level != 0u) {
+            c->state = EMU_STATE_RUNNING;
+            c->attn.why.state = 0u;
+            take(c, level);
+            return M68K_LOOK_TOOK;
+        }
+    }
+    if (c->state != EMU_STATE_RUNNING) {
+        return M68K_LOOK_STOP;
+    }
+    return (c->attn.why.trace != 0u) ? M68K_LOOK_TRACE : M68K_LOOK_RUN;
+}

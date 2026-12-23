@@ -80,7 +80,7 @@ typedef enum {
  * for a build with no big-endian frontend, and is one predictable branch
  * on a flag otherwise.
  */
-#if EMU_GUEST_ARCH_PPC
+#if EMU_GUEST_ARCH_PPC || EMU_GUEST_ARCH_M68K
 #define EMU_BUS_ANY_BE 1
 #else
 #define EMU_BUS_ANY_BE 0

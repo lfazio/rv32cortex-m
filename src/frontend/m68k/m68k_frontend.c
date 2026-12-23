@@ -1,0 +1,249 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * m68k_frontend.c - the MC68000 frontend's emu_cpu_ops_t, shaped like the
+ * other four. What it is that they are not: a bus of 24 bits, and so a
+ * guest map of its own (m68k_memmap.h).
+ */
+
+#include "emu/emu_cpu.h"
+#include "emu/emu_gdb.h"
+#include "emu/emu_memmap.h"
+
+#include "m68k/m68k_cpu.h"
+#include "m68k/m68k_decode.h"
+#include "m68k/m68k_disasm.h"
+#include "m68k/m68k_memmap.h"
+
+#include <string.h>
+
+const emu_gdb_target_t *m68k_gdb_target(void);
+
+static m68k_cpu_t g_cpu EMU_HOT_DATA;
+
+static EMU_ALWAYS_INLINE m68k_cpu_t *cpu_of(const emu_cpu_t *cpu)
+{
+    return (m68k_cpu_t *)(uintptr_t)(const void *)cpu;
+}
+
+static emu_cpu_t *m68k_instance(unsigned index)
+{
+    return (index == 0u) ? (emu_cpu_t *)(void *)&g_cpu : NULL;
+}
+
+static void m68k_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
+{
+    (void)coreid;
+    m68k_cpu_init(cpu_of(cpu), bus);
+}
+
+static void m68k_ops_reset(emu_cpu_t *cpu, uint32_t reset_pc)
+{
+    m68k_cpu_reset(cpu_of(cpu), reset_pc);
+    if (m68k_backend->reset != NULL) {
+        m68k_backend->reset(cpu);
+    }
+}
+
+/*
+ * Where the guest starts. A flat image is a ROM at zero, and starts as the
+ * part does: the stack pointer and the pc from its first two vectors. An
+ * ELF says where it starts, and a stack pointer at the top of RAM is what
+ * it is given -- its own start-up sets one from its link script and loses
+ * nothing. The two are told apart by the pc the reset was given: address
+ * zero is the vector table, which no program runs. A first vector of zero
+ * asks for the loader's stack, as ARMv7-M's guests do: one image then runs
+ * where there is a megabyte and where there is a tenth of one.
+ */
+static void m68k_ops_boot(emu_cpu_t *cpu, const emu_boot_info_t *info)
+{
+    m68k_cpu_t *const c = cpu_of(cpu);
+
+    if (c->pc == M68K_GUEST_ROM_BASE &&
+        (!m68k_cpu_reset_vectors(c) || c->r[M68K_SP] != 0u)) {
+        return;
+    }
+    c->r[M68K_SP] = (info->ram_base + info->ram_size) & ~3u;
+}
+
+static emu_run_reason_t m68k_ops_run(emu_cpu_t *cpu, uint32_t budget, uint32_t *retired)
+{
+    return m68k_backend->run(cpu, budget, retired);
+}
+
+static emu_run_reason_t m68k_ops_step(emu_cpu_t *cpu)
+{
+    return m68k_backend_interp.run(cpu, 1u, NULL);
+}
+
+static bool m68k_select_backend(emu_cpu_t *cpu, bool want_jit)
+{
+    (void)cpu;
+    (void)want_jit; /* no translator yet; the status says "interp" */
+    m68k_backend = &m68k_backend_interp;
+    return true;
+}
+
+static void m68k_ops_halt(emu_cpu_t *cpu)
+{
+    m68k_cpu_t *const c = cpu_of(cpu);
+
+    c->state = EMU_STATE_HALTED;
+    c->attn.why.state = 1u;
+}
+
+static void m68k_ops_status(const emu_cpu_t *cpu, emu_cpu_status_t *out)
+{
+    const m68k_cpu_t *const c = cpu_of(cpu);
+
+    out->pc = c->pc;
+    out->retired = c->retired;
+    out->state = c->state;
+    out->backend = m68k_backend->name;
+    /* STOP #$2700 is how a program parks for good: nothing here raises
+     * the level 7 that would end it. */
+    out->wakeable = (c->sr_sys & M68K_SR_I) != M68K_SR_I;
+    if (c->halt_why != NULL) {
+        out->faulted = true;
+        out->fault_pc = c->halt_pc;
+        out->fault_why = c->halt_why;
+    }
+}
+
+static const char *const k_reg_name[M68K_NREGS] = {
+    "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7",
+    "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
+};
+
+static const char *m68k_reg_name(unsigned r)
+{
+    return (r < M68K_NREGS) ? k_reg_name[r] : "?";
+}
+
+static uint32_t m68k_reg_read(const emu_cpu_t *cpu, unsigned r)
+{
+    return (r < M68K_NREGS) ? cpu_of(cpu)->r[r] : 0u;
+}
+
+static void m68k_reg_write(emu_cpu_t *cpu, unsigned r, uint32_t v)
+{
+    if (r < M68K_NREGS) {
+        cpu_of(cpu)->r[r] = v;
+    }
+}
+
+/*
+ * A platform's interrupt source. A level, except the console's, whose
+ * number the platform chose for all frontends. Any other is a peripheral
+ * this guest cannot reach, and is dropped.
+ */
+static void m68k_ops_set_irq(emu_cpu_t *cpu, uint32_t source, bool level)
+{
+    if (source >= 1u && source <= 7u) {
+        m68k_set_line(cpu_of(cpu), source, level);
+    } else if (source == M68K_UART_SOURCE) {
+        m68k_set_line(cpu_of(cpu), M68K_UART_LEVEL, level);
+    }
+}
+
+static void m68k_ops_set_nmi(emu_cpu_t *cpu)
+{
+    m68k_set_nmi(cpu_of(cpu));
+}
+
+static const char *hex8(char b[9], uint32_t v)
+{
+    for (unsigned i = 0u; i < 8u; i++) {
+        b[i] = "0123456789abcdef"[(v >> (28u - 4u * i)) & 15u];
+    }
+    b[8] = '\0';
+    return b;
+}
+
+static void m68k_dump(const emu_cpu_t *cpu, emu_print_fn out, void *ctx)
+{
+    const m68k_cpu_t *const c = cpu_of(cpu);
+    const uint32_t sr = m68k_get_sr(c);
+    char b[9];
+
+    out(ctx, "\n  pc ");
+    out(ctx, hex8(b, c->pc));
+    out(ctx, "  sr ");
+    out(ctx, &hex8(b, sr)[4]);
+    out(ctx, ((sr & M68K_SR_S) != 0u) ? "  supervisor" : "  user");
+    out(ctx, ((sr & M68K_SR_T) != 0u) ? ", traced  " : "  ");
+    for (unsigned i = 0u; i < 5u; i++) {
+        const char f[2] = {((sr >> (4u - i)) & 1u) != 0u ? "XNZVC"[i] : '-', '\0'};
+
+        out(ctx, f);
+    }
+    out(ctx, ((sr & M68K_SR_S) != 0u) ? "  usp " : "  ssp ");
+    out(ctx, hex8(b, c->other_sp));
+    for (unsigned i = 0u; i < M68K_NREGS; i++) {
+        out(ctx, (i % 4u) == 0u ? "\n  " : "  ");
+        out(ctx, k_reg_name[i]);
+        out(ctx, " ");
+        out(ctx, hex8(b, c->r[i]));
+    }
+    out(ctx, "\n");
+}
+
+static void m68k_set_syscall(emu_cpu_t *cpu, emu_syscall_fn fn, void *user)
+{
+    m68k_cpu_t *const c = cpu_of(cpu);
+
+    c->syscall = fn;
+    c->syscall_user = user;
+}
+
+#if EMU_ENABLE_TRACE
+static void m68k_set_trace(emu_cpu_t *cpu, emu_trace_fn fn, void *user)
+{
+    m68k_cpu_t *const c = cpu_of(cpu);
+
+    c->trace = fn;
+    c->trace_user = user;
+}
+#endif
+
+static const emu_guest_map_t k_m68k_map = {
+    .rom_base = M68K_GUEST_ROM_BASE,
+    .ram_base = M68K_GUEST_RAM_BASE,
+    .ram_max = M68K_GUEST_RAM_MAX,
+    .uart_base = M68K_GUEST_UART_BASE,
+};
+
+const emu_cpu_ops_t m68k_frontend = {
+    .name = "m68k",
+    .desc = "Motorola MC68000",
+    .nregs = M68K_NREGS,
+    .ncores = 1u,
+    .elf_machine = M68K_EM_68K,
+
+    .instance = m68k_instance,
+    .init = m68k_ops_init,
+    .reset = m68k_ops_reset,
+    .boot = m68k_ops_boot,
+    .run = m68k_ops_run,
+    .step = m68k_ops_step,
+    .halt = m68k_ops_halt,
+    .status = m68k_ops_status,
+    .select_backend = m68k_select_backend,
+    .guest_map = &k_m68k_map,
+    .dump = m68k_dump,
+#if M68K_ENABLE_DISASM
+    .disasm = m68k_disasm,
+#endif
+
+    .reg_name = m68k_reg_name,
+    .reg_read = m68k_reg_read,
+    .reg_write = m68k_reg_write,
+    .gdb_target = m68k_gdb_target,
+
+    .set_irq = m68k_ops_set_irq,
+    .set_nmi = m68k_ops_set_nmi,
+
+    .set_syscall = m68k_set_syscall,
+#if EMU_ENABLE_TRACE
+    .set_trace = m68k_set_trace,
+#endif
+};

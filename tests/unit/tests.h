@@ -60,6 +60,9 @@ void test_g4mh(void);
 #if EMU_GUEST_ARCH_ARMV7M
 void test_armv7m(void);
 #endif
+#if EMU_GUEST_ARCH_M68K
+void test_m68k(void);
+#endif
 #if EMU_GUEST_ARCH_PPC
 void test_ppc(void);
 void test_ppc_soc(void);

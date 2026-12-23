@@ -71,14 +71,35 @@ typedef struct emu_guest_map {
      */
     uint32_t tcm_base;
     uint32_t tcm_size;
+    /*
+     * The most RAM the map has room for, 0 for no limit, and where the
+     * console is, 0 for EMU_GUEST_UART_BASE. For a guest whose address
+     * bus the shared addresses do not fit: a 68000's is 24 bits
+     * (m68k/m68k_memmap.h), so the RAM stops short of its I/O page and
+     * the console is in it.
+     */
+    uint32_t ram_max;
+    uint32_t uart_base;
 } emu_guest_map_t;
+
+/* Guest RAM on a platform that gives `given` bytes: less the TCM, and no
+ * more than the map has room for. */
+static inline uint32_t emu_guest_ram_size(const emu_guest_map_t *map,
+                                          uint32_t given)
+{
+    const uint32_t left = (given > map->tcm_size) ? given - map->tcm_size : 0u;
+
+    return (map->ram_max != 0u && left > map->ram_max) ? map->ram_max : left;
+}
 
 /* `map`, or the shared one when it is NULL. */
 static inline const emu_guest_map_t *
 emu_guest_map_or_shared(const emu_guest_map_t *map)
 {
-    static const emu_guest_map_t shared = {EMU_GUEST_ROM_BASE,
-                                           EMU_GUEST_RAM_BASE, 0u, 0u};
+    static const emu_guest_map_t shared = {
+        .rom_base = EMU_GUEST_ROM_BASE,
+        .ram_base = EMU_GUEST_RAM_BASE,
+    };
 
     return (map != NULL) ? map : &shared;
 }

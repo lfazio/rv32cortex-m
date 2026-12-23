@@ -14,6 +14,60 @@ find_program(RISCV_OBJCOPY
           riscv64-elf-objcopy)
 
 #
+# The 68000's guests: big-endian, linked from ROM at zero, where the
+# vectors are, with the RAM of the bare board (include/m68k/m68k_memmap.h).
+# start.S gives every vector a handler that names it; rt.S and rt.c are
+# what GCC calls for a 68000, because a distribution's libgcc is a
+# 68020's. -fno-pie because Debian's GCC defaults to it, and
+# -mstrict-align because -m68000 does not say it.
+#
+if(EMU_GUEST_ARCH_M68K)
+    set(_m68k_hint "${PROJECT_SOURCE_DIR}/build/m68k-tools/bin")
+    find_program(M68K_GCC NAMES m68k-linux-gnu-gcc m68k-elf-gcc
+                 HINTS "${_m68k_hint}"
+                 DOC "68000 compiler; scripts/fetch-m68k-tools.sh gets one")
+    find_program(M68K_OBJCOPY NAMES m68k-linux-gnu-objcopy m68k-elf-objcopy
+                 HINTS "${_m68k_hint}")
+    if(M68K_GCC AND M68K_OBJCOPY)
+        set(_m68k_dir "${CMAKE_BINARY_DIR}/guest")
+        set(_m68k_src "${CMAKE_CURRENT_SOURCE_DIR}/m68k")
+        file(MAKE_DIRECTORY "${_m68k_dir}")
+
+        function(add_m68k_guest name)
+            cmake_parse_arguments(A "" "OPT" "SOURCES;EXTRA_SOURCES;FLAGS" ${ARGN})
+            set(srcs "")
+            foreach(f start.S rt.S rt.c ${A_SOURCES})
+                list(APPEND srcs "${_m68k_src}/${f}")
+            endforeach()
+            list(APPEND srcs ${A_EXTRA_SOURCES})
+            if(NOT A_OPT)
+                set(A_OPT "-O1")
+            endif()
+            set(out "${_m68k_dir}/m68k-${name}")
+            add_custom_command(
+                OUTPUT "${out}.bin"
+                COMMAND ${M68K_GCC} -m68000 -mstrict-align ${A_OPT} -g
+                        -ffreestanding -fno-pie -no-pie -nostdlib -fno-builtin
+                        -fno-common -fno-tree-loop-distribute-patterns
+                        -Wall -Wextra -Wa,--register-prefix-optional
+                        -Wl,--build-id=none -I "${_m68k_src}" ${A_FLAGS}
+                        -T "${_m68k_src}/guest.ld" ${srcs} -o "${out}.elf"
+                COMMAND ${M68K_OBJCOPY} -O binary "${out}.elf" "${out}.bin"
+                DEPENDS ${srcs} "${_m68k_src}/guest.ld" "${_m68k_src}/m68k_guest.h"
+                COMMENT "Building 68000 guest m68k-${name}.bin"
+                VERBATIM)
+            add_custom_target(guest-m68k-${name} ALL DEPENDS "${out}.bin")
+        endfunction()
+
+        # Exceptions, their frames, user state, trace, STOP and an interrupt.
+        add_m68k_guest(sys SOURCES sys.c sys_stubs.S)
+    else()
+        message(STATUS "No 68000 compiler; its guests are skipped "
+                       "(scripts/fetch-m68k-tools.sh)")
+    endif()
+endif()
+
+#
 # **Before the RISC-V early return below, not after it.**
 #
 # That return skips the rest of this file when the RISC-V toolchain is
@@ -804,6 +858,20 @@ if(EXISTS "${TINYCRYPT_DIR}/lib/source/aes_encrypt.c")
             FLAGS
                 -I "${TINYCRYPT_DIR}/lib/include"
                 -DCRYPTO_ROUNDS=${CRYPTO_ROUNDS}
+                -Wno-sign-compare -Wno-unused-parameter)
+    endif()
+    if(EMU_GUEST_ARCH_M68K AND M68K_GCC AND M68K_OBJCOPY)
+        add_m68k_guest(crypto
+            OPT -O2
+            EXTRA_SOURCES
+                "${guest_dir}/crypto.c"
+                "${TINYCRYPT_DIR}/lib/source/aes_encrypt.c"
+                "${TINYCRYPT_DIR}/lib/source/aes_decrypt.c"
+                "${TINYCRYPT_DIR}/lib/source/sha256.c"
+                "${TINYCRYPT_DIR}/lib/source/utils.c"
+            FLAGS
+                -I "${TINYCRYPT_DIR}/lib/include"
+                -DGUEST_UART=0xFF8000u -DCRYPTO_ROUNDS=${CRYPTO_ROUNDS}
                 -Wno-sign-compare -Wno-unused-parameter)
     endif()
 else()

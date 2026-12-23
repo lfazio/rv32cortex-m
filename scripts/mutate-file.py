@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Break a source file in every small way there is, and list the breakages
+no unit test and no guest notices.
+
+    scripts/mutate-file.py BUILD FILE [--lines A-B] [--guest IMAGE.elf]...
+                           [--every N] [--jobs J] [--log OUT]
+
+unit-mutant.sh asks about one line somebody chose; this asks about all of
+them. Each mutant is one change to one line of FILE -- an operator for its
+neighbour, a constant plus one, a term dropped -- compiled alone, linked in
+front of BUILD's libemucore.a into an emu-unit of its own, and run. A
+mutant the unit tests pass is linked into an emu-host as well and each
+guest is run on it: its output and exit status must be the unbroken
+build's. The sources are never touched, so mutants run side by side.
+
+BUILD is a configured, built tree **without LTO**, with only FILE's
+frontend, or each link costs seconds:
+
+    cmake -S . -B build/mut -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF -DEMU_JIT=OFF
+          -DEMU_GUEST_ARCH_RV32=OFF ...
+
+Prints each survivor with its line. A survivor is a hole in the tests or a
+line that does nothing (CLAUDE.md): read it before writing the test.
+"""
+
+import argparse
+import concurrent.futures
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+SWAPS = [(r"<<", ">>"), (r">>", "<<"), (r"&&", "||"), (r"\|\|", "&&"),
+         (r"==", "!="), (r"!=", "=="), (r"<=", "<"), (r">=", ">"),
+         (r"(?<![<>=-])<(?![<=])", "<="), (r"(?<![<>=-])>(?![>=])", ">="),
+         (r" \+ ", " - "), (r" - ", " + "), (r" & ", " | "), (r" \| ", " & "),
+         (r" \^ ", " | "), (r"~", ""), (r"(?<![!=<>])!(?!=)", ""),
+         (r"\btrue\b", "false"), (r"\bfalse\b", "true"),
+         (r"\+=", "-="), (r"-=", "+="), (r"\|=", "&="), (r"&=", "|=")]
+NUMBER = re.compile(r"\b(0x[0-9A-Fa-f]+|\d+)u?\b")
+FLAG = re.compile(r"\b[A-Z][A-Z0-9]*_(?:CCR|SR)_[A-Z]+\b")
+
+
+def mutants(lines, lo, hi):
+    """(line number, the new line, what was done)."""
+    comment = False
+    depth = 0
+    for n, line in enumerate(lines, 1):
+        code = line
+        if comment:
+            if "*/" not in code:
+                continue
+            code = " " * (code.index("*/") + 2) + code[code.index("*/") + 2:]
+            comment = False
+        code = re.sub(r"/\*.*?\*/", lambda m: " " * len(m[0]), code)
+        if "/*" in code:
+            code = code[:code.index("/*")]
+            comment = True
+        code = re.sub(r'"(?:\\.|[^"\\])*"', lambda m: '"' * len(m[0]), code)
+        inside = depth > 0
+        depth += code.count("{") - code.count("}")
+        if not inside or not lo <= n <= hi or code.lstrip().startswith("#"):
+            continue
+        for pat, new in SWAPS:
+            for m in re.finditer(pat, code):
+                yield n, line[:m.start()] + new + line[m.end():], \
+                    "%s -> %s" % (m[0].strip(), new.strip() or "nothing")
+        for m in NUMBER.finditer(code):
+            v = int(m[1], 0)
+            yield n, line[:m.start()] + "%uu" % (v + 1) + line[m.end():], \
+                "%s -> %u" % (m[1], v + 1)
+        for m in FLAG.finditer(code):
+            yield n, line[:m.start()] + "0u" + line[m.end():], "%s -> 0" % m[0]
+        s = code.strip()
+        if s.endswith(";") and "(" in s and "=" not in s and \
+           not s.startswith(("return", "for", "while", "}", "break")):
+            yield n, re.match(r"\s*", line)[0] + ";", "call removed"
+
+
+def flags_of(build, target, src):
+    """How BUILD compiles SRC: from the Makefile generator's flags.make."""
+    d = os.path.join(build, "CMakeFiles", target + ".dir")
+    with open(os.path.join(d, "flags.make"), encoding="utf-8") as f:
+        t = f.read()
+    out = []
+    for k in ("C_DEFINES", "C_INCLUDES", "C_FLAGS"):
+        out += shlex.split(re.search(r"^%s = (.*)$" % k, t, re.M)[1])
+    if "-flto" in " ".join(out):
+        sys.exit("mutate-file: %s is an LTO build; see --help" % build)
+    return out + ["-I", os.path.dirname(os.path.abspath(src))]
+
+
+def link_of(build, sub, target):
+    d = os.path.join(build, sub)
+    with open(os.path.join(d, "CMakeFiles", target + ".dir", "link.txt"),
+              encoding="utf-8") as f:
+        a = shlex.split(f.read())
+    a = [x for x in a if not x.startswith("-Wl,--dependency-file")]
+    return d, a
+
+
+def run(cmd, cwd=None, limit=20):
+    try:
+        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
+                              errors="replace", timeout=limit, check=False)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("build")
+    ap.add_argument("file")
+    ap.add_argument("--lines", default="1-1000000")
+    ap.add_argument("--guest", action="append", default=[])
+    ap.add_argument("--every", type=int, default=1)
+    ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 4))
+    ap.add_argument("--log")
+    a = ap.parse_args()
+    lo, hi = (int(x) for x in a.lines.split("-"))
+
+    with open(a.file, encoding="utf-8") as f:
+        lines = f.read().split("\n")
+    todo = list(mutants(lines, lo, hi))[::a.every]
+    cc = flags_of(a.build, "emucore", a.file)
+    unit = link_of(a.build, "tests/unit", "emu-unit")
+    host = link_of(a.build, "src/platform/host", "emu-host")
+
+    def link(how, obj, out):
+        d, args = how
+        args = list(args)
+        args[args.index("-o") + 1] = out
+        args.insert(args.index("-o"), obj)
+        return run(args, cwd=d, limit=120)
+
+    def verdicts(binary):
+        out = []
+        for g in a.guest:
+            r = run([binary, "--max-insn", "50000000", g])
+            out.append(None if r is None else (r.returncode, r.stdout))
+        return out
+
+    def try_one(text, d):
+        """What became of a source: None if nothing noticed."""
+        src, obj = d + "/m.c", d + "/m.o"
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(text)
+        r = run(["cc", *cc, "-w", "-c", src, "-o", obj], limit=120)
+        if r is None or r.returncode:
+            return "compile"
+        r = link(unit, obj, d + "/unit")
+        if r is None or r.returncode:
+            return "link " + (r.stderr[-200:] if r else "")
+        r = run([d + "/unit"])
+        if r is None or r.returncode:
+            return "unit"
+        if a.guest:
+            r = link(host, obj, d + "/host")
+            if r is None or r.returncode:
+                return "link"
+            if verdicts(d + "/host") != base:
+                return "guest"
+        return None
+
+    base = None
+    with tempfile.TemporaryDirectory() as d:
+        base = verdicts(link_base(host, a.build, d)) if a.guest else []
+        why = try_one("\n".join(lines), d)
+        if why is not None:
+            sys.exit("mutate-file: the unbroken file fails: " + why)
+
+    def job(m):
+        n, new, what = m
+        text = lines[:n - 1] + [new] + lines[n:]
+        with tempfile.TemporaryDirectory() as d:
+            return m, try_one("\n".join(text), d)
+
+    count = {}
+    log = open(a.log, "w", encoding="utf-8") if a.log else None
+    with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
+        for (n, new, what), why in ex.map(job, todo):
+            k = (why or "survived").split()[0]
+            count[k] = count.get(k, 0) + 1
+            if why is None:
+                s = "%d: %-22s %s" % (n, what, new.strip())
+                print(s, flush=True)
+                if log:
+                    log.write(s + "\n")
+    print("mutate-file: %d mutants of %s: %s" %
+          (len(todo), a.file, ", ".join("%s %d" % (k, v) for k, v in
+                                        sorted(count.items()))))
+
+
+def link_base(host, build, d):
+    """The unbroken runner: BUILD's own."""
+    p = os.path.join(build, "emu-host")
+    return p if os.path.exists(p) else os.path.join(host[0], "emu-host")
+
+
+if __name__ == "__main__":
+    main()

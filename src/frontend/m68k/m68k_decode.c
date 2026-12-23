@@ -1,0 +1,585 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * m68k_decode.c - the operation word (PRM section 8), for the plain 68000.
+ *
+ * One function a line -- the word's top four bits -- because that is how
+ * the encoding is laid out, and inside a line the exceptions first: a
+ * 68000 encoding is often another instruction's with an addressing mode
+ * that instruction may not take. `OR Dn,<ea>` to a data register is SBCD,
+ * `EOR Dn,(An)+`'s neighbour is CMPM, ADDQ of the size that is not one is
+ * Scc, and Scc of an address register is DBcc. So a mode a line refuses is
+ * asked about before it is refused, and what is left over is illegal by
+ * name and never by falling through.
+ */
+
+#include "m68k/m68k_decode.h"
+
+/* The PRM's categories (table 2-4), one bit a mode: 0 to 6 by mode, then
+ * mode 7's registers 0 to 4 as 7 to 11. */
+#define EM_DN 0x001u
+#define EM_AN 0x002u
+#define EM_IND 0x004u
+#define EM_POST 0x008u
+#define EM_PRE 0x010u
+#define EM_DISP 0x020u
+#define EM_INDEX 0x040u
+#define EM_ABS 0x180u
+#define EM_PC 0x600u
+#define EM_IMM 0x800u
+
+#define EM_CTRL_ALT (EM_IND | EM_DISP | EM_INDEX | EM_ABS)
+#define EM_CTRL (EM_CTRL_ALT | EM_PC)
+#define EM_MEM_ALT (EM_CTRL_ALT | EM_POST | EM_PRE)
+#define EM_DATA_ALT (EM_MEM_ALT | EM_DN)
+#define EM_DATA (EM_DATA_ALT | EM_PC | EM_IMM)
+#define EM_ALL (EM_DATA | EM_AN)
+
+static bool ea_in(uint32_t ea, uint32_t set)
+{
+    const uint32_t mode = M68K_EA_MODE(ea);
+    const uint32_t bit = (mode < 7u) ? mode : 7u + M68K_EA_REG(ea);
+
+    return bit < 12u && ((set >> bit) & 1u) != 0u;
+}
+
+uint32_t m68k_ea_words(uint32_t ea, uint32_t size)
+{
+    switch (M68K_EA_MODE(ea)) {
+    case 5:
+    case 6:
+        return 1u;
+    case 7:
+        if (ea == M68K_EA_ABS_L) {
+            return 2u;
+        }
+        if (ea == M68K_EA_IMM) {
+            return (size == 4u) ? 2u : 1u; /* a byte takes a word */
+        }
+        return 1u;
+    default:
+        return 0u; /* registers, (An) and its two, quick and none */
+    }
+}
+
+/* Two operands, and the length that follows from them. */
+static void set(m68k_insn_t *d, m68k_op_t op, uint32_t size, uint32_t src, uint32_t dst)
+{
+    d->op = (uint8_t)op;
+    d->size = (uint8_t)size;
+    d->src = (uint8_t)src;
+    d->dst = (uint8_t)dst;
+    d->words = (uint8_t)(1u + m68k_ea_words(src, size) + m68k_ea_words(dst, size));
+}
+
+/* The usual size field, bits 7:6; 3 is not a size. */
+static const uint8_t k_size[4] = {1u, 2u, 4u, 0u};
+
+/* A byte of an address register does not exist. */
+static uint32_t all_but_an_byte(uint32_t size)
+{
+    return (size == 1u) ? (EM_ALL & ~EM_AN) : EM_ALL;
+}
+
+/* Bit operations, MOVEP and the immediates. */
+static void line_0(uint32_t w, m68k_insn_t *d)
+{
+    static const uint8_t k_bit[4] = {M68K_OP_BTST, M68K_OP_BCHG, M68K_OP_BCLR,
+                                     M68K_OP_BSET};
+    const uint32_t ea = w & 0x3Fu;
+    const uint32_t reg = (w >> 9) & 7u;
+    const uint32_t ss = (w >> 6) & 3u;
+    const bool dynamic = (w & 0x0100u) != 0u;
+
+    if (dynamic && M68K_EA_MODE(ea) == 1u) {
+        /* the bit number's register with an address register: MOVEP */
+        const uint32_t mem = M68K_EA(5u, M68K_EA_REG(ea));
+        const uint32_t size = ((ss & 1u) != 0u) ? 4u : 2u;
+
+        if ((ss & 2u) != 0u) {
+            set(d, M68K_OP_MOVEP_TO_MEM, size, M68K_EA_DN(reg), mem);
+        } else {
+            set(d, M68K_OP_MOVEP_TO_REG, size, mem, M68K_EA_DN(reg));
+        }
+        return;
+    }
+    if (dynamic || reg == 4u) {
+        /* BTST alone takes a source that cannot be written; an immediate
+         * only with the number in a register. */
+        const uint32_t may = (ss != 0u)  ? EM_DATA_ALT
+                             : dynamic ? EM_DATA
+                                         : (EM_DATA & ~EM_IMM);
+
+        if (ea_in(ea, may)) {
+            const uint32_t size = (M68K_EA_MODE(ea) == 0u) ? 4u : 1u;
+
+            set(d, (m68k_op_t)k_bit[ss], size, dynamic ? M68K_EA_DN(reg) : M68K_EA_IMM,
+                ea);
+            if (!dynamic) {
+                /* the number is a word whatever the operand's size */
+                d->words = (uint8_t)(2u + m68k_ea_words(ea, size));
+            }
+        }
+        return;
+    }
+    if (ss == 3u) {
+        return; /* CMP2, CHK2, CAS: later parts' */
+    }
+    {
+        static const uint8_t k_imm[8] = {M68K_OP_OR,      M68K_OP_AND, M68K_OP_SUB,
+                                         M68K_OP_ADD,     M68K_OP_ILLEGAL,
+                                         M68K_OP_EOR,     M68K_OP_CMP,
+                                         M68K_OP_ILLEGAL /* MOVES */};
+        const uint32_t size = k_size[ss];
+
+        if (ea == M68K_EA_IMM && ss < 2u && (reg == 0u || reg == 1u || reg == 5u)) {
+            /* the immediate as a destination: the condition codes for a
+             * byte, the status register for a word */
+            const m68k_op_t ccr = (reg == 0u)   ? M68K_OP_ORI_CCR
+                                  : (reg == 1u) ? M68K_OP_ANDI_CCR
+                                                : M68K_OP_EORI_CCR;
+            const m68k_op_t sr = (reg == 0u)   ? M68K_OP_ORI_SR
+                                 : (reg == 1u) ? M68K_OP_ANDI_SR
+                                               : M68K_OP_EORI_SR;
+
+            set(d, (ss == 0u) ? ccr : sr, size, M68K_EA_IMM, M68K_EA_NONE);
+            return;
+        }
+        if (k_imm[reg] != (uint8_t)M68K_OP_ILLEGAL && ea_in(ea, EM_DATA_ALT)) {
+            set(d, (m68k_op_t)k_imm[reg], size, M68K_EA_IMM, ea);
+        }
+    }
+}
+
+/* MOVE: the destination's mode and register are the other way round. */
+static void line_move(uint32_t w, m68k_insn_t *d)
+{
+    static const uint8_t k_move_size[4] = {0u, 1u, 4u, 2u};
+    const uint32_t size = k_move_size[(w >> 12) & 3u];
+    const uint32_t src = w & 0x3Fu;
+    const uint32_t dst = M68K_EA((w >> 6) & 7u, (w >> 9) & 7u);
+
+    if (!ea_in(src, all_but_an_byte(size))) {
+        return;
+    }
+    if (M68K_EA_MODE(dst) == 1u) {
+        if (size != 1u) {
+            set(d, M68K_OP_MOVEA, size, src, dst);
+        }
+    } else if (ea_in(dst, EM_DATA_ALT)) {
+        set(d, M68K_OP_MOVE, size, src, dst);
+    }
+}
+
+/* One word and no addressing mode: $4E40 to $4E7F. */
+static void line_4_system(uint32_t w, m68k_insn_t *d)
+{
+    const uint32_t an = M68K_EA_AN(w & 7u);
+
+    switch ((w >> 3) & 7u) {
+    case 0:
+    case 1:
+        set(d, M68K_OP_TRAP, 0u, M68K_EA_QUICK, M68K_EA_NONE);
+        d->quick = (int8_t)(w & 15u);
+        return;
+    case 2:
+        set(d, M68K_OP_LINK, 2u, an, M68K_EA_IMM);
+        return;
+    case 3:
+        set(d, M68K_OP_UNLK, 0u, an, M68K_EA_NONE);
+        return;
+    case 4:
+        set(d, M68K_OP_MOVE_TO_USP, 4u, an, M68K_EA_NONE);
+        return;
+    case 5:
+        set(d, M68K_OP_MOVE_FROM_USP, 4u, M68K_EA_NONE, an);
+        return;
+    case 6: {
+        static const uint8_t k_sys[8] = {M68K_OP_RESET,   M68K_OP_NOP,
+                                         M68K_OP_STOP,    M68K_OP_RTE,
+                                         M68K_OP_ILLEGAL, /* RTD */
+                                         M68K_OP_RTS,     M68K_OP_TRAPV,
+                                         M68K_OP_RTR};
+        const m68k_op_t op = (m68k_op_t)k_sys[w & 7u];
+
+        if (op == M68K_OP_STOP) {
+            set(d, op, 2u, M68K_EA_IMM, M68K_EA_NONE);
+        } else {
+            set(d, op, 0u, M68K_EA_NONE, M68K_EA_NONE);
+        }
+        return;
+    }
+    default:
+        return; /* MOVEC and nothing */
+    }
+}
+
+static void line_4(uint32_t w, m68k_insn_t *d)
+{
+    const uint32_t ea = w & 0x3Fu;
+    const uint32_t mode = M68K_EA_MODE(ea);
+    const uint32_t reg = (w >> 9) & 7u;
+    const uint32_t ss = (w >> 6) & 3u;
+    const uint32_t size = k_size[ss];
+
+    if ((w & 0x01C0u) == 0x01C0u) {
+        if (ea_in(ea, EM_CTRL)) {
+            set(d, M68K_OP_LEA, 4u, ea, M68K_EA_AN(reg));
+        }
+        return;
+    }
+    if ((w & 0x01C0u) == 0x0180u) {
+        if (ea_in(ea, EM_DATA)) {
+            set(d, M68K_OP_CHK, 2u, ea, M68K_EA_DN(reg));
+        }
+        return;
+    }
+    if ((w & 0x0100u) != 0u) {
+        return; /* CHK.L, EXTB: the 68020's */
+    }
+    switch (reg) {
+    case 0: /* $40: NEGX, MOVE from SR */
+        if (ea_in(ea, EM_DATA_ALT)) {
+            set(d, (ss == 3u) ? M68K_OP_MOVE_FROM_SR : M68K_OP_NEGX,
+                (ss == 3u) ? 2u : size, M68K_EA_NONE, ea);
+        }
+        return;
+    case 1: /* $42: CLR; MOVE from CCR is the 68010's */
+        if (ss != 3u && ea_in(ea, EM_DATA_ALT)) {
+            set(d, M68K_OP_CLR, size, M68K_EA_NONE, ea);
+        }
+        return;
+    case 2: /* $44: NEG, MOVE to CCR */
+    case 3: /* $46: NOT, MOVE to SR  */
+        if (ss == 3u) {
+            if (ea_in(ea, EM_DATA)) {
+                set(d, (reg == 2u) ? M68K_OP_MOVE_TO_CCR : M68K_OP_MOVE_TO_SR, 2u, ea,
+                    M68K_EA_NONE);
+            }
+        } else if (ea_in(ea, EM_DATA_ALT)) {
+            set(d, (reg == 2u) ? M68K_OP_NEG : M68K_OP_NOT, size, M68K_EA_NONE, ea);
+        }
+        return;
+    case 4: /* $48: NBCD, SWAP and PEA, EXT and MOVEM to memory */
+        if (ss == 0u) {
+            if (ea_in(ea, EM_DATA_ALT)) {
+                set(d, M68K_OP_NBCD, 1u, M68K_EA_NONE, ea);
+            }
+        } else if (ss == 1u) {
+            if (mode == 0u) {
+                set(d, M68K_OP_SWAP, 4u, M68K_EA_NONE, ea);
+            } else if (ea_in(ea, EM_CTRL)) {
+                set(d, M68K_OP_PEA, 4u, ea, M68K_EA_NONE);
+            }
+        } else if (mode == 0u) {
+            set(d, M68K_OP_EXT, (ss == 2u) ? 2u : 4u, M68K_EA_NONE, ea);
+        } else if (ea_in(ea, EM_CTRL_ALT | EM_PRE)) {
+            set(d, M68K_OP_MOVEM_TO_MEM, (ss == 2u) ? 2u : 4u, M68K_EA_NONE, ea);
+            d->words++; /* the register list */
+        }
+        return;
+    case 5: /* $4A: TST, TAS, ILLEGAL */
+        if (ea_in(ea, EM_DATA_ALT)) {
+            set(d, (ss == 3u) ? M68K_OP_TAS : M68K_OP_TST, (ss == 3u) ? 1u : size,
+                M68K_EA_NONE, ea);
+        }
+        return; /* $4AFC, ILLEGAL, is what it is called */
+    case 6: /* $4C: MOVEM from memory */
+        if (ss >= 2u && ea_in(ea, EM_CTRL | EM_POST)) {
+            set(d, M68K_OP_MOVEM_TO_REG, (ss == 2u) ? 2u : 4u, ea, M68K_EA_NONE);
+            d->words++;
+        }
+        return;
+    default: /* $4E */
+        if (ss == 1u) {
+            line_4_system(w, d);
+        } else if (ss >= 2u && ea_in(ea, EM_CTRL)) {
+            set(d, (ss == 2u) ? M68K_OP_JSR : M68K_OP_JMP, 0u, ea, M68K_EA_NONE);
+        }
+        return;
+    }
+}
+
+/* ADDQ, SUBQ, Scc and DBcc. */
+static void line_5(uint32_t w, m68k_insn_t *d)
+{
+    const uint32_t ea = w & 0x3Fu;
+    const uint32_t size = k_size[(w >> 6) & 3u];
+
+    if (size == 0u) {
+        if (M68K_EA_MODE(ea) == 1u) {
+            set(d, M68K_OP_DBCC, 2u, M68K_EA_DN(M68K_EA_REG(ea)), M68K_EA_IMM);
+        } else if (ea_in(ea, EM_DATA_ALT)) {
+            set(d, M68K_OP_SCC, 1u, M68K_EA_NONE, ea);
+        } else {
+            return;
+        }
+        d->cond = (uint8_t)((w >> 8) & 15u);
+        return;
+    }
+    if (ea_in(ea, EM_DATA_ALT | ((size == 1u) ? 0u : EM_AN))) {
+        const bool sub = (w & 0x0100u) != 0u;
+        const uint32_t n = (w >> 9) & 7u;
+        const bool an = M68K_EA_MODE(ea) == 1u;
+
+        /* to an address register it is ADDA: all 32 bits, no flags */
+        set(d, sub ? (an ? M68K_OP_SUBA : M68K_OP_SUB) : (an ? M68K_OP_ADDA : M68K_OP_ADD),
+            size, M68K_EA_QUICK, ea);
+        d->quick = (int8_t)((n == 0u) ? 8u : n);
+    }
+}
+
+static void line_6(uint32_t w, m68k_insn_t *d)
+{
+    const uint32_t cond = (w >> 8) & 15u;
+    const m68k_op_t op = (cond == 0u)   ? M68K_OP_BRA
+                         : (cond == 1u) ? M68K_OP_BSR
+                                        : M68K_OP_BCC;
+    const bool word = (w & 0xFFu) == 0u;
+
+    /* $FF is a displacement of -1 here, and an address error; it is the
+     * 68020 that reads it as "a long word follows". */
+    set(d, op, word ? 2u : 1u, word ? M68K_EA_IMM : M68K_EA_QUICK, M68K_EA_NONE);
+    d->quick = (int8_t)(w & 0xFFu);
+    d->cond = (uint8_t)cond;
+}
+
+/*
+ * Lines 8, 9, B, C and D: `<ea>,Dn` in opmodes 0 to 2, `Dn,<ea>` in 4 to
+ * 6, and in 3 and 7 a word by itself -- the multiplies, the divides and
+ * the address-register forms.
+ */
+static void line_arith(uint32_t w, m68k_insn_t *d)
+{
+    const uint32_t line = w >> 12;
+    const uint32_t ea = w & 0x3Fu;
+    const uint32_t mode = M68K_EA_MODE(ea);
+    const uint32_t reg = (w >> 9) & 7u;
+    const uint32_t ss = (w >> 6) & 3u;
+    const uint32_t size = k_size[ss];
+    const bool to_ea = (w & 0x0100u) != 0u;
+    const bool has_an = line == 9u || line == 0xBu || line == 0xDu;
+    const m68k_op_t op = (line == 8u)     ? M68K_OP_OR
+                         : (line == 9u)   ? M68K_OP_SUB
+                         : (line == 0xBu) ? M68K_OP_CMP
+                         : (line == 0xCu) ? M68K_OP_AND
+                                          : M68K_OP_ADD;
+
+    if (ss == 3u) {
+        if (has_an) {
+            const m68k_op_t a = (line == 9u)     ? M68K_OP_SUBA
+                                : (line == 0xBu) ? M68K_OP_CMPA
+                                                 : M68K_OP_ADDA;
+
+            if (ea_in(ea, EM_ALL)) {
+                set(d, a, to_ea ? 4u : 2u, ea, M68K_EA_AN(reg));
+            }
+        } else if (ea_in(ea, EM_DATA)) {
+            const m68k_op_t m = (line == 8u) ? (to_ea ? M68K_OP_DIVS : M68K_OP_DIVU)
+                                             : (to_ea ? M68K_OP_MULS : M68K_OP_MULU);
+
+            set(d, m, 2u, ea, M68K_EA_DN(reg));
+        }
+        return;
+    }
+    if (!to_ea) {
+        if (ea_in(ea, has_an ? all_but_an_byte(size) : EM_DATA)) {
+            set(d, op, size, ea, M68K_EA_DN(reg));
+        }
+        return;
+    }
+    if (line == 0xBu) {
+        if (mode == 1u) {
+            set(d, M68K_OP_CMP, size, M68K_EA(3u, M68K_EA_REG(ea)), M68K_EA(3u, reg));
+        } else if (ea_in(ea, EM_DATA_ALT)) {
+            set(d, M68K_OP_EOR, size, M68K_EA_DN(reg), ea);
+        }
+        return;
+    }
+    if (mode < 2u) {
+        /* `Dn,<ea>` to a register would be the form above over again, so
+         * the encoding is something else's: register to register, or
+         * -(Ay),-(Ax). */
+        const uint32_t from = (mode == 0u) ? ea : M68K_EA(4u, M68K_EA_REG(ea));
+        const uint32_t to = (mode == 0u) ? M68K_EA_DN(reg) : M68K_EA(4u, reg);
+
+        if (line == 9u) {
+            set(d, M68K_OP_SUBX, size, from, to);
+        } else if (line == 0xDu) {
+            set(d, M68K_OP_ADDX, size, from, to);
+        } else if (ss == 0u) {
+            set(d, (line == 8u) ? M68K_OP_SBCD : M68K_OP_ABCD, 1u, from, to);
+        } else if (line == 0xCu && ss == 1u) {
+            set(d, M68K_OP_EXG, 4u, (mode == 0u) ? M68K_EA_DN(reg) : M68K_EA_AN(reg), ea);
+        } else if (line == 0xCu && mode == 1u) {
+            set(d, M68K_OP_EXG, 4u, M68K_EA_DN(reg), ea);
+        }
+        return; /* line 8's other two are PACK and UNPK, the 68020's */
+    }
+    if (ea_in(ea, EM_MEM_ALT)) {
+        set(d, op, size, M68K_EA_DN(reg), ea);
+    }
+}
+
+static void line_e(uint32_t w, m68k_insn_t *d)
+{
+    static const uint8_t k_shift[2][4] = {
+        {M68K_OP_ASR, M68K_OP_LSR, M68K_OP_ROXR, M68K_OP_ROR},
+        {M68K_OP_ASL, M68K_OP_LSL, M68K_OP_ROXL, M68K_OP_ROL},
+    };
+    const uint32_t left = (w >> 8) & 1u;
+    const uint32_t size = k_size[(w >> 6) & 3u];
+    const uint32_t n = (w >> 9) & 7u;
+
+    if (size == 0u) {
+        /* a word in memory, by one; bit 11 set is the 68020's bit fields */
+        if ((w & 0x0800u) == 0u && ea_in(w & 0x3Fu, EM_MEM_ALT)) {
+            set(d, (m68k_op_t)k_shift[left][n & 3u], 2u, M68K_EA_QUICK, w & 0x3Fu);
+            d->quick = 1;
+        }
+        return;
+    }
+    if ((w & 0x20u) != 0u) {
+        set(d, (m68k_op_t)k_shift[left][(w >> 3) & 3u], size, M68K_EA_DN(n),
+            M68K_EA_DN(w & 7u));
+    } else {
+        set(d, (m68k_op_t)k_shift[left][(w >> 3) & 3u], size, M68K_EA_QUICK,
+            M68K_EA_DN(w & 7u));
+        d->quick = (int8_t)((n == 0u) ? 8u : n);
+    }
+}
+
+void m68k_decode(uint16_t raw, m68k_insn_t *d)
+{
+    const uint32_t w = raw;
+
+    *d = (m68k_insn_t){.raw = raw,
+                       .op = M68K_OP_ILLEGAL,
+                       .src = M68K_EA_NONE,
+                       .dst = M68K_EA_NONE,
+                       .words = 1u};
+    switch (w >> 12) {
+    case 0x0:
+        line_0(w, d);
+        break;
+    case 0x1:
+    case 0x2:
+    case 0x3:
+        line_move(w, d);
+        break;
+    case 0x4:
+        line_4(w, d);
+        break;
+    case 0x5:
+        line_5(w, d);
+        break;
+    case 0x6:
+        line_6(w, d);
+        break;
+    case 0x7:
+        if ((w & 0x0100u) == 0u) {
+            set(d, M68K_OP_MOVEQ, 4u, M68K_EA_QUICK, M68K_EA_DN((w >> 9) & 7u));
+            d->quick = (int8_t)(w & 0xFFu);
+        }
+        break;
+    case 0xA:
+        d->op = M68K_OP_LINE_A;
+        break;
+    case 0xE:
+        line_e(w, d);
+        break;
+    case 0xF:
+        d->op = M68K_OP_LINE_F;
+        break;
+    default: /* 8, 9, B, C, D */
+        line_arith(w, d);
+        break;
+    }
+}
+
+const char *m68k_op_name(uint32_t op)
+{
+    static const char *const k[M68K_OP_COUNT] = {
+        [M68K_OP_ILLEGAL] = "illegal",
+        [M68K_OP_LINE_A] = "line-a",
+        [M68K_OP_LINE_F] = "line-f",
+        [M68K_OP_MOVE] = "move",
+        [M68K_OP_MOVEA] = "movea",
+        [M68K_OP_MOVEQ] = "moveq",
+        [M68K_OP_MOVEM_TO_MEM] = "movem-to-mem",
+        [M68K_OP_MOVEM_TO_REG] = "movem-to-reg",
+        [M68K_OP_MOVEP_TO_MEM] = "movep-to-mem",
+        [M68K_OP_MOVEP_TO_REG] = "movep-to-reg",
+        [M68K_OP_LEA] = "lea",
+        [M68K_OP_PEA] = "pea",
+        [M68K_OP_LINK] = "link",
+        [M68K_OP_UNLK] = "unlk",
+        [M68K_OP_EXG] = "exg",
+        [M68K_OP_SWAP] = "swap",
+        [M68K_OP_ADD] = "add",
+        [M68K_OP_ADDA] = "adda",
+        [M68K_OP_ADDX] = "addx",
+        [M68K_OP_SUB] = "sub",
+        [M68K_OP_SUBA] = "suba",
+        [M68K_OP_SUBX] = "subx",
+        [M68K_OP_CMP] = "cmp",
+        [M68K_OP_CMPA] = "cmpa",
+        [M68K_OP_AND] = "and",
+        [M68K_OP_OR] = "or",
+        [M68K_OP_EOR] = "eor",
+        [M68K_OP_MULU] = "mulu",
+        [M68K_OP_MULS] = "muls",
+        [M68K_OP_DIVU] = "divu",
+        [M68K_OP_DIVS] = "divs",
+        [M68K_OP_ABCD] = "abcd",
+        [M68K_OP_SBCD] = "sbcd",
+        [M68K_OP_NBCD] = "nbcd",
+        [M68K_OP_NEG] = "neg",
+        [M68K_OP_NEGX] = "negx",
+        [M68K_OP_NOT] = "not",
+        [M68K_OP_CLR] = "clr",
+        [M68K_OP_TST] = "tst",
+        [M68K_OP_TAS] = "tas",
+        [M68K_OP_EXT] = "ext",
+        [M68K_OP_SCC] = "scc",
+        [M68K_OP_ASL] = "asl",
+        [M68K_OP_ASR] = "asr",
+        [M68K_OP_LSL] = "lsl",
+        [M68K_OP_LSR] = "lsr",
+        [M68K_OP_ROXL] = "roxl",
+        [M68K_OP_ROXR] = "roxr",
+        [M68K_OP_ROL] = "rol",
+        [M68K_OP_ROR] = "ror",
+        [M68K_OP_BTST] = "btst",
+        [M68K_OP_BCHG] = "bchg",
+        [M68K_OP_BCLR] = "bclr",
+        [M68K_OP_BSET] = "bset",
+        [M68K_OP_BCC] = "bcc",
+        [M68K_OP_BRA] = "bra",
+        [M68K_OP_BSR] = "bsr",
+        [M68K_OP_DBCC] = "dbcc",
+        [M68K_OP_JMP] = "jmp",
+        [M68K_OP_JSR] = "jsr",
+        [M68K_OP_RTS] = "rts",
+        [M68K_OP_RTR] = "rtr",
+        [M68K_OP_RTE] = "rte",
+        [M68K_OP_CHK] = "chk",
+        [M68K_OP_TRAP] = "trap",
+        [M68K_OP_TRAPV] = "trapv",
+        [M68K_OP_NOP] = "nop",
+        [M68K_OP_MOVE_TO_CCR] = "move-to-ccr",
+        [M68K_OP_MOVE_TO_SR] = "move-to-sr",
+        [M68K_OP_MOVE_FROM_SR] = "move-from-sr",
+        [M68K_OP_MOVE_TO_USP] = "move-to-usp",
+        [M68K_OP_MOVE_FROM_USP] = "move-from-usp",
+        [M68K_OP_ANDI_CCR] = "andi-ccr",
+        [M68K_OP_ORI_CCR] = "ori-ccr",
+        [M68K_OP_EORI_CCR] = "eori-ccr",
+        [M68K_OP_ANDI_SR] = "andi-sr",
+        [M68K_OP_ORI_SR] = "ori-sr",
+        [M68K_OP_EORI_SR] = "eori-sr",
+        [M68K_OP_STOP] = "stop",
+        [M68K_OP_RESET] = "reset",
+    };
+
+    return (op < (uint32_t)M68K_OP_COUNT && k[op] != NULL) ? k[op] : "?";
+}

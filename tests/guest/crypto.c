@@ -39,7 +39,10 @@
  * The console, as every guest here does it: there is no libc, so the
  * NS16550 transmit register is written directly.
  */
-#define UART_THR (*(volatile uint8_t *)0x10000000u)
+#ifndef GUEST_UART
+#define GUEST_UART 0x10000000u  /* a 68000 has no such address */
+#endif
+#define UART_THR (*(volatile uint8_t *)GUEST_UART)
 
 static void puts_(const char *s)
 {

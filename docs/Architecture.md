@@ -6,7 +6,7 @@ independent of each other:
 | axis | what it decides | selected by | values |
 |---|---|---|---|
 | **platform** | where the emulator runs | `EMU_PLATFORM` | `host`, `stm32f446`, `stm32f746`, `stm32n6` |
-| **frontend** | what it emulates | `EMU_GUEST_ARCH_*` | `RV32`, `G4MH`, `PPC`, `ARMV7M` |
+| **frontend** | what it emulates | `EMU_GUEST_ARCH_*` | `RV32`, `G4MH`, `PPC`, `ARMV7M`, `M68K` |
 | **backend** | how it executes | `EMU_JIT`, and `--jit` on the host | interpreter; JIT through the shared IR |
 
 Any platform can host any frontend, and every frontend has both
@@ -32,7 +32,7 @@ about which instruction set the guest runs.
 
 ```
 include/emu/      the frontend contract, and the ISA-agnostic runtime's API
-include/<isa>/    one frontend's public headers: rv32, g4mh, ppc, armv7m
+include/<isa>/    one frontend's public headers: rv32, g4mh, ppc, armv7m, m68k
 src/emu/          bus, passthrough, NS16550 console, framebuffer and input,
                   ELF loader, gdb stub, the frontend registry -- and the
                   IR (emu_ir.c), the JIT framework (emu_jit.c) and the
@@ -146,6 +146,7 @@ cache, block table, chaining, compaction and dispatch for all of them.
 | G4MH | `g4mh_interp.c` | `g4mh_ir.c` | x86-64, Thumb-2 (hardware) |
 | PowerPC | `ppc_interp.c` | `ppc_ir.c` | x86-64, Thumb-2 (hardware) |
 | ARMv7-M | `armv7m_interp.c` | `armv7m_ir.c` | x86-64, Thumb-2 (hardware) |
+| 68000 | `m68k_interp.c` | none yet | -- |
 
 **Every platform runs the backends under FreeRTOS**, one task per
 emulated core, the cores meeting at every quantum boundary

@@ -85,7 +85,7 @@ bool emu_build_address_space(emu_bus_t *bus, emu_uart_t *uart)
      * this window, and it can only copy one that does.
      */
     if (!emu_bus_add_ram(bus, "ram", map->ram_base, board_ram + map->tcm_size,
-                         board_ram_size - map->tcm_size)) {
+                         emu_guest_ram_size(map, board_ram_size))) {
         return false;
     }
 
@@ -122,8 +122,10 @@ bool emu_build_address_space(emu_bus_t *bus, emu_uart_t *uart)
         return false;
     }
 
-    if (!emu_bus_add_mmio(bus, "uart0", EMU_GUEST_UART_BASE, EMU_UART_SIZE,
-                          &emu_uart_ops, uart)) {
+    if (!emu_bus_add_mmio(bus, "uart0",
+                          (map->uart_base != 0u) ? map->uart_base
+                                                 : EMU_GUEST_UART_BASE,
+                          EMU_UART_SIZE, &emu_uart_ops, uart)) {
         return false;
     }
 
