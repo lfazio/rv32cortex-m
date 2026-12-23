@@ -713,6 +713,35 @@ The whole corpus, 28,026 inputs in seven slices of 107 s, then replayed
 on the F746 with the flags compared: 27,863 compared, none different, 49
 declined by the reference, 89 past a table, 25 past the code buffer.
 
+**What a compiler emits** is kind 26 (2026-12-23), on the bytes 246 to
+248: element 0 in and out, the floating reductions, and `EMU_IR_VFN`'s 33
+functions, their groups disjoint or meeting where the specification lets
+them. With it `EMU_IR_VFOP` draws the minimum, maximum, sign operations
+and conversions, and `EMU_IR_VMEM` groups of 2 to 8 bytes and masks. The
+float operations and the reductions' minimum and maximum have their
+flags compared: the reference is `vf_ref.h`, which works on the bits,
+where C floats have none to give. The twelve regressions of the time
+build the same blocks; one had not, and the draw was narrowed.
+
+**Its first find was its own**: AddressSanitizer stopped it at a
+`vrgatherei16` of bytes at LMUL 8, whose indices would be sixteen
+registers. The translator refuses that and the unit test had drawn it
+too, reading past its own file for as long as no sanitizer looked; the
+contract says "no group is past the file" now (`emu_ir.h`). After it,
+433,037 runs and, with the masked accesses, 360,736, none different; the
+F746's replay of the whole corpus, 31,266 inputs in seven slices:
+31,115 compared, **none different**, 49 declined by the reference, 102
+not lowered.
+
+**And said nothing of what it had not asked.** The generator asks
+`emu_ir_can_lower` first and draws something else on a no, as a frontend
+keeps its helper. The F746's backend declined every minimum and maximum
+-- its gate was a macro GCC does not define -- so the clean replay above
+holds none, in 633 inputs that build one on x86-64. The report ends now
+with what was left out, by operation and by aux (`can`, "left out, not
+this target's"), on the host and on the board. Read it before believing
+that a new operation was replayed.
+
 **What the corpus could not ask, written by hand** (2026-11-18): the
 Thumb-2 lowering's lazy guest pc was clean over 14,457 inputs, and two
 of its four mutants went unseen -- no input looped back into a block

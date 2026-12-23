@@ -355,6 +355,15 @@ static uint32_t rv_ir_vfop(uint32_t op, uint32_t a, uint32_t b, uint32_t c,
     case EMU_IR_VF_MADD: return rv_vf32(RV_VF_FMA, b, c, a, rm, flags);
     case EMU_IR_VF_NMADD: return rv_vf32(RV_VF_FMA, b ^ ng, c, a ^ ng, rm, flags);
     case EMU_IR_VF_MSUB: return rv_vf32(RV_VF_FMA, b, c, a ^ ng, rm, flags);
+    case EMU_IR_VF_MIN: return rv_vf32(RV_VF_MIN, a, b, 0u, rm, flags);
+    case EMU_IR_VF_MAX: return rv_vf32(RV_VF_MAX, a, b, 0u, rm, flags);
+    case EMU_IR_VF_SGNJ: return (a & ~ng) | (b & ng);
+    case EMU_IR_VF_SGNJN: return (a & ~ng) | (~b & ng);
+    case EMU_IR_VF_SGNJX: return a ^ (b & ng);
+    case EMU_IR_VF_TO_I: return rv_vf32(RV_VF_TO_I32, a, 0u, 0u, rm, flags);
+    case EMU_IR_VF_TO_U: return rv_vf32(RV_VF_TO_U32, a, 0u, 0u, rm, flags);
+    case EMU_IR_VF_FROM_I: return rv_vf32(RV_VF_FROM_I32, a, 0u, 0u, rm, flags);
+    case EMU_IR_VF_FROM_U: return rv_vf32(RV_VF_FROM_U32, a, 0u, 0u, rm, flags);
     case EMU_IR_VF_FEQ: return rv_vf32(RV_VF_EQ, a, b, 0u, rm, flags);
     case EMU_IR_VF_FLT: return rv_vf32(RV_VF_LT, a, b, 0u, rm, flags);
     case EMU_IR_VF_FLE: return rv_vf32(RV_VF_LE, a, b, 0u, rm, flags);
@@ -1282,12 +1291,13 @@ static bool rv_ir_crypto(emu_ir_block_t *b, uint32_t insn)
 /*
  * The vector instructions a block lowers inline, and the vtype it knows.
  *
- * **vtype is known only after a vsetvli this block lowered**: the
- * immediate form names it, and from there to the block's end nothing
- * else in a block can change it -- vtype has no CSR write, and the
- * helper's vsetvl forgets it (RV_IR_VT_UNKNOWN). Nothing a block is
- * specialised on is vtype, so a block entered with another vtype from
- * outside never assumed one. vstart is 0 there too: vset clears it, an
+ * **vtype is known only after a vsetvli this block lowered, or a guard
+ * that compared it** (rv_ir_vec_guess): the immediate form names it, and
+ * from there to the block's end nothing else in a block can change it --
+ * vtype has no CSR write, and the helper's vsetvl forgets it
+ * (RV_IR_VT_UNKNOWN). Nothing a block is specialised on is vtype, so a
+ * block entered with another vtype from outside never assumed one
+ * without asking. vstart is 0 there too: vset clears it, an
  * access that completes leaves it 0, one that faults leaves the block,
  * and a CSR write ends the block before it.
  *
@@ -1307,6 +1317,12 @@ static EMU_PER_CORE bool g_vs_marked;
  * block ends. The inline accesses assume it.
  */
 static EMU_PER_CORE bool g_vstart0;
+/*
+ * What vtype may be guessed to be where g_vt is unknown: the hart's as
+ * this block is translated, or RV_IR_VT_UNKNOWN. rv_ir_vec_guess guards
+ * whatever assumes it.
+ */
+static EMU_PER_CORE uint32_t g_vt_guess;
 
 /* log2 of the registers a group has under g_vt: 0 for a fractional one. */
 static uint32_t vt_nlg(void)
@@ -1455,13 +1471,14 @@ static bool rv_ir_vop_of(uint32_t f3, uint32_t f6, uint32_t *op,
 }
 
 /*
- * A unit-stride vector load or store, unmasked, of one field, to
+ * A unit-stride vector load or store of one field, masked or not, to
  * EMU_IR_VMEM: inline where vl fills the group and the bytes lie in the
  * block's RAM window, rv_hart_vec through the helper where not -- the
  * last trip of a strip-mined loop, an address outside, a fault. Its
  * group is VLMAX elements of EEW, which this block knows from its
- * vsetvli; a fractional EMUL, under 16 bytes, keeps the helper, as does
- * a build where a misaligned element must trap.
+ * vsetvli: a fractional EMUL's is 2 to 8 bytes, which is how a compiler
+ * loads what it is about to widen. A build where a misaligned element
+ * must trap keeps the helper.
  */
 static bool rv_ir_vmem(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
                        uint32_t pc)
@@ -1552,20 +1569,27 @@ static bool rv_ir_vmem(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
                      EMU_IR_VMEMS_IMM(vd, eew, store, rv_rs1(insn) | (rs2 << 5)));
         return true;
     }
-    if ((insn >> 25) != 1u /* nf, mew, mop 0, vm 1 */ ||
-        ((insn >> 20) & 31u) != 0u /* a plain unit-stride access */) {
+    const bool vm = ((insn >> 25) & 1u) != 0u;
+
+    if ((insn >> 26) != 0u /* nf, mew, mop 0 */ ||
+        ((insn >> 20) & 31u) != 0u /* a plain unit-stride access */ ||
+        (!vm && !store && vd == 0u) /* the mask, loaded over: reserved */) {
         return false;
     }
     uint32_t glg;
+    uint32_t frac = 0u;
 
     switch (bytes) {
+    case 2u: glg = 0u; frac = 3u; break;
+    case 4u: glg = 0u; frac = 2u; break;
+    case 8u: glg = 0u; frac = 1u; break;
     case 16u: glg = 0u; break;
     case 32u: glg = 1u; break;
     case 64u: glg = 2u; break;
     case 128u: glg = 3u; break;
     default: return false;
     }
-    if (vd % (bytes / RV_VLENB) != 0u || !emu_ir_can_lower(EMU_IR_VMEM, 0u)) {
+    if (vd % (1u << glg) != 0u || !emu_ir_can_lower(EMU_IR_VMEM, 0u)) {
         return false;
     }
     vs_mark(b);
@@ -1573,7 +1597,8 @@ static bool rv_ir_vmem(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
                       0u);
     emu_ir_vmem(b, (uint8_t)RV_IR_HELPER_VEC, emu_ir_get(b, rv_rs1(insn)),
                 emu_ir_get(b, RV_IR_VL), emu_ir_const(b, insn),
-                EMU_IR_VMEM_IMM(vd, glg, eew, store));
+                EMU_IR_VMEM_IMM(vd, glg, eew, store) | EMU_IR_VMEM_FRAC(frac) |
+                    (vm ? 0u : EMU_IR_VMEM_MASK(0u)));
     return true;
 #endif
 }
@@ -1608,17 +1633,396 @@ static bool rv_ir_vred(emu_ir_block_t *b, uint32_t f3, uint32_t f6, bool vm,
     return true;
 }
 
+/* LMUL's log2 under g_vt, a fractional one negative. */
+static int32_t vt_lg(void)
+{
+    const uint32_t vlmul = g_vt & 7u;
+
+    return (vlmul >= 4u) ? (int32_t)vlmul - 8 : (int32_t)vlmul;
+}
+
+/* Registers a group of LMUL 2^lg takes, and its log2. */
+static uint32_t lg_regs(int32_t lg)
+{
+    return (lg > 0) ? 1u << (uint32_t)lg : 1u;
+}
+
+/* rv_vec.c's overlaps and overlaps_widen: what it refuses is not lowered. */
+static bool v_meet(uint32_t a, uint32_t an, uint32_t b, uint32_t bn)
+{
+    return a < b + bn && b < a + an;
+}
+
+static bool v_meet_widen(uint32_t d, uint32_t dn, uint32_t s, uint32_t sn, bool frac)
+{
+    if (!frac && d < s && v_meet(d, dn, s, sn) && !v_meet(d, dn, s + sn, sn)) {
+        return false; /* the source in the destination's highest registers */
+    }
+    return v_meet(d, dn, s, sn);
+}
+
+/* EMU_IR_VFN `kind`, the element 2^sew bytes and the group LMUL 2^lg. */
+static bool rv_ir_vfn_emit(emu_ir_block_t *b, uint32_t kind, uint32_t vd,
+                           uint32_t vs2, uint32_t vs1, uint32_t sew, int32_t lg,
+                           bool masked, bool vx, uint16_t scalar)
+{
+    const uint32_t nlg = (lg > 0) ? (uint32_t)lg : 0u;
+    const uint32_t frac = (lg < 0) ? (uint32_t)-lg : 0u;
+
+    if (!emu_ir_can_lower(EMU_IR_VFN, (uint8_t)kind)) {
+        return false;
+    }
+    vs_mark(b);
+    (void)emu_ir_emit(b, EMU_IR_VFN, (uint8_t)kind, scalar, emu_ir_get(b, RV_IR_VL),
+                      EMU_IR_VFN_IMM(vd, vs2, vs1, nlg, 0u, sew, masked, vx, frac), 0u);
+    return true;
+}
+
+/* vmv.x.s and vfmv.f.s: element 0's value, whatever vl. */
+static bool rv_ir_vtox(emu_ir_block_t *b, uint32_t vs2, uint16_t *v)
+{
+    const uint8_t aux = EMU_IR_VCMP_AUX(0u, (g_vt >> 3) & 7u, false, false);
+
+    if (!emu_ir_can_lower(EMU_IR_VTOX, aux)) {
+        return false;
+    }
+    vs_mark(b);
+    *v = emu_ir_emit(b, EMU_IR_VTOX, aux, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP,
+                     EMU_IR_VOP_IMM(0u, vs2, 0u, 0u), 0u);
+    return true;
+}
+
+/*
+ * What compilers reach for and no lowering had: the scalar moves
+ * (EMU_IR_VTOX, XTOV), and by EMU_IR_VFN the extensions, the widening
+ * arithmetic, the narrowing shifts, the high-half multiplies, the slides,
+ * the gathers, vcompress, vmsbf, vmsof, vmsif and vmv<n>r. Every check
+ * is rv_vec.c's: false leaves the instruction to it, which refuses it.
+ */
+static bool rv_ir_vfn(emu_ir_block_t *b, uint32_t f3, uint32_t f6, bool vm,
+                      uint32_t vd, uint32_t vs2, uint32_t r1)
+{
+    const uint32_t sew = (g_vt >> 3) & 7u;
+    const int32_t lg = vt_lg();
+    const uint32_t grp = lg_regs(lg);
+    const bool opm = f3 == 2u || f3 == 6u;
+    const bool vv = f3 == 0u || f3 == 2u;
+    const bool vi = f3 == 3u;
+
+    if (opm && f6 == 0x10u) { /* VWXUNARY0, VRXUNARY0: the scalar moves */
+        if (!vm) {
+            return false;
+        }
+        if (vv && r1 == 0u) { /* vmv.x.s */
+            uint16_t v;
+
+            if (!rv_ir_vtox(b, vs2, &v)) {
+                return false;
+            }
+            emu_ir_put(b, vd, v);
+            return true;
+        }
+        if (!vv && vs2 == 0u) { /* vmv.s.x */
+            const uint8_t aux = EMU_IR_VCMP_AUX(0u, sew, false, false);
+
+            if (!emu_ir_can_lower(EMU_IR_XTOV, aux)) {
+                return false;
+            }
+            vs_mark(b);
+            (void)emu_ir_emit(b, EMU_IR_XTOV, aux, emu_ir_get(b, r1),
+                              emu_ir_get(b, RV_IR_VL), EMU_IR_VOP_IMM(vd, 0u, 0u, 0u),
+                              0u);
+            return true;
+        }
+        return false;
+    }
+    if (f3 == 2u && f6 == 0x14u && r1 >= 1u && r1 <= 3u) { /* vmsbf, vmsof, vmsif */
+        static const uint8_t k_kind[4] = {0u, EMU_IR_VN_MSBF, EMU_IR_VN_MSOF,
+                                          EMU_IR_VN_MSIF};
+
+        if (vd == vs2 || (!vm && vd == 0u)) {
+            return false;
+        }
+        return rv_ir_vfn_emit(b, k_kind[r1], vd, vs2, 0u, sew, lg, !vm, false,
+                              EMU_IR_NO_TEMP);
+    }
+    if (vi && f6 == 0x27u) { /* vmv<n>r.v */
+        const uint32_t n = r1 + 1u;
+
+        if (!vm || (n & r1) != 0u || n > 8u || vd % n != 0u || vs2 % n != 0u) {
+            return false;
+        }
+        return rv_ir_vfn_emit(b, EMU_IR_VN_MVR, vd, vs2, 0u, 0u,
+                              (n == 8u)   ? 3
+                              : (n == 4u) ? 2
+                              : (n == 2u) ? 1
+                                          : 0,
+                              false, false, EMU_IR_NO_TEMP);
+    }
+
+    /* The rest writes a group, and may not write its own mask. */
+    uint32_t kind;
+
+    if (!vm && vd == 0u) {
+        return false;
+    }
+    if (f3 == 2u && f6 == 0x12u) { /* vzext, vsext: vf8 is past ELEN */
+        const uint32_t lf = 4u - (r1 >> 1);
+        const int32_t slg = lg - (int32_t)lf;
+
+        if (r1 < 4u || r1 > 7u || sew < lf || slg < -3 || vd == vs2 ||
+            vd % grp != 0u || vs2 % lg_regs(slg) != 0u ||
+            v_meet_widen(vd, grp, vs2, lg_regs(slg), slg < 0)) {
+            return false;
+        }
+        return rv_ir_vfn_emit(b, ((r1 & 1u) != 0u) ? EMU_IR_VN_SEXT : EMU_IR_VN_ZEXT,
+                              vd, vs2, lf, sew, lg, !vm, false, EMU_IR_NO_TEMP);
+    }
+    /*
+     * Widening. The multiply-adds, and the narrowing shifts below, are
+     * lowered inline for whole groups that do not meet (rv_ir_vec, which
+     * asks here only for the rest: a fractional LMUL, an overlap).
+     */
+    if (opm && f6 >= 0x30u && f6 != 0x39u && !(vv && f6 == 0x3Eu)) {
+        static const uint8_t k_wide[16] = {
+            EMU_IR_VN_WADDU,   EMU_IR_VN_WADD,   EMU_IR_VN_WSUBU,   EMU_IR_VN_WSUB,
+            EMU_IR_VN_WADDU_W, EMU_IR_VN_WADD_W, EMU_IR_VN_WSUBU_W, EMU_IR_VN_WSUB_W,
+            EMU_IR_VN_WMULU,   0u,               EMU_IR_VN_WMULSU,  EMU_IR_VN_WMUL,
+            EMU_IR_VN_WMACCU,  EMU_IR_VN_WMACC,  EMU_IR_VN_WMACCUS, EMU_IR_VN_WMACCSU};
+        const bool wide2 = f6 >= 0x34u && f6 <= 0x37u;
+        const uint32_t wg = lg_regs(lg + 1);
+
+        if (lg > 2 || sew > 1u || vd % wg != 0u || vs2 % (wide2 ? wg : grp) != 0u ||
+            (!wide2 && v_meet_widen(vd, wg, vs2, grp, lg < 0)) ||
+            (vv && (r1 % grp != 0u || v_meet_widen(vd, wg, r1, grp, lg < 0)))) {
+            return false;
+        }
+        return rv_ir_vfn_emit(b, k_wide[f6 - 0x30u], vd, vs2, vv ? r1 : 0u, sew, lg,
+                              !vm, !vv, vv ? EMU_IR_NO_TEMP : emu_ir_get(b, r1));
+    }
+    if (!opm && (f6 == 0x2Cu || f6 == 0x2Du)) { /* vnsrl, vnsra */
+        const uint32_t wg = lg_regs(lg + 1);
+
+        if (lg > 2 || sew > 1u || vs2 % wg != 0u || vd % grp != 0u ||
+            (vv && r1 % grp != 0u) || (vd != vs2 && v_meet(vd, grp, vs2, wg))) {
+            return false;
+        }
+        return rv_ir_vfn_emit(b, (f6 == 0x2Cu) ? EMU_IR_VN_NSRL : EMU_IR_VN_NSRA, vd,
+                              vs2, vv ? r1 : 0u, sew, lg, !vm, !vv,
+                              vv   ? EMU_IR_NO_TEMP
+                              : vi ? emu_ir_const(b, r1)
+                                   : emu_ir_get(b, r1));
+    }
+    if (vd % grp != 0u || vs2 % grp != 0u) {
+        return false;
+    }
+    if (opm && (f6 == 0x24u || f6 == 0x26u || f6 == 0x27u)) { /* vmulh(u|su) */
+        if (vv && r1 % grp != 0u) {
+            return false;
+        }
+        kind = (f6 == 0x24u)   ? EMU_IR_VN_MULHU
+               : (f6 == 0x26u) ? EMU_IR_VN_MULHSU
+                               : EMU_IR_VN_MULH;
+        return rv_ir_vfn_emit(b, kind, vd, vs2, vv ? r1 : 0u, sew, lg, !vm, !vv,
+                              vv ? EMU_IR_NO_TEMP : emu_ir_get(b, r1));
+    }
+    if (f3 == 2u && f6 == 0x17u) { /* vcompress.vm */
+        if (!vm || vd == vs2 || v_meet(vd, grp, r1, 1u)) {
+            return false;
+        }
+        return rv_ir_vfn_emit(b, EMU_IR_VN_COMPRESS, vd, vs2, r1, sew, lg, false, false,
+                              EMU_IR_NO_TEMP);
+    }
+    if (f3 == 6u && (f6 == 0x0Eu || f6 == 0x0Fu)) { /* vslide1up, vslide1down */
+        if (f6 == 0x0Eu && vd == vs2) {
+            return false;
+        }
+        return rv_ir_vfn_emit(b,
+                              (f6 == 0x0Eu) ? EMU_IR_VN_SLIDE1UP
+                                            : EMU_IR_VN_SLIDE1DOWN,
+                              vd, vs2, 0u, sew, lg, !vm, true, emu_ir_get(b, r1));
+    }
+    if (opm) {
+        return false;
+    }
+    /* OPIVV, OPIVX, OPIVI from here: an offset or index is as it comes */
+    if (f6 == 0x0Cu || (f6 == 0x0Eu && vv)) { /* vrgather, vrgatherei16 */
+        const bool ei16 = f6 == 0x0Eu;
+        const int32_t ilg = ei16 ? lg + 1 - (int32_t)sew : lg; /* EMUL */
+
+        if (ilg < -3 || ilg > 3 || vd == vs2 ||
+            (vv && (r1 % lg_regs(ilg) != 0u || v_meet(vd, grp, r1, lg_regs(ilg))))) {
+            return false;
+        }
+        kind = ei16 ? EMU_IR_VN_GATHER16 : EMU_IR_VN_GATHER;
+    } else if (f6 == 0x0Eu) {
+        if (vd == vs2) {
+            return false;
+        }
+        kind = EMU_IR_VN_SLIDEUP;
+    } else if (f6 == 0x0Fu && !vv) {
+        kind = EMU_IR_VN_SLIDEDOWN;
+    } else {
+        return false;
+    }
+    return rv_ir_vfn_emit(b, kind, vd, vs2, vv ? r1 : 0u, sew, lg, !vm, !vv,
+                          vv   ? EMU_IR_NO_TEMP
+                          : vi ? emu_ir_const(b, r1)
+                               : emu_ir_get(b, r1));
+}
+
 #if RV_EXT_ZVE32F
+/* A single's bits from f[n], as every FP operand of the vector unit is. */
+static uint16_t fget_bits(emu_ir_block_t *b, uint32_t n)
+{
+    return emu_ir_emit(b, EMU_IR_FGET, RV_IR_BOX, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP, n, 0u);
+}
+
+/* EMU_IR_VFOP with one operand, vd's group of LMUL 2^lg from vs2's. */
+static void vfop1_emit(emu_ir_block_t *b, uint8_t aux, uint32_t vd, uint32_t vs2,
+                       int32_t lg, bool masked)
+{
+    (void)emu_ir_emit(b, EMU_IR_VFOP, aux, EMU_IR_NO_TEMP, emu_ir_get(b, RV_IR_VL),
+                      EMU_IR_VFOP_IMM(vd, vs2, 0u, (lg > 0) ? (uint32_t)lg : 0u, 0u,
+                                      masked, false),
+                      0u);
+}
+
+/*
+ * The rest of OPFVV and OPFVF that is lowered, FS on and frm valid: the
+ * scalar moves, the slides by one, vfmerge and vfmv.v.f, the ordered and
+ * unordered sums and the minimum and maximum reductions, and the
+ * conversions between 32-bit integers and singles -- vfwcvt.f.x(u).v as
+ * the extension and then the conversion, which is exact. The narrowing
+ * conversions, vfclass and the estimates stay rv_vec.c's.
+ */
+static bool rv_ir_vf_more(emu_ir_block_t *b, uint32_t f6, bool vf, bool vm,
+                          uint32_t vd, uint32_t vs2, uint32_t r1, uint32_t frm)
+{
+    const uint32_t sew = (g_vt >> 3) & 7u;
+    const int32_t lg = vt_lg();
+    const uint32_t grp = lg_regs(lg);
+
+    if (f6 == 0x12u && !vf) { /* VFUNARY0 */
+        if (!vm && vd == 0u) {
+            return false;
+        }
+        if ((r1 == 0x0Au || r1 == 0x0Bu) && sew == 1u) { /* vfwcvt.f.x(u).v */
+            const uint32_t wg = lg_regs(lg + 1);
+            const bool s = r1 == 0x0Bu;
+            const uint8_t aux = EMU_IR_VFOP_AUX(s ? EMU_IR_VF_FROM_I : EMU_IR_VF_FROM_U,
+                                                EMU_IR_FRM_RNE);
+
+            if (lg > 2 || vd % wg != 0u || vs2 % grp != 0u ||
+                v_meet_widen(vd, wg, vs2, grp, lg < 0) ||
+                !emu_ir_can_lower(EMU_IR_VFOP, aux) ||
+                !rv_ir_vfn_emit(b, s ? EMU_IR_VN_SEXT : EMU_IR_VN_ZEXT, vd, vs2, 1u, 2u,
+                                lg + 1, !vm, false, EMU_IR_NO_TEMP)) {
+                return false;
+            }
+            vfop1_emit(b, aux, vd, vd, lg + 1, !vm);
+            return true;
+        }
+        if (r1 > 7u || r1 == 4u || r1 == 5u || sew != 2u || vd % grp != 0u ||
+            vs2 % grp != 0u) {
+            return false;
+        }
+        static const uint8_t k_op[8] = {EMU_IR_VF_TO_U,   EMU_IR_VF_TO_I,
+                                        EMU_IR_VF_FROM_U, EMU_IR_VF_FROM_I,
+                                        0u,               0u,
+                                        EMU_IR_VF_TO_U,   EMU_IR_VF_TO_I};
+        const uint8_t aux = EMU_IR_VFOP_AUX(k_op[r1], (r1 >= 6u) ? EMU_IR_FRM_RTZ : frm);
+
+        if (!emu_ir_can_lower(EMU_IR_VFOP, aux)) {
+            return false;
+        }
+        vs_mark(b);
+        vfop1_emit(b, aux, vd, vs2, lg, !vm);
+        return true;
+    }
+    if (sew != 2u) {
+        return false;
+    }
+    if (f6 == 0x10u) {
+        if (!vm) {
+            return false;
+        }
+        if (!vf && r1 == 0u) { /* vfmv.f.s */
+            uint16_t v;
+
+            if (!rv_ir_vtox(b, vs2, &v)) {
+                return false;
+            }
+            fput(b, RV_IR_BOX, v, vd);
+            return true;
+        }
+        if (vf && vs2 == 0u && emu_ir_can_lower(EMU_IR_XTOV, EMU_IR_VCMP_AUX(0u, 2u, false, false))) {
+            vs_mark(b); /* vfmv.s.f */
+            const uint16_t x = fget_bits(b, r1);
+
+            (void)emu_ir_emit(b, EMU_IR_XTOV, EMU_IR_VCMP_AUX(0u, 2u, false, false), x,
+                              emu_ir_get(b, RV_IR_VL), EMU_IR_VOP_IMM(vd, 0u, 0u, 0u),
+                              0u);
+            return true;
+        }
+        return false;
+    }
+    if (f6 <= 0x07u && (f6 & 1u) != 0u) { /* the reductions */
+        const uint32_t op = (f6 == 0x05u)   ? EMU_IR_VFR_MIN
+                            : (f6 == 0x07u) ? EMU_IR_VFR_MAX
+                                            : EMU_IR_VFR_SUM;
+        const uint8_t aux =
+            EMU_IR_VFOP_AUX(op, (op == EMU_IR_VFR_SUM) ? frm : EMU_IR_FRM_RNE);
+
+        if (vf || vs2 % grp != 0u || !emu_ir_can_lower(EMU_IR_VFRED, aux)) {
+            return false;
+        }
+        vs_mark(b);
+        (void)emu_ir_emit(b, EMU_IR_VFRED, aux, EMU_IR_NO_TEMP, emu_ir_get(b, RV_IR_VL),
+                          EMU_IR_VFOP_IMM(vd, vs2, r1, vt_nlg(), 0u, !vm, false), 0u);
+        return true;
+    }
+    if (!vf || vd % grp != 0u || vs2 % grp != 0u || (!vm && vd == 0u)) {
+        return false;
+    }
+    if (f6 == 0x0Eu || f6 == 0x0Fu) { /* vfslide1up.vf, vfslide1down.vf */
+        if ((f6 == 0x0Eu && vd == vs2) ||
+            !emu_ir_can_lower(EMU_IR_VFN, EMU_IR_VN_SLIDE1UP)) {
+            return false;
+        }
+        return rv_ir_vfn_emit(b,
+                              (f6 == 0x0Eu) ? EMU_IR_VN_SLIDE1UP
+                                            : EMU_IR_VN_SLIDE1DOWN,
+                              vd, vs2, 0u, 2u, lg, !vm, true, fget_bits(b, r1));
+    }
+    if (f6 == 0x17u) { /* vfmv.v.f, and under a mask vfmerge.vfm */
+        const emu_ir_op_t op = vm ? EMU_IR_VOP : EMU_IR_VOPM;
+        const uint8_t aux =
+            EMU_IR_VOP_AUX(vm ? EMU_IR_V_MV : EMU_IR_V_MERGE, 2u, true);
+
+        if ((vm && vs2 != 0u) || !emu_ir_can_lower(op, aux)) {
+            return false;
+        }
+        vs_mark(b);
+        const uint16_t x = fget_bits(b, r1);
+
+        (void)emu_ir_emit(b, op, aux, x, emu_ir_get(b, RV_IR_VL),
+                          EMU_IR_VOPM_IMM(vd, vs2, 0u, vt_nlg(), 0u), 0u);
+        return true;
+    }
+    return false;
+}
+
 /*
  * The vector unit's single-precision arithmetic (OPFVV, OPFVF) to
  * EMU_IR_VFOP: add, subtract, multiply, divide (each way round), square
  * root and the eight fused multiply-adds, masked or not, where the block
  * knows vtype and SEW is 32. FS and frm are in the block's context, so
  * FS on and a valid frm here hold whenever the block runs; frm is the
- * operation's rounding mode, which the backend may decline. The
- * compares into a mask are EMU_IR_VFCMP's (rv_ir_vfcmp). The rest -- min
- * and max, the conversions, the reductions -- stays the helper's, as
- * does anything the specification refuses.
+ * operation's rounding mode, which the backend may decline; the minimum
+ * and maximum and the sign injections have none. The compares into a
+ * mask are EMU_IR_VFCMP's (rv_ir_vfcmp), and what is not arithmetic
+ * rv_ir_vf_more's. Anything the specification refuses is the helper's.
  */
 static bool rv_ir_vfcmp(emu_ir_block_t *b, uint32_t f6, bool vf, bool vm,
                         uint32_t vd, uint32_t vs2, uint32_t r1)
@@ -1667,8 +2071,14 @@ static bool rv_ir_vfop_tr(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
     const uint32_t frm = RV_IR_FRM(cpu);
     uint32_t op;
 
-    if (g_vt == RV_IR_VT_UNKNOWN || ((g_vt >> 3) & 7u) != 2u ||
-        (h->mstatus & MSTATUS_FS_MASK) == 0u || frm > EMU_IR_FRM_RMM) {
+    if (g_vt == RV_IR_VT_UNKNOWN || (h->mstatus & MSTATUS_FS_MASK) == 0u ||
+        frm > EMU_IR_FRM_RMM) {
+        return false;
+    }
+    if (rv_ir_vf_more(b, f6, vf, vm, vd, vs2, r1, frm)) {
+        return true;
+    }
+    if (((g_vt >> 3) & 7u) != 2u) {
         return false;
     }
     if (f6 >= 0x18u && f6 <= 0x1Fu) {
@@ -1690,6 +2100,11 @@ static bool rv_ir_vfop_tr(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
     case 0x29u: op = EMU_IR_VF_NMADD; break;
     case 0x2Au: op = EMU_IR_VF_MSUB; break;
     case 0x2Bu: op = EMU_IR_VF_NMSUB; break;
+    case 0x04u: op = EMU_IR_VF_MIN; break;
+    case 0x06u: op = EMU_IR_VF_MAX; break;
+    case 0x08u: op = EMU_IR_VF_SGNJ; break;
+    case 0x09u: op = EMU_IR_VF_SGNJN; break;
+    case 0x0Au: op = EMU_IR_VF_SGNJX; break;
     default: return false;
     }
     if ((!vf && (op == EMU_IR_VF_RSUB || op == EMU_IR_VF_RDIV)) ||
@@ -1700,7 +2115,8 @@ static bool rv_ir_vfop_tr(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
                                            : (int32_t)(g_vt & 7u);
     const uint32_t nlg = (lg > 0) ? (uint32_t)lg : 0u;
     const uint32_t grp = 1u << nlg;
-    const uint8_t aux = EMU_IR_VFOP_AUX(op, frm);
+    const bool rounds = op < EMU_IR_VF_MIN || op > EMU_IR_VF_SGNJX;
+    const uint8_t aux = EMU_IR_VFOP_AUX(op, rounds ? frm : EMU_IR_FRM_RNE);
 
     if (vd % grp != 0u || vs2 % grp != 0u ||
         (!vf && op != EMU_IR_VF_SQRT && r1 % grp != 0u) || (!vm && vd == 0u) ||
@@ -1767,8 +2183,8 @@ static bool rv_ir_vcmp(emu_ir_block_t *b, uint32_t f3, uint32_t f6, bool vm,
  * What OPMVV does with masks: vmandn to vmxnor (funct6 0x18 to 0x1F),
  * vcpop.m and vfirst.m (0x10, by vs1), vid.v and viota.m (0x14, by vs1).
  * Named one by one: the rest of 0x10 and 0x14 -- the scalar moves,
- * vmsbf, vmsif, vmsof -- is the helper's, and so is every form
- * rv_vec.c's opm refuses -- a viota whose vd group holds vs2 among them.
+ * vmsbf, vmsif, vmsof -- is rv_ir_vfn's, and every form rv_vec.c's opm
+ * refuses -- a viota whose vd group holds vs2 among them -- the helper's.
  */
 static bool rv_ir_vmask(emu_ir_block_t *b, uint32_t f6, bool vm, uint32_t vd,
                         uint32_t vs2, uint32_t r1)
@@ -1834,7 +2250,7 @@ static bool rv_ir_vmask(emu_ir_block_t *b, uint32_t f6, bool vm, uint32_t vd,
     return false;
 }
 
-static bool rv_ir_vec(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
+static bool rv_ir_vec_inline(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
 {
     const uint32_t f3 = (insn >> 12) & 7u;
     const uint32_t f6 = insn >> 26;
@@ -1962,6 +2378,84 @@ static bool rv_ir_vec(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
 }
 #endif
 
+#if RV_EXT_ZVE32X
+/* One of OP-V: emitted inline, or a call of its own function. */
+static bool rv_ir_vec(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
+{
+    const uint32_t f3 = (insn >> 12) & 7u;
+
+    if (rv_ir_vec_inline(cpu, b, insn)) {
+        return true;
+    }
+    return !h_vs_off(cpu) && g_vt != RV_IR_VT_UNKNOWN && f3 != 1u && f3 != 5u &&
+           f3 != 7u &&
+           rv_ir_vfn(b, f3, insn >> 26, ((insn >> 25) & 1u) != 0u, (insn >> 7) & 31u,
+                     (insn >> 20) & 31u, (insn >> 15) & 31u);
+}
+
+static bool rv_ir_vec_any(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
+                          uint32_t pc)
+{
+    return ((insn & 0x7Fu) == 0x57u) ? rv_ir_vec(cpu, b, insn)
+                                     : rv_ir_vmem(cpu, b, insn, pc);
+}
+
+/*
+ * A vector instruction in a block that began after its vsetvli: a loop a
+ * compiler set vtype outside of. It is lowered for the vtype the hart
+ * has as this is translated, behind a guard -- vtype still that and
+ * vstart 0, or the block leaves at this instruction, before it -- after
+ * which both are known to the block's end.
+ *
+ * **Never at the block's first instruction**, which goes to the helper:
+ * a block that left at its own start would be entered again there, for
+ * ever. From any later one the dispatcher finds, or makes, a block that
+ * begins here, whose first instruction the helper runs.
+ *
+ * What cannot be lowered even so puts the block back as it was: the
+ * guard with it, and the marks of VS and FS, which are only true of what
+ * was emitted.
+ */
+static bool rv_ir_vec_guess(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
+                            uint32_t pc)
+{
+    const uint32_t mark = b->count;
+    const bool vs_marked = g_vs_marked;
+    const bool vstart0 = g_vstart0;
+#if RV_EXT_F
+    const bool fs_marked = g_fs_marked;
+#endif
+
+    if (g_vt != RV_IR_VT_UNKNOWN || g_vt_guess == RV_IR_VT_UNKNOWN ||
+        pc == b->start_pc || h_vs_off(cpu)) {
+        return false;
+    }
+
+    uint16_t x = emu_ir_get(b, RV_IR_VTYPE);
+    uint16_t y = emu_ir_const(b, g_vt_guess);
+
+    if (!g_vstart0) {
+        x = emu_ir_alu(b, EMU_IR_OR, emu_ir_alu(b, EMU_IR_XOR, x, y),
+                       emu_ir_get(b, RV_IR_VSTART));
+        y = emu_ir_const(b, 0u);
+    }
+    (void)emu_ir_emit(b, EMU_IR_EXIT_IF, EMU_IR_C_NE, x, y, pc, 0u);
+    g_vt = g_vt_guess;
+    g_vstart0 = true;
+    if (rv_ir_vec_any(cpu, b, insn, pc)) {
+        return true;
+    }
+    b->count = mark;
+    g_vt = RV_IR_VT_UNKNOWN;
+    g_vstart0 = vstart0;
+    g_vs_marked = vs_marked;
+#if RV_EXT_F
+    g_fs_marked = fs_marked;
+#endif
+    return false;
+}
+#endif
+
 static bool lower_one(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
                       uint32_t pc, uint32_t len, bool *ends_block,
                       bool *counted)
@@ -1999,8 +2493,7 @@ static bool lower_one(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
      */
     if (op == 0x57u ||
         ((op == 0x07u || op == 0x27u) && rv_vec_is_mem(insn))) {
-        if (op == 0x57u ? rv_ir_vec(cpu, b, insn)
-                        : rv_ir_vmem(cpu, b, insn, pc)) {
+        if (rv_ir_vec_any(cpu, b, insn, pc) || rv_ir_vec_guess(cpu, b, insn, pc)) {
             return true;
         }
         (void)emu_ir_emit(b, EMU_IR_SETPC, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP,
@@ -2009,6 +2502,7 @@ static bool lower_one(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
                           EMU_IR_NO_TEMP, RV_IR_HELPER_VEC, 0u);
         if (op == 0x57u && f3 == 7u) {
             g_vt = RV_IR_VT_UNKNOWN; /* the helper's vset: anything */
+            g_vt_guess = RV_IR_VT_UNKNOWN;
         }
         g_vstart0 = true; /* the helper returned: vstart is 0 */
         return true;
@@ -2992,6 +3486,7 @@ uint32_t rv_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
 #endif
 #if RV_EXT_ZVE32X
     g_vt = RV_IR_VT_UNKNOWN;
+    g_vt_guess = h->vtype; /* vill is RV_IR_VT_UNKNOWN */
     g_vs_marked = false;
     g_vstart0 = false;
 #endif

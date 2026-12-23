@@ -165,6 +165,16 @@ void t2_strb_imm(uint32_t rt, uint32_t rn, uint32_t off)
     t2_emit32((uint16_t)(0xF880u | rn), (uint16_t)((rt << 12) | (off & 0xFFFu)));
 }
 
+/* STRH rt, [rn, #off]: 16 bits for low registers and an even offset to 62. */
+void t2_strh_imm(uint32_t rt, uint32_t rn, uint32_t off)
+{
+    if (rt < 8u && rn < 8u && off <= 62u && (off & 1u) == 0u) {
+        t2_emit16((uint16_t)(0x8000u | ((off >> 1) << 6) | (rn << 3) | rt));
+        return;
+    }
+    t2_emit32((uint16_t)(0xF8A0u | rn), (uint16_t)((rt << 12) | (off & 0xFFFu)));
+}
+
 void t2_str_imm(uint32_t rt, uint32_t rn, uint32_t off)
 {
     if (ldst_short(rt, rn, off, 0x9000u, 0x6000u)) {
@@ -966,11 +976,16 @@ void t2_vstr(uint32_t sd, uint32_t rn, uint32_t off)
               (uint16_t)((VFP_VD(sd) << 12) | 0x0A00u | ((off >> 2) & 0xFFu)));
 }
 
+void t2_vfp1(uint16_t hi, bool b7, uint32_t sd, uint32_t sm)
+{
+    t2_emit32((uint16_t)(hi | (VFP_D(sd) << 6)),
+              (uint16_t)((VFP_VD(sd) << 12) | 0x0A40u | (b7 ? 0x80u : 0u) |
+                         (VFP_D(sm) << 5) | VFP_VD(sm)));
+}
+
 void t2_vsqrt(uint32_t sd, uint32_t sm)
 {
-    t2_emit32((uint16_t)(0xEEB1u | (VFP_D(sd) << 6)),
-              (uint16_t)((VFP_VD(sd) << 12) | 0x0AC0u | (VFP_D(sm) << 5) |
-                         VFP_VD(sm)));
+    t2_vfp1(T2_VSQRT_VNEG, true, sd, sm);
 }
 
 /* VCMP Sd, Sm, or VCMPE (`e`: invalid for a quiet NaN too), into FPSCR. */

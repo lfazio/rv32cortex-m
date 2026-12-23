@@ -75,8 +75,9 @@ kept because every part of it was carried out: the shared runner
   The boot ROM loads the image into AXISRAM2 at `0x34180400`, 511 KiB at
   most, which the firmware's code and its RAM share: the line is
   `EMU_N6_ROM_KIB` (passed to the linker script as `__emu_rom_k`), by
-  what the build holds -- 280 KiB for RV32, 320 with the vector unit, 260
-  without RV32, and 64 more with the network. **The JIT's 128 KB buffer
+  what the build holds -- 280 KiB for RV32, 352 with the vector unit, 260
+  without RV32, and 64 more with the network (44 with both, where ROM and
+  RAM together leave 10 KiB of the 511). **The JIT's 128 KB buffer
   is not in that RAM** (2026-11-28): it is at the top of what was the
   guest's AXISRAM, just below the image (`.jitram`, `__emu_jit_k`), and
   the guest has 1,407 KiB where it had 1,535. With the buffer in

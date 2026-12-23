@@ -751,6 +751,9 @@ static bool ir_diff_ref(emu_cpu_t *cpu, uint32_t *retired,
         case EMU_IR_VFCMP:
         case EMU_IR_VMLOG:
         case EMU_IR_VIOTA:
+        case EMU_IR_VFN:
+        case EMU_IR_XTOV:
+        case EMU_IR_VFRED:
         case EMU_IR_BITOP_SET:
         case EMU_IR_BITOP_CLR:
         case EMU_IR_BITOP_INV:

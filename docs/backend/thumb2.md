@@ -585,6 +585,47 @@ The corpus replay finds the product's sign inverted, a reversed
 subtract and the mask's sense. Underflow is computed as for the scalar
 operations (below).
 
+### What a compiler emits: calls, element 0, and VFP's minimum
+
+The rest GCC's own vector loops use (2026-12-23,
+[frontend/rv32-vector.md](../frontend/rv32-vector.md#what-a-compiler-emits)):
+
+- **`EMU_IR_VFN`** is a call: r0 the vector file, r1 the operation's
+  fields, r2 the scalar, r3 vl, to a C function that knows the operation
+  from its address. The copies are word loops, because the N6's image
+  links the libc whose `memcpy` is a byte a turn. **None of it is MVE on
+  the N6**: GCC makes no vector instruction of these loops at -O2, nor
+  at -O3, which was 4% slower on `vloops` (41.27 to 42.90); it would
+  take intrinsics.
+- **`EMU_IR_VTOX` and `XTOV`**: a load and an extension, a store unless
+  vl is 0.
+- **The minimum and maximum** (`vfp_minmax`): `VMINNM` and `VMAXNM`, which
+  are RISC-V's but for two NaNs. A signalling NaN with a number gives
+  the default NaN where RISC-V gives the number, so the answer is looked
+  at only when it is a NaN: whichever operand is a number is moved in.
+  NV is raised for the signalling one either way. They are FPv5's, which
+  the M7 and the M55 have and the M4 has not: `MVFR2` says
+  (`have_vminnm`), read once. It was the compiler that was asked at
+  first, and GCC defines `__ARM_FEATURE_NUMERIC_MAXMIN` for none of the
+  three: both boards declined the operation, and every check here passed
+  on the helper until two mutants of this function changed nothing.
+  `maxf` was 39.5 ms on the F746 then and is 10.7.
+- **The sign operations**: `VABS` or `VMOV`, then `VNEG` under the sign of
+  the other operand; `vfneg.v` and `vfabs.v`, one instruction.
+- **To an integer** by `VCVTR`, or `VCVT` under RTZ; a NaN's answer, 0 on
+  ARM, is put right after a `VCMP`. From one, `VCVT`.
+- **The reductions** (`lower_vfred`): the elements in order, whatever the
+  instruction asks, which `vfredusum` permits and `vfredosum` requires.
+
+**Checked**: `vecgen`, `vecgen-f` and `vloops` print the host's lines on
+the F746 and the N6; the corpus replay on the F746, 31,266 inputs, none
+different, and with the minimum and maximum really lowered the 633
+inputs that build one, none different; ten mutants, each found by it
+-- a NaN's integer (6 inputs of 2,368), RTZ ignored (1), the sign
+operations (37, 11), element 0 written at vl 0 (10), a mask read from v0
+always (36), a scalar not passed (540), a reduction's mask inverted (8),
+the minimum's two NaN repairs (12 and 8 of 633).
+
 ### Vector loads and stores
 
 `EMU_IR_VMEM`, as on x86-64: vl's bytes against the group's (`CMP`

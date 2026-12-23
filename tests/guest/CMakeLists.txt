@@ -483,6 +483,17 @@ add_guest_image(vecmaskop SOURCES start.S vecmaskop.c
 add_guest_image(vecmaskop-f SOURCES start.S vecmaskop.c
                 FLAGS -march=${RV_GUEST_MARCH}_zve32f)
 
+# The operations compilers reach for, their encodings made at run time
+# (vecgen.c): EMU_IR_VFN's, VTOX and XTOV, and in the -f build the FP
+# minimum, maximum, sign, conversion and reduction operations -- reserved
+# forms among them. One checksum an operation, on each backend and board.
+set(VECGEN_CASES "24" CACHE STRING "vecgen cases of each operation")
+foreach(_v "" "-f")
+    add_guest_image(vecgen${_v} SOURCES start.S vecgen.c
+                    FLAGS -march=${RV_GUEST_MARCH}_zve32$<IF:$<STREQUAL:${_v},-f>,f,x>
+                          -DVECGEN_CASES=${VECGEN_CASES}u)
+endforeach()
+
 # The fixed-point rounding modes on data made of ties (vecround.c): what
 # random words hardly reach, so the JIT's lowerings of rne, rdn and rod
 # get a checksum to agree with -- on the host's two backends, and on the
@@ -514,6 +525,21 @@ add_guest_image(vfbench SOURCES start.S vfbench.c
                 FLAGS -march=${RV_GUEST_MARCH}_zve32f
                       -DVFBENCH_ROUNDS=${VFBENCH_ROUNDS}
                       -DVFBENCH_ONLY=${VFBENCH_ONLY})
+
+# Plain C loops GCC vectorises (vloops.c), and the same source without
+# the vector unit, which is what the first is held to: a line a loop
+# (vloops-check.py). -ffp-contract=off so that the two add and multiply
+# alike; the loops that want a fused multiply-add say fmaf.
+set(VLOOPS_ROUNDS "4" CACHE STRING "vloops rounds of each loop")
+foreach(_v vloops vloops-s)
+    set(_march ${RV_GUEST_MARCH})
+    if(_v STREQUAL "vloops")
+        set(_march ${RV_GUEST_MARCH}_zve32f_zvl128b)
+    endif()
+    add_guest_image(${_v} SOURCES start.S vloops.c
+                    FLAGS -march=${_march} -O3 -ffp-contract=off
+                          -DVLOOPS_ROUNDS=${VLOOPS_ROUNDS})
+endforeach()
 
 # The vector unit's single precision on special values (vecfp.c), for
 # the board, where SoftFloat and the host-float comparisons run on an M7.

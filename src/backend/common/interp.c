@@ -423,12 +423,20 @@ static bool interp_models(const emu_ir_block_t *b, const emu_ir_target_t *t)
         case EMU_IR_VMLOG:
         case EMU_IR_VMSCAN:
         case EMU_IR_VIOTA:
+        case EMU_IR_VTOX:
+        case EMU_IR_XTOV:
             if (t->vreg_offset == NULL) {
+                return false;
+            }
+            break;
+        case EMU_IR_VFN:
+            if (t->vreg_offset == NULL || in->aux >= EMU_IR_VN_COUNT) {
                 return false;
             }
             break;
         case EMU_IR_VFOP:
         case EMU_IR_VFCMP:
+        case EMU_IR_VFRED:
             if (t->vreg_offset == NULL || t->vfop == NULL) {
                 return false;
             }
@@ -445,6 +453,10 @@ static bool interp_models(const emu_ir_block_t *b, const emu_ir_target_t *t)
         case EMU_IR_VMLOG:
         case EMU_IR_VMSCAN:
         case EMU_IR_VIOTA:
+        case EMU_IR_VFN:
+        case EMU_IR_VTOX:
+        case EMU_IR_XTOV:
+        case EMU_IR_VFRED:
             return false; /* not built: EMU_IR_VECTOR */
 #endif
         case EMU_IR_OP_COUNT:
@@ -1118,6 +1130,33 @@ static ir_run_t interp_once(const emu_ir_block_t *b, emu_cpu_t *cpu,
                              EMU_IR_VCMP_SEW(in->aux), EMU_IR_VOP_NREGS(in->imm), bv);
             continue;
         }
+
+        case EMU_IR_VFN:
+            emu_ir_vfn[in->aux]((uint8_t *)cpu + t->vreg_offset(0u), in->imm, a, bv);
+            continue;
+
+        case EMU_IR_VTOX: {
+            const uint32_t sew = EMU_IR_VCMP_SEW(in->aux);
+            uint32_t e = 0u;
+
+            memcpy(&e, (const uint8_t *)cpu + t->vreg_offset(EMU_IR_VOP_VS2(in->imm)),
+                   (size_t)1u << sew);
+            r = (sew == 0u)   ? (uint32_t)(int32_t)(int8_t)e
+                : (sew == 1u) ? (uint32_t)(int32_t)(int16_t)e
+                              : e;
+            break;
+        }
+
+        case EMU_IR_XTOV:
+            if (bv != 0u) {
+                memcpy((uint8_t *)cpu + t->vreg_offset(EMU_IR_VOP_VD(in->imm)), &a,
+                       (size_t)1u << EMU_IR_VCMP_SEW(in->aux));
+            }
+            continue;
+
+        case EMU_IR_VFRED:
+            emu_ir_vfred_call(cpu, t, in->aux, in->imm, bv);
+            continue;
 
         case EMU_IR_VOPM: {
             uint8_t *const base = (uint8_t *)cpu;

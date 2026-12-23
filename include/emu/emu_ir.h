@@ -295,16 +295,42 @@ extern "C" {
 #define EMU_IR_VF_NMADD 12u /* -(b * c) - a */
 #define EMU_IR_VF_MSUB 13u  /* b * c - a */
 #define EMU_IR_VF_NMSUB 14u /* -(b * c) + a */
-#define EMU_IR_VF_COUNT 15u
-#define EMU_IR_VF_IS_FMA(op) ((op) >= EMU_IR_VF_MACC)
+/*
+ * The minimum and maximum IEEE 754-2019 calls minimumNumber: a NaN
+ * loses to a number, a signalling one raises invalid, -0 is below +0.
+ */
+#define EMU_IR_VF_MIN 15u
+#define EMU_IR_VF_MAX 16u
+#define EMU_IR_VF_SGNJ 17u  /* a with b's sign: bits, no flag */
+#define EMU_IR_VF_SGNJN 18u /* a with the opposite of b's */
+#define EMU_IR_VF_SGNJX 19u /* a, its sign XORed with b's */
+/* Conversions of a: out of range or NaN is invalid and saturates. */
+#define EMU_IR_VF_TO_I 20u
+#define EMU_IR_VF_TO_U 21u
+#define EMU_IR_VF_FROM_I 22u
+#define EMU_IR_VF_FROM_U 23u
+#define EMU_IR_VF_COUNT 24u
+#define EMU_IR_VF_IS_FMA(op) ((op) >= EMU_IR_VF_MACC && (op) <= EMU_IR_VF_NMSUB)
+#define EMU_IR_VF_IS_UNARY(op)                                                 \
+    ((op) == EMU_IR_VF_SQRT || (op) >= EMU_IR_VF_TO_I)
 /*
  * And three the target's `vfop` answers for EMU_IR_VFCMP's reference --
  * 1 or 0, the flags as the comparison raises them -- which are not
  * operations of EMU_IR_VFOP.
  */
-#define EMU_IR_VF_FEQ 16u /* a == b, quiet */
-#define EMU_IR_VF_FLT 17u /* a < b, signalling */
-#define EMU_IR_VF_FLE 18u /* a <= b, signalling */
+#define EMU_IR_VF_FEQ 24u /* a == b, quiet */
+#define EMU_IR_VF_FLT 25u /* a < b, signalling */
+#define EMU_IR_VF_FLE 26u /* a <= b, signalling */
+
+/*
+ * EMU_IR_VFRED's: vd[0] = vs1[0] op each active element of vs2 below vl,
+ * in element order. aux EMU_IR_VFOP_AUX(op, rm), and imm EMU_IR_VFOP_IMM's
+ * with vf false.
+ */
+#define EMU_IR_VFR_SUM 0u
+#define EMU_IR_VFR_MIN 1u
+#define EMU_IR_VFR_MAX 2u
+#define EMU_IR_VFR_COUNT 3u
 
 #define EMU_IR_VFOP_AUX(op, rm) ((uint8_t)((op) | ((uint32_t)(rm) << 5)))
 #define EMU_IR_VFOP_OP(aux) ((uint32_t)(aux) & 31u)
@@ -336,8 +362,17 @@ extern "C" {
 #define EMU_IR_VMEM_IMM(vd, glg, eew, store)                                   \
     ((uint32_t)(vd) | ((uint32_t)(glg) << 5) | ((uint32_t)(eew) << 7) |        \
      ((store) ? 0x200u : 0u))
+/* ORed into it, glg 0: a group of 16 >> frac bytes, 2 to 8, which is a
+ * fractional LMUL's -- the rest of its register is left as it was. */
+#define EMU_IR_VMEM_FRAC(frac) ((uint32_t)(frac) << 10)
+/* ORed into it: only the elements whose bit is set in register mreg
+ * move, which for a load vd's group does not hold. */
+#define EMU_IR_VMEM_MASK(mreg) ((1u << 12) | ((uint32_t)(mreg) << 13))
+#define EMU_IR_VMEM_MASKED(imm) (((uint32_t)(imm) & (1u << 12)) != 0u)
+#define EMU_IR_VMEM_MREG(imm) (((uint32_t)(imm) >> 13) & 31u)
 #define EMU_IR_VMEM_VD(imm) ((uint32_t)(imm) & 31u)
-#define EMU_IR_VMEM_BYTES(imm) (16u << (((uint32_t)(imm) >> 5) & 3u))
+#define EMU_IR_VMEM_BYTES(imm)                                                 \
+    ((16u << (((uint32_t)(imm) >> 5) & 3u)) >> (((uint32_t)(imm) >> 10) & 3u))
 #define EMU_IR_VMEM_EEW(imm) (((uint32_t)(imm) >> 7) & 3u) /* log2 bytes */
 #define EMU_IR_VMEM_STORE(imm) (((uint32_t)(imm) & 0x200u) != 0u)
 
@@ -413,7 +448,113 @@ uint32_t emu_ir_vmscan_ref(const uint8_t *vs2, const uint8_t *mask,
 void emu_ir_viota_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *mask,
                       uint32_t sew, uint32_t nregs, uint32_t vl);
 
+/*
+ * EMU_IR_VFN: what the vector unit does that no host here has an
+ * instruction worth emitting for, each a function of its own in C
+ * (emu_ir_vfn.c) called with the decoding done -- against a frontend's
+ * helper, which decodes the instruction every time and asks each element
+ * through one path for every width. aux is which:
+ */
+typedef enum emu_ir_vfn_kind {
+    /* vd[i] = vs2[i] extended from SEW / 2 or / 4, as vs1's field 1 or 2 */
+    EMU_IR_VN_ZEXT,
+    EMU_IR_VN_SEXT,
+    /* vd[i] at 2 * SEW = vs2[i] op vs1[i], both at SEW, extended */
+    EMU_IR_VN_WADDU,
+    EMU_IR_VN_WADD,
+    EMU_IR_VN_WSUBU,
+    EMU_IR_VN_WSUB,
+    /* the same with vs2 at 2 * SEW already */
+    EMU_IR_VN_WADDU_W,
+    EMU_IR_VN_WADD_W,
+    EMU_IR_VN_WSUBU_W,
+    EMU_IR_VN_WSUB_W,
+    EMU_IR_VN_WMULU,
+    EMU_IR_VN_WMULSU, /* vs2 signed */
+    EMU_IR_VN_WMUL,
+    /* the product added to vd[i] at 2 * SEW */
+    EMU_IR_VN_WMACCU,
+    EMU_IR_VN_WMACC,
+    EMU_IR_VN_WMACCUS, /* vs2 signed, the scalar not */
+    EMU_IR_VN_WMACCSU, /* vs1 signed, vs2 not */
+    /* vd[i] at SEW = vs2[i] at 2 * SEW >> vs1[i] or x, modulo 2 * SEW */
+    EMU_IR_VN_NSRL,
+    EMU_IR_VN_NSRA,
+    /* the high half of the product at SEW */
+    EMU_IR_VN_MULHU,
+    EMU_IR_VN_MULHSU, /* vs2 signed */
+    EMU_IR_VN_MULH,
+    /* vd[i] = vs2[i - x] for i >= x; vs2[i + x], 0 past VLMAX */
+    EMU_IR_VN_SLIDEUP,
+    EMU_IR_VN_SLIDEDOWN,
+    /* by one, x in the place left */
+    EMU_IR_VN_SLIDE1UP,
+    EMU_IR_VN_SLIDE1DOWN,
+    /* vd[i] = vs2[vs1[i]] or vs2[x], 0 past VLMAX; the indices at SEW,
+     * or at 16 bits */
+    EMU_IR_VN_GATHER,
+    EMU_IR_VN_GATHER16,
+    /* the elements vs1's bits select, packed from vd[0] */
+    EMU_IR_VN_COMPRESS,
+    /* mask bits before, only, and up to the first set in vs2 */
+    EMU_IR_VN_MSBF,
+    EMU_IR_VN_MSOF,
+    EMU_IR_VN_MSIF,
+    /* 1 << lg whole registers, whatever vl */
+    EMU_IR_VN_MVR,
+    EMU_IR_VN_COUNT
+} emu_ir_vfn_kind_t;
+
+/*
+ * Its imm: EMU_IR_VOPM_IMM's registers, log2 of the element's bytes, the
+ * group's registers and how far below one its LMUL is (VLMAX, which a
+ * slide and a gather ask, is 16 << lg >> sew >> frac), whether the mask
+ * selects the elements, and whether the second operand is the scalar.
+ * vs1's field holds the extension's log2 for EMU_IR_VN_ZEXT and SEXT.
+ */
+#define EMU_IR_VFN_IMM(vd, vs2, vs1, lg, vm, sew, masked, vx, frac)            \
+    (EMU_IR_VOPM_IMM(vd, vs2, vs1, lg, vm) | ((uint32_t)(sew) << 22) |         \
+     ((masked) ? (1u << 24) : 0u) | ((vx) ? (1u << 25) : 0u) |                 \
+     ((uint32_t)(frac) << 26))
+#define EMU_IR_VFN_SEW(imm) (((uint32_t)(imm) >> 22) & 3u)
+#define EMU_IR_VFN_MASKED(imm) (((uint32_t)(imm) & (1u << 24)) != 0u)
+#define EMU_IR_VFN_VX(imm) (((uint32_t)(imm) & (1u << 25)) != 0u)
+#define EMU_IR_VFN_VLMAX(imm)                                                  \
+    (((EMU_IR_VREG_BYTES * EMU_IR_VOP_NREGS(imm)) >> EMU_IR_VFN_SEW(imm)) >>   \
+     (((uint32_t)(imm) >> 26) & 3u))
+
+/*
+ * One, on the 32 vector registers at `v`, x the scalar and vl at most
+ * the group's elements: the meaning, and what both backends call. An
+ * element masked off or at or past vl is left as it was. vd's group may
+ * be vs2's for the forms RISC-V lets run in place -- SLIDEDOWN,
+ * SLIDE1DOWN, and a narrowing one's vd vs2's first registers -- and may
+ * hold a narrower source in its highest registers; otherwise the groups
+ * are disjoint. No group is past the file: GATHER16's indices, two bytes
+ * each whatever SEW, are at most 8 registers.
+ */
+typedef void (*emu_ir_vfn_t)(uint8_t *v, uint32_t imm, uint32_t x, uint32_t vl);
+extern const emu_ir_vfn_t emu_ir_vfn[EMU_IR_VN_COUNT];
+
+/*
+ * The copy of a masked EMU_IR_VMEM, by log2 of the element's bytes: of
+ * the elements in n bytes at s, those whose bit is set in `mask` go to d.
+ * One of the two is RAM, at any alignment.
+ */
+typedef void (*emu_ir_vmem_masked_t)(uint8_t *d, const uint8_t *s, uint32_t n,
+                                     const uint8_t *mask);
+extern const emu_ir_vmem_masked_t emu_ir_vmem_masked[3];
+
 struct emu_ir_target;
+
+/*
+ * EMU_IR_VFRED's meaning, the flags ORed into *flags; and, as
+ * emu_ir_vfop_call, what a backend without instructions for it calls.
+ */
+void emu_ir_vfred_ref(const struct emu_ir_target *t, uint8_t *base, uint8_t aux,
+                      uint32_t imm, uint32_t vl, uint32_t *flags);
+void emu_ir_vfred_call(void *cpu, const struct emu_ir_target *t, uint32_t aux,
+                       uint32_t imm, uint32_t vl);
 
 /*
  * EMU_IR_VFCMP's meaning: as emu_ir_vcmp_ref, on single-precision
@@ -890,8 +1031,9 @@ typedef enum emu_ir_op {
      * where it cannot.
      *
      *   imm  EMU_IR_VMEM_IMM(vd, glg, eew, store): the group's first
-     *        register, log2 of its bytes less 4 (16 to 128), log2 of
-     *        the element's bytes, and the direction
+     *        register, log2 of its bytes less 4 (16 to 128, or 2 to 8
+     *        with EMU_IR_VMEM_FRAC), log2 of the element's bytes, and
+     *        the direction
      *   a    the guest address
      *   b    vl
      *   c    the helper's first argument (the instruction, for RV32)
@@ -900,7 +1042,7 @@ typedef enum emu_ir_op {
      * **When vl's bytes are the whole group and every byte of it lies in
      * the block's RAM window** (b->has_fast; for a store, the store
      * guard clear), the group is copied between that RAM and the
-     * registers. Otherwise -- a shorter vl, an address outside, no
+     * registers -- under a mask, its active elements. Otherwise -- a shorter vl, an address outside, no
      * window -- r = helpers[aux](cpu, c, a, vl), and a non-zero r is a
      * trap, as EMU_IR_HELPER_TRAP's: the block stops there. The two are
      * the same access, so the helper is the meaning; the IR interpreter
@@ -1078,6 +1220,38 @@ typedef enum emu_ir_op {
      * emu_ir_viota_ref is its meaning.
      */
     EMU_IR_VIOTA,
+
+    /*
+     * One of emu_ir_vfn's functions on the vector registers: aux an
+     * emu_ir_vfn_kind_t, imm EMU_IR_VFN_IMM, a the scalar or offset (or
+     * EMU_IR_NO_TEMP), b vl. As EMU_IR_VOP, it reads and writes only the
+     * vector registers, which are contiguous from vreg_offset(0).
+     */
+    EMU_IR_VFN,
+
+    /*
+     * dst = element 0 of a vector register, sign-extended from its
+     * width, whatever vl: RISC-V's vmv.x.s. aux EMU_IR_VCMP_AUX(0, sew,
+     * false, false), imm EMU_IR_VOP_IMM(0, vs2, 0, 0). It writes no vector
+     * register.
+     */
+    EMU_IR_VTOX,
+
+    /*
+     * Element 0 of a vector register = a's low bits, if b (vl) is not 0;
+     * the rest left as it was: vmv.s.x. aux as VTOX's, imm
+     * EMU_IR_VOP_IMM(vd, 0, 0, 0).
+     */
+    EMU_IR_XTOV,
+
+    /*
+     * A reduction of single-precision elements, in order
+     * (EMU_IR_VFR_*): aux EMU_IR_VFOP_AUX(op, rm), imm EMU_IR_VFOP_IMM's,
+     * vd and vs1 single registers, b vl. Nothing is written when vl is
+     * 0; with no element active vd[0] is vs1[0], bit for bit. The flags
+     * accrue as EMU_IR_VFOP's.
+     */
+    EMU_IR_VFRED,
 
     EMU_IR_OP_COUNT
 } emu_ir_op_t;

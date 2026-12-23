@@ -6241,3 +6241,80 @@ mistakes get made rather than what the mistakes were:
   firmware with no input, reached `IR-BOARD-END` with "differ 0", and
   said clean, exit 0. "0 s" was the tell. It refuses an empty corpus
   now.
+- **The list of what to lower next was not what a compiler emits.**
+  `docs/TODO.md` had the vector unit's next operations in an order taken
+  from the opcode map and from kernels written with intrinsics, and said
+  that no compiled guest used any of them. Thirty-nine plain C loops
+  given to GCC at -O3 (`vloops.c`, 2026-12-23) used most of what was
+  left, and called the vector helper 46,284 times under the JIT.
+  Lowering the operations halved that. Of the 23,576 left, 21,000 were
+  not a missing operation at all but a missing form of one: `vadd` and
+  `vle16` and their like, lowered for weeks, in loops whose `vsetvli` GCC
+  had moved outside, or on groups of half a register. Write the program in the
+  language its users write, and count what it calls, before choosing.
+- **`interp` did not move, and the first reading was that it had.** The
+  report of the first round said the interpreter's share was "down to
+  3,928". The binary from before prints 3,928 too: a vector instruction
+  left to the helper is a call from translated code, and counts as
+  translated. What shows it is a count at the helper -- a breakpoint on
+  `rv_hart_vec` with an ignore count, or by instruction.
+- **"Not kept" was a measurement of guests that could not show it.** A
+  guard on vtype had been written, measured on eight guests and removed:
+  helper calls the same, host instructions up by the guard. "Real code
+  does not begin blocks there often enough", the document said. Seven of
+  the eight guests were written by hand, with a `vsetvli` beside every
+  operation. Three of GCC's 39 loops keep it outside, and `mat4`, which is
+  one, went from 209 ms to 29 on the F746 with this round's lowerings,
+  none of which it could have used without the guard. Record what a null result was
+  measured on; it is the first thing to ask of it later.
+- **Two backends that call one function agree.** The new operations are C
+  functions which the interpreter of the IR, x86-64 and Thumb-2 all call,
+  so the differential tests hold the call and not the arithmetic. What
+  holds that is a model written apart (`vfn_mine`, `vf_ref.h`), the same
+  source compiled without vectors, and Spike: `vecgen` writes its own
+  instruction words, prints a line an operation, and `same-as-spike.py`
+  wants Spike's 166 lines.
+- **A comparison of two empty files is equal.** The first comparison with
+  Spike said "interp = Spike" for both guests. Every file it compared had
+  no lines: the shell's hook had emptied them on the way through `sort`.
+  The count, printed above each verdict, was 0. A comparison asserts how
+  much it compared.
+- **Exit 0 was `tail`'s.** `fuzz.sh ... ; tail -3 log` reports `tail`, and
+  a run that had stopped at a buffer overflow was announced as passed.
+  The same day a build of a target that does not exist was hidden by the
+  `grep` after it, and 180 tests passed against the binary from before.
+  Print the status of the thing itself, before anything reads its log.
+- **Every probe ended at the harness's cap, and none said so.** A probe
+  writes `tohost` and loops; the emulator does not watch `tohost`, so
+  `--max-insn` ends every run. One that needed 600,000 instructions read
+  as a five-way disagreement with Spike. The first fix failed any run
+  that reached the cap, which is all of them. What tells a finished probe
+  is that it has parked: `run-probe.py` runs it 1,000 instructions longer
+  and wants the same registers.
+- **The timing build linked, and the row's own did not.** The N6's
+  firmware with `vloops` in it fitted, was measured, and was the figure
+  quoted; with the default guest it was 1,472 bytes past its ROM. Rule
+  and row both existed ("with the row's own guest"). The matrix is run
+  before the figure is believed, not after. It had no row for the N6 with
+  floating-point vectors, or with those and the network, whose ROM and
+  RAM together leave 10 KiB of 511: it has one now.
+- **A sentence about the compiler, written from what it could do.** The
+  backend's page said GCC makes Helium code of the new functions. A count
+  of the vector instructions in the image, taken to put a number in that
+  sentence, was 0 of 3,100, and -O3 made it no more and 4% slower.
+- **Two boards declined an operation and every check passed on the
+  helper.** Thumb-2's float minimum and maximum were gated on
+  `__ARM_FEATURE_NUMERIC_MAXMIN`, which GCC defines for neither the M7
+  nor the M55, both of which have `VMINNM`. `emu_ir_can_lower` said no,
+  the translator kept its helper, the fuzzer's generator drew something
+  else, and 31,266 replayed inputs, a generated guest and 39 loops came
+  back right on both boards. The page describing the lowering was
+  written meanwhile. A mutant of it changed nothing over 2,368 inputs;
+  the first explanation was too few inputs, so it had every one with a
+  minimum in it, 633, and then a guest with signalling NaNs against
+  numbers in every line, and changed nothing in either. It was the
+  second null result, not the first, that asked whether the code ran.
+  The loops' table had said it an hour earlier: `maxf` 1.2 times faster
+  where its neighbours were 3 and 9. Ask the core what it has
+  (`MVFR2`), have the harness name what it leaves out, and read a
+  speed-up that is missing as a lowering that is.

@@ -92,6 +92,7 @@ void t2_ldrb_imm(uint32_t rt, uint32_t rn, uint32_t off);
  * element of the guest's vector registers at a time. */
 void t2_ldrh_imm(uint32_t rt, uint32_t rn, uint32_t off, bool sign);
 void t2_strb_imm(uint32_t rt, uint32_t rn, uint32_t off);
+void t2_strh_imm(uint32_t rt, uint32_t rn, uint32_t off);
 /* TST.W rn, #const, const an encoded modified immediate (t2_expand_imm). */
 void t2_tst_imm(uint32_t rn, uint16_t imm12);
 bool t2_sp_adjust(bool sub, uint32_t bytes);
@@ -273,6 +274,18 @@ void t2_call(const void *fn);
 
 void t2_vmov_core(uint32_t sn, uint32_t rt, bool to_core);
 void t2_vfp3(uint16_t hi, bool sub, uint32_t sd, uint32_t sn, uint32_t sm);
+/*
+ * The two-register group: `b7` picks one of the pair each first halfword
+ * holds -- VABS and VMOV, VSQRT and VNEG, the conversion's direction of
+ * rounding or its signedness.
+ */
+#define T2_VABS_VMOV 0xEEB0u   /* b7 VABS, else VMOV */
+#define T2_VSQRT_VNEG 0xEEB1u  /* b7 VSQRT, else VNEG */
+#define T2_VCVT_S32 0xEEBDu    /* from a float: b7 toward zero, else FPSCR's */
+#define T2_VCVT_U32 0xEEBCu
+#define T2_VCVT_F32 0xEEB8u    /* to a float: b7 signed, else unsigned */
+#define T2_VMAXNM_VMINNM 0xFE80u /* t2_vfp3's `sub` picks VMINNM */
+void t2_vfp1(uint16_t hi, bool b7, uint32_t sd, uint32_t sm);
 void t2_vsqrt(uint32_t sd, uint32_t sm);
 void t2_vcmp(uint32_t sd, uint32_t sm, bool e);
 void t2_vmrs_apsr(void);

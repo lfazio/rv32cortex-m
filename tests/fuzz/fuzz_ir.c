@@ -40,6 +40,7 @@
  * x86-64.
  */
 
+#include "vf_ref.h"
 #include "emu/emu_dtlb.h"
 #include "emu/emu_ir.h"
 #include "emu/emu_jit.h"
@@ -122,6 +123,9 @@ static struct {
     /* the operation refused, by operation: what the corpus builds that
      * this backend does not lower */
     unsigned long long asked_op[EMU_IR_OP_COUNT];
+    /* what the generator left out because the target declines it */
+    uint32_t no_op[EMU_IR_OP_COUNT];
+    uint32_t no_aux[EMU_IR_OP_COUNT];
 } g_st;
 
 static uint32_t fault(fcpu_t *c, uint32_t addr)
@@ -293,7 +297,8 @@ static uint32_t h_trap(emu_cpu_t *cpu, uint32_t a, uint32_t b)
  * EMU_IR_VMEM's helper and its reference: vl elements of the group at
  * vd, a byte at a time through the target's own accessors -- so a device,
  * the image or a fault is whatever a byte load or store there is. c is
- * the layout: vd, the element's bytes in bits 8-15, a store in bit 16.
+ * the layout: vd, the element's bytes in bits 8-15, a store in bit 16,
+ * and in bit 17 whether the register in bits 18-22 selects the elements.
  * A fault stops it where it was, as a frontend's leaves the elements
  * before the one that faulted done.
  */
@@ -311,7 +316,13 @@ static uint32_t h_vmem(emu_cpu_t *cpu, uint32_t c, uint32_t addr, uint32_t vl)
     g_st.helpers++;
     for (uint32_t i = 0; i < vl * eb; i++) {
         uint32_t v = reg[i];
+        const uint32_t e = i / eb;
 
+        if ((c & 0x20000u) != 0u &&
+            ((((const uint8_t *)f->v)[((c >> 18) & 31u) * EMU_IR_VREG_BYTES + e / 8u] >>
+              (e % 8u)) & 1u) == 0u) {
+            continue;
+        }
         if (store) {
             if (f_store(cpu, addr + i, EMU_IR_MEM_AUX(1u, 0u), v) != 0u) {
                 return 1u;
@@ -390,8 +401,9 @@ static void f_fp_flags(emu_cpu_t *cpu, uint32_t flags)
  * and not how the unit rounds, which test_lower_vfop asks of x86-64 and
  * the guests of the board. No flags, as for the scalar operations, but
  * for the compares of floats, whose one flag is exact: invalid for a
- * signalling NaN, and for LT and LE a quiet one (g_fe_exact). The
- * generator asks only for RNE.
+ * signalling NaN, and for LT and LE a quiet one (g_fe_exact) -- and for
+ * what is not arithmetic at all, whose answers and flags are vf_ref.h's.
+ * The generator asks only for RNE, and for RTZ of the conversions.
  */
 static uint32_t f_vfop(uint32_t op, uint32_t a, uint32_t b, uint32_t c,
                        uint32_t rm, uint32_t *flags)
@@ -399,7 +411,9 @@ static uint32_t f_vfop(uint32_t op, uint32_t a, uint32_t b, uint32_t c,
     float x, y, z, r;
     uint32_t u;
 
-    (void)rm;
+    if (vf_ref_more(op, a, b, rm, flags, &u)) {
+        return u; /* from the bits, flags and all */
+    }
     if (op >= EMU_IR_VF_FEQ) { /* EMU_IR_VFCMP's: by sign and magnitude */
         const uint32_t ma = a & 0x7FFFFFFFu, mb = b & 0x7FFFFFFFu;
         const int64_t ka = (a >> 31) ? -(int64_t)ma : (int64_t)ma;
@@ -708,6 +722,22 @@ static uint16_t addr_of(in_t *in, uint32_t *disp)
 }
 
 /*
+ * emu_ir_can_lower for the generator, which draws something else on a no
+ * -- and says so at the end. Unsaid, it left the minimum and maximum out
+ * of 31,266 inputs on the F746, whose backend had asked the compiler for
+ * a macro it does not define, and called the replay clean.
+ */
+static bool can(emu_ir_op_t op, uint8_t aux)
+{
+    if (emu_ir_can_lower(op, aux)) {
+        return true;
+    }
+    g_st.no_op[op]++;
+    g_st.no_aux[op] |= 1u << (aux & 31u);
+    return false;
+}
+
+/*
  * Ask, as a frontend does, before emitting what a backend may lack --
  * and only then. emu_ir_can_lower answers for the operations a frontend
  * asks about; its default is false, so asked about ADD it says no. The
@@ -753,7 +783,7 @@ static bool lowerable(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_SELECT:
         return false;
     default:
-        return emu_ir_can_lower(op, aux);
+        return can(op, aux);
     }
 }
 
@@ -822,12 +852,14 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
      * 252, a single-precision vector operation before, for the vector
      * compares (none of the regressions is one). Likewise 249 to 251,
      * a register write, a reduction and a strided access before, for what
-     * is done with a mask.
+     * is done with a mask; and 246 to 248 for the vector operations that
+     * are calls, and element 0 in and out.
      */
     const uint32_t k8 = byte(in);
     const uint32_t kind = (k8 >= 253u)   ? 23u
                           : (k8 == 252u) ? 24u
                           : (k8 >= 249u) ? 25u
+                          : (k8 >= 246u) ? 26u
                                          : k8 % 23u;
     uint16_t d = EMU_IR_NO_TEMP;
 
@@ -1088,16 +1120,26 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
     case 18: { /* a vector access of a whole group, or of part of one */
         const uint32_t glg = pick(in, 4u);
         const uint32_t eew = pick(in, 3u);
-        const bool store = (byte(in) & 1u) != 0u;
-        const uint32_t bytes = 16u << glg;
+        const uint32_t st = byte(in);
+        const bool store = (st & 1u) != 0u;
+        /* some of one register's a fractional group, 8 to 2 bytes, no
+         * element wider than it: only of those, so that the regressions
+         * build what they did */
+        const uint32_t frac = (glg == 0u && st >= 128u)
+                                  ? 1u + (st >> 1) % ((eew == 2u) ? 2u : 3u)
+                                  : 0u;
+        const uint32_t bytes = (16u << glg) >> frac;
         const uint32_t vd = pick(in, 32u >> glg) << glg;
+        /* and some under a mask, in no register of vd's group */
+        const uint32_t mreg = (vd + 8u + (st >> 4)) % 32u;
+        const bool masked = st < 128u && st >= 64u;
         const uint32_t full = bytes >> eew;
         /* vl mostly the whole group, the inline case; else shorter */
         const uint32_t vl = (byte(in) < 176u) ? full : pick(in, full + 1u);
         const uint32_t sel = byte(in);
         uint16_t a;
 
-        if (!emu_ir_can_lower(EMU_IR_VMEM, 0u)) {
+        if (!can(EMU_IR_VMEM, 0u)) {
             break;
         }
         if (sel < 96u) { /* in RAM, anywhere */
@@ -1110,8 +1152,10 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         }
         emu_ir_vmem(&g_built, (uint8_t)H_VMEM, a, emu_ir_const(&g_built, vl),
                     emu_ir_const(&g_built, vd | ((1u << eew) << 8) |
-                                               (store ? 0x10000u : 0u)),
-                    EMU_IR_VMEM_IMM(vd, glg, eew, store));
+                                               (store ? 0x10000u : 0u) |
+                                               (masked ? 0x20000u | (mreg << 18) : 0u)),
+                    EMU_IR_VMEM_IMM(vd, glg, eew, store) | EMU_IR_VMEM_FRAC(frac) |
+                        (masked ? EMU_IR_VMEM_MASK(mreg) : 0u));
         break;
     }
     case 20: { /* a reduction: vd and vs1 anywhere, vs2's group aligned */
@@ -1127,7 +1171,7 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         const uint32_t lanes = (EMU_IR_VREG_BYTES << lg) >> sew;
         const uint32_t vl = (byte(in) < 64u) ? lanes : pick(in, lanes + 1u);
 
-        if (!emu_ir_can_lower(EMU_IR_VRED, aux)) {
+        if (!can(EMU_IR_VRED, aux)) {
             break;
         }
         (void)E(EMU_IR_VRED, aux, EMU_IR_NO_TEMP, emu_ir_const(&g_built, vl),
@@ -1149,7 +1193,7 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         uint32_t stride = (uint32_t)k_strides[pick(in, sizeof(k_strides) / sizeof(k_strides[0]))];
         uint16_t a;
 
-        if (!emu_ir_can_lower(EMU_IR_VMEMS, 0u)) {
+        if (!can(EMU_IR_VMEMS, 0u)) {
             break;
         }
         if (byte(in) < 32u) {
@@ -1177,7 +1221,10 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
             0x7F800000u, 0xFF800000u, 0x7FC00000u, 0x7F800001u,
             0xFFC12345u, 0x3F7FFFFEu, 0x00800001u, 0x40400000u,
         };
-        const uint32_t op = pick(in, EMU_IR_VF_COUNT);
+        const uint32_t o8 = byte(in);
+        /* the arithmetic as older inputs drew it, and the rest above */
+        const uint32_t op = (o8 < 150u) ? o8 % EMU_IR_VF_MIN
+                                        : EMU_IR_VF_MIN + o8 % (EMU_IR_VF_COUNT - EMU_IR_VF_MIN);
         const uint32_t lg = pick(in, 4u);
         const uint32_t vd = pick(in, 32u >> lg) << lg;
         const uint32_t vs2 = (byte(in) < 64u) ? vd : (pick(in, 32u >> lg) << lg);
@@ -1188,15 +1235,17 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         const bool vf = (byte(in) & 1u) != 0u;
         const uint32_t lanes = (EMU_IR_VREG_BYTES / 4u) << lg;
         const uint32_t vl = (byte(in) < 128u) ? lanes : pick(in, lanes + 1u);
-        const uint8_t aux = EMU_IR_VFOP_AUX(op, EMU_IR_FRM_RNE);
+        /* a conversion to an integer toward zero, half of them: C's cast */
+        const bool rtz = (op == EMU_IR_VF_TO_I || op == EMU_IR_VF_TO_U) && o8 >= 200u;
+        const uint8_t aux = EMU_IR_VFOP_AUX(op, rtz ? EMU_IR_FRM_RTZ : EMU_IR_FRM_RNE);
         const uint8_t mv = EMU_IR_VOP_AUX(EMU_IR_V_MV, 2u, true);
         const uint32_t fill = byte(in);
 
-        if (!emu_ir_can_lower(EMU_IR_VFOP, aux)) {
+        if (!can(EMU_IR_VFOP, aux)) {
             break;
         }
         /* a special value in a source group first, sometimes */
-        if (fill < 128u && emu_ir_can_lower(EMU_IR_VOP, mv)) {
+        if (fill < 128u && can(EMU_IR_VOP, mv)) {
             const uint32_t to = (fill & 2u) ? vs1 : (fill & 1u) ? vs2 : vd;
 
             (void)E(EMU_IR_VOP, mv, emu_ir_const(&g_built, k_special[pick(in, 16u)]),
@@ -1229,7 +1278,7 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         const uint32_t vs1 = pick(in, 32u >> lg) << lg;
         const uint32_t lanes = (EMU_IR_VREG_BYTES << lg) >> sew;
 
-        if (vop != EMU_IR_V_MERGE && !emu_ir_can_lower(EMU_IR_VOP, aux)) {
+        if (vop != EMU_IR_V_MERGE && !can(EMU_IR_VOP, aux)) {
             break; /* a frontend would have kept its helper */
         }
         if (wide && ((vd < vs2 + (1u << lg) && vs2 < vd + (2u << lg)) ||
@@ -1285,18 +1334,18 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         const uint8_t mv = EMU_IR_VOP_AUX(EMU_IR_V_MV, sew, true);
         const uint8_t mvw = EMU_IR_VOP_AUX(EMU_IR_V_MV, sew + 1u, true);
 
-        if (narrow && !vx && (byte(in) & 1u) != 0u && emu_ir_can_lower(EMU_IR_VOP, mv)) {
+        if (narrow && !vx && (byte(in) & 1u) != 0u && can(EMU_IR_VOP, mv)) {
             (void)E(EMU_IR_VOP, mv, emu_ir_const(&g_built, pick(in, 4u)),
                     emu_ir_const(&g_built, lanes), EMU_IR_VOP_IMM(vs1, 0u, 0u, lg), 0u);
         }
         if (narrow && sew < 2u && (byte(in) & 1u) != 0u &&
-            emu_ir_can_lower(EMU_IR_VOP, mvw)) {
+            can(EMU_IR_VOP, mvw)) {
             (void)E(EMU_IR_VOP, mvw, emu_ir_const(&g_built, pick(in, 256u)),
                     emu_ir_const(&g_built, lanes), EMU_IR_VOP_IMM(vs2, 0u, 0u, lg + 1u),
                     0u);
         }
 
-        if (masked && emu_ir_can_lower(EMU_IR_VOPM, maux)) {
+        if (masked && can(EMU_IR_VOPM, maux)) {
             (void)E(EMU_IR_VOPM, maux, sc,
                     emu_ir_const(&g_built, vl),
                     EMU_IR_VOPM_IMM(vd, vs2, vs1, lg, vmr) | rmi, 0u);
@@ -1332,7 +1381,7 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         if (!vx && vd > vs1 && vd < vs1 + (1u << lg)) {
             vd = vs1;
         }
-        if (!emu_ir_can_lower(EMU_IR_VCMP, aux)) {
+        if (!can(EMU_IR_VCMP, aux)) {
             break;
         }
         (void)E(EMU_IR_VCMP, aux, vx ? val(in) : EMU_IR_NO_TEMP,
@@ -1379,16 +1428,16 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
             if (!vf && vd > vs1 && vd < vs1 + grp) {
                 vd = vs1;
             }
-            if (!emu_ir_can_lower(EMU_IR_VFCMP, aux)) {
+            if (!can(EMU_IR_VFCMP, aux)) {
                 break;
             }
-            const bool nans = (all & 3u) == 3u && emu_ir_can_lower(EMU_IR_VOP, mv);
+            const bool nans = (all & 3u) == 3u && can(EMU_IR_VOP, mv);
 
             if (nans) { /* vs2's first register, and no element past it */
                 (void)E(EMU_IR_VOP, mv, emu_ir_const(&g_built, 0x7FC00000u),
                         emu_ir_const(&g_built, 4u), EMU_IR_VOP_IMM(vs2, 0u, 0u, 0u), 0u);
             }
-            if (!vf && (sel & 1u) != 0u && emu_ir_can_lower(EMU_IR_VOP, mvv)) {
+            if (!vf && (sel & 1u) != 0u && can(EMU_IR_VOP, mvv)) {
                 (void)E(EMU_IR_VOP, mvv, none, emu_ir_const(&g_built, 4u * grp - (sel >> 6)),
                         EMU_IR_VOP_IMM(vs1, 0u, vs2, lg), 0u);
             }
@@ -1409,7 +1458,7 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
          * first bit in its first word, always.
          */
         if (what != 2u && (wide || (byte(in) & 1u) != 0u) &&
-            emu_ir_can_lower(EMU_IR_VOP, mv)) {
+            can(EMU_IR_VOP, mv)) {
             const uint32_t imm = EMU_IR_VOP_IMM(vs2, 0u, 0u, 0u);
 
             (void)E(EMU_IR_VOP, mv, emu_ir_const(&g_built, 1u << pick(in, 32u)),
@@ -1420,14 +1469,14 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         if (what == 0u) {
             const uint8_t aux = EMU_IR_VCMP_AUX(pick(in, 8u), sew, false, false);
 
-            if (emu_ir_can_lower(EMU_IR_VMLOG, aux)) {
+            if (can(EMU_IR_VMLOG, aux)) {
                 (void)E(EMU_IR_VMLOG, aux, none, emu_ir_const(&g_built, vl),
                         EMU_IR_VOPM_IMM(vd, vs2, vs1, lg, 0u), 0u);
             }
         } else if (what == 1u) {
             const uint8_t aux = EMU_IR_VCMP_AUX(pick(in, 2u), sew, false, masked);
 
-            if (emu_ir_can_lower(EMU_IR_VMSCAN, aux)) {
+            if (can(EMU_IR_VMSCAN, aux)) {
                 d = E(EMU_IR_VMSCAN, aux, none, emu_ir_const(&g_built, vl),
                       EMU_IR_VOPM_IMM(0u, vs2, 0u, lg, vmr), 0u);
             }
@@ -1439,13 +1488,102 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
             const uint8_t aux = (what == 3u) ? EMU_IR_VCMP_AUX(0u, sew, false, m)
                                              : EMU_IR_VOP_AUX(EMU_IR_V_ID, sew, false);
 
-            if ((what == 3u && (vs2 & ~(grp - 1u)) == gd) || !emu_ir_can_lower(op, aux)) {
+            if ((what == 3u && (vs2 & ~(grp - 1u)) == gd) || !can(op, aux)) {
                 break;
             }
             (void)E(op, aux, none, emu_ir_const(&g_built, vl),
                     EMU_IR_VOPM_IMM(gd, (what == 3u) ? vs2 : 0u, 0u, lg,
                                     (what == 3u || m) ? vmr : 0u), 0u);
         }
+        break;
+    }
+    case 26: { /* the vector unit's calls, element 0, a reduction of floats */
+        const uint32_t what = byte(in);
+        const uint32_t none = EMU_IR_NO_TEMP;
+
+        if (what < 48u) { /* element 0 out, and in */
+            const uint8_t aux = EMU_IR_VCMP_AUX(0u, what % 3u, false, false);
+            const uint32_t reg = pick(in, 32u);
+
+            if ((what & 16u) != 0u) {
+                if (can(EMU_IR_XTOV, aux)) {
+                    const uint16_t x = val(in);
+
+                    (void)E(EMU_IR_XTOV, aux, x, emu_ir_const(&g_built, pick(in, 3u)),
+                            EMU_IR_VOP_IMM(reg, 0u, 0u, 0u), 0u);
+                }
+            } else if (can(EMU_IR_VTOX, aux)) {
+                d = E(EMU_IR_VTOX, aux, none, none, EMU_IR_VOP_IMM(0u, reg, 0u, 0u), 0u);
+            }
+            break;
+        }
+        if (what < 112u) { /* a reduction, a special value in vs2 sometimes */
+            const uint32_t op = what % EMU_IR_VFR_COUNT;
+            const uint32_t lg = pick(in, 4u);
+            const uint32_t vs2 = pick(in, 32u >> lg) << lg;
+            const uint32_t vs1 = pick(in, 32u), vd = pick(in, 32u), vmr = pick(in, 32u);
+            const uint8_t aux = EMU_IR_VFOP_AUX(op, EMU_IR_FRM_RNE);
+            const uint8_t mv = EMU_IR_VOP_AUX(EMU_IR_V_MV, 2u, true);
+            const uint32_t lanes = 4u << lg;
+            const uint32_t vl = (byte(in) < 128u) ? lanes : pick(in, lanes + 1u);
+            static const uint32_t k_fill[8] = {0x7F800001u, 0x7FC00001u, 0x80000000u, 0u,
+                                               0xFF800000u, 0x7F800000u, 0x00000001u,
+                                               0xC2F60000u};
+
+            if (!can(EMU_IR_VFRED, aux)) {
+                break;
+            }
+            /*
+             * vs1 and a register of vs2 to one value apiece: a register
+             * file of random bytes has an order and no NaN, and a minimum
+             * of it says nothing of either.
+             */
+            if ((what & 8u) != 0u && can(EMU_IR_VOP, mv)) {
+                (void)E(EMU_IR_VOP, mv, emu_ir_const(&g_built, k_fill[pick(in, 8u)]),
+                        emu_ir_const(&g_built, 1u), EMU_IR_VOP_IMM(vs1, 0u, 0u, 0u), 0u);
+                (void)E(EMU_IR_VOP, mv, emu_ir_const(&g_built, k_fill[pick(in, 8u)]),
+                        emu_ir_const(&g_built, 1u + pick(in, 4u)),
+                        EMU_IR_VOP_IMM(vs2, 0u, 0u, 0u), 0u);
+            }
+            (void)E(EMU_IR_VFRED, aux, none, emu_ir_const(&g_built, vl),
+                    EMU_IR_VFOP_IMM(vd, vs2, vs1, lg, vmr, (what & 16u) != 0u, false), 0u);
+            break;
+        }
+        /*
+         * A call. The groups are disjoint, which every kind allows and
+         * the contract asks of most, the mask in none that is written:
+         * what the functions compute is test_lower_vfn's and the vector
+         * fuzzer's to say. This one asks for the call -- the arguments,
+         * the temps held across it and the registers it may not touch.
+         */
+        const uint32_t kind = pick(in, EMU_IR_VN_COUNT);
+        const bool wide = kind >= EMU_IR_VN_WADDU && kind <= EMU_IR_VN_WMACCSU;
+        const bool nar = kind == EMU_IR_VN_NSRL || kind == EMU_IR_VN_NSRA;
+        const bool ext = kind == EMU_IR_VN_ZEXT || kind == EMU_IR_VN_SEXT;
+        const uint32_t s3 = byte(in);
+        const uint32_t sew = ext ? 1u + s3 % 2u : (wide || nar) ? s3 % 2u : s3 % 3u;
+        /* no operand past 8 registers: twice SEW's, or 16-bit indices */
+        const uint32_t lg =
+            (s3 >> 2) % ((wide || nar || (kind == EMU_IR_VN_GATHER16 && sew == 0u)) ? 3u : 4u);
+        const uint32_t frac = (lg == 0u && sew < 2u && (s3 & 0x40u) != 0u) ? 1u : 0u;
+        const uint32_t vlmax = ((EMU_IR_VREG_BYTES << lg) >> sew) >> frac;
+        const uint32_t rot = pick(in, 4u);
+        const uint32_t vd = 8u * rot, vs2 = 8u * ((rot + 1u) % 4u);
+        const uint32_t vs1 = ext ? 1u + ((sew == 2u) ? s3 >> 7 : 0u) : 8u * ((rot + 2u) % 4u);
+        const uint32_t vmr = 8u * ((rot + 3u) % 4u) + pick(in, 8u);
+        const uint32_t m8 = byte(in);
+        const uint32_t vl = (m8 < 128u) ? vlmax : pick(in, vlmax + 1u);
+        const uint32_t x8 = byte(in);
+        const uint16_t x = (x8 < 128u) ? emu_ir_const(&g_built, x8 % (vlmax + 2u)) : val(in);
+
+        if (!can(EMU_IR_VFN, (uint8_t)kind)) {
+            break;
+        }
+        (void)E(EMU_IR_VFN, kind, x, emu_ir_const(&g_built, vl),
+                EMU_IR_VFN_IMM(vd, vs2, vs1, lg, vmr, sew,
+                               (m8 & 1u) != 0u && kind != EMU_IR_VN_MVR &&
+                                   kind != EMU_IR_VN_COMPRESS,
+                               (m8 & 2u) != 0u, frac), 0u);
         break;
     }
     case 23: { /* the DSP's: a halfword product, a saturating sum */
@@ -1975,7 +2113,15 @@ static bool fe_exact(const emu_ir_block_t *b)
     for (uint32_t i = 0; i < b->count; i++) {
         const uint8_t op = b->insn[i].op;
 
-        if (op == (uint8_t)EMU_IR_VFOP ||
+        if (op == (uint8_t)EMU_IR_VFOP &&
+            EMU_IR_VFOP_OP(b->insn[i].aux) >= EMU_IR_VF_MIN) {
+            continue; /* vf_ref.h's: exact */
+        }
+        if (op == (uint8_t)EMU_IR_VFRED &&
+            EMU_IR_VFOP_OP(b->insn[i].aux) != EMU_IR_VFR_SUM) {
+            continue;
+        }
+        if (op == (uint8_t)EMU_IR_VFOP || op == (uint8_t)EMU_IR_VFRED ||
             (op >= (uint8_t)EMU_IR_FADD && op <= (uint8_t)EMU_IR_FCLASS &&
              op != (uint8_t)EMU_IR_FSGNJ)) {
             return false;
@@ -2061,6 +2207,14 @@ static void print_stats(void)
         }
         fprintf(stderr, "\n");
     }
+    fprintf(stderr, "fuzz-ir: left out, not this target's (by aux's low five bits):");
+    for (uint32_t op = 0; op < (uint32_t)EMU_IR_OP_COUNT; op++) {
+        if (g_st.no_op[op] != 0u) {
+            fprintf(stderr, " %s %lu/%08lx", op_name((uint8_t)op), (unsigned long)g_st.no_op[op],
+                    (unsigned long)g_st.no_aux[op]);
+        }
+    }
+    fprintf(stderr, "\n");
     fprintf(stderr,
             "fuzz-ir: passes over %u blocks: gets %u puts %u setpcs %u "
             "flags %u dead %u folded %u addr %u identities %u mac %u "

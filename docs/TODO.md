@@ -221,9 +221,16 @@ From the last measurements in [linux.md](linux.md).
 
 - [ ] **The vector unit's SIMD lowering, what is next**
       ([backend/thumb2.md](backend/thumb2.md#the-guests-vector-registers-the-dsp-extension)):
-      the scalar moves (`vmv.x.s`, `vmv.s.x`, `vfmv.f.s`, `vfmv.s.f`),
-      which end every reduction, then `vmsbf`, `vmsif` and `vmsof`, the
-      slides and the gathers, which are the helper's on every backend;
+      what GCC's own vector loops say is slowest against the scalar
+      loop ([what a compiler emits](frontend/rv32-vector.md#what-a-compiler-emits)):
+      the permutations and byte widening as instructions instead of a
+      call (`vrgather`, `vrgatherei16`, `vzext`, `vwaddu.wv`: `deint`,
+      `palette`, `delta`, `fir8` and `gray` are 2 to 2.5 times the
+      scalar loop on the F746; Helium has `VLDRB` gathers and `VMOVL`), then
+      segment loads and stores, `vfncvt.rtz` and `vfwcvt`, and `vluxei`,
+      `vlm.v` and `vsm.v`. Still the helper's on every backend and in no
+      loop here: `vdiv` and `vrem`, `vadc` and `vmadc`, the saturating
+      adds, `vsmul`, `vfclass` and the estimates, fault-only-first;
       on the N6's Helium the masked widening and narrowing forms, which
       keep the DSP path. A loop over an m4 or m8 group's words on Thumb-2
       matters only where the buffer is under 32 KB, which no firmware
@@ -232,13 +239,8 @@ From the last measurements in [linux.md](linux.md).
       685.14 at 8 KB, and of its 62,152 bytes translated the 77
       accesses (`EMU_IR_VMEM`) are 29% and the 38 operations 25%, the
       m4 ones a few of them (2026-12-12) -- the accesses' copies first,
-      if ever. No compiled guest has a compare or a masked operation
-      (vector CoreMark: none), so all of this is worth something to
-      vecbench's and vfbench's own kernels alone until one does:
-      `absdiff` (`-DVECBENCH_ONLY=0x200`), `split` (0x400) and
-      `select` (`-DVFBENCH_ONLY=0x80`). The default vecbench and
-      vector CoreMark contain no unsigned clip; vecbench's `blend`
-      (`-DVECBENCH_ONLY=0x100`) has one, to bytes.
+      if ever. Measure on `vloops`, a compiler's code, and not on the
+      kernels written for an operation.
 - [ ] Implement the Risc-V trace peripheral, and the trace buffer in the
       JIT. The trace peripheral should be able to capture the execution
       of a guest program, including the instructions executed, the value
@@ -270,8 +272,7 @@ From the last measurements in [linux.md](linux.md).
 - [ ] **The vector extension past Zve32f**: Zve64x/f/d, then V and its
       `misa` bit ([frontend/rv32-vector.md](frontend/rv32-vector.md)); the
       UDB and Sail configurations wait for an arch-test pin with vector
-      suites. Under the JIT, Zve32f's min and max, conversions, FP
-      reductions and `vfmv` are still the helper's.
+      suites.
 - [ ] **SM4's affine maps with GFNI**: `gf2p8affineqb` would do each of
       `sm4ed`'s and `sm4ks`'s maps in one instruction
       ([backend/x86_64.md](backend/x86_64.md#aes-ni-and-pclmulqdq)), but
@@ -351,11 +352,11 @@ From the last measurements in [linux.md](linux.md).
       MMU, which is the only part that can be tested with a board. The
       fifth step is to implement the peripherals, which are the only
       parts that can be tested with a board.
-- [ ] Emulate an atari 1040STE, with its 68000 CPU, 68881 FPU, and 8520 CIA chips. The emulator should be able to run TOS and GEM applications, and should support the following features:
+- [ ] Emulate an atari 1040STE, with its 68000 CPU, its MC68901 MFP and two 6850 ACIAs (the 8520 CIA is the Amiga's), and an optional 68881 FPU. The emulator should be able to run TOS and GEM applications, and should support the following features:
   - [ ] Memory mapping: The emulator should map the Atari's memory layout, including RAM, ROM, and I/O registers.
   - [ ] CPU emulation: The emulator should accurately emulate the 68000 CPU, including its instruction set, addressing modes, and exception handling.
   - [ ] FPU emulation: The emulator should accurately emulate the 68881 FPU, including its instruction set and exception handling.
-  - [ ] CIA emulation: The emulator should accurately emulate the 8520 CIA chips, including their timers, interrupts, and I/O ports.
+  - [ ] MFP emulation: The emulator should accurately emulate the MC68901, including its timers, interrupts, and I/O port, and the ACIAs behind it with the keyboard's 6301.
   - [ ] Video emulation: The emulator should accurately emulate the Atari's video hardware, including its display modes, color palette, and raster interrupts.
   - [ ] Sound emulation: The emulator should accurately emulate the Atari's sound hardware, including its audio channels and sound effects.
 

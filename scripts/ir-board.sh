@@ -74,6 +74,7 @@ arm-none-eabi-gcc -mcpu=cortex-m7 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard \
     "$ROOT/tests/ir-board/start.S" "$ROOT/tests/ir-board/corpus.S" \
     "$ROOT/tests/ir-board/main.c" "$ROOT/tests/fuzz/fuzz_ir.c" \
     "$ROOT/src/emu/emu_ir.c" "$ROOT/src/emu/emu_ir_jit.c" "$ROOT/src/emu/emu_ir_kernel.c" \
+    "$ROOT/src/emu/emu_ir_vfn.c" \
     "$ROOT/src/emu/emu_jit.c" "$ROOT/src/emu/emu_crypto.c" \
     "$ROOT/src/emu/emu_lock.c" "$ROOT/src/backend/common/interp.c" \
     "$ROOT/src/backend/thumb2/encode.c" "$ROOT/src/backend/thumb2/ir_lower.c" \
@@ -122,7 +123,7 @@ with open(out, "w") as f:
 lines = text.splitlines()
 summary = [l for l in lines
            if l.startswith(("IR-BOARD-START", "IR-BOARD inputs", "IR-BOARD-END",
-                            "fuzz-ir: passes"))
+                            "fuzz-ir: passes", "fuzz-ir: left out"))
            or (l.startswith("fuzz-ir: ") and l[9:10].isdigit())]
 cases = [l for l in lines
          if l.startswith(("IR-BOARD", "fuzz-ir")) and l not in summary]

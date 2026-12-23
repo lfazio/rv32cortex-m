@@ -795,6 +795,8 @@ add_library(emucore STATIC
     src/emu/emu_jit.c
     src/emu/emu_lock.c
     src/emu/emu_ir.c
+    # Self-guarding on EMU_IR_VECTOR.
+    src/emu/emu_ir_vfn.c
     src/emu/emu_gdb.c
     src/emu/emu_pairstats.c
     # Self-guarding on EMU_JIT_HOT_REG_STATS, as emu_pairstats.c is on

@@ -164,6 +164,21 @@ vfnma.f32 s1, s2, s3
 vfnms.f32 s3, s3, s1
 vsqrt.f32 s1, s3
 vsqrt.f32 s0, s1
+strh.n r0, [r1, #62]
+strh.w r0, [r4, #64]
+strh.w r0, [r12]
+strh.n r7, [r2]
+vabs.f32 s1, s30
+vmov.f32 s2, s7
+vneg.f32 s31, s0
+vcvt.s32.f32 s0, s1
+vcvtr.s32.f32 s3, s4
+vcvt.u32.f32 s5, s6
+vcvtr.u32.f32 s0, s31
+vcvt.f32.s32 s1, s2
+vcvt.f32.u32 s0, s3
+vmaxnm.f32 s0, s1, s2
+vminnm.f32 s31, s2, s3
 vmov      s3, r0
 vmov      r1, s3
 vmov      s0, r12
@@ -576,6 +591,21 @@ int main(void)
     t2_vfp3(T2_VFNMS_VFNMA, false, 3u, 3u, 1u);
     t2_vsqrt(1u, 3u);
     t2_vsqrt(0u, 1u);
+    t2_strh_imm(0u, 1u, 62u);
+    t2_strh_imm(0u, 4u, 64u);
+    t2_strh_imm(0u, 12u, 0u);
+    t2_strh_imm(7u, 2u, 0u);
+    t2_vfp1(T2_VABS_VMOV, true, 1u, 30u);
+    t2_vfp1(T2_VABS_VMOV, false, 2u, 7u);
+    t2_vfp1(T2_VSQRT_VNEG, false, 31u, 0u);
+    t2_vfp1(T2_VCVT_S32, true, 0u, 1u);
+    t2_vfp1(T2_VCVT_S32, false, 3u, 4u);
+    t2_vfp1(T2_VCVT_U32, true, 5u, 6u);
+    t2_vfp1(T2_VCVT_U32, false, 0u, 31u);
+    t2_vfp1(T2_VCVT_F32, true, 1u, 2u);
+    t2_vfp1(T2_VCVT_F32, false, 0u, 3u);
+    t2_vfp3(T2_VMAXNM_VMINNM, false, 0u, 1u, 2u);
+    t2_vfp3(T2_VMAXNM_VMINNM, true, 31u, 2u, 3u);
     t2_vmov_core(3u, 0u, false);
     t2_vmov_core(3u, 1u, true);
     t2_vmov_core(0u, 12u, false);

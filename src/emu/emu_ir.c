@@ -240,6 +240,44 @@ void emu_ir_vfop_call(void *cpu, const emu_ir_target_t *t, uint32_t aux,
     }
 }
 
+void emu_ir_vfred_ref(const emu_ir_target_t *t, uint8_t *base, uint8_t aux,
+                      uint32_t imm, uint32_t vl, uint32_t *flags)
+{
+    static const uint8_t k_op[EMU_IR_VFR_COUNT] = {EMU_IR_VF_ADD, EMU_IR_VF_MIN,
+                                                   EMU_IR_VF_MAX};
+    const uint32_t lanes = EMU_IR_VOP_NREGS(imm) * 4u;
+    const uint8_t *const vs2 = base + t->vreg_offset(EMU_IR_VOP_VS2(imm));
+    const uint8_t *const mk = base + t->vreg_offset(EMU_IR_VOP_MREG(imm));
+    uint32_t acc;
+
+    if (vl == 0u) {
+        return;
+    }
+    memcpy(&acc, base + t->vreg_offset(EMU_IR_VOP_VS1(imm)), 4u);
+    for (uint32_t i = 0; i < vl && i < lanes; i++) {
+        uint32_t e;
+
+        if (EMU_IR_VFOP_MASKED(imm) && ((mk[i >> 3] >> (i & 7u)) & 1u) == 0u) {
+            continue;
+        }
+        memcpy(&e, vs2 + 4u * i, 4u);
+        acc = t->vfop(k_op[EMU_IR_VFOP_OP(aux)], acc, e, 0u, EMU_IR_VFOP_RM(aux),
+                      flags);
+    }
+    memcpy(base + t->vreg_offset(EMU_IR_VOP_VD(imm)), &acc, 4u);
+}
+
+void emu_ir_vfred_call(void *cpu, const emu_ir_target_t *t, uint32_t aux,
+                       uint32_t imm, uint32_t vl)
+{
+    uint32_t fl = 0u;
+
+    emu_ir_vfred_ref(t, (uint8_t *)cpu, (uint8_t)aux, imm, vl, &fl);
+    if (fl != 0u && t->fp_flags != NULL) {
+        t->fp_flags((emu_cpu_t *)cpu, fl);
+    }
+}
+
 /* A little-endian element of w bytes at p. */
 static uint32_t vred_get(const uint8_t *p, uint32_t w)
 {
@@ -695,7 +733,8 @@ const char *emu_ir_op_name(uint8_t op)
         N(EXIT),    N(EXIT_IF),   N(VOP),       N(VOPM),      N(VMEM),
         N(VRED),      N(VMEMS),     N(VFOP),      N(CMP3),      N(KERNEL),
         N(SMUL16),    N(QADD),      N(QSUB),      N(VCMP),      N(VFCMP),
-        N(VMLOG),     N(VMSCAN),    N(VIOTA)};
+        N(VMLOG),     N(VMSCAN),    N(VIOTA),
+        N(VFN),       N(VTOX),      N(XTOV),      N(VFRED)};
 #undef N
     return (op < EMU_IR_OP_COUNT && k[op] != NULL) ? k[op] : "?";
 }
@@ -737,7 +776,10 @@ static bool op_writes(emu_ir_op_t op)
     case EMU_IR_VCMP:
     case EMU_IR_VFCMP:
     case EMU_IR_VMLOG:
-    case EMU_IR_VIOTA: /* EMU_IR_VMSCAN's answer is a temp */
+    case EMU_IR_VIOTA: /* EMU_IR_VMSCAN's and VTOX's answers are temps */
+    case EMU_IR_VFN:
+    case EMU_IR_XTOV:
+    case EMU_IR_VFRED:
         return false;
     default:
         return true;
@@ -3111,6 +3153,10 @@ bool emu_ir_loop_shape(const emu_ir_block_t *b, emu_ir_loop_t *out)
         case EMU_IR_VMLOG:
         case EMU_IR_VMSCAN:
         case EMU_IR_VIOTA:
+        case EMU_IR_VFN:
+        case EMU_IR_VTOX:
+        case EMU_IR_XTOV:
+        case EMU_IR_VFRED:
         case EMU_IR_BITOP_SET:
         case EMU_IR_BITOP_CLR:
         case EMU_IR_BITOP_INV:

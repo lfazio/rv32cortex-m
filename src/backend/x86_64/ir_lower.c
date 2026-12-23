@@ -1523,7 +1523,7 @@ static bool vfop_native(uint8_t aux)
     const uint32_t op = EMU_IR_VFOP_OP(aux);
 
     return (host_simd() & HOST_SIMD_SSE2) != 0u && op < EMU_IR_VF_COUNT &&
-           !EMU_IR_VF_IS_FMA(op) && EMU_IR_VFOP_RM(aux) == EMU_IR_FRM_RNE;
+           op <= EMU_IR_VF_SQRT && EMU_IR_VFOP_RM(aux) == EMU_IR_FRM_RNE;
 }
 
 /*
@@ -1665,6 +1665,14 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_VFOP: /* natively or by emu_ir_vfop_call */
         return EMU_IR_VFOP_OP(aux) < EMU_IR_VF_COUNT &&
                EMU_IR_VFOP_RM(aux) <= EMU_IR_FRM_RMM;
+    case EMU_IR_VFRED: /* emu_ir_vfred_call */
+        return EMU_IR_VFOP_OP(aux) < EMU_IR_VFR_COUNT &&
+               EMU_IR_VFOP_RM(aux) <= EMU_IR_FRM_RMM;
+    case EMU_IR_VFN: /* a call */
+        return aux < EMU_IR_VN_COUNT;
+    case EMU_IR_VTOX:
+    case EMU_IR_XTOV:
+        return EMU_IR_VCMP_SEW(aux) <= 2u;
 #else
     case EMU_IR_VOP:
     case EMU_IR_VOPM:
@@ -1677,6 +1685,10 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_VMLOG:
     case EMU_IR_VMSCAN:
     case EMU_IR_VIOTA:
+    case EMU_IR_VFN:
+    case EMU_IR_VTOX:
+    case EMU_IR_XTOV:
+    case EMU_IR_VFRED:
         return false;
 #endif
     /*
@@ -2672,6 +2684,7 @@ static void lower_vmem(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     const uint32_t eew = EMU_IR_VMEM_EEW(in->imm);
     const bool store = EMU_IR_VMEM_STORE(in->imm);
     const uint32_t vd = EMU_IR_VMEM_VD(in->imm);
+    const bool masked = EMU_IR_VMEM_MASKED(in->imm);
     uint8_t *slow[7];
     uint32_t ns = 0u;
     uint8_t *done = NULL;
@@ -2682,39 +2695,63 @@ static void lower_vmem(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         if (eew != 0u) {
             x86_shift_imm(T2, X86_SHL, eew);
         }
-        x86_alu_imm32(7u, T2, bytes); /* cmp: the whole group? */
-        uint8_t *const part = x86_jcc32(X86_CC_NE);
+        /*
+         * Under a mask there is no whole group to copy: every length is
+         * the out-of-line path below, its call another function's.
+         */
+        uint8_t *part = NULL;
 
-        ld_operand(T1, in->a);
-        x86_mov_rr(T2, T1);
-        x86_alu_imm32(5u, T2, g_fast.base); /* sub: the offset */
-        x86_alu_imm32(7u, T2, g_fast.size - bytes);
-        slow[ns++] = x86_jcc32(X86_CC_A);
-        if (store && g_fast.store_guard_offset != EMU_IR_NO_GUARD) {
-            x86_cmp8_cpu_imm(g_fast.store_guard_offset, 0u);
-            slow[ns++] = x86_jcc32(X86_CC_NE);
-        }
-        x86_mov_imm64(T0, (uint64_t)(uintptr_t)g_fast.host);
-        x86_add64_rr(T0, T2);
-        for (uint32_t r = 0; r < bytes / EMU_IR_VREG_BYTES; r++) {
-            const uint32_t off = t->vreg_offset(vd + r);
+        if (!masked) {
+            x86_alu_imm32(7u, T2, bytes); /* cmp: the whole group? */
+            part = x86_jcc32(X86_CC_NE);
 
-            if (store) {
-                x86_movdqu_ld_cpu(X86_XMM0, off);
-                x86_movdqu_store(T0, (uint8_t)(16u * r), X86_XMM0);
-            } else {
-                x86_movdqu_load(X86_XMM0, T0, (uint8_t)(16u * r));
-                x86_movdqu_st_cpu(off, X86_XMM0);
+            ld_operand(T1, in->a);
+            x86_mov_rr(T2, T1);
+            x86_alu_imm32(5u, T2, g_fast.base); /* sub: the offset */
+            x86_alu_imm32(7u, T2, g_fast.size - bytes);
+            slow[ns++] = x86_jcc32(X86_CC_A);
+            if (store && g_fast.store_guard_offset != EMU_IR_NO_GUARD) {
+                x86_cmp8_cpu_imm(g_fast.store_guard_offset, 0u);
+                slow[ns++] = x86_jcc32(X86_CC_NE);
             }
+            x86_mov_imm64(T0, (uint64_t)(uintptr_t)g_fast.host);
+            x86_add64_rr(T0, T2);
+            /* A fractional group, 2 to 8 bytes: by the word, or a halfword. */
+            for (uint32_t k = 0; bytes < EMU_IR_VREG_BYTES && k < bytes; k += 4u) {
+                const uint32_t sz = (bytes == 2u) ? 2u : 4u;
+
+                x86_mov_imm32(X86_EDI, k);
+                x86_mov_imm32(X86_ESI, t->vreg_offset(vd) + k);
+                if (store) {
+                    (void)x86_ld_idx(X86_R8, X86_CPU, X86_ESI, sz, false);
+                    (void)x86_st_idx(X86_R8, T0, X86_EDI, sz);
+                } else {
+                    (void)x86_ld_idx(X86_R8, T0, X86_EDI, sz, false);
+                    (void)x86_st_idx(X86_R8, X86_CPU, X86_ESI, sz);
+                }
+            }
+            for (uint32_t r = 0; r < bytes / EMU_IR_VREG_BYTES; r++) {
+                const uint32_t off = t->vreg_offset(vd + r);
+
+                if (store) {
+                    x86_movdqu_ld_cpu(X86_XMM0, off);
+                    x86_movdqu_store(T0, (uint8_t)(16u * r), X86_XMM0);
+                } else {
+                    x86_movdqu_load(X86_XMM0, T0, (uint8_t)(16u * r));
+                    x86_movdqu_st_cpu(off, X86_XMM0);
+                }
+            }
+            done = x86_jmp32();
         }
-        done = x86_jmp32();
 
         /*
          * Part of the group, if vl is not 0 and its bytes lie in the
          * window: memcpy, out of line. edx is vl's bytes here, and
          * memcpy's third argument already.
          */
-        x86_patch_rel32(part, emu_jit_here());
+        if (part != NULL) {
+            x86_patch_rel32(part, emu_jit_here());
+        }
         x86_alu_rr(X86_TEST, T2, T2);
         slow[ns++] = x86_jcc32(X86_CC_E); /* vl 0: the helper's */
         ld_operand(T1, in->a);
@@ -2738,7 +2775,12 @@ static void lower_vmem(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             x86_add64_rr(ram, T1);
             x86_mov_imm64(reg, t->vreg_offset(vd));
             x86_add64_rr(reg, X86_CPU);
-            x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)memcpy);
+            if (masked) { /* and rcx the mask */
+                x86_mov_imm64(X86_ECX, t->vreg_offset(EMU_IR_VMEM_MREG(in->imm)));
+                x86_add64_rr(X86_ECX, X86_CPU);
+            }
+            x86_mov_imm64(X86_EAX, masked ? (uint64_t)(uintptr_t)emu_ir_vmem_masked[eew]
+                                          : (uint64_t)(uintptr_t)memcpy);
             x86_call_rax();
         }
         done_part = x86_jmp32();
@@ -2758,6 +2800,8 @@ static void lower_vmem(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     note_exit(x86_jcc32(X86_CC_NE));
     if (done != NULL) {
         x86_patch_rel32(done, emu_jit_here());
+    }
+    if (done_part != NULL) {
         x86_patch_rel32(done_part, emu_jit_here());
     }
 }
@@ -3343,6 +3387,79 @@ static void lower_vmems(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     for (uint32_t i = 0; i < nd; i++) {
         x86_patch_rel32(done[i], emu_jit_here());
     }
+}
+
+/* EMU_IR_VFN: emu_ir_vfn[aux](vfile, imm, scalar, vl). */
+static void lower_vfn(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t base = t->vreg_offset(0u);
+
+    if (in->a != EMU_IR_NO_TEMP) {
+        ld_operand(T0, in->a);
+        x86_mov_rr(X86_EDX, T0);
+    }
+    ld_operand(T0, in->b);
+    x86_mov_rr(X86_ECX, T0);
+    x86_mov_imm32(X86_ESI, in->imm);
+    emu_jit_emit8(0x48);
+    emu_jit_emit8(0x8D);
+    emu_jit_emit8(0xBB); /* lea rdi, [rbx + base] */
+    emu_jit_emit32(base);
+    x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)emu_ir_vfn[in->aux]);
+    x86_call_rax();
+}
+
+/* EMU_IR_VTOX: element 0 loaded, its sign with it. */
+static void lower_vtox(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t sew = EMU_IR_VCMP_SEW(in->aux);
+
+    x86_ld_cpu(T0, t->vreg_offset(EMU_IR_VOP_VS2(in->imm)));
+    if (sew == 0u) {
+        x86_movsx8(T0, T0);
+    } else if (sew == 1u) {
+        x86_movsx16(T0, T0);
+    }
+    st_slot(T0, in->dst);
+}
+
+/* EMU_IR_XTOV: element 0 replaced in its word, unless vl is 0. */
+static void lower_xtov(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t sew = EMU_IR_VCMP_SEW(in->aux);
+    const uint32_t off = t->vreg_offset(EMU_IR_VOP_VD(in->imm));
+
+    ld_operand(T0, in->a);
+    ld_operand(T1, in->b);
+    x86_alu_rr(X86_TEST, T1, T1);
+
+    uint8_t *const none = x86_jcc32(X86_CC_E);
+
+    if (sew != 2u) {
+        const uint32_t keep = (sew == 0u) ? 0xFFFFFF00u : 0xFFFF0000u;
+
+        x86_ld_cpu(T1, off);
+        x86_alu_imm32(X86_X_AND, T1, keep);
+        x86_alu_imm32(X86_X_AND, T0, ~keep);
+        x86_alu_rr(X86_OR, T0, T1);
+    }
+    x86_st_cpu(T0, off);
+    x86_patch_rel32(none, emu_jit_here());
+}
+
+/* EMU_IR_VFRED: emu_ir_vfred_call(cpu, t, aux, imm, vl). */
+static void lower_vfred(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    ld_operand(T0, in->b);
+    x86_mov_rr(X86_R8, T0);
+    x86_mov_imm32(X86_ECX, in->imm);
+    x86_mov_imm32(X86_EDX, in->aux);
+    x86_mov_imm64(X86_ESI, (uint64_t)(uintptr_t)t);
+    emu_jit_emit8(0x48);
+    emu_jit_emit8(0x89);
+    emu_jit_emit8(0xDF); /* mov rdi, rbx */
+    x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)emu_ir_vfred_call);
+    x86_call_rax();
 }
 
 /* Four lanes of 1.0f, and of the canonical NaN. */
@@ -4631,6 +4748,34 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         }
         lower_vfop(in, t);
         break;
+
+    case EMU_IR_VFRED:
+        if (!emu_ir_can_lower(EMU_IR_VFRED, in->aux) || t->vreg_offset == NULL ||
+            t->vfop == NULL) {
+            return false;
+        }
+        lower_vfred(in, t);
+        break;
+
+    case EMU_IR_VFN: /* the file's registers one after another */
+        if (!emu_ir_can_lower(EMU_IR_VFN, in->aux) || t->vreg_offset == NULL ||
+            t->vreg_offset(31u) != t->vreg_offset(0u) + 31u * EMU_IR_VREG_BYTES) {
+            return false;
+        }
+        lower_vfn(in, t);
+        break;
+
+    case EMU_IR_VTOX:
+    case EMU_IR_XTOV:
+        if (!emu_ir_can_lower((emu_ir_op_t)in->op, in->aux) || t->vreg_offset == NULL) {
+            return false;
+        }
+        if (in->op == (uint8_t)EMU_IR_VTOX) {
+            lower_vtox(in, t);
+        } else {
+            lower_xtov(in, t);
+        }
+        break;
 #endif
 
     /*
@@ -4777,7 +4922,8 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
         if ((b->insn[i].op >= (uint8_t)EMU_IR_FADD &&
              b->insn[i].op <= (uint8_t)EMU_IR_FCLASS) ||
             b->insn[i].op == (uint8_t)EMU_IR_VFOP ||
-            b->insn[i].op == (uint8_t)EMU_IR_VFCMP) {
+            b->insn[i].op == (uint8_t)EMU_IR_VFCMP ||
+            b->insn[i].op == (uint8_t)EMU_IR_VFRED) {
             g_has_fp = true;
         }
     }

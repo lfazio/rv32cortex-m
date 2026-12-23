@@ -312,14 +312,22 @@ endif()
 # network build is 298.5 KiB of code and 112 KiB of RAM, which with the
 # buffer here had been 549,096 bytes against 511 KiB.
 #
+# The vector unit's was 320 until 2026-12-23, when the rest of its
+# lowerings put the build with the default guest 1,472 bytes over: 321
+# KiB of code, 329 with Zve32f, 82 of RAM. With the network as well, 390
+# and 111, 10 to spare in the whole 511: hence 44 more and not 64
+# (build-matrix's n6-zve32f-net).
+#
 if(RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32)
-    set(_n6_rom_kib 320)
+    set(_n6_rom_kib 352)
 elseif(EMU_GUEST_ARCH_RV32)
     set(_n6_rom_kib 280)
 else()
     set(_n6_rom_kib 260)
 endif()
-if(EMU_NET)
+if(EMU_NET AND RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32)
+    math(EXPR _n6_rom_kib "${_n6_rom_kib} + 44")
+elseif(EMU_NET)
     math(EXPR _n6_rom_kib "${_n6_rom_kib} + 64")
 endif()
 set(EMU_N6_ROM_KIB "${_n6_rom_kib}" CACHE STRING

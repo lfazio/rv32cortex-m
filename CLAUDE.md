@@ -87,6 +87,8 @@ What belongs here is only what the recipes do not say:
 ./scripts/check-console-width.py # every console format fits its buffer
 ./scripts/run-probe.py PROBE.S  # emulator vs Sail and Spike, for what no
                                 # suite covers; scripts/fetch-spike.sh first
+tests/guest/same-as-spike.py EMU BIN ELF END ISA  # a guest's printed
+                                # lines, both backends against Spike's
 ./scripts/gdb-check.sh BUILD    # a real gdb against each frontend's stub
 ./scripts/callgrind-ab.sh OLD NEW [ROW...]  # host instructions, two runners;
                                 # exact, so one run a side; both built
@@ -204,8 +206,12 @@ Each has cost more than one session, and every one recurred.
   of its own (riscv-tests reported 77/77 while 64 of them looped in their
   own handler) -- and so is a capped reference: run-probe.py stopped Sail
   at 5,000 instructions of a 10,000 loop, and the sums read as a
-  three-way disagreement. An empty corpus is the same: `ir-board.sh`
-  called 0 inputs "clean" after a `cp *` too long to run.
+  three-way disagreement; a probe ends by parking, so it is run 1,000
+  instructions longer and must have the same registers. An empty corpus is the same: `ir-board.sh`
+  called 0 inputs "clean" after a `cp *` too long to run -- and so are
+  two empty files compared, "the same as Spike". Print how much was
+  compared, and the status of the run itself: `fuzz.sh; tail` exits as
+  `tail` does, over an AddressSanitizer report.
 - **A harness narrower than the value passes against the bug.**
   `CHECK_EQ` casts to `uint32_t`; doubles compared their low halves.
   `CHECK_EQ64` exists. A checksum of rotate-and-XOR is linear: a uniform
@@ -318,6 +324,12 @@ Each has cost more than one session, and every one recurred.
   through the admission in front of it: Helium's byte clips, "lowered"
   since faf9079, never ran -- `emu_ir_can_lower` answers per operation,
   not per rounding mode, and no path had the byte clip at all four.
+- **A target that says no is tested by nobody**: Thumb-2's `VMINNM` was
+  gated on a macro GCC defines for no M-profile core, so both boards
+  declined it and 31,266 inputs, two guests and Spike's lines agreed --
+  the helper's work. Ask the core (`MVFR2`, `have_vminnm`), read
+  fuzz-ir's "left out" line, and take a mutant that changes nothing
+  twice for code that does not run.
 - **A promise one backend keeps by construction is untested where only
   it runs**: x86-64's SETF writes the flag word's four bits alone, so
   once Thumb-2 left Q and GE beside them, a pack trusting the word clean
@@ -336,6 +348,10 @@ Each has cost more than one session, and every one recurred.
   and ARMv7-M's JIT, given its program in RAM, ran a block's own
   rewritten instructions stale at once. A UBSan report in
   the interpreter is a finding even when both backends agree.
+- **Two backends that call one C function agree whatever it does**: the
+  vector functions (`emu_ir_vfn.c`) are held by a model written apart, by
+  the same loops compiled without vectors, and by Spike running the same
+  image (`same-as-spike.py`, `vecgen`).
 - **A reference that declines what it does not model checks only what
   is left -- and modelling more tests the checker.** `emu_ir_interp`
   had no ADDI or multiply, so `EMU_JIT_DIFF` checked almost no real
@@ -416,6 +432,13 @@ Each has cost more than one session, and every one recurred.
   an epoch is a wrap short after 19.9 s; `emu_cycles.h` accumulates
   wrap-correct deltas. A sweep taken with a broken instrument points the
   wrong way, not just at wrong numbers.
+- **Ask a compiler what it emits before choosing what to lower.** 39 C
+  loops through GCC (`vloops.c`) called the vector helper 46,284 times
+  under the JIT, and 21,000 of those were for a form of something already
+  lowered -- in a loop whose `vsetvli` GCC had put outside, or on half a
+  register. And a "not kept" is about
+  the guests it was measured on: the guard that lowers them had been
+  removed after eight guests, seven written by hand.
 - **Profile before choosing what to optimise, and ask which instruction,
   not which class** -- at the size the figure was taken at: vector
   CoreMark's helper read idle at 2 iterations and was its whole 4.3% gap
@@ -440,7 +463,7 @@ Each has cost more than one session, and every one recurred.
 - **Check the instrument can represent the difference.** The
   disassembler had no FP (reported 0 of a 60% share); the pair histogram
   read one funct7 bit; `xlat`/`interp` cannot tell a helper call from a
-  lowering; a histogram's x0 bucket was a quarter of its counts; and
+  lowering (count at the helper: a breakpoint on `rv_hart_vec`); a histogram's x0 bucket was a quarter of its counts; and
   fuzz-ir's dump printed the new DSP operations as `?`, so a count of
   them in its corpus read 0 (`test_every_op_is_named`).
 - **Read a JIT run's `interp` line before its figure.** G4MH CoreMark
@@ -530,7 +553,8 @@ Each has cost more than one session, and every one recurred.
   bytes past its ROM, with no vector unit there to use it
   (`EMU_IR_VECTOR`). And with the row's own guest: the N6 ran Dhrystone
   for the kernels' figure while its default build, carrying isatest, sat
-  13.5 KB past its ROM. And a row that links may not start: from
+  13.5 KB past its ROM -- and again, 1,472 bytes, under a vector figure
+  taken with a smaller guest. And a row that links may not start: from
   1ed5be1 the N6 started no RV32 guest -- its region table two short,
   hidden by the two RV32 left spare until E-Trace took them -- through
   every matrix run, until a board run was made there for something else

@@ -121,9 +121,9 @@ unit-stride, strided, segment, mask and whole-register accesses whose
 bytes all lie in one RAM region, with no PMP, no translation and no
 trigger armed -- where nothing can refuse an element, so the semantics
 left are which bytes move. One `memcpy` where the elements are
-contiguous and all active, an element at a time where not; indexed
-accesses keep the per-element path, whose extent would need a pass over
-the indices. Anything else -- PMP on, a range past RAM's end -- goes an
+contiguous and all active, an element at a time where not. An indexed
+access asks once too, its extent a pass over the active indices
+(`vmem_indexed`). Anything else -- PMP on, a range past RAM's end -- goes an
 element at a time through `rv_hart_load` and `rv_hart_store`, which say
 what refused and where. A store breaks an LR reservation on any word of
 its range. **Elements are one host load each** on a little-endian host,
@@ -205,7 +205,7 @@ seven logicals (`EMU_IR_VMLOG`), `vcpop.m` and `vfirst.m`
 single-precision compares `vmfeq` to `vmfge` (`EMU_IR_VFCMP`), each
 under v0 where the instruction may be. `rv_ir_vmask` names them one by
 one; `vmsbf`, `vmsif`, `vmsof` and the scalar moves of the same opcode
-stay the helper's. A float compare raises invalid for a signalling NaN
+came with [the rest a compiler emits](#what-a-compiler-emits). A float compare raises invalid for a signalling NaN
 and, but for `vmfeq` and `vmfne`, a quiet one -- from an active element
 alone. `tests/guest/vecmaskop.c` runs them all, at vl 0, 1 and either
 side of a register's and the group's end, with one bit walked through
@@ -267,16 +267,18 @@ the F746 and 308.17 to 31.14 on the N6, where the clip had been the
 helper's.
 
 **Unit-stride loads and stores are inline too** (`rv_ir_vmem`): an
-unmasked access of one field, in a block that knows vtype and has the
+access of one field, in a block that knows vtype and has the
 RAM window, becomes `EMU_IR_VMEM`. Where vl's bytes fill the group --
-VLMAX elements of EEW, 16 to 128 bytes -- and the whole group lies in
+VLMAX elements of EEW, 2 to 128 bytes -- and the whole group lies in
 the window, the backend copies it between RAM and the registers; where
 vl is short of the group but not 0 -- the last trip of a strip-mined
 loop -- and its bytes lie in the window, it calls `memcpy` for vl's
 bytes; anything else -- vl 0, an address
 outside, a store while an LR reservation is outstanding -- calls the
-vector helper, which faults as the interpreter does. A fractional EMUL
-and a build that traps misaligned elements keep the helper. vecbench
+vector helper, which faults as the interpreter does. Under a mask every
+length is a call, of a loop over the active elements
+(`emu_ir_vmem_masked`). A build that traps misaligned elements keeps
+the helper. vecbench
 under the JIT on the host: 59.0M host instructions to 39.6M.
 
 vecbench under the JIT, one binary, callgrind: the helper alone
@@ -371,10 +373,10 @@ row, the host's:
 `vecfp` -- every operation on special values under each mode -- prints
 the host's checksum on the F746 under the JIT too.
 
-**A vector instruction is lowered only in a block that set vtype.**
-A block knows vtype from an inline `vsetvli` or `vsetivli` before the
-instruction; one that begins after them sends every vector instruction
-to the helper. `fpedge-v` met it twice: a case run once, after the
+**A block knows vtype from an inline `vsetvli` or `vsetivli`** before
+the instruction; one that begins after them sent every vector
+instruction to the helper until [the guard](#what-a-compiler-emits),
+and its first still goes there. `fpedge-v` met it twice: a case run once, after the
 code buffer had compacted, waited for the hot threshold and was
 interpreted; and a case whose `vsetivli` followed a CSR write -- which
 the translator declines -- was interpreted with it, the declined pc's
@@ -383,15 +385,13 @@ operation began without it. Both printed RISC-V's flags on the board,
 which read as a lowering without the deviation until the helper's calls
 were counted.
 
-**A guard for vtype, measured and not kept** (2026-11-18). A guard at a
-block's first vector instruction -- vtype read and compared with the
-translation's, a side exit where they differ -- would let a block that
-begins after its `vsetvli` (a declined CSR write's batch, a `vsetvli`
-a compiler hoisted out of the loop) lower its vector instructions. With
-it written, the vector helper's calls under the JIT on coremark-v,
+**The guard was first measured and not kept** (2026-11-18): with it
+written, the vector helper's calls under the JIT on coremark-v,
 vecbench, vfbench, vecops, vecfp, vecmask, vecround and fpedge-v were
 the same but for vecfp's 70 to 64, and host instructions rose by the
-guard's cost. Real code does not begin blocks there often enough.
+guard's cost. "Real code does not begin blocks there often enough", this
+file said, of eight guests of which one is a compiler's. Of the 39 loops
+GCC vectorised, three have their `vsetvli` outside the loop.
 
 **On the N6, Helium** (MVE, the M55's 128-bit unit) lowers the unmasked
 single-width operations and the whole-group copies 16 bytes an
@@ -405,6 +405,66 @@ shifts and clips, vxsat folded after each case -- at every width, at
 m1, m2 and m8 and vl's edges, under each vxrm, ten times a case so that
 a board's JIT translates it; the host's checksum, `8257058f`, is the
 N6's and the F746's under the JIT.
+
+### What a compiler emits
+
+Everything above was chosen from kernels written with intrinsics, which
+hold the operations their author thought of. `tests/guest/vloops.c`
+(2026-12-23) is 39 plain C loops -- pixels, samples, matrices, searches,
+reversals, conversions -- that GCC vectorises itself at -O3, and under
+the JIT they called the vector helper **46,284 times** for four rounds.
+It was not what the list had next: `vrgather` and `vrgatherei16` for
+whatever is reversed or permuted, `vmv.x.s` and `vmv.s.x` around every
+reduction, `vsext` and `vzext`, `vwadd.wv`, `vmv<n>r.v`, `vfredosum`,
+`vfmin`, the conversions. Lowering those left 23,576, nearly all of
+them instructions already lowered: in loops whose `vsetvli` GCC had put
+outside, on loads of half a register or less, and on the masked form of
+something lowered plain.
+
+- **A C function each** (`EMU_IR_VFN`, `emu_ir_vfn.c`), called with the
+  register file, the operation's fields, the scalar and vl: the
+  extensions, the widening and high-half arithmetic, the narrowing
+  shifts where no instruction does it, slides, gathers, `vcompress`,
+  `vmsbf` and its two siblings, `vmv<n>r.v`. It is the helper's work
+  without the helper's decoding: which operation, width, group and
+  overlap were settled when the block was translated. The IR's own
+  reference, and both backends', so what holds it to the architecture is
+  `vecgen` and Spike (below).
+- **Inline**: element 0 in and out (`EMU_IR_VTOX`, `EMU_IR_XTOV`), the
+  single-precision minimum, maximum, sign operations and conversions
+  (`EMU_IR_VFOP`'s MIN to FROM_U) and reductions (`EMU_IR_VFRED`) --
+  a call on x86-64, VFP on Thumb-2.
+- **Fractional groups and masks in `EMU_IR_VMEM`.**
+- **A guard for vtype** (`rv_ir_vec_guess`), where the block does not
+  know it: vtype still what it was at translation and vstart 0, or the
+  block leaves at that instruction. Never at the block's first: left at
+  its own start, a block would be entered there again for ever. Where
+  the instruction cannot be lowered even so, the guard is taken back
+  with it. *This was measured and not kept on 2026-11-18*, when no guest
+  here began a block after its `vsetvli` and the guard was all cost;
+  `deint`, `mat4` and `rev32` do.
+
+What is left is 1,580 calls: `vfncvt.rtz.x.f.w` (532), segment loads and
+stores (508), `vluxei16` (276), an instruction first in its block (116),
+`vlm.v` (96), a `vmv.v.i` (48). On the boards, 40 rounds, 4,104,354
+instructions, every loop's checksum the scalar image's:
+
+| | F746 | | N6 | |
+|---|---|---|---|---|
+| | cycles an instruction | the loops, ms | cycles an instruction | the loops, ms |
+| 8fc5cce | 109.46 | 1,878 | 89.73 | 523 |
+| now | **33.92** | **491** | **39.20** | **192** |
+| the same source without the vector unit | 18.91 | 592 | 23.73 | 257 |
+
+`vfbench`, which nothing here was for, is 52.38 to 37.31 on the F746 and
+57.02 to 42.48 on the N6; `vecbench` is the same on both (25.34 and
+25.25, 26.32 and 26.17). So vector code is ahead of scalar in total for
+the first time, by 17% and 25%, and not everywhere: on the F746 `deint`,
+`palette`, `delta`, `fir8` and `gray` are 2 to 2.5 times the
+scalar loop -- permutations and widening through a call, against a
+scalar loop of a few translated instructions -- where `itof`, `ftoi`,
+`pcmtof`, `maxf` and `fminmax` are 3 to 4.6 times faster than it. The permutations and
+byte widening inline are what is next ([TODO](../TODO.md)).
 
 ### On the N6, by kernel
 
@@ -438,7 +498,7 @@ immediate taken unsigned (`scripts/fuzz-mutant.sh`).
 
 ## How it is checked
 
-No arch-test suite at the current pin has a vector directory, so five
+No arch-test suite at the current pin has a vector directory, so six
 probes, and three more of the floating point (`vec-fp`, `vec-fp2`,
 `vec-fp-overlap`), each against Spike (`zve32x_zvl128b`), interpreted and under the
 JIT. Each folds every result into a scalar register by a whole-register
@@ -467,7 +527,23 @@ checks:
   that runs past it faults at the first element outside, a store having
   written the ones before, a segment its first field;
 - `vec-overlap.S`: which overlaps of a mask with a group are refused,
-  the traps as a bit a case, and every register after each.
+  the traps as a bit a case, and every register after each;
+- `vec-vtype.S`: routines that never set vtype, each called until it is
+  translated and then under everything its guard assumes -- another SEW,
+  another LMUL, vill, a nonzero vstart, VS off and Initial -- and as it
+  was first called again.
+
+**Two generated guests and Spike.** `tests/guest/vecgen.c` writes its own
+instruction words: 97 operations, 69 of them integer, at every SEW and
+LMUL, masked and not, with registers drawn so that groups meet in the
+ways the specification permits and the ways it reserves -- 931 cases of
+those are refused. A line an operation, the same interpreted, translated,
+on the F746 and the N6, **and on Spike** (`same-as-spike.py`; ctest
+`guest-vecgen-spike` and `-f-spike`, skipped without one), which is what
+two backends calling one C function cannot say of themselves. The
+vector helper is called for the 931 and no other. And
+`vloops-check.py` holds the vector image of `vloops.c` to the scalar
+image of the same source, a loop at a time.
 
 ctest registers them only where the option is on, and the matrix's
 `host-zve32x` row is where it is on.

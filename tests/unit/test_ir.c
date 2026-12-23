@@ -2673,7 +2673,8 @@ static uint8_t g_vmem_ram[512];
 static uint32_t g_vmem_calls;
 #define VMEM_BASE 0x1000u
 
-/* c is the layout: vd, bytes of the group, element bytes, store. */
+/* c is the layout: vd, bytes of the group, element bytes, store, and
+ * from bit 17 whether a mask selects the elements and its register. */
 static uint32_t vmem_helper(emu_cpu_t *cpu, uint32_t c, uint32_t addr,
                             uint32_t vl)
 {
@@ -2687,7 +2688,12 @@ static uint32_t vmem_helper(emu_cpu_t *cpu, uint32_t c, uint32_t addr,
     m->vl_seen = vl;
     for (uint32_t i = 0; i < vl * eb; i++) {
         const uint32_t a = addr + i - VMEM_BASE;
+        const uint32_t e = i / eb;
 
+        if ((c & 0x20000u) != 0u &&
+            ((m->v[(c >> 18) & 31u][e / 8u] >> (e % 8u)) & 1u) == 0u) {
+            continue;
+        }
         if (a >= sizeof(g_vmem_ram)) {
             return 1u; /* a fault: the block stops */
         }
@@ -2716,7 +2722,8 @@ static const emu_ir_target_t g_vmem_target = {
 };
 
 static bool vmem_run(vmem_cpu_t *c, uint32_t addr, uint32_t vl, uint32_t vd,
-                     uint32_t glg, uint32_t eew, bool store, bool guard_set)
+                     uint32_t glg, uint32_t frac, uint32_t eew, bool store,
+                     bool guard_set, uint32_t mask)
 {
     static uint8_t *exec;
 
@@ -2737,11 +2744,13 @@ static bool vmem_run(vmem_cpu_t *c, uint32_t addr, uint32_t vl, uint32_t vd,
     g_b.fast.store_guard_offset = (uint32_t)offsetof(vmem_cpu_t, guard);
     c->guard = guard_set ? 1u : 0u;
 
-    const uint32_t layout = vd | ((1u << eew) << 8) | (store ? 0x10000u : 0u);
+    const uint32_t layout = vd | ((1u << eew) << 8) | (store ? 0x10000u : 0u) |
+                            ((mask != 0u) ? 0x20000u | (mask << 18) : 0u);
 
     emu_ir_vmem(&g_b, 0u, emu_ir_const(&g_b, addr), emu_ir_const(&g_b, vl),
                 emu_ir_const(&g_b, layout),
-                EMU_IR_VMEM_IMM(vd, glg, eew, store));
+                EMU_IR_VMEM_IMM(vd, glg, eew, store) | EMU_IR_VMEM_FRAC(frac) |
+                    ((mask != 0u) ? EMU_IR_VMEM_MASK(mask) : 0u));
     (void)emu_ir_emit(&g_b, EMU_IR_EXIT, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP,
                       0x2000u, 0u);
     emu_ir_optimise(&g_b, &g_vmem_target, EMU_IR_F_ALL, NULL);
@@ -2759,25 +2768,55 @@ static void test_lower_vmem(void)
     static const struct {
         uint32_t addr, vl, glg, eew;
         bool store, guard, fast;
+        uint32_t frac; /* a group of 16 >> frac bytes */
+        uint32_t mask; /* the register whose bits select, or 0 for none */
     } k[] = {
-        {VMEM_BASE + 3u, 16u, 0u, 0u, false, false, true},   /* e8 m1, odd */
-        {VMEM_BASE + 64u, 8u, 1u, 2u, false, false, true},   /* e32 m2 */
-        {VMEM_BASE + 0u, 64u, 3u, 1u, false, false, true},   /* e16 m8 */
-        {VMEM_BASE + 384u, 32u, 3u, 2u, false, false, true}, /* ends at the end */
-        {VMEM_BASE + 385u, 32u, 3u, 2u, false, false, false}, /* a byte past */
-        {VMEM_BASE - 16u, 4u, 0u, 2u, false, false, false},   /* below: faults */
-        {VMEM_BASE + 32u, 7u, 1u, 2u, false, false, true},   /* vl short: the loop */
-        {VMEM_BASE + 32u, 0u, 0u, 0u, false, false, false},  /* vl 0 */
-        {VMEM_BASE + 100u, 32u, 2u, 1u, true, false, true},  /* store e16 m4 */
-        {VMEM_BASE + 101u, 4u, 0u, 2u, true, false, true},   /* store, odd */
-        {VMEM_BASE + 101u, 4u, 0u, 2u, true, true, false},   /* the guard */
-        {VMEM_BASE + 200u, 3u, 0u, 2u, true, false, true},   /* store short */
-        {VMEM_BASE + 500u, 3u, 0u, 2u, false, false, true},  /* short, to the end */
-        {VMEM_BASE + 501u, 3u, 0u, 2u, false, false, false}, /* a byte past */
-        {VMEM_BASE + 497u, 15u, 0u, 0u, true, false, true},  /* e8 store, to the end */
-        {VMEM_BASE + 497u, 16u, 0u, 0u, true, false, false}, /* the group: a byte past */
-        {VMEM_BASE + 200u, 3u, 0u, 2u, true, true, false},   /* short, the guard */
-        {VMEM_BASE - 4u, 2u, 0u, 2u, false, false, false},   /* short, below */
+        {VMEM_BASE + 3u, 16u, 0u, 0u, false, false, true, 0u, 0u},   /* e8 m1, odd */
+        {VMEM_BASE + 64u, 8u, 1u, 2u, false, false, true, 0u, 0u},   /* e32 m2 */
+        {VMEM_BASE + 0u, 64u, 3u, 1u, false, false, true, 0u, 0u},   /* e16 m8 */
+        {VMEM_BASE + 384u, 32u, 3u, 2u, false, false, true, 0u, 0u}, /* ends at the end */
+        {VMEM_BASE + 385u, 32u, 3u, 2u, false, false, false, 0u, 0u}, /* a byte past */
+        {VMEM_BASE - 16u, 4u, 0u, 2u, false, false, false, 0u, 0u},   /* below: faults */
+        {VMEM_BASE + 32u, 7u, 1u, 2u, false, false, true, 0u, 0u},   /* vl short: the loop */
+        {VMEM_BASE + 32u, 0u, 0u, 0u, false, false, false, 0u, 0u},  /* vl 0 */
+        {VMEM_BASE + 100u, 32u, 2u, 1u, true, false, true, 0u, 0u},  /* store e16 m4 */
+        {VMEM_BASE + 101u, 4u, 0u, 2u, true, false, true, 0u, 0u},   /* store, odd */
+        {VMEM_BASE + 101u, 4u, 0u, 2u, true, true, false, 0u, 0u},   /* the guard */
+        {VMEM_BASE + 200u, 3u, 0u, 2u, true, false, true, 0u, 0u},   /* store short */
+        {VMEM_BASE + 500u, 3u, 0u, 2u, false, false, true, 0u, 0u},  /* short, to the end */
+        {VMEM_BASE + 501u, 3u, 0u, 2u, false, false, false, 0u, 0u}, /* a byte past */
+        {VMEM_BASE + 497u, 15u, 0u, 0u, true, false, true, 0u, 0u},  /* e8 store, to the end */
+        {VMEM_BASE + 497u, 16u, 0u, 0u, true, false, false, 0u, 0u}, /* the group: a byte past */
+        {VMEM_BASE + 200u, 3u, 0u, 2u, true, true, false, 0u, 0u},   /* short, the guard */
+        {VMEM_BASE - 4u, 2u, 0u, 2u, false, false, false, 0u, 0u},   /* short, below */
+        /* a fractional LMUL's group, whole: 8, 4 and 2 bytes */
+        {VMEM_BASE + 33u, 8u, 0u, 0u, false, false, true, 1u, 0u},
+        {VMEM_BASE + 504u, 4u, 0u, 1u, false, false, true, 1u, 0u}, /* to the end */
+        {VMEM_BASE + 505u, 4u, 0u, 1u, false, false, false, 1u, 0u}, /* a byte past */
+        {VMEM_BASE + 99u, 2u, 0u, 2u, true, false, true, 1u, 0u},
+        {VMEM_BASE + 33u, 4u, 0u, 0u, false, false, true, 2u, 0u},
+        {VMEM_BASE + 508u, 2u, 0u, 1u, true, false, true, 2u, 0u},
+        {VMEM_BASE + 509u, 2u, 0u, 1u, true, false, false, 2u, 0u},
+        {VMEM_BASE + 33u, 2u, 0u, 0u, false, false, true, 3u, 0u},
+        {VMEM_BASE + 510u, 1u, 0u, 1u, false, false, true, 3u, 0u},
+        {VMEM_BASE + 510u, 2u, 0u, 0u, true, false, true, 3u, 0u},
+        {VMEM_BASE + 511u, 2u, 0u, 0u, true, false, false, 3u, 0u},
+        {VMEM_BASE + 40u, 2u, 0u, 0u, true, true, false, 3u, 0u}, /* the guard */
+        {VMEM_BASE + 40u, 1u, 0u, 0u, true, false, true, 3u, 0u}, /* short */
+        {VMEM_BASE + 40u, 3u, 0u, 0u, false, false, true, 2u, 0u},
+        {VMEM_BASE + 40u, 0u, 0u, 0u, false, false, false, 2u, 0u}, /* vl 0 */
+        /* under a mask, v3 or v20: whole groups, short, at every width */
+        {VMEM_BASE + 3u, 16u, 0u, 0u, false, false, true, 0u, 3u},
+        {VMEM_BASE + 61u, 16u, 0u, 0u, true, false, true, 0u, 20u},
+        {VMEM_BASE + 65u, 32u, 2u, 1u, false, false, true, 0u, 20u},
+        {VMEM_BASE + 100u, 32u, 2u, 1u, true, false, true, 0u, 3u},
+        {VMEM_BASE + 384u, 32u, 3u, 2u, false, false, true, 0u, 20u}, /* to the end */
+        {VMEM_BASE + 385u, 32u, 3u, 2u, true, false, false, 0u, 20u}, /* a byte past */
+        {VMEM_BASE + 201u, 3u, 0u, 2u, true, false, true, 0u, 3u},    /* short, odd */
+        {VMEM_BASE + 40u, 2u, 0u, 1u, false, false, true, 2u, 3u},    /* fractional */
+        {VMEM_BASE + 40u, 4u, 0u, 2u, true, true, false, 0u, 3u},     /* the guard */
+        {VMEM_BASE + 40u, 0u, 0u, 2u, false, false, false, 0u, 3u},   /* vl 0 */
+        {VMEM_BASE - 4u, 4u, 0u, 2u, false, false, false, 0u, 3u},    /* below */
     };
     unsigned bad = 0u;
 
@@ -2801,7 +2840,8 @@ static void test_lower_vmem(void)
         {
             uint8_t save[sizeof(g_vmem_ram)];
             const uint32_t layout =
-                vd | ((1u << k[i].eew) << 8) | (k[i].store ? 0x10000u : 0u);
+                vd | ((1u << k[i].eew) << 8) | (k[i].store ? 0x10000u : 0u) |
+                ((k[i].mask != 0u) ? 0x20000u | (k[i].mask << 18) : 0u);
 
             memcpy(save, g_vmem_ram, sizeof(save));
             (void)vmem_helper((emu_cpu_t *)(void *)&want, layout, k[i].addr,
@@ -2810,8 +2850,8 @@ static void test_lower_vmem(void)
             memcpy(g_vmem_ram, save, sizeof(save));
         }
         g_vmem_calls = 0u;
-        if (!vmem_run(&got, k[i].addr, k[i].vl, vd, k[i].glg, k[i].eew,
-                      k[i].store, k[i].guard)) {
+        if (!vmem_run(&got, k[i].addr, k[i].vl, vd, k[i].glg, k[i].frac, k[i].eew,
+                      k[i].store, k[i].guard, k[i].mask)) {
             bad++;
             continue;
         }
@@ -3016,6 +3056,334 @@ static void test_lower_vmask(void)
     CHECK_EQ(ran, lowerable * 4u * 40u);
 }
 
+/* Element i of w bytes in the group at register reg, and its write. */
+static uint64_t vel(const vop_cpu_t *c, uint32_t reg, uint32_t i, uint32_t w)
+{
+    uint64_t x = 0u;
+
+    for (uint32_t k = w; k-- > 0u;) {
+        x = (x << 8) | ((const uint8_t *)c->v)[reg * EMU_IR_VREG_BYTES + i * w + k];
+    }
+    return x;
+}
+
+static void vel_set(vop_cpu_t *c, uint32_t reg, uint32_t i, uint32_t w, uint64_t x)
+{
+    for (uint32_t k = 0; k < w; k++) {
+        ((uint8_t *)c->v)[reg * EMU_IR_VREG_BYTES + i * w + k] = (uint8_t)(x >> (8u * k));
+    }
+}
+
+static int64_t vel_sx(uint64_t x, uint32_t w)
+{
+    const uint32_t sh = 64u - 8u * w;
+
+    return (int64_t)(x << sh) >> sh;
+}
+
+/*
+ * EMU_IR_VFN's meaning as the vector specification words it, every
+ * source read from `c`, the state before -- so that a function which
+ * reads what it has already written differs -- and the active elements
+ * written to `w`. In 64-bit integers throughout, by element index,
+ * where emu_ir_vfn.c is C's own types a width at a time.
+ */
+static void vfn_mine(vop_cpu_t *w, const vop_cpu_t *c, uint32_t kind, uint32_t vd,
+                     uint32_t vs2, uint32_t vs1, uint32_t vmr, uint32_t sew,
+                     bool masked, bool vx, uint32_t x, uint32_t vlmax, uint32_t vl)
+{
+    const uint32_t eb = 1u << sew;
+    /* the kinds with an operand of twice SEW: read for another, an
+     * extension's to m8, it is past the last register */
+    const bool twice = kind >= EMU_IR_VN_WADDU && kind <= EMU_IR_VN_NSRA;
+    uint32_t packed = 0u;
+    bool seen = false;
+
+    for (uint32_t i = 0; i < vl; i++) {
+        const bool on = !masked || mbit(c, vmr, i) != 0u;
+        const uint64_t bu = vx ? (x & (0xFFFFFFFFu >> (32u - 8u * eb))) : vel(c, vs1, i, eb);
+        const int64_t bs = vel_sx(bu, eb);
+        const uint64_t a1 = vel(c, vs2, i, eb);
+        const uint64_t a2 = twice ? vel(c, vs2, i, 2u * eb) : 0u;
+        const uint64_t d2 = twice ? vel(c, vd, i, 2u * eb) : 0u;
+        uint32_t rw = eb;
+        uint64_t r;
+
+        if (kind == EMU_IR_VN_COMPRESS) {
+            if (mbit(c, vs1, i) != 0u) {
+                vel_set(w, vd, packed++, eb, a1);
+            }
+            continue;
+        }
+        if (kind >= EMU_IR_VN_MSBF && kind <= EMU_IR_VN_MSIF) {
+            const bool bit = on && mbit(c, vs2, i) != 0u;
+            const bool first = bit && !seen;
+
+            if (on) {
+                const bool v = (kind == EMU_IR_VN_MSOF) ? first
+                               : (kind == EMU_IR_VN_MSIF) ? !seen
+                                                          : !seen && !bit;
+
+                w->v[vd][i / 8u] = (uint8_t)((w->v[vd][i / 8u] & ~(1u << (i % 8u))) |
+                                             ((unsigned)v << (i % 8u)));
+            }
+            seen = seen || bit;
+            continue;
+        }
+        if (!on) {
+            continue;
+        }
+        switch (kind) {
+        case EMU_IR_VN_ZEXT: r = vel(c, vs2, i, eb >> vs1); break; /* vs1: log2 f */
+        case EMU_IR_VN_SEXT: r = (uint64_t)vel_sx(vel(c, vs2, i, eb >> vs1), eb >> vs1); break;
+        case EMU_IR_VN_WADDU: r = a1 + bu; rw *= 2u; break;
+        case EMU_IR_VN_WADD: r = (uint64_t)(vel_sx(a1, eb) + bs); rw *= 2u; break;
+        case EMU_IR_VN_WSUBU: r = a1 - bu; rw *= 2u; break;
+        case EMU_IR_VN_WSUB: r = (uint64_t)(vel_sx(a1, eb) - bs); rw *= 2u; break;
+        case EMU_IR_VN_WADDU_W: r = a2 + bu; rw *= 2u; break;
+        case EMU_IR_VN_WADD_W: r = a2 + (uint64_t)bs; rw *= 2u; break;
+        case EMU_IR_VN_WSUBU_W: r = a2 - bu; rw *= 2u; break;
+        case EMU_IR_VN_WSUB_W: r = a2 - (uint64_t)bs; rw *= 2u; break;
+        case EMU_IR_VN_WMULU: r = a1 * bu; rw *= 2u; break;
+        case EMU_IR_VN_WMULSU: r = (uint64_t)(vel_sx(a1, eb) * (int64_t)bu); rw *= 2u; break;
+        case EMU_IR_VN_WMUL: r = (uint64_t)(vel_sx(a1, eb) * bs); rw *= 2u; break;
+        case EMU_IR_VN_WMACCU: r = d2 + a1 * bu; rw *= 2u; break;
+        case EMU_IR_VN_WMACC: r = d2 + (uint64_t)(vel_sx(a1, eb) * bs); rw *= 2u; break;
+        case EMU_IR_VN_WMACCUS:
+            r = d2 + (uint64_t)(vel_sx(a1, eb) * (int64_t)bu);
+            rw *= 2u;
+            break;
+        case EMU_IR_VN_WMACCSU: r = d2 + (uint64_t)((int64_t)a1 * bs); rw *= 2u; break;
+        case EMU_IR_VN_NSRL: r = a2 >> (bu % (16u * eb)); break;
+        case EMU_IR_VN_NSRA: r = (uint64_t)(vel_sx(a2, 2u * eb) >> (bu % (16u * eb))); break;
+        case EMU_IR_VN_MULHU: r = (a1 * bu) >> (8u * eb); break;
+        case EMU_IR_VN_MULHSU: r = (uint64_t)((vel_sx(a1, eb) * (int64_t)bu) >> (8u * eb)); break;
+        case EMU_IR_VN_MULH: r = (uint64_t)((vel_sx(a1, eb) * bs) >> (8u * eb)); break;
+        case EMU_IR_VN_SLIDEUP:
+            if (i < x) {
+                continue;
+            }
+            r = vel(c, vs2, i - x, eb);
+            break;
+        case EMU_IR_VN_SLIDEDOWN:
+            r = ((uint64_t)i + x < vlmax) ? vel(c, vs2, i + x, eb) : 0u;
+            break;
+        case EMU_IR_VN_SLIDE1UP: r = (i == 0u) ? x : vel(c, vs2, i - 1u, eb); break;
+        case EMU_IR_VN_SLIDE1DOWN: r = (i + 1u == vl) ? x : vel(c, vs2, i + 1u, eb); break;
+        case EMU_IR_VN_GATHER: {
+            const uint64_t k = vx ? x : bu; /* the scalar whole, not SEW of it */
+
+            r = (k < vlmax) ? vel(c, vs2, (uint32_t)k, eb) : 0u;
+            break;
+        }
+        default: { /* GATHER16 */
+            const uint64_t k = vel(c, vs1, i, 2u);
+
+            r = (k < vlmax) ? vel(c, vs2, (uint32_t)k, eb) : 0u;
+            break;
+        }
+        }
+        vel_set(w, vd, i, rw, r);
+    }
+}
+
+/*
+ * EMU_IR_VFN: every kind, width, LMUL from a quarter (an eighth for a
+ * source) to 8, operand form and mask, with vl at both ends and between
+ * and the scalar at every edge a slide or a gather has -- lowered, run
+ * and compared whole with vfn_mine, so a register or an element it had
+ * no business writing fails as surely as a wrong one. Where RISC-V lets
+ * vd meet a source, half the cases do: in place for the slides down and
+ * the narrowing shifts, and a narrower source in vd's highest registers.
+ */
+static void test_lower_vfn(void)
+{
+    uint32_t seed = 0x1F83D9ABu;
+    unsigned bad = 0u, ran = 0u, met = 0u;
+    unsigned kinds[EMU_IR_VN_COUNT] = {0u};
+
+    for (uint32_t kind = 0; kind < EMU_IR_VN_MVR; kind++) {
+        const bool ext = kind == EMU_IR_VN_ZEXT || kind == EMU_IR_VN_SEXT;
+        const bool w_form = kind >= EMU_IR_VN_WADDU_W && kind <= EMU_IR_VN_WSUB_W;
+        const bool wide = kind >= EMU_IR_VN_WADDU && kind <= EMU_IR_VN_WMACCSU;
+        const bool nar = kind == EMU_IR_VN_NSRL || kind == EMU_IR_VN_NSRA;
+        const bool mask_op = kind >= EMU_IR_VN_MSBF && kind <= EMU_IR_VN_MSIF;
+
+        CHECK(emu_ir_can_lower(EMU_IR_VFN, (uint8_t)kind));
+        for (uint32_t sew = 0; sew < 3u; sew++) {
+            for (int32_t lg = -2; lg < 4; lg++) {
+                const uint32_t nlg = (lg > 0) ? (uint32_t)lg : 0u;
+                const uint32_t frac = (lg < 0) ? (uint32_t)-lg : 0u;
+                const uint32_t vlmax = ((EMU_IR_VREG_BYTES << nlg) >> sew) >> frac;
+
+                /* SEW / LMUL at most ELEN, and no EEW past 32 bits */
+                if (sew + frac > 2u || ((wide || nar) && (sew > 1u || lg > 2)) ||
+                    (ext && sew == 0u) ||
+                    (kind == EMU_IR_VN_GATHER16 && sew == 0u && lg > 2)) {
+                    continue;
+                }
+                for (uint32_t pat = 0; pat < 96u; pat++) {
+                    const uint32_t vls[6] = {0u, 1u, vlmax / 2u, vlmax - 1u, vlmax,
+                                             vlmax / 3u + 1u};
+                    const uint32_t vl = (vls[pat % 6u] > vlmax) ? vlmax : vls[pat % 6u];
+                    const bool masked = (pat / 6u) % 2u != 0u &&
+                                        kind != EMU_IR_VN_COMPRESS;
+                    const bool vx = (pat / 12u) % 2u != 0u;
+                    const uint32_t f = (ext && sew == 2u) ? 1u + (pat / 12u) % 2u : 1u;
+                    const uint32_t vmr = 5u;
+                    uint32_t vd = 16u, vs2 = 8u, vs1 = 24u;
+                    vop_cpu_t got, want;
+                    uint32_t x;
+
+                    if ((pat / 24u) % 2u != 0u) { /* where they may meet */
+                        const int32_t slg = ext ? lg - (int32_t)f : lg;
+                        const uint32_t dg = (wide && lg >= 0) ? 2u << nlg : 1u << nlg;
+
+                        if (kind == EMU_IR_VN_SLIDEDOWN || kind == EMU_IR_VN_SLIDE1DOWN || nar) {
+                            vs2 = vd;
+                            met++;
+                        } else if ((ext || (wide && !w_form)) && slg >= 0) {
+                            vs2 = vd + dg - (1u << (uint32_t)slg);
+                            met++;
+                        } else if (kind >= EMU_IR_VN_MULHU && kind <= EMU_IR_VN_MULH) {
+                            vs2 = vd;
+                            met++;
+                        }
+                    }
+                    if (ext) {
+                        vs1 = f; /* its log2, in vs1's field */
+                    }
+                    memset(&got, 0, sizeof(got));
+                    for (uint32_t i = 0; i < sizeof(got.v); i++) {
+                        seed = seed * 1103515245u + 12345u;
+                        ((uint8_t *)got.v)[i] = (uint8_t)(seed >> 16);
+                    }
+                    if (mask_op || kind == EMU_IR_VN_COMPRESS) {
+                        mask_draw(&got, mask_op ? vs2 : vs1, (pat / 24u + nlg) % 4u, &seed);
+                    }
+                    if (pat % 4u == 0u) {
+                        mask_draw(&got, vmr, (pat / 4u) % 4u, &seed);
+                    }
+                    if (kind == EMU_IR_VN_GATHER || kind == EMU_IR_VN_GATHER16) {
+                        /* an index in range, or at the end of it, mostly */
+                        const uint32_t ib = (kind == EMU_IR_VN_GATHER) ? 1u << sew : 2u;
+
+                        for (uint32_t i = 0; i < vlmax; i++) {
+                            seed = seed * 1103515245u + 12345u;
+                            if ((seed >> 28) != 0u) {
+                                vel_set(&got, vs1, i, ib, (seed >> 16) % (vlmax + 2u));
+                            }
+                        }
+                    }
+                    seed = seed * 1103515245u + 12345u;
+                    {
+                        const uint32_t xs[8] = {0u, 1u, vl - 1u, vl, vlmax - 1u, vlmax,
+                                                0xFFFFFFFFu, seed ^ (seed >> 13)};
+
+                        x = xs[(seed >> 16) % 8u];
+                    }
+                    got.pc = 0u;
+                    want = got;
+                    want.pc = 0x1000u;
+                    vfn_mine(&want, &got, kind, vd, vs2, vs1, vmr, sew, masked, vx, x, vlmax,
+                             vl);
+                    emu_ir_reset(&g_b);
+                    (void)emu_ir_emit(&g_b, EMU_IR_VFN, (uint8_t)kind, emu_ir_const(&g_b, x),
+                                      emu_ir_const(&g_b, vl),
+                                      EMU_IR_VFN_IMM(vd, vs2, vs1, nlg, vmr, sew, masked, vx,
+                                                     frac), 0u);
+                    (void)emu_ir_emit(&g_b, EMU_IR_EXIT, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP,
+                                      0x1000u, 0u);
+                    if (!vmask_run(&got, &g_vmask_target)) {
+                        bad++;
+                        continue;
+                    }
+                    ran++;
+                    kinds[kind]++;
+                    if (memcmp(&got, &want, sizeof(got)) != 0 && bad++ < 6u) {
+                        printf("  vfn kind %u sew %u lg %d vl %u/%u masked %u vx %u x %08x vd %u "
+                               "vs2 %u: WRONG\n", kind, sew, (int)lg, vl, vlmax, masked, vx, x,
+                               vd, vs2);
+                    }
+                }
+            }
+        }
+        CHECK(kinds[kind] >= 96u * 7u);
+    }
+    CHECK_EQ(bad, 0u);
+    CHECK(met > 4000u);
+    CHECK(ran > 30000u);
+
+    /* vmv<n>r.v: whole registers whatever vl, and vd == vs2 is nothing */
+    for (uint32_t lg = 0; lg < 4u; lg++) {
+        for (uint32_t same = 0; same < 2u; same++) {
+            vop_cpu_t got, want;
+
+            for (uint32_t i = 0; i < sizeof(got.v); i++) {
+                ((uint8_t *)got.v)[i] = (uint8_t)(i * 13u + (i >> 5));
+            }
+            got.pc = got.sat = got.pad[0] = got.pad[1] = 0u;
+            want = got;
+            want.pc = 0x1000u;
+            memcpy(want.v[16], got.v[same ? 16 : 8], EMU_IR_VREG_BYTES << lg);
+            emu_ir_reset(&g_b);
+            (void)emu_ir_emit(&g_b, EMU_IR_VFN, EMU_IR_VN_MVR, EMU_IR_NO_TEMP,
+                              emu_ir_const(&g_b, 0u),
+                              EMU_IR_VFN_IMM(16u, same ? 16u : 8u, 0u, lg, 0u, 0u, false, false,
+                                             0u), 0u);
+            (void)emu_ir_emit(&g_b, EMU_IR_EXIT, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP, 0x1000u,
+                              0u);
+            CHECK(vmask_run(&got, &g_vmask_target));
+            CHECK(memcmp(&got, &want, sizeof(got)) == 0);
+        }
+    }
+}
+
+/*
+ * EMU_IR_VTOX and EMU_IR_XTOV: element 0 out with its sign, and in with
+ * the rest of the register as it was -- nothing at all where vl is 0.
+ */
+static void test_lower_vscalar(void)
+{
+    static const uint32_t k_x[4] = {0x00000000u, 0x89ABCDEFu, 0x7F6F7F7Fu, 0xFFFF80FFu};
+
+    for (uint32_t sew = 0; sew < 3u; sew++) {
+        const uint8_t aux = EMU_IR_VCMP_AUX(0u, sew, false, false);
+        const uint32_t w = 1u << sew;
+
+        CHECK(emu_ir_can_lower(EMU_IR_VTOX, aux));
+        CHECK(emu_ir_can_lower(EMU_IR_XTOV, aux));
+        for (uint32_t c = 0; c < 4u * 32u * 3u; c++) {
+            const uint32_t x = k_x[c % 4u], reg = (c / 4u) % 32u;
+            const uint32_t vl = ((const uint32_t[3]){0u, 1u, 9u})[c / 128u];
+            vop_cpu_t got, want;
+
+            memset(&got, 0, sizeof(got));
+            for (uint32_t i = 0; i < sizeof(got.v); i++) {
+                ((uint8_t *)got.v)[i] = (uint8_t)(i * 29u + c);
+            }
+            memcpy(got.v[reg], &k_x[(c + 1u) % 4u], 4u);
+            want = got;
+            want.pc = 0x1000u;
+            want.pad[1] = (uint32_t)vel_sx(vel(&got, reg, 0u, w), w);
+            if (vl != 0u) {
+                vel_set(&want, reg, 0u, w, x);
+            }
+            emu_ir_reset(&g_b);
+            const uint16_t r = emu_ir_emit(&g_b, EMU_IR_VTOX, aux, EMU_IR_NO_TEMP,
+                                           EMU_IR_NO_TEMP, EMU_IR_VOP_IMM(0u, reg, 0u, 0u), 0u);
+            (void)emu_ir_emit(&g_b, EMU_IR_XTOV, aux, emu_ir_const(&g_b, x),
+                              emu_ir_const(&g_b, vl), EMU_IR_VOP_IMM(reg, 0u, 0u, 0u), 0u);
+            /* read before the write above, used after it */
+            (void)emu_ir_emit(&g_b, EMU_IR_PUT, 0u, r, EMU_IR_NO_TEMP, 1u, 0u);
+            (void)emu_ir_emit(&g_b, EMU_IR_EXIT, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP, 0x1000u,
+                              0u);
+            CHECK(vmask_run(&got, &g_vmask_target));
+            CHECK(memcmp(&got, &want, sizeof(got)) == 0);
+        }
+    }
+}
+
 /*
  * EMU_IR_VMEMS, lowered and run: strides forward, backward and zero,
  * the first or the last element at either edge of the window and one
@@ -3181,6 +3549,8 @@ static void test_lower_vmems(void)
  */
 #include <xmmintrin.h>
 
+#include "../fuzz/vf_ref.h"
+
 typedef struct {
     uint32_t pc;
     uint32_t fe; /* EMU_IR_FE_* the block handed over */
@@ -3275,6 +3645,9 @@ static uint32_t vf_mine(uint32_t op, uint32_t a, uint32_t b, uint32_t c,
     if (op >= EMU_IR_VF_FEQ) { /* EMU_IR_VFCMP's */
         return vfc_mine(op, a, b, flags);
     }
+    if (vf_ref_more(op, a, b, rm, flags, &m1)) {
+        return m1; /* from the bits */
+    }
     _mm_setcsr(mode);
     switch (op) {
     case EMU_IR_VF_ADD: r = x + y; break;
@@ -3350,7 +3723,7 @@ static void test_lower_vfop(void)
     unsigned ran = 0u;
     unsigned lowerable = 0u;
     unsigned bad = 0u;
-    unsigned flagged = 0u; /* cases whose flags were not zero */
+    unsigned flagged = 0u; /* arithmetic cases whose flags were not zero */
     unsigned refs = 0u;
 
     for (uint32_t op = 0; op < EMU_IR_VF_COUNT; op++) {
@@ -3413,7 +3786,7 @@ static void test_lower_vfop(void)
                                    &res[i], 4u);
                         }
                     }
-                    flagged += want.fe != 0u;
+                    flagged += op < EMU_IR_VF_MIN && want.fe != 0u;
 
                     const uint32_t imm = EMU_IR_VFOP_IMM(vd, vs2, vs1, lg, 0u, masked, vf);
 
@@ -3471,7 +3844,177 @@ static void test_lower_vfop(void)
     CHECK_EQ(lowerable, EMU_IR_VF_COUNT * 4u); /* SSE or the call: all */
     CHECK_EQ(ran, lowerable * 4u * 40u);
     CHECK_EQ(refs, EMU_IR_VF_COUNT * 4u * 4u * 40u);
-    CHECK(flagged > refs / 2u); /* the flags were asked, not just zero */
+    /* the flags were asked, not just zero */
+    CHECK(flagged > EMU_IR_VF_MIN * 4u * 4u * 40u / 2u);
+}
+
+/*
+ * vf_ref.h's conversions, against the host's own: SSE's instructions,
+ * their mode and their flags, over values about every power of two, at a
+ * tie and beside it -- the model the fuzzer and the board's replay take
+ * their answers from is code too.
+ */
+static void test_vf_ref_conversions(void)
+{
+    unsigned bad = 0u, ran = 0u, inexact = 0u;
+    uint32_t seed = 0x9B05688Cu;
+
+    for (uint32_t i = 0; i < 60000u; i++) {
+        seed = seed * 1103515245u + 12345u;
+        const uint32_t e = 96u + (seed >> 16) % 66u; /* 2^-31 to 2^34 */
+        const uint32_t k = (seed >> 8) % 24u;
+        uint32_t a = ((seed & 1u) << 31) | (e << 23) |
+                     ((i % 3u == 0u) ? (seed ^ (seed >> 9)) & 0x7FFFFFu
+                                     : (0x7FFFFFu << k) & 0x7FFFFFu);
+        const uint32_t rm = (seed >> 12) % 4u;
+        const uint32_t saved = _mm_getcsr();
+        uint32_t f[4] = {0u}, w[4], r[4];
+
+        if (i % 5u == 0u) {
+            a += (seed >> 20) % 3u - 1u; /* a tie's neighbours */
+        }
+        /* volatile: each conversion after the mode is set, not hoisted */
+        volatile int64_t wide_in = (int64_t)(uint64_t)a;
+        volatile int32_t word_in = (int32_t)a;
+        volatile float x = vf_f(a);
+
+        r[0] = vf_to_int(a, true, rm, &f[0]);
+        r[1] = vf_to_int(a, false, rm, &f[1]);
+        r[2] = vf_from_int(a, true, rm, &f[2]);
+        r[3] = vf_from_int(a, false, rm, &f[3]);
+        for (uint32_t c = 0; c < 4u; c++) {
+            uint32_t want;
+
+            _mm_setcsr(0x1F80u | (k_vf_rc[rm] << 13));
+            if (c < 2u) {
+                volatile int64_t q = _mm_cvtss_si64(_mm_set_ss(x));
+                const int64_t lo = (c == 0u) ? -2147483648ll : 0ll;
+                const int64_t hi = (c == 0u) ? 2147483647ll : 4294967295ll;
+
+                want = vf_fe(_mm_getcsr());
+                if (q < lo || q > hi) {
+                    want = EMU_IR_FE_INVALID;
+                    q = (q < lo) ? lo : hi;
+                }
+                w[c] = (uint32_t)q;
+            } else {
+                volatile float g = _mm_cvtss_f32(
+                    (c == 2u) ? _mm_cvtsi32_ss(_mm_setzero_ps(), word_in)
+                              : _mm_cvtsi64_ss(_mm_setzero_ps(), wide_in));
+
+                want = vf_fe(_mm_getcsr());
+                w[c] = vf_u(g);
+            }
+            _mm_setcsr(saved);
+            ran++;
+            inexact += want == EMU_IR_FE_INEXACT;
+            if ((w[c] != r[c] || want != f[c]) && bad++ < 4u) {
+                printf("  vf_ref conversion %u of %08x rm %u: %08x fe %x, the host "
+                       "%08x fe %x\n", c, a, rm, r[c], f[c], w[c], want);
+            }
+        }
+    }
+    CHECK_EQ(bad, 0u);
+    CHECK_EQ(ran, 240000u);
+    CHECK(inexact > ran / 8u);
+}
+
+/*
+ * EMU_IR_VFRED, lowered and run, against the running value taken element
+ * by element with vf_mine: every operation and mode, masked and not, vd
+ * apart, vs2's first register and vs1. With no element active the answer
+ * is vs1's element bit for bit, a signalling NaN included, and no flag;
+ * with vl 0 nothing is written. The reference beside it.
+ */
+static void test_lower_vfred(void)
+{
+    static const uint32_t k_op[EMU_IR_VFR_COUNT] = {EMU_IR_VF_ADD, EMU_IR_VF_MIN,
+                                                    EMU_IR_VF_MAX};
+    static const uint32_t k_val[] = {
+        0x00000000u, 0x80000000u, 0x3F800000u, 0xBF800000u, 0x00000001u, 0x7F7FFFFFu,
+        0x4B800000u, 0x3F800001u, 0xC0490FDBu, 0x7F800000u, 0x7FC00001u, 0x7F800001u,
+    };
+    uint32_t seed = 0x5BE0CD19u;
+    unsigned bad = 0u, ran = 0u, lowerable = 0u, raw = 0u;
+
+    for (uint32_t op = 0; op < EMU_IR_VFR_COUNT; op++) {
+        for (uint32_t rm = 0; rm < 4u; rm++) {
+            const uint8_t aux = EMU_IR_VFOP_AUX(op, rm);
+
+            if (!emu_ir_can_lower(EMU_IR_VFRED, aux)) {
+                continue;
+            }
+            lowerable++;
+            for (uint32_t lg = 0; lg < 4u; lg++) {
+                for (uint32_t pat = 0; pat < 60u; pat++) {
+                    const uint32_t lanes = 4u << lg;
+                    const uint32_t vls[5] = {0u, 1u, lanes / 2u + 1u, lanes - 1u, lanes};
+                    const uint32_t vl = vls[pat % 5u];
+                    const bool masked = (pat / 5u) % 2u != 0u;
+                    const uint32_t vs2 = 8u, vs1 = 24u;
+                    const uint32_t vd = ((const uint32_t[3]){17u, vs2, vs1})[(pat / 10u) % 3u];
+                    /* NaNs in a third of them: in all, no sum is a number */
+                    const uint32_t nval = (pat % 3u == 0u) ? 12u : (pat % 3u == 1u) ? 9u : 10u;
+                    const uint32_t imm = EMU_IR_VFOP_IMM(vd, vs2, vs1, lg, 0u, masked, false);
+                    vfop_cpu_t got, want, ref;
+                    uint32_t acc, act = 0u;
+
+                    memset(&got, 0, sizeof(got));
+                    for (uint32_t i = 0; i < 32u * 4u; i++) {
+                        seed = seed * 1103515245u + 12345u;
+                        memcpy((uint8_t *)got.v + 4u * i, &k_val[(seed >> 16) % nval], 4u);
+                    }
+                    for (uint32_t i = 0; i < EMU_IR_VREG_BYTES; i++) {
+                        const uint32_t q = (pat / 5u + lg) % 4u;
+
+                        got.v[0][i] = (q == 0u) ? 0xFFu : (q == 1u) ? 0x00u
+                                      : (q == 2u) ? 0xA6u : (uint8_t)(seed >> i % 8u);
+                    }
+                    want = got;
+                    want.pc = 0x1000u;
+                    memcpy(&acc, got.v[vs1], 4u);
+                    for (uint32_t i = 0; i < vl; i++) {
+                        uint32_t e;
+
+                        if (masked && ((got.v[0][i / 8u] >> (i % 8u)) & 1u) == 0u) {
+                            continue;
+                        }
+                        memcpy(&e, (uint8_t *)got.v + vs2 * EMU_IR_VREG_BYTES + 4u * i, 4u);
+                        acc = vf_mine(k_op[op], acc, e, 0u, rm, &want.fe);
+                        act++;
+                    }
+                    if (vl != 0u) {
+                        memcpy(want.v[vd], &acc, 4u);
+                        raw += act == 0u;
+                    }
+                    ref = got;
+                    ref.pc = 0x1000u;
+                    emu_ir_vfred_ref(&g_vfop_target, (uint8_t *)&ref, aux, imm, vl, &ref.fe);
+                    emu_ir_reset(&g_b);
+                    (void)emu_ir_emit(&g_b, EMU_IR_VFRED, aux, EMU_IR_NO_TEMP,
+                                      emu_ir_const(&g_b, vl), imm, 0u);
+                    (void)emu_ir_emit(&g_b, EMU_IR_EXIT, 0u, EMU_IR_NO_TEMP,
+                                      EMU_IR_NO_TEMP, 0x1000u, 0u);
+                    if (!vmask_run((vop_cpu_t *)(void *)&got, &g_vfop_target)) {
+                        bad++;
+                        continue;
+                    }
+                    ran++;
+                    if ((memcmp(&got, &want, sizeof(got)) != 0 ||
+                         memcmp(&ref, &want, sizeof(ref)) != 0) && bad++ < 4u) {
+                        printf("  vfred op %u rm %u lg %u vl %u vd %u masked %u: lowered "
+                               "%s, ref %s\n", op, rm, lg, vl, vd, masked,
+                               memcmp(&got, &want, sizeof(got)) ? "WRONG" : "ok",
+                               memcmp(&ref, &want, sizeof(ref)) ? "WRONG" : "ok");
+                    }
+                }
+            }
+        }
+    }
+    CHECK_EQ(bad, 0u);
+    CHECK_EQ(lowerable, EMU_IR_VFR_COUNT * 4u);
+    CHECK_EQ(ran, lowerable * 4u * 60u);
+    CHECK(raw > 100u);
 }
 
 /*
@@ -5393,9 +5936,13 @@ void test_ir(void)
     test_lower_vred();
     test_lower_vcmp();
     test_lower_vmask();
+    test_lower_vfn();
+    test_lower_vscalar();
     test_lower_vmems();
     test_lower_vmem();
+    test_vf_ref_conversions();
     test_lower_vfop();
+    test_lower_vfred();
     test_lower_vfcmp();
 #endif
     test_lower_zero_register();

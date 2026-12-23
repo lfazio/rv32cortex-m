@@ -374,6 +374,41 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         set_tests_properties(guest-vecmaskop-f-both PROPERTIES
             LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
     endif()
+    # What compilers reach for, encodings made at run time (vecgen.c).
+    foreach(_v "" "-f")
+        if(TARGET guest-vecgen${_v} AND EMU_GUEST_ARCH_RV32 AND
+           ((NOT _v AND RV32_EXT_ZVE32X) OR (_v AND RV32_EXT_ZVE32F)))
+            add_test(NAME guest-vecgen${_v}-both
+                     COMMAND ${Python3_EXECUTABLE} "${_both}" $<TARGET_FILE:emu-host>
+                             "${CMAKE_BINARY_DIR}/guest/vecgen${_v}.bin" VECGEN-END)
+            set_tests_properties(guest-vecgen${_v}-both PROPERTIES
+                LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
+            # and against Spike, the oracle: two backends calling one C
+            # function agree whatever it does. Skipped without one.
+            add_test(NAME guest-vecgen${_v}-spike
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${PROJECT_SOURCE_DIR}/tests/guest/same-as-spike.py"
+                             $<TARGET_FILE:emu-host>
+                             "${CMAKE_BINARY_DIR}/guest/vecgen${_v}.bin"
+                             "${CMAKE_BINARY_DIR}/guest/vecgen${_v}.elf" VECGEN-END
+                             rv32imafdcb_zicsr_zifencei_zve32f_zvl128b)
+            set_tests_properties(guest-vecgen${_v}-spike PROPERTIES
+                LABELS "fast;oracle" SKIP_RETURN_CODE 77)
+        endif()
+    endforeach()
+    # Loops a compiler vectorised (vloops.c), interpreted and translated,
+    # against the same source built without the vector unit.
+    if(TARGET guest-vloops AND TARGET guest-vloops-s AND RV32_EXT_ZVE32F
+       AND EMU_GUEST_ARCH_RV32)
+        add_test(NAME guest-vloops-check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${PROJECT_SOURCE_DIR}/tests/guest/vloops-check.py"
+                         $<TARGET_FILE:emu-host>
+                         "${CMAKE_BINARY_DIR}/guest/vloops.bin"
+                         "${CMAKE_BINARY_DIR}/guest/vloops-s.bin")
+        set_tests_properties(guest-vloops-check PROPERTIES
+            LABELS fast PASS_REGULAR_EXPRESSION "^PASS 39 loops")
+    endif()
     # Every rounding mode on ties (vecround.c): one checksum, both backends.
     if(TARGET guest-vecround AND RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32)
         add_test(NAME guest-vecround-both

@@ -1336,6 +1336,72 @@ static uint8_t *vmem_direct(rv_hart_t *h, uint64_t lo, uint64_t hi, bool load)
     return (uint8_t *)r->host + ((uint32_t)lo - r->base);
 }
 
+/* An element of eb bytes, 1, 2 or 4, at any address: a load and a store,
+ * where memcpy of a size it is told at run time is a call. */
+static inline void el_copy(uint8_t *d, const uint8_t *s, uint32_t eb)
+{
+    if (eb == 1u) {
+        *d = *s;
+    } else if (eb == 2u) {
+        memcpy(d, s, 2u);
+    } else {
+        memcpy(d, s, 4u);
+    }
+}
+
+/*
+ * An indexed access whose every byte lies in plain RAM: one pass over the
+ * active indices for the extent, one question of vmem_direct, then the
+ * elements in order -- which is what the specification asks of vloxei and
+ * vsoxei, and lets vluxei and vsuxei have. False, nothing done, where it
+ * is not so.
+ */
+static bool vmem_indexed(rv_hart_t *h, uint32_t vd, uint32_t vs2, uint32_t base,
+                         uint32_t evl, uint32_t eb, uint32_t ib, uint32_t fields,
+                         uint32_t fstep, bool vm, bool load)
+{
+    uint32_t lo = 0xFFFFFFFFu;
+    uint32_t hi = 0u;
+    uint32_t low = 0u; /* the addresses' low bits */
+
+    for (uint32_t i = h->vstart; i < evl; i++) {
+        if (vm || m_get(h, 0u, i)) {
+            const uint32_t a = base + el_get(h, vs2, i, ib);
+
+            lo = (a < lo) ? a : lo;
+            hi = (a > hi) ? a : hi;
+            low |= a;
+        }
+    }
+#if RV_MISALIGNED_OK
+    (void)low;
+#else
+    if (low % eb != 0u) {
+        return false;
+    }
+#endif
+    uint8_t *const mem =
+        (lo <= hi) ? vmem_direct(h, lo, (uint64_t)hi + fields * eb, load) : NULL;
+
+    if (mem == NULL) {
+        return false;
+    }
+    for (uint32_t i = h->vstart; i < evl; i++) {
+        if (!vm && !m_get(h, 0u, i)) {
+            continue;
+        }
+        uint8_t *const seg = mem + (base + el_get(h, vs2, i, ib) - lo);
+
+        for (uint32_t f = 0u; f < fields; f++) {
+            uint8_t *const reg = el_ptr(h, vd + f * fstep, i, eb);
+
+            el_copy(load ? reg : seg + f * eb, load ? seg + f * eb : reg, eb);
+        }
+    }
+    h->vstart = 0u;
+    return true;
+}
+
 static rv_exc_t vmem(rv_hart_t *h, uint32_t insn, uint32_t *tval)
 {
     const bool load = (insn & 0x7Fu) == 0x07u;
@@ -1460,9 +1526,12 @@ static rv_exc_t vmem(rv_hart_t *h, uint32_t insn, uint32_t *tval)
      * go straight to it: one copy where the elements are contiguous and
      * all active, an element at a time where not. Nothing in RAM can
      * fault, so what is left of the semantics is which bytes move.
-     * Indexed accesses keep the per-element path: their extent is a pass
-     * over the indices to find.
+     * Indexed accesses ask it once too, their extent a pass over the
+     * indices (vmem_indexed).
      */
+    if (indexed && vmem_indexed(h, vd, umop, base, evl, eb, ib, fields, fstep, vm, load)) {
+        return RV_EXC_NONE;
+    }
     if (!indexed && h->vstart < evl) {
         const uint32_t sb = fields * eb; /* bytes a segment */
         const int64_t stride = (mop == 2u) ? (int64_t)(int32_t)h->x[umop]
@@ -1500,11 +1569,7 @@ static rv_exc_t vmem(rv_hart_t *h, uint32_t insn, uint32_t *tval)
                     for (uint32_t f = 0u; f < fields; f++) {
                         uint8_t *const reg = el_ptr(h, vd + f * fstep, i, eb);
 
-                        if (load) {
-                            memcpy(reg, seg + f * eb, eb);
-                        } else {
-                            memcpy(seg + f * eb, reg, eb);
-                        }
+                        el_copy(load ? reg : seg + f * eb, load ? seg + f * eb : reg, eb);
                     }
                 }
             }
