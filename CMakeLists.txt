@@ -1102,6 +1102,7 @@ if(EMU_GUEST_ARCH_M68K)
         src/frontend/m68k/m68k_gdb.c
         src/frontend/m68k/m68k_interp.c
         src/frontend/m68k/mc68901.c
+        $<$<BOOL:${EMU_PAIR_STATS}>:src/frontend/m68k/m68k_pairstats.c>
     )
 
     if(M68K_ATARI_ST)

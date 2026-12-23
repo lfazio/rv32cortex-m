@@ -17,6 +17,7 @@
 
 #include "m68k/m68k_cpu.h"
 #include "m68k/m68k_decode.h"
+#include "m68k/m68k_pairstats.h"
 
 /* One instruction being executed. */
 typedef struct {
@@ -1309,6 +1310,20 @@ static EMU_COLD_NOINLINE void fetch_fault(m68k_cpu_t *c, uint32_t at, uint32_t r
                 M68K_G0_READ | m68k_fc(c, M68K_FC_PROGRAM), raw, at + 2u);
 }
 
+#if EMU_ENABLE_TRACE || EMU_PAIR_STATS
+/* The instruction as the hooks are given it: its words, the first in the
+ * low bits, but for the fifth of one that has five. */
+static uint64_t hook_insn(const m68k_insn_t *d, const uint16_t *w)
+{
+    uint64_t all = 0u;
+
+    for (uint32_t i = 0u; i < d->words && i < 4u; i++) {
+        all |= (uint64_t)w[i] << (16u * i);
+    }
+    return all;
+}
+#endif
+
 static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budget,
                                                    uint32_t *retired, bool timed)
 {
@@ -1363,13 +1378,11 @@ static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budge
 
 #if EMU_ENABLE_TRACE
         if (c->trace != NULL) {
-            uint64_t all = 0u;
-
-            for (uint32_t i = 0u; i < d->words && i < 4u; i++) {
-                all |= (uint64_t)w[i] << (16u * i);
-            }
-            c->trace((emu_cpu_t *)c, pc, all, 2u * d->words, c->trace_user);
+            c->trace((emu_cpu_t *)c, pc, hook_insn(d, w), 2u * d->words, c->trace_user);
         }
+#endif
+#if EMU_PAIR_STATS
+        emu_pair_note(&m68k_pair_ops, pc, hook_insn(d, w), 2u * d->words);
 #endif
 
         if (EMU_LIKELY(m68k_exec(c, d, w, pc))) {
