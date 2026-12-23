@@ -119,6 +119,11 @@ Two things games showed that no test had asked:
 
 - `tests/unit/test_atarist.c`: each chip through its registers, with
   times. Values come from the data sheets and the published timings.
+- `scripts/mutate-file.py` on the two largest chips. Of 245 mutants of the
+  sound, 47 survive, 32 of them one unit in the table of levels; of 962 of
+  the disk controller, 108, read as lines that change nothing or a time by
+  less than a byte's. Three more were holes: the other side of a one-sided
+  disk, the track after its last, and a byte past the end of memory.
 - `tests/guest/atarist/`: a program in the AUTO folder of a disk made
   here, started by EmuTOS on an ST with each size of ROM and on an STE. It
   reads and writes files, formats a track, times the video against the
