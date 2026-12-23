@@ -70,8 +70,9 @@ third_party/      TinyEMU's virtio devices, vendored unmodified
 ```
 
 Vendor reference PDFs are under `docs/arm/`, `docs/riscv/`, `docs/st/`,
-`docs/renesas/` and `docs/nxp/`. Per-platform and per-frontend notes are
-in `docs/<platform>/` and `docs/frontend/`.
+`docs/renesas/`, `docs/nxp/`, `docs/ppc/` and `docs/motorola/`.
+Per-platform and per-frontend notes are in `docs/<platform>/` and
+`docs/frontend/`.
 
 ## The frontend contract
 

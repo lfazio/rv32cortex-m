@@ -37,7 +37,9 @@ What the fuzzers do not reach yet ([fuzzing.md](fuzzing.md)):
       RV32 block of nearly nothing but accesses and branches, interpreted
       for good once refused; inputs only a fuzzer guided by the Thumb-2
       lowering would build; `pass_mac`, which x86-64 does not lower; the
-      FP exception flags, which the reference does not compute.
+      FP exception flags of anything but a compare of floats, which the
+      reference does not compute (a block whose only FP is compares is
+      held to them, `fe_exact`).
 - [ ] **Translation and protection**: PowerPC VLE pages, `lwarx`/`stwcx.`,
       `dcbz` and the cache instructions under the MMU, and a TLB change on
       one core retiring another's blocks; RV32 compressed code, and
@@ -268,8 +270,8 @@ From the last measurements in [linux.md](linux.md).
 - [ ] **The vector extension past Zve32f**: Zve64x/f/d, then V and its
       `misa` bit ([frontend/rv32-vector.md](frontend/rv32-vector.md)); the
       UDB and Sail configurations wait for an arch-test pin with vector
-      suites. Under the JIT, Zve32f's min and max, compares, conversions,
-      FP reductions and `vfmv` are still the helper's.
+      suites. Under the JIT, Zve32f's min and max, conversions, FP
+      reductions and `vfmv` are still the helper's.
 - [ ] **SM4's affine maps with GFNI**: `gf2p8affineqb` would do each of
       `sm4ed`'s and `sm4ks`'s maps in one instruction
       ([backend/x86_64.md](backend/x86_64.md#aes-ni-and-pclmulqdq)), but

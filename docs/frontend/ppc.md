@@ -1460,8 +1460,8 @@ PowerPC CoreMark under the JIT 9.69 to 9.66 and 9.68 to 9.66 at the two
 layouts, interpreted 113.50 and 113.49 both sides, CRCs the same.
 
 **A second reading.** spedsp's references are written from the SPE
-Programming Environments Manual (SPEPEM, Rev. 0, 2008; `docs/nxp`, a
-vendor download, not tracked) -- not from the e200z759n3 manual that
+Programming Environments Manual (SPEPEM, Rev. 0, 2008;
+`docs/nxp/SPEPEM.pdf`) -- not from the e200z759n3 manual that
 `ppc_spe.c` and `spe.py`'s model were. It agrees with them on every
 instruction these kernels use but three places, where the two documents
 disagree with each other and the emulator follows the core's manual:
