@@ -10,6 +10,8 @@ about.
 | G4MH | **none.** Renesas' assembler as a second encoder, and compiled guests | [frontend/g4mh.md](frontend/g4mh.md) |
 | ARMv7-M | **a Cortex-M7**: the same programs on the Nucleo-F746ZG and on the emulator | [frontend/armv7m.md](frontend/armv7m.md) |
 | PowerPC | binutils for every encoding; a Python model on unbounded integers; exact rational arithmetic for the FP unit. **No e200** | [frontend/ppc.md](frontend/ppc.md) |
+| 68000 | binutils for every encoding; random C against the host's compiler; the manual's timing tables. **No 68000** | [frontend/m68k.md](frontend/m68k.md) |
+| Atari ST | the data sheets; EmuTOS and a program under it; two games. **No ST** | [frontend/atarist.md](frontend/atarist.md) |
 
 ```sh
 ./scripts/run-arch-test.sh       # official riscv-arch-test

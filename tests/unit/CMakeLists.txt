@@ -694,6 +694,27 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                          $<TARGET_FILE:emu-host> --cc ${M68K_GCC} --rounds 8)
         set_tests_properties(m68k-compiled-c PROPERTIES LABELS fast)
     endif()
+    # The Atari ST under EmuTOS: from the reset vector to a program in the
+    # AUTO folder of a disk, whose own checks and whose file on that disk
+    # are read here. Skipped, and said to be, without the ROM, which
+    # scripts/fetch-emutos.sh fetches.
+    if(TARGET guest-atarist-autotest AND TARGET emu-host)
+        foreach(_m 256k:st 192k:st 256k:ste)
+            string(REPLACE ":" ";" _p "${_m}")
+            list(GET _p 0 _rom)
+            list(GET _p 1 _model)
+            string(REPLACE "k" "" _kb "${_rom}")
+            add_test(NAME atari-st-emutos-${_rom}-${_model}
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${CMAKE_SOURCE_DIR}/tests/guest/atarist/boot-emutos.py"
+                             $<TARGET_FILE:emu-host>
+                             "${CMAKE_SOURCE_DIR}/build/emutos/emutos-${_rom}-1.4/etos${_kb}us.img"
+                             "${CMAKE_BINARY_DIR}/guest/atarist-autotest.prg"
+                             --machine model=${_model})
+            set_tests_properties(atari-st-emutos-${_rom}-${_model} PROPERTIES
+                LABELS fast SKIP_RETURN_CODE 77)
+        endforeach()
+    endif()
 endif()
 
 # --timer-hz divides the guest's clock. It was parsed and read by nothing

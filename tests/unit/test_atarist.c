@@ -2570,6 +2570,33 @@ static void test_envelopes(void)
             }
         }
     }
+    /* The levels, one by one: 32 to a ramp, four to a halving. */
+    for (uint32_t shape = 8u; shape < 16u; shape += 2u) {
+        uint64_t t;
+
+        psg(13u, shape);
+        t = c->cycles;
+        for (uint32_t n = 0u; n < 32u * 6u; n++) {
+            const bool up = ((shape & 4u) != 0u) !=
+                            ((shape & 2u) != 0u && (n / 32u) % 2u == 1u);
+            const uint32_t want = up ? n % 32u : 31u - n % 32u;
+            static const double k_quarter[4] = {1.0, 1.189207115, 1.414213562,
+                                                1.681792831};
+            const double level =
+                (want == 0u) ? 0.0
+                             : 10780.0 * k_quarter[(want + 1u) % 4u] /
+                                   (double)(1u << (8u - (want + 1u) / 4u));
+            int32_t got;
+
+            at(t + 32u * (1000u * n + 500u));
+            st_psg_run(s);
+            s->psg.have = 0u;
+            later(400u);
+            st_psg_run(s);
+            got = s->psg.out[2u * (s->psg.have - 1u)] + s->psg.level / 256;
+            CHECK(got >= (int32_t)level - 1 && got <= (int32_t)level + 2);
+        }
+    }
     /* Written with what it already has, it begins again. */
     psg(13u, 13u);
     later(ST_MS(300u));

@@ -85,9 +85,10 @@ the tool is missing.
 | ARMv7-M guests, and every firmware | `gcc-arm-none-eabi`, `picolibc-arm-none-eabi` |
 | PowerPC guests | `gcc-powerpc64-linux-gnu`; `clang` for the FP unit's builds |
 | 68000 guests | `gcc-m68k-linux-gnu`, or `scripts/fetch-m68k-tools.sh` |
+| the Atari ST's ROM | `scripts/fetch-emutos.sh`, which wants `curl` and `unzip` |
 | flashing a Nucleo board | `probe-rs` (`cargo install probe-rs-tools`); the N6 also needs STM32CubeIDE |
 | DOOM's host stage | `gcc-multilib` (it runs `gcc -m32`) |
-| a window for DOOM and Quake | `libsdl3-dev`; without it a run has no window, and `--fb-dump` writes the last frame |
+| a window for DOOM, Quake and the Atari ST | `libsdl3-dev`; without it a run has no window, and `--fb-dump` writes the last frame |
 | Linux | `gcc-riscv64-linux-gnu`, `dtc`, `cpio` |
 | fuzzing | `clang` |
 | debugging | `gdb-multiarch` |
@@ -640,6 +641,7 @@ src/frontend/
   armv7m/         core, decoder, disassembler, interpreter, translator,
                   exceptions, NVIC
   m68k/           core, decoder, disassembler, interpreter, MC68901
+    st/           the Atari ST round it, a frontend of its own
 src/platform/
   common/         the session and run loop every platform shares
   host/           native runner (frontend-neutral)
@@ -727,6 +729,7 @@ VLE or Book E:
 | [docs/frontend/ppc.md](docs/frontend/ppc.md) | e200z7 scope, the decoder, FP unit, MMU and JIT, and how each is checked without an e200 |
 | [docs/frontend/armv7m.md](docs/frontend/armv7m.md) | ARMv7-M scope, the board-differential suites, the JIT |
 | [docs/frontend/m68k.md](docs/frontend/m68k.md) | the 68000: scope, choices where the manuals are silent, what holds it |
+| [docs/frontend/atarist.md](docs/frontend/atarist.md) | the Atari ST: running it, its keys and disks, what it has, the games played |
 | [docs/backend/thumb2.md](docs/backend/thumb2.md) | the ARMv7E-M emitter, and what it measures on the board |
 | [docs/backend/x86_64.md](docs/backend/x86_64.md) | the x86-64 emitter, which exists for coverage |
 | [docs/jit/README.md](docs/jit/README.md) | the IR pipeline, block model, FP policy |

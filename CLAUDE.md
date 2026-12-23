@@ -47,7 +47,8 @@ include/ppc/   src/frontend/ppc/   NXP e200z7: core, decoder, disassembler,
 include/armv7m/ src/frontend/armv7m/  ARMv7E-M: core, decoder, interpreter,
                                  IR translator, NVIC
 include/m68k/  src/frontend/m68k/  MC68000: core, decoder, disassembler,
-                                 interpreter; no translator yet
+                                 interpreter; no translator yet; and st/,
+                                 the Atari ST, a frontend of its own
                src/platform/     host runner; common/, stm32/ and one
                                  directory per board
 ```
@@ -124,7 +125,8 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/unit-mutant.sh BUILD FILE OLD NEW  # the same, for the unit
                                 # tests: a fix reverted, the failures named
 ./scripts/mutate-file.py BUILD FILE --guest G.elf  # every line of a
-                                # file broken in turn; what nothing noticed
+                                # file broken in turn; what nothing noticed;
+                                # --test test_NAME: that unit test alone
 ./scripts/probe-mutant.sh BUILD FILE OLD NEW PROBE.S...  # and for the
                                 # probes, both backends: the registers named
 ./scripts/fuzz-dict.py [--check] # the device dictionaries' tokens, from
@@ -1126,6 +1128,11 @@ sixteen defects the first time anything fuzzed them.
   completion, not reading registers, proves a driver and device agree.
 - **"Runs to the instruction cap" is not "works"**: ask the device with
   a ten-line guest (the LTSC behind a hook nothing called).
+- **A chip answers over its whole select, not over its registers**: a
+  read of the STE's scroll register on an ST is no bus error, and Gods
+  stopped at the one it was given (`st_video.c`). And a wire two devices
+  share is whose the last command said: the joystick's trigger is the
+  mouse's right button until the mouse is turned off (`trigger`).
 
 ### The contract and its callers
 
@@ -1156,6 +1163,8 @@ sixteen defects the first time anything fuzzed them.
   every millisecond, and SDL on Wayland died of it ("connection closed by
   server") where X11 did not -- a ten-line SDL program with the same tick
   failed alike. SDL runs with the port's signals blocked (`sdl_enter`).
+  And it ends a `nanosleep`: the Atari ST ran twice too fast until its
+  wait went to an absolute time, asked for again (`machine_sleep`).
 - **gdb's protocol fails by hanging, and its register layout is not
   ours to choose** ([docs/gdb.md](docs/gdb.md)): a bad checksum is retried
   silently, `c`/`s` are answered only when the guest stops, ^C is a bare

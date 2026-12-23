@@ -7,7 +7,8 @@ the ports --
 GPL, like the games -- live in their own repositories, never in this
 tree: [embeddedDOOM](https://github.com/lfazio/embeddedDOOM) (branch
 `rv32cortex-m`) and [quake-embedded](https://github.com/lfazio/quake-embedded).
-What is still open is in [TODO.md](TODO.md#guests).
+What is still open is in [TODO.md](TODO.md#guests). Games of an Atari ST,
+from their own disks, are in [frontend/atarist.md](frontend/atarist.md#games).
 
 **DOOM and Quake 1 both run, on rv32, on G4MH and on PowerPC**, at 800x600:
 DOOM loads E1M1 and plays, Quake initialises, loads `demo1.dem`

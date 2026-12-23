@@ -365,28 +365,31 @@ machines asked for:
 [68881](https://fr.wikipedia.org/wiki/Motorola_68881).
 
 - [ ] **The 68000 frontend**: the core is in, interpreted
-      ([frontend/m68k.md](frontend/m68k.md)). What is left:
+      ([frontend/m68k.md](frontend/m68k.md)). What is left, the translator
+      first:
+  - [ ] The translator to the IR, and its fuzz target. It has two callers
+        with different needs: the bare board, and the ST, whose time is the
+        clock periods and whose chips interrupt at a deadline, so a block
+        has to charge its periods and stop where the interpreter would.
   - [ ] Dhrystone as a guest: its report is in doubles, and the
         toolchain's libgcc is a 68020's. CoreMark runs.
   - [ ] Something to hold it to. binutils answers for the encodings and
         nothing here for the semantics: no 68000 is attached, and a
         reference model waits for a decision on which one, by its licence.
-  - [ ] The translator to the IR, and its fuzz target.
   - [ ] The boards it fits on.
-- [ ] **An Atari 1040STE**: its 68000, its MC68901 MFP and two 6850 ACIAs
-      (the 8520 CIA is the Amiga's), and an optional 68881. It should run
-      TOS and GEM applications.
-  - [ ] The machine as a frontend of its own on the same core, with its
-        memory map: RAM, ROM, cartridge and I/O registers, and the bus
-        error everywhere else, by which TOS finds what a machine has.
-  - [ ] The ACIAs behind the MFP, with the keyboard's 6301. (The MFP
-        itself is done, and so is the count of clock periods the machine
-        will take its time from.)
-  - [ ] Video: the display modes, the palette, raster interrupts, and the
-        STE's hardware scrolling and blitter.
-  - [ ] Sound: the YM2149, and the STE's DMA sound.
-  - [ ] The floppy: the DMA and the WD1772.
-  - [ ] The 68881.
+- [ ] **An Atari 1040STE**: the ST is in, with a disk, sound and the STE's
+      video ([frontend/atarist.md](frontend/atarist.md)); EmuTOS, *Gods* and
+      *Frontier* run. What is left:
+  - [ ] The blitter, which TOS 1.02 and later use when there is one.
+  - [ ] The STE's DMA sound, its Microwire volume and tone, and the
+        joystick ports at `FF9200`.
+  - [ ] Colours changed inside a line, and the left, right and upper
+        borders: a picture drawn as the beam goes and not a line at a time.
+  - [ ] `.MSA` images, and a `.STX`'s changes kept beside it.
+  - [ ] A fuzz target for the `.STX` reader, which takes a file from
+        outside; its unit test cuts and damages one.
+  - [ ] An optional 68881.
+  - [ ] The machine on a board: a display, a disk and the RAM.
 - [ ] **The 68020 to 68040**, the Amiga 3000's 68030 among them: their
       addressing modes and frames, and the MMU.
 

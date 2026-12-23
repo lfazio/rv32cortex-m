@@ -270,7 +270,8 @@ static void type_keys(uint64_t frame)
             emu_input_t *const m = board_mouse();
 
             /* past an edge it goes round, and is still so much travel */
-            emu_input_motion(m, m->abs_x + (uint32_t)t.dx, m->abs_y + (uint32_t)t.dy);
+            emu_input_motion(m, m->abs_x + (uint32_t)t.dx,
+                             m->abs_y + (uint32_t)t.dy);
             continue;
         }
         press(t.code, t.how != '-');

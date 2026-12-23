@@ -37,6 +37,9 @@ def main():
     if len(sys.argv) < 4:
         sys.exit(__doc__)
     runner, rom, program, *options = sys.argv[1:]
+    if not Path(rom).exists():
+        print(f"boot-emutos: no {rom}: scripts/fetch-emutos.sh gets it")
+        sys.exit(77)
     disk = Disk()
     disk.mkdir("AUTO")
     disk.write("AUTO/AUTOTEST.PRG", Path(program).read_bytes())
