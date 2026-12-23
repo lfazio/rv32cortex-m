@@ -3,8 +3,10 @@
  * fuzz_rv32_jit.c - the RV32 interpreter against the x86-64 JIT, on
  * whatever bytes libFuzzer hands over.
  *
- * The input is the program: its bytes are copied to the start of a
- * read-only code region and both backends run it from there, each on
+ * The input is a configuration word and a program. The word's first four
+ * bytes (little-endian) say whether the program may rewrite itself
+ * (CFG_SMC) and nothing else yet; the program's bytes are copied to the
+ * start of a code region and both backends run it from there, each on
  * its own hart and bus, from identical state. When both stop the same
  * way, every register, every CSR this compares, the retired count and
  * the whole of data RAM must agree; when they do not, the harness
@@ -21,6 +23,11 @@
  *   - Code is ROM. A store into it faults on both backends alike;
  *     self-modifying code without FENCE.I is allowed to differ between
  *     an interpreter and a translator, and is the one thing that would.
+ *     **Unless the configuration says CFG_SMC**: then the program is in
+ *     RAM that is writable and executable, a copy on each side, a0-a5
+ *     point into it, and it is compared as memory. FENCE.I is the sync:
+ *     a run that executes a byte changed since the last one is set aside
+ *     (fz_smc_t, fuzz_harness.h), and every other must agree.
  *   - Data RAM is readable and writable and not executable, so a jump
  *     into data faults rather than running bytes the program wrote.
  *   - mtvec points at a table of ECALLs in ROM, and the ECALL hook
@@ -71,6 +78,10 @@
 #define ECALL 0x00000073u
 #define FS_INITIAL 0x00002000u
 
+/* The configuration word: the input's first four bytes. Bit 14 because
+ * that is CFG_SMC in every target. */
+#define CFG_SMC (1u << 14) /* the program in RAM, written as it runs */
+
 typedef struct side {
     fz_side_t run;
     rv_hart_t hart;
@@ -78,10 +89,12 @@ typedef struct side {
     fz_dev_t clint_dev;
     emu_bus_t bus;
     uint8_t ram[RAM_SIZE];
+    uint8_t code[CODE_SIZE]; /* CFG_SMC: this side's copy of the program */
 } side_t;
 
 static uint8_t g_code[CODE_SIZE];
 static size_t g_len;
+static uint32_t g_cfg;
 static uint32_t g_trap[TRAP_WORDS];
 static uint8_t g_ram_init[RAM_SIZE];
 #define MTIME_INIT 0x0000000123456789ull
@@ -92,6 +105,26 @@ static side_t g_jit = {.run = {.name = "jit", .backend = &rv_backend_jit}};
 
 static void dump_program(void);
 
+/*
+ * What the hart executes next, for fz_smc_t. A paged pc is not one: a
+ * program can set satp and MRET below M.
+ */
+static void next_insn(const fz_side_t *sd, const emu_cpu_t *cpu, fz_next_t *out)
+{
+    const rv_hart_t *const h = (const rv_hart_t *)cpu;
+    uint8_t b[4];
+    uint32_t w;
+
+    fz_smc_bytes(sd->smc, h->pc, b, 4u);
+    memcpy(&w, b, 4u);
+    out->pc = h->pc;
+    out->len = rv_insn_len((uint16_t)w);
+    out->sync = (w & 0x707Fu) == 0x100Fu; /* FENCE.I, whatever its fields */
+    out->uncertain = rv_hart_pending_irq(h) != RV_EXC_NONE ||
+                     (h->priv != RV_PRIV_M && (h->satp >> 31) != 0u);
+    out->parked = h->state == EMU_STATE_WFI;
+}
+
 static const fz_target_t g_target = {
     .name = "fuzz-rv32-jit",
     .active = &rv_backend,
@@ -99,6 +132,7 @@ static const fz_target_t g_target = {
     .slice = 1024u,
     .after_run = NULL,
     .dump = dump_program,
+    .next = next_insn,
 };
 
 static bool halt_hook(emu_cpu_t *cpu, emu_syscall_t *sc, void *user)
@@ -152,12 +186,25 @@ static void build(side_t *sd)
         .perm = EMU_PERM_RW, /* not X: see the header */
         .widths = EMU_WANY,
     };
+    const emu_region_t code = {
+        .base = CODE_BASE,
+        .size = CODE_SIZE,
+        .host = sd->code,
+        .name = "code",
+        .kind = EMU_MEM_RAM,
+        .perm = EMU_PERM_RWX, /* CFG_SMC: see the header */
+        .widths = EMU_WANY,
+    };
+    const bool smc = (g_cfg & CFG_SMC) != 0u;
     rv_hart_t *h = &sd->hart;
 
     emu_bus_init(&sd->bus);
     memcpy(sd->ram, g_ram_init, RAM_SIZE);
+    memcpy(sd->code, g_code, CODE_SIZE);
     if (!emu_bus_add(&sd->bus, &ram) ||
-        !emu_bus_add_rom(&sd->bus, "code", CODE_BASE, g_code, CODE_SIZE) ||
+        !(smc ? emu_bus_add(&sd->bus, &code)
+              : emu_bus_add_rom(&sd->bus, "code", CODE_BASE, g_code,
+                                CODE_SIZE)) ||
         !emu_bus_add_rom(&sd->bus, "trap", TRAP_BASE, g_trap, sizeof(g_trap)) ||
         !emu_bus_add_mmio(&sd->bus, "clint", RV_GUEST_CLINT_BASE, RV_CLINT_SIZE,
                           &fz_dev_ops, &sd->clint_dev)) {
@@ -169,6 +216,12 @@ static void build(side_t *sd)
     rv_hart_reset(h, CODE_BASE);
     for (uint32_t i = 1; i < 32u; i++) {
         h->x[i] = REG_BASE + i * 32u;
+    }
+    /* Where a store rewrites the program: its own first 192 bytes. */
+    if (smc) {
+        for (uint32_t i = 0; i < 6u; i++) {
+            h->x[10u + i] = CODE_BASE + i * 32u;
+        }
     }
     for (uint32_t i = 0; i < 32u; i++) {
         /* Odd registers hold boxed singles, even ones doubles. */
@@ -220,7 +273,9 @@ static void dump_program(void)
     char buf[96];
 
     fprintf(stderr, "  (ram[n] is the word at 0x%08x + 4n)\n", RAM_BASE);
-    fprintf(stderr, "  program, %zu bytes at 0x%08x:\n", len, CODE_BASE);
+    fprintf(stderr, "  config 0x%08x%s; program, %zu bytes at 0x%08x:\n",
+            g_cfg, (g_cfg & CFG_SMC) ? " (rewrites itself)" : "", len,
+            CODE_BASE);
     for (size_t off = 0; off < len;) {
         uint32_t w = 0;
         unsigned n;
@@ -345,6 +400,9 @@ static void compare(void)
     fz_diff(&g_target, "clint.mtime", 0u, g_interp.clint.mtime,
             g_jit.clint.mtime);
     fz_diff_mem(&g_target, "ram", g_interp.ram, g_jit.ram, RAM_SIZE);
+    if (g_cfg & CFG_SMC) {
+        fz_diff_mem(&g_target, "code", g_interp.code, g_jit.code, CODE_SIZE);
+    }
     fz_verdict(&g_target, &g_interp.run, &g_jit.run);
     /* mcause says so, unless the program wrote it: near enough to count. */
     if ((a->mcause & RV_CAUSE_INTERRUPT) != 0u) {
@@ -354,9 +412,17 @@ static void compare(void)
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
-    g_len = (size < CODE_SIZE - 4u) ? size : CODE_SIZE - 4u;
-
     once();
+    g_cfg = 0u;
+    if (size >= 4u) {
+        g_cfg = (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
+                ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+        data += 4;
+        size -= 4u;
+    } else {
+        size = 0u;
+    }
+    g_len = (size < CODE_SIZE - 4u) ? size : CODE_SIZE - 4u;
     for (uint32_t i = 0; i < CODE_SIZE; i += 4u) {
         memcpy(&g_code[i], &(uint32_t){ECALL}, 4u);
     }
@@ -364,6 +430,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     build(&g_interp);
     build(&g_jit);
+    g_interp.run.smc = (g_cfg & CFG_SMC)
+                           ? fz_smc_start(g_interp.code, CODE_BASE, CODE_SIZE)
+                           : NULL;
     if (fz_pair(&g_target, &g_interp.run, &g_jit.run)) {
         compare();
     }

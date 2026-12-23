@@ -1,6 +1,7 @@
 # fuzz-rv32-jit's dictionary: the instructions that reach the CLINT.
 #
-# The input is the program, so a device's address is no use as bytes:
+# The input is a configuration word and the program, so a device's
+# address is no use as bytes:
 # it has to be built in a register and stored through, and an interrupt
 # the store raises has to wait, masked, for an enable the translator
 # declines -- or the run is set aside as asynchronous (fuzz_harness.h).
@@ -11,12 +12,16 @@
 # tokens dropped into one input compose. mstatus.MIE starts clear and
 # mie with MSIE and MTIE set.
 #
-# The `#!` line is the claim that they compose: in that order they
+# The `#!taken` line is the claim that they compose: in that order they
 # take a software interrupt that both backends compare, with translated
 # code after the enable -- so that a dispatcher which never takes an
 # interrupt disagrees (docs/fuzzing.md, mutant A). The fuzz tree's
 # fuzz-rv32-jit-dict test runs it (scripts/fuzz-dict.py --compose).
-#! clint_msip one_t1 store_t1 mie_on_then_add
+#!taken cfg_plain clint_msip one_t1 store_t1 mie_on_then_add
+
+# The configuration word with nothing set: the program in ROM. Not
+# assembly: the input's first four bytes.
+cfg_plain="\x00\x00\x00\x00"
 
 # The CLINT's msip word, and its mtimecmp page.
 #: lui t0, 0x2000
@@ -54,3 +59,26 @@ read_mip="\x73\x25\x40\x34"
 wfi="\x73\x00\x50\x10"
 #: mret
 mret="\x73\x00\x20\x30"
+
+# A program that rewrites itself (CFG_SMC): in RAM, a0 at its start.
+# Load an instruction, change it, store it, FENCE.I, run it again; the
+# `#!smc` line is the claim that these compose into one that does, seven
+# times, both backends agreeing (fuzz-rv32-jit-smc). The last token goes
+# back to a0 until t2 is a multiple of four and then past the program: a
+# computed jump, because a branch to a place needs the linker here.
+#!smc cfg_smc count_t2 load_code bump_imm store_code fence_i again_t2
+cfg_smc="\x00\x40\x00\x00"
+#: addi t2, t2, 1
+count_t2="\x93\x83\x13\x00"
+#: lw t3, 0(a0)
+load_code="\x03\x2e\x05\x00"
+#: lui t4, 0x100 | add t3, t3, t4
+bump_imm="\xb7\x0e\x10\x00\x33\x0e\xde\x01"
+#: sw t3, 0(a0)
+store_code="\x23\x20\xc5\x01"
+#: fence.i
+fence_i="\x0f\x10\x00\x00"
+#: jalr ra, 0(a0)
+call_code="\xe7\x00\x05\x00"
+#: andi t5, t2, 3 | snez t6, t5 | addi t6, t6, -1 | andi t6, t6, 64 | add t6, t6, a0 | jr t6
+again_t2="\x13\xff\x33\x00\xb3\x3f\xe0\x01\x93\x8f\xff\xff\x93\xff\x0f\x04\xb3\x8f\xaf\x00\x67\x80\x0f\x00"

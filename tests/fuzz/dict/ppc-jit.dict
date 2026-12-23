@@ -10,12 +10,12 @@
 # r11-r13 the values -- so that tokens dropped into one input compose.
 # MSR[EE] starts clear and CPR at its highest.
 #
-# The `#!` line is the claim that they compose: in that order they take
+# The `#!taken` line is the claim that they compose: in that order they take
 # software interrupt 0, compared on both backends, with translated code
 # after the enable -- so that a dispatcher which never takes an
 # interrupt disagrees (docs/fuzzing.md, mutant A). The fuzz tree's
 # fuzz-ppc-jit-dict test runs it (scripts/fuzz-dict.py --compose).
-#! cfg_booke intc0 zero_r11 cpr five_r12 psr0 two_r13 sscir0 wrteei_1_then_add
+#!taken cfg_booke intc0 zero_r11 cpr five_r12 psr0 two_r13 sscir0 wrteei_1_then_add
 #
 # Book E only, as the device seeds are: the configuration word below
 # selects it. The timers are not here, because a timer interrupt is set
@@ -58,3 +58,24 @@ wrteei_1="\x7c\x00\x81\x46"
 wrteei_0="\x7c\x00\x01\x46"
 #: wait
 wait="\x7c\x00\x00\x7c"
+
+# A program that rewrites itself (CFG_SMC): in RAM, r3 at its start.
+# Load an instruction, change it, store it, the manual's sequence (11.15),
+# run it again; the `#!smc` line is the claim that these compose into one
+# that does, seven times, both backends agreeing (fuzz-ppc-jit-smc).
+#!smc cfg_booke_smc count_r20 load_code bump_imm store_code sync_code again_r20
+cfg_booke_smc="\x01\x40\x00\x00"
+#: addi %r20, %r20, 1
+count_r20="\x3a\x94\x00\x01"
+#: lwz %r11, 0(%r3)
+load_code="\x81\x63\x00\x00"
+#: addi %r11, %r11, 1
+bump_imm="\x39\x6b\x00\x01"
+#: stw %r11, 0(%r3)
+store_code="\x91\x63\x00\x00"
+#: dcbf 0, %r3 | icbi 0, %r3 | msync | isync
+sync_code="\x7c\x00\x18\xac\x7c\x00\x1f\xac\x7c\x00\x04\xac\x4c\x00\x01\x2c"
+#: mtctr %r3 | bctrl
+call_code="\x7c\x69\x03\xa6\x4e\x80\x04\x21"
+#: andi. %r12, %r20, 3 | bne .-36
+again_r20="\x72\x8c\x00\x03\x40\x82\xff\xdc"

@@ -24,9 +24,10 @@ What the fuzzers do not reach yet ([fuzzing.md](fuzzing.md)):
 - [ ] **Instruction streams**: Spike as a third side for RV32 (set aside
       until late in the project, 2026-10-26); timers, and whether an ISB
       or an interrupt raised by a store is honoured in time
-      ([fuzzing.md](fuzzing.md#devices-and-interrupts)); self-modifying
-      code on RV32, G4MH and PowerPC, where a sync instruction must sit
-      between the store and the fetch.
+      ([fuzzing.md](fuzzing.md#devices-and-interrupts)); on RV32, code
+      rewritten without a seed to start from: `fence.i` made to discard
+      nothing was not found in 300 s
+      ([fuzzing.md](fuzzing.md#programs-that-rewrite-themselves)).
 - [ ] **The IR**: the blocks past a lowering's 64 exits, which neither
       backend compares (84 of the corpus on the host; on the board 80
       of 26,195, 2026-12-12, where "past a table" counted the constant

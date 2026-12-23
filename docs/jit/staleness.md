@@ -36,7 +36,7 @@ one is its own defect:
 | Sdtrig | `blocked`: nothing translated runs while a trigger is armed | — |
 | whether the peripheral and image windows are inlined (`pt_armed`, `rom_armed`) | safe: each moves once, false to true, and flushes as it does; a reset clears them for the next guest | — |
 | bus regions | safe: fixed before execution | — |
-| the guest instruction bytes | safe: `FENCE.I` invalidates, and a store into a translated page retires its blocks | — |
+| the guest instruction bytes | safe: `FENCE.I` discards every translation, and until it the architecture lets a hart run what it had; `fuzz-rv32-jit` holds it to that ([fuzzing.md](../fuzzing.md#programs-that-rewrite-themselves)) | this row said a store into a translated page retires its blocks, which only ARMv7-M's does |
 
 `rv_jit_ctx_key` builds the context — 64 bits, because satp and the
 privilege fill 32 — and `rv_ir_gen_key` the generation, which is the sum

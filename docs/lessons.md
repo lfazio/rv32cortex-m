@@ -6138,3 +6138,48 @@ mistakes get made rather than what the mistakes were:
   at". It accepts them, and the encodings were a five-minute check
   behind a regex. When a tool reports that something is unsupported,
   confirm it *said so* rather than merely failing to mention it.
+- **An invalidation has a scope, and a cache each core keeps for itself
+  has to honour it.** Writing what each frontend's sync instruction
+  discards, to fuzz self-modifying code, put three behaviours side by
+  side: RV32's FENCE.I and G4MH's SYNCI asked every core to discard its
+  blocks, PowerPC's `icbi` only the core that ran it. For the first two
+  that is more than the architecture asks -- each is local, and a hart
+  that wants another's code runs its own. For `icbi` it was less: it
+  invalidates the block in every processor's instruction cache, and Book
+  II 1.8 has the program waiting for the writer's flag run an `isync`
+  and nothing else. Cores on one thread share the block table and could
+  not show it; under `EMU_SMP` each has its own, and a check in `ppc-smp`
+  read 49 stale answers of 50.
+
+  Half a fix would have passed for one: asking every core is not enough,
+  because a core looks for the request when its slice starts, tens of
+  thousands of instructions apart. `isync` has to look. Reverting either
+  half fails the check in 40 runs of 40, which is why both are known to
+  be needed.
+
+  No fuzzer could have found it: the harness runs its cores in turn on
+  one thread. The question that did -- what does this instruction reach?
+  -- is worth asking of every maintenance instruction before a second
+  core exists.
+- **A budget of one is not a small budget.** Judging self-modifying code
+  needs the interpreter's side to run an instruction at a time, and the
+  first thing that reported was a disagreement on a seed that had passed
+  for weeks: a WFI that is the last instruction of its budget returns
+  BUDGET, not WFI, and with a budget of 1 every one is. The harness asks
+  the core whether it is parked now (`fz_next_t::parked`). A disagreement
+  in the first minute of a new harness is the harness until shown
+  otherwise.
+- **A seed that found nothing under its own mutant was read as the
+  fuzzer's reach.** `smc-synci.asm` was written so that a translation
+  kept past G4MH's SYNCI or CACHE would show, and both mutants were
+  reported "found, by fuzzing", at inputs 860 and 3,442, in seconds. The
+  inputs were the seed with a byte or two changed. Replayed alone, the
+  seed agreed with either sync discarding nothing, and disagreed only
+  with both off: its `stsr eipc, r20` wrote over the register the
+  rewritten ADDI had been summing into, so the wrong sum lived for a few
+  instructions, and its CACHE only ever followed an instruction the
+  translator refuses, which is interpreted and so right. "Found by
+  fuzzing" beside "found by an input it started from" on the other
+  frontends was the tell: a seed written for a mutant should be the
+  second. Replay each seed on each mutant it is for, one at a time, and
+  follow the wrong value to where the harness looks.

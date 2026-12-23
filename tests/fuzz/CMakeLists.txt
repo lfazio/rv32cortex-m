@@ -71,6 +71,22 @@ function(emu_fuzz_jit_target isa)
             PASS_REGULAR_EXPRESSION
                 "1 inputs, 1 compared \\(1 touched a device, 1 took an interrupt\\)"
             LABELS fuzz)
+        # And the frontends whose program may rewrite itself up to a sync
+        # instruction (CFG_SMC, fz_smc_t): that the harness still lets one
+        # do it and compares the run. ARMv7-M needs no sync, and has no
+        # such count; its smc-* regressions are the test.
+        file(STRINGS ${dict} smc REGEX "^#!smc ")
+        if(smc)
+            add_test(NAME ${t}-smc
+                     COMMAND sh -c "\"$1\" \"$2\" --compose \"$3\" ${isa} && FUZZ_STATS=1 exec \"$4\" -runs=0 -timeout=10 \"$3/${isa}-jit-smc\""
+                             sh ${Python3_EXECUTABLE}
+                             ${PROJECT_SOURCE_DIR}/scripts/fuzz-dict.py ${in}-smc
+                             $<TARGET_FILE:${t}>)
+            set_tests_properties(${t}-smc PROPERTIES
+                PASS_REGULAR_EXPRESSION
+                    "1 inputs, 1 compared .* 1 ran code they had rewritten"
+                LABELS fuzz)
+        endif()
     endif()
 endfunction()
 

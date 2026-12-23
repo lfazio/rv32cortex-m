@@ -1621,9 +1621,15 @@ static bool must_decline(const I *d)
     case PPC_S_MTSPR:
         return d->imm != PPC_SPR_LR && d->imm != PPC_SPR_CTR && d->imm != PPC_SPR_XER;
     case PPC_S_NOP:
-        /* "I rewrote code": the translations of it have to go, and the
-         * dispatcher is where that can happen. */
-        return d->id == PPC_M_ICBI;
+        /*
+         * "I rewrote code": the translations of it have to go, and the
+         * dispatcher is where that can happen. isync is the other half
+         * of the same thing where the cores run at once and have a block
+         * table each: the icbi may have been the other core's
+         * (ppc_jit_after_interp).
+         */
+        return d->id == PPC_M_ICBI ||
+               (EMU_SMP && (d->id == PPC_M_ISYNC || d->id == PPC_M_SE_ISYNC));
     default:
         return false;
     }
@@ -3076,16 +3082,28 @@ static uint32_t ppc_jit_count_horizon(emu_cpu_t *cpu)
     return (since >= until) ? 0u : (uint32_t)(until - since);
 }
 
-/* The interpreter ran: an icbi may have asked for the cache to go. */
+/*
+ * The interpreter ran: an icbi may have asked for the cache to go.
+ *
+ * Every core's, because icbi reaches every processor's instruction cache
+ * and what the others owe is a context synchronisation alone: Power ISA
+ * Book II 1.8, case 2, where the program waiting for the writer's flag
+ * runs an isync and then the new code. So each looks for the other's
+ * request here, which is after its isync -- and its rfi, sc and mtmsr,
+ * which synchronise as well and are the interpreter's too. It flushed the
+ * calling core's own blocks and the other ran the code it had replaced
+ * (tests/guest/ppc/smp.c, rewritten-by-core0: 49 of 50).
+ */
 static void ppc_jit_after_interp(emu_cpu_t *cpu)
 {
     ppc_cpu_t *const c = (ppc_cpu_t *)cpu;
 
     if (c->jit_flush) {
         c->jit_flush = false;
-        emu_jit_flush();
+        emu_jit_flush_all();
         c->jit_nwin = 0u; /* no block holds a window now */
     }
+    emu_jit_flush_pending();
     c->jit_ctx = ppc_cpu_ctx(c);
 }
 

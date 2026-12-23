@@ -19,11 +19,13 @@ nothing and fails if any token differs from what its assembly gives.
 
     scripts/fuzz-dict.py --compose DIR ISA
 
-writes the dictionary's `#!` line -- token names, in order -- to
-DIR/ISA-jit-taken as one input, from the tokens as committed, and
-assembles nothing. It is the claim that the tokens compose into a run
-that reaches a device and takes an interrupt both backends compare;
-the fuzz tree's fuzz-ISA-jit-dict test runs it and checks the stats.
+writes each of the dictionary's `#!NAME` lines -- token names, in order
+-- to DIR/ISA-jit-NAME as one input, from the tokens as committed, and
+assembles nothing. They are the claims that the tokens compose:
+`#!taken` into a run that reaches a device and takes an interrupt both
+backends compare, `#!smc` into one that executes an instruction,
+rewrites it and executes it again. The fuzz tree's fuzz-ISA-jit-dict
+and fuzz-ISA-jit-smc tests run them and check the stats.
 
 The dictionaries are committed, as the G4MH seeds are, because CC-RH
 needs the `ccrh` image (docs/renesas/Dockerfile) and a checkout cannot
@@ -69,7 +71,7 @@ def gnu(isa):
                or shutil.which("riscv64-unknown-elf-gcc"))
         # No C: a token is the 32-bit form it is written as, never a
         # compressed one the assembler chose.
-        return gcc, ["-march=rv32ima_zicsr", "-mabi=ilp32"], ""
+        return gcc, ["-march=rv32ima_zicsr_zifencei", "-mabi=ilp32"], ""
     if isa == "armv7m":
         return (shutil.which("arm-none-eabi-gcc"),
                 ["-mcpu=cortex-m7", "-mthumb"], ".syntax unified\n.thumb\n")
@@ -164,11 +166,11 @@ def parse(path):
 
 
 def compose(isa, out_dir):
-    """The `#!` sequence, as one input, from the committed tokens."""
+    """Each `#!NAME` sequence, as one input, from the committed tokens."""
     path = os.path.join(DICT_DIR, f"{isa}-jit.dict")
     lines, _ = parse(path)
     tokens = {}
-    seq = None
+    seqs = {}
     for line in lines:
         m = TOKEN.match(line)
         if m:
@@ -176,18 +178,20 @@ def compose(isa, out_dir):
                 int(h, 16) for h in re.findall(r"\\x([0-9a-fA-F]{2})",
                                                m.group(2)))
         elif line.startswith("#!"):
-            seq = line[2:].split()
-    if not seq:
-        sys.exit(f"fuzz-dict: {path} has no `#!` sequence")
-    data = b""
-    for name in seq:
-        if name not in tokens or not tokens[name]:
-            sys.exit(f"fuzz-dict: {path}: `#!` names {name}, "
-                     "which is not an assembled token")
-        data += tokens[name]
+            what, *seq = line[2:].split()
+            seqs[what] = seq
+    if not seqs.get("taken"):
+        sys.exit(f"fuzz-dict: {path} has no `#!taken` sequence")
     os.makedirs(out_dir, exist_ok=True)
-    with open(os.path.join(out_dir, f"{isa}-jit-taken"), "wb") as f:
-        f.write(data)
+    for what, seq in seqs.items():
+        data = b""
+        for name in seq:
+            if name not in tokens or not tokens[name]:
+                sys.exit(f"fuzz-dict: {path}: `#!{what}` names {name}, "
+                         "which is not an assembled token")
+            data += tokens[name]
+        with open(os.path.join(out_dir, f"{isa}-jit-{what}"), "wb") as f:
+            f.write(data)
     return True
 
 

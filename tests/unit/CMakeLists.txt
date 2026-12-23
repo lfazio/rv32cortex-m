@@ -1257,7 +1257,7 @@ if(EMU_GUEST_ARCH_PPC)
                              "${CMAKE_BINARY_DIR}/guest/ppc-smp.elf")
             set_tests_properties(guest-ppc-smp${sfx} PROPERTIES
                 LABELS fast
-                PASS_REGULAR_EXPRESSION "PPC-SMP-END checks=00000029 fails=00000000"
+                PASS_REGULAR_EXPRESSION "PPC-SMP-END checks=0000002a fails=00000000"
                 # crt0's message, not a bare TRAP: EMU_JIT_BYTE_STATS lists
                 # IR operations by name, and HELPER_TRAP failed the test
                 # once it was among the sixteen largest

@@ -26,7 +26,13 @@
  *   - lp starts at a HALT too, so `jmp [lp]` ends a program that reads
  *     like a function.
  *   - Code is ROM and data RAM is not executable, for the reasons the
- *     RV32 target gives.
+ *     RV32 target gives. **Unless the configuration says CFG_SMC**: then
+ *     the program is in RAM that is writable and executable, a copy on
+ *     each side and one for both PEs, r4-r9 point into it, and it is
+ *     compared as memory. The syncs are SYNCI and the CACHE operations
+ *     that invalidate (CHBII, CIBII), each of which this frontend says
+ *     discards every translation; the manual asks for SYNCI with the
+ *     instruction cache off. See fz_smc_t in fuzz_harness.h.
  *   - TRAP reaches no syscall hook: it is the architectural trap.
  *   - INTC1 (at the SELF alias and at PE0's address), INTC2 and the
  *     IPIR are mapped, each side its own, so a program can configure,
@@ -99,6 +105,7 @@
 #define CFG_FN (1u << 5) /* FPSR.FN: flush to nearest         */
 #define CFG_XE_SHIFT 6 /* FPSR.XE: five exception enables   */
 #define CFG_PE1 (1u << 11) /* a second PE, if the build has one */
+#define CFG_SMC (1u << 14) /* the program in RAM, written as it runs */
 
 typedef struct side {
     fz_side_t run; /* first: before_run is handed this */
@@ -116,6 +123,7 @@ typedef struct side {
     emu_bus_t bus[NCORES];
     uint8_t ram[RAM_SIZE];
     uint8_t lram[NCORES][LRAM_SIZE];
+    uint8_t code[CODE_SIZE]; /* CFG_SMC: this side's copy of the program */
 } side_t;
 
 static uint8_t g_code[CODE_SIZE];
@@ -158,6 +166,51 @@ static void after_run(emu_cpu_t *cpu)
     g4mh_flags_pack((g4mh_cpu_t *)(void *)cpu);
 }
 
+/* The bytes an instruction takes, from its first two halfwords. */
+static unsigned insn_len(uint16_t w0, uint16_t w1)
+{
+    unsigned n = g4mh_insn_len(w0);
+
+    if (n == 4u && g4mh_insn_is_48(w0, w1)) {
+        n = g4mh_insn_is_64(w0, w1) ? 8u : 6u;
+    }
+    return n;
+}
+
+/*
+ * CACHE CHBII or CIBII: reg2 is 111pp and reg3 the rest of the cacheop,
+ * ppPPPPP -- 0 and 0x20 (`cache 0x20, [r6]` is EFE6 0160).
+ */
+static bool is_cache_invalidate(uint16_t w0, uint16_t w1)
+{
+    const uint32_t cop = (((w0 >> 11) & 3u) << 5) | (w1 >> 11);
+
+    return (w0 & 0xE7E0u) == 0xE7E0u && (w1 & 0x07FFu) == 0x0160u &&
+           (cop == 0x00u || cop == 0x20u);
+}
+
+/*
+ * What a PE executes next, for fz_smc_t. SYNCI is in MOV's reg2 = 0
+ * slot. A CACHE that is refused -- CIBII in user mode, CHBII by the MPU
+ * -- goes to a vector, which the harness sees by the pc.
+ */
+static void next_insn(const fz_side_t *sd, const emu_cpu_t *cpu, fz_next_t *out)
+{
+    const g4mh_cpu_t *const c = (const g4mh_cpu_t *)(const void *)cpu;
+    uint8_t b[4];
+    uint16_t w0;
+    uint16_t w1;
+
+    fz_smc_bytes(sd->smc, c->pc, b, 4u);
+    w0 = (uint16_t)(b[0] | (b[1] << 8));
+    w1 = (uint16_t)(b[2] | (b[3] << 8));
+    out->pc = c->pc;
+    out->len = insn_len(w0, w1);
+    out->sync = w0 == 0x001Cu || is_cache_invalidate(w0, w1);
+    out->uncertain = g4mh_cpu_pending_fe(c) || g4mh_cpu_pending_irq(c) >= 0;
+    out->parked = c->state == EMU_STATE_WFI;
+}
+
 static const fz_target_t g_target = {
     .name = "fuzz-g4mh-jit",
     .active = &g4mh_backend,
@@ -166,6 +219,7 @@ static const fz_target_t g_target = {
     .before_run = before_run,
     .after_run = after_run,
     .dump = dump_program,
+    .next = next_insn,
 };
 
 static void put16(uint8_t *p, uint16_t v)
@@ -252,11 +306,22 @@ static void build_bus(side_t *sd, unsigned k)
         .perm = EMU_PERM_RW, /* not X: see the header */
         .widths = EMU_WANY,
     };
+    const emu_region_t code = {
+        .base = CODE_BASE,
+        .size = CODE_SIZE,
+        .host = sd->code,
+        .name = "code",
+        .kind = EMU_MEM_RAM,
+        .perm = EMU_PERM_RWX, /* CFG_SMC: see the header */
+        .widths = EMU_WANY,
+    };
     bool ok;
 
     emu_bus_init(bus);
     ok = emu_bus_add(bus, &ram) &&
-         emu_bus_add_rom(bus, "code", CODE_BASE, g_code, CODE_SIZE) &&
+         ((g_cfg & CFG_SMC)
+              ? emu_bus_add(bus, &code)
+              : emu_bus_add_rom(bus, "code", CODE_BASE, g_code, CODE_SIZE)) &&
          emu_bus_add_rom(bus, "trap", TRAP_BASE, g_trap, TRAP_SIZE) &&
          emu_bus_add_ram(bus, "lram-self", G4MH_LRAM_SELF_BASE, sd->lram[k],
                          LRAM_SIZE) &&
@@ -285,6 +350,7 @@ static void build(side_t *sd)
 {
     memcpy(sd->ram, g_ram_init, RAM_SIZE);
     memcpy(sd->lram, g_lram_init, sizeof(sd->lram));
+    memcpy(sd->code, g_code, CODE_SIZE);
     g4mh_ipir_init(&sd->ipir);
 
     /*
@@ -317,6 +383,10 @@ static void build(side_t *sd)
 
         for (uint32_t i = 1; i < 32u; i++) {
             c->r[i] = REG_BASE + i * 32u;
+        }
+        /* Where a store rewrites the program: its own first 192 bytes. */
+        for (uint32_t i = 0; (g_cfg & CFG_SMC) != 0u && i < 6u; i++) {
+            c->r[4u + i] = CODE_BASE + i * 32u;
         }
         c->r[31] = TRAP_BASE + 0x1F0u; /* lp: a HALT */
         if (g_ncores > 1u) {
@@ -389,10 +459,7 @@ static void dump_program(void)
             hw[i] = (uint16_t)(g_code[off + 2u * i] |
                                (g_code[off + 2u * i + 1u] << 8));
         }
-        n = g4mh_insn_len(hw[0]);
-        if (n == 4u && g4mh_insn_is_48(hw[0], hw[1])) {
-            n = g4mh_insn_is_64(hw[0], hw[1]) ? 8u : 6u;
-        }
+        n = insn_len(hw[0], hw[1]);
         for (unsigned i = 0; i < n / 2u; i++) {
             insn |= (uint64_t)hw[i] << (16u * i);
         }
@@ -476,6 +543,9 @@ static void compare(void)
                 (const uint8_t *)&g_jit.ipir,
                 offsetof(g4mh_ipir_t, intc) & ~(size_t)3);
     fz_diff_mem(&g_target, "ram", g_interp.ram, g_jit.ram, RAM_SIZE);
+    if (g_cfg & CFG_SMC) {
+        fz_diff_mem(&g_target, "code", g_interp.code, g_jit.code, CODE_SIZE);
+    }
     if (fz_diffs != 0u) {
         fprintf(stderr, "  (sr[100b + n] is selID b, regID n)\n");
     }
@@ -511,6 +581,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     build(&g_interp);
     build(&g_jit);
+    g_interp.run.smc = (g_cfg & CFG_SMC)
+                           ? fz_smc_start(g_interp.code, CODE_BASE, CODE_SIZE)
+                           : NULL;
     if (fz_pair(&g_target, &g_interp.run, &g_jit.run)) {
         compare();
     }

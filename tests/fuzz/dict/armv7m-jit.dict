@@ -12,12 +12,12 @@
 # seeds' -- r0 the address, r1 the value -- so that tokens dropped into
 # one input compose. r1 starts at 0x80002020: IRQs 5, 13 and 31.
 #
-# The `#!` line is the claim that they compose: in that order they take
+# The `#!taken` line is the claim that they compose: in that order they take
 # IRQ 5, compared on both backends, with translated code after the
 # enable -- so that a dispatcher which never takes an interrupt
 # disagrees (docs/fuzzing.md, mutant A). The fuzz tree's
 # fuzz-armv7m-jit-dict test runs it (scripts/fuzz-dict.py --compose).
-#! cfg_primask nvic_iser0 store_r1 nvic_ispr0 cpsie_i_then_add
+#!taken cfg_primask nvic_iser0 store_r1 nvic_ispr0 cpsie_i_then_add
 
 # The configuration word with PRIMASK set (CFG_PRIMASK), so a pended
 # interrupt waits for CPSIE. Not assembly: the input's first four bytes.

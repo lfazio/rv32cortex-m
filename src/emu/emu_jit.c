@@ -279,7 +279,8 @@ static jit_core_ref_t g_core_ref[JIT_MAX_CORES];
 static unsigned g_core_refs;
 static emu_lock_t g_core_ref_lock = EMU_LOCK_INIT;
 
-/* Bumped by emu_jit_flush_all; each core compares on entry. */
+/* Bumped by emu_jit_flush_all; each core compares on entry, and where
+ * its frontend asks (emu_jit_flush_pending). */
 static atomic_uint g_flush_epoch;
 static EMU_PER_CORE unsigned g_seen_epoch;
 
@@ -933,6 +934,19 @@ void emu_jit_flush_all(void)
 #endif
     emu_jit_flush();
 }
+
+#if EMU_SMP
+void emu_jit_flush_pending(void)
+{
+    const unsigned epoch =
+        atomic_load_explicit(&g_flush_epoch, memory_order_acquire);
+
+    if (EMU_UNLIKELY(epoch != g_seen_epoch)) {
+        g_seen_epoch = epoch;
+        emu_jit_flush();
+    }
+}
+#endif
 
 void emu_jit_invalidate_range(uint32_t lo, uint32_t hi,
                               const emu_jit_ops_t *ops)
@@ -1997,17 +2011,7 @@ EMU_HOT_TEXT emu_run_reason_t emu_jit_run(emu_cpu_t *cpu, uint32_t budget,
             return ops->interp->run(cpu, budget, retired);
         }
     }
-#if EMU_SMP
-    {
-        const unsigned epoch =
-            atomic_load_explicit(&g_flush_epoch, memory_order_acquire);
-
-        if (EMU_UNLIKELY(epoch != g_seen_epoch)) {
-            g_seen_epoch = epoch;
-            emu_jit_flush();
-        }
-    }
-#endif
+    emu_jit_flush_pending();
 
     /* Here because it needs the host's patcher, which arrives with ops. */
     if (EMU_UNLIKELY(g_unchain)) {

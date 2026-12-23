@@ -20,6 +20,10 @@
  *     block, then core 1 calls the same address through its own mapping,
  *     which on a build where the cores share one block table finds core
  *     0's block unless the core is part of what a block is built for;
+ *   - that an instruction core 0 rewrites is the one core 1 runs, by
+ *     Power ISA Book II 1.8's case 2: the writer's dcbst, sync, icbi and
+ *     sync reach every processor's instruction cache, and the program
+ *     waiting for its flag needs an isync and nothing else;
  *   - that a second key sequence leaves a running core 1 alone.
  *
  * Built a second time with SMP_START_VLE, which starts core 1 in VLE
@@ -170,6 +174,7 @@ enum {
     OP_MAP,
     OP_LOAD,
     OP_CALL,
+    OP_CALL_AT,
     OP_RACE,
     OP_TB,
     OP_PARK
@@ -199,6 +204,22 @@ static void map(u32 data_pa, u32 code_pa)
     smp_tlbwe(2u, V | IPROT | G4, 0u, ALL);
     smp_tlbwe(0u, V | K4, DATA_VA, data_pa | SR | SW);
     smp_tlbwe(1u, V | K4, CODE_VA, code_pa | SX | SR);
+}
+
+/*
+ * A function of two instructions, li r3 and blr, rewritten to return
+ * `v`. In a cache block of its own, so one dcbst and one icbi cover it.
+ */
+static volatile u32 g_fn[8] __attribute__((aligned(32)));
+
+static void write_fn(u32 v)
+{
+    g_fn[1] = 0x4E800020u; /* blr */
+    g_fn[0] = 0x38600000u | v; /* li %r3, v */
+    __asm__ volatile("dcbst 0, %0\n\tmsync\n\ticbi 0, %0\n\tmsync\n\tisync"
+                     :
+                     : "r"(g_fn)
+                     : "memory");
 }
 
 static u32 call_code(void)
@@ -246,6 +267,14 @@ void main1(void)
             break;
         case OP_CALL:
             res = call_code();
+            break;
+        case OP_CALL_AT:
+            /* Code core 0 has just rewritten: discard what this core has
+             * fetched of it, which is all this side owes. */
+            __asm__ volatile("isync" ::: "memory");
+            for (u32 i = 0u; i < 20u; i++) { /* until it is a block */
+                res = ((u32 (*)(void))g_arg)();
+            }
             break;
         case OP_TB: {
             /*
@@ -459,6 +488,19 @@ int main(void)
     check("tlb-code-core0", r, 0u);
     check("tlb-code-core1", call1(OP_CALL, 0u, 0u), 0xA2u);
     check("tlb-code-core0-again", call_code(), 0x5Au);
+
+    /*
+     * Core 0 rewrites a function core 1 has run, and tells it so. With a
+     * block table each, core 1 has its own translation of the old one,
+     * and only core 0's icbi says it is stale: the count is of answers
+     * from a version already replaced.
+     */
+    u32 stale = 0u;
+    for (u32 i = 1u; i <= 50u; i++) {
+        write_fn(i);
+        stale += call1(OP_CALL_AT, (u32)g_fn, 0u) != i;
+    }
+    check("rewritten-by-core0", stale, 0u);
 
     /*
      * A second sequence while core 1 runs leaves it running where it

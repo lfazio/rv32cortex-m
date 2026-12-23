@@ -36,7 +36,13 @@
  *   - lr starts at a `wait` too, so `blr` ends a program that reads
  *     like a function.
  *   - Code is ROM and data RAM is not executable, for the reasons the
- *     RV32 target gives.
+ *     RV32 target gives. **Unless the configuration says CFG_SMC**: then
+ *     the program is in RAM that is writable and executable, a copy on
+ *     each side and one for both cores, r3-r8 point into it, and it is
+ *     compared as memory. The sync is icbi, which this frontend says
+ *     discards every translation whatever address it names; the core's
+ *     manual asks for dcbf, icbi, msync and isync (11.15), and isync
+ *     alone is none here. See fz_smc_t in fuzz_harness.h.
  *   - `sc` reaches no syscall hook: it is the architectural interrupt.
  *
  * A second core, when the configuration asks for it: core 1 runs the
@@ -90,6 +96,7 @@
 #define CFG_FXE_SHIFT 5 /* SPEFSCR's five exception enables  */
 #define CFG_ME (1u << 10) /* MSR[ME]                           */
 #define CFG_CORE1 (1u << 11) /* a second core, if the build has one */
+#define CFG_SMC (1u << 14) /* the program in RAM, written as it runs */
 
 typedef struct side {
     fz_side_t run; /* first: before_run is handed this */
@@ -98,6 +105,7 @@ typedef struct side {
     fz_dev_t intc_dev[NCORES];
     emu_bus_t bus[NCORES];
     uint8_t ram[RAM_SIZE];
+    uint8_t code[CODE_SIZE]; /* CFG_SMC: this side's copy of the program */
 } side_t;
 
 static uint8_t g_code[CODE_SIZE];
@@ -127,6 +135,27 @@ static void before_run(fz_side_t *run)
     }
 }
 
+/*
+ * What a core executes next, for fz_smc_t. Under a programmed TLB the pc
+ * is not where the bytes are, nor c->vle the page's encoding.
+ */
+static void next_insn(const fz_side_t *sd, const emu_cpu_t *cpu, fz_next_t *out)
+{
+    const ppc_cpu_t *const c = (const ppc_cpu_t *)(const void *)cpu;
+    uint8_t b[4];
+    uint16_t w0;
+
+    fz_smc_bytes(sd->smc, c->pc, b, 4u);
+    w0 = (uint16_t)((b[0] << 8) | b[1]);
+    out->pc = c->pc;
+    out->len = c->vle ? ppc_vle_len(w0) : 4u;
+    /* icbi: opcode 31, XO 982, in both encodings. */
+    out->sync = (w0 >> 10) == 31u &&
+                ((((uint32_t)b[2] << 8) | b[3]) & 0x7FEu) == (982u << 1);
+    out->uncertain = c->mmu_on || ppc_cpu_pending_irq(c) >= 0;
+    out->parked = c->state == EMU_STATE_WFI;
+}
+
 static const fz_target_t g_target = {
     .name = "fuzz-ppc-jit",
     .active = &ppc_backend,
@@ -135,6 +164,7 @@ static const fz_target_t g_target = {
     .before_run = before_run,
     .after_run = NULL,
     .dump = dump_program,
+    .next = next_insn,
 };
 
 static void put32be(uint8_t *p, uint32_t v)
@@ -196,13 +226,24 @@ static void build_core(side_t *sd, unsigned k)
         .perm = EMU_PERM_RW, /* not X: see the header */
         .widths = EMU_WANY,
     };
+    const emu_region_t code = {
+        .base = CODE_BASE,
+        .size = CODE_SIZE,
+        .host = sd->code,
+        .name = "code",
+        .kind = EMU_MEM_RAM,
+        .perm = EMU_PERM_RWX, /* CFG_SMC: see the header */
+        .widths = EMU_WANY,
+    };
     ppc_cpu_t *const c = &sd->cpu[k];
     emu_bus_t *const bus = &sd->bus[k];
     uint32_t msr;
 
     emu_bus_init(bus);
     if (!emu_bus_add(bus, &ram) ||
-        !emu_bus_add_rom(bus, "code", CODE_BASE, g_code, CODE_SIZE) ||
+        !((g_cfg & CFG_SMC)
+              ? emu_bus_add(bus, &code)
+              : emu_bus_add_rom(bus, "code", CODE_BASE, g_code, CODE_SIZE)) ||
         !emu_bus_add_rom(bus, "trap", TRAP_BASE, g_trap, TRAP_SIZE) ||
         !emu_bus_add_mmio(bus, "intc",
                           (k == 0u) ? PPC_INTC0_BASE : PPC_INTC1_BASE,
@@ -246,6 +287,10 @@ static void build_core(side_t *sd, unsigned k)
          * lower ones, so a word that reads one reads something. */
         c->gprh[i] = 0x5A000000u | (i * 0x01010101u);
     }
+    /* Where a store rewrites the program: its own first 192 bytes. */
+    for (uint32_t i = 0; (g_cfg & CFG_SMC) != 0u && i < 6u; i++) {
+        c->r[3u + i] = CODE_BASE + i * 32u;
+    }
     c->acc = 0x0123456789ABCDEFull;
     c->lr = LR_INIT;
     c->ctr = 16u;
@@ -267,6 +312,7 @@ static void build_core(side_t *sd, unsigned k)
 static void build(side_t *sd)
 {
     memcpy(sd->ram, g_ram_init, RAM_SIZE);
+    memcpy(sd->code, g_code, CODE_SIZE);
     for (unsigned k = 0; k < NCORES; k++) {
         build_core(sd, k); /* both, so the registry never holds a stale one */
     }
@@ -451,6 +497,9 @@ static void compare(void)
         compare_core(k);
     }
     fz_diff_mem(&g_target, "ram", g_interp.ram, g_jit.ram, RAM_SIZE);
+    if (g_cfg & CFG_SMC) {
+        fz_diff_mem(&g_target, "code", g_interp.code, g_jit.code, CODE_SIZE);
+    }
     fz_verdict(&g_target, &g_interp.run, &g_jit.run);
     /* Stopped in External Input's slot, or acknowledged something. */
     for (unsigned k = 0; k < g_ncores; k++) {
@@ -487,6 +536,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     build(&g_interp);
     build(&g_jit);
+    g_interp.run.smc = (g_cfg & CFG_SMC)
+                           ? fz_smc_start(g_interp.code, CODE_BASE, CODE_SIZE)
+                           : NULL;
     if (fz_pair(&g_target, &g_interp.run, &g_jit.run)) {
         bool timer = false;
 

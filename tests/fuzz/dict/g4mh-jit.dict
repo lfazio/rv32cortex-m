@@ -12,12 +12,12 @@
 # are the seeds' -- r10 the address, r11 the value -- so that tokens
 # dropped into one input compose. PSW.ID starts set.
 #
-# The `#!` line is the claim that they compose: in that order they take
+# The `#!taken` line is the claim that they compose: in that order they take
 # EIINT3, compared on both backends, with translated code after the
 # enable -- so that a dispatcher which never takes an interrupt
 # disagrees (docs/fuzzing.md, mutant A). The fuzz tree's
 # fuzz-g4mh-jit-dict test runs it (scripts/fuzz-dict.py --compose).
-#! cfg_plain intc1_self eic_request eic3 ei_then_add
+#!taken cfg_plain intc1_self eic_request eic3 ei_then_add
 
 # The configuration word with nothing set: supervisor, the FPU on, one
 # PE. Not assembly: the input's first four bytes.
@@ -68,3 +68,26 @@ sixteen_r12="\x20\x66\x10\x00"
 plmr_r12="\xec\x77\x20\x10"
 #: halt
 halt="\xe0\x07\x20\x01"
+
+# A program that rewrites itself (CFG_SMC): in RAM, r4 at its start. Load
+# an instruction, change it, store it, SYNCI, run it again; the `#!smc`
+# line is the claim that these compose into one that does, seven times,
+# both backends agreeing (fuzz-g4mh-jit-smc).
+#!smc cfg_smc count_r20 load_code bump_imm store_code synci again_r20
+cfg_smc="\x00\x40\x00\x00"
+#: addi 1, r20, r20
+count_r20="\x14\xa6\x01\x00"
+#: ld.w 0[r4], r11
+load_code="\x24\x5f\x01\x00"
+#: movhi 1, r11, r11
+bump_imm="\x4b\x5e\x01\x00"
+#: st.w r11, 0[r4]
+store_code="\x64\x5f\x01\x00"
+#: syncm | synci
+synci="\x1e\x00\x1c\x00"
+#: cache 0x00, [r4]
+chbii="\xe4\xe7\x60\x01"
+#: jarl [r4], lp
+call_code="\xe4\xc7\x60\xf9"
+#: andi 3, r20, r13 | bnz -24
+again_r20="\xd4\x6e\x03\x00\xca\xf5"

@@ -178,11 +178,11 @@ asm() {
     case $T in
     rv32)
         CC_SEED=$(grep -m1 '^RISCV_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
-        FLAGS="-march=rv32imac_zicsr -mabi=ilp32"
+        FLAGS="-march=rv32imac_zicsr_zifencei -mabi=ilp32"
         ;;
     rv32-vec)
         CC_SEED=$(grep -m1 '^RISCV_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
-        FLAGS="-march=rv32imafc_zicsr_zve32f -mabi=ilp32"
+        FLAGS="-march=rv32imafc_zicsr_zifencei_zve32f -mabi=ilp32"
         ;;
     armv7m)
         CC_SEED=$(command -v arm-none-eabi-gcc || true)
@@ -224,22 +224,24 @@ seeds() {
     done
 }
 
+# The configuration word: nothing set, and CFG_SMC (bit 14 in every
+# target) -- the program in RAM, rewritten as it runs.
 Z='\000\000\000\000'
+SMC='\000\100\000\000'
 case $T in
 rv32-vec)
     text "$B/guest/vecbench.elf" "$B/corpus/vecbench.text" &&
-        seed "$B/corpus/vecbench.text" vecbench
-    seeds
+        seed "$B/corpus/vecbench.text" vecbench "$Z" "$SMC"
+    seeds "$Z" "$SMC"
     ;;
 rv32)
     for g in isatest coremark dhrystone; do
-        text "$B/guest/$g.elf" "$B/corpus/$g.text" && seed "$B/corpus/$g.text" "$g"
+        text "$B/guest/$g.elf" "$B/corpus/$g.text" &&
+            seed "$B/corpus/$g.text" "$g" "$Z" "$SMC"
     done
-    seeds
+    seeds "$Z" "$SMC"
     ;;
 armv7m)
-    # And under CFG_SMC (bit 14): the program in RAM, rewritten as it runs.
-    SMC='\000\100\000\000'
     for g in coremark dhrystone crypto; do
         text "$B/guest/armv7m-$g.elf" "$B/corpus/a7-$g.text" &&
             seed "$B/corpus/a7-$g.text" "$g" "$Z" "$SMC"
@@ -247,17 +249,20 @@ armv7m)
     seeds "$Z" "$SMC"
     ;;
 ppc)
-    # VLE, Book E, and VLE on two cores (CFG_CORE1, bit 11).
+    # VLE, Book E, and VLE on two cores (CFG_CORE1, bit 11); then VLE
+    # and Book E rewriting themselves.
     for g in coremark dhrystone alu; do
         text "$B/guest/ppc-$g.elf" "$B/corpus/ppc-$g.text" &&
             seed "$B/corpus/ppc-$g.text" "$g" "$Z" '\001\000\000\000' \
-                '\000\010\000\000'
+                '\000\010\000\000' "$SMC" '\001\100\000\000'
     done
     # And Book E with FINXE (bit 9): the EFPU seeds' round interrupt, and
     # efsmul's fast case giving way to the general path (ppc_fpu_mul) --
     # 120 s of mutating the word never set it, and a fast case that
     # ignored FINXE went unfound.
-    seeds '\001\000\000\000' '\001\010\000\000' '\001\002\000\000'
+    # And rewriting themselves, on one core and on two.
+    seeds '\001\000\000\000' '\001\010\000\000' '\001\002\000\000' \
+        '\001\100\000\000' '\001\110\000\000'
     ;;
 virtio)
     # A driver's whole request, which random bytes seldom make.
@@ -274,9 +279,10 @@ elf)
 g4mh | g4mh-smp)
     # CC-RH's images are committed: the toolchain is not free to install.
     # So are the device seeds, from scripts/g4mh-build-seeds.sh. With
-    # three PEs, each behind one PE and two (CFG_PE1, bit 11).
-    CFGS=$Z
-    [ "$T" = g4mh-smp ] && CFGS="$Z \000\010\000\000"
+    # three PEs, each behind one PE and two (CFG_PE1, bit 11), and each of
+    # those rewriting itself.
+    CFGS="$Z $SMC"
+    [ "$T" = g4mh-smp ] && CFGS="$Z $SMC \000\010\000\000 \000\110\000\000"
     for f in "$ROOT"/tests/guest/g4mh/*.bin; do
         # shellcheck disable=SC2086 # a word list on purpose
         seed "$f" "$(basename "$f" .bin)" $CFGS

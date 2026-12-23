@@ -358,7 +358,9 @@ Each has cost more than one session, and every one recurred.
   backends run LDSR in the interpreter, so they agreed, and the seed
   written to reach it took no interrupt. A seed takes one trap, at its
   end: a reserved instruction mid-seed ended `reduce-and-stride.S` at
-  30 of 52 instructions, past everything it was for.
+  30 of 52 instructions, past everything it was for. And replay it on
+  each mutant it is for, alone: `smc-synci.asm` agreed with SYNCI
+  discarding nothing, its `stsr` writing over the sum that showed it.
 
 ### Measuring
 
@@ -1129,6 +1131,12 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   at once**, and run a parallel test forty times: PowerPC's shared decode
   cache, a lazily built index and a stale WFI each failed one run in
   five or twenty.
+- **An invalidation has a scope, and a cache a core keeps for itself has
+  to honour it**: PowerPC's `icbi` reaches every processor's instruction
+  cache and the others owe an `isync` alone (Book II 1.8), and it
+  emptied the calling core's block table -- core 1 ran 49 of 50
+  functions core 0 had replaced, in parallel only (`rewritten-by-core0`).
+  Ask it of each sync instruction; the fuzzers have one thread.
 - **Thread-local means per-thread initialisation**, and TLS comes out of
   the thread's stack.
 - **Two reads of one value are two values** (LDL.W read twice lost

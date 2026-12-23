@@ -77,7 +77,7 @@ state and runs one under each backend:
 
 | | stops the core | traps go to | lr starts at | first four bytes |
 |---|---|---|---|---|
-| RV32 | `ecall`, through the ECALL hook | `mtvec` | RAM | the program |
+| RV32 | `ecall`, through the ECALL hook | `mtvec` | RAM | the configuration |
 | ARMv7-M | `bkpt` | `VTOR`, every vector a `bkpt` | a `bkpt` | the configuration |
 | G4MH | `halt` (the run reports WFI) | `RBASE` and `EBASE` | a `halt` | the configuration |
 | PowerPC | `wait` (WFI), the same word in VLE and Book E | `IVPR`, `IVORn` = 16n, so the pc says which | a `wait` | the configuration |
@@ -86,13 +86,15 @@ The general registers start pointing into RAM, 32 bytes apart, so any
 of them is a base. Each choice removes a difference the architecture
 permits:
 
-- **Code is ROM**, so a store into it faults on both. Self-modifying
-  code without a synchronising instruction may legally differ between
-  an interpreter and a translator. **Except ARMv7-M's under
-  `CFG_SMC`** (bit 14 of its configuration word, so half of all
-  inputs): the program in RAM that is writable and executable, a copy on
-  each side, r0-r5 pointing into it, compared as memory. ARMv7-M has no
-  instruction that announces a rewrite and the frontend detects one
+- **Code is ROM**, so a store into it faults on both -- unless the input
+  sets `CFG_SMC`, bit 14 of the configuration word, so in half of all
+  inputs: then the program is in RAM that is writable and executable, a
+  copy on each side, six registers pointing into it, compared as memory.
+  Self-modifying code without a synchronising instruction may legally
+  differ between an interpreter and a translator, so RV32, G4MH and
+  PowerPC compare only what the program synchronised
+  ([below](#programs-that-rewrite-themselves)). ARMv7-M has no
+  instruction that announces a rewrite, and the frontend detects one
   (`smc_*`); the architecture would let the store's next instructions
   run stale until an ISB, but the interpreter never does, and the JIT is
   held to it. Asked, it found the block that made such a store running
@@ -114,11 +116,105 @@ Handler mode, masks and fault enables; G4MH's user mode, FPU and FPSR
 -- and with them PE0's FXU and FXSR, whose 32 vector registers start
 full of numbers and are compared like the rest; PowerPC's encoding (VLE
 or Book E), user state, SPE and SPEFSCR -- and the SPE's upper halves
-and ACC start distinct and are compared like the rest. Each target's source lists the
+and ACC start distinct and are compared like the rest; RV32's
+`CFG_SMC` and nothing else, since its programs start in M and can set
+the rest themselves. Each target's source lists the
 bits. `seeds/g4mh-jit/fxu.asm` is a vector kernel -- the loads and
 stores, the pairing forms, a comparison, a mask, a shuffle, TRFSRV --
 run on its own once to see it reach the HALT with per-way flags in
 FXXP.
+
+### Programs that rewrite themselves
+
+An instruction that says code was rewritten is what lets a translator
+keep blocks at all, and nothing random had tested one: a store, the
+sync and a fetch, in that order. Under `CFG_SMC` RV32's, G4MH's and
+PowerPC's programs may do it, and the harness (`fz_smc_t`) decides
+which runs the two backends must agree on:
+
+| | what discards the translations |
+|---|---|
+| RV32 | `fence.i` |
+| G4MH | `synci`; `cache` CHBII and CIBII |
+| PowerPC | `icbi` |
+
+- The interpreter's side runs an instruction at a time. After each, the
+  code is compared with what it was: a byte that changed is
+  unsynchronised, on each core separately, until that core runs one of
+  the instructions above.
+- A run in which a core executes an unsynchronised byte is set aside,
+  and counted. Where the next instruction cannot be named before it runs
+  -- an interrupt pending, RV32 paged below M, PowerPC under a
+  programmed TLB -- any unsynchronised byte sets it aside. Every other
+  run is compared exactly, the code as memory with the rest.
+- The stats line ends by counting the compared runs that executed an
+  instruction, rewrote it, synchronised and executed it again: `N ran
+  code they had rewritten`. That is the run that would notice a block
+  kept past its sync, and a target that says 0 has tested nothing here.
+
+This is what each frontend *documents*, which is more than the
+architectures promise. G4MH's manual wants the instruction cache off as
+well, and PowerPC's sequence is `dcbf`, `icbi`, `msync`, `isync` (the
+e200z759's section 11.15): a program that leaves out `isync` is held to
+the interpreter here all the same, because a rule asking for all four
+would set aside nearly every random run that did anything. The judged
+runs cost 1.6 to 5.4 times a plain one, nearly all of it in programs
+that never finish, so they get a quarter of the instruction budget.
+
+`smc-fencei.S`, `smc-shapes.S` (RV32), `smc-icbi.S` (PowerPC) and
+`smc-synci.asm` (G4MH) are the seeds. Three call a function by a direct
+and a computed jump, rewrite it and call it again, so the old one is a
+block, a chained exit and an entry of the computed jumps' table; then
+rewrite it into an instruction the translator declines and back, so a
+refusal is remembered for the pc too (RV32's in `smc-shapes.S`).
+`smc-shapes.S` also rewrites what moves a block's boundaries: 32 bits into two instructions of 16, an ADDI into
+a jump, a loop's own first instruction. Every other seed and guest text
+runs under `CFG_SMC` too. `rv32-vec` has its own directory and so had
+none of these: its first ten minutes ended with `0 ran code they had
+rewritten`, which is what the count is for. `smc-vsetvli.S` rewrites the
+`vsetvli` a block takes its element width from, and the operation under
+it.
+
+Ten minutes each (2026-12-23), nothing found. The two G4MH runs were
+made before the judged runs' budget was quartered:
+
+| target | inputs | compared | ran rewritten code | set aside unsynchronised |
+|---|---|---|---|---|
+| RV32 | 50,541 | 43,940 | 6 | 18 |
+| G4MH | 48,639 | 42,725 | 19 | 173 |
+| G4MH, three-PE build | 36,314 | 33,312 | 5 | 43 |
+| PowerPC | 130,672 | 117,711 | 14 | 478 |
+| RV32 with the vector unit, five minutes, `smc-vsetvli.S` in | 23,753 | 22,066 | 1 | 5 |
+
+The third column is small, and the mutants say what that is worth. Each
+of these keeps a translation past its sync:
+
+| mutant | with the seeds, 120 s | without, 300 s |
+|---|---|---|
+| RV32 `fence.i` discards nothing | a seed | **not found**, 355,123 inputs |
+| PowerPC `icbi` asks for no flush | a seed | by fuzzing, input 80,421 |
+| PowerPC `icbi` translated to nothing | a seed | not run |
+| RV32, the computed jumps' table kept across a flush | a seed | not run |
+| G4MH `synci`; `cache` CHBII; `cache` CIBII, each alone | the seed, replayed | not run |
+
+**A seed is a test, and G4MH's passed without testing.** The first
+`smc-synci.asm` agreed with `synci` discarding nothing and with `cache`
+discarding nothing; the fuzzer found both by changing a byte or two of
+it, which read as reach. Only with the two off at once did the seed
+itself disagree. Its `stsr` went to r20, the register the rewritten ADDI
+had been adding to, so the short sum was overwritten a few instructions
+after it was made; and `cache` had only ever followed a refused
+instruction, which is interpreted, and so right, whatever was kept. Each
+sync stands alone between two translated forms now, and the sum
+survives. Keeping the *block* table across a flush hangs on the empty
+input, before anything is rewritten, and is no evidence here.
+
+**The one defect came from writing the table of what discards what, not
+from a run**: PowerPC's `icbi` emptied the calling core's blocks alone,
+and the others, which owe an `isync` and nothing else, kept theirs. Only
+cores in parallel have tables of their own, and the harness runs its
+cores in turn on one thread
+([frontend/ppc.md](frontend/ppc.md), `rewritten-by-core0`).
 
 ## What each compares, and may differ in
 
@@ -252,9 +348,11 @@ words. `tests/fuzz/dict/<isa>-jit.dict` is a libFuzzer dictionary of
 the instructions that reach a target's devices -- an address built in
 a register, a store through it, a value, the enable the translator
 declines -- and `scripts/fuzz.sh` passes it to every run
-(`FUZZ_NO_DICT=1` leaves it out). The input is the program, so an
-address is no use as bytes: it has to arrive as the instructions that
-build it.
+(`FUZZ_NO_DICT=1` leaves it out). The input is a configuration word and
+the program, so an address is no use as bytes: it has to arrive as the
+instructions that build it. RV32's, G4MH's and PowerPC's have the words
+of a rewrite too -- load an instruction, change it, store it, sync, go
+back.
 
 Every token is written as assembly on the `#:` line above it, and
 `scripts/fuzz-dict.py` assembles them with the seeds' toolchains --
@@ -262,13 +360,17 @@ CC-RH for G4MH -- and rewrites the bytes (`--check` compares, and
 fails a token that would need the linker). The `.dict` files are
 committed, as the G4MH seeds are. The tokens share the seeds'
 registers, so that two dropped into one input compose, and each
-dictionary's `#!` line names a sequence of them that takes an
+dictionary's `#!taken` line names a sequence of them that takes an
 interrupt: `fuzz-<isa>-jit-dict`, in the fuzz tree's ctest, composes it
 (`fuzz-dict.py --compose`) and requires the run to be compared, to
 touch a device and to take an interrupt. A harness change that moved an
 initial register would leave every token valid and the dictionary
 meaning nothing; that test is what notices. Dropping the enable from
-RV32's sequence fails it. What they buy is measured under
+RV32's sequence fails it. The `#!smc` line is the same claim about
+rewriting -- a loop that adds to its own first instruction's immediate,
+seven times -- and `fuzz-<isa>-jit-smc` requires the run to be compared
+and counted as one that ran code it had rewritten. What they buy is
+measured under
 [Mutants](#mutants): reach, not finds.
 
 ### A small code cache
@@ -1523,7 +1625,7 @@ interrupt made deliverable by a store, and ARMv7-M's CCR and MPU before
 the ISB, are set aside rather than compared, so ISB's synchronisation
 is untested here; a third core, and PowerPC's cores waking each
 other, which its INTCs cannot do; runs longer than 20,000
-instructions; and self-modifying code on RV32, G4MH and PowerPC, which
-needs a sync instruction between the store and the fetch that a random
-program seldom writes (ARMv7-M's is fuzzed, above). RV32 does not yet
+instructions; and code one core rewrites and another runs while both
+run at once, since the harness has one thread (`ppc-smp`'s
+`rewritten-by-core0` is the test of that). RV32 does not yet
 have Spike as a third side. The other targets are in [TODO.md](TODO.md).

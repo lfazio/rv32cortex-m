@@ -57,6 +57,26 @@
  * What it is for is the JIT's one table of blocks, which every core on
  * the thread shares: a block one core built is found and run by the
  * next, under whatever that block assumed about the first.
+ *
+ * Programs that rewrite themselves
+ * --------------------------------
+ * A target may put the program in RAM it can write (CFG_SMC). RV32,
+ * G4MH and PowerPC promise a rewritten instruction only after a sync
+ * instruction -- FENCE.I, SYNCI, icbi -- and between the store and the
+ * sync either version may run: an interpreter runs the new one and a
+ * JIT the old. So the interpreter's side runs an instruction at a time,
+ * and fz_smc_t keeps, for each core, which bytes have changed since that
+ * core's last sync. A run that *executes* one of them is set aside
+ * (FZ_ASIDE_UNSYNC); any other is held to the interpreter exactly, and
+ * the program is compared as memory. Changed, not written: a store of
+ * the same bytes leaves nothing to be stale. And once changed, still
+ * unsynchronised if changed back: a JIT translates ahead of the pc, and
+ * may have read the version between.
+ *
+ * The stats line counts the compared runs that executed an instruction,
+ * rewrote it, synchronised and executed it again, which is the only kind
+ * a stale block shows in. ARMv7-M needs none of this: its frontend
+ * detects the store, and is held to the interpreter with no sync at all.
  */
 #ifndef FUZZ_HARNESS_H
 #define FUZZ_HARNESS_H
@@ -74,6 +94,7 @@
 #include "emu/emu_jit.h"
 
 #define FZ_MAX_CORES 2u
+#define FZ_SMC_MAX 0x1000u /* the largest program fz_smc_t watches */
 
 /* Why a run is set aside rather than compared; see the header. */
 #define FZ_ASIDE_ASYNC (1u << 0)
@@ -90,7 +111,22 @@ typedef struct fz_side {
     uint64_t retired; /* what run() reported: budget bookkeeping */
     unsigned aside; /* FZ_ASIDE_*, from the devices during the run */
     uint32_t device_accesses; /* through every fz_dev_t of this side */
+    struct fz_smc *smc; /* the interpreter's side, under CFG_SMC */
 } fz_side_t;
+
+/* What a core is about to execute, for fz_smc_t. */
+typedef struct fz_next {
+    uint32_t pc;
+    uint32_t len;
+    bool sync; /* it discards every translation, by the frontend's word */
+    /*
+     * The pc does not say what is fetched next: an interrupt is about to
+     * be taken, or the pc is translated. Any unsynchronised byte then
+     * sets the run aside.
+     */
+    bool uncertain;
+    bool parked; /* waiting for an interrupt: the core gives way here */
+} fz_next_t;
 
 typedef struct fz_target {
     const char *name; /* "fuzz-armv7m-jit", printed in every report */
@@ -112,7 +148,110 @@ typedef struct fz_target {
     void (*after_run)(emu_cpu_t *cpu);
     /* Print the program, for a report. */
     void (*dump)(void);
+    /* What `cpu` executes next. Called only for a side with an fz_smc_t;
+     * NULL if the target has no such side. */
+    void (*next)(const fz_side_t *sd, const emu_cpu_t *cpu, fz_next_t *out);
 } fz_target_t;
+
+/*
+ * The program as the interpreter's side has executed and rewritten it;
+ * see "Programs that rewrite themselves" above. One, because only one
+ * side has it and the sides run in turn.
+ */
+typedef struct fz_smc {
+    const uint8_t *code; /* the program, live */
+    uint32_t base; /* its guest address */
+    uint32_t size;
+    bool rewritten; /* an instruction ran, was rewritten, and ran again */
+    uint8_t now[FZ_SMC_MAX]; /* `code` as of the last instruction */
+    uint8_t unsync[FZ_MAX_CORES][FZ_SMC_MAX]; /* changed since its sync */
+    uint32_t nunsync[FZ_MAX_CORES];
+    uint8_t ran[FZ_SMC_MAX]; /* FZ_RAN_* */
+} fz_smc_t;
+
+#define FZ_RAN_THIS 1u /* this version of the byte has been executed */
+#define FZ_RAN_OLDER 2u /* and so was one it replaced */
+
+static fz_smc_t g_fz_smc;
+
+static inline fz_smc_t *fz_smc_start(const uint8_t *code, uint32_t base,
+                                     uint32_t size)
+{
+    fz_smc_t *const m = &g_fz_smc;
+
+    if (size > FZ_SMC_MAX) {
+        abort();
+    }
+    m->code = code;
+    m->base = base;
+    m->size = size;
+    m->rewritten = false;
+    memcpy(m->now, code, size);
+    memset(m->unsync, 0, sizeof(m->unsync));
+    memset(m->nunsync, 0, sizeof(m->nunsync));
+    memset(m->ran, 0, sizeof(m->ran));
+    return m;
+}
+
+/* The program's bytes at `pc`, zeros past its end: for fz_target_t::next. */
+static inline void fz_smc_bytes(const fz_smc_t *m, uint32_t pc, uint8_t *out,
+                                uint32_t n)
+{
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t off = pc - m->base + i;
+
+        out[i] = (off < m->size) ? m->code[off] : 0u;
+    }
+}
+
+/* Whether what core k has just executed, `nx`, was synchronised: false
+ * sets the run aside. Before fz_smc_after, which records its stores. */
+static inline bool fz_smc_fetch(fz_smc_t *m, unsigned k, const fz_next_t *nx)
+{
+    if (nx->uncertain) {
+        return m->nunsync[k] == 0u;
+    }
+    for (uint32_t i = 0; i < nx->len; i++) {
+        const uint32_t off = nx->pc - m->base + i;
+
+        if (off >= m->size) {
+            continue;
+        }
+        if (m->unsync[k][off] != 0u) {
+            return false;
+        }
+        if ((m->ran[off] & FZ_RAN_OLDER) != 0u) {
+            m->rewritten = true;
+        }
+        m->ran[off] |= FZ_RAN_THIS;
+    }
+    return true;
+}
+
+/* After core k's instruction: what it changed, for every core, and what
+ * it synchronised, for its own. `synced`: `nx` was a sync, and it ran. */
+static inline void fz_smc_after(fz_smc_t *m, unsigned k, bool synced)
+{
+    if (memcmp(m->now, m->code, m->size) != 0) {
+        for (uint32_t i = 0; i < m->size; i++) {
+            if (m->now[i] == m->code[i]) {
+                continue;
+            }
+            m->now[i] = m->code[i];
+            if ((m->ran[i] & FZ_RAN_THIS) != 0u) {
+                m->ran[i] = FZ_RAN_OLDER;
+            }
+            for (unsigned c = 0; c < FZ_MAX_CORES; c++) {
+                m->nunsync[c] += (m->unsync[c][i] == 0u) ? 1u : 0u;
+                m->unsync[c][i] = 1u;
+            }
+        }
+    }
+    if (synced && m->nunsync[k] != 0u) {
+        memset(m->unsync[k], 0, m->size);
+        m->nunsync[k] = 0u;
+    }
+}
 
 /* What the runs did, printed at exit when FUZZ_STATS is set. */
 static struct {
@@ -124,6 +263,7 @@ static struct {
     uint64_t unsynchronised; /* set aside: FZ_ASIDE_UNSYNC */
     uint64_t with_device; /* compared, and touched a device */
     uint64_t with_interrupt; /* compared, and took an interrupt */
+    uint64_t with_rewrite; /* compared, and fz_smc_t::rewritten */
     uint64_t retired;
     uint64_t translations;
     uint64_t block_entries;
@@ -170,7 +310,8 @@ static void fz_print_stats(void)
             "%s: %llu inputs, %llu compared (%llu touched a device, "
             "%llu took an interrupt), %llu unfinished, "
             "%llu set aside for an asynchronous interrupt and %llu for "
-            "an unsynchronised write; "
+            "an unsynchronised write or fetch; "
+            "%llu ran code they had rewritten; "
             "%llu retired, %llu translations, %llu block entries, "
             "%llu interpreted under the JIT, %llu compactions, "
             "%llu pcs given up, %llu computed jumps sent on\n",
@@ -181,6 +322,7 @@ static void fz_print_stats(void)
             (unsigned long long)fz_stats.unfinished,
             (unsigned long long)fz_stats.asynchronous,
             (unsigned long long)fz_stats.unsynchronised,
+            (unsigned long long)fz_stats.with_rewrite,
             (unsigned long long)fz_stats.retired,
             (unsigned long long)fz_stats.translations,
             (unsigned long long)fz_stats.block_entries,
@@ -243,14 +385,66 @@ static inline bool fz_finished(const fz_side_t *sd)
     return sd->reason == EMU_RUN_HALTED || sd->reason == EMU_RUN_WFI;
 }
 
+/*
+ * This input's budget, for both sides: a quarter of the target's where the
+ * interpreter runs an instruction at a time, which costs several times as
+ * much, and an input that never finishes pays all of it for nothing.
+ */
+static uint32_t g_fz_budget;
+
+/* fz_run_core for a side with an fz_smc_t: an instruction at a time. */
+static inline emu_run_reason_t fz_run_judged(const fz_target_t *t,
+                                             fz_side_t *sd, unsigned k,
+                                             emu_cpu_t *cpu, uint64_t *total)
+{
+    emu_run_reason_t r = EMU_RUN_BUDGET;
+
+    while (*total < g_fz_budget) {
+        fz_next_t nx = {0};
+        fz_next_t after = {0};
+        uint32_t n = 0;
+
+        t->next(sd, cpu, &nx);
+        r = sd->backend->run(cpu, 1u, &n);
+        *total += n;
+        if (nx.parked && n == 0u) {
+            break; /* nothing woke it, so nothing was fetched */
+        }
+        if (!fz_smc_fetch(sd->smc, k, &nx)) {
+            sd->aside |= FZ_ASIDE_UNSYNC;
+            return EMU_RUN_BUDGET; /* nothing after it is compared */
+        }
+        t->next(sd, cpu, &after);
+        /* A sync that raised an exception instead went elsewhere. */
+        fz_smc_after(sd->smc, k,
+                     nx.sync && !nx.uncertain && after.pc == nx.pc + nx.len);
+        /*
+         * A wait that is the last instruction of its budget reports the
+         * budget, and here every one is: the next call would wake the core
+         * for an interrupt that is pending but masked, where a longer one
+         * stops at the wait.
+         */
+        if (after.parked) {
+            r = EMU_RUN_WFI;
+        }
+        if (r == EMU_RUN_HALTED || r == EMU_RUN_WFI) {
+            break;
+        }
+    }
+    return r;
+}
+
 /* One core until it parks or the budget runs out. */
-static inline emu_run_reason_t fz_run_core(const fz_target_t *t,
-                                           const fz_side_t *sd, emu_cpu_t *cpu,
+static inline emu_run_reason_t fz_run_core(const fz_target_t *t, fz_side_t *sd,
+                                           unsigned k, emu_cpu_t *cpu,
                                            uint64_t *total)
 {
     emu_run_reason_t r = EMU_RUN_BUDGET;
 
-    while (*total < t->budget) {
+    if (sd->smc != NULL) {
+        return fz_run_judged(t, sd, k, cpu, total);
+    }
+    while (*total < g_fz_budget) {
         uint32_t n = 0;
 
         r = sd->backend->run(cpu, t->slice, &n);
@@ -302,7 +496,7 @@ static inline void fz_run(const fz_target_t *t, fz_side_t *sd)
         sd->backend->reset(sd->cpu);
     }
     if (ncores == 1u) {
-        r = fz_run_core(t, sd, sd->cpu, &total);
+        r = fz_run_core(t, sd, 0u, sd->cpu, &total);
     } else {
         /*
          * In turn, each until it parks; finished when a whole round
@@ -313,10 +507,10 @@ static inline void fz_run(const fz_target_t *t, fz_side_t *sd)
         unsigned quiet = 0u;
         unsigned k = 0u;
 
-        while (total < t->budget && quiet < ncores) {
+        while (total < g_fz_budget && quiet < ncores) {
             const uint64_t before = total;
             const emu_run_reason_t rk =
-                fz_run_core(t, sd, sd->cores[k], &total);
+                fz_run_core(t, sd, k, sd->cores[k], &total);
 
             if (rk != EMU_RUN_HALTED && rk != EMU_RUN_WFI) {
                 r = rk; /* the budget, mid-core */
@@ -367,6 +561,7 @@ static inline bool fz_pair(const fz_target_t *t, fz_side_t *interp,
 {
     emu_jit_stats_t before, after;
 
+    g_fz_budget = (interp->smc != NULL) ? t->budget / 4u : t->budget;
     fz_run(t, interp);
     emu_jit_get_stats(&before);
     fz_run(t, jit);
@@ -404,6 +599,9 @@ static inline bool fz_pair(const fz_target_t *t, fz_side_t *interp,
         fz_stats.retired += interp->retired;
         if (interp->device_accesses != 0u || jit->device_accesses != 0u) {
             fz_stats.with_device++;
+        }
+        if (interp->smc != NULL && interp->smc->rewritten) {
+            fz_stats.with_rewrite++;
         }
         fz_diffs = 0;
         return true;

@@ -802,9 +802,26 @@ void emu_jit_flush(void);
  * Discard every core's translated blocks: memory changed under all of
  * them -- an image loaded, a reset, a debugger's write. The others find
  * out the next time they enter emu_jit_run, once per slice and never per
- * dispatch. Without EMU_SMP the same as emu_jit_flush.
+ * dispatch, or when their frontend asks (emu_jit_flush_pending). Without
+ * EMU_SMP the same as emu_jit_flush.
  */
 void emu_jit_flush_all(void);
+
+/*
+ * Discard this core's blocks if another core has asked for every core's
+ * since this one last looked. For a frontend whose architecture gives an
+ * instruction that meaning -- PowerPC's isync, after the icbi another
+ * processor ran -- because the rest of the slice, which is when
+ * emu_jit_run would look, is tens of thousands of instructions. Nothing
+ * to do without EMU_SMP.
+ */
+#if EMU_SMP
+void emu_jit_flush_pending(void);
+#else
+static inline void emu_jit_flush_pending(void)
+{
+}
+#endif
 
 /*
  * Discard only the blocks translated from the guest page holding

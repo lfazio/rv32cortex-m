@@ -583,7 +583,7 @@ register across the loop.
 
 ### How it is checked
 
-`ppc-smp` (smp.c, smp_stubs.S, `crt0.S` with `PPC_CRT0_SMP`), 41
+`ppc-smp` (smp.c, smp_stubs.S, `crt0.S` with `PPC_CRT0_SMP`), 42
 checks, run by ctest seven ways: interpreted and translated; in
 parallel (`host-ppc-smp`) and one core after the other on one thread
 (`--serial`), where the two share a block table; and at quanta of 1, 4
@@ -608,6 +608,8 @@ Each mechanism was broken on its own and the run read:
 | `stwcx.` a plain store, not a compare-and-swap | `race-no-lost-store`, in parallel only, 10 runs of 10 |
 | `lwarx` takes no address | eight checks, `inc-total` among them |
 | core 1 runs from reset | `pir`: it ran `main` too |
+| `icbi` discards the calling core's blocks alone | `rewritten-by-core0`, in parallel under `--jit` only, 49 stale answers of 50, 40 runs of 40 |
+| `isync` does not look for another core's `icbi` | the same, 38 to 45 of 50, 40 runs of 40 |
 | DPMBOOT[DVLE] ignored | `vle-start` in `ppc-smp-vle` |
 
 `race-no-lost-store` exists because the compare-and-swap's mutant
@@ -615,6 +617,21 @@ passed every other check: core 1 stores rising even values and reads
 each back while core 0 adds one to whatever it reserves, and an odd
 read-back below the value just stored is core 0 writing over it from an
 older one. It can only fire when the cores really run at once.
+
+**`icbi` reaches both cores' blocks.** Power ISA's instruction storage
+rules (Book II, 1.8, case 2) have the writer run `dcbst`, `sync`,
+`icbi`, `sync` and set a flag, and the program waiting for the flag run
+an `isync` and nothing else: `icbi` invalidates the block in every
+processor's instruction cache. In parallel each core has a block table
+of its own, and `icbi` emptied the calling core's, so core 1 ran
+functions core 0 had replaced -- until its slice ended, which is when a
+core notices another's request (`emu_jit_flush_all`). `icbi` asks every
+core now, and `isync` is the interpreter's in an `EMU_SMP` build so that
+a core looks for the request right after it (`emu_jit_flush_pending`).
+Where the cores share a thread they share the table, and nothing
+changed. It was found reading what each frontend's sync instruction
+does, to fuzz it; the fuzzer runs both cores on one thread and could not
+have.
 
 **Two races were in shared state that a single core never reaches.**
 The first parallel runs failed one in five and then one in twenty, and
@@ -1859,7 +1876,7 @@ and says it skipped them when it does not.
 | `ppc-alu` | compiled C against values from Python's integers (`alu_want.py`): the forms a compiler reaches for unasked — `addc`/`adde` chains, `srawi`+`addze`, `rlwinm`/`rlwimi`, `isel`, update forms, `lmw`/`stmw`, `bctr` through a jump table |
 | `ppc-sys` | the system level, 184 checks with the manual's section beside each: interrupts, privilege, SPRs, reservations, the timers, `wait`, both FP interrupts |
 | `ppc-mmu` | the MMU, 239 checks: the TLB programmed as an MPC57xx start-up does, then translation, address spaces, PIDs, permissions, every TLB interrupt and the MAS registers it leaves, per-page VLE and byte order, invalidation, and the JIT's `jit-` cases |
-| `ppc-smp`, `ppc-smp-vle` | the second core, 41 checks: held at reset and released only by the SSCM's key sequence, PIR, atomics and reservations between the cores, a TLB each for data and code, a second sequence ignored; and, built again, a start in VLE. Run nine ways by ctest |
+| `ppc-smp`, `ppc-smp-vle` | the second core, 42 checks: held at reset and released only by the SSCM's key sequence, PIR, atomics and reservations between the cores, a TLB each for data and code, code one core rewrites and the other runs, a second sequence ignored; and, built again, a start in VLE. Run nine ways by ctest |
 | `ppc-intc` | the INTC and the STM under a core, 49 checks: the access rules, the counter against the processor clock, a match taken through a software-vector handler and a C ISR, preemption and the LIFO both ways round, CPR masking and equal priorities, the hardware vector from a page of its own, and a `wait` only the STM can end |
 | `ppc-swt` | the watchdog under a core, 14 checks and then the reset it ends in: the locks and access rules, servicing in time, the initial timeout's interrupt, a `wait` only the watchdog can end, SWT_CO -- and the second timeout, which must stop the run at once |
 | `ppc-coremark-tlbmiss` | CoreMark with the TLB filled on demand by a miss handler in `crt0.S`, two refill entries for a working set of five pages: 26,652 `tlbwe` in a run |
