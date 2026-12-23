@@ -146,7 +146,7 @@ cache, block table, chaining, compaction and dispatch for all of them.
 | G4MH | `g4mh_interp.c` | `g4mh_ir.c` | x86-64, Thumb-2 (hardware) |
 | PowerPC | `ppc_interp.c` | `ppc_ir.c` | x86-64, Thumb-2 (hardware) |
 | ARMv7-M | `armv7m_interp.c` | `armv7m_ir.c` | x86-64, Thumb-2 (hardware) |
-| 68000 | `m68k_interp.c` | none yet | -- |
+| 68000, and the Atari ST round it | `m68k_interp.c` | none yet | -- |
 
 **Every platform runs the backends under FreeRTOS**, one task per
 emulated core, the cores meeting at every quantum boundary

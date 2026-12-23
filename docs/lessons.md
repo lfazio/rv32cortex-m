@@ -6318,3 +6318,21 @@ mistakes get made rather than what the mistakes were:
   where its neighbours were 3 and 9. Ask the core what it has
   (`MVFR2`), have the harness name what it leaves out, and read a
   speed-up that is missing as a lowering that is.
+- **Gods stopped at an address no ST has a register at.** It reads
+  `FF8265`, the STE's fine scroll, to learn which machine it is on; the
+  model gave a bus error for a register that was not there, the game had
+  no handler, and its pc ended in data. The chip select covers the whole
+  block, so the read completes with whatever the bus holds. The same page
+  of the map has places that do give a bus error, which is how a TOS finds
+  a blitter or a clock, so the rule is the select's, chip by chip.
+- **The trigger did nothing, and the stick worked.** The keyboard's
+  processor reads the trigger of port 1 and the mouse's right button on
+  one wire. While the mouse is on, it is a mouse button; only the command
+  that turns the mouse off makes it a trigger. The model sent it as the
+  joystick's, always, which is what a reader of the joystick's half of the
+  protocol writes.
+- **A machine that keeps the wall's time ran twice too fast, with a window
+  only.** The FreeRTOS port's millisecond signal ended each `nanosleep`
+  early, and the pacing took the call's return for the time having passed.
+  Without a window it had been run `--warp`. `clock_nanosleep` to an
+  absolute time, in a loop, does not care how often it is woken.

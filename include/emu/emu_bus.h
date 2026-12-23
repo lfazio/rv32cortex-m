@@ -334,6 +334,13 @@ void emu_bus_init(emu_bus_t *bus);
 bool emu_bus_add(emu_bus_t *bus, const emu_region_t *r);
 
 /*
+ * Take the region that starts at `base` off the bus. False if none does.
+ * For a machine whose map a register moves -- an Atari ST's memory
+ * controller -- or whose devices sit where the platform put RAM.
+ */
+bool emu_bus_remove(emu_bus_t *bus, uint32_t base);
+
+/*
  * How many regions this bus holds. For diagnostics only: a platform that
  * failed to build its map wants to say whether the table was the reason,
  * and emu_bus_add returns a bare bool.

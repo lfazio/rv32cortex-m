@@ -32,6 +32,8 @@
 #include "emu/emu_cpu.h"
 #include "emu/emu_cycles.h"
 #include "emu/emu_gdb.h"
+#include "emu/emu_machine.h"
+#include "host_machine.h"
 #include "emu/emu_memmap.h"
 
 #include <errno.h>
@@ -1233,6 +1235,11 @@ uint32_t board_ram_size = 0u;
  * find one. Everything after is the same sequence, in emu_main.c.
  */
 static emu_args_t g_opt;
+
+bool board_machine_io(emu_machine_io_t *io)
+{
+    return host_machine_io(&g_opt, io);
+}
 
 static void fb_dump_at_exit(void)
 {

@@ -2477,12 +2477,27 @@ static void test_cycles_between(void)
     CHECK(m68k_cpu_reset_vectors(c));
     CHECK_EQ64(c->cycles, 40u);
     c->pc = CODE;
-    m68k_yield(c);
-    CHECK_EQ(go(10u), 0u);
-    CHECK_EQ(c->pc, CODE);
-    CHECK_EQ(go(10u), 10u);
-    CHECK_EQ(c->pc, CODE + 20u);
-    CHECK_EQ64(c->cycles, 80u);
+#if M68K_ATARI_ST
+    {
+        uint32_t did;
+
+        /* none that starts at the deadline: 40, 44 and 48 */
+        c->deadline = 50u;
+        CHECK_EQ((uint32_t)m68k_run_until(c, 10u, &did), (uint32_t)EMU_RUN_BUDGET);
+        CHECK_EQ(did, 3u);
+        CHECK_EQ64(c->cycles, 52u);
+        CHECK_EQ((uint32_t)m68k_run_until(c, 10u, &did), (uint32_t)EMU_RUN_BUDGET);
+        CHECK_EQ(did, 0u);
+        c->deadline = 56u;
+        m68k_run_until(c, 10u, &did);
+        CHECK_EQ(did, 1u);
+        c->deadline = UINT64_MAX;
+        m68k_run_until(c, 6u, &did);
+        CHECK_EQ(did, 6u);
+        CHECK_EQ(c->pc, CODE + 20u);
+        CHECK_EQ64(c->cycles, 80u);
+    }
+#endif
 }
 
 void test_m68k(void)

@@ -8,6 +8,7 @@
  */
 
 #include "emu/emu_cpu.h"
+#include "emu/emu_machine.h"
 
 #include <string.h>
 
@@ -25,6 +26,9 @@ extern const emu_cpu_ops_t armv7m_frontend;
 #endif
 #if EMU_GUEST_ARCH_M68K
 extern const emu_cpu_ops_t m68k_frontend;
+#if M68K_ATARI_ST
+extern const emu_cpu_ops_t atari_st_frontend;
+#endif
 #endif
 
 /*
@@ -47,6 +51,9 @@ const emu_cpu_ops_t *const emu_frontends[] = {
 #endif
 #if EMU_GUEST_ARCH_M68K
     &m68k_frontend,
+#if M68K_ATARI_ST
+    &atari_st_frontend, /* after it: an ELF for the 68000 is the board's */
+#endif
 #endif
     NULL,
 };
@@ -78,6 +85,31 @@ const emu_cpu_ops_t *emu_frontend_for_elf(uint16_t machine)
         }
     }
     return NULL;
+}
+
+bool emu_machine_option(const char *options, const char *key, char *value,
+                        uint32_t size)
+{
+    const size_t n = strlen(key);
+
+    for (const char *p = options; p != NULL && *p != '\0';) {
+        const char *const comma = strchr(p, ',');
+        const size_t len = (comma != NULL) ? (size_t)(comma - p) : strlen(p);
+
+        if (len >= n && memcmp(p, key, n) == 0 && (len == n || p[n] == '=')) {
+            const char *const v = (len == n) ? p + n : p + n + 1u;
+            size_t k = len - (size_t)(v - p);
+
+            if (k >= size) {
+                k = size - 1u;
+            }
+            memcpy(value, v, k);
+            value[k] = '\0';
+            return true;
+        }
+        p = (comma != NULL) ? comma + 1 : NULL;
+    }
+    return false;
 }
 
 bool emu_core_open(emu_core_t *core, const emu_cpu_ops_t *ops, emu_bus_t *bus,

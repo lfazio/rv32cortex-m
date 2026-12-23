@@ -5,6 +5,7 @@ no unit test and no guest notices.
 
     scripts/mutate-file.py BUILD FILE [--lines A-B] [--guest IMAGE.elf]...
                            [--every N] [--jobs J] [--log OUT]
+                           [--test test_NAME]
 
 unit-mutant.sh asks about one line somebody chose; this asks about all of
 them. Each mutant is one change to one line of FILE -- an operator for its
@@ -120,6 +121,7 @@ def main():
     ap.add_argument("--every", type=int, default=1)
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 4))
     ap.add_argument("--log")
+    ap.add_argument("--test", help="only this one of emu-unit's: test_NAME")
     a = ap.parse_args()
     lo, hi = (int(x) for x in a.lines.split("-"))
 
@@ -155,7 +157,7 @@ def main():
         r = link(unit, obj, d + "/unit")
         if r is None or r.returncode:
             return "link " + (r.stderr[-200:] if r else "")
-        r = run([d + "/unit"])
+        r = run([d + "/unit"] + ([a.test] if a.test else []))
         if r is None or r.returncode:
             return "unit"
         if a.guest:

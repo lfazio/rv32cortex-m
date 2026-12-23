@@ -40,13 +40,13 @@ no platform *and no ISA* in it, so a frontend and a platform meet only at
 | axis | question | option |
 |---|---|---|
 | platform | where the emulator runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6` |
-| guest | which ISA it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M}` |
+| guest | which ISA it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,M68K}` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`, and `--jit` on the host runner |
 
 More than one guest may be on at once; the host runner picks with
 `--frontend` or from the ELF header, and a flat image runs as the first
 compiled in -- RV32 -- unless `--frontend` names another. **On the host
-all four are on by default**; firmware builds RV32 alone, because a
+all five are on by default**; firmware builds RV32 alone, because a
 frontend costs flash only when it is on. The defaults apply to a fresh
 build directory: an existing one keeps what its cache says.
 

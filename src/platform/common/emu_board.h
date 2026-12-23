@@ -85,6 +85,16 @@ bool emu_start_guest(emu_system_t *sys, const struct emu_session_cfg *cfg,
  */
 bool emu_main_reload(void);
 
+/*
+ * What this platform has for a frontend that is a whole machine, beyond
+ * the display and the input it already gives (board_fb and the rest): its
+ * disks, a way to wait, the time of day. The runner has filled in what is
+ * common; a platform with nothing to add keeps the weak one, which adds
+ * nothing. False if a disk that was asked for cannot be had.
+ */
+struct emu_machine_io;
+bool board_machine_io(struct emu_machine_io *io);
+
 /* ------------------------------------------------------------------ */
 /* The two ends of a run                                               */
 /* ------------------------------------------------------------------ */

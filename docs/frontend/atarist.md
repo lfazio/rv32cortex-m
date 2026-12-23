@@ -1,0 +1,131 @@
+# The Atari ST
+
+A frontend of its own, `atari-st`, on the [68000](m68k.md): the machine of
+1985 with its chips, and an STE's palette, scrolling and wider video
+address. It boots EmuTOS to its desktop, runs programs from disks, and
+plays two games to the point below. What is missing is in
+[TODO.md](../TODO.md#m68k).
+
+`-DM68K_ATARI_ST=ON`, the default on the host and off on a board. The
+window and the sound want `-DEMU_SDL=ON` (SDL3).
+
+## Running it
+
+Atari's TOS is not free to pass on, so the ROM is EmuTOS 1.4, which
+`scripts/fetch-emutos.sh` fetches into `build/emutos`. A TOS of 192 or
+256 KB from a machine you own is given the same way: where it goes is read
+from its reset vector.
+
+```sh
+scripts/fetch-emutos.sh
+cmake -B build/play -DCMAKE_BUILD_TYPE=Release -DEMU_SDL=ON
+cmake --build build/play --target emu-host
+
+build/play/emu-host --frontend atari-st --ram 1048576 \
+  --floppy disk1.st --floppy disk2.st \
+  build/emutos/emutos-256k-1.4/etos256uk.img
+```
+
+| option | |
+|---|---|
+| `--ram N` | bytes; the largest size a machine was sold with that fits: 128, 256 or 512 KB, 1, 2, 2.5 or 4 MB |
+| `--floppy FILE` | drive A's disk, a `.ST` or a `.STX`. Given again, a disk to change it for |
+| `--floppy-b FILE` | drive B's |
+| `--floppy-ro` | no disk is written |
+| `--machine LIST` | `model=st` or `ste`, `monitor=colour` or `mono`, `joystick` |
+| `--warp` | as fast as it goes, without the window's keys or its sound |
+| `--keys LIST`, `--fb-dump`, `--audio-dump FILE.wav` | for a run with nobody at it: what is typed and when, the last picture, the sound |
+
+**A `.ST` is written as the machine writes it**: keep a copy, or use
+`--floppy-ro`. **A `.STX` never is**, since it records how somebody's disk
+was read: what a program saves on one lasts until the emulator stops.
+
+In the window:
+
+| | |
+|---|---|
+| Page Down, Page Up | the next disk of drive A's list, the one before |
+| a click | gives the mouse to the machine; the middle button takes it back |
+| Alt + Enter | full screen |
+| arrows, right Ctrl or right Alt | with `--machine joystick`, the stick in port 1 and its trigger; the arrows are keys without it |
+| a gamepad | the same stick, with or without the option |
+
+Keys are taken by where they are, as an ST has them, so the ROM's country
+decides what they type.
+
+## What it has
+
+- **Time** is the processor's count of clock periods, rounded up to four
+  an instruction for the memory shared with the display. The next event of
+  any chip is a deadline the interpreter runs up to. STOP goes straight to
+  it.
+- **MMU and GLUE**: the two banks as they are configured, which is how a
+  ROM finds how much there is; bus errors where nothing answers; the
+  supervisor's first 2 KB; interrupts at levels 2, 4 and 6.
+- **Video**: the three modes at 50, 60 and 71 Hz, drawn a line at a time
+  with the palette as it is at the line's end. A program that opens the
+  lower border has its extra lines counted and not shown.
+- **MC68901**: [the frontend's](m68k.md#the-mc68901), its timer B counting
+  lines.
+- **Keyboard**: the protocol of its 6301, not the 6301: keys, the mouse in
+  three modes, joysticks, clock. Code sent to run in it is swallowed.
+- **YM2149**: three tones, noise and envelope, worked out up to the moment
+  of each register write, so that a sampled sound comes out. On the host,
+  48 kHz.
+- **Floppies**: the DMA chip and the WD1772, on a disk that turns. A
+  sector is read when it comes round, at its own speed. From a `.STX` that
+  is where and how fast the original had it, with its bad CRCs and the bits
+  that read differently each time, which is what a copy protection asks.
+- **RS-232** is the console: what a program prints on `AUX:` appears there.
+
+On an STE also: 4,096 colours, the video address's low byte, lines longer
+than the screen, fine scrolling.
+
+**Not there**: the blitter, the STE's DMA sound and its extra joystick
+ports, `.MSA` images, a colour changed inside a line, the left, right and
+upper borders, and wait states inside an instruction.
+
+## Games
+
+| | |
+|---|---|
+| *Gods* (Renegade, 1991), two `.STX` | passes its disk protection, intro and music, the change of disk, level 1 |
+| *Frontier: Elite II* (Gametek, 1993), one `.ST` | intro, a game started, the ship's screens, the station's services, taking off |
+
+**Gods** wants `--machine joystick`. The trigger goes past the intro and
+starts a game; at "Please insert disk 2" press Page Down, then the
+trigger. Left and right walk, up with a direction jumps, up and down climb
+a ladder, down crouches, and the trigger while crouching opens the
+inventory to take or leave a thing. The hero starts with no weapon: the
+first is a knife on the ground past the ladder.
+
+**Frontier** wants no option. Any key leaves the intro, 1 to 5 choose where
+to start, F1 to F10 are the icons at the bottom of the screen, and the
+mouse presses the buttons. To take off: F4, "Launch Request", then F7. A
+key has to be held a fifth of a second or so while it draws. It saves on
+its own disk, so give it a copy.
+
+Two things games showed that no test had asked:
+
+- Gods reads the STE's scroll register to learn which machine it is on.
+  Every address of the shifter's block answers on an ST, whether or not
+  there is a register at it; a bus error there stopped the game.
+- It leaves the mouse on and reads the joystick's trigger as the mouse's
+  right button, which is what the keyboard's processor makes of it: they
+  are one wire, and it is the mouse's until a program turns the mouse off
+  ([the protocol](https://docs.kernel.org/6.12/input/devices/atarikbd.html)).
+
+## What holds it
+
+- `tests/unit/test_atarist.c`: each chip through its registers, with
+  times. Values come from the data sheets and the published timings.
+- `tests/guest/atarist/`: a program in the AUTO folder of a disk made
+  here, started by EmuTOS on an ST with each size of ROM and on an STE. It
+  reads and writes files, formats a track, times the video against the
+  timers and asks the keyboard; the file it leaves is then read from the
+  disk image (ctest `atari-st-emutos-*`, skipped without the ROM).
+- **No ST has been asked, nor another emulator.**
+
+The sources, none of them code: Motorola's and Yamaha's data sheets, the
+WD1772's, Atari's keyboard protocol, and for `.STX`, whose author
+published no description, J. Louis-Guerin's and P. Putnik's.

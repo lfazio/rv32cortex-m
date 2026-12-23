@@ -114,6 +114,21 @@ void emu_args_usage(void)
         "                       exit either way.",
         "  --disk FILE          a disk image on virtio-blk, read-write.",
         "  --disk-ro FILE       the same, but the file is never written.",
+        "  --floppy FILE        a disk image, .ST or .STX, in an Atari ST's",
+        "                       drive A. Given again, a disk to change it",
+        "                       for: Page Down in the window is the next,",
+        "                       Page Up the one before. A .ST is written;",
+        "                       a .STX keeps what is written in memory.",
+        "  --floppy-b FILE      the same, in drive B",
+        "  --floppy-ro          none of them can be written",
+        "  --machine OPTIONS    that machine's own, as key=value,key: see",
+        "                       docs/frontend/atarist.md",
+        "  --warp               as fast as it goes, not at its own speed,",
+        "                       without a window's keys or sound",
+        "  --keys LIST          FRAME:WHAT,... done for it, for a test: a",
+        "                       KEY typed, KEY+ held, KEY- let go, click,",
+        "                       rclick, or @XxY, the mouse moved by that",
+        "  --audio-dump FILE    write its sound as a .WAV",
         "  --net BACKEND        a virtio network interface. 'loop' hands",
         "                       every frame back to the guest and needs no",
         "                       host setup; 'tap:NAME' attaches to a tap",
@@ -222,6 +237,14 @@ bool emu_args_parse(int argc, char **argv, emu_args_t *opt, int *status)
             opt->serial = true;
             continue;
         }
+        if (strcmp(a, "--floppy-ro") == 0) {
+            opt->floppy_ro = true;
+            continue;
+        }
+        if (strcmp(a, "--warp") == 0) {
+            opt->warp = true;
+            continue;
+        }
 
         if (i + 1 < argc) {
             if (strcmp(a, "--frontend") == 0) {
@@ -265,6 +288,32 @@ bool emu_args_parse(int argc, char **argv, emu_args_t *opt, int *status)
                 }
                 opt->disk_path = argv[i];
                 opt->disk_ro = (strcmp(a, "--disk-ro") == 0);
+                continue;
+            }
+            if (strcmp(a, "--floppy") == 0) {
+                if (opt->floppies == EMU_ARGS_DISKS) {
+                    emu_console_printf("emu: %u disks are the most\n",
+                                       EMU_ARGS_DISKS);
+                    *status = 2;
+                    return false;
+                }
+                opt->floppy[opt->floppies++] = argv[++i];
+                continue;
+            }
+            if (strcmp(a, "--floppy-b") == 0) {
+                opt->floppy_b = argv[++i];
+                continue;
+            }
+            if (strcmp(a, "--keys") == 0) {
+                opt->keys = argv[++i];
+                continue;
+            }
+            if (strcmp(a, "--audio-dump") == 0) {
+                opt->audio_dump = argv[++i];
+                continue;
+            }
+            if (strcmp(a, "--machine") == 0) {
+                opt->machine = argv[++i];
                 continue;
             }
             if (strcmp(a, "--net") == 0) {

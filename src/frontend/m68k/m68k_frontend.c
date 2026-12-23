@@ -5,8 +5,8 @@
  * guest map of its own (m68k_memmap.h).
  */
 
-#include "emu/emu_cpu.h"
-#include "emu/emu_gdb.h"
+#include "m68k_ops.h"
+
 #include "emu/emu_memmap.h"
 
 #include "m68k/m68k_cpu.h"
@@ -16,8 +16,6 @@
 #include "m68k/mc68901.h"
 
 #include <string.h>
-
-const emu_gdb_target_t *m68k_gdb_target(void);
 
 static m68k_cpu_t g_cpu EMU_HOT_DATA;
 
@@ -36,12 +34,12 @@ static EMU_ALWAYS_INLINE m68k_cpu_t *cpu_of(const emu_cpu_t *cpu)
     return (m68k_cpu_t *)(uintptr_t)(const void *)cpu;
 }
 
-static emu_cpu_t *m68k_instance(unsigned index)
+emu_cpu_t *m68k_ops_instance(unsigned index)
 {
     return (index == 0u) ? (emu_cpu_t *)(void *)&g_cpu : NULL;
 }
 
-static void m68k_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
+void m68k_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
 {
     (void)coreid;
     m68k_cpu_init(cpu_of(cpu), bus);
@@ -149,7 +147,7 @@ static emu_run_reason_t m68k_ops_step(emu_cpu_t *cpu)
     return m68k_backend_interp.run(cpu, 1u, NULL);
 }
 
-static bool m68k_select_backend(emu_cpu_t *cpu, bool want_jit)
+bool m68k_ops_select_backend(emu_cpu_t *cpu, bool want_jit)
 {
     (void)cpu;
     (void)want_jit; /* no translator yet; the status says "interp" */
@@ -157,7 +155,7 @@ static bool m68k_select_backend(emu_cpu_t *cpu, bool want_jit)
     return true;
 }
 
-static void m68k_ops_halt(emu_cpu_t *cpu)
+void m68k_ops_halt(emu_cpu_t *cpu)
 {
     m68k_cpu_t *const c = cpu_of(cpu);
 
@@ -165,7 +163,7 @@ static void m68k_ops_halt(emu_cpu_t *cpu)
     c->attn.why.state = 1u;
 }
 
-static void m68k_ops_status(const emu_cpu_t *cpu, emu_cpu_status_t *out)
+void m68k_ops_status(const emu_cpu_t *cpu, emu_cpu_status_t *out)
 {
     const m68k_cpu_t *const c = cpu_of(cpu);
 
@@ -188,17 +186,17 @@ static const char *const k_reg_name[M68K_NREGS] = {
     "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7",
 };
 
-static const char *m68k_reg_name(unsigned r)
+const char *m68k_ops_reg_name(unsigned r)
 {
     return (r < M68K_NREGS) ? k_reg_name[r] : "?";
 }
 
-static uint32_t m68k_reg_read(const emu_cpu_t *cpu, unsigned r)
+uint32_t m68k_ops_reg_read(const emu_cpu_t *cpu, unsigned r)
 {
     return (r < M68K_NREGS) ? cpu_of(cpu)->r[r] : 0u;
 }
 
-static void m68k_reg_write(emu_cpu_t *cpu, unsigned r, uint32_t v)
+void m68k_ops_reg_write(emu_cpu_t *cpu, unsigned r, uint32_t v)
 {
     if (r < M68K_NREGS) {
         cpu_of(cpu)->r[r] = v;
@@ -222,7 +220,7 @@ static void m68k_ops_set_irq(emu_cpu_t *cpu, uint32_t source, bool level)
     }
 }
 
-static void m68k_ops_set_nmi(emu_cpu_t *cpu)
+void m68k_ops_set_nmi(emu_cpu_t *cpu)
 {
     m68k_set_nmi(cpu_of(cpu));
 }
@@ -236,7 +234,7 @@ static const char *hex8(char b[9], uint32_t v)
     return b;
 }
 
-static void m68k_dump(const emu_cpu_t *cpu, emu_print_fn out, void *ctx)
+void m68k_ops_dump(const emu_cpu_t *cpu, emu_print_fn out, void *ctx)
 {
     const m68k_cpu_t *const c = cpu_of(cpu);
     const uint32_t sr = m68k_get_sr(c);
@@ -264,37 +262,36 @@ static void m68k_dump(const emu_cpu_t *cpu, emu_print_fn out, void *ctx)
     out(ctx, "\n");
 }
 
-/* What a part would have taken, by the manual's clock counts. */
-static void m68k_report(emu_print_fn out, void *ctx)
+void m68k_out_dec(emu_print_fn out, void *ctx, uint64_t v)
 {
-    const m68k_cpu_t *const c = &g_cpu;
     char b[21];
     uint32_t i = sizeof(b) - 1u;
-    uint64_t v = c->cycles;
 
-    if (c->retired == 0u) {
-        return;
-    }
     b[i] = '\0';
     do {
         b[--i] = (char)('0' + (char)(v % 10u));
         v /= 10u;
     } while (v != 0u);
+    out(ctx, &b[i]);
+}
+
+/* What a part would have taken, by the manual's clock counts. */
+void m68k_ops_report(emu_print_fn out, void *ctx)
+{
+    const m68k_cpu_t *const c = &g_cpu;
+    uint64_t each;
+
+    if (c->retired == 0u) {
+        return;
+    }
     out(ctx, "\n-- m68k --\n  clock periods ");
-    out(ctx, &b[i]);
+    m68k_out_dec(out, ctx, c->cycles);
     /* to two decimals; the counts are far from 2^64 / 100 */
-    v = c->cycles * 100u / c->retired;
+    each = c->cycles * 100u / c->retired;
     out(ctx, ", an instruction ");
-    b[sizeof(b) - 2u] = (char)('0' + (char)(v % 10u));
-    b[sizeof(b) - 3u] = (char)('0' + (char)((v / 10u) % 10u));
-    b[sizeof(b) - 4u] = '.';
-    i = sizeof(b) - 4u;
-    v /= 100u;
-    do {
-        b[--i] = (char)('0' + (char)(v % 10u));
-        v /= 10u;
-    } while (v != 0u);
-    out(ctx, &b[i]);
+    m68k_out_dec(out, ctx, each / 100u);
+    out(ctx, ((each % 100u) < 10u) ? ".0" : ".");
+    m68k_out_dec(out, ctx, each % 100u);
     out(ctx, "\n");
 }
 
@@ -307,7 +304,7 @@ static void m68k_set_syscall(emu_cpu_t *cpu, emu_syscall_fn fn, void *user)
 }
 
 #if EMU_ENABLE_TRACE
-static void m68k_set_trace(emu_cpu_t *cpu, emu_trace_fn fn, void *user)
+void m68k_ops_set_trace(emu_cpu_t *cpu, emu_trace_fn fn, void *user)
 {
     m68k_cpu_t *const c = cpu_of(cpu);
 
@@ -330,7 +327,7 @@ const emu_cpu_ops_t m68k_frontend = {
     .ncores = 1u,
     .elf_machine = M68K_EM_68K,
 
-    .instance = m68k_instance,
+    .instance = m68k_ops_instance,
     .init = m68k_ops_init,
     .reset = m68k_ops_reset,
     .boot = m68k_ops_boot,
@@ -338,20 +335,20 @@ const emu_cpu_ops_t m68k_frontend = {
     .step = m68k_ops_step,
     .halt = m68k_ops_halt,
     .status = m68k_ops_status,
-    .select_backend = m68k_select_backend,
+    .select_backend = m68k_ops_select_backend,
     .guest_map = &k_m68k_map,
     .add_core_devices = m68k_add_core_devices,
     .advance_time = m68k_ops_advance_time,
     .set_time = m68k_ops_set_time,
-    .report = m68k_report,
-    .dump = m68k_dump,
+    .report = m68k_ops_report,
+    .dump = m68k_ops_dump,
 #if M68K_ENABLE_DISASM
     .disasm = m68k_disasm,
 #endif
 
-    .reg_name = m68k_reg_name,
-    .reg_read = m68k_reg_read,
-    .reg_write = m68k_reg_write,
+    .reg_name = m68k_ops_reg_name,
+    .reg_read = m68k_ops_reg_read,
+    .reg_write = m68k_ops_reg_write,
     .gdb_target = m68k_gdb_target,
 
     .set_irq = m68k_ops_set_irq,
@@ -359,6 +356,6 @@ const emu_cpu_ops_t m68k_frontend = {
 
     .set_syscall = m68k_set_syscall,
 #if EMU_ENABLE_TRACE
-    .set_trace = m68k_set_trace,
+    .set_trace = m68k_ops_set_trace,
 #endif
 };

@@ -27,6 +27,9 @@ add_executable(emu-host
     #
     host_perf.c
     sdl_display.c
+    sdl_audio.c
+    # What a whole emulated machine is lent: its disks, keys and sound.
+    host_machine.c
 
     # The command line and the file it names: 188 of main()'s 477 lines,
     # and the half emu_session.h calls acquisition -- the one thing a

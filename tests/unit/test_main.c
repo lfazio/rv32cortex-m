@@ -7,6 +7,8 @@
 
 #include "tests.h"
 
+#include <string.h>
+
 int g_checks;
 int g_failures;
 
@@ -33,47 +35,63 @@ void check_eq64(const char *file, int line, const char *expr, uint64_t got,
     }
 }
 
-int main(void)
+/* All of them, or the one named: mutate-file.py runs one, some thousand
+ * times. A name that is none runs nothing, and fails. */
+#define RUN(test)                                                              \
+    do {                                                                       \
+        if (only == NULL || strcmp(only, #test) == 0) {                        \
+            test();                                                            \
+            ran++;                                                             \
+        }                                                                      \
+    } while (0)
+
+int main(int argc, char **argv)
 {
+    const char *const only = (argc > 1) ? argv[1] : NULL;
+    unsigned ran = 0u;
+
 #if EMU_GUEST_ARCH_RV32
-    test_decode();
+    RUN(test_decode);
 #endif
-    test_bus();
-    test_uart();
+    RUN(test_bus);
+    RUN(test_uart);
 #if EMU_GUEST_ARCH_RV32
-    test_ecall();
+    RUN(test_ecall);
 #endif
-    test_fb();
+    RUN(test_fb);
 #if EMU_GUEST_ARCH_RV32
-    test_aplic();
+    RUN(test_aplic);
 #endif
 #if EMU_HAVE_VIRTIO
-    test_virtio();
+    RUN(test_virtio);
 #endif
-    test_input();
-    test_ir();
-    test_jit();
-    test_cycles();
-    test_cpu();
-    test_gdb();
+    RUN(test_input);
+    RUN(test_ir);
+    RUN(test_jit);
+    RUN(test_cycles);
+    RUN(test_cpu);
+    RUN(test_gdb);
 #if EMU_GUEST_ARCH_RV32
-    test_fpu();
+    RUN(test_fpu);
 #endif
 #if EMU_GUEST_ARCH_G4MH
-    test_g4mh();
+    RUN(test_g4mh);
 #endif
 #if EMU_GUEST_ARCH_ARMV7M
-    test_armv7m();
+    RUN(test_armv7m);
 #endif
 #if EMU_GUEST_ARCH_M68K
-    test_m68k();
-    test_mc68901();
+    RUN(test_m68k);
+    RUN(test_mc68901);
+#if M68K_ATARI_ST
+    RUN(test_atarist);
+#endif
 #endif
 #if EMU_GUEST_ARCH_PPC
-    test_ppc();
-    test_ppc_soc();
+    RUN(test_ppc);
+    RUN(test_ppc_soc);
 #endif
 
     printf("%d checks, %d failures\n", g_checks, g_failures);
-    return g_failures == 0 ? 0 : 1;
+    return (g_failures == 0 && ran != 0u) ? 0 : 1;
 }

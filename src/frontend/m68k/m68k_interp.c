@@ -1309,14 +1309,13 @@ static EMU_COLD_NOINLINE void fetch_fault(m68k_cpu_t *c, uint32_t at, uint32_t r
                 M68K_G0_READ | m68k_fc(c, M68K_FC_PROGRAM), raw, at + 2u);
 }
 
-static EMU_INTERP_TEXT emu_run_reason_t m68k_run(emu_cpu_t *cpu, uint32_t budget,
-                                                 uint32_t *retired)
+static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budget,
+                                                   uint32_t *retired, bool timed)
 {
-    m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
     emu_run_reason_t reason = EMU_RUN_BUDGET;
     uint32_t done = 0u;
 
-    while (done < budget) {
+    while (done < budget && (!timed || c->cycles < c->deadline)) {
         const m68k_insn_t *d;
         uint16_t w[5];
         uint32_t pc;
@@ -1327,9 +1326,6 @@ static EMU_INTERP_TEXT emu_run_reason_t m68k_run(emu_cpu_t *cpu, uint32_t budget
 
             if (l == M68K_LOOK_STOP) {
                 reason = (c->state == EMU_STATE_WFI) ? EMU_RUN_WFI : EMU_RUN_HALTED;
-                break;
-            }
-            if (l == M68K_LOOK_YIELD) {
                 break;
             }
             if (l == M68K_LOOK_TOOK) {
@@ -1402,6 +1398,20 @@ static EMU_INTERP_TEXT emu_run_reason_t m68k_run(emu_cpu_t *cpu, uint32_t budget
     }
     return reason;
 }
+
+static EMU_INTERP_TEXT emu_run_reason_t m68k_run(emu_cpu_t *cpu, uint32_t budget,
+                                                 uint32_t *retired)
+{
+    return run_loop((m68k_cpu_t *)(void *)cpu, budget, retired, false);
+}
+
+#if M68K_ATARI_ST
+EMU_INTERP_TEXT emu_run_reason_t m68k_run_until(m68k_cpu_t *c, uint32_t budget,
+                                                uint32_t *retired)
+{
+    return run_loop(c, budget, retired, true);
+}
+#endif
 
 const emu_backend_t m68k_backend_interp = {
     .name = "interp",

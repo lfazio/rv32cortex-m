@@ -203,6 +203,15 @@ The TCMs are RAM like any other here -- the emulator has no wait states
 to model -- and on the F746 the guest's are host SRAM: the host's own
 ITCM and DTCM hold the emulator's loop and its translated code.
 
+## 68000
+
+The bare board's map is `include/m68k/m68k_memmap.h`: ROM at zero, where
+the vectors are, and RAM at `0x800000`. The Atari ST takes the platform's
+one RAM region off the bus at start-up and maps it again in pieces: the
+first 2 KB for the supervisor, the rest as plain RAM, and what its memory
+controller has been told is there laid over both
+([frontend/atarist.md](frontend/atarist.md)). It owns no memory either.
+
 ## The rule
 
 When adding a frontend, ask what its regions are *backed by* before

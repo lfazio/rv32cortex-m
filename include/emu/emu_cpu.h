@@ -248,6 +248,8 @@ typedef struct emu_boot_info {
     uint32_t image_size;
 } emu_boot_info_t;
 
+struct emu_machine_io;
+
 typedef struct emu_cpu_ops {
     /* Selector for --frontend and for EMU_FRONTEND in the build. */
     const char *name;
@@ -361,6 +363,17 @@ typedef struct emu_cpu_ops {
      * RAM; the TCM comes out of the RAM the platform gives.
      */
     const emu_guest_map_t *guest_map;
+
+    /*
+     * What the platform lends a frontend that is a whole machine, with a
+     * display, a keyboard and disks of its own making (emu_machine.h).
+     * Called once, before anything else of this table but the description
+     * of it, and what it is given stays the machine's until the process
+     * ends -- a reload changes the image, not what is plugged in. NULL for
+     * a frontend that has nowhere to plug it, which is most. Returns NULL,
+     * or what is wrong with the options, for the runner to print.
+     */
+    const char *(*attach)(const struct emu_machine_io *io);
 
     /*
      * How gdb should see this architecture's registers, or NULL for a

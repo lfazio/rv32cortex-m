@@ -54,7 +54,7 @@ typedef struct m68k_cpu {
             uint8_t state; /* not running: stopped or halted       */
             uint8_t irq;   /* a line or the mask moved: look again */
             uint8_t trace; /* SR's T bit                           */
-            uint8_t yield; /* leave the loop: m68k_yield           */
+            uint8_t pad;
         } why;
     } volatile attn;
 
@@ -73,6 +73,13 @@ typedef struct m68k_cpu {
      * takes 8 or 12.
      */
     uint64_t cycles;
+    /*
+     * m68k_run_until stops before the first instruction that would start
+     * at or after this time. A device moves it closer from inside a store
+     * to one of its registers, and the loop reads it after every
+     * instruction, so nothing has to be told.
+     */
+    uint64_t deadline;
     uint32_t bus_round;
 
     /* --- run control --- */
@@ -180,9 +187,6 @@ static inline uint32_t m68k_fc(const m68k_cpu_t *c, uint32_t space)
 void m68k_set_line(m68k_cpu_t *c, uint32_t level, bool on);
 /* A level 7 edge. */
 void m68k_set_nmi(m68k_cpu_t *c);
-/* Leave the run loop before the next instruction, whatever is left of its
- * budget: for a device whose next event has just moved closer. */
-void m68k_yield(m68k_cpu_t *c);
 
 /* `n` clock periods, to the machine's bus. */
 static EMU_ALWAYS_INLINE void m68k_spend(m68k_cpu_t *c, uint32_t n)
@@ -196,7 +200,6 @@ typedef enum {
     M68K_LOOK_TRACE, /* the next instruction, then a trace       */
     M68K_LOOK_TOOK,  /* an interrupt was taken                   */
     M68K_LOOK_STOP,  /* stopped or halted: leave the loop        */
-    M68K_LOOK_YIELD, /* asked to leave it, running               */
 } m68k_look_t;
 m68k_look_t m68k_look(m68k_cpu_t *c);
 
@@ -228,6 +231,15 @@ bool m68k_exec(m68k_cpu_t *c, const struct m68k_insn *d, const uint16_t *w, uint
 
 /* Condition `cc` (PRM table 3-19) of the current flags. */
 bool m68k_cond(const m68k_cpu_t *c, uint32_t cc);
+
+#if M68K_ATARI_ST
+/*
+ * The interpreter for a machine whose time is the processor's: as many as
+ * `budget` instructions, and none that starts at c->deadline or later. A
+ * loop of its own, so that the board that has no deadline does not ask.
+ */
+emu_run_reason_t m68k_run_until(m68k_cpu_t *c, uint32_t budget, uint32_t *retired);
+#endif
 
 extern const emu_backend_t m68k_backend_interp;
 extern const emu_backend_t *m68k_backend;

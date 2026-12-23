@@ -291,11 +291,6 @@ void m68k_set_nmi(m68k_cpu_t *c)
     c->attn.why.irq = 1u;
 }
 
-void m68k_yield(m68k_cpu_t *c)
-{
-    c->attn.why.yield = 1u;
-}
-
 /* The level to take now, or 0. */
 static uint32_t pending(const m68k_cpu_t *c)
 {
@@ -337,10 +332,6 @@ m68k_look_t m68k_look(m68k_cpu_t *c)
 {
     if (c->state == EMU_STATE_HALTED || c->state == EMU_STATE_HELD) {
         return M68K_LOOK_STOP;
-    }
-    if (c->attn.why.yield != 0u) {
-        c->attn.why.yield = 0u;
-        return M68K_LOOK_YIELD;
     }
     if (c->attn.why.irq != 0u) {
         uint32_t level;
