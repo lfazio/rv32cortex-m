@@ -19,6 +19,9 @@ Each probe says what it needs in its header comment, one line each:
     probe-spike-isa:  Spike's --isa (Spike only makes a CSR writable when
                       the extension that owns it is named)
     probe-regs:       the registers that hold the answers
+    probe-max-insn:   how many instructions it may take, where the default
+                      100000 is not enough; short of the end by then, the
+                      emulator's run is reported and not compared
     probe-emu-cflags: defines for the emulator's build only, for a case
                       that cannot finish on it (Zawrs' parking wait)
     probe-permitted:  MODEL REG... -- a difference the specification
@@ -68,8 +71,8 @@ def build(src, march, out, cflags):
         sys.exit("probe: build failed\n" + r.stderr)
 
 
-def run_emu(emu, args, elf):
-    r = subprocess.run([emu, "--ram", "0x800000", "--max-insn", "100000",
+def run_emu(emu, args, elf, limit):
+    r = subprocess.run([emu, "--ram", "0x800000", "--max-insn", limit,
                         "--dump", *args, elf],
                        capture_output=True, text=True, timeout=120)
     regs = {}
@@ -82,7 +85,23 @@ def run_emu(emu, args, elf):
     return regs
 
 
-def run_sail(sail, elf, tmp):
+def run_emu_to_end(emu, args, elf, limit):
+    """run_emu, once it is shown to have finished.
+
+    A probe ends in a loop writing tohost, which the emulator does not
+    watch: the cap ends every run, and one it cut short looks the same --
+    a probe of 500,000 instructions read as a five-way disagreement with
+    Spike. Finished, its registers stand still, so a longer run has the
+    same ones.
+    """
+    regs = run_emu(emu, args, elf, limit)
+    if regs != run_emu(emu, args, elf, str(int(limit) + 1000)):
+        sys.exit("probe: the emulator had not finished at %s instructions; "
+                 "probe-max-insn raises it" % limit)
+    return regs
+
+
+def run_sail(sail, elf, tmp, limit):
     trace = os.path.join(tmp, "sail.trace")
     # Sail calls more traps than xRETs a loop and stops; a probe whose
     # handler resumes with a jump -- sstvala.S, under TSR -- is not one.
@@ -92,7 +111,7 @@ def run_sail(sail, elf, tmp):
                     "--trace-gpr", "--use-abi-names",
                     # The emulator's --max-insn: 5000 cut kcrypto.S's loop
                     # of 10,000 short, and its sums read as a disagreement.
-                    "--inst-limit", "100000",
+                    "--inst-limit", limit,
                     "--trace-output", trace, elf],
                    capture_output=True, text=True, timeout=120)
     regs = {}
@@ -160,10 +179,11 @@ def main():
             emu_elf = os.path.join(tmp, "probe-emu.elf")
             build(a.probe, march, emu_elf, " ".join(h["emu-cflags"]).split())
 
-        got = {"emu": run_emu(a.emu, a.emu_arg, emu_elf)}
+        limit = (h.get("max-insn") or ["100000"])[0]
+        got = {"emu": run_emu_to_end(a.emu, a.emu_arg, emu_elf, limit)}
         for m in present:
             if m == "sail":
-                got[m] = run_sail(tools[m], elf, tmp)
+                got[m] = run_sail(tools[m], elf, tmp, limit)
             else:
                 isa = (h.get("spike-isa") or ["rv32imac_zicsr"])[0]
                 got[m] = run_spike(tools[m], isa, elf)
