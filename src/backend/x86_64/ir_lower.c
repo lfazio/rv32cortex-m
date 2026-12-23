@@ -1486,6 +1486,7 @@ static unsigned host_crypto(void)
  */
 #define HOST_SIMD_SSE2 1u
 #define HOST_SIMD_SSE41 2u
+#define HOST_SIMD_POPCNT 4u /* a flag of its own, though it came with SSE4.2 */
 
 static unsigned host_simd(void)
 {
@@ -1497,9 +1498,9 @@ static unsigned host_simd(void)
 
         if (env != NULL && env[0] == '0') {
             m = 0u;
-        } else if ((env == NULL || env[0] != '2') &&
-                   __builtin_cpu_supports("sse4.1")) {
-            m |= HOST_SIMD_SSE41;
+        } else if (env == NULL || env[0] != '2') {
+            m |= __builtin_cpu_supports("sse4.1") ? HOST_SIMD_SSE41 : 0u;
+            m |= __builtin_cpu_supports("popcnt") ? HOST_SIMD_POPCNT : 0u;
         }
         known = (int)m;
     }
@@ -1553,6 +1554,7 @@ static bool vop_lowerable(uint8_t aux)
     case EMU_IR_V_OR:
     case EMU_IR_V_XOR:
     case EMU_IR_V_MV:
+    case EMU_IR_V_ID:
         return true;
     case EMU_IR_V_MINU:
     case EMU_IR_V_MAXU:
@@ -1647,7 +1649,17 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_VRED:
         return vred_lowerable(aux);
     case EMU_IR_VCMP: /* SSE2's compares, packs and PMOVMSKB, every form */
+    case EMU_IR_VMLOG:
+    case EMU_IR_VIOTA: /* its prefix sums SSE2's shifts and adds */
         return EMU_IR_VCMP_SEW(aux) <= 2u && (host_simd() & HOST_SIMD_SSE2) != 0u;
+    case EMU_IR_VMSCAN: /* the count POPCNT's, the first BSF's */
+        return EMU_IR_VCMP_SEW(aux) <= 2u &&
+               (host_simd() & ((EMU_IR_VCMP_OP(aux) == EMU_IR_VS_CPOP)
+                                   ? HOST_SIMD_POPCNT
+                                   : HOST_SIMD_SSE2)) != 0u;
+    case EMU_IR_VFCMP: /* CMPPS */
+        return EMU_IR_VCMP_OP(aux) < EMU_IR_VFC_COUNT &&
+               EMU_IR_VCMP_SEW(aux) == 2u && (host_simd() & HOST_SIMD_SSE2) != 0u;
     case EMU_IR_VMEMS: /* a loop of moves; without a window, the helper */
         return true;
     case EMU_IR_VFOP: /* natively or by emu_ir_vfop_call */
@@ -1661,6 +1673,10 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_VMEMS:
     case EMU_IR_VFOP:
     case EMU_IR_VCMP:
+    case EMU_IR_VFCMP:
+    case EMU_IR_VMLOG:
+    case EMU_IR_VMSCAN:
+    case EMU_IR_VIOTA:
         return false;
 #endif
     /*
@@ -1886,6 +1902,14 @@ static uint32_t vop_opcode(uint32_t op, uint32_t sew)
 }
 
 static void vop_apply(uint32_t code, int dst, int src);
+
+/* EMU_IR_V_ID: a group's element indices, at each width. */
+#define VID4(n) (n), (n) + 1u, (n) + 2u, (n) + 3u
+#define VID16(n) VID4(n), VID4((n) + 4u), VID4((n) + 8u), VID4((n) + 12u)
+static const uint8_t k_vid8[128] = {VID16(0u),  VID16(16u), VID16(32u), VID16(48u),
+                                    VID16(64u), VID16(80u), VID16(96u), VID16(112u)};
+static const uint16_t k_vid16[64] = {VID16(0u), VID16(16u), VID16(32u), VID16(48u)};
+static const uint32_t k_vid32[32] = {VID16(0u), VID16(16u)};
 
 /* Each lane's own bit, by width: what a broadcast mask is tested by. */
 static const uint8_t k_vop_bit8[16] = {1, 2, 4, 8, 16, 32, 64, 128,
@@ -2574,7 +2598,7 @@ static void lower_vop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 
         /* vd as it was: the multiply-adds read it, and the tail keeps it */
         x86_movdqu_ld_cpu(X86_XMM2, od);
-        if (!vx) {
+        if (!vx && op != EMU_IR_V_ID) {
             x86_movdqu_ld_cpu(X86_XMM1, t->vreg_offset(vs1 + r));
         }
         if (masked) {
@@ -2590,6 +2614,13 @@ static void lower_vop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             x86_sse_66(0x6Fu, X86_XMM0, X86_XMM4);
         } else if (op == EMU_IR_V_MV) {
             x86_sse_66(0x6Fu, X86_XMM0, X86_XMM1); /* movdqa */
+        } else if (op == EMU_IR_V_ID) {
+            const uint8_t *const ids = (sew == 0u)   ? k_vid8
+                                       : (sew == 1u) ? (const uint8_t *)k_vid16
+                                                     : (const uint8_t *)k_vid32;
+
+            x86_mov_imm64(T0, (uint64_t)(uintptr_t)(ids + 16u * r));
+            x86_movdqu_ld_reg(X86_XMM0, T0);
         } else if (shift && !vx) {
             vop_shift_elems(op, sew, t->vreg_offset(vs2 + r), t->vreg_offset(vs1 + r));
         } else if (shift && sew == 0u) {
@@ -2857,6 +2888,56 @@ static void lower_vred(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 }
 
 /*
+ * The end of a register's compare, lower_vcmp's and lower_vfcmp's: xmm0
+ * the lanes' answers and xmm3 the lanes it may write, into vd's bits as
+ * lower_vcmp says. eax and ecx gone.
+ */
+static void vcmp_put(const emu_ir_insn_t *in, const emu_ir_target_t *t,
+                     uint32_t sew, uint32_t r)
+{
+    const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
+    const uint32_t per = EMU_IR_VREG_BYTES >> sew; /* bits a register */
+    const uint32_t pos = (per * r) & 31u;
+
+    x86_sse_66(0xDBu, X86_XMM0, X86_XMM3);
+    if (sew == 2u) {
+        x86_sse_66(0x6Bu, X86_XMM0, X86_XMM0); /* packssdw */
+        x86_sse_66(0x6Bu, X86_XMM3, X86_XMM3);
+    }
+    if (sew != 0u) {
+        x86_sse_66(0x63u, X86_XMM0, X86_XMM0); /* packsswb */
+        x86_sse_66(0x63u, X86_XMM3, X86_XMM3);
+    }
+    x86_pmovmskb(T0, X86_XMM0);
+    x86_pmovmskb(T1, X86_XMM3);
+    if (sew != 0u) {
+        x86_alu_imm32(4u, T0, (1u << per) - 1u); /* and: one copy */
+        x86_alu_imm32(4u, T1, (1u << per) - 1u);
+    }
+    if (pos != 0u) {
+        x86_shift_imm(T0, X86_SHL, pos);
+        x86_shift_imm(T1, X86_SHL, pos);
+    }
+    x86_alu_rr(X86_OR, X86_EDI, T0);
+    x86_alu_rr(X86_OR, X86_ESI, T1);
+    /* a word of vd complete, or the group's last */
+    if (pos + per == 32u || r + 1u == nregs) {
+        const uint32_t od =
+            t->vreg_offset(EMU_IR_VOP_VD(in->imm)) + 4u * ((per * r) / 32u);
+
+        x86_ld_cpu(T0, od);
+        x86_unary(X86_NOT, X86_ESI);
+        x86_alu_rr(X86_AND, T0, X86_ESI);
+        x86_alu_rr(X86_OR, T0, X86_EDI);
+        x86_st_cpu(T0, od);
+        if (r + 1u != nregs) {
+            x86_alu_rr(X86_XOR, X86_EDI, X86_EDI);
+            x86_alu_rr(X86_XOR, X86_ESI, X86_ESI);
+        }
+    }
+}
+
+/*
  * EMU_IR_VCMP. A register of vs2's group at a time into xmm0, compared
  * lane by lane with vs1's register or the broadcast scalar (xmm1) into a
  * lane mask: PCMPEQ, or PCMPGT -- signed, or for an unsigned comparison
@@ -2877,7 +2958,6 @@ static void lower_vcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     const bool vx = EMU_IR_VCMP_VX(in->aux);
     const bool masked = EMU_IR_VCMP_MASKED(in->aux);
     const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
-    const uint32_t vd = EMU_IR_VOP_VD(in->imm);
     const uint32_t vs2 = EMU_IR_VOP_VS2(in->imm);
     const uint32_t vs1 = EMU_IR_VOP_VS1(in->imm);
     const bool unsig = cmp == EMU_IR_VC_LTU || cmp == EMU_IR_VC_LEU ||
@@ -2886,7 +2966,6 @@ static void lower_vcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     const bool neg = cmp == EMU_IR_VC_NE || cmp == EMU_IR_VC_LEU ||
                      cmp == EMU_IR_VC_LE;
     const bool swap = cmp == EMU_IR_VC_LTU || cmp == EMU_IR_VC_LT; /* b > a */
-    const uint32_t per = EMU_IR_VREG_BYTES >> sew; /* bits a register */
     const uint8_t pcmpeq = (uint8_t)(0x74u + sew);
     const uint8_t pcmpgt = (uint8_t)(0x64u + sew);
 
@@ -2915,8 +2994,6 @@ static void lower_vcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     x86_alu_rr(X86_XOR, X86_EDI, X86_EDI);
     x86_alu_rr(X86_XOR, X86_ESI, X86_ESI);
     for (uint32_t r = 0; r < nregs; r++) {
-        const uint32_t pos = (per * r) & 31u;
-
         x86_movdqu_ld_cpu(X86_XMM0, t->vreg_offset(vs2 + r));
         if (!vx) {
             x86_movdqu_ld_cpu(X86_XMM1, t->vreg_offset(vs1 + r));
@@ -2950,41 +3027,219 @@ static void lower_vcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         if (masked) {
             x86_sse_66(0xDBu, X86_XMM3, X86_XMM5); /* pand */
         }
-        x86_sse_66(0xDBu, X86_XMM0, X86_XMM3);
-        if (sew == 2u) {
-            x86_sse_66(0x6Bu, X86_XMM0, X86_XMM0); /* packssdw */
-            x86_sse_66(0x6Bu, X86_XMM3, X86_XMM3);
-        }
-        if (sew != 0u) {
-            x86_sse_66(0x63u, X86_XMM0, X86_XMM0); /* packsswb */
-            x86_sse_66(0x63u, X86_XMM3, X86_XMM3);
-        }
-        x86_pmovmskb(T0, X86_XMM0);
-        x86_pmovmskb(T1, X86_XMM3);
-        if (sew != 0u) {
-            x86_alu_imm32(4u, T0, (1u << per) - 1u); /* and: one copy */
-            x86_alu_imm32(4u, T1, (1u << per) - 1u);
-        }
-        if (pos != 0u) {
-            x86_shift_imm(T0, X86_SHL, pos);
-            x86_shift_imm(T1, X86_SHL, pos);
-        }
-        x86_alu_rr(X86_OR, X86_EDI, T0);
-        x86_alu_rr(X86_OR, X86_ESI, T1);
-        /* a word of vd complete, or the group's last */
-        if (pos + per == 32u || r + 1u == nregs) {
-            const uint32_t od = t->vreg_offset(vd) + 4u * ((per * r) / 32u);
+        vcmp_put(in, t, sew, r);
+    }
+}
 
-            x86_ld_cpu(T0, od);
-            x86_unary(X86_NOT, X86_ESI);
-            x86_alu_rr(X86_AND, T0, X86_ESI);
-            x86_alu_rr(X86_OR, T0, X86_EDI);
-            x86_st_cpu(T0, od);
-            if (r + 1u != nregs) {
-                x86_alu_rr(X86_XOR, X86_EDI, X86_EDI);
-                x86_alu_rr(X86_XOR, X86_ESI, X86_ESI);
-            }
+/*
+ * EMU_IR_VFCMP, as lower_vcmp with CMPPS: EQ and NEQ quiet, LT and LE
+ * raising invalid for any NaN, GT and GE those with the operands
+ * exchanged. The lanes it may not write are made 0.0 in both operands
+ * first, so that they raise nothing. The flags stay in MXCSR, as
+ * lower_vfop's do.
+ */
+static void lower_vfcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    static const uint8_t k_pred[EMU_IR_VFC_COUNT] = {0u, 4u, 1u, 2u, 1u, 2u};
+    const uint32_t cmp = EMU_IR_VCMP_OP(in->aux);
+    const bool vf = EMU_IR_VCMP_VX(in->aux);
+    const bool masked = EMU_IR_VCMP_MASKED(in->aux);
+    const bool swap = cmp == EMU_IR_VFC_GT || cmp == EMU_IR_VFC_GE;
+    const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
+    const uint32_t vs2 = EMU_IR_VOP_VS2(in->imm);
+    const uint32_t vs1 = EMU_IR_VOP_VS1(in->imm);
+
+    ld_operand(T2, in->b);
+    x86_shift_imm(T2, X86_SHL, 2u); /* vl in bytes */
+    if (vf) {
+        ld_operand(T0, in->a);
+        x86_movd_to_xmm(X86_XMM6, T0);
+        x86_pshufd(X86_XMM6, X86_XMM6, 0x00u);
+    }
+    x86_alu_rr(X86_XOR, X86_EDI, X86_EDI);
+    x86_alu_rr(X86_XOR, X86_ESI, X86_ESI);
+    for (uint32_t r = 0; r < nregs; r++) {
+        if (masked) {
+            vop_elem_mask(t, EMU_IR_VOP_MREG(in->imm), 2u, r);
         }
+        x86_mov_imm64(T0, (uint64_t)(uintptr_t)(k_vop_window + 128u + 16u * r));
+        x86_sub64_rr(T0, T2);
+        x86_movdqu_ld_reg(X86_XMM3, T0);
+        if (masked) {
+            x86_sse_66(0xDBu, X86_XMM3, X86_XMM5); /* pand */
+        }
+        x86_movdqu_ld_cpu(X86_XMM0, t->vreg_offset(vs2 + r));
+        if (vf) {
+            x86_sse_66(0x6Fu, X86_XMM1, X86_XMM6); /* movdqa */
+        } else {
+            x86_movdqu_ld_cpu(X86_XMM1, t->vreg_offset(vs1 + r));
+        }
+        x86_sse_66(0xDBu, X86_XMM0, X86_XMM3);
+        x86_sse_66(0xDBu, X86_XMM1, X86_XMM3);
+        if (swap) {
+            x86_cmpps(X86_XMM1, X86_XMM0, k_pred[cmp]);
+            x86_sse_66(0x6Fu, X86_XMM0, X86_XMM1);
+        } else {
+            x86_cmpps(X86_XMM0, X86_XMM1, k_pred[cmp]);
+        }
+        vcmp_put(in, t, 2u, r);
+    }
+}
+
+/*
+ * The first vl bits of a mask register: a row for vl's low three bits,
+ * sixteen bytes of ones, the partial byte and zeros, read at 16 - vl / 8.
+ */
+#define VBITS_ROW(k)                                                           \
+    {VOP_ONES16, (uint8_t)((1u << (k)) - 1u)}
+static const uint8_t k_vbits_window[8][40] = {
+    VBITS_ROW(0), VBITS_ROW(1), VBITS_ROW(2), VBITS_ROW(3),
+    VBITS_ROW(4), VBITS_ROW(5), VBITS_ROW(6), VBITS_ROW(7),
+};
+
+/* xmm3 = that, vl in edx; eax, ecx and edx gone. */
+static void vbits_window(void)
+{
+    x86_mov_rr(T0, T2);
+    x86_alu_imm32(X86_X_AND, T0, 7u);
+    x86_imul_imm32(T0, (uint32_t)sizeof(k_vbits_window[0]));
+    x86_shift_imm(T2, X86_SHR, 3u);
+    x86_mov_imm64(T1, (uint64_t)(uintptr_t)(k_vbits_window[0] + 16u));
+    x86_add64_rr(T1, T0);
+    x86_sub64_rr(T1, T2);
+    x86_movdqu_ld_reg(X86_XMM3, T1);
+}
+
+/* EMU_IR_VMLOG: the whole registers at once, vd's bits past vl kept. */
+static void lower_vmlog(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t op = EMU_IR_VCMP_OP(in->aux);
+    const uint32_t od = t->vreg_offset(EMU_IR_VOP_VD(in->imm));
+    const bool not_s1 = op == EMU_IR_VM_ANDN || op == EMU_IR_VM_ORN;
+    const bool not_d = op >= EMU_IR_VM_NAND;
+    uint8_t alu;
+
+    switch (op) {
+    case EMU_IR_VM_ANDN:
+    case EMU_IR_VM_AND:
+    case EMU_IR_VM_NAND: alu = 0xDBu; break; /* pand */
+    case EMU_IR_VM_OR:
+    case EMU_IR_VM_ORN:
+    case EMU_IR_VM_NOR: alu = 0xEBu; break; /* por */
+    default: alu = 0xEFu; break;            /* pxor: XOR, XNOR */
+    }
+    ld_operand(T2, in->b);
+    vbits_window();
+    x86_movdqu_ld_cpu(X86_XMM0, t->vreg_offset(EMU_IR_VOP_VS2(in->imm)));
+    x86_movdqu_ld_cpu(X86_XMM1, t->vreg_offset(EMU_IR_VOP_VS1(in->imm)));
+    x86_movdqu_ld_cpu(X86_XMM2, od);
+    if (not_s1 || not_d) {
+        x86_sse_66(0x74u, X86_XMM4, X86_XMM4); /* pcmpeqb: all ones */
+    }
+    if (not_s1) {
+        x86_sse_66(0xEFu, X86_XMM1, X86_XMM4);
+    }
+    x86_sse_66(alu, X86_XMM0, X86_XMM1);
+    if (not_d) {
+        x86_sse_66(0xEFu, X86_XMM0, X86_XMM4);
+    }
+    x86_sse_66(0xDBu, X86_XMM0, X86_XMM3); /* pand */
+    x86_sse_66(0xDFu, X86_XMM3, X86_XMM2); /* pandn: old & ~mask */
+    x86_sse_66(0xEBu, X86_XMM0, X86_XMM3); /* por */
+    x86_movdqu_st_cpu(od, X86_XMM0);
+}
+
+/* EMU_IR_VMSCAN: the active bits in rax and rcx, counted or scanned. */
+static void lower_vmscan(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    ld_operand(T2, in->b);
+    vbits_window();
+    x86_movdqu_ld_cpu(X86_XMM0, t->vreg_offset(EMU_IR_VOP_VS2(in->imm)));
+    x86_sse_66(0xDBu, X86_XMM0, X86_XMM3);
+    if (EMU_IR_VCMP_MASKED(in->aux)) {
+        x86_movdqu_ld_cpu(X86_XMM1, t->vreg_offset(EMU_IR_VOP_MREG(in->imm)));
+        x86_sse_66(0xDBu, X86_XMM0, X86_XMM1);
+    }
+    x86_movq_from_xmm(T0, X86_XMM0);
+    x86_sse_shift_imm(0x73u, 3u, X86_XMM0, 8u); /* psrldq */
+    x86_movq_from_xmm(T1, X86_XMM0);
+    if (EMU_IR_VCMP_OP(in->aux) == EMU_IR_VS_CPOP) {
+        x86_popcnt64(T0, T0);
+        x86_popcnt64(T1, T1);
+        x86_alu_rr(X86_ADD, T0, T1);
+    } else {
+        x86_bsf64(T2, T0);
+        uint8_t *const low = x86_jcc32(X86_CC_NE);
+
+        x86_bsf64(T2, T1);
+        uint8_t *const none = x86_jcc32(X86_CC_E);
+
+        x86_alu_imm32(X86_X_ADD, T2, 64u);
+        uint8_t *const high = x86_jmp32();
+
+        x86_patch_rel32(none, emu_jit_here());
+        x86_mov_imm32(T2, 0xFFFFFFFFu);
+        x86_patch_rel32(low, emu_jit_here());
+        x86_patch_rel32(high, emu_jit_here());
+        x86_mov_rr(T0, T2);
+    }
+    st_slot(T0, in->dst);
+}
+
+/*
+ * EMU_IR_VIOTA, a register of vd's group at a time: the active set bits
+ * as 1 a lane (vop_elem_mask, twice under a mask), moved up a lane so
+ * each sees only those below it, and summed by doubling -- the register
+ * added to itself moved up one lane, two, four, eight -- with the count
+ * of the registers before, xmm6 in every lane. Elements past vl count
+ * too, and nothing after them is written.
+ */
+static void lower_viota(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t sew = EMU_IR_VCMP_SEW(in->aux);
+    const bool masked = EMU_IR_VCMP_MASKED(in->aux);
+    const uint32_t mreg = EMU_IR_VOP_MREG(in->imm);
+    const uint32_t vd = EMU_IR_VOP_VD(in->imm);
+    const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
+    const uint32_t w = 1u << sew;
+    const uint32_t add = vop_opcode(EMU_IR_V_ADD, sew);
+
+    ld_operand(T2, in->b);
+    if (sew != 0u) {
+        x86_shift_imm(T2, X86_SHL, sew); /* vl in bytes */
+    }
+    x86_pxor(X86_XMM6, X86_XMM6);
+    for (uint32_t r = 0; r < nregs; r++) {
+        vop_elem_mask(t, EMU_IR_VOP_VS2(in->imm), sew, r);
+        x86_sse_66(0x6Fu, X86_XMM1, X86_XMM5); /* movdqa */
+        if (masked) {
+            vop_elem_mask(t, mreg, sew, r);
+            x86_sse_66(0xDBu, X86_XMM1, X86_XMM5);
+        }
+        x86_pxor(X86_XMM4, X86_XMM4);
+        vop_apply(vop_opcode(EMU_IR_V_SUB, sew), X86_XMM4, X86_XMM1);
+        x86_sse_66(0x6Fu, X86_XMM0, X86_XMM4);
+        x86_sse_shift_imm(0x73u, 7u, X86_XMM0, (uint8_t)w); /* pslldq */
+        for (uint32_t step = w; step < 16u; step <<= 1) {
+            x86_sse_66(0x6Fu, X86_XMM2, X86_XMM0);
+            x86_sse_shift_imm(0x73u, 7u, X86_XMM2, (uint8_t)step);
+            vop_apply(add, X86_XMM0, X86_XMM2);
+        }
+        vop_apply(add, X86_XMM0, X86_XMM6);
+        if (r + 1u != nregs) {
+            /* the last lane and its own bit, to every lane */
+            vop_apply(add, X86_XMM4, X86_XMM0);
+            x86_sse_shift_imm(0x73u, 3u, X86_XMM4, (uint8_t)(16u - w));
+            x86_movd_from_xmm(T0, X86_XMM4);
+            if (sew != 2u) {
+                x86_imul_imm32(T0, (sew == 0u) ? 0x01010101u : 0x00010001u);
+            }
+            x86_movd_to_xmm(X86_XMM6, T0);
+            x86_pshufd(X86_XMM6, X86_XMM6, 0x00u);
+        }
+        x86_movdqu_ld_cpu(X86_XMM2, t->vreg_offset(vd + r));
+        vop_keep_store(t, vd + r, r, X86_XMM0, X86_XMM2, X86_XMM3,
+                       masked ? mreg : 32u, sew);
     }
 }
 
@@ -4333,6 +4588,34 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         lower_vcmp(in, t);
         break;
 
+    case EMU_IR_VFCMP:
+        if (!emu_ir_can_lower(EMU_IR_VFCMP, in->aux) || t->vreg_offset == NULL) {
+            return false;
+        }
+        lower_vfcmp(in, t);
+        break;
+
+    case EMU_IR_VMLOG:
+        if (!emu_ir_can_lower(EMU_IR_VMLOG, in->aux) || t->vreg_offset == NULL) {
+            return false;
+        }
+        lower_vmlog(in, t);
+        break;
+
+    case EMU_IR_VMSCAN:
+        if (!emu_ir_can_lower(EMU_IR_VMSCAN, in->aux) || t->vreg_offset == NULL) {
+            return false;
+        }
+        lower_vmscan(in, t);
+        break;
+
+    case EMU_IR_VIOTA:
+        if (!emu_ir_can_lower(EMU_IR_VIOTA, in->aux) || t->vreg_offset == NULL) {
+            return false;
+        }
+        lower_viota(in, t);
+        break;
+
     case EMU_IR_VMEMS:
         if (t->vreg_offset == NULL || t->helpers == NULL ||
             in->aux >= t->helper_count) {
@@ -4493,7 +4776,8 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
         }
         if ((b->insn[i].op >= (uint8_t)EMU_IR_FADD &&
              b->insn[i].op <= (uint8_t)EMU_IR_FCLASS) ||
-            b->insn[i].op == (uint8_t)EMU_IR_VFOP) {
+            b->insn[i].op == (uint8_t)EMU_IR_VFOP ||
+            b->insn[i].op == (uint8_t)EMU_IR_VFCMP) {
             g_has_fp = true;
         }
     }

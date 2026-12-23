@@ -512,6 +512,25 @@ void x86_sse_shift_imm(uint8_t op2, unsigned ext, int xmm, uint8_t imm)
     emu_jit_emit8(imm);
 }
 
+/* popcnt r64, r64: F3 REX.W 0F B8 /r, the destination in reg. */
+void x86_popcnt64(int dst, int src)
+{
+    emu_jit_emit8(0xF3);
+    emit_rex(1u, (unsigned)dst, (unsigned)src);
+    emu_jit_emit8(0x0F);
+    emu_jit_emit8(0xB8);
+    modrm_rr(dst, src);
+}
+
+/* bsf r64, r64: REX.W 0F BC /r. ZF set, and dst undefined, for 0. */
+void x86_bsf64(int dst, int src)
+{
+    emit_rex(1u, (unsigned)dst, (unsigned)src);
+    emu_jit_emit8(0x0F);
+    emu_jit_emit8(0xBC);
+    modrm_rr(dst, src);
+}
+
 /* pmovmskb r32, xmm: 66 0F D7 /r, the gpr in reg. */
 void x86_pmovmskb(int gpr, int xmm)
 {

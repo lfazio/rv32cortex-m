@@ -212,6 +212,7 @@ static void map(u32 data_pa, u32 code_pa)
  */
 static volatile u32 g_fn[8] __attribute__((aligned(32)));
 
+__attribute__((unused)) /* by the VLE start */
 static void write_fn(u32 v)
 {
     g_fn[1] = 0x4E800020u; /* blr */

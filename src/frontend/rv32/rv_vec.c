@@ -268,6 +268,18 @@ static bool overlaps(uint32_t a, uint32_t an, uint32_t b, uint32_t bn)
 }
 
 /*
+ * Whether a mask written at vd overlaps a source group in a way the
+ * specification reserves: anywhere but at its first register. vs1's only
+ * where the form has one. Spike's VI_CHECK_MSS.
+ */
+static bool overlaps_mask(uint32_t vd, uint32_t vs2, bool vv, uint32_t vs1,
+                          uint32_t grp)
+{
+    return (vd != vs2 && overlaps(vd, 1u, vs2, grp)) ||
+           (vv && vd != vs1 && overlaps(vd, 1u, vs1, grp));
+}
+
+/*
  * Whether a destination of a wider EEW overlaps a narrower source in a
  * way the specification reserves: anything but the source being the
  * highest-numbered part of the destination's group -- and, for a source
@@ -431,11 +443,13 @@ static rv_exc_t opi(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval)
     /*
      * Register groups aligned to LMUL; a masked operation may not write
      * v0, which holds its mask -- vmerge's selector included -- unless
-     * it produces a mask; vmv.v has vs2 0.
+     * it produces a mask, which may be a source's first register and
+     * not another; vmv.v has vs2 0.
      */
     if ((!cmp && vd % grp != 0u) || vs2 % grp != 0u ||
         (form == 1u && r1 % grp != 0u) || (!vm && vd == 0u && !cmp) ||
-        (merge && vm && vs2 != 0u)) {
+        (merge && vm && vs2 != 0u) ||
+        (cmp && overlaps_mask(vd, vs2, form == 1u, r1, grp))) {
         return illegal(insn, tval);
     }
 
@@ -619,7 +633,7 @@ static rv_exc_t opm(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval)
             uint32_t n = 0u;
 
             if (h->vstart != 0u || vd % grp != 0u || (!vm && vd == 0u) ||
-                vd == vs2) {
+                overlaps(vd, grp, vs2, 1u)) {
                 return illegal(insn, tval);
             }
             for (uint32_t i = 0u; i < vl; i++) {
@@ -777,9 +791,7 @@ static rv_exc_t carry(rv_hart_t *h, const vop_t *o, uint32_t insn,
         return illegal(insn, tval);
     }
     if (mask_out) {
-        /* One mask register, which may be a source's first only. */
-        if ((o->vd != o->vs2 && overlaps(o->vd, 1u, o->vs2, o->grp)) ||
-            (vv && o->vd != o->r1 && overlaps(o->vd, 1u, o->r1, o->grp))) {
+        if (overlaps_mask(o->vd, o->vs2, vv, o->r1, o->grp)) {
             return illegal(insn, tval);
         }
     } else if (o->vd == 0u || o->vd % o->grp != 0u) {
@@ -1752,7 +1764,8 @@ static rv_exc_t opf(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval)
     if (f6 == 0x18u || f6 == 0x19u || f6 == 0x1Bu || f6 == 0x1Cu ||
         f6 == 0x1Du || f6 == 0x1Fu) {
         if ((vv && (f6 == 0x1Du || f6 == 0x1Fu)) || o.vs2 % o.grp != 0u ||
-            (vv && o.r1 % o.grp != 0u)) {
+            (vv && o.r1 % o.grp != 0u) ||
+            overlaps_mask(o.vd, o.vs2, vv, o.r1, o.grp)) {
             return illegal(insn, tval);
         }
         for (uint32_t i = h->vstart; i < o.vl; i++) {

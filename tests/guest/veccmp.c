@@ -14,9 +14,8 @@
  * no compare makes; v0, written in place (vd the mask register); and
  * v8's and v16's first registers, written in place over a source (vd =
  * vs2 or vs1, the overlap RISC-V allows a mask over a wider source).
- * And v9: the
- * second register of v8's group at m2 and over -- an overlap RISC-V
- * reserves and the translator leaves to the helper -- or past it at m1.
+ * And v9, which no case writes: the register after v8. (A mask over a
+ * group's other registers is reserved, and refused: vec-overlap.S.)
  *
  * The operands carry what random bytes miss: v16 is v8 word by word,
  * equal, one more, one less or random, and v8 holds the values either
@@ -138,9 +137,8 @@ static uint8_t g_out[80] __attribute__((aligned(16)));
     X(vt, "vmseq.vv v0, v8, v16")                                              \
     X(vt, "vmsle.vx v8, v8, %[s]")                                             \
     X(vt, "vmsltu.vv v8, v8, v16, v0.t")                                       \
-    X(vt, "vmsne.vv v16, v8, v16")                                             \
-    X(vt, "vmseq.vv v9, v8, v16")
-#define NOPS 35u
+    X(vt, "vmsne.vv v16, v8, v16")
+#define NOPS 34u
 
 /* Past EMU_JIT_HOT_THRESHOLD (8): every case translated at least once. */
 #define REPS 10u

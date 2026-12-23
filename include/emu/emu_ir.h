@@ -160,7 +160,9 @@ extern "C" {
 #define EMU_IR_V_NCLIP 28u
 /* EMU_IR_VOPM only: d = the mask's bit ? s1 : s2, every element below vl. */
 #define EMU_IR_V_MERGE 29u
-#define EMU_IR_V_COUNT 30u
+/* d = the element's index, modulo its width: no operand, and vx false. */
+#define EMU_IR_V_ID 30u
+#define EMU_IR_V_COUNT 31u
 #define EMU_IR_V_IS_WIDE(op) ((op) >= EMU_IR_V_WMACCU && (op) <= EMU_IR_V_WMACCUS)
 #define EMU_IR_V_IS_NARROW(op) ((op) >= EMU_IR_V_NSRL && (op) <= EMU_IR_V_NCLIP)
 
@@ -242,6 +244,39 @@ extern "C" {
 #define EMU_IR_VCMP_VX(aux) (((uint32_t)(aux) & 0x80u) != 0u)
 
 /*
+ * EMU_IR_VMLOG's operations on two mask registers, bit by bit: RISC-V's
+ * vmandn to vmxnor, in their funct6 order (0x18 to 0x1F). Its aux is
+ * EMU_IR_VCMP_AUX(op, sew, false, false).
+ */
+#define EMU_IR_VM_ANDN 0u /* s2 & ~s1 */
+#define EMU_IR_VM_AND 1u
+#define EMU_IR_VM_OR 2u
+#define EMU_IR_VM_XOR 3u
+#define EMU_IR_VM_ORN 4u /* s2 | ~s1 */
+#define EMU_IR_VM_NAND 5u
+#define EMU_IR_VM_NOR 6u
+#define EMU_IR_VM_XNOR 7u
+
+/* EMU_IR_VMSCAN's: aux EMU_IR_VCMP_AUX(scan, sew, false, masked). */
+#define EMU_IR_VS_CPOP 0u /* how many active bits are set */
+#define EMU_IR_VS_FIRST 1u /* the index of the first, or -1 */
+
+/*
+ * EMU_IR_VFCMP's comparisons of single-precision elements: bit i of the
+ * mask = s2[i] cmp s1[i] (or the scalar). A comparison with a NaN is
+ * false, and NE its complement true; EQ and NE raise invalid for a
+ * signalling NaN, the other four for any. Its aux is
+ * EMU_IR_VCMP_AUX(cmp, 2, vf, masked).
+ */
+#define EMU_IR_VFC_EQ 0u
+#define EMU_IR_VFC_NE 1u
+#define EMU_IR_VFC_LT 2u
+#define EMU_IR_VFC_LE 3u
+#define EMU_IR_VFC_GT 4u
+#define EMU_IR_VFC_GE 5u
+#define EMU_IR_VFC_COUNT 6u
+
+/*
  * EMU_IR_VFOP's operations on single-precision elements, element i of vd
  * from a = vs2[i], b = vs1[i] or the scalar, and c = vd[i] as it was.
  */
@@ -262,6 +297,14 @@ extern "C" {
 #define EMU_IR_VF_NMSUB 14u /* -(b * c) + a */
 #define EMU_IR_VF_COUNT 15u
 #define EMU_IR_VF_IS_FMA(op) ((op) >= EMU_IR_VF_MACC)
+/*
+ * And three the target's `vfop` answers for EMU_IR_VFCMP's reference --
+ * 1 or 0, the flags as the comparison raises them -- which are not
+ * operations of EMU_IR_VFOP.
+ */
+#define EMU_IR_VF_FEQ 16u /* a == b, quiet */
+#define EMU_IR_VF_FLT 17u /* a < b, signalling */
+#define EMU_IR_VF_FLE 18u /* a <= b, signalling */
 
 #define EMU_IR_VFOP_AUX(op, rm) ((uint8_t)((op) | ((uint32_t)(rm) << 5)))
 #define EMU_IR_VFOP_OP(aux) ((uint32_t)(aux) & 31u)
@@ -344,7 +387,42 @@ void emu_ir_vcmp_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *vs1,
                      const uint8_t *mask, uint32_t scalar, uint8_t aux,
                      uint32_t nregs, uint32_t vl);
 
+/*
+ * EMU_IR_VMLOG's meaning: bit i of vd, for i below vl (at most `lanes`),
+ * is `op` (EMU_IR_VM_*) of bit i of vs2 and of vs1; the rest of vd is
+ * left as it was. Any of the three may be the same register.
+ */
+void emu_ir_vmlog_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *vs1,
+                      uint32_t op, uint32_t lanes, uint32_t vl);
+
+/*
+ * EMU_IR_VMSCAN's meaning: over the bits of vs2 below vl -- under a mask
+ * (not NULL) only those whose bit in it is set -- how many are set
+ * (EMU_IR_VS_CPOP), or the index of the first (EMU_IR_VS_FIRST), all
+ * ones if none is.
+ */
+uint32_t emu_ir_vmscan_ref(const uint8_t *vs2, const uint8_t *mask,
+                           uint32_t scan, uint32_t lanes, uint32_t vl);
+
+/*
+ * EMU_IR_VIOTA's meaning: each active element of vd's group below vl is
+ * the number of active bits of vs2 set below its index, at the element's
+ * width; the others are left as they were. vs2 and the mask are outside
+ * vd's group.
+ */
+void emu_ir_viota_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *mask,
+                      uint32_t sew, uint32_t nregs, uint32_t vl);
+
 struct emu_ir_target;
+
+/*
+ * EMU_IR_VFCMP's meaning: as emu_ir_vcmp_ref, on single-precision
+ * elements, by t->vfop's comparisons, the flags of the active elements
+ * ORed into *flags.
+ */
+void emu_ir_vfcmp_ref(const struct emu_ir_target *t, uint8_t *base, uint8_t aux,
+                      uint32_t imm, uint32_t scalar, uint32_t vl,
+                      uint32_t *flags);
 
 /*
  * EMU_IR_VFOP's meaning: t->vfop on each active element below vl, imm's
@@ -949,6 +1027,57 @@ typedef enum emu_ir_op {
      * registers. emu_ir_vcmp_ref is its meaning.
      */
     EMU_IR_VCMP,
+
+    /*
+     * The same on single-precision elements: RISC-V's vmfeq to vmfge.
+     * aux EMU_IR_VCMP_AUX(EMU_IR_VFC_*, 2, vf, masked), and imm, a, b,
+     * what it writes and where vd may be are EMU_IR_VCMP's. It raises
+     * exception flags as EMU_IR_VFOP does, into the block's, and rounds
+     * nothing. emu_ir_vfcmp_ref is its meaning.
+     */
+    EMU_IR_VFCMP,
+
+    /*
+     * Two mask registers combined bit by bit: RISC-V's vmand and its
+     * seven siblings.
+     *
+     *   aux  EMU_IR_VCMP_AUX(EMU_IR_VM_*, sew, false, false)
+     *   imm  EMU_IR_VOPM_IMM(vd, vs2, vs1, lg, 0): three registers, any of
+     *        them the same; sew and lg say no more than how far vl can
+     *        reach, 16 << lg >> sew bits, so a lowering need not touch
+     *        the words past it
+     *   b    vl, at most that
+     *
+     * The bits of vd at or past vl are left as they were.
+     * emu_ir_vmlog_ref is its meaning.
+     */
+    EMU_IR_VMLOG,
+
+    /*
+     * dst = a count of the bits set in a mask register, or the index of
+     * the first: RISC-V's vcpop.m and vfirst.m.
+     *
+     *   aux  EMU_IR_VCMP_AUX(EMU_IR_VS_*, sew, false, masked)
+     *   imm  EMU_IR_VOPM_IMM(0, vs2, 0, lg, vm), sew and lg as VMLOG's
+     *   b    vl, at most the bits they give
+     *
+     * It reads the vector registers and writes none. emu_ir_vmscan_ref
+     * is its meaning.
+     */
+    EMU_IR_VMSCAN,
+
+    /*
+     * Each element of a group the count of a mask's bits set below it:
+     * RISC-V's viota.m.
+     *
+     *   aux  EMU_IR_VCMP_AUX(0, sew, false, masked): vd's element width
+     *   imm  EMU_IR_VOPM_IMM(vd, vs2, 0, lg, vm): vd a group of 1 << lg
+     *        registers, vs2 and vm single ones outside it
+     *   b    vl, at most the group's element count
+     *
+     * emu_ir_viota_ref is its meaning.
+     */
+    EMU_IR_VIOTA,
 
     EMU_IR_OP_COUNT
 } emu_ir_op_t;

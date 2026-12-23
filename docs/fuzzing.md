@@ -682,6 +682,34 @@ replay on the F746 compares 26,048, none different: 80 past a table,
 23 past the code buffer. Replayed through those 389 alone, the 8-bit
 GE bit taken one place up differs in 50, and the mask ignored in 46.
 
+**What is done with a mask** is kind 25 (2026-12-23), on the bytes 249 to 251: the mask logicals,
+`vcpop` and `vfirst`, `vid`, `viota` and the compares of floats. The
+nine regressions of the time build the same blocks.
+
+Its first form drew each thing apart -- a width, a group, a vl, whether
+the mask is made sparse, how many of its words are clear -- and 242,102
+inputs were clean. Then the mutants: an x86-64 `vfirst` one short past
+bit 63 lasted a minute unfound, and the F746's replay of the 504 inputs
+grown for these missed a `vfirst` that counted every word from 0. Each
+needs all of it at once: 128 elements, all active, the first word clear.
+Coverage cannot help, since it does not see into compiled code. **One
+byte asks for the whole relation now**, and the first of the two falls
+at input 114,740; likewise a compare of quiet NaNs alone.
+
+**The FP flags were not compared.** Two more mutants survived that --
+`VCMPE` made `VCMP`, and the block no longer known for one with FP, so
+its flags never harvested -- over 14 inputs made to show the first. The
+harness kept `fe` and left it out of `same()`, with a comment saying so:
+the reference does its arithmetic on the host's FPU and reports no
+flags. A compare's one flag it can have exactly, and a block whose only
+FP is compares is held to it (`fe_exact`). On x86-64 the mutant that
+compares the inactive lanes too, which changes nothing but NV, is found
+at input 54,125. The flags of `EMU_IR_VFOP` are `test_lower_vfop`'s and the
+guests' still.
+
+`regressions/ir/vfirst-first-bit-past-word-1`,
+`vfcmp-inactive-lane-raises-nv` and `vfcmp-ge-of-a-quiet-nan` keep them.
+
 **What the corpus could not ask, written by hand** (2026-11-18): the
 Thumb-2 lowering's lazy guest pc was clean over 14,457 inputs, and two
 of its four mutants went unseen -- no input looped back into a block

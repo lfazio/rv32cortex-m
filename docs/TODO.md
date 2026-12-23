@@ -219,11 +219,11 @@ From the last measurements in [linux.md](linux.md).
 
 - [ ] **The vector unit's SIMD lowering, what is next**
       ([backend/thumb2.md](backend/thumb2.md#the-guests-vector-registers-the-dsp-extension)):
-      the mask-logical operations (`vmand` and the rest), `vcpop`,
-      `vfirst`, `vid`, `viota` and the single-precision compares
-      (`vmfeq` ...), which are the helper's on every backend; on the
-      N6's Helium the masked widening and narrowing forms, which keep
-      the DSP path. A loop over an m4 or m8 group's words on Thumb-2
+      the scalar moves (`vmv.x.s`, `vmv.s.x`, `vfmv.f.s`, `vfmv.s.f`),
+      which end every reduction, then `vmsbf`, `vmsif` and `vmsof`, the
+      slides and the gathers, which are the helper's on every backend;
+      on the N6's Helium the masked widening and narrowing forms, which
+      keep the DSP path. A loop over an m4 or m8 group's words on Thumb-2
       matters only where the buffer is under 32 KB, which no firmware
       with the vector unit has (F746 64 KB, N6 128 KB): vecbench is
       15.25 host cycles an instruction at 64 KB, 39.41 at 16 KB and
@@ -231,8 +231,10 @@ From the last measurements in [linux.md](linux.md).
       accesses (`EMU_IR_VMEM`) are 29% and the 38 operations 25%, the
       m4 ones a few of them (2026-12-12) -- the accesses' copies first,
       if ever. No compiled guest has a compare or a masked operation
-      (vector CoreMark: none); vecbench's `absdiff`
-      (`-DVECBENCH_ONLY=0x200`) has both. The default vecbench and
+      (vector CoreMark: none), so all of this is worth something to
+      vecbench's and vfbench's own kernels alone until one does:
+      `absdiff` (`-DVECBENCH_ONLY=0x200`), `split` (0x400) and
+      `select` (`-DVFBENCH_ONLY=0x80`). The default vecbench and
       vector CoreMark contain no unsigned clip; vecbench's `blend`
       (`-DVECBENCH_ONLY=0x100`) has one, to bytes.
 - [ ] Implement the Risc-V trace peripheral, and the trace buffer in the

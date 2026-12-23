@@ -24,6 +24,10 @@
  *   absdiff |a - b| in 16 bits, those under a threshold zeroed: two
  *           compares into v0 (vmslt.vx), a masked vrsub (the absolute
  *           value) and vmerge -- bit 9, outside the default too
+ *   split   bytes into fields: a separator is a space or below it (two
+ *           compares and vmor), counted (vcpop), the first of a strip
+ *           found (vfirst), and each byte given its field's number
+ *           (viota) -- bit 10, outside the default too
  *
  * Every kernel's result goes into one checksum, printed with minstret's
  * count between the markers; the host divides its cycles by that. A
@@ -42,9 +46,9 @@
 
 /*
  * Which kernels run, a bit each in the order of the loop below: add,
- * axpy, dot, copy, avg, clip, max, gather, blend, absdiff. The first
- * eight by default (blend is 0x100, absdiff 0x200); one at a
- * time says what each costs on a board, where a PC profile of
+ * axpy, dot, copy, avg, clip, max, gather, blend, absdiff, split. The
+ * first eight by default (blend is 0x100, absdiff 0x200, split 0x400);
+ * one at a time says what each costs on a board, where a PC profile of
  * translated code cannot name the kernel it is in. The checksum is the
  * default's only with all of them.
  */
@@ -320,6 +324,31 @@ static void k_absdiff(int16_t *d, const int16_t *a, const int16_t *b, size_t n,
     }
 }
 
+/* d = each byte's field, modulo 256; returns how many separators there
+ * are, mixed with where each strip's first one is. */
+static uint32_t k_split(uint8_t *d, const uint8_t *s, size_t n)
+{
+    uint32_t count = 0u, where = 0u;
+
+    while (n > 0u) {
+        const size_t vl = __riscv_vsetvl_e8m2(n);
+        const vuint8m2_t x = __riscv_vle8_v_u8m2(s, vl);
+        const vbool4_t sep = __riscv_vmor_mm_b4(__riscv_vmseq_vx_u8m2_b4(x, 0x20u, vl),
+                                                __riscv_vmsltu_vx_u8m2_b4(x, 0x20u, vl),
+                                                vl);
+
+        where = where * 33u + (uint32_t)__riscv_vfirst_m_b4(sep, vl);
+        __riscv_vse8_v_u8m2(
+            d, __riscv_vadd_vx_u8m2(__riscv_viota_m_u8m2(sep, vl), (uint8_t)count, vl),
+            vl);
+        count += (uint32_t)__riscv_vcpop_m_b4(sep, vl);
+        s += vl;
+        d += vl;
+        n -= vl;
+    }
+    return count ^ (where << 12);
+}
+
 int main(void)
 {
     __asm__ volatile("csrw mtvec, %0" : : "r"(on_trap));
@@ -373,6 +402,9 @@ int main(void)
         }
         if (K_ON(9)) {
             k_absdiff(g_k, g_h, g_k, N - (size_t)q, (int16_t)(64 + 32 * q));
+        }
+        if (K_ON(10)) {
+            sum = mix(sum, k_split(g_d, g_s + q, 4u * N - (size_t)q));
         }
     }
     sum = mix(sum, sum_words(g_c, sizeof(g_c)));

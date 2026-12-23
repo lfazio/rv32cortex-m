@@ -60,6 +60,8 @@ if [ -z "$COUNT" ] && [ "$FIRST" = 0 ]; then
 fi
 n=$(python3 "$ROOT/tests/ir-board/pack.py" "$CORPUS" "$OUT/ir-corpus.bin" "$FIRST" $COUNT)
 echo "ir-board: $n inputs from $CORPUS, from #$FIRST"
+# An empty corpus reached IR-BOARD-END with no difference, and was "clean".
+[ "$n" -gt 0 ] || { echo "ir-board: nothing to replay" >&2; exit 2; }
 
 # -O2 as the firmware's backend is built; the core's own sources, the
 # Thumb-2 backend and the IR interpreter, nothing of a platform.

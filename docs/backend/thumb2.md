@@ -362,9 +362,10 @@ to the helper.
 `MRS`, the shifted `ORR`, `ORR` under `IT LO` and `IT GT`, the keep's
 `USAT`, `LSL` by a register and `BIC`); `tests/guest/veccmp.c` --
 every compare and form at e8 from mf2 to m8, e16 and e32, plain and
-masked, vd at v24, v0, vs2's first and vs1's first and, at m2 and over,
-in the reserved place the helper keeps -- prints the host's eleven
-checksums. Eight mutants each change exactly their lines: the GE bit's
+masked, vd at v24, v0, vs2's first and vs1's first -- prints the host's
+eleven checksums. (It had vd inside vs2's group too, reserved and
+computed by the interpreter then; refused since 2026-12-23,
+`probes/vec-overlap.S`.) Eight mutants each change exactly their lines: the GE bit's
 place at 8 bits the five e8 groups, at 16 the three e16, LE made LT at
 32 the three e32, lr not 0 the eight at 8 and 16, the mask ignored all
 eleven, the second word of vd misplaced the three groups with one
@@ -372,6 +373,61 @@ eleven, the second word of vd misplaced the three groups with one
 shift one place off where a word's bits move left the four whose bits
 reach past GE's (e8m2, e8m4, e8m8, e16m8). The corpus replay, with
 1,264 compares fuzz-ir drew, is in [validation.md](../validation.md).
+
+### What is done with a mask, and the compares of floats
+
+2026-12-23, the last of what a loop with a condition spells: the eight
+mask logicals, `vcpop`, `vfirst`, `vid`, `viota` and the six
+single-precision compares.
+
+- **The logicals** (`EMU_IR_VMLOG`): a word of the mask at a time, one
+  or two instructions -- `BIC` for `vmandn`, `ORN` for `vmorn`, `MVN`
+  after the last three -- and kept as a compare's word is
+  (`vcmp_keep`). Only the words vl can reach.
+- **The scans** (`EMU_IR_VMSCAN`): each word's active bits, below vl and
+  under v0. M-profile has no bit count, so `vcpop` counts within bytes
+  by halves, sums the words -- at most 32 a byte -- and adds the four
+  bytes once, by `USAD8` against 0. `vfirst` leaves at the first word
+  that is not 0 with 32j in r2, for `RBIT` and `CLZ`; none leaves r0 at
+  0, whose `CLZ` is 32, and r2 at -33.
+- **`vid`** is `EMU_IR_VOP`'s V_ID: a constant a word, from the pool. On
+  the N6 `VIDUP`, which moves its counter on by itself, so a group is
+  one instruction a register.
+- **`viota`**: an element at a time, `STR` post-indexed, the word's bits
+  shifted out into C and counted by `ADC`; under a mask, `ITE CS` around
+  the store and the step past it.
+- **The compares of floats** (`EMU_IR_VFCMP`): `VCMP` for EQ and NE,
+  which a quiet NaN leaves valid, `VCMPE` for the rest, under the
+  conditions false when unordered (`MI`, `LS`, `GT`, `GE`), `NE` true.
+  The answers go in at the top of r2 as it shifts right. An inactive
+  element is skipped, not masked afterwards: comparing it would raise
+  its NV.
+
+On the N6 all but `vid` take the DSP and VFP path: a mask is 32-bit
+words either way, and MVE's floats flush subnormals (below).
+
+**Checked**: `tests/guest/vecmaskop.c` -- `vecmaskop` and, for the
+floats, `vecmaskop-f` -- prints the host's `41388079` and `4dd76d05` on
+the F746 and the N6. The corpus replay on the F746 holds 1,002 inputs
+grown for these, none different, and finds each of thirteen mutants;
+two of `VIDUP`'s change their lines of the guest on the N6. Three of the
+thirteen went unseen at first: the replay's inputs had no first bit past
+a mask's first word, and **it had never compared an FP flag**
+([fuzzing.md](../fuzzing.md#the-ir-corpus-on-the-board)).
+
+**What they are worth**: two kernels outside the benchmarks' defaults --
+vecbench's `split` (`-DVECBENCH_ONLY=0x400`: two compares, `vmor`,
+`vcpop`, `vfirst`, `viota` on bytes) and vfbench's `select`
+(`-DVFBENCH_ONLY=0x80`: `vmflt`, a masked `vfrsub`, `vmfgt`,
+`vfmerge`) -- 1,000 rounds, host cycles a guest instruction, the
+checksums `246e754c` and `32333568` in each row:
+
+| | F746 `split` | `select` | N6 `split` | `select` |
+|---|---|---|---|---|
+| 1d44bfd: the helper's | 146.61 | 232.32 | 192.91 | 191.47 |
+| lowered | **29.43** | **88.93** | **26.28** | **82.51** |
+
+Neither the default kernels nor vector CoreMark has one of these.
 
 ### The halfword shifts and the unsigned clip
 

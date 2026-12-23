@@ -399,6 +399,10 @@ void t2_eor_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
 {
     t2_dp_imm(0xF080u, rd, rn, imm12);
 }
+void t2_adc_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
+{
+    t2_dp_imm(0xF140u, rd, rn, imm12);
+}
 
 /*
  * ADDW/SUBW: a plain unsigned 12-bit immediate with no rotation, which
@@ -800,6 +804,35 @@ void t2_bic(uint32_t rd, uint32_t rn, uint32_t rm)
     t2_emit32((uint16_t)(0xEA20u | rn), (uint16_t)((rd << 8) | rm));
 }
 
+void t2_orn(uint32_t rd, uint32_t rn, uint32_t rm)
+{
+    t2_emit32((uint16_t)(0xEA60u | rn), (uint16_t)((rd << 8) | rm));
+}
+
+/* LSRS rd, rm, #1: the bit shifted out in C, any registers. */
+void t2_lsrs1(uint32_t rd, uint32_t rm)
+{
+    if (rd < 8u && rm < 8u) {
+        t2_emit16((uint16_t)(0x0840u | (rm << 3) | rd));
+    } else {
+        t2_emit32(0xEA5Fu, (uint16_t)(0x0050u | (rd << 8) | rm));
+    }
+}
+
+/* STR, STRH or STRB rt, [rn], #size: rn after it the next element. */
+void t2_st_post(uint32_t rt, uint32_t rn, uint32_t size)
+{
+    const uint32_t op = (size == 4u) ? 0x40u : (size == 2u) ? 0x20u : 0u;
+
+    t2_emit32((uint16_t)(0xF800u | op | rn), (uint16_t)((rt << 12) | 0x0B00u | size));
+}
+
+/* USAD8 rd, rn, rm: the four bytes' absolute differences, summed. */
+void t2_usad8(uint32_t rd, uint32_t rn, uint32_t rm)
+{
+    t2_emit32((uint16_t)(0xFB70u | rn), (uint16_t)(0xF000u | (rd << 8) | rm));
+}
+
 void t2_rev(uint32_t rd, uint32_t rm)
 {
     t2_emit32((uint16_t)(0xFA90u | rm), (uint16_t)(0xF080u | (rd << 8) | rm));
@@ -940,6 +973,20 @@ void t2_vsqrt(uint32_t sd, uint32_t sm)
                          VFP_VD(sm)));
 }
 
+/* VCMP Sd, Sm, or VCMPE (`e`: invalid for a quiet NaN too), into FPSCR. */
+void t2_vcmp(uint32_t sd, uint32_t sm, bool e)
+{
+    t2_emit32((uint16_t)(0xEEB4u | (VFP_D(sd) << 6)),
+              (uint16_t)((VFP_VD(sd) << 12) | 0x0A40u | (e ? 0x80u : 0u) |
+                         (VFP_D(sm) << 5) | VFP_VD(sm)));
+}
+
+/* VMRS APSR_nzcv, FPSCR: the comparison's flags. */
+void t2_vmrs_apsr(void)
+{
+    t2_emit32(0xEEF1u, 0xFA10u);
+}
+
 /*
  * MVE (Helium), Armv8.1-M's 128-bit vectors: Q0-Q7, which are S0-S31 --
  * so Q4-Q7 are the callee-saved S16-S31, and a block uses Q0-Q3 only.
@@ -1042,7 +1089,7 @@ void t2_vstr_narrow(uint32_t sew, uint32_t qd, uint32_t rn, uint32_t off)
  * assembler by t2-check-encodings: VLDRH.16 Qd, [Rn, #off] (eight
  * halfwords, off even and below 256); the gather VLDRH.U16 Qd, [Rn, Qm]
  * (eight halfwords at Rn plus each lane's unsigned 16-bit byte offset);
- * VIDUP.U16 Qd, Rn, #imm (Rn + i * imm; Rn even, imm 1, 2, 4 or 8, and
+ * VIDUP.U<size> Qd, Rn, #imm (Rn + i * imm; Rn even, imm 1, 2, 4 or 8, and
  * Rn written back); VMUL.I16 Qd, Qn, Rm; VMLAVA.S16 Rda, Qn, Qm (Rda +=
  * the eight products' sum, modulo 2^32; Rda even).
  */
@@ -1056,11 +1103,11 @@ void t2_vldrh16_gather(uint32_t qd, uint32_t rn, uint32_t qm)
     t2_emit32((uint16_t)(0xFC90u | rn), (uint16_t)((qd << 13) | 0x0E90u | (qm << 1)));
 }
 
-void t2_vidup16(uint32_t qd, uint32_t rn, uint32_t imm)
+void t2_vidup(uint32_t sew, uint32_t qd, uint32_t rn, uint32_t imm)
 {
     const uint32_t c = (imm == 8u) ? 3u : (imm == 4u) ? 2u : (imm == 2u) ? 1u : 0u;
 
-    t2_emit32((uint16_t)(0xEE11u | (rn & 0xEu)),
+    t2_emit32((uint16_t)(0xEE01u | (sew << 4) | (rn & 0xEu)),
               (uint16_t)((qd << 13) | 0x0F6Eu | ((c >> 1) << 7) | (c & 1u)));
 }
 

@@ -420,11 +420,15 @@ static bool interp_models(const emu_ir_block_t *b, const emu_ir_target_t *t)
         case EMU_IR_VOPM:
         case EMU_IR_VRED:
         case EMU_IR_VCMP:
+        case EMU_IR_VMLOG:
+        case EMU_IR_VMSCAN:
+        case EMU_IR_VIOTA:
             if (t->vreg_offset == NULL) {
                 return false;
             }
             break;
         case EMU_IR_VFOP:
+        case EMU_IR_VFCMP:
             if (t->vreg_offset == NULL || t->vfop == NULL) {
                 return false;
             }
@@ -437,6 +441,10 @@ static bool interp_models(const emu_ir_block_t *b, const emu_ir_target_t *t)
         case EMU_IR_VRED:
         case EMU_IR_VFOP:
         case EMU_IR_VCMP:
+        case EMU_IR_VFCMP:
+        case EMU_IR_VMLOG:
+        case EMU_IR_VMSCAN:
+        case EMU_IR_VIOTA:
             return false; /* not built: EMU_IR_VECTOR */
 #endif
         case EMU_IR_OP_COUNT:
@@ -1059,6 +1067,55 @@ static ir_run_t interp_once(const emu_ir_block_t *b, emu_cpu_t *cpu,
                                 ? base + t->vreg_offset(EMU_IR_VOP_MREG(in->imm))
                                 : NULL,
                             a, in->aux, EMU_IR_VOP_NREGS(in->imm), bv);
+            continue;
+        }
+
+        case EMU_IR_VFCMP: {
+            uint32_t fl = 0u;
+
+            emu_ir_vfcmp_ref(t, (uint8_t *)cpu, in->aux, in->imm, a, bv, &fl);
+            if (fl != 0u && t->fp_flags != NULL) {
+                t->fp_flags(cpu, fl);
+            }
+            continue;
+        }
+
+        case EMU_IR_VMLOG: {
+            uint8_t *const base = (uint8_t *)cpu;
+
+            emu_ir_vmlog_ref(base + t->vreg_offset(EMU_IR_VOP_VD(in->imm)),
+                             base + t->vreg_offset(EMU_IR_VOP_VS2(in->imm)),
+                             base + t->vreg_offset(EMU_IR_VOP_VS1(in->imm)),
+                             EMU_IR_VCMP_OP(in->aux),
+                             (EMU_IR_VREG_BYTES * EMU_IR_VOP_NREGS(in->imm)) >>
+                                 EMU_IR_VCMP_SEW(in->aux),
+                             bv);
+            continue;
+        }
+
+        case EMU_IR_VMSCAN: {
+            const uint8_t *const base = (const uint8_t *)cpu;
+
+            r = emu_ir_vmscan_ref(base + t->vreg_offset(EMU_IR_VOP_VS2(in->imm)),
+                                  EMU_IR_VCMP_MASKED(in->aux)
+                                      ? base + t->vreg_offset(EMU_IR_VOP_MREG(in->imm))
+                                      : NULL,
+                                  EMU_IR_VCMP_OP(in->aux),
+                                  (EMU_IR_VREG_BYTES * EMU_IR_VOP_NREGS(in->imm)) >>
+                                      EMU_IR_VCMP_SEW(in->aux),
+                                  bv);
+            break;
+        }
+
+        case EMU_IR_VIOTA: {
+            uint8_t *const base = (uint8_t *)cpu;
+
+            emu_ir_viota_ref(base + t->vreg_offset(EMU_IR_VOP_VD(in->imm)),
+                             base + t->vreg_offset(EMU_IR_VOP_VS2(in->imm)),
+                             EMU_IR_VCMP_MASKED(in->aux)
+                                 ? base + t->vreg_offset(EMU_IR_VOP_MREG(in->imm))
+                                 : NULL,
+                             EMU_IR_VCMP_SEW(in->aux), EMU_IR_VOP_NREGS(in->imm), bv);
             continue;
         }
 

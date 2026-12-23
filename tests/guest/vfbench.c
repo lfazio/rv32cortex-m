@@ -12,6 +12,9 @@
  *   clamp    vfmax.vf, vfmin.vf
  *   horner   a cubic by vfmadd.vf
  *   convert  vfcvt.x.f.v and back
+ *   select   |x| where it is under a limit, the limit elsewhere: vmflt.vf
+ *            into v0, a masked vfrsub, vmfgt.vf and vmerge -- bit 7,
+ *            outside the default, whose figures are older than it
  *
  * The results go into one checksum with fflags, printed with minstret's
  * count between the markers. A trap prints its cause and exits 1.
@@ -26,6 +29,12 @@
 #ifndef VFBENCH_ROUNDS
 #define VFBENCH_ROUNDS 20
 #endif
+
+/* Which kernels run, a bit each in the order above; as VECBENCH_ONLY. */
+#ifndef VFBENCH_ONLY
+#define VFBENCH_ONLY 0x7Fu
+#endif
+#define K_ON(k) ((VFBENCH_ONLY >> (k)) & 1u)
 
 #define N 512
 
@@ -239,6 +248,23 @@ static void k_convert(float *z, int32_t *iv, const float *x, size_t n)
     }
 }
 
+static void k_select(float *z, const float *x, float limit, size_t n)
+{
+    while (n > 0u) {
+        const size_t vl = __riscv_vsetvl_e32m2(n);
+        vfloat32m2_t v = __riscv_vle32_v_f32m2(x, vl);
+
+        v = __riscv_vfrsub_vf_f32m2_mu(__riscv_vmflt_vf_f32m2_b16(v, 0.0f, vl), v, v,
+                                       0.0f, vl);
+        v = __riscv_vfmerge_vfm_f32m2(v, limit, __riscv_vmfgt_vf_f32m2_b16(v, limit, vl),
+                                      vl);
+        __riscv_vse32_v_f32m2(z, v, vl);
+        x += vl;
+        z += vl;
+        n -= vl;
+    }
+}
+
 int main(void)
 {
     __asm__ volatile("csrw mtvec, %0" : : "r"(on_trap));
@@ -257,19 +283,40 @@ int main(void)
     for (int r = 0; r < VFBENCH_ROUNDS; r++) {
         const size_t q = (size_t)(r % 64); /* lengths' shortfall: any round count */
 
-        k_saxpy(g_y, g_x, 0.5f - (float)q * 0.03125f, N - q);
-        sum = mix(sum, bits_of(k_dot(g_x, g_y, N - 3u * q)));
-        k_arith(g_z, g_x, g_y, N - q);
-        sum = mix(sum, sum_words(g_z, sizeof(g_z)));
-        k_norm(g_z, g_y, N);
-        sum = mix(sum, sum_words(g_z, sizeof(g_z)));
-        k_clamp(g_z, g_z, N - q);
-        k_horner(g_y, g_z, N);
-        k_convert(g_z, g_i, g_y, N - 2u * q);
-        sum = mix(sum, sum_words(g_z, sizeof(g_z)));
-        sum = mix(sum, sum_words(g_i, sizeof(g_i)));
+        if (K_ON(0)) {
+            k_saxpy(g_y, g_x, 0.5f - (float)q * 0.03125f, N - q);
+        }
+        if (K_ON(1)) {
+            sum = mix(sum, bits_of(k_dot(g_x, g_y, N - 3u * q)));
+        }
+        if (K_ON(2)) {
+            k_arith(g_z, g_x, g_y, N - q);
+            sum = mix(sum, sum_words(g_z, sizeof(g_z)));
+        }
+        if (K_ON(3)) {
+            k_norm(g_z, g_y, N);
+            sum = mix(sum, sum_words(g_z, sizeof(g_z)));
+        }
+        if (K_ON(4)) {
+            k_clamp(g_z, g_z, N - q);
+        }
+        if (K_ON(5)) {
+            k_horner(g_y, g_z, N);
+        }
+        if (K_ON(6)) {
+            k_convert(g_z, g_i, g_y, N - 2u * q);
+            sum = mix(sum, sum_words(g_z, sizeof(g_z)));
+            sum = mix(sum, sum_words(g_i, sizeof(g_i)));
+        }
+        if (K_ON(7)) {
+            k_select(g_z, g_x, 0.25f + (float)q * 0.03125f, N - q);
+            sum = mix(sum, bits_of(g_z[q]));
+        }
     }
     sum = mix(sum, sum_words(g_y, sizeof(g_y)));
+    if (K_ON(7)) { /* only then, as vecbench's */
+        sum = mix(sum, sum_words(g_z, sizeof(g_z)));
+    }
     sum = mix(sum, csr_read("fflags"));
 
     const uint32_t i1 = csr_read("minstret");

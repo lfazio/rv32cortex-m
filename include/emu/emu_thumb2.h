@@ -124,6 +124,11 @@ void t2_sbfx(uint32_t rd, uint32_t rn, uint32_t lsb, uint32_t width);
 /* AND and ORR with the complement: a mask whose inverse encodes. */
 void t2_bic_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
 void t2_orn_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
+void t2_orn(uint32_t rd, uint32_t rn, uint32_t rm);
+void t2_adc_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
+void t2_lsrs1(uint32_t rd, uint32_t rm);
+void t2_st_post(uint32_t rt, uint32_t rn, uint32_t size);
+void t2_usad8(uint32_t rd, uint32_t rn, uint32_t rm);
 
 /*
  * ADDW/SUBW: a plain unsigned 0..4095, no rotation. Not the same
@@ -165,7 +170,7 @@ void t2_smlaxy(uint32_t rd, uint32_t rn, uint32_t rm, uint32_t ra, bool nt,
 /* MVE, the Helium dot product's (encode.c) */
 void t2_vldrh16(uint32_t qd, uint32_t rn, uint32_t off);
 void t2_vldrh16_gather(uint32_t qd, uint32_t rn, uint32_t qm);
-void t2_vidup16(uint32_t qd, uint32_t rn, uint32_t imm);
+void t2_vidup(uint32_t sew, uint32_t qd, uint32_t rn, uint32_t imm);
 void t2_vmul16_scalar(uint32_t qd, uint32_t qn, uint32_t rm);
 void t2_vmlava16(uint32_t rda, uint32_t qn, uint32_t qm);
 #define T2_LR 14u
@@ -269,6 +274,8 @@ void t2_call(const void *fn);
 void t2_vmov_core(uint32_t sn, uint32_t rt, bool to_core);
 void t2_vfp3(uint16_t hi, bool sub, uint32_t sd, uint32_t sn, uint32_t sm);
 void t2_vsqrt(uint32_t sd, uint32_t sm);
+void t2_vcmp(uint32_t sd, uint32_t sm, bool e);
+void t2_vmrs_apsr(void);
 /* MVE (Helium): Q0-Q3 only in a block -- Q4-Q7 are S16-S31, callee-saved. */
 #define T2_MVE_U 0x1000u /* the unsigned form */
 #define T2_MVE_SZ(sew) ((uint16_t)((sew) << 4))

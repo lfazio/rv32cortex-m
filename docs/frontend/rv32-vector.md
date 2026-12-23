@@ -96,8 +96,10 @@ chooses as Spike does**, which is what the probes compare against:
 - the register-group overlaps the specification reserves are refused
   as Spike's `require_noover` and `is_overlapped_widen` refuse them:
   a widening destination may hold a narrower source only as its
-  highest-numbered part, of a whole register or more, and a narrowing
-  destination may be the lowest register of its wider source.
+  highest-numbered part, of a whole register or more, a narrowing
+  destination may be the lowest register of its wider source, a mask
+  the first register of the group it is computed from, and `viota`'s
+  destination may not hold its source at all.
 
 ## The two backends
 
@@ -184,19 +186,44 @@ interpreter leave. vd may be v0 under its own mask, or the first
 register of either source's group: RISC-V lets a mask be written over
 the lowest-numbered part of a wider source, which is what lets a
 lowering write vd a word at a time once that word's elements are read.
-Any other overlap -- vd inside a group past its first register, which
-RISC-V reserves and the interpreter computes element by element --
-stays the helper's (`rv_ir_vcmp`). Until then a masked operation in
+Any other overlap -- vd inside a group past its first register -- is
+reserved, and the helper's illegal instruction (`rv_ir_vcmp`). Until then a masked operation in
 compiled code followed a helper call almost always: v0 comes from a
 compare. `tests/guest/veccmp.c` runs every form at e8 (mf2 to m8),
-e16 and e32, vd at v24, at v0, at vs2 and at vs1, and in the reserved
-place: one checksum a group, interpreted, translated, and on both
+e16 and e32, vd at v24, at v0, at vs2 and at vs1: one checksum a group, interpreted, translated, and on both
 boards. vecbench's `absdiff` kernel (`-DVECBENCH_ONLY=0x200`, outside
 the default) -- two `vmslt.vx` into v0, a masked `vrsub` and a
 `vmerge` at e16 -- is 163.71 to 44.70 host cycles a guest instruction
 on the F746, and 235.18 to 26.78 on the N6, where the masked
 operations and the compares are Helium's
 ([backend/thumb2.md](../backend/thumb2.md#helium-mve-on-the-n6)).
+
+**And what is done with a mask** (2026-12-23): `vmand` and the other
+seven logicals (`EMU_IR_VMLOG`), `vcpop.m` and `vfirst.m`
+(`EMU_IR_VMSCAN`, which answers in an x register), `vid.v`
+(`EMU_IR_VOP`'s V_ID), `viota.m` (`EMU_IR_VIOTA`), and the
+single-precision compares `vmfeq` to `vmfge` (`EMU_IR_VFCMP`), each
+under v0 where the instruction may be. `rv_ir_vmask` names them one by
+one; `vmsbf`, `vmsif`, `vmsof` and the scalar moves of the same opcode
+stay the helper's. A float compare raises invalid for a signalling NaN
+and, but for `vmfeq` and `vmfne`, a quiet one -- from an active element
+alone. `tests/guest/vecmaskop.c` runs them all, at vl 0, 1 and either
+side of a register's and the group's end, with one bit walked through
+each end of each word: a random mask has its first bit in its first
+word, always. On the F746 a loop that finds and numbers the fields in a
+line is 146.61 to 29.43 host cycles a guest instruction, and one that
+clamps floats by compares 232.32 to 88.93
+([backend/thumb2.md](../backend/thumb2.md#what-is-done-with-a-mask-and-the-compares-of-floats)).
+
+**Three reserved overlaps ran** until the same day: every compare,
+integer or float, with its mask inside a source group past the first
+register, and `viota.m` with vs2 inside vd's group. The interpreter
+computed them, element by element over a source it was writing, and this
+file said both that and that reserved overlaps are refused. A mutant of
+the translator's own check is what found it: with the check gone,
+nothing changed. Spike refuses them (`VI_CHECK_MSS`,
+`require_noover`), and so does `rv_vec.c` now (`overlaps_mask`), held by
+`probes/vec-overlap.S` and `vec-fp-overlap.S`.
 
 **Reductions and strided accesses are inline too.** The eight
 single-width reductions and the two widening sums, masked or not, become
@@ -411,8 +438,9 @@ immediate taken unsigned (`scripts/fuzz-mutant.sh`).
 
 ## How it is checked
 
-No arch-test suite at the current pin has a vector directory, so four
-probes, each against Spike (`zve32x_zvl128b`), interpreted and under the
+No arch-test suite at the current pin has a vector directory, so five
+probes, and three more of the floating point (`vec-fp`, `vec-fp2`,
+`vec-fp-overlap`), each against Spike (`zve32x_zvl128b`), interpreted and under the
 JIT. Each folds every result into a scalar register by a whole-register
 store and scalar rotate-xor, so the check does not lean on what it
 checks:
@@ -437,7 +465,9 @@ checks:
 - `vec-ramend.S`: accesses at the end of RAM with no PMP, where the
   direct path is open: one that ends exactly at the end copies, one
   that runs past it faults at the first element outside, a store having
-  written the ones before, a segment its first field.
+  written the ones before, a segment its first field;
+- `vec-overlap.S`: which overlaps of a mask with a group are refused,
+  the traps as a bit a case, and every register after each.
 
 ctest registers them only where the option is on, and the matrix's
 `host-zve32x` row is where it is on.

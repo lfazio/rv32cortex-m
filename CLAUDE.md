@@ -204,7 +204,8 @@ Each has cost more than one session, and every one recurred.
   of its own (riscv-tests reported 77/77 while 64 of them looped in their
   own handler) -- and so is a capped reference: run-probe.py stopped Sail
   at 5,000 instructions of a 10,000 loop, and the sums read as a
-  three-way disagreement.
+  three-way disagreement. An empty corpus is the same: `ir-board.sh`
+  called 0 inputs "clean" after a `cp *` too long to run.
 - **A harness narrower than the value passes against the bug.**
   `CHECK_EQ` casts to `uint32_t`; doubles compared their low halves.
   `CHECK_EQ64` exists. A checksum of rotate-and-XOR is linear: a uniform
@@ -251,6 +252,14 @@ Each has cost more than one session, and every one recurred.
   relation in. And a
   mixed run spreads a corner thin: `evmwhssf`'s -1.0 squared met none of
   8,000 mixed `spe.py` cases, and six of 4,000 of its class alone.
+  A relation of several draws is drawn by one byte: a `vfirst` that
+  counts each word from 0 needs 128 elements, all active, the first word
+  clear, and 504 replayed inputs had it nowhere (fuzz-ir's kind 25).
+- **State a harness keeps and does not compare is a question it never
+  asks**: fuzz-ir accumulated the FP flags and left them out of
+  `same()`, with a comment; `VCMPE` made `VCMP` passed 14 inputs made to
+  show it. Compare what the reference has exactly, where it has it
+  (`fe_exact`).
 - **A surviving mutant may be a line that does nothing**: three of
   four SysTick-flag mutants passed a latency test written for them,
   because `scs_write` sets the flag for every SCS write first. Read the
@@ -473,6 +482,9 @@ Each has cost more than one session, and every one recurred.
 - **CMake cache variables outlive the tree you set them in** (every figure
   once used an inherited 48 KB cache). Check `CMakeCache.txt` before
   quoting; `build-matrix.sh` removes each row's cache.
+- **Two trees' ctests at once are not independent**: every tree's
+  `arch-test-I` runs in the one `build/arch-test`, whose run directory
+  each run empties. One failed so, and passed alone.
 - **An unpinned checkout is a configuration nobody chose**: a fresh
   worktree cloned riscv-arch-test's head, which on 2026-10-30 wanted
   Sail 0.16 against this host's 0.13.1, and arch-test-I failed in every
@@ -1219,6 +1231,11 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   (`tests/arch-test/probes/`, run by `scripts/run-probe.py` and
   `ctest -L probe`), with any permitted difference listed in it
   (`probe-permitted:`).
+- **A mutant of a guard that changes nothing may be the interpreter's
+  defect**: the translator left a mask over its source group to the
+  helper, which computed what the specification reserves and Spike
+  refuses -- three encodings, under a doc that said both
+  (`overlaps_mask`, `probes/vec-overlap.S`).
 - **A second model is a second reading, and its configuration is part of
   its answer**: read its CSR masks before its semantics (Spike's
   `mcounteren` without Zicntr in `--isa`).
@@ -1246,6 +1263,9 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   code. Read the function before the line becomes a sentence. And a
   manual's overview is not its contents: "the e200z759n3 manual gives
   EFPU2 alone" sat over its chapter 6, SPE 1.1's 170 instruction pages.
+- **A redirect does not say whether it creates or replaces**: `cat >
+  tests/guest/vecmask.c`, for a new guest, wrote over the committed one
+  of that name. `[ -e ]` first; `git status` after.
 - **Replace the smallest unique string**, never a span between markers
   (one edit removed 99 lines of `docs/TODO.md`); assert the line count.
 - **Never `git checkout -- <file>` with uncommitted work in it**; copy to

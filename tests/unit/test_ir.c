@@ -2057,6 +2057,7 @@ static void vop_mine(vop_cpu_t *c, uint32_t op, uint32_t w, bool vx,
         case EMU_IR_V_NMSAC: r = (int64_t)((uint64_t)ud - (uint64_t)ub * (uint64_t)ua); break;
         case EMU_IR_V_MADD: r = (int64_t)((uint64_t)ub * (uint64_t)ud + (uint64_t)ua); break;
         case EMU_IR_V_NMSUB: r = (int64_t)((uint64_t)ua - (uint64_t)ub * (uint64_t)ud); break;
+        case EMU_IR_V_ID: r = (int64_t)i; break;
         default: r = ub; break;
         }
         for (uint32_t k = 0; k < w; k++) {
@@ -2834,6 +2835,188 @@ static void test_lower_vmem(void)
 }
 
 /*
+ * EMU_IR_VMLOG, EMU_IR_VMSCAN and EMU_IR_VIOTA, lowered and run, against
+ * their references and the test's own reading: a logical by its truth
+ * table rather than the operator, a count and an index by walking the
+ * bits in order. Every operation, width and group, vl at 0, 1, either
+ * side of a word and a doubleword, and either side of the group's end.
+ * The bits are drawn dense, all, none, or one set anywhere: a random
+ * register answers "the first" in its first word every time.
+ */
+static const emu_ir_target_t g_vmask_target; /* PUT into pad, below */
+
+static uint32_t vmask_reg_offset(uint32_t n)
+{
+    return (uint32_t)offsetof(vop_cpu_t, pad) + 4u * n;
+}
+
+static bool vmask_run(vop_cpu_t *c, const emu_ir_target_t *t)
+{
+    static uint8_t *exec;
+
+    if (exec == NULL) {
+        void *const p =
+            mmap(NULL, IR_TEST_CODE_BYTES, PROT_READ | PROT_WRITE | PROT_EXEC,
+                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) {
+            return false;
+        }
+        exec = (uint8_t *)p;
+    }
+    emu_ir_optimise(&g_b, t, EMU_IR_F_ALL, NULL);
+    emu_jit_emit_begin(exec, IR_TEST_CODE_BYTES);
+    if (!emu_ir_lower(&g_b, t) || emu_jit_overflowed()) {
+        return false;
+    }
+    ((uint32_t (*)(void *))(void *)exec)(c);
+    return true;
+}
+
+static unsigned mbit(const vop_cpu_t *c, uint32_t reg, uint32_t i)
+{
+    return ((const uint8_t *)c->v)[reg * EMU_IR_VREG_BYTES + i / 8u] >> (i % 8u) & 1u;
+}
+
+/* A mask register's bits, by `how`: random, one set, none, all. */
+static void mask_draw(vop_cpu_t *c, uint32_t reg, uint32_t how, uint32_t *seed)
+{
+    for (uint32_t i = 0; i < EMU_IR_VREG_BYTES; i++) {
+        *seed = *seed * 1103515245u + 12345u;
+        c->v[reg][i] = (how == 0u) ? (uint8_t)(*seed >> 16) : (how == 3u) ? 0xFFu : 0u;
+    }
+    if (how == 1u) {
+        const uint32_t i = (*seed >> 20) % (8u * EMU_IR_VREG_BYTES);
+
+        c->v[reg][i / 8u] = (uint8_t)(1u << (i % 8u));
+    }
+}
+
+static const emu_ir_target_t g_vmask_target = {
+    .reg_offset = vmask_reg_offset,
+    .vreg_offset = vop_vreg_offset,
+    .vsat_offset = (uint32_t)offsetof(vop_cpu_t, sat),
+    .pc_offset = (uint32_t)offsetof(vop_cpu_t, pc),
+};
+
+static void test_lower_vmask(void)
+{
+    /* op's answer for s2, s1 = 00, 01, 10, 11, from bit 0 up */
+    static const uint8_t k_truth[8] = {0x4u, 0x8u, 0xEu, 0x6u, 0xDu, 0x7u, 0x1u, 0x9u};
+    uint32_t seed = 0x510E527Fu;
+    unsigned bad = 0u, ran = 0u, lowerable = 0u;
+
+    /* kind 0-7 a logical, 8 and 9 the scans, 10 viota */
+    for (uint32_t kind = 0; kind < 11u; kind++) {
+        for (uint32_t sew = 0; sew < 3u; sew++) {
+            for (uint32_t masked = 0; masked < ((kind < 8u) ? 1u : 2u); masked++) {
+                const emu_ir_op_t op = (kind < 8u)    ? EMU_IR_VMLOG
+                                       : (kind < 10u) ? EMU_IR_VMSCAN
+                                                      : EMU_IR_VIOTA;
+                const uint32_t sub = (kind < 8u) ? kind : (kind < 10u) ? kind - 8u : 0u;
+                const uint8_t aux = EMU_IR_VCMP_AUX(sub, sew, false, masked != 0u);
+
+                if (!emu_ir_can_lower(op, aux)) {
+                    continue;
+                }
+                lowerable++;
+                for (uint32_t lg = 0; lg < 4u; lg++) {
+                    for (uint32_t pat = 0; pat < 40u; pat++) {
+                        const uint32_t w = 1u << sew;
+                        const uint32_t lanes = (EMU_IR_VREG_BYTES << lg) / w;
+                        const uint32_t vls[10] = {0u, 1u, 31u, 32u, 33u, 63u, 65u, 97u,
+                                                  lanes - 1u, lanes};
+                        const uint32_t vl =
+                            (vls[pat % 10u] > lanes) ? lanes : vls[pat % 10u];
+                        const uint32_t vs2 = 8u, vs1 = 9u, vmr = 5u;
+                        /* a logical's vd: apart, s2's, s1's; viota's group apart */
+                        const uint32_t vds[4] = {24u, vs2, vs1, 24u};
+                        const uint32_t vd = (op == EMU_IR_VMLOG) ? vds[(pat / 10u) % 4u] : 24u;
+                        const uint32_t imm = EMU_IR_VOPM_IMM(vd, vs2, vs1, lg, vmr);
+                        vop_cpu_t got, want, ref;
+                        uint32_t n = 0u, first = 0xFFFFFFFFu;
+
+                        memset(&got, 0, sizeof(got));
+                        for (uint32_t i = 0; i < sizeof(got.v); i++) {
+                            seed = seed * 1103515245u + 12345u;
+                            ((uint8_t *)got.v)[i] = (uint8_t)(seed >> 16);
+                        }
+                        mask_draw(&got, vs2, (pat / 10u + lg) % 4u, &seed);
+                        if (pat % 3u == 0u) {
+                            mask_draw(&got, vs1, (pat / 3u) % 4u, &seed);
+                        }
+                        if (pat % 2u == 0u) {
+                            mask_draw(&got, vmr, (pat / 2u) % 4u, &seed);
+                        }
+                        got.pc = 0u;
+                        want = got;
+                        want.pc = 0x1000u;
+                        for (uint32_t i = 0; i < vl; i++) {
+                            const unsigned a = mbit(&got, vs2, i);
+                            const unsigned act = !masked || mbit(&got, vmr, i);
+
+                            if (op == EMU_IR_VMLOG) {
+                                const unsigned r =
+                                    (unsigned)k_truth[sub] >> (2u * a + mbit(&got, vs1, i)) & 1u;
+
+                                want.v[vd][i / 8u] = (uint8_t)(
+                                    (want.v[vd][i / 8u] & ~(1u << (i % 8u))) | (r << (i % 8u)));
+                            } else if (op == EMU_IR_VIOTA && act) {
+                                for (uint32_t k = 0; k < w; k++) {
+                                    ((uint8_t *)want.v)[vd * EMU_IR_VREG_BYTES + i * w + k] =
+                                        (uint8_t)(n >> (8u * k));
+                                }
+                            }
+                            if (act && a) {
+                                first = (n == 0u) ? i : first;
+                                n++;
+                            }
+                        }
+                        ref = got;
+                        ref.pc = 0x1000u;
+                        if (op == EMU_IR_VMLOG) {
+                            emu_ir_vmlog_ref(ref.v[vd], ref.v[vs2], ref.v[vs1], sub, lanes, vl);
+                        } else if (op == EMU_IR_VMSCAN) {
+                            want.pad[1] = (sub == EMU_IR_VS_CPOP) ? n : first;
+                            ref.pad[1] = emu_ir_vmscan_ref(ref.v[vs2], masked ? ref.v[vmr] : NULL,
+                                                           sub, lanes, vl);
+                        } else {
+                            emu_ir_viota_ref(ref.v[vd], ref.v[vs2], masked ? ref.v[vmr] : NULL,
+                                             sew, 1u << lg, vl);
+                        }
+                        emu_ir_reset(&g_b);
+                        const uint16_t r = emu_ir_emit(&g_b, op, aux, EMU_IR_NO_TEMP,
+                                                       emu_ir_const(&g_b, vl), imm, 0u);
+                        if (op == EMU_IR_VMSCAN) {
+                            (void)emu_ir_emit(&g_b, EMU_IR_PUT, 0u, r, EMU_IR_NO_TEMP, 1u, 0u);
+                        }
+                        (void)emu_ir_emit(&g_b, EMU_IR_EXIT, 0u, EMU_IR_NO_TEMP,
+                                          EMU_IR_NO_TEMP, 0x1000u, 0u);
+                        if (!vmask_run(&got, &g_vmask_target)) {
+                            bad++;
+                            continue;
+                        }
+                        ran++;
+                        if (memcmp(&got, &want, sizeof(got)) != 0 ||
+                            memcmp(&ref, &want, sizeof(ref)) != 0) {
+                            if (bad++ < 4u) {
+                                printf("  vmask kind %u sew %u masked %u lg %u vl %u vd %u: "
+                                       "lowered %s, ref %s\n", kind, sew, masked, lg, vl, vd,
+                                       memcmp(&got, &want, sizeof(got)) ? "WRONG" : "ok",
+                                       memcmp(&ref, &want, sizeof(ref)) ? "WRONG" : "ok");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CHECK_EQ(bad, 0u);
+    /* the count is POPCNT's, which not every x86-64 has */
+    CHECK(lowerable == 8u * 3u + 3u * 3u * 2u || lowerable == 8u * 3u + 2u * 3u * 2u);
+    CHECK_EQ(ran, lowerable * 4u * 40u);
+}
+
+/*
  * EMU_IR_VMEMS, lowered and run: strides forward, backward and zero,
  * the first or the last element at either edge of the window and one
  * past it, the stride bound and one inside it, vl 0, a store with and
@@ -3031,6 +3214,35 @@ static uint32_t vf_fe(uint32_t mx)
            ((mx & 0x20u) ? EMU_IR_FE_INEXACT : 0u);
 }
 
+/*
+ * A comparison by its own reading, no FPU in it: a NaN from the bits, the
+ * order from the sign and magnitude as an integer -- 0 for either zero.
+ * NV for a signalling NaN, and for LT and LE a quiet one too.
+ */
+static uint32_t vfc_mine(uint32_t op, uint32_t a, uint32_t b, uint32_t *flags)
+{
+    const uint32_t v[2] = {a, b};
+    int64_t key[2];
+    bool nan = false, snan = false;
+
+    for (unsigned i = 0; i < 2u; i++) {
+        const uint32_t mag = v[i] & 0x7FFFFFFFu;
+
+        nan |= mag > 0x7F800000u;
+        snan |= mag > 0x7F800000u && (mag & 0x00400000u) == 0u;
+        key[i] = ((v[i] >> 31) != 0u) ? -(int64_t)mag : (int64_t)mag;
+    }
+    if (snan || (nan && op != EMU_IR_VF_FEQ)) {
+        *flags |= EMU_IR_FE_INVALID;
+    }
+    if (nan) {
+        return 0u;
+    }
+    return (op == EMU_IR_VF_FEQ)   ? key[0] == key[1]
+           : (op == EMU_IR_VF_FLT) ? key[0] < key[1]
+                                   : key[0] <= key[1];
+}
+
 /* RNE, RTZ, RDN, RUP as MXCSR's RC field */
 static const uint32_t k_vf_rc[4] = {0u, 3u, 1u, 2u};
 
@@ -3060,6 +3272,9 @@ static uint32_t vf_mine(uint32_t op, uint32_t a, uint32_t b, uint32_t c,
     volatile float r;
     uint32_t m1 = a, m2 = b, ad = c; /* FMA: m1 * m2 + ad */
 
+    if (op >= EMU_IR_VF_FEQ) { /* EMU_IR_VFCMP's */
+        return vfc_mine(op, a, b, flags);
+    }
     _mm_setcsr(mode);
     switch (op) {
     case EMU_IR_VF_ADD: r = x + y; break;
@@ -3257,6 +3472,147 @@ static void test_lower_vfop(void)
     CHECK_EQ(ran, lowerable * 4u * 40u);
     CHECK_EQ(refs, EMU_IR_VF_COUNT * 4u * 4u * 40u);
     CHECK(flagged > refs / 2u); /* the flags were asked, not just zero */
+}
+
+/*
+ * EMU_IR_VFCMP, lowered and run: every comparison and form, masked and
+ * not, groups of 1 to 8, vl from 0 to the group, vd apart, at either
+ * source's first register and at the mask -- against emu_ir_vfcmp_ref
+ * and vfc_mine, the flags as well as the bits. Half the elements of vs1
+ * are vs2's, or its with the sign turned. A NaN anywhere in 32 random
+ * specials would raise NV every time, so where they may be is drawn:
+ * nowhere; signalling, but only where no active element is; one quiet
+ * and active; one signalling and active; anywhere.
+ */
+static void test_lower_vfcmp(void)
+{
+    static const uint32_t k_plain[] = {
+        0x00000000u, 0x80000000u, 0x3F800000u, 0xBF800000u, 0x00000001u, 0x80000001u,
+        0x00800000u, 0x7F7FFFFFu, 0xFF7FFFFFu, 0x7F800000u, 0xFF800000u, 0x3F7FFFFFu,
+    };
+    const uint32_t nplain = (uint32_t)(sizeof(k_plain) / sizeof(k_plain[0]));
+    uint32_t seed = 0x1F83D9ABu;
+    unsigned bad = 0u, ran = 0u, lowerable = 0u, nv = 0u, quiet = 0u;
+
+    for (uint32_t cmp = 0; cmp < EMU_IR_VFC_COUNT; cmp++) {
+        for (uint32_t form = 0; form < 4u; form++) {
+            const bool vf = (form & 1u) != 0u;
+            const bool masked = (form & 2u) != 0u;
+            const uint8_t aux = EMU_IR_VCMP_AUX(cmp, 2u, vf, masked);
+
+            if (!emu_ir_can_lower(EMU_IR_VFCMP, aux)) {
+                continue;
+            }
+            lowerable++;
+            for (uint32_t lg = 0; lg < 4u; lg++) {
+                for (uint32_t pat = 0; pat < 100u; pat++) {
+                    const uint32_t lanes = 4u << lg;
+                    const uint32_t vls[5] = {0u, 1u, lanes / 2u + 1u, lanes - 1u, lanes};
+                    const uint32_t vl = vls[pat % 5u];
+                    const uint32_t where = (pat / 5u) % 5u; /* the NaNs */
+                    const uint32_t vs2 = 8u, vs1 = 16u, vmr = 0u;
+                    const uint32_t vds[4] = {28u, vs2, vf ? 30u : vs1, masked ? vmr : 29u};
+                    const uint32_t vd = vds[pat / 25u];
+                    const uint32_t imm = EMU_IR_VOPM_IMM(vd, vs2, vs1, lg, vmr);
+                    vfop_cpu_t got, want, ref;
+                    uint32_t e[2][32], scalar, act = 0u, one;
+
+                    memset(&got, 0, sizeof(got));
+                    for (uint32_t i = 0; i < 32u * EMU_IR_VREG_BYTES; i++) {
+                        seed = seed * 1103515245u + 12345u;
+                        ((uint8_t *)got.v)[i] = (uint8_t)(seed >> 16);
+                    }
+                    for (uint32_t i = 0; i < EMU_IR_VREG_BYTES; i++) {
+                        const uint32_t q = (pat + lg) % 4u;
+
+                        got.v[vmr][i] = (q == 0u) ? 0xFFu : (q == 1u) ? 0x00u
+                                        : (q == 2u) ? 0xAAu : got.v[vmr][i];
+                    }
+                    for (uint32_t i = 0; i < vl; i++) {
+                        act += !masked || ((got.v[vmr][i / 8u] >> (i % 8u)) & 1u) != 0u;
+                    }
+                    seed = seed * 1103515245u + 12345u;
+                    one = (act != 0u) ? (seed >> 16) % act : 0xFFFFFFFFu;
+                    for (uint32_t i = 0, k = 0; i < lanes; i++) {
+                        const bool on = i < vl && (!masked ||
+                                                   ((got.v[vmr][i / 8u] >> (i % 8u)) & 1u) != 0u);
+
+                        seed = seed * 1103515245u + 12345u;
+                        e[0][i] = k_plain[(seed >> 16) % nplain];
+                        e[1][i] = ((seed >> 8) & 1u) ? k_plain[(seed >> 22) % nplain]
+                                                     : e[0][i] ^ (((seed >> 9) & 1u) << 31);
+                        if ((where == 1u && !on) || (where == 4u && ((seed >> 12) & 7u) == 0u)) {
+                            e[(seed >> 10) & 1u][i] = 0x7F800001u ^ (seed & 0x80400000u);
+                        } else if ((where == 2u || where == 3u) && on && k == one) {
+                            e[vf ? 0u : (seed >> 10) & 1u][i] =
+                                (where == 2u) ? 0xFFC00001u : 0x7FBFFFFFu;
+                        }
+                        k += on;
+                    }
+                    scalar = (where == 4u && pat % 2u != 0u) ? 0x7FC00000u : e[1][lanes / 2u];
+                    if (where != 4u && (scalar & 0x7FFFFFFFu) > 0x7F800000u) {
+                        scalar = 0x3F800000u;
+                    }
+                    memcpy((uint8_t *)got.v + vs2 * EMU_IR_VREG_BYTES, e[0], 4u * lanes);
+                    memcpy((uint8_t *)got.v + vs1 * EMU_IR_VREG_BYTES, e[1], 4u * lanes);
+                    got.pc = 0u;
+
+                    want = got;
+                    want.pc = 0x1000u;
+                    for (uint32_t i = 0; i < vl; i++) {
+                        const uint32_t a = e[0][i], b = vf ? scalar : e[1][i];
+                        uint32_t r;
+
+                        if (masked && ((got.v[vmr][i / 8u] >> (i % 8u)) & 1u) == 0u) {
+                            continue;
+                        }
+                        switch (cmp) {
+                        case EMU_IR_VFC_EQ: r = vfc_mine(EMU_IR_VF_FEQ, a, b, &want.fe); break;
+                        case EMU_IR_VFC_NE: r = !vfc_mine(EMU_IR_VF_FEQ, a, b, &want.fe); break;
+                        case EMU_IR_VFC_LT: r = vfc_mine(EMU_IR_VF_FLT, a, b, &want.fe); break;
+                        case EMU_IR_VFC_LE: r = vfc_mine(EMU_IR_VF_FLE, a, b, &want.fe); break;
+                        case EMU_IR_VFC_GT: r = vfc_mine(EMU_IR_VF_FLT, b, a, &want.fe); break;
+                        default: r = vfc_mine(EMU_IR_VF_FLE, b, a, &want.fe); break;
+                        }
+                        want.v[vd][i / 8u] = (uint8_t)((want.v[vd][i / 8u] & ~(1u << (i % 8u))) |
+                                                       (r << (i % 8u)));
+                    }
+                    nv += want.fe != 0u;
+                    quiet += want.fe == 0u && act != 0u;
+                    ref = got;
+                    ref.pc = 0x1000u;
+                    emu_ir_vfcmp_ref(&g_vfop_target, (uint8_t *)&ref, aux, imm, scalar, vl,
+                                     &ref.fe);
+                    emu_ir_reset(&g_b);
+                    (void)emu_ir_emit(&g_b, EMU_IR_VFCMP, aux,
+                                      vf ? emu_ir_const(&g_b, scalar) : EMU_IR_NO_TEMP,
+                                      emu_ir_const(&g_b, vl), imm, 0u);
+                    (void)emu_ir_emit(&g_b, EMU_IR_EXIT, 0u, EMU_IR_NO_TEMP,
+                                      EMU_IR_NO_TEMP, 0x1000u, 0u);
+                    if (!vmask_run((vop_cpu_t *)(void *)&got, &g_vfop_target)) {
+                        bad++;
+                        continue;
+                    }
+                    ran++;
+                    if (memcmp(&got, &want, sizeof(got)) != 0 ||
+                        memcmp(&ref, &want, sizeof(ref)) != 0) {
+                        if (bad++ < 4u) {
+                            printf("  vfcmp %u lg %u vl %u vd %u masked %u vf %u nans %u: "
+                                   "lowered %s fe %x, ref %s fe %x, want fe %x\n",
+                                   cmp, lg, vl, vd, masked, vf, where,
+                                   memcmp(got.v, want.v, sizeof(got.v)) ? "WRONG" : "ok", got.fe,
+                                   memcmp(ref.v, want.v, sizeof(ref.v)) ? "WRONG" : "ok", ref.fe,
+                                   want.fe);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    CHECK_EQ(bad, 0u);
+    CHECK_EQ(lowerable, EMU_IR_VFC_COUNT * 4u);
+    CHECK_EQ(ran, lowerable * 4u * 100u);
+    CHECK(nv > ran / 8u && quiet > ran / 4u); /* both answers of the flag asked for */
 }
 
 #endif /* EMU_IR_VECTOR */
@@ -5036,9 +5392,11 @@ void test_ir(void)
     test_lower_vopm();
     test_lower_vred();
     test_lower_vcmp();
+    test_lower_vmask();
     test_lower_vmems();
     test_lower_vmem();
     test_lower_vfop();
+    test_lower_vfcmp();
 #endif
     test_lower_zero_register();
     test_lower_more_exits_than_the_table();

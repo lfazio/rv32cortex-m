@@ -89,7 +89,7 @@ typedef struct {
     uint32_t cause; /* address of the access, or argument, that trapped */
     uint32_t cause_pc; /* the pc it trapped at                          */
     uint32_t hlog; /* every helper call, hashed in order               */
-    uint32_t fe; /* FP flags; only compiled code reports them       */
+    uint32_t fe; /* FP flags: the reference has a compare's alone    */
     uint8_t guard; /* the store guard: inlined stores are illegal    */
     uint8_t pad[7];
     emu_dtlb_entry_t tlb[4];
@@ -388,7 +388,9 @@ static void f_fp_flags(emu_cpu_t *cpu, uint32_t flags)
  * which the lowering uses too -- so this sees how an operation is
  * lowered (its operands, the mask, vl, the fused forms' signs, the NaN)
  * and not how the unit rounds, which test_lower_vfop asks of x86-64 and
- * the guests of the board. No flags, as for the scalar operations; the
+ * the guests of the board. No flags, as for the scalar operations, but
+ * for the compares of floats, whose one flag is exact: invalid for a
+ * signalling NaN, and for LT and LE a quiet one (g_fe_exact). The
  * generator asks only for RNE.
  */
 static uint32_t f_vfop(uint32_t op, uint32_t a, uint32_t b, uint32_t c,
@@ -398,7 +400,22 @@ static uint32_t f_vfop(uint32_t op, uint32_t a, uint32_t b, uint32_t c,
     uint32_t u;
 
     (void)rm;
-    (void)flags;
+    if (op >= EMU_IR_VF_FEQ) { /* EMU_IR_VFCMP's: by sign and magnitude */
+        const uint32_t ma = a & 0x7FFFFFFFu, mb = b & 0x7FFFFFFFu;
+        const int64_t ka = (a >> 31) ? -(int64_t)ma : (int64_t)ma;
+        const int64_t kb = (b >> 31) ? -(int64_t)mb : (int64_t)mb;
+
+        if (ma > 0x7F800000u || mb > 0x7F800000u) {
+            const bool snan = (ma > 0x7F800000u && (ma & 0x00400000u) == 0u) ||
+                              (mb > 0x7F800000u && (mb & 0x00400000u) == 0u);
+
+            if (snan || op != EMU_IR_VF_FEQ) {
+                *flags |= EMU_IR_FE_INVALID;
+            }
+            return 0u;
+        }
+        return (op == EMU_IR_VF_FEQ) ? ka == kb : (op == EMU_IR_VF_FLT) ? ka < kb : ka <= kb;
+    }
     memcpy(&x, &a, 4u);
     memcpy(&y, &b, 4u);
     memcpy(&z, &c, 4u);
@@ -803,10 +820,15 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
      * regression in tests/fuzz/regressions/ir/ above all -- builds
      * another block for their sake unless it drew one of the three; and
      * 252, a single-precision vector operation before, for the vector
-     * compares (none of the regressions is one).
+     * compares (none of the regressions is one). Likewise 249 to 251,
+     * a register write, a reduction and a strided access before, for what
+     * is done with a mask.
      */
     const uint32_t k8 = byte(in);
-    const uint32_t kind = (k8 >= 253u) ? 23u : (k8 == 252u) ? 24u : k8 % 23u;
+    const uint32_t kind = (k8 >= 253u)   ? 23u
+                          : (k8 == 252u) ? 24u
+                          : (k8 >= 249u) ? 25u
+                                         : k8 % 23u;
     uint16_t d = EMU_IR_NO_TEMP;
 
     if (byte(in) < 200u) {
@@ -1190,7 +1212,7 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         break;
     }
     case 17: { /* the guest's vector registers, within the op's contract */
-        const uint32_t vop = pick(in, EMU_IR_V_COUNT);
+        const uint32_t vop = pick(in, EMU_IR_V_ID); /* V_ID is kind 25's */
         const uint32_t sew = pick(in, 3u);
         const bool vx = (byte(in) & 1u) != 0u;
         const bool wide = EMU_IR_V_IS_WIDE(vop);
@@ -1315,6 +1337,115 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         }
         (void)E(EMU_IR_VCMP, aux, vx ? val(in) : EMU_IR_NO_TEMP,
                 emu_ir_const(&g_built, vl), EMU_IR_VOPM_IMM(vd, vs2, vs1, lg, vmr), 0u);
+        break;
+    }
+    case 25: { /* what is done with a mask, vid, and the compares of floats */
+        const uint32_t what = pick(in, 5u);
+        /*
+         * What each of these is for needs several draws to agree, so one
+         * byte asks for the lot: a scan or viota of all 128 elements of
+         * a mask whose first words are clear, or a compare of quiet NaNs
+         * alone. Drawn apart they were too rare to meet: a vfirst one
+         * short past bit 63 went unfound in a minute, and a replay of
+         * 504 inputs on the board missed one that counted every word
+         * from 0, and an LT that a quiet NaN did not make invalid.
+         */
+        const uint32_t all = byte(in);
+        const bool wide = what != 4u && (all & 1u) != 0u;
+        const uint32_t sew = wide ? 0u : pick(in, 3u);
+        const uint32_t lg = wide ? 3u : pick(in, 4u);
+        const uint32_t grp = 1u << lg;
+        const bool masked = (byte(in) & 1u) != 0u;
+        const uint32_t vmr = pick(in, 32u);
+        const uint32_t lanes = (EMU_IR_VREG_BYTES << lg) >> sew;
+        const uint32_t vl = (byte(in) < 64u) ? lanes : pick(in, lanes + 1u);
+        const uint16_t none = EMU_IR_NO_TEMP;
+        const uint8_t mv = EMU_IR_VOP_AUX(EMU_IR_V_MV, 2u, true);
+        const uint8_t mvv = EMU_IR_VOP_AUX(EMU_IR_V_MV, 2u, false);
+
+        if (what == 4u) { /* a compare; half the time with a source its copy */
+            const uint32_t cmp = pick(in, EMU_IR_VFC_COUNT);
+            const bool vf = (byte(in) & 1u) != 0u;
+            const uint8_t aux = EMU_IR_VCMP_AUX(cmp, 2u, vf, masked);
+            const uint32_t vs2 = pick(in, 32u >> lg) << lg;
+            const uint32_t vs1 = pick(in, 32u >> lg) << lg;
+            const uint32_t sel = byte(in);
+            uint32_t vd = (sel < 48u) ? vs2 : (sel < 96u) ? vs1 : (sel < 144u) ? vmr
+                                                                             : pick(in, 32u);
+
+            if (vd > vs2 && vd < vs2 + grp) {
+                vd = vs2;
+            }
+            if (!vf && vd > vs1 && vd < vs1 + grp) {
+                vd = vs1;
+            }
+            if (!emu_ir_can_lower(EMU_IR_VFCMP, aux)) {
+                break;
+            }
+            const bool nans = (all & 3u) == 3u && emu_ir_can_lower(EMU_IR_VOP, mv);
+
+            if (nans) { /* vs2's first register, and no element past it */
+                (void)E(EMU_IR_VOP, mv, emu_ir_const(&g_built, 0x7FC00000u),
+                        emu_ir_const(&g_built, 4u), EMU_IR_VOP_IMM(vs2, 0u, 0u, 0u), 0u);
+            }
+            if (!vf && (sel & 1u) != 0u && emu_ir_can_lower(EMU_IR_VOP, mvv)) {
+                (void)E(EMU_IR_VOP, mvv, none, emu_ir_const(&g_built, 4u * grp - (sel >> 6)),
+                        EMU_IR_VOP_IMM(vs1, 0u, vs2, lg), 0u);
+            }
+            (void)E(EMU_IR_VFCMP, aux, vf ? val(in) : none,
+                    emu_ir_const(&g_built, (nans && vl > 4u)     ? 4u
+                                           : (vl > 4u * grp) ? 4u * grp
+                                                             : vl),
+                    EMU_IR_VOPM_IMM(vd, vs2, vs1, lg, vmr), 0u);
+            break;
+        }
+        const uint32_t vd = pick(in, 32u);
+        const uint32_t vs2 = pick(in, 32u);
+        const uint32_t vs1 = pick(in, 32u);
+
+        /*
+         * Half the time the scanned register is made sparse first: a bit
+         * a word, then its first words cleared. A random one has its
+         * first bit in its first word, always.
+         */
+        if (what != 2u && (wide || (byte(in) & 1u) != 0u) &&
+            emu_ir_can_lower(EMU_IR_VOP, mv)) {
+            const uint32_t imm = EMU_IR_VOP_IMM(vs2, 0u, 0u, 0u);
+
+            (void)E(EMU_IR_VOP, mv, emu_ir_const(&g_built, 1u << pick(in, 32u)),
+                    emu_ir_const(&g_built, 4u), imm, 0u);
+            (void)E(EMU_IR_VOP, mv, emu_ir_const(&g_built, 0u),
+                    emu_ir_const(&g_built, pick(in, 5u)), imm, 0u);
+        }
+        if (what == 0u) {
+            const uint8_t aux = EMU_IR_VCMP_AUX(pick(in, 8u), sew, false, false);
+
+            if (emu_ir_can_lower(EMU_IR_VMLOG, aux)) {
+                (void)E(EMU_IR_VMLOG, aux, none, emu_ir_const(&g_built, vl),
+                        EMU_IR_VOPM_IMM(vd, vs2, vs1, lg, 0u), 0u);
+            }
+        } else if (what == 1u) {
+            const uint8_t aux = EMU_IR_VCMP_AUX(pick(in, 2u), sew, false, masked);
+
+            if (emu_ir_can_lower(EMU_IR_VMSCAN, aux)) {
+                d = E(EMU_IR_VMSCAN, aux, none, emu_ir_const(&g_built, vl),
+                      EMU_IR_VOPM_IMM(0u, vs2, 0u, lg, vmr), 0u);
+            }
+        } else {
+            /* vid and viota: a group, the mask and vs2 outside it */
+            const uint32_t gd = vd & ~(grp - 1u);
+            const bool m = masked && (vmr & ~(grp - 1u)) != gd;
+            const emu_ir_op_t op = (what == 3u) ? EMU_IR_VIOTA : m ? EMU_IR_VOPM : EMU_IR_VOP;
+            const uint8_t aux = (what == 3u) ? EMU_IR_VCMP_AUX(0u, sew, false, m)
+                                             : EMU_IR_VOP_AUX(EMU_IR_V_ID, sew, false);
+
+            if ((what == 3u && (vs2 & ~(grp - 1u)) == gd) || !emu_ir_can_lower(op, aux)) {
+                break;
+            }
+            (void)E(op, aux, none, emu_ir_const(&g_built, vl),
+                    EMU_IR_VOPM_IMM(gd, (what == 3u) ? vs2 : 0u, 0u, lg,
+                                    (what == 3u || m) ? vmr : 0u), 0u);
+        }
         break;
     }
     case 23: { /* the DSP's: a halfword product, a saturating sum */
@@ -1830,7 +1961,30 @@ static void dump(const char *what, const emu_ir_block_t *b)
 
 static int g_show = -1;
 
-/* Every word two sides may disagree on; `fe` alone is not compared. */
+/*
+ * Whether the reference reports every FP flag this block raises: its
+ * arithmetic goes by the host's FPU and reports none, so only a block
+ * whose FP is all compares into a mask. Until it asked this, `fe` was
+ * never compared, and an LT quiet for a quiet NaN passed 778 inputs, 14
+ * of them made to show it.
+ */
+static bool g_fe_exact;
+
+static bool fe_exact(const emu_ir_block_t *b)
+{
+    for (uint32_t i = 0; i < b->count; i++) {
+        const uint8_t op = b->insn[i].op;
+
+        if (op == (uint8_t)EMU_IR_VFOP ||
+            (op >= (uint8_t)EMU_IR_FADD && op <= (uint8_t)EMU_IR_FCLASS &&
+             op != (uint8_t)EMU_IR_FSGNJ)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Every word two sides may disagree on; `fe` where it is exact. */
 static bool same(const side_t *x, const side_t *y, bool print,
                  const char *xn, const char *yn)
 {
@@ -1862,6 +2016,9 @@ static bool same(const side_t *x, const side_t *y, bool print,
     CMP("helpers", 0, x->cpu.hlog, y->cpu.hlog);
     CMP("guard", 0, x->cpu.guard, y->cpu.guard);
     CMP("vsat", 0, x->cpu.vsat, y->cpu.vsat);
+    if (g_fe_exact) {
+        CMP("fe", 0, x->cpu.fe, y->cpu.fe);
+    }
     for (unsigned i = 0; i < sizeof(x->cpu.v) / 4u; i++) {
         uint32_t a, b;
 
@@ -1972,6 +2129,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         g_st.declined++;
         return 0;
     }
+    g_fe_exact = fe_exact(&g_built);
 
     /* want: the block as built. */
     uint32_t n = 0u;

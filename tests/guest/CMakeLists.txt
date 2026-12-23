@@ -475,6 +475,14 @@ add_guest_image(vecops SOURCES start.S vecops.c
 add_guest_image(veccmp SOURCES start.S veccmp.c
                 FLAGS -march=${RV_GUEST_MARCH}_zve32x)
 
+# What a program does with a mask (vecmaskop.c): the mask logicals,
+# vcpop, vfirst, vid and viota -- EMU_IR_VMLOG, VMSCAN, V_ID, VIOTA --
+# and, in the -f build, the single-precision compares, EMU_IR_VFCMP.
+add_guest_image(vecmaskop SOURCES start.S vecmaskop.c
+                FLAGS -march=${RV_GUEST_MARCH}_zve32x)
+add_guest_image(vecmaskop-f SOURCES start.S vecmaskop.c
+                FLAGS -march=${RV_GUEST_MARCH}_zve32f)
+
 # The fixed-point rounding modes on data made of ties (vecround.c): what
 # random words hardly reach, so the JIT's lowerings of rne, rdn and rod
 # get a checksum to agree with -- on the host's two backends, and on the
@@ -501,9 +509,11 @@ add_guest_image(fpedge-v SOURCES start.S fpedge.c
 # Single-precision vector kernels (vfbench.c): vecbench's counterpart
 # for Zve32f, run only where it is built.
 set(VFBENCH_ROUNDS "20" CACHE STRING "vfbench rounds of its kernels")
+set(VFBENCH_ONLY "0x7F" CACHE STRING "vfbench's kernels, a bit each (vfbench.c)")
 add_guest_image(vfbench SOURCES start.S vfbench.c
                 FLAGS -march=${RV_GUEST_MARCH}_zve32f
-                      -DVFBENCH_ROUNDS=${VFBENCH_ROUNDS})
+                      -DVFBENCH_ROUNDS=${VFBENCH_ROUNDS}
+                      -DVFBENCH_ONLY=${VFBENCH_ONLY})
 
 # The vector unit's single precision on special values (vecfp.c), for
 # the board, where SoftFloat and the host-float comparisons run on an M7.

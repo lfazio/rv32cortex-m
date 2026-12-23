@@ -235,6 +235,24 @@ sub.w     r0, r3, #96
 mov.w     r1, #0xFFFFFFFF
 lsl.w     r1, r1, r0
 bic.w     r1, r0, r1
+orn       r2, r2, r1
+orn       r12, r3, lr
+adc.w     r2, r2, #0
+adc.w     r12, r11, #0
+lsrs      r0, r0, #1
+lsrs      r7, r2, #1
+lsrs.w    lr, lr, #1
+lsrs.w    r12, r3, #1
+str       r2, [r12], #4
+strh      r2, [r12], #2
+strb      lr, [r3], #1
+usad8     r0, r2, r1
+usad8     r12, r3, lr
+vcmp.f32  s1, s2
+vcmp.f32  s1, s3
+vcmpe.f32 s1, s2
+vcmpe.f32 s4, s31
+vmrs      APSR_nzcv, fpscr
 EOF
 
 # MVE (Helium), the N6's Cortex-M55 only: assembled for that core, Q7
@@ -334,6 +352,9 @@ vpst
 vaddvt.u16 r2, q3
 vaddv.u32 r0, q3
 vmrs      r2, p0
+vidup.u8  q0, r0, #1
+vidup.u32 q0, r0, #1
+vidup.u32 q5, r12, #4
 EOF
 
 cat >"$work/emit.c" <<'EOF'
@@ -646,6 +667,28 @@ int main(void)
         t2_mov_imm(1u, enc);
         t2_shift_reg(T2_LSL, 1u, 1u, 0u);
         t2_bic(1u, 0u, 1u);
+
+        /* the mask operations and the FP compares: lower_vmlog,
+         * lower_vmscan, lower_viota, lower_vfcmp */
+        t2_orn(2u, 2u, 1u);
+        t2_orn(12u, 3u, 14u);
+        (void)t2_expand_imm(0u, &enc);
+        t2_adc_imm(2u, 2u, enc);
+        t2_adc_imm(12u, 11u, enc);
+        t2_lsrs1(0u, 0u);
+        t2_lsrs1(7u, 2u);
+        t2_lsrs1(14u, 14u);
+        t2_lsrs1(12u, 3u);
+        t2_st_post(2u, 12u, 4u);
+        t2_st_post(2u, 12u, 2u);
+        t2_st_post(14u, 3u, 1u);
+        t2_usad8(0u, 2u, 1u);
+        t2_usad8(12u, 3u, 14u);
+        t2_vcmp(1u, 2u, false);
+        t2_vcmp(1u, 3u, false);
+        t2_vcmp(1u, 2u, true);
+        t2_vcmp(4u, 31u, true);
+        t2_vmrs_apsr();
     }
 
     for (uint8_t *p = buf; p < emu_jit_cursor; p++) {
@@ -722,10 +765,10 @@ int main(void)
     t2_vldrh16_gather(1u, 12u, 2u);
     t2_vldrh16_gather(5u, 2u, 6u);
     t2_vldrh16_gather(0u, 14u, 1u);
-    t2_vidup16(2u, 0u, 1u);
-    t2_vidup16(1u, 4u, 2u);
-    t2_vidup16(6u, 10u, 8u);
-    t2_vidup16(0u, 2u, 4u);
+    t2_vidup(1u, 2u, 0u, 1u);
+    t2_vidup(1u, 1u, 4u, 2u);
+    t2_vidup(1u, 6u, 10u, 8u);
+    t2_vidup(1u, 0u, 2u, 4u);
     t2_vmul16_scalar(2u, 2u, 1u);
     t2_vmul16_scalar(1u, 3u, 12u);
     t2_vmul16_scalar(7u, 0u, 14u);
@@ -747,6 +790,9 @@ int main(void)
     t2_vredv(T2_MVE_VADDVA_HI, T2_MVE_VADDV_LO, 1u, true, 2u, 3u);
     t2_vredv(T2_MVE_VADDVA_HI, T2_MVE_VADDV_LO, 2u, true, 0u, 3u);
     t2_vmrs_p0(2u);
+    t2_vidup(0u, 0u, 0u, 1u);
+    t2_vidup(2u, 0u, 0u, 1u);
+    t2_vidup(2u, 5u, 12u, 4u);
     for (uint8_t *p = buf; p < emu_jit_cursor; p++) {
         printf("%02x", *p);
     }

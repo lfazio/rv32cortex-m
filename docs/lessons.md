@@ -6183,3 +6183,61 @@ mistakes get made rather than what the mistakes were:
   frontends was the tell: a seed written for a mutant should be the
   second. Replay each seed on each mutant it is for, one at a time, and
   follow the wrong value to where the harness looks.
+- **The interpreter computed what it should have refused, and the
+  translator's comment said so.** Lowering the float compares
+  (2026-12-23), the translator copied the integer ones' rule: a mask may
+  be written over the first register of its source group, and any other
+  overlap goes to the helper. A mutant that dropped the rule changed
+  nothing, in the unit tests, the guests or the fuzzer. The helper
+  computed the overlap element by element, reading a source it was
+  writing, and so did the lowering, near enough. `rv32-vector.md` said
+  that in one place and, in another, that reserved overlaps are refused
+  as Spike refuses them; `veccmp.c` had a case for it, asserting that
+  both backends computed the same wrong thing. Spike's
+  `VI_CHECK_MSS` settles it, and a probe that takes a bit a case for the
+  trap showed all three at once: the integer compares, the float ones,
+  and `viota.m` with its source inside its destination. The first
+  reading of `rv_vec.c` had put the integer compares among those that
+  checked -- the check read was `vmadc`'s, forty lines from where it was
+  looked for. The probe did not care what had been read.
+- **The harness had the answer and did not compare it.** Two mutants of
+  the Thumb-2 float compares survived the F746's replay: `VCMPE` made
+  `VCMP`, and the block no longer counted as one with FP, which leaves
+  its flags unread. The first guess was the corpus, so the generator was
+  taught to make a compare of quiet NaNs; 14 such inputs later they
+  still survived. `fuzz_ir.c` accumulated the flags in `fe` and said, in
+  the comment over `same()`, that `fe` alone was not compared -- the
+  reference's arithmetic is the host's FPU and has no flags to give. For
+  a compare it can have them exactly. A block with no other FP is held to
+  them now, and the two mutants fall. When a mutant survives an input
+  built for it, stop building inputs and follow the wrong value to the
+  comparison.
+- **A relation drawn a piece at a time is never drawn.** fuzz-ir's masks
+  were made sparse half the time, their first words cleared by a random
+  count, at a random width, group and vl. A `vfirst` that counts each
+  word from 0 is right whenever the first bit is in the first word; to
+  see it wrong takes 128 elements, vl covering them, no mask in the way
+  and the first word clear. 504 replayed inputs had none, and a minute's
+  fuzzing on x86-64 did not find the like. One byte that asks for all of
+  it did, at input 114,740. The guest had the same hole, and has a last
+  group that walks one bit through each end of each word.
+- **A new guest overwrote an old one.** `cat > tests/guest/vecmask.c`
+  created the file it was meant to and replaced the committed guest of
+  that name, which tests the masked widening and narrowing forms.
+  Nothing said so: the build passed, with the wrong program under the
+  right name. `git status` a few minutes before showed nothing
+  uncommitted in it, so it came back whole from HEAD and the new guest
+  is `vecmaskop.c`. Ask whether a path exists before creating it, and
+  read `git status` for a modified file where a new one was meant.
+- **Running two suites at once to save time made one fail.** The ctests
+  of three build trees ran side by side and `arch-test-I` failed in one.
+  Alone, it passed. `run-arch-test.sh` keeps one suite directory for
+  every tree, `build/arch-test`, and empties its run directory as it
+  starts. Trees are independent only where their tests write inside
+  them.
+- **A replay of nothing was clean.** The whole corpus was to go through
+  the F746 last; `cp dir/*` of 26,000 files failed with its message
+  among others, the directory stayed empty, and `ir-board.sh` built a
+  firmware with no input, reached `IR-BOARD-END` with "differ 0", and
+  said clean, exit 0. "0 s" was the tell. It refuses an empty corpus
+  now.

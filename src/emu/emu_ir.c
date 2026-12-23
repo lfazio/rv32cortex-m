@@ -142,6 +142,7 @@ void emu_ir_vop_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *vs1,
         case EMU_IR_V_SLL: r = a << amt; break;
         case EMU_IR_V_SRL: r = a >> amt; break;
         case EMU_IR_V_SRA: r = (uint32_t)(sa >> amt); break;
+        case EMU_IR_V_ID: r = i; break;
         default: r = b; break; /* EMU_IR_V_MV */
         }
         for (uint32_t k = 0; k < w; k++) {
@@ -330,6 +331,113 @@ void emu_ir_vcmp_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *vs1,
         }
         res[i >> 3] = (uint8_t)((res[i >> 3] & ~(1u << (i & 7u))) |
                                 ((m ? 1u : 0u) << (i & 7u)));
+    }
+    memcpy(vd, res, sizeof(res));
+}
+
+/* Bit i of a mask register; and that bit of one set to v. */
+static bool vmask_get(const uint8_t *m, uint32_t i)
+{
+    return ((m[i >> 3] >> (i & 7u)) & 1u) != 0u;
+}
+
+static void vmask_set(uint8_t *m, uint32_t i, bool v)
+{
+    m[i >> 3] = (uint8_t)((m[i >> 3] & ~(1u << (i & 7u))) |
+                          ((v ? 1u : 0u) << (i & 7u)));
+}
+
+void emu_ir_vmlog_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *vs1,
+                      uint32_t op, uint32_t lanes, uint32_t vl)
+{
+    const uint32_t n = (vl < lanes) ? vl : lanes;
+
+    /* in place, a bit at a time: bit i of vd depends on bit i alone */
+    for (uint32_t i = 0; i < n; i++) {
+        const bool a = vmask_get(vs2, i);
+        const bool b = vmask_get(vs1, i);
+        bool r;
+
+        switch (op) {
+        case EMU_IR_VM_ANDN: r = a && !b; break;
+        case EMU_IR_VM_AND: r = a && b; break;
+        case EMU_IR_VM_OR: r = a || b; break;
+        case EMU_IR_VM_XOR: r = a != b; break;
+        case EMU_IR_VM_ORN: r = a || !b; break;
+        case EMU_IR_VM_NAND: r = !(a && b); break;
+        case EMU_IR_VM_NOR: r = !(a || b); break;
+        default: r = a == b; break; /* XNOR */
+        }
+        vmask_set(vd, i, r);
+    }
+}
+
+uint32_t emu_ir_vmscan_ref(const uint8_t *vs2, const uint8_t *mask,
+                           uint32_t scan, uint32_t lanes, uint32_t vl)
+{
+    const uint32_t n = (vl < lanes) ? vl : lanes;
+    uint32_t count = 0u;
+
+    for (uint32_t i = 0; i < n; i++) {
+        if (vmask_get(vs2, i) && (mask == NULL || vmask_get(mask, i))) {
+            if (scan == EMU_IR_VS_FIRST) {
+                return i;
+            }
+            count++;
+        }
+    }
+    return (scan == EMU_IR_VS_FIRST) ? 0xFFFFFFFFu : count;
+}
+
+void emu_ir_viota_ref(uint8_t *vd, const uint8_t *vs2, const uint8_t *mask,
+                      uint32_t sew, uint32_t nregs, uint32_t vl)
+{
+    const uint32_t w = 1u << sew;
+    const uint32_t lanes = nregs * EMU_IR_VREG_BYTES / w;
+    const uint32_t n = (vl < lanes) ? vl : lanes;
+    uint32_t count = 0u;
+
+    for (uint32_t i = 0; i < n; i++) {
+        if (mask != NULL && !vmask_get(mask, i)) {
+            continue;
+        }
+        for (uint32_t k = 0; k < w; k++) {
+            vd[i * w + k] = (uint8_t)(count >> (8u * k));
+        }
+        count += vmask_get(vs2, i) ? 1u : 0u;
+    }
+}
+
+void emu_ir_vfcmp_ref(const emu_ir_target_t *t, uint8_t *base, uint8_t aux,
+                      uint32_t imm, uint32_t scalar, uint32_t vl, uint32_t *flags)
+{
+    const uint32_t lanes = EMU_IR_VOP_NREGS(imm) * 4u;
+    const uint32_t n = (vl < lanes) ? vl : lanes;
+    uint8_t *const vd = base + t->vreg_offset(EMU_IR_VOP_VD(imm));
+    const uint8_t *const vs2 = base + t->vreg_offset(EMU_IR_VOP_VS2(imm));
+    const uint8_t *const vs1 = base + t->vreg_offset(EMU_IR_VOP_VS1(imm));
+    const uint8_t *const mk = base + t->vreg_offset(EMU_IR_VOP_MREG(imm));
+    uint8_t res[EMU_IR_VREG_BYTES];
+
+    /* every source read before vd is written: vd may be one of them */
+    memcpy(res, vd, sizeof(res));
+    for (uint32_t i = 0; i < n; i++) {
+        if (EMU_IR_VCMP_MASKED(aux) && !vmask_get(mk, i)) {
+            continue;
+        }
+        const uint32_t a = vred_get(vs2 + 4u * i, 4u);
+        const uint32_t b = EMU_IR_VCMP_VX(aux) ? scalar : vred_get(vs1 + 4u * i, 4u);
+        uint32_t r;
+
+        switch (EMU_IR_VCMP_OP(aux)) {
+        case EMU_IR_VFC_EQ: r = t->vfop(EMU_IR_VF_FEQ, a, b, 0u, 0u, flags); break;
+        case EMU_IR_VFC_NE: r = t->vfop(EMU_IR_VF_FEQ, a, b, 0u, 0u, flags) ^ 1u; break;
+        case EMU_IR_VFC_LT: r = t->vfop(EMU_IR_VF_FLT, a, b, 0u, 0u, flags); break;
+        case EMU_IR_VFC_LE: r = t->vfop(EMU_IR_VF_FLE, a, b, 0u, 0u, flags); break;
+        case EMU_IR_VFC_GT: r = t->vfop(EMU_IR_VF_FLT, b, a, 0u, 0u, flags); break;
+        default: r = t->vfop(EMU_IR_VF_FLE, b, a, 0u, 0u, flags); break; /* GE */
+        }
+        vmask_set(res, i, r != 0u);
     }
     memcpy(vd, res, sizeof(res));
 }
@@ -586,7 +694,8 @@ const char *emu_ir_op_name(uint8_t op)
         N(FCLASS),  N(HELPER),    N(HELPER_TRAP), N(RETIRE),  N(SETPC),
         N(EXIT),    N(EXIT_IF),   N(VOP),       N(VOPM),      N(VMEM),
         N(VRED),      N(VMEMS),     N(VFOP),      N(CMP3),      N(KERNEL),
-        N(SMUL16),    N(QADD),      N(QSUB),      N(VCMP)};
+        N(SMUL16),    N(QADD),      N(QSUB),      N(VCMP),      N(VFCMP),
+        N(VMLOG),     N(VMSCAN),    N(VIOTA)};
 #undef N
     return (op < EMU_IR_OP_COUNT && k[op] != NULL) ? k[op] : "?";
 }
@@ -626,6 +735,9 @@ static bool op_writes(emu_ir_op_t op)
     case EMU_IR_VMEMS:
     case EMU_IR_VFOP:
     case EMU_IR_VCMP:
+    case EMU_IR_VFCMP:
+    case EMU_IR_VMLOG:
+    case EMU_IR_VIOTA: /* EMU_IR_VMSCAN's answer is a temp */
         return false;
     default:
         return true;
@@ -2995,6 +3107,10 @@ bool emu_ir_loop_shape(const emu_ir_block_t *b, emu_ir_loop_t *out)
         case EMU_IR_VRED:
         case EMU_IR_VFOP:
         case EMU_IR_VCMP:
+        case EMU_IR_VFCMP:
+        case EMU_IR_VMLOG:
+        case EMU_IR_VMSCAN:
+        case EMU_IR_VIOTA:
         case EMU_IR_BITOP_SET:
         case EMU_IR_BITOP_CLR:
         case EMU_IR_BITOP_INV:
