@@ -128,46 +128,13 @@ instruction stream.
 
 ## To do
 
-**Multicore is implemented** — see [`multicore.md`](multicore.md). Three
-PEs at `-DG4MH_PE_COUNT=3` (host only; 64 KiB of local RAM per core rules
-out the F446), round-robin with a `--quantum` knob, cross-core LL/SC, CAXI,
-and INTC2 routing by `EIBD.PEID`. Still to do there: per-PE local RAM with
-its SELF alias, and a spinlock test passing a token round the three cores.
-
-Missing instructions, in the order a real guest would hit them:
-
-| gap | why it bites |
-|---|---|
-| `PREPARE` / `DISPOSE` | **every non-leaf function** a compiler emits — the biggest blocker to running compiled code |
-| `LD.BU`/`LD.HU`, `SLD.BU`/`SLD.HU` | only the sign-extending loads exist |
-| `CALLT` / `CTRET` | `CTBP`/`CTPC`/`CTPSW` are storage with no instructions behind them |
-| `CMOV`, `ADF`/`SBF`, `SASF` | the branchless idioms a compiler prefers |
-| `BSW`/`BSH`/`HSW`/`HSH`, `SCH*` | byte swaps, bit search |
-| Format VIII `SET1`/`CLR1`/`NOT1`/`TST1` | bit manipulation on memory (opcode 0x3E) |
-| 48-bit `JMP`/`JR`/`JARL disp32`, disp23 loads/stores | long-range code and data |
-| `MAC`/`MACU`, imm9 `MUL`/`DIV`, 3-operand `DIVH` | |
-| `CACHE`, `PREF` | |
-| the FPU | the FP system registers exist as storage; no FP encoding is decoded. `G4MH_EXT_FPU` is the switch |
-
-Architecture not modelled:
-
-- **The MPU** — `MPLA`/`MPUA`/`MPAT`/`MPM` and the checks behind them, the
-  PMP analogue. `MIP`/`MDP` are raised only by a bus fault today.
-- **User mode.** `PSW.UM` is defined and nothing enforces it. Note what the
-  RISC-V side learned: U-mode turned three latent PMP bugs into failures at
-  once. Expect the same here.
-- **Coprocessor gating.** `PSW.CU0-2` and `UCPOP` defined, never consulted.
-- **Interrupt nesting.** Per-channel priority exists; `ISPR` is not
-  maintained and `PMR` not honoured. `INTBP` and table-reference entry are
-  absent; entry uses the single direct vector.
-- **Register banks / hardware context save**, `GMCFG`, guest modes.
-- **Debug level** — no `DBPC`/`DBPSW`, `DBTRAP`/`DBRET`.
-
-## Investigate
-
-- **Whether the exception vector offsets match a real part.**
-  `handler_address()` uses a compact layout; a real table is larger and
-  `RBASE`/`EBASE` flag bits are masked off rather than honoured.
+Nothing is open here alone. This page's first list -- `PREPARE` and
+`DISPOSE`, the unsigned loads, `CALLT`, the FPU, the MPU, user mode, the
+coprocessor bits, `ISPR` and `PMR`, the interrupt table, the register
+banks, a RAM per PE -- is all in, and
+[../../frontend/g4mh.md](../../frontend/g4mh.md) describes it; what is
+left, the debug level and the guest modes, is in
+[../../TODO.md](../../TODO.md#rh850--g4mh).
 
 ## Discarded
 

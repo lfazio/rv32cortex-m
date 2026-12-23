@@ -289,8 +289,8 @@ multiply-adds, 12.9M with the narrowing clip. A clip that saturates an
 active element sets vxsat through the target's saturation word
 (`emu_ir_target_t::vsat_offset`). What was left by a profile on the
 F746 (`-DVECBENCH_ROUNDS=800 -DEMU_PC_PROFILE=8000`) after the widening
-step was the clip, first; now it is the reductions and the strided
-load ([TODO](../TODO.md)).
+step was the clip, first; then the reductions and the strided load,
+both lowered since.
 
 **Whole-register accesses are inline too** -- `vl<n>re<eew>.v` and
 `vs<n>r.v`, which a compiler spills and reloads through. They move a

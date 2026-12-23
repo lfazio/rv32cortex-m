@@ -255,7 +255,9 @@ What makes it fragile, and what each costs:
 | `EMU_NET=OFF` | 282 KiB |
 | `EMU_NET=ON` | **265 KiB** |
 
-Against the worst architecture test's 222 KiB, so the suite still fits.
+Against the worst architecture test's 222 KiB, so the suite fitted then.
+The default RV32 firmware of 2026-12-23, with the JIT's 64 KB in it,
+leaves 184 KiB without the network and 156 KiB with it.
 `rx drops 0` across a full `isatest` run.
 
 ## Two traps

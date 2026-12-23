@@ -1079,9 +1079,7 @@ the host's, so "copy it" is unlikely to survive contact.
   path for every access.
 - **Interrupt latency under the JIT is a block**, and SysTick advances at
   block boundaries; a guest reading `SYST_CVR` inside a block sees the
-  value from its start. The run total also counts one more per interrupt
-  taken under the JIT than the interpreter does (the framework's
-  convention).
+  value from its start.
 - **IT blocks ending in a computed branch** -- `LDR pc`, `POP {pc}`,
   `BX` under a condition -- are given back to the interpreter. Those
   holding a load or a store are not any more: they were 6.4% of

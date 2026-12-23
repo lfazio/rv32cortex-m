@@ -37,7 +37,7 @@ of them can catch is a shared misreading of the manual.
 | Classic floating point (`fadd` …) | not on this core |
 | Caches, the debug facility (IAC/DAC/DBCR do hold what is written) | not modelled |
 | gdb stub | `src/frontend/ppc/ppc_gdb.c`: r0..r31, pc, msr, cr, lr, ctr, xer as `org.gnu.gdb.power.core`, then ev0h..ev31h, acc and spefscr as `org.gnu.gdb.power.spe` (gdb makes ev0..ev31 of them), big-endian, as `powerpc:e500` -- the nearest core gdb has, which names the Book E SPRs and the SPE where `powerpc:common` named 603 BATs and AltiVec; not the SPRs ([../gdb.md](../gdb.md#the-guest-stub)) |
-| pair statistics | not written for this frontend |
+| pair statistics | `src/frontend/ppc/ppc_pairstats.c` ([below](#what-it-still-interprets)) |
 | More than one core | **two**, as on the MPC5675K (`PPC_CORE_COUNT`, 2 by default): core 1 held until the SSCM's key sequence releases it, a TLB each, reservations broken by the other core's stores ([below](#two-cores)) |
 
 Both backends run everything in the table: the interpreter, and a JIT
@@ -2069,13 +2069,10 @@ existing rather than on the frontend being compiled in.
   the decoder sweeps, the generated cases and hand-written assembly. An
   NXP S32DS or CodeWarrior build would do for VLE what CC-RH did for
   G4MH.
-- **On a microcontroller the JIT loses to the interpreter at the default
-  cache**; see the table above. That is a property of the shared
-  framework's sizes more than of this frontend.
 - **A spurious wake from `wait`** — an interrupt that arrives and is
   masked again before delivery — is not tested.
-- **No pair statistics.** The gdb target exists, with the SPE's halves
-  and ACC; it does not describe the SPRs.
+- **gdb's target does not describe the SPRs**; it has the SPE's halves
+  and ACC.
 - **Only the STM and the SWT request through the INTC.** Its other
   300-odd sources are peripherals this model does not have; lockstep
   mode, where one set of the three serves both cores, is not modelled;

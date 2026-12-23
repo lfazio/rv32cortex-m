@@ -1377,7 +1377,8 @@ CRCs equal:
 What is left is mostly the flag ISAs' flags: PowerPC's `cmpwi` still
 computes LT, GT and EQ as three compares and assembles the CR field
 before a `bne` takes it apart again, and ARMv7-M stores four words of
-lazy flag state at every flag-setting instruction ([TODO.md](../TODO.md)).
+lazy flag state at every flag-setting instruction. (Both went on
+2026-11-20: CR is eight words, the flags one.)
 
 ### The RAM window's address in r11
 
@@ -1485,8 +1486,8 @@ in translated code (the first reading in brackets):
 The spills are most of what went; the rest is shares rising as the
 whole shrank. What it points at next: ARMv7-M's stores to the cpu --
 17.2% of its time, four flag words at every flag-setting instruction --
-and PowerPC's arithmetic, its CR field still built in IR
-([../TODO.md](../TODO.md)).
+and PowerPC's arithmetic, its CR field still built in IR. (Both went
+on 2026-11-20.)
 
 ### By mnemonic: PowerPC and G4MH
 

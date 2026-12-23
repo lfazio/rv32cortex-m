@@ -160,7 +160,9 @@ real operations on the lines backing the guest block.
 Re-run at 919caab, under FreeRTOS -- the first time this part ran the
 scheduler -- with the IR backends, the wrap-correct cycle counter and
 `RelWithDebInfo`. RV32 CoreMark, 40 iterations, `crcfinal 0x65c5` in
-every row:
+every row. The interpreter's row stands; **the JIT's have halved and
+more since**: at the default 32 KB, x120 is 40.52 and x2000 45.21
+(2026-11-28, [../jit/tuning.md](../jit/tuning.md#a-long-run-at-32-kb-two-equilibria)):
 
 | | guest RAM | host cycles / guest insn | translations | evicted |
 |---|---|---|---|---|
@@ -194,7 +196,9 @@ stack. The guests here are linked for 32 KiB now (`EMU_GUEST_RAM_KIB`),
 so one too big for this board fails to link, and `start.S` checks a
 guest fits the RAM it is handed before it writes any, printing a line
 and exiting 224 if not -- which is what an uploaded guest, or this board
-with its IP stack and 5.4 KiB left, needs.
+with its IP stack, needs. That left 5.4 KiB then and leaves 760 bytes
+now (2026-12-23, `f446-net`), too few for any guest here
+([TODO](../TODO.md#platforms)).
 
 From 3c80a96, before the tables grew: CoreMark
 x150 "Correct operation validated" across 51,610 evictions, 28.6 s by
@@ -244,9 +248,11 @@ current figures — current ones, from the F746, are in
 - **Whether the passthrough policy should be data rather than code.** It is
   a table already; making it a linker section would let a board be added
   without touching its `platform.c`.
-- **Interrupt latency under the JIT.** `EMU_JIT_LOOP_CAP` bounds it to
-  a block chain of 128 guest instructions at the default, derived rather
-  than measured end to end.
+- **Interrupt latency under the JIT, on this part.** Measured on the
+  F746 it is the run loop's slice and not the loop cap's 128
+  instructions: 52 µs under the JIT, 28 interpreted
+  ([../jit/tuning.md](../jit/tuning.md)). `irqtest` has not been timed
+  here.
 
 ## Discarded
 

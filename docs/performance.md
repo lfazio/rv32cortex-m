@@ -292,10 +292,11 @@ under the JIT on runners built at ae5d5bd and 2c6e0c0 as well, so the
 12 ms this table once gave is older than any of them, and this page
 does not know what moved it.
 
-ARMv7-M's two backends retire different counts -- 166,887,441 under the
-JIT, 16,686 more -- and that is a convention rather than a miscount:
-the run total counts one more per interrupt taken under the JIT than the
-interpreter does ([frontend/armv7m.md](frontend/armv7m.md#not-done)),
+ARMv7-M's two backends retired different counts here -- 166,887,441
+under the JIT, 16,686 more -- which was a convention and not a miscount:
+the run total counted one more per interrupt taken under the JIT than
+the interpreter did (it does not since `irq_not_retired`,
+[jit/README.md](jit/README.md)),
 and this guest's SysTick fires every ten thousand instructions, which is
 16,687 interrupts. Guests that take none -- crypto, `t2exec`, `itblock`,
 `alu` -- retire identical counts on both.
@@ -518,7 +519,7 @@ the translator (`pass_*`, `emu_ir_lower`, `lower_one`, the register
 allocator) and the interpreter running what the JIT gave up on (`step`,
 `dp_op`, `exec32`). PowerPC, plain rather than profiled, compacted 40
 times at 200 iterations and ran at 37.66 host cycles an instruction
-against 34.43 at 40 ([TODO.md](TODO.md)). **Most of what does not fit is
+against 34.43 at 40. **Most of what does not fit is
 copies**: 66% of the bytes ARMv7-M translates there, and 34% of
 PowerPC's, are guest code already in a resident block, mostly blocks
 entered part-way through another
@@ -963,9 +964,9 @@ measured on the Nucleo-F446RE (Cortex-M4F at 180 MHz, code in flash with
 [`tests/guest/bench.c`](../tests/guest/bench.c), under the hand-written
 Thumb-2 translator that the shared IR backends replaced. Several of the
 knobs it names were options on that translator and are gone
-([jit/tuning.md](jit/tuning.md) says what became of each), and the
-inlined peripheral window it measures does not exist in the IR backends
-at all. Read these sections for how each thing was found — which is why
+([jit/tuning.md](jit/tuning.md) says what became of each); the inlined
+peripheral window is back in the IR backends, and its section starts
+with their figures. Read these sections for how each thing was found — which is why
 they are kept — and not for a figure.
 
 ## Driver performance: the passthrough window

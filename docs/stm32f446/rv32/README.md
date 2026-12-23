@@ -79,12 +79,13 @@ translator's and no longer exist; the rule is what survives.
 |---|---|
 | the code cache | dominated everything; see the platform page |
 | the loop cap (`EMU_JIT_LOOP_CAP` today) | 128 is the knee. 64/128/256: CoreMark 31.39/31.16/31.25 (noise), bench 18.88/18.39/18.13, mmiobench 24.40/23.46/22.99. Each doubling returns half the previous and doubles worst-case latency. Do not tune on CoreMark alone. |
-| inlining the peripheral window | 2.2–3.1× to drivers, −53% to compute if always on; armed after 64 passthrough accesses instead. **Not in the IR backends**, which inline guest RAM only |
+| inlining the peripheral window | 2.2–3.1× to drivers, −53% to compute if always on; armed after 64 passthrough accesses instead. The IR backends inline it by the same rule (`EMU_JIT_PT_ARM_AT`), measured on the F746 ([../../performance.md](../../performance.md#driver-performance-the-passthrough-window)) |
 
 ## To do
 
-- **Run this board again.** Nothing here has been re-measured on the F446
-  since the IR backends replaced the translator these notes describe.
+- **Run the rest of this page again.** CoreMark has been, on the IR
+  backends ([../README.md](../README.md#measured-on-the-ir-backends)):
+  `bench` and `mmiobench` have not.
 
 ## Investigate
 
