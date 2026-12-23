@@ -145,14 +145,23 @@ __attribute__((naked, aligned(4))) void etrace_user(void)
                      "ecall\n");
 }
 
+#ifndef RV32_EXT_PMP
+#define RV32_EXT_PMP 1
+#endif
+
 /* mret into etrace_user, and back here when its ecall traps. U-mode
- * needs a PMP entry: with none, it can reach nothing. */
+ * needs a PMP entry: with none, it can reach nothing. A build without the
+ * unit is another matter: everything is reached, and these two CSRs would
+ * be two traps that g_traps did not mean to count. */
 static void to_user(void)
 {
-    __asm__ volatile("li    t0, -1\n\t"
+    __asm__ volatile(
+#if RV32_EXT_PMP
+                     "li    t0, -1\n\t"
                      "csrw  pmpaddr0, t0\n\t"
                      "li    t0, 0x0F\n\t" /* TOR, RWX */
                      "csrw  pmpcfg0, t0\n\t"
+#endif
                      "la    t0, 1f\n\t"
                      "la    t1, g_resume\n\t"
                      "sw    t0, 0(t1)\n\t"

@@ -441,10 +441,12 @@ add_guest_image(hello    SOURCES start.S hello.c)
 # base ISA and C alone: the reference decoder reads the program through
 # objdump's text and knows no Zba's sh2add, nor the other B forms.
 add_guest_image(etrace   SOURCES start.S etrace.c
-                FLAGS -march=rv32imac_zicsr -mabi=ilp32)
+                FLAGS -march=rv32imac_zicsr -mabi=ilp32
+                      -DRV32_EXT_PMP=$<BOOL:${RV32_EXT_PMP}>)
 # The same, traced for 1.9M instructions: what tracing costs a backend.
 add_guest_image(etrace-long SOURCES start.S etrace.c
-                FLAGS -march=rv32imac_zicsr -mabi=ilp32 -DETRACE_N=40000)
+                FLAGS -march=rv32imac_zicsr -mabi=ilp32 -DETRACE_N=40000
+                      -DRV32_EXT_PMP=$<BOOL:${RV32_EXT_PMP}>)
 
 # The test finisher, three ways: what a supervisor payload powers off
 # through, and what a bare guest can stop with too.
