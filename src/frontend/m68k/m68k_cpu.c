@@ -140,20 +140,23 @@ void m68k_set_usp(m68k_cpu_t *c, uint32_t v)
 /* ------------------------------------------------------------------ */
 
 #if EMU_HAVE_JIT
-/* An access a block made before it gave the instruction up. */
+/* An access a block made before it gave the instruction up. One before it
+ * may not have come here again: the half of a long word that is in RAM,
+ * which the bus's cache has by now. */
 static bool done_before(m68k_cpu_t *c, uint32_t a, uint32_t size, bool write,
                         uint32_t *val, bool *ok)
 {
     m68k_done_t *const g = &c->done;
 
-    if (g->given == g->n || g->was[g->given].addr != a ||
-        g->was[g->given].size != size || g->was[g->given].write != write) {
-        return false;
+    for (uint32_t i = g->given; i < g->n; i++) {
+        if (g->was[i].addr == a && g->was[i].size == size && g->was[i].write == write) {
+            *val = g->was[i].val;
+            *ok = g->was[i].ok;
+            g->given = (uint8_t)(i + 1u);
+            return true;
+        }
     }
-    *val = g->was[g->given].val;
-    *ok = g->was[g->given].ok;
-    g->given++;
-    return true;
+    return false;
 }
 
 static void note(m68k_cpu_t *c, uint32_t a, uint32_t size, bool write, uint32_t val,

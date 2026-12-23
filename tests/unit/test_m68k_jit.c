@@ -465,6 +465,27 @@ static void test_device_interrupts(void)
     CHECK_EQ(g_j.cpu.r[1], g_i.cpu.r[1]);
 }
 
+/* A long word half in RAM and half in the device, and then a store that is
+ * refused: the interpreter does the instruction again, but for the device's
+ * half -- though RAM's, which the bus had to look for the first time, it
+ * finds without asking. */
+static void test_device_half(void)
+{
+    static const uint16_t k[] = {
+        0x2298u, /* movel %a0@+,%a1@ */
+        STOP, 0x2700u,
+    };
+
+    machines();
+    rom_code(CODE, k, 3u);
+    start(CODE);
+    g_i.cpu.r[8] = g_j.cpu.r[8] = DEV - 2u;
+    g_i.cpu.r[9] = g_j.cpu.r[9] = 0x40000u; /* nothing is there */
+    both("a long word half in a device", 100u);
+    CHECK_EQ(g_j.asked, 1u);
+    CHECK_EQ(g_j.cpu.pc, HANDLER(M68K_VEC_BUS_ERROR) + 4u);
+}
+
 /* A register read in a loop leaves neither the block nor the chain. */
 static void test_device_polled(void)
 {
@@ -797,6 +818,7 @@ void test_m68k_jit(void)
     emu_jit_set_hot_threshold(1u);
     test_every_word();
     test_device_interrupts();
+    test_device_half();
     test_device_polled();
     test_supervisors_memory();
     test_operand_rewritten();

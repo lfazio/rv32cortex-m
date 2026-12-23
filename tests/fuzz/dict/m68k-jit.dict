@@ -1,0 +1,69 @@
+# fuzz-m68k-jit's dictionary: the instructions that reach the device, the
+# interrupts and the deadlines it brings, and the program itself.
+#
+# The input is a configuration word and the program. A3 starts at the
+# device and A5 at the memory that answers the supervisor alone, but a
+# level is raised by a store to one register of 128, and with the mask
+# down; a deadline is moved by a store to another. Each token is one step,
+# as the assembly on the `#:` line above it, assembled by
+# scripts/fuzz-dict.py.
+#
+# The `#!taken` line is the claim that they compose: in that order a store
+# raises a level, the exception comes before the instruction after it, and
+# both backends agree on when. The fuzz tree's fuzz-m68k-jit-dict test runs
+# it (scripts/fuzz-dict.py --compose).
+#!taken cfg_irq unmask raise_byte count raise_long count
+
+# The configuration word: the input's first four bytes. Interrupts; and
+# with them deadlines, bus cycles on four clocks and the program in RAM.
+cfg_irq="\x80\x00\x00\x00"
+cfg_st="\xe0\x00\x00\x00"
+cfg_st_smc="\xe0\x40\x00\x00"
+
+# The device: raise a level, bring the deadline nearer, ask.
+#: move.b %d5, %a3@(0x10)
+raise_byte="\x17\x45\x00\x10"
+#: move.l %d5, %a3@(0x10)
+raise_long="\x27\x45\x00\x10"
+#: move.b %d6, %a3@(0x20)
+soon="\x17\x46\x00\x20"
+#: move.w %a3@(2), %d0
+ask_word="\x30\x2b\x00\x02"
+#: move.l %a3@+, %d0
+ask_long="\x20\x1b"
+#: movep.l %d0, %a3@(0x30)
+movep_long="\x01\xcb\x00\x30"
+#: move.l %a5@, %d1
+supervisors="\x22\x15"
+
+# The mask, the mode, and the ways back.
+#: move #0x2000, %sr
+unmask="\x46\xfc\x20\x00"
+#: move #0x2700, %sr
+mask="\x46\xfc\x27\x00"
+#: move #0x0000, %sr
+to_user="\x46\xfc\x00\x00"
+#: ori #0x8000, %sr
+trace_on="\x00\x7c\x80\x00"
+#: move %usp, %a2
+from_usp="\x4e\x6a"
+#: trap #1
+trap="\x4e\x41"
+#: rte
+rte="\x4e\x73"
+#: stop #0x2000
+stop="\x4e\x72\x20\x00"
+
+# The program, which is at 0x10000 (CFG_SMC): where, and what to put there.
+#: lea 0x10000, %a0
+program="\x41\xf9\x00\x01\x00\x00"
+#: move.w #0x5282, %a0@(0x20)
+patch_word="\x31\x7c\x52\x82\x00\x20"
+#: move.l #0x52825283, %a0@(0x1E)
+patch_long="\x21\x7c\x52\x82\x52\x83\x00\x1e"
+#: addq.w #2, 0x10006
+operand_on="\x54\x79\x00\x01\x00\x06"
+#: addq.l #1, %d2
+count="\x52\x82"
+#: dbf %d7, .-16
+loop="\x51\xcf\xff\xee"

@@ -4,12 +4,12 @@
 # fuzz.sh - build the fuzz tree and run an interpreter-against-JIT
 # fuzzer.
 #
-#   scripts/fuzz.sh [SECONDS] [rv32|armv7m|g4mh|g4mh-smp|ppc|ir|rv32-mmu|g4mh-mpu|armv7m-mpu|ppc-tlb|rv32-vm|elf|upload|gdb|virtio|all] [libFuzzer options...]
+#   scripts/fuzz.sh [SECONDS] [rv32|armv7m|g4mh|g4mh-smp|ppc|m68k|ir|rv32-mmu|g4mh-mpu|armv7m-mpu|ppc-tlb|rv32-vm|elf|upload|gdb|virtio|all] [libFuzzer options...]
 #
 # Configures build/fuzz (FUZZ_BUILD overrides) with clang and
 # -DEMU_FUZZ=ON, which builds the whole tree under ASan and UBSan with
 # libFuzzer's coverage instrumentation, and runs fuzz-<TARGET>-jit for
-# SECONDS (default 60; target default rv32; `all` runs the five in
+# SECONDS (default 60; target default rv32; `all` runs the six in
 # turn, SECONDS each, and then ir). `ir` is fuzz-ir, which has no
 # frontend: random IR blocks through the passes and the x86-64 lowering,
 # against the IR interpreter on the block as built -- no seeds, no
@@ -35,8 +35,8 @@
 # cores already. The corpus is seeded with every saved regression
 # and with 256-byte slices of real guest code, so the fuzzer starts from
 # instruction streams a compiler wrote rather than from nothing -- for
-# the three targets whose input begins with a configuration word, behind
-# four zero bytes, and PowerPC's both as VLE and as Book E -- and with the
+# the targets whose input begins with a configuration word, behind four
+# zero bytes and others, and PowerPC's both as VLE and as Book E -- and with the
 # hand-written device seeds (FUZZ_NO_DEVICE_SEEDS=1 leaves them out).
 # Each run gets the target's dictionary of device instructions,
 # tests/fuzz/dict/ (FUZZ_NO_DICT=1 leaves it out). A divergence
@@ -55,14 +55,14 @@ T=${1:-rv32}
 [ $# -gt 0 ] && shift
 
 case $T in
-rv32 | rv32-vec | armv7m | g4mh | g4mh-smp | ppc | ir | rv32-mmu | g4mh-mpu | armv7m-mpu | ppc-tlb | rv32-vm | elf | upload | gdb | virtio | telnet | all) ;;
+rv32 | rv32-vec | armv7m | g4mh | g4mh-smp | ppc | m68k | ir | rv32-mmu | g4mh-mpu | armv7m-mpu | ppc-tlb | rv32-vm | elf | upload | gdb | virtio | telnet | all) ;;
 *)
-    echo "fuzz: no target '$T' (rv32, rv32-vec, armv7m, g4mh, g4mh-smp, ppc, ir, rv32-mmu, g4mh-mpu, armv7m-mpu, ppc-tlb, rv32-vm, elf, upload, gdb, virtio, telnet or all)"
+    echo "fuzz: no target '$T' (rv32, rv32-vec, armv7m, g4mh, g4mh-smp, ppc, m68k, ir, rv32-mmu, g4mh-mpu, armv7m-mpu, ppc-tlb, rv32-vm, elf, upload, gdb, virtio, telnet or all)"
     exit 2
     ;;
 esac
 if [ "$T" = all ]; then
-    for t in rv32 armv7m g4mh ppc g4mh-smp ir rv32-mmu g4mh-mpu armv7m-mpu ppc-tlb rv32-vm elf upload gdb virtio telnet; do
+    for t in rv32 armv7m g4mh ppc m68k g4mh-smp ir rv32-mmu g4mh-mpu armv7m-mpu ppc-tlb rv32-vm elf upload gdb virtio telnet; do
         "$0" "$SECS" "$t" "$@" || exit 1
     done
     exit 0
@@ -116,6 +116,7 @@ rv32 | elf) GUESTS="guest-isatest guest-coremark guest-dhrystone" ;;
 rv32-vec) GUESTS="guest-vecbench" ;;
 armv7m) GUESTS="guest-armv7m-coremark guest-armv7m-dhrystone guest-armv7m-crypto" ;;
 ppc) GUESTS="guest-ppc-coremark guest-ppc-dhrystone guest-ppc-alu" ;;
+m68k) GUESTS="guest-m68k-sys guest-m68k-coremark guest-m68k-crypto" ;;
 *) GUESTS="" ;;
 esac
 JOBS=$(nproc 2>/dev/null || echo 4)
@@ -192,6 +193,10 @@ asm() {
         CC_SEED=$(grep -m1 '^PPC_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
         FLAGS="-m32 -Wa,-a32,-mbig,-mregnames,-me500mc"
         ;;
+    m68k)
+        CC_SEED=$(grep -m1 '^M68K_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
+        FLAGS="-m68000"
+        ;;
     *) return 1 ;;
     esac
     [ -n "$CC_SEED" ] || return 1
@@ -203,6 +208,7 @@ asm() {
     # Where the target runs its program: ARMv7-M's is the M7's flash.
     TEXT=0x20000000
     [ "$T" = armv7m ] && TEXT=0x08000000
+    [ "$T" = m68k ] && TEXT=0x10000
     # shellcheck disable=SC2086 # FLAGS and LD_EMU are word lists
     "$CC_SEED" $FLAGS -c -o "$2.o" "$1" &&
         "${CC_SEED%gcc}ld" $LD_EMU -Ttext=$TEXT -e $TEXT \
@@ -263,6 +269,21 @@ ppc)
     # And rewriting themselves, on one core and on two.
     seeds '\001\000\000\000' '\001\010\000\000' '\001\002\000\000' \
         '\001\100\000\000' '\001\110\000\000'
+    ;;
+m68k)
+    # As it is; with what a store to the device raises (CFG_IRQ, bit 7);
+    # and as the Atari ST runs it, with deadlines and rounded bus cycles
+    # (bits 5 and 6): each from ROM and rewriting itself.
+    # llvm-objcopy, which text() prefers, reads no m68k ELF.
+    O=$(grep -m1 '^M68K_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
+    O=${O%gcc}objcopy
+    for g in sys coremark crypto; do
+        [ -f "$B/guest/m68k-$g.elf" ] || continue
+        "$O" -O binary -j .text "$B/guest/m68k-$g.elf" "$B/corpus/m68k-$g.text" &&
+            seed "$B/corpus/m68k-$g.text" "$g" "$Z" '\340\000\000\000' '\340\100\000\000'
+    done
+    seeds "$Z" "$SMC" '\200\000\000\000' '\200\100\000\000' \
+        '\340\000\000\000' '\340\100\000\000'
     ;;
 virtio)
     # A driver's whole request, which random bytes seldom make.
