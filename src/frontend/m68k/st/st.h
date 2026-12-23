@@ -151,15 +151,37 @@ typedef struct {
     bool clock_known;
 } st_ikbd_t;
 
+#define ST_TRACKS 86u          /* what a drive's head can reach */
+#define ST_TRACK_BYTES 12800u  /* of a turn, at the higher density */
+
 typedef struct {
-    const emu_media_t *media;
-    uint8_t *data;
+    emu_media_t disk;
+    bool pasti; /* a .STX file: each track has a record of its own */
+    /* the rest are sectors in order: this many, or 0 if it is not that */
     uint32_t tracks;
     uint32_t sides;
-    uint32_t sectors; /* a track; 0: nothing in it that can be read */
+    uint32_t sectors;
+    uint32_t record[2][ST_TRACKS]; /* a .STX's, from the file's start */
+
     uint32_t head;
     bool present; /* the drive, not the disk */
+
+    emu_media_t next; /* the disk being put in, and when it will be */
+    uint64_t in_at;
 } st_drive_t;
+
+/* A sector where it is on the disk. */
+typedef struct {
+    uint8_t id[6]; /* track, side, number, size; and their CRC */
+    uint8_t flags; /* a .STX's */
+    uint8_t *data; /* NULL: an ID with nothing behind it */
+    const uint8_t *fuzzy;
+    const uint8_t *timing;
+    uint32_t size;
+    uint32_t at;    /* cycles, from the index to its ID */
+    uint32_t start; /* ... from its ID to its data      */
+    uint32_t takes; /* ... for the data to go by        */
+} st_sector_t;
 
 typedef struct {
     /* the WD1772 */
@@ -176,6 +198,13 @@ typedef struct {
     uint64_t index_at; /* a time an index pulse passed */
     st_drive_t drive[EMU_MACHINE_FLOPPIES];
 
+    /* what is going by: a sector, or a whole track in `raw` */
+    st_sector_t now;
+    uint32_t done; /* bytes of it */
+    uint32_t turn; /* bytes in `raw` */
+    uint32_t noise; /* the next bits nobody can predict */
+    uint8_t raw[ST_TRACK_BYTES];
+
     /* the DMA chip */
     uint16_t mode;
     uint32_t address;
@@ -189,9 +218,24 @@ typedef struct {
     uint32_t writes;
 } st_fdc_t;
 
+#define ST_AUDIO 1024u /* samples kept for the platform */
+
 typedef struct {
     uint8_t select;
     uint8_t reg[16];
+
+    uint64_t at; /* the sound is made up to here, in cycles */
+    uint32_t tone[3];
+    uint32_t noise;
+    uint32_t shift;
+    uint32_t envelope;
+    uint32_t step;   /* of an envelope: 32 to a ramp */
+    uint8_t high;    /* the three square waves, a bit each */
+    uint32_t phase;  /* of the sample being made */
+    uint64_t sum;
+    int32_t level;   /* of silence, slowly followed */
+    uint32_t have;
+    int16_t out[2u * ST_AUDIO];
 } st_psg_t;
 
 /* ------------------------------------------------------------------ */
@@ -275,10 +319,16 @@ void st_ikbd_poll(st_t *s);
 void st_fdc_init(st_t *s);
 void st_fdc_reset(st_t *s);
 void st_fdc_event(st_t *s, uint64_t when);
+/* Once a frame: a disk that has been put in a drive. */
+void st_fdc_poll(st_t *s);
 bool st_fdc_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out);
 bool st_fdc_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v);
 
 void st_psg_reset(st_t *s);
+/* The sound up to now, for before it changes; and at a frame's end, given
+ * to the platform. */
+void st_psg_run(st_t *s);
+void st_psg_flush(st_t *s);
 uint8_t st_psg_read(st_t *s, uint32_t reg);
 void st_psg_write(st_t *s, uint32_t reg, uint8_t v);
 /* The drive its port A selects, or NULL, and the side. */

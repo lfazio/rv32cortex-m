@@ -187,6 +187,9 @@ static void line_start(st_t *s, uint64_t when)
          * that a program changes it in. */
         d->counter = d->base;
         m68k_set_line(s->cpu, 4u, true);
+        st_psg_run(s);
+        st_psg_flush(s);
+        st_fdc_poll(s);
         st_ikbd_poll(s);
         s->leave = true;
     }
@@ -325,7 +328,7 @@ static uint8_t read_byte(const st_t *s, uint32_t reg)
         return d->mode;
     case 0x64u:
     case 0x65u:
-        return d->hscroll;
+        return s->ste ? d->hscroll : 0xFFu;
     default:
         break;
     }
@@ -383,8 +386,10 @@ static void write_byte(st_t *s, uint32_t reg, uint8_t v)
         break;
     case 0x64u:
     case 0x65u:
-        d->hscroll = v & 15u;
-        d->prefetch = reg == 0x65u;
+        if (s->ste) {
+            d->hscroll = v & 15u;
+            d->prefetch = reg == 0x65u;
+        }
         break;
     default:
         if (reg >= 0x40u && reg < 0x60u) {
@@ -399,15 +404,18 @@ static void write_byte(st_t *s, uint32_t reg, uint8_t v)
     }
 }
 
-static bool answers(const st_t *s, uint32_t reg)
+/* The Shifter has five address lines and is selected for all they reach,
+ * registers behind them or not: a game asks which machine it is on by
+ * writing the STE's fine scroll and reading it back, and on an ST that is
+ * no bus error but a wrong answer (Gods, $1E3C4). */
+static bool answers(uint32_t reg)
 {
-    return reg < 0x10u || (reg >= 0x40u && reg < 0x62u) ||
-           (s->ste && (reg == 0x64u || reg == 0x65u));
+    return reg < 0x10u || (reg >= 0x40u && reg < 0x80u);
 }
 
 bool st_video_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out)
 {
-    if (!answers(s, reg)) {
+    if (!answers(reg)) {
         return false;
     }
     *out = read_byte(s, reg);
@@ -419,7 +427,7 @@ bool st_video_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out)
 
 bool st_video_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v)
 {
-    if (!answers(s, reg)) {
+    if (!answers(reg)) {
         return false;
     }
     if (size == 2u) {

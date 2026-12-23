@@ -430,7 +430,7 @@ static void test_sizing(void)
 static void test_io_map(void)
 {
     static const uint32_t k_nothing[] = {
-        0xFF8002u, 0xFF8210u, 0xFF8262u, 0xFF8264u, 0xFF8600u, 0xFF860Eu,
+        0xFF8002u, 0xFF8210u, 0xFF823Fu, 0xFF8280u, 0xFF8600u, 0xFF860Eu,
         0xFF8900u, 0xFF8A00u, 0xFF9200u, 0xFFFA00u, 0xFFFA40u, 0xFFFE00u,
         0xFF0000u, 0xFEFFFEu, 0xF00000u};
     uint32_t v;
@@ -441,6 +441,13 @@ static void test_io_map(void)
         CHECK_EQ(emu_bus_write_slow(&g_bus, k_nothing[i], 1u, 0u), EMU_FAULT_STORE);
     }
     CHECK_EQ(s->bus_errors, 24u); /* the last three are not the page's */
+    /* All a chip's address lines reach answers, a register there or not. */
+    for (uint32_t a = 0xFF8240u; a < 0xFF8280u; a += 2u) {
+        CHECK_EQ(load(a, 2u, &v), EMU_FAULT_NONE);
+        CHECK_EQ(emu_bus_write_slow(&g_bus, a, 2u, 0u), EMU_FAULT_NONE);
+    }
+    wb(0xFF8265u, 0x05u); /* which is how a program knows an STE */
+    CHECK(rb(0xFF8265u) != 0x05u);
     /* the cartridge port, empty */
     CHECK_EQ(rd(0xFA0000u, 2u), 0xFFFFu);
     CHECK_EQ(rb(0xFBFFFFu), 0xFFu);
@@ -1142,9 +1149,13 @@ static void test_mouse(void)
     SAY(0x12u);
     later(ST_MS(5u));
     move(300u, 200u);
-    emu_input_post(&g_mouse, EMU_INPUT_BTN_LEFT, 1u);
-    emu_input_post(&g_mouse, EMU_INPUT_BTN_LEFT, 0u);
     CHECK_EQ(hear(ST_MS(40u)), 0u);
+    /* and its buttons are the joysticks' triggers, whose wires they are */
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_LEFT, 1u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_RIGHT, 1u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_LEFT, 0u);
+    emu_input_post(&g_mouse, EMU_INPUT_BTN_RIGHT, 0u);
+    HEARD(80u, 0xFEu, 0x80u, 0xFFu, 0x80u, 0xFEu, 0x00u, 0xFFu, 0x00u);
     SAY(0x08u);
     later(ST_MS(5u));
     move(300u, 210u); /* and what it did meanwhile is gone */
@@ -1232,7 +1243,26 @@ static void test_mouse_absolute(void)
 
 static void test_joystick(void)
 {
+    /* While the mouse is on, the trigger is its right button. */
     keyboard("joystick");
+    emu_input_post(&g_keys, 103u, 1u);
+    HEARD(40u, 0xFFu, 0x01u);
+    emu_input_post(&g_keys, 97u, 1u);
+    HEARD(40u, 0xF9u, 0u, 0u);
+    emu_input_post(&g_keys, 97u, 1u); /* a key repeating */
+    CHECK_EQ(hear(ST_MS(40u)), 0u);
+    emu_input_post(&g_keys, 108u, 1u);
+    HEARD(40u, 0xFFu, 0x03u);
+    emu_input_post(&g_keys, 97u, 0u);
+    HEARD(40u, 0xF8u, 0u, 0u);
+    SAY(0x15u);
+    later(ST_MS(5u));
+    emu_input_post(&g_keys, 97u, 1u); /* a button, whatever the joystick does */
+    HEARD(40u, 0xF9u, 0u, 0u);
+
+    keyboard("joystick");
+    SAY(0x12u);
+    later(ST_MS(5u));
     emu_input_post(&g_keys, 103u, 1u);
     HEARD(40u, 0xFFu, 0x01u);
     emu_input_post(&g_keys, 97u, 1u);
@@ -1864,7 +1894,8 @@ static void test_no_disk(void)
     wb(0xFF8802u, 0x05u);
     s->fdc.drive[0].head = 3u;
     (void)command(0x03u);
-    CHECK_EQ(reg(0u) & 0xFFu, 0xA4u);
+    /* No disk is light through the sensor, as a protected one is. */
+    CHECK_EQ(reg(0u) & 0xFFu, 0xE4u);
     dma(0x10000u, 1u, false);
     set(2u, 1u);
     (void)command_dma(0x80u, false);

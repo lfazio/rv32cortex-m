@@ -350,9 +350,6 @@ static void mouse_button(st_t *s, uint8_t which, bool down)
     st_ikbd_t *const k = &s->ikbd;
 
     k->buttons = (uint8_t)(down ? k->buttons | which : k->buttons & ~which);
-    if (k->mouse_mode == 0x12u) {
-        return;
-    }
     if ((k->button_action & 4u) != 0u || k->mouse_mode == 0x0Au) {
         send_key(s, (uint8_t)((which == LEFT ? 0x74u : 0x75u) | (down ? 0u : 0x80u)));
         return;
@@ -371,19 +368,38 @@ static void mouse_button(st_t *s, uint8_t which, bool down)
 /* The joysticks                                                       */
 /* ------------------------------------------------------------------ */
 
+#define TRIGGER 0x80u
+
+/*
+ * Two wires are both a joystick's trigger and a button of the mouse, port
+ * 1's the right one. Whose they are is the last mouse command's to say:
+ * the mouse's from power up, the joysticks' once it is disabled. A game
+ * that leaves it enabled -- its threshold high, so as not to hear of it --
+ * waits for the trigger as a button, and for the directions as a joystick.
+ */
 static void joystick(st_t *s, uint32_t i, uint8_t v)
 {
     st_ikbd_t *const k = &s->ikbd;
+    const uint8_t was = k->joy[i];
+    const bool mouse = k->mouse_mode != 0x12u;
+    const uint8_t seen = mouse ? (uint8_t)~TRIGGER : 0xFFu;
 
-    if (k->joy[i] == v) {
-        return;
-    }
     k->joy[i] = v;
-    if (k->joy_mode == 0x14u) {
-        const uint8_t r[2] = {(uint8_t)(0xFEu + i), v};
+    if (mouse && ((was ^ v) & TRIGGER) != 0u) {
+        mouse_button(s, (i == 1u) ? RIGHT : LEFT, (v & TRIGGER) != 0u);
+    }
+    if (k->joy_mode == 0x14u && ((was ^ v) & seen) != 0u) {
+        const uint8_t r[2] = {(uint8_t)(0xFEu + i), v & seen};
 
         send(s, r, 2u);
     }
+}
+
+static void trigger(st_t *s, uint32_t i, bool down)
+{
+    const uint8_t v = s->ikbd.joy[i];
+
+    joystick(s, i, (uint8_t)(down ? v | TRIGGER : v & ~TRIGGER));
 }
 
 /* Monitoring: the samples come on their own until another mode. */
@@ -728,33 +744,29 @@ static uint8_t scan_code(uint32_t ev)
     return 0u;
 }
 
-/* With `joystick`, the arrows and the right control key are the one in
- * port 1, where a game looks for it. */
+/* The joystick in port 1, where a game looks for it: a gamepad's cross and
+ * its button, and with `joystick` the arrows and the right control key. */
 static bool joystick_key(st_t *s, uint32_t ev, bool down)
 {
-    uint8_t bit;
+    static const struct {
+        uint16_t pad;
+        uint8_t key;
+        uint8_t bit;
+    } k[] = {{0x220u, 103u, 0x01u},
+             {0x221u, 108u, 0x02u},
+             {0x222u, 105u, 0x04u},
+             {0x223u, 106u, 0x08u},
+             {0x130u, 97u, TRIGGER}};
 
-    switch (ev) {
-    case 103u:
-        bit = 0x01u;
-        break;
-    case 108u:
-        bit = 0x02u;
-        break;
-    case 105u:
-        bit = 0x04u;
-        break;
-    case 106u:
-        bit = 0x08u;
-        break;
-    case 97u:
-        bit = 0x80u;
-        break;
-    default:
-        return false;
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        if (ev == k[i].pad || (s->ikbd.joy_keys && ev == k[i].key)) {
+            joystick(s, 1u,
+                     (uint8_t)(down ? s->ikbd.joy[1] | k[i].bit
+                                    : s->ikbd.joy[1] & ~k[i].bit));
+            return true;
+        }
     }
-    joystick(s, 1u, (uint8_t)(down ? s->ikbd.joy[1] | bit : s->ikbd.joy[1] & ~bit));
-    return true;
+    return false;
 }
 
 static bool take_event(emu_input_t *in, uint32_t *code, bool *down)
@@ -779,7 +791,7 @@ void st_ikbd_poll(st_t *s)
     bool down;
 
     while (take_event(s->io.keyboard, &code, &down)) {
-        if (k->joy_keys && joystick_key(s, code, down)) {
+        if (joystick_key(s, code, down)) {
             continue;
         }
         code = scan_code(code);
@@ -808,9 +820,9 @@ void st_ikbd_poll(st_t *s)
 
     while (take_event(s->io.mouse, &code, &down)) {
         if (code == EMU_INPUT_BTN_LEFT) {
-            mouse_button(s, LEFT, down);
+            trigger(s, 0u, down);
         } else if (code == EMU_INPUT_BTN_RIGHT) {
-            mouse_button(s, RIGHT, down);
+            trigger(s, 1u, down);
         }
     }
 }

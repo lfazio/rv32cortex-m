@@ -18,6 +18,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define EMU_ARGS_DISKS 8u /* --floppy, how many times */
+
 typedef struct emu_args {
     const char *path; /* the image to run                    */
     const char *frontend; /* NULL: from the ELF, else the first  */
@@ -121,10 +123,14 @@ typedef struct emu_args {
      * images in its floppy drives, its own options, and whether to run it
      * as fast as it goes rather than at its own speed.
      */
-    const char *floppy[2];
+    const char *floppy[EMU_ARGS_DISKS]; /* for drive A, in turn */
+    unsigned floppies;
+    const char *floppy_b;
     bool floppy_ro;
     const char *machine;
     bool warp;
+    const char *keys;       /* what is typed, and at which frame */
+    const char *audio_dump; /* the sound, as a .WAV              */
 
     bool virtio_console;
 

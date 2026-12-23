@@ -2,7 +2,8 @@
 /*
  * sdl_display.c - the host's window, behind the framebuffer's `present`.
  *
- * **All the SDL in this tree is in this file.** The device that a guest
+ * **All the SDL in this tree is in this file**, but for the sound, which
+ * is sdl_audio.c's. The device that a guest
  * talks to is portable C in src/emu/emu_fb.c and knows nothing about
  * windows; what a platform supplies is a pixel buffer and a function
  * that shows it. That is the console UART's arrangement -- the device
@@ -31,6 +32,7 @@
 #include "emu/emu_dev.h"
 #include "emu/emu_virtio.h"
 #include "emu_console.h"
+#include "host_machine.h"
 
 #if EMU_SDL
 
@@ -52,7 +54,7 @@
  * waits for one present at most. Threads SDL and Mesa start inherit the
  * mask and never take one.
  */
-static void sdl_enter(sigset_t *old)
+void host_sdl_enter(sigset_t *old)
 {
     sigset_t s;
 
@@ -63,7 +65,7 @@ static void sdl_enter(sigset_t *old)
     (void)pthread_sigmask(SIG_BLOCK, &s, old);
 }
 
-static void sdl_leave(const sigset_t *old)
+void host_sdl_leave(const sigset_t *old)
 {
     (void)pthread_sigmask(SIG_SETMASK, old, NULL);
 }
@@ -89,6 +91,12 @@ static struct {
     uint32_t cached[EMU_FB_PALETTE_ENTRIES];
     bool cached_valid;
     bool failed;
+    /* The mouse is the guest's: where it would be, had it no edges. */
+    bool grabbed;
+    float grab_x;
+    float grab_y;
+    SDL_Gamepad *pad;
+    uint8_t stick; /* which way it leans: up 1, down 2, left 4, right 8 */
     uint64_t pumped_ns; /* SDL_GetTicksNS at the last drain of the queue */
 } g_disp;
 
@@ -160,6 +168,9 @@ static bool ensure_window(const emu_fb_frame_t *f)
         if (!SDL_Init(SDL_INIT_VIDEO)) {
             disable("SDL_Init");
             return false;
+        }
+        if (host_machine_running()) {
+            (void)SDL_InitSubSystem(SDL_INIT_GAMEPAD); /* or without one */
         }
         /*
          * Opened at a multiple of the guest's mode, and **the multiple
@@ -313,6 +324,23 @@ static uint32_t evdev_for(SDL_Scancode sc)
         {SDL_SCANCODE_UP, 103},      {SDL_SCANCODE_LEFT, 105},
         {SDL_SCANCODE_RIGHT, 106},   {SDL_SCANCODE_DOWN, 108},
         {SDL_SCANCODE_RCTRL, 97},    {SDL_SCANCODE_RALT, 100},
+        {SDL_SCANCODE_LEFTBRACKET, 26},  {SDL_SCANCODE_RIGHTBRACKET, 27},
+        {SDL_SCANCODE_SEMICOLON, 39},    {SDL_SCANCODE_APOSTROPHE, 40},
+        {SDL_SCANCODE_GRAVE, 41},        {SDL_SCANCODE_BACKSLASH, 43},
+        {SDL_SCANCODE_NONUSHASH, 43},    {SDL_SCANCODE_NONUSBACKSLASH, 86},
+        {SDL_SCANCODE_CAPSLOCK, 58},     {SDL_SCANCODE_F11, 87},
+        {SDL_SCANCODE_F12, 88},          {SDL_SCANCODE_HOME, 102},
+        {SDL_SCANCODE_PAGEUP, 104},      {SDL_SCANCODE_PAGEDOWN, 109},
+        {SDL_SCANCODE_INSERT, 110},      {SDL_SCANCODE_DELETE, 111},
+        {SDL_SCANCODE_NUMLOCKCLEAR, 69}, {SDL_SCANCODE_SCROLLLOCK, 70},
+        {SDL_SCANCODE_KP_7, 71},         {SDL_SCANCODE_KP_8, 72},
+        {SDL_SCANCODE_KP_9, 73},         {SDL_SCANCODE_KP_MINUS, 74},
+        {SDL_SCANCODE_KP_4, 75},         {SDL_SCANCODE_KP_5, 76},
+        {SDL_SCANCODE_KP_6, 77},         {SDL_SCANCODE_KP_PLUS, 78},
+        {SDL_SCANCODE_KP_1, 79},         {SDL_SCANCODE_KP_2, 80},
+        {SDL_SCANCODE_KP_3, 81},         {SDL_SCANCODE_KP_0, 82},
+        {SDL_SCANCODE_KP_PERIOD, 83},    {SDL_SCANCODE_KP_ENTER, 96},
+        {SDL_SCANCODE_KP_DIVIDE, 98},    {SDL_SCANCODE_KP_MULTIPLY, 55},
     };
 
     for (size_t i = 0; i < sizeof(k_map) / sizeof(k_map[0]); i++) {
@@ -321,6 +349,115 @@ static uint32_t evdev_for(SDL_Scancode sc)
         }
     }
     return 0u;
+}
+
+/*
+ * A machine's own pointer is moved by a mouse that has no edges, so a
+ * click in its window takes the host's mouse, and the middle button or
+ * another window gives it back.
+ */
+static void grab(bool on)
+{
+    if (!host_machine_running() || g_disp.grabbed == on) {
+        return;
+    }
+    g_disp.grabbed = on;
+    (void)SDL_SetWindowRelativeMouseMode(g_disp.window, on);
+    if (on) {
+        g_disp.grab_x = 16777216.0f / 2.0f; /* far from zero both ways */
+        g_disp.grab_y = 16777216.0f / 2.0f;
+    }
+}
+
+static void mouse_motion(emu_input_t *mouse, const SDL_MouseMotionEvent *m)
+{
+    float x = 0.0f;
+    float y = 0.0f;
+    float scale = 1.0f;
+
+    if (mouse == NULL) {
+        return;
+    }
+    if (g_disp.grabbed) {
+        SDL_FRect r;
+
+        if (SDL_GetRenderLogicalPresentationRect(g_disp.renderer, &r) && r.w > 0.0f) {
+            scale = (float)g_disp.width / r.w;
+        }
+        g_disp.grab_x += m->xrel * scale;
+        g_disp.grab_y += m->yrel * scale;
+        x = g_disp.grab_x;
+        y = g_disp.grab_y;
+    } else if (host_machine_running()) {
+        return; /* the host's pointer is the host's */
+    } else if (!SDL_RenderCoordinatesFromWindow(g_disp.renderer, m->x, m->y, &x, &y)) {
+        return;
+    }
+    emu_input_motion(mouse, (x > 0.0f) ? (uint32_t)x : 0u, (y > 0.0f) ? (uint32_t)y : 0u);
+}
+
+/* A joystick, as evdev has a gamepad's cross and its lowest button. */
+static void pad_event(const SDL_Event *e)
+{
+    uint32_t code = 0u;
+
+    switch (e->type) {
+    case SDL_EVENT_GAMEPAD_ADDED:
+        if (g_disp.pad == NULL) {
+            g_disp.pad = SDL_OpenGamepad(e->gdevice.which);
+        }
+        return;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+        if (g_disp.pad != NULL && SDL_GetGamepadID(g_disp.pad) == e->gdevice.which) {
+            SDL_CloseGamepad(g_disp.pad);
+            g_disp.pad = NULL;
+        }
+        return;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+        const bool across = e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX;
+        const uint8_t both = across ? 12u : 3u;
+        uint8_t now = g_disp.stick & (uint8_t)~both;
+
+        if (!across && e->gaxis.axis != SDL_GAMEPAD_AXIS_LEFTY) {
+            return;
+        }
+        if (e->gaxis.value < -12000) {
+            now |= across ? 4u : 1u;
+        } else if (e->gaxis.value > 12000) {
+            now |= across ? 8u : 2u;
+        }
+        for (uint32_t i = 0u; i < 4u; i++) {
+            if (((now ^ g_disp.stick) >> i & 1u) != 0u) {
+                host_key(0x220u + i, (now >> i & 1u) != 0u);
+            }
+        }
+        g_disp.stick = now;
+        return;
+    }
+    default:
+        break;
+    }
+    switch (e->gbutton.button) {
+    case SDL_GAMEPAD_BUTTON_DPAD_UP:
+        code = 0x220u;
+        break;
+    case SDL_GAMEPAD_BUTTON_DPAD_DOWN:
+        code = 0x221u;
+        break;
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT:
+        code = 0x222u;
+        break;
+    case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:
+        code = 0x223u;
+        break;
+    case SDL_GAMEPAD_BUTTON_SOUTH:
+    case SDL_GAMEPAD_BUTTON_EAST:
+        code = 0x130u;
+        break;
+    default:
+        return;
+    }
+    host_key(code, e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
 }
 
 /*
@@ -361,31 +498,37 @@ static void pump_events(void)
             if (kbd == NULL || e.key.repeat) {
                 break;
             }
+            /* Alt and Enter fill the screen, and give it back. */
+            if (e.key.scancode == SDL_SCANCODE_RETURN && (e.key.mod & SDL_KMOD_ALT) != 0) {
+                if (e.type == SDL_EVENT_KEY_DOWN) {
+                    (void)SDL_SetWindowFullscreen(
+                        g_disp.window,
+                        (SDL_GetWindowFlags(g_disp.window) & SDL_WINDOW_FULLSCREEN) == 0u);
+                }
+                break;
+            }
             const uint32_t code = evdev_for(e.key.scancode);
 
             if (code != 0u) {
-                const bool down = (e.type == SDL_EVENT_KEY_DOWN);
-
-                emu_input_post(kbd, code, down ? 1u : 0u);
-                /*
-                 * And the virtio keyboard, from the *same* converted
-                 * code. One conversion feeds both, so the two device
-                 * families cannot disagree about what a key is -- which
-                 * they would the moment someone fixed a mapping in one
-                 * of two tables.
-                 *
-                 * A no-op when the device was not asked for.
-                 */
-                emu_virtio_key_event(down, (uint16_t)code);
+                host_key(code, e.type == SDL_EVENT_KEY_DOWN);
             }
             break;
         }
 
+        case SDL_EVENT_GAMEPAD_ADDED:
+        case SDL_EVENT_GAMEPAD_REMOVED:
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+        case SDL_EVENT_GAMEPAD_BUTTON_UP:
+            pad_event(&e);
+            break;
+
+        case SDL_EVENT_WINDOW_FOCUS_LOST:
+            grab(false);
+            break;
+
         case SDL_EVENT_MOUSE_MOTION:
-            if (mouse != NULL) {
-                emu_input_motion(mouse, (uint32_t)e.motion.x,
-                                 (uint32_t)e.motion.y);
-            }
+            mouse_motion(mouse, &e.motion);
             /*
              * **Relative for virtio, absolute for the simple device**,
              * from the same SDL event, because the two devices are
@@ -405,6 +548,16 @@ static void pump_events(void)
         case SDL_EVENT_MOUSE_BUTTON_UP: {
             if (mouse == NULL) {
                 break;
+            }
+            if (host_machine_running()) {
+                if (e.button.button == SDL_BUTTON_MIDDLE) {
+                    grab(false);
+                    break;
+                }
+                if (!g_disp.grabbed) { /* this click was for the window */
+                    grab(e.type == SDL_EVENT_MOUSE_BUTTON_DOWN);
+                    break;
+                }
             }
             uint32_t code = 0u;
 
@@ -493,9 +646,9 @@ void host_display_present(void *ctx, const emu_fb_frame_t *f)
     if (g_disp.failed) {
         return;
     }
-    sdl_enter(&old);
+    host_sdl_enter(&old);
     present(f);
-    sdl_leave(&old);
+    host_sdl_leave(&old);
 }
 
 /*
@@ -514,16 +667,16 @@ void host_display_poll(void)
         SDL_GetTicksNS() - g_disp.pumped_ns < 10000000u) {
         return;
     }
-    sdl_enter(&old);
+    host_sdl_enter(&old);
     pump_events();
-    sdl_leave(&old);
+    host_sdl_leave(&old);
 }
 
 void host_display_shutdown(void)
 {
     sigset_t old;
 
-    sdl_enter(&old);
+    host_sdl_enter(&old);
     if (g_disp.texture != NULL) {
         SDL_DestroyTexture(g_disp.texture);
     }
@@ -538,7 +691,7 @@ void host_display_shutdown(void)
         SDL_Quit();
     }
     memset(&g_disp, 0, sizeof(g_disp));
-    sdl_leave(&old);
+    host_sdl_leave(&old);
 }
 
 #else /* !EMU_SDL */

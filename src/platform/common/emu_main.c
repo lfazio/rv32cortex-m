@@ -119,8 +119,8 @@ static bool attach_machine(const emu_cpu_ops_t *ops, const emu_args_t *args)
     const char *why;
 
     if (ops->attach == NULL) {
-        if (args->machine != NULL || args->floppy[0] != NULL ||
-            args->floppy[1] != NULL) {
+        if (args->machine != NULL || args->floppies != 0u ||
+            args->floppy_b != NULL) {
             emu_console_printf("emu: --machine and --floppy are for a machine; "
                                "%s is not one\n", ops->name);
             return false;

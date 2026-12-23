@@ -28,8 +28,9 @@ extern "C" {
 struct emu_fb;
 struct emu_input;
 
-/* A disk image, in memory. The machine writes it in place; where those
- * bytes go is the platform's business (the host maps the file). */
+/* A disk image, in memory, for as long as the machine runs. The machine
+ * writes it in place; where those bytes go is the platform's business (the
+ * host maps the file). */
 typedef struct emu_media {
     uint8_t *data; /* NULL: nothing in the drive */
     uint32_t size;
@@ -47,6 +48,20 @@ typedef struct emu_machine_io {
     struct emu_input *mouse;
 
     emu_media_t floppy[EMU_MACHINE_FLOPPIES];
+
+    /*
+     * Once a frame, with the number of it: whether a disk is being put in
+     * a drive, and which in which. No bytes is a drive emptied. It is also
+     * the platform's turn, on a run with no clock but the machine's own.
+     */
+    bool (*new_disk)(void *ctx, uint64_t frame, unsigned *drive, emu_media_t *disk);
+    void *disk_ctx;
+
+    /* Sound as it is made: `n` pairs of samples, left and right, at
+     * audio_hz. */
+    void (*audio)(void *ctx, const int16_t *pairs, uint32_t n);
+    void *audio_ctx;
+    uint32_t audio_hz;
 
     /* The machine's serial port. rx returns -1 when nothing arrived. */
     void (*serial_tx)(void *ctx, uint8_t byte);
