@@ -709,6 +709,9 @@ guests' still.
 
 `regressions/ir/vfirst-first-bit-past-word-1`,
 `vfcmp-inactive-lane-raises-nv` and `vfcmp-ge-of-a-quiet-nan` keep them.
+The whole corpus, 28,026 inputs in seven slices of 107 s, then replayed
+on the F746 with the flags compared: 27,863 compared, none different, 49
+declined by the reference, 89 past a table, 25 past the code buffer.
 
 **What the corpus could not ask, written by hand** (2026-11-18): the
 Thumb-2 lowering's lazy guest pc was clean over 14,457 inputs, and two
