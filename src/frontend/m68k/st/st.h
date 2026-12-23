@@ -275,7 +275,19 @@ typedef struct {
 
 /* An event's time, or ST_NEVER. */
 void st_at(st_t *s, uint32_t event, uint64_t when);
-/* Everything that was due by now, soonest first. */
+/*
+ * Everything that was due by now, soonest first; and the deadline for what
+ * comes next.
+ *
+ * **The video's events may be late.** There are three a line, twenty-six
+ * thousand a second for the interrupts of a few hundred, and most change
+ * nothing a program could see before it asks. So the processor is stopped
+ * for the ones that do -- the frame's end, a line's picture when it is to
+ * be drawn, the edge that timer B interrupts at, a line's start when level
+ * 2 is not masked -- and the others are made up here, each with its own
+ * time, before the I/O page answers, before an interrupt is acknowledged,
+ * and before any later event.
+ */
 void st_events(st_t *s);
 /* One of the MFP's input lines. */
 void st_line(st_t *s, uint32_t line, bool high);
@@ -301,6 +313,9 @@ static inline uint32_t st_ram16(const st_t *s, uint32_t addr)
 void st_video_init(st_t *s);
 void st_video_reset(st_t *s);
 void st_video_event(st_t *s, uint64_t when);
+/* The first time its events may no longer wait for somebody to look: see
+ * st_events. */
+uint64_t st_video_due(const st_t *s);
 bool st_video_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out);
 bool st_video_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v);
 

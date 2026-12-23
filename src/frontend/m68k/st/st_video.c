@@ -252,6 +252,77 @@ void st_video_event(st_t *s, uint64_t when)
     }
 }
 
+/* When the lines to come start, from the one that is on. */
+static uint64_t line_start_at(const st_video_t *d, const timing_t *t,
+                              uint32_t line)
+{
+    return d->line_at + d->cycles +
+           (uint64_t)(line - d->line - 1u) * t->cycles;
+}
+
+/*
+ * The nth end of a line's picture from here, or start, if the frame has as
+ * many; the frame's end, if not. The registers are as they will be: a
+ * write to one makes up what is late first and asks again.
+ */
+static uint64_t nth_edge(const st_video_t *d, const timing_t *t, uint32_t n,
+                         bool off, uint64_t frame)
+{
+    const uint32_t stop[3] = {(uint32_t)t->first + t->rows, t->close, t->lines};
+    uint32_t line = d->line + 1u;
+    uint32_t end = t->lines;
+
+    if (d->rows) {
+        if (d->phase == PICTURE_ON || (off && d->phase == PICTURE_OFF)) {
+            if (--n == 0u) {
+                return d->line_at + (off ? d->de_off : d->de_on);
+            }
+        }
+    } else if (t->first >= line) {
+        line = t->first;
+    } else {
+        return frame;
+    }
+    for (uint32_t i = 0u; i < 3u; i++) {
+        /* what ends the picture is asked on each line after its first */
+        if (stop[i] < end && stop[i] >= line + (d->rows ? 0u : 1u)) {
+            end = stop[i];
+        }
+    }
+    line += n - 1u;
+    if (n > t->lines || line >= end) {
+        return frame;
+    }
+    return line_start_at(d, t, line) + (off ? t->off : t->on);
+}
+
+uint64_t st_video_due(const st_t *s)
+{
+    const st_video_t *const d = &s->video;
+    const timing_t *const t = timing(s);
+    const uint64_t frame =
+        line_start_at(d, t, (d->line + 1u < t->lines) ? t->lines : d->line + 1u);
+    uint64_t due = frame;
+    uint32_t nth;
+    const mc68901_edge_t edge = mc68901_tbi_wants(&s->mfp, &nth);
+
+    if ((s->cpu->sr_sys & M68K_SR_I) < (2u << M68K_SR_I_SHIFT)) {
+        due = d->line_at + d->cycles; /* level 2, at the next line's start */
+    }
+    if (d->shown || edge == MC68901_EDGE_FALL || edge == MC68901_EDGE_EITHER) {
+        const uint64_t at =
+            nth_edge(d, t, d->shown ? 1u : nth, true, frame);
+
+        due = (at < due) ? at : due;
+    }
+    if (edge == MC68901_EDGE_RISE || edge == MC68901_EDGE_EITHER) {
+        const uint64_t at = nth_edge(d, t, nth, false, frame);
+
+        due = (at < due) ? at : due;
+    }
+    return due;
+}
+
 /* Where the next fetch is: the line's address, and as far into it as the
  * beam. Two bytes are fetched in four cycles, whatever the mode. */
 static uint32_t counter_now(const st_t *s)

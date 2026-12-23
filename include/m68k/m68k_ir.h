@@ -40,6 +40,15 @@ typedef struct m68k_ir_stats {
     uint64_t helper;
     uint64_t restless; /* of `helper`: written over too often */
     uint32_t helper_by_op[M68K_OP_COUNT];
+    /* Accesses to devices, from blocks that went on. */
+    uint64_t asked;
+    /* And what blocks then had the interpreter run: an instruction an
+     * access of which was a reason to stop, one of `helper`'s, and the
+     * instructions left before a deadline a block did not fit in front of. */
+    uint64_t whole;
+    uint64_t steps;
+    uint64_t short_blocks;
+    uint64_t short_insns;
 } m68k_ir_stats_t;
 
 const m68k_ir_stats_t *m68k_ir_get_stats(void);

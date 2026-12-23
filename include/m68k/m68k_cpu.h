@@ -21,6 +21,28 @@
 extern "C" {
 #endif
 
+#if EMU_HAVE_JIT
+/*
+ * What a block has already asked of devices, for the instruction that
+ * started at `at`: if the interpreter has to run that instruction after
+ * all, it is given these, in order, and the devices are not asked twice.
+ */
+#define M68K_DONE_MAX 4u
+typedef struct {
+    uint64_t at;
+    bool noting;
+    uint8_t n; /* of `was`; and of those, the ones given back already */
+    uint8_t given; /* the same number, but while they are being given */
+    struct {
+        uint32_t addr;
+        uint32_t val;
+        uint8_t size;
+        bool write;
+        bool ok;
+    } was[M68K_DONE_MAX];
+} m68k_done_t;
+#endif
+
 typedef struct m68k_cpu {
     /* --- hot state: keep first --- */
 
@@ -93,8 +115,23 @@ typedef struct m68k_cpu {
      * instruction, so nothing has to be told.
      */
     uint64_t deadline;
+    /*
+     * And what it did not say because the interrupt it would bring is
+     * masked: `deadline` comes back to `held_until` when the mask falls
+     * below `held_level`. 0: nothing is held back.
+     */
+    uint64_t held_until;
+    uint32_t held_level;
     uint32_t bus_round;
     bool timed; /* there is somebody to stop for: m68k_run_until's machine */
+    /*
+     * Memory that is a device to the bus because it answers the supervisor
+     * alone, and is only memory to them: the ST's first 2 KB. NULL where
+     * there is none.
+     */
+    uint8_t *super_host;
+    uint32_t super_base;
+    uint32_t super_size;
 
 #if EMU_HAVE_JIT
     /* --- the translator's (m68k_ir.c) --- */
@@ -104,6 +141,7 @@ typedef struct m68k_cpu {
     uint32_t ir_charged; /* what blocks had the interpreter run         */
     uint64_t jit_ctx;    /* nothing: every block is for every mode      */
     uint64_t until;
+    m68k_done_t done;
     m68k_code_t code;
 #endif
 

@@ -341,6 +341,16 @@ static void report_translator(emu_print_fn out, void *ctx)
         out(ctx, ":");
         m68k_out_dec(out, ctx, best);
     }
+    out(ctx, "\n  devices asked ");
+    m68k_out_dec(out, ctx, s->asked);
+    out(ctx, "  run by the interpreter: stopped at an access ");
+    m68k_out_dec(out, ctx, s->whole);
+    out(ctx, "  called for ");
+    m68k_out_dec(out, ctx, s->steps);
+    out(ctx, "  before a deadline ");
+    m68k_out_dec(out, ctx, s->short_insns);
+    out(ctx, " in ");
+    m68k_out_dec(out, ctx, s->short_blocks);
     out(ctx, "\n");
 }
 #endif

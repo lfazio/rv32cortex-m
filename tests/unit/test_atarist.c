@@ -193,6 +193,7 @@ static void at(uint64_t t)
     }
     CHECK(c->cycles <= t);
     c->cycles = t;
+    st_events(s); /* what may be late, for whoever looks without asking */
 }
 
 static void later(uint64_t t)

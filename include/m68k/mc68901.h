@@ -158,6 +158,20 @@ void mc68901_set_input(mc68901_t *m, uint32_t line, bool high);
 void mc68901_set_tai(mc68901_t *m, bool high);
 void mc68901_set_tbi(mc68901_t *m, bool high);
 
+/*
+ * How long timer B's input may be left alone: the edge to be told of in
+ * time -- for the others may as well come late, as long as each comes
+ * before anything else is asked of the device -- and which of them, 1 for
+ * the next. MC68901_EDGE_NONE when none can move the interrupt output.
+ */
+typedef enum {
+    MC68901_EDGE_NONE,
+    MC68901_EDGE_RISE,
+    MC68901_EDGE_FALL,
+    MC68901_EDGE_EITHER,
+} mc68901_edge_t;
+mc68901_edge_t mc68901_tbi_wants(const mc68901_t *m, uint32_t *nth);
+
 /* Everything up to now. The machine calls it at next(). */
 void mc68901_run(mc68901_t *m);
 /* When the interrupt output may next go on by itself, or NEVER. */

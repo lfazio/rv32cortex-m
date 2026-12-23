@@ -40,19 +40,25 @@ static uint32_t g_line[LINES / 32u];
 static uint8_t g_page[PAGES]; /* whether any of a page's is set */
 
 /*
- * How often a word was written over, by the word: the ones that matter are
- * a handful, hit once a turn of some loop.
+ * How often a line was written over: the ones that matter are a handful,
+ * hit once a turn of some loop. By the line and not the word, because it
+ * is the line that is marked: its other words would go on being hit.
  */
 #define RESTLESS_SLOTS 64u
 #define RESTLESS_AT 4u
 static struct {
-    uint32_t word;
+    uint32_t at;
     uint32_t n;
 } g_often[RESTLESS_SLOTS];
 
-static uint32_t slot_of(uint32_t word)
+static uint32_t slot_of(uint32_t at)
 {
-    return (word * 0x9E3779B1u) >> 26; /* the top six bits: 64 slots */
+    return (at * 0x9E3779B1u) >> 26; /* the top six bits: 64 slots */
+}
+
+static uint32_t line_start(uint32_t a)
+{
+    return a & ~((1u << M68K_CODE_LINE_SHIFT) - 1u);
 }
 
 static uint32_t line_of(uint32_t a)
@@ -103,6 +109,13 @@ uint8_t *m68k_code_plain(m68k_cpu_t *c, uint32_t a, uint32_t size, bool store,
 {
     const emu_region_t *const r = emu_bus_find(c->bus, a);
 
+    if (r != NULL && r->kind == (uint8_t)EMU_MEM_MMIO &&
+        a - c->super_base < c->super_size &&
+        c->super_size - (a - c->super_base) >= size &&
+        (c->sr_sys & M68K_SR_S) != 0u) {
+        *region = r;
+        return c->super_host + (a - c->super_base);
+    }
     if (r == NULL || r->host == NULL || r->size < size ||
         a - r->base > r->size - size ||
         !(r->kind == (uint8_t)EMU_MEM_RAM ||
@@ -187,7 +200,7 @@ void m68k_code_reach(m68k_cpu_t *c, uint32_t addr, const emu_region_t *r)
     const uint32_t page = at >> PAGE_SHIFT;
     emu_dtlb_entry_t *const e = &c->code.dtlb[vpn & (M68K_DTLB_ENTRIES - 1u)];
 
-    if (at < r->base || r->size < PAGE_BYTES + 2u ||
+    if (r->host == NULL || at < r->base || r->size < PAGE_BYTES + 2u ||
         at - r->base > r->size - (PAGE_BYTES + 2u)) {
         return;
     }
@@ -225,7 +238,7 @@ void m68k_code_in_ram(m68k_cpu_t *c)
 void m68k_code_mark(m68k_cpu_t *c, uint32_t lo, uint32_t hi)
 {
     c->code.on = true;
-    for (uint32_t a = lo & ~((1u << M68K_CODE_LINE_SHIFT) - 1u); a < hi;
+    for (uint32_t a = line_start(lo); a < hi;
          a += 1u << M68K_CODE_LINE_SHIFT) {
         const uint32_t line = line_of(a);
 
@@ -267,12 +280,13 @@ EMU_NOINLINE void m68k_code_wrote(m68k_cpu_t *c, uint32_t a, uint32_t size)
         return;
     }
     c->code.hit = true;
-    for (uint32_t w = a & ~1u; w < a + size; w += 2u) {
-        if (marked(line_of(w))) {
-            const uint32_t k = slot_of(w);
+    for (uint32_t l = line_start(a); l < a + size;
+         l += 1u << M68K_CODE_LINE_SHIFT) {
+        if (marked(line_of(l))) {
+            const uint32_t k = slot_of(l);
 
-            if (g_often[k].word != w) {
-                g_often[k].word = w;
+            if (g_often[k].at != l) {
+                g_often[k].at = l;
                 g_often[k].n = 0u;
             }
             g_often[k].n++;
@@ -287,16 +301,19 @@ EMU_NOINLINE void m68k_code_wrote(m68k_cpu_t *c, uint32_t a, uint32_t size)
     }
 }
 
-bool m68k_code_restless(uint32_t pc, uint32_t bytes)
+uint32_t m68k_code_restless(uint32_t pc, uint32_t words)
 {
-    for (uint32_t w = pc; w < pc + bytes; w += 2u) {
-        const uint32_t k = slot_of(w);
+    uint32_t which = 0u;
 
-        if (g_often[k].word == w && g_often[k].n >= RESTLESS_AT) {
-            return true;
+    for (uint32_t i = 0u; i < words; i++) {
+        const uint32_t l = line_start(pc + 2u * i);
+        const uint32_t k = slot_of(l);
+
+        if (g_often[k].at == l && g_often[k].n >= RESTLESS_AT) {
+            which |= 1u << i;
         }
     }
-    return false;
+    return which;
 }
 
 #endif /* EMU_HAVE_JIT */

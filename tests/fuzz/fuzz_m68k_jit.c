@@ -38,8 +38,9 @@
  * point into it, and it is compared as memory. A 68000 has no instruction
  * that announces a change of code.
  *
- * Memory is code, RAM and a device with nothing between them, so an access
- * at an edge is half one and half the other.
+ * Memory is code, RAM, a device and a little RAM that answers the
+ * supervisor alone, as the ST's first 2 KB does, with nothing between
+ * them, so an access at an edge is half one and half the other.
  *
  * Built only with -DEMU_FUZZ=ON; see scripts/fuzz.sh, docs/fuzzing.md
  * and fuzz_harness.h.
@@ -70,6 +71,9 @@
 #define DEV_REGS 0x80u /* past them it answers with a bus error */
 #define DEV_LINE 0x10u /* a level to raise, with CFG_IRQ                 */
 #define DEV_SOON 0x20u /* periods until the next deadline, with CFG_TIMED */
+
+#define SUPER_BASE (DEV_BASE + DEV_SIZE)
+#define SUPER_SIZE 0x100u
 
 #define SSP_INIT (RAM_BASE + 0x1000u)
 #define USP_INIT (RAM_BASE + 0x2000u)
@@ -112,6 +116,7 @@ typedef struct side {
     note_t note[NOTES];
     uint8_t ram[RAM_SIZE];
     uint8_t code[CODE_SIZE];
+    uint8_t super[SUPER_SIZE];
 } side_t;
 
 static uint8_t g_low[LOW_SIZE];
@@ -186,6 +191,38 @@ static emu_fault_t dev_write(void *ctx, uint32_t off, uint32_t size,
 }
 
 static const emu_dev_ops_t k_dev = {.read = dev_read, .write = dev_write};
+
+static emu_fault_t super_read(void *ctx, uint32_t off, uint32_t size,
+                              uint32_t *out)
+{
+    const side_t *const sd = (const side_t *)ctx;
+    uint32_t v = 0u;
+
+    if ((sd->cpu.sr_sys & M68K_SR_S) == 0u) {
+        return EMU_FAULT_LOAD;
+    }
+    for (uint32_t i = 0u; i < size; i++) {
+        v = (v << 8) | sd->super[off + i];
+    }
+    *out = v;
+    return EMU_FAULT_NONE;
+}
+
+static emu_fault_t super_write(void *ctx, uint32_t off, uint32_t size,
+                               uint32_t val)
+{
+    side_t *const sd = (side_t *)ctx;
+
+    if ((sd->cpu.sr_sys & M68K_SR_S) == 0u) {
+        return EMU_FAULT_STORE;
+    }
+    for (uint32_t i = size; i-- != 0u; val >>= 8) {
+        sd->super[off + i] = (uint8_t)val;
+    }
+    return EMU_FAULT_NONE;
+}
+
+static const emu_dev_ops_t k_super = {.read = super_read, .write = super_write};
 
 /* The device lets go of the line as it answers, with a vector of its own
  * on the odd levels. */
@@ -400,12 +437,15 @@ static void build(side_t *sd)
     emu_bus_init(&sd->bus);
     memcpy(sd->ram, g_ram_init, RAM_SIZE);
     memcpy(sd->code, g_code, CODE_SIZE);
+    memcpy(sd->super, g_ram_init, SUPER_SIZE);
     if (!emu_bus_add(&sd->bus, &ram) ||
         !(smc ? emu_bus_add(&sd->bus, &code)
               : emu_bus_add_rom(&sd->bus, "code", CODE_BASE, g_code,
                                 CODE_SIZE)) ||
         !emu_bus_add_rom(&sd->bus, "low", 0u, g_low, LOW_SIZE) ||
-        !emu_bus_add_mmio(&sd->bus, "dev", DEV_BASE, DEV_SIZE, &k_dev, sd)) {
+        !emu_bus_add_mmio(&sd->bus, "dev", DEV_BASE, DEV_SIZE, &k_dev, sd) ||
+        !emu_bus_add_mmio(&sd->bus, "super", SUPER_BASE, SUPER_SIZE, &k_super,
+                          sd)) {
         fprintf(stderr, "%s: could not build the bus\n", g_target.name);
         abort();
     }
@@ -422,14 +462,19 @@ static void build(side_t *sd)
     c->bus_round = (g_cfg & CFG_ROUND) ? 3u : 0u;
     c->timed = (g_cfg & CFG_TIMED) != 0u;
     c->deadline = 100u;
+    c->super_host = sd->super;
+    c->super_base = SUPER_BASE;
+    c->super_size = SUPER_SIZE;
     memcpy(c->r, k_data, sizeof(k_data));
     for (uint32_t i = 0u; i < 7u; i++) {
         c->r[8u + i] = RAM_BASE + 0x800u + i * 0x300u;
     }
-    /* A device, the last words of RAM and, where it can be written over,
-     * the program. A byte of junk on top, which no bus carries. */
+    /* A device, the last words of RAM, the supervisor's and, where it can be
+     * written over, the program. A byte of junk on top, which no bus
+     * carries. */
     c->r[8u + 3u] = DEV_BASE;
     c->r[8u + 4u] = 0x5A000000u | (DEV_BASE - 16u);
+    c->r[8u + 5u] = SUPER_BASE;
     if (smc) {
         c->r[8u + 0u] = CODE_BASE;
         c->r[8u + 1u] = CODE_BASE + 32u;
@@ -536,6 +581,7 @@ static void compare(void)
     /* what the slices of a run came to, an exception counted */
     fz_diff(&g_target, "charged", 0u, g_interp.run.retired, g_jit.run.retired);
     fz_diff_mem(&g_target, "ram", g_interp.ram, g_jit.ram, RAM_SIZE);
+    fz_diff_mem(&g_target, "super", g_interp.super, g_jit.super, SUPER_SIZE);
     if (g_cfg & CFG_SMC) {
         fz_diff_mem(&g_target, "code", g_interp.code, g_jit.code, CODE_SIZE);
     }

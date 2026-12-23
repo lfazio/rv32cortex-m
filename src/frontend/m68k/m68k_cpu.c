@@ -42,6 +42,11 @@ void m68k_cpu_reset(m68k_cpu_t *c, uint32_t pc)
         c->line[i] = 0u;
     }
     c->attn.any = 0u;
+#if EMU_HAVE_JIT
+    c->done.at = UINT64_MAX;
+    c->done.n = 0u;
+    c->done.given = 0u;
+#endif
 }
 
 static void halt(m68k_cpu_t *c, const char *why)
@@ -99,8 +104,14 @@ static void set_sys(m68k_cpu_t *c, uint32_t v)
     }
     c->sr_sys = v;
     c->attn.why.trace = (uint8_t)((v & M68K_SR_T) != 0u);
-    if (((was ^ v) & M68K_SR_I) != 0u && any_line(c)) {
-        c->attn.why.irq = 1u;
+    if (((was ^ v) & M68K_SR_I) != 0u) {
+        if (any_line(c)) {
+            c->attn.why.irq = 1u;
+        }
+        if ((v & M68K_SR_I) >> M68K_SR_I_SHIFT < c->held_level &&
+            c->held_until < c->deadline) {
+            c->deadline = c->held_until;
+        }
     }
 }
 
@@ -128,14 +139,98 @@ void m68k_set_usp(m68k_cpu_t *c, uint32_t v)
 /* The bus                                                             */
 /* ------------------------------------------------------------------ */
 
+#if EMU_HAVE_JIT
+/* An access a block made before it gave the instruction up. */
+static bool done_before(m68k_cpu_t *c, uint32_t a, uint32_t size, bool write,
+                        uint32_t *val, bool *ok)
+{
+    m68k_done_t *const g = &c->done;
+
+    if (g->given == g->n || g->was[g->given].addr != a ||
+        g->was[g->given].size != size || g->was[g->given].write != write) {
+        return false;
+    }
+    *val = g->was[g->given].val;
+    *ok = g->was[g->given].ok;
+    g->given++;
+    return true;
+}
+
+static void note(m68k_cpu_t *c, uint32_t a, uint32_t size, bool write, uint32_t val,
+                 bool ok)
+{
+    m68k_done_t *const g = &c->done;
+
+    if (g->noting) {
+        g->was[g->n].addr = a;
+        g->was[g->n].val = val;
+        g->was[g->n].size = (uint8_t)size;
+        g->was[g->n].write = write;
+        g->was[g->n].ok = ok;
+        g->given = ++g->n;
+    }
+}
+#endif
+
+/* What the bus's cache did not have: another memory, or a device. */
+static EMU_NOINLINE bool read_part(m68k_cpu_t *c, uint32_t a, uint32_t size,
+                                   uint32_t *out)
+{
+    bool ok;
+
+#if EMU_HAVE_JIT
+    if (EMU_UNLIKELY(c->done.given != c->done.n) &&
+        done_before(c, a, size, false, out, &ok)) {
+        return ok;
+    }
+#endif
+    ok = emu_bus_read_slow(c->bus, a, size, out) == EMU_FAULT_NONE;
+#if EMU_HAVE_JIT
+    note(c, a, size, false, ok ? *out : 0u, ok);
+#endif
+    return ok;
+}
+
+static EMU_NOINLINE bool write_part(m68k_cpu_t *c, uint32_t a, uint32_t size,
+                                    uint32_t val)
+{
+    bool ok;
+
+#if EMU_HAVE_JIT
+    if (EMU_UNLIKELY(c->done.given != c->done.n) &&
+        done_before(c, a, size, true, &val, &ok)) {
+        return ok;
+    }
+#endif
+    ok = emu_bus_write_slow(c->bus, a, size, val) == EMU_FAULT_NONE;
+#if EMU_HAVE_JIT
+    note(c, a, size, true, val, ok);
+#endif
+    return ok;
+}
+
+static EMU_ALWAYS_INLINE bool read_to(m68k_cpu_t *c, uint32_t addr, uint32_t size,
+                                      uint32_t *out)
+{
+    addr &= M68K_ADDR_MASK;
+    return emu_bus_read_be_hit(c->bus, addr, size, out) ||
+           read_part(c, addr, size, out);
+}
+
+static EMU_ALWAYS_INLINE bool write_to(m68k_cpu_t *c, uint32_t addr, uint32_t size,
+                                       uint32_t val)
+{
+    addr &= M68K_ADDR_MASK;
+    return emu_bus_write_be_hit(c->bus, addr, size, val) ||
+           write_part(c, addr, size, val);
+}
+
 static EMU_NOINLINE bool read_words(m68k_cpu_t *c, uint32_t addr, uint32_t *out)
 {
     uint32_t hi;
     uint32_t lo;
 
-    if (emu_bus_read_be(c->bus, addr & M68K_ADDR_MASK, 2u, &hi) != EMU_FAULT_NONE ||
-        emu_bus_read_be(c->bus, (addr + 2u) & M68K_ADDR_MASK, 2u, &lo) !=
-            EMU_FAULT_NONE) {
+    if (!read_to(c, addr, 2u, &hi) || !read_to(c, addr + 2u, 2u, &lo)) {
         return false;
     }
     *out = (hi << 16) | lo;
@@ -144,10 +239,7 @@ static EMU_NOINLINE bool read_words(m68k_cpu_t *c, uint32_t addr, uint32_t *out)
 
 static EMU_NOINLINE bool write_words(m68k_cpu_t *c, uint32_t addr, uint32_t val)
 {
-    return emu_bus_write_be(c->bus, addr & M68K_ADDR_MASK, 2u, val >> 16) ==
-               EMU_FAULT_NONE &&
-           emu_bus_write_be(c->bus, (addr + 2u) & M68K_ADDR_MASK, 2u, val & 0xFFFFu) ==
-               EMU_FAULT_NONE;
+    return write_to(c, addr, 2u, val >> 16) && write_to(c, addr + 2u, 2u, val & 0xFFFFu);
 }
 
 bool m68k_bus_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t *out)
@@ -156,7 +248,7 @@ bool m68k_bus_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t *out)
         return emu_bus_read_be_hit(c->bus, addr & M68K_ADDR_MASK, 4u, out) ||
                read_words(c, addr, out);
     }
-    return emu_bus_read_be(c->bus, addr & M68K_ADDR_MASK, size, out) == EMU_FAULT_NONE;
+    return read_to(c, addr, size, out);
 }
 
 bool m68k_bus_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t val)
@@ -165,7 +257,7 @@ bool m68k_bus_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t val)
         return emu_bus_write_be_hit(c->bus, addr & M68K_ADDR_MASK, 4u, val) ||
                write_words(c, addr, val);
     }
-    return emu_bus_write_be(c->bus, addr & M68K_ADDR_MASK, size, val) == EMU_FAULT_NONE;
+    return write_to(c, addr, size, val);
 }
 
 /* ------------------------------------------------------------------ */
@@ -283,7 +375,10 @@ void m68k_group0(m68k_cpu_t *c, uint32_t vector, uint32_t addr, uint32_t access,
 void m68k_set_line(m68k_cpu_t *c, uint32_t level, bool on)
 {
     level &= 7u;
-    if (level == 7u && on && c->line[7] == 0u) {
+    if (c->line[level] == (uint8_t)on) {
+        return;
+    }
+    if (level == 7u && on) {
         c->nmi = 1u; /* the edge */
     }
     c->line[level] = (uint8_t)on;

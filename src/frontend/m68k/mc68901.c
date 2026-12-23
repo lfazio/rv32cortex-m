@@ -652,7 +652,30 @@ void mc68901_set_tai(mc68901_t *m, bool high)
 
 void mc68901_set_tbi(mc68901_t *m, bool high)
 {
+    if (m->t[TB].mode < 8u) { /* nothing looks at it */
+        m->tbi = high;
+        return;
+    }
     set_timer_input(m, TB, &m->tbi, high);
+}
+
+mc68901_edge_t mc68901_tbi_wants(const mc68901_t *m, uint32_t *nth)
+{
+    const uint32_t can = (uint32_t)m->ier & m->imr & ~(uint32_t)m->ipr;
+    const bool rise = (m->aer & 0x08u) != 0u;
+
+    *nth = 1u;
+    if (m->t[TB].mode < 8u) {
+        return MC68901_EDGE_NONE;
+    }
+    if (m->t[TB].mode > 8u || ((can >> MC68901_CH_I3) & 1u) != 0u) {
+        return MC68901_EDGE_EITHER; /* the prescaler's gate, or input 3's */
+    }
+    if (((can >> k_timer_channel[TB]) & 1u) == 0u) {
+        return MC68901_EDGE_NONE;
+    }
+    *nth = m->t[TB].count;
+    return rise ? MC68901_EDGE_RISE : MC68901_EDGE_FALL;
 }
 
 void mc68901_reset(mc68901_t *m)

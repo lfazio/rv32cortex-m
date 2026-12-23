@@ -14,9 +14,10 @@
  * variables between its routines: sixty-four bytes at a time, each store
  * to one of those would be a store into code.
  *
- * And an instruction written over again and again -- the loop's address --
- * is not translated at all: the block hands it to the interpreter, which
- * reads it as it is then, and nothing marks it (m68k_code_restless).
+ * And a word written over again and again -- a loop's address, a routine's
+ * operand -- is not made part of any block, and nothing marks it: a block
+ * reads an operand's as it is when it comes to it, and hands an instruction
+ * whose first word it is to the interpreter (m68k_code_restless).
  */
 #ifndef M68K_CODE_H
 #define M68K_CODE_H
@@ -64,7 +65,9 @@ struct m68k_cpu;
  * after a reset, a new image, or a change of what is mapped where. */
 void m68k_code_forget(struct m68k_cpu *c);
 
-/* Plain memory at `a` -- 24 bits, and all `size` bytes of it -- or NULL. */
+/* Plain memory at `a` -- 24 bits, and all `size` bytes of it -- or NULL.
+ * The supervisor's own is only while it is one that asks; its region says
+ * it has no memory. */
 uint8_t *m68k_code_plain(struct m68k_cpu *c, uint32_t a, uint32_t size,
                          bool store, const emu_region_t **region);
 
@@ -84,9 +87,9 @@ void m68k_code_mark(struct m68k_cpu *c, uint32_t lo, uint32_t hi);
 bool m68k_code_at(const struct m68k_cpu *c, uint32_t a, uint32_t size);
 /* The bytes were written, by anything but a block. */
 void m68k_code_wrote(struct m68k_cpu *c, uint32_t a, uint32_t size);
-/* Whether an instruction there has been written over too often to be worth
- * translating. */
-bool m68k_code_restless(uint32_t pc, uint32_t bytes);
+/* Which of the words there have been written over too often to be worth
+ * translating: a bit each, the first the lowest. */
+uint32_t m68k_code_restless(uint32_t pc, uint32_t words);
 
 #ifdef __cplusplus
 }

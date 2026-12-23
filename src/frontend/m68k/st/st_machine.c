@@ -81,6 +81,8 @@ static void happen(st_t *s, uint32_t event, uint64_t when)
     }
 }
 
+static void video_wait(st_t *s);
+
 void st_events(st_t *s)
 {
     for (;;) {
@@ -94,11 +96,39 @@ void st_events(st_t *s)
             }
         }
         if (when > st_now(s)) {
-            s->cpu->deadline = when;
-            return;
+            break;
         }
         s->at[event] = ST_NEVER;
         happen(s, event, when);
+    }
+
+    s->cpu->deadline = ST_NEVER;
+    for (uint32_t i = 0u; i < ST_EV_COUNT; i++) {
+        if (i != ST_EV_VIDEO && s->at[i] < s->cpu->deadline) {
+            s->cpu->deadline = s->at[i];
+        }
+    }
+    video_wait(s);
+}
+
+/* The video's part in the deadline, after something it depends on moved. */
+static void video_wait(st_t *s)
+{
+    m68k_cpu_t *const c = s->cpu;
+    const uint64_t due = st_video_due(s);
+
+    if (due < c->deadline) {
+        c->deadline = due;
+    }
+    c->held_level = LEVEL_HBL;
+    c->held_until = s->at[ST_EV_VIDEO];
+}
+
+/* Before anything is asked of the machine. */
+static void catch_up(st_t *s)
+{
+    if (s->at[ST_EV_VIDEO] <= st_now(s)) {
+        st_events(s);
     }
 }
 
@@ -132,6 +162,7 @@ static void mfp_moved(void *ctx)
         }
     }
     st_at(s, ST_EV_MFP, when);
+    video_wait(s); /* timer B may count its lines */
 }
 
 static void mfp_tx(void *ctx, uint8_t byte)
@@ -166,6 +197,7 @@ static uint32_t iack(void *ctx, uint32_t level)
 {
     st_t *const s = ctx;
 
+    catch_up(s);
     if (level == LEVEL_MFP) {
         return mc68901_iack(&s->mfp);
     }
@@ -351,6 +383,9 @@ static bool map_ram(st_t *s)
     (void)emu_bus_remove(s->bus, 8u);
     (void)emu_bus_remove(s->bus, PROTECTED);
     (void)emu_bus_remove(s->bus, s->ram_size);
+    s->cpu->super_host = s->ram + 8u;
+    s->cpu->super_base = 8u;
+    s->cpu->super_size = s->aliased ? 0u : PROTECTED - 8u;
     if (s->aliased) {
         return add_space(s, "ram-aliased", 8u, RAM_SPACE - 8u, &k_aliased);
     }
@@ -482,6 +517,7 @@ static emu_fault_t io_read(void *ctx, uint32_t off, uint32_t size,
 {
     st_t *const s = ctx;
 
+    catch_up(s);
     if (!supervisor(s) || !io_read_at(s, off, size, out)) {
         s->bus_errors++;
         return EMU_FAULT_LOAD;
@@ -493,10 +529,12 @@ static emu_fault_t io_write(void *ctx, uint32_t off, uint32_t size, uint32_t v)
 {
     st_t *const s = ctx;
 
+    catch_up(s);
     if (!supervisor(s) || !io_write_at(s, off, size, v)) {
         s->bus_errors++;
         return EMU_FAULT_STORE;
     }
+    video_wait(s);
     return EMU_FAULT_NONE;
 }
 
@@ -511,6 +549,7 @@ static void reset_devices(void *ctx)
 {
     st_t *const s = ctx;
 
+    catch_up(s);
     mc68901_reset(&s->mfp);
     mfp_moved(s);
     st_video_reset(s);
@@ -583,6 +622,7 @@ static bool st_add_devices(emu_cpu_t *cpu, emu_bus_t *bus, unsigned index)
     s->cpu = c;
     s->bus = bus;
     s->ram = NULL;
+    c->super_size = 0u;
     c->iack = iack;
     c->iack_ctx = s;
     c->reset_out = reset_devices;
