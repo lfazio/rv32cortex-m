@@ -325,9 +325,15 @@ static void both(const char *what, uint32_t n)
 
 /*
  * Once with its operands in memory, once in a device, once where some of
- * it is at the edge of one and some addresses are odd. The extension words
- * are such that an absolute address is somewhere too.
+ * it is at the edge of one and some addresses are odd, and once with
+ * counts that are 0 and displacements that go back. The extension words are
+ * such that an absolute address is somewhere too.
+ *
+ * SR is stored after it: a STOP writes over the flags, and without the
+ * store this test passed with those of every MULU and MOVEQ left out.
  */
+#define SR_AT (RAM + RAM_SIZE - 2u)
+
 typedef struct {
     const char *what;
     uint32_t a; /* A0 to A6 are this and `by` more each time */
@@ -360,24 +366,64 @@ static const round_t k_rounds[] = {
      DEV - 5u,
      0x03u,
      0xFFFFFFFEu,
-     {0x0002u, 0x7001u, 0x0007u, 0x5FFEu},
+     {0x0003u, 0x7001u, 0x0007u, 0x5FFEu},
+     false},
+    {"back",
+     RAM + 0x800u,
+     0x40u,
+     0u,
+     {0xFFC0u, 0xFFE0u, 0xFFC2u, 0xFFE2u},
      false},
 };
 
-static uint32_t every_word(const round_t *r, uint32_t *stopped, uint32_t *asked)
+/* What is the interpreter's, called from a block: of ROXL and ROXR the
+ * counts that are not 1, of a branch an odd displacement, of DBcc the one
+ * that never counts. */
+static const uint8_t k_steps[] = {
+    M68K_OP_ILLEGAL,      M68K_OP_LINE_A,       M68K_OP_LINE_F,
+    M68K_OP_MOVEP_TO_MEM, M68K_OP_MOVEP_TO_REG, M68K_OP_DIVU,
+    M68K_OP_DIVS,         M68K_OP_ABCD,         M68K_OP_SBCD,
+    M68K_OP_NBCD,         M68K_OP_ROXL,         M68K_OP_ROXR,
+    M68K_OP_BCC,          M68K_OP_BRA,          M68K_OP_BSR,
+    M68K_OP_DBCC,         M68K_OP_RTR,          M68K_OP_RTE,
+    M68K_OP_CHK,          M68K_OP_TRAP,         M68K_OP_TRAPV,
+    M68K_OP_MOVE_TO_CCR,  M68K_OP_MOVE_TO_SR,   M68K_OP_MOVE_FROM_SR,
+    M68K_OP_ANDI_CCR,     M68K_OP_ORI_CCR,      M68K_OP_EORI_CCR,
+    M68K_OP_ANDI_SR,      M68K_OP_ORI_SR,       M68K_OP_EORI_SR,
+    M68K_OP_STOP,         M68K_OP_RESET,
+};
+
+typedef struct {
+    uint32_t tried;
+    uint32_t stopped; /* where they could be compared  */
+    uint32_t asked; /* the device was                */
+    uint32_t given_up; /* by a block, with no exception to show for it */
+} seen_t;
+
+static seen_t every_word(const round_t *r)
 {
-    uint32_t tried = 0u;
+    seen_t n = {0};
     uint32_t wrong = 0u;
 
     machines();
     for (uint32_t w = 0u; w < 0x10000u; w++) {
-        put16(&g_code[w * SLOT], w);
-        for (uint32_t i = 0u; i < 4u; i++) {
-            put16(&g_code[w * SLOT + 2u + 2u * i], r->ext[i]);
+        uint8_t *const p = &g_code[w * SLOT];
+        m68k_insn_t d;
+
+        m68k_decode((uint16_t)w, &d);
+        put16(p, w);
+        for (uint32_t i = 1u; i < d.words; i++) {
+            put16(p + 2u * i, r->ext[i - 1u]);
         }
+        put16(p + 2u * d.words, 0x40F9u); /* movew %sr,SR_AT */
+        put16(p + 2u * d.words + 2u, SR_AT >> 16);
+        put16(p + 2u * d.words + 4u, SR_AT & 0xFFFFu);
+        put16(p + 2u * d.words + 6u, STOP);
+        put16(p + 2u * d.words + 8u, 0x2700u);
     }
     for (uint32_t w = 0u; w < 0x10000u; w++) {
         side_t *const at[2] = {&g_i, &g_j};
+        const uint64_t whole = m68k_ir_get_stats()->whole;
         m68k_insn_t d;
 
         m68k_decode((uint16_t)w, &d);
@@ -404,36 +450,117 @@ static uint32_t every_word(const round_t *r, uint32_t *stopped, uint32_t *asked)
         }
         (void)go(&g_i, 64u);
         (void)go(&g_j, 64u);
-        tried++;
-        *asked += (g_i.asked != 0u) ? 1u : 0u;
+        n.tried++;
+        n.asked += (g_i.asked != 0u) ? 1u : 0u;
+        if (m68k_ir_get_stats()->whole != whole && g_i.cpu.pc >= LOW_SIZE) {
+            n.given_up++;
+        }
         if (g_i.cpu.state != EMU_STATE_WFI || g_j.cpu.state != EMU_STATE_WFI) {
             continue; /* a branch to itself */
         }
-        ++*stopped;
+        n.stopped++;
         if (!same() && ++wrong <= 3u) {
             show(r->what, w);
         }
     }
     CHECK_EQ(wrong, 0u);
-    return tried;
+    return n;
 }
 
 static void test_every_word(void)
 {
     for (uint32_t i = 0u; i < sizeof(k_rounds) / sizeof(k_rounds[0]); i++) {
         const m68k_ir_stats_t before = *m68k_ir_get_stats();
-        uint32_t stopped = 0u;
-        uint32_t asked = 0u;
-        const uint32_t tried = every_word(&k_rounds[i], &stopped, &asked);
+        const seen_t n = every_word(&k_rounds[i]);
 
         /* there are 41,000 instructions, and most have a lowering */
-        CHECK(tried > 40000u);
-        CHECK(stopped > tried - 600u);
-        CHECK(m68k_ir_get_stats()->native - before.native > 100000u);
+        CHECK(n.tried > 40000u);
+        CHECK(n.stopped > n.tried - 600u);
+        CHECK(m68k_ir_get_stats()->native - before.native > 40000u);
         if (k_rounds[i].a >= DEV - 8u) {
-            CHECK(asked > 30000u);
+            CHECK(n.asked > 12000u);
             CHECK(m68k_ir_get_stats()->asked - before.asked > 15000u);
+            CHECK(n.given_up < 2000u);
+            continue;
         }
+        /* Whatever a block is not sure of is the interpreter's to do, and
+         * right: a mistake here may show in nothing but the time. What is
+         * written over is the stack, which a JMP had run as a program. */
+        CHECK_EQ(m68k_ir_get_stats()->asked - before.asked, 0u);
+        CHECK(n.given_up <= 4u);
+        for (uint32_t op = 0u; op < (uint32_t)M68K_OP_COUNT; op++) {
+            const uint32_t stepped =
+                m68k_ir_get_stats()->helper_by_op[op] - before.helper_by_op[op];
+
+            CHECK(stepped == 0u ||
+                  memchr(k_steps, (int)op, sizeof(k_steps)) != NULL);
+            CHECK(op != (uint32_t)M68K_OP_ROXL || stepped == 360u);
+            CHECK(op != (uint32_t)M68K_OP_BCC || stepped < 2000u);
+            CHECK(op != (uint32_t)M68K_OP_BSR || stepped < 200u);
+            CHECK(op != (uint32_t)M68K_OP_BRA || stepped < 200u);
+        }
+    }
+}
+
+/* A shift by a register: every count, and from the 32nd on what is left is
+ * not what the host's own shift leaves. */
+static void test_shift_counts(void)
+{
+    static const uint32_t k_val[] = {0x80000001u, 0x7FFF8000u, 0x55AAC37Fu,
+                                     0xFFFFFFFFu};
+
+    machines();
+    for (uint32_t how = 0u; how < 24u; how++) {
+        /* kind, left or right, and size: %d1,%d0 */
+        const uint16_t k[] = {
+            (uint16_t)(0xE220u | ((how & 3u) << 3) | ((how & 4u) << 6) |
+                       ((how >> 3) << 6)),
+            0x40F9u,
+            SR_AT >> 16,
+            SR_AT & 0xFFFFu,
+            STOP,
+            0x2700u,
+        };
+
+        rom_code(CODE + how * SLOT, k, 6u);
+        for (uint32_t i = 0u; i < 4u * 2u * 66u; i++) {
+            start(CODE + how * SLOT);
+            g_i.cpu.r[0] = g_j.cpu.r[0] = k_val[i & 3u];
+            g_i.cpu.r[1] = g_j.cpu.r[1] = 0xABCDEF00u + (i >> 3);
+            m68k_set_ccr(&g_i.cpu, ((i & 4u) != 0u) ? 0x1Fu : 0u);
+            m68k_set_ccr(&g_j.cpu, ((i & 4u) != 0u) ? 0x1Fu : 0u);
+            (void)go(&g_i, 10u);
+            (void)go(&g_j, 10u);
+            CHECK(same());
+            if (!same()) {
+                show("a shift", (how << 8) | (i >> 3));
+                return;
+            }
+        }
+    }
+}
+
+/* A return to an odd address, which is what was on the stack. */
+static void test_odd_return(void)
+{
+    static const uint16_t k[] = {
+        0x5281u, /* addql #1,%d1 */
+        0x4E75u, /* rts          */
+    };
+
+    machines();
+    rom_code(CODE, k, 2u);
+    for (uint32_t odd = 0u; odd < 2u; odd++) {
+        start(CODE);
+        for (uint32_t i = 0u; i < 2u; i++) {
+            side_t *const s = (i == 0u) ? &g_i : &g_j;
+
+            put16(&s->ram[SSP - RAM], CODE >> 16);
+            put16(&s->ram[SSP - RAM + 2u], 0x100u + odd);
+        }
+        both("a return", 10u);
+        CHECK_EQ(g_j.cpu.pc, (odd != 0u) ? HANDLER(M68K_VEC_ADDRESS_ERROR) + 4u
+                                         : CODE + 0x104u);
     }
 }
 
@@ -465,6 +592,27 @@ static void test_device_interrupts(void)
     CHECK_EQ(g_j.cpu.r[1], g_i.cpu.r[1]);
 }
 
+/* What a block gave the interpreter is given once: the next instruction
+ * that writes the same register writes it. */
+static void test_device_told_twice(void)
+{
+    static const uint16_t k[] = {
+        0x2080u, /* movel %d0,%a0@: the deadline moved, so stopped */
+        0x4250u, /* clrw %a0@: the interpreter's own: it reads too */
+        0x30BCu, 0x0000u, /* movew #0,%a0@                                  */
+        0x0188u, 0x0000u, /* movepw %d0,%a0@(0): so is this                 */
+        STOP,    0x2700u,
+    };
+
+    machines();
+    rom_code(CODE, k, 8u);
+    start(CODE);
+    g_i.cpu.r[0] = g_j.cpu.r[0] = 0u;
+    g_i.cpu.r[8] = g_j.cpu.r[8] = DEV + DEV_SOON;
+    both("a register written again", 100u);
+    CHECK_EQ(g_j.asked, 7u);
+}
+
 /* A long word half in RAM and half in the device, and then a store that is
  * refused: the interpreter does the instruction again, but for the device's
  * half -- though RAM's, which the bus had to look for the first time, it
@@ -473,7 +621,8 @@ static void test_device_half(void)
 {
     static const uint16_t k[] = {
         0x2298u, /* movel %a0@+,%a1@ */
-        STOP, 0x2700u,
+        STOP,
+        0x2700u,
     };
 
     machines();
@@ -575,6 +724,12 @@ static void test_operand_rewritten(void)
         {"addw n.w,%d0", 2u, {0xD078u, 0x2800u}, 1u, false},
         {"movew %a2@(n),%d0", 2u, {0x302Au, 0x0010u}, 1u, false},
         {"movew #7,%a1@(n)", 3u, {0x337Cu, 0x0007u, 0x0010u}, 2u, false},
+        {"movew #n,%a1@(16)", 3u, {0x337Cu, 0x0007u, 0x0010u}, 1u, false},
+        {"movel n.l,%a1@(16)",
+         4u,
+         {0x2379u, 0x0000u, 0x2800u, 0x0010u},
+         2u,
+         false},
         {"leal n.l,%a3", 3u, {0x47F9u, 0x0000u, 0x2800u}, 2u, false},
         {"movew %a2@(n,%d1:w),%d0", 2u, {0x3032u, 0x1010u}, 1u, true},
         {"moveml n,%a1@", 2u, {0x48D1u, 0x0001u}, 1u, true},
@@ -634,6 +789,80 @@ static void test_writes_ahead(void)
         both("an instruction written ahead", 1000u);
         CHECK_EQ(g_j.cpu.r[2], 0x01234567u * 5u + 8u);
     }
+}
+
+/* The same by the instructions a block hands to the interpreter, which find
+ * their block written over when it comes back. */
+static void test_step_writes_ahead(void)
+{
+    static const struct {
+        const char *what;
+        uint16_t w[2];
+        uint32_t n;
+    } k[] = {
+        /* what is there is 0x5281, addql #1,%d1; decimal 5281 plus 01.. */
+        {"movepw %d0,%a0@(0)", {0x0188u, 0x0000u}, 2u},
+        {"nbcd %a0@", {0x4810u, 0x4E71u}, 1u},
+        {"sbcd %a1@-,%a0@-", {0x8109u, 0x4E71u}, 1u},
+        {"abcd %a1@-,%a0@-", {0xC109u, 0x4E71u}, 1u},
+        {"roxlw %a0@", {0xE5D0u, 0x4E71u}, 1u},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        for (uint32_t byte = 0u; byte < 8u; byte++) {
+            const uint32_t at = RAM + 0x1000u;
+            uint16_t w[10];
+
+            for (uint32_t j = 0u; j < 8u; j++) {
+                w[j] = 0x5281u; /* addql #1,%d1 */
+            }
+            w[0] = k[i].w[0];
+            if (k[i].n == 2u) {
+                w[1] = k[i].w[1];
+            }
+            w[8] = STOP;
+            w[9] = 0x2700u;
+            machines();
+            start(at);
+            ram_code(at, w, 10u);
+            /* only an ADDQ's register and its size, if that */
+            g_i.cpu.r[0] = g_j.cpu.r[0] = 0x5282u;
+            g_i.cpu.r[8] = g_j.cpu.r[8] = at + 4u + byte;
+            g_i.cpu.r[9] = g_j.cpu.r[9] = RAM + 0x2001u;
+            (void)go(&g_i, 100u);
+            (void)go(&g_j, 100u);
+            CHECK(same());
+            if (!same()) {
+                show(k[i].what, byte);
+            }
+        }
+    }
+}
+
+/* An instruction whose operand moves on, and then its first word: what is
+ * read as it is does not keep the word before it from being noticed. */
+static void test_opcode_by_an_operand(void)
+{
+    const uint32_t at = RAM + 0x1800u;
+    static const uint16_t k[] = {
+        0x0640u, 0x0001u, /* addiw #1,%d0       */
+        0x5278u, 0x3802u, /* addqw #1,the 1     */
+        0x51CFu, 0xFFF6u, /* dbf %d7,k          */
+        0x31FCu, 0x0440u, 0x3800u, /* movew #subiw's,k   */
+        0x7E03u, /* moveq #3,%d7       */
+        0x51CEu, 0xFFEAu, /* dbf %d6,k          */
+        STOP,    0x2700u,
+    };
+
+    machines();
+    start(at);
+    ram_code(at, k, 14u);
+    g_i.cpu.r[0] = g_j.cpu.r[0] = 0u;
+    g_i.cpu.r[7] = g_j.cpu.r[7] = 99u;
+    g_i.cpu.r[6] = g_j.cpu.r[6] = 2u;
+    both("an opcode beside an operand", 5000u);
+    /* 1 to 100 added, and 101 to 108 taken away */
+    CHECK_EQ(g_j.cpu.r[0], 5050u - 836u);
 }
 
 /* A long word stored across the end of a page, into one that has code in
@@ -817,12 +1046,17 @@ void test_m68k_jit(void)
      * test_jit, whose buffer this then is, it fills up again and again. */
     emu_jit_set_hot_threshold(1u);
     test_every_word();
+    test_shift_counts();
+    test_odd_return();
     test_device_interrupts();
+    test_device_told_twice();
     test_device_half();
     test_device_polled();
     test_supervisors_memory();
     test_operand_rewritten();
     test_writes_ahead();
+    test_step_writes_ahead();
+    test_opcode_by_an_operand();
     test_page_edge();
     test_every_deadline();
     test_deadline_moved();

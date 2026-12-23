@@ -610,6 +610,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         put32(&g_code[i], (STOP_WORD << 16) | 0x2700u);
     }
     memcpy(g_code, data, g_len);
+    /* movew %sr,-(%sp) and then the STOP, which has flags of its own */
+    put16(&g_code[g_len], 0x40E7u);
+    put32(&g_code[g_len + 2u], (STOP_WORD << 16) | 0x2700u);
     handlers();
 
     build(&g_interp);
