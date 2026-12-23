@@ -1951,6 +1951,41 @@ static void test_no_disk(void)
     CHECK_EQ(reg(0u) & 0x04u, 0u);
 }
 
+/* A disk of one side, forty tracks: its other side is not the next track,
+ * and the head goes past its last. */
+static void test_one_side(void)
+{
+    drive(false);
+    g_disk[0][0x1A] = 1u;
+    g_io.floppy[0].size = 40u * 9u * 512u;
+    fresh(NULL);
+    wb(0xFF8800u, 14u);
+    wb(0xFF8802u, 0x05u);
+    (void)command(0x03u);
+    set(3u, 39u);
+    (void)command(0x13u);
+    dma(0x10000u, 1u, false);
+    set(2u, 1u);
+    (void)command_dma(0x80u, false);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0u);
+    CHECK_EQ(memcmp(&g_ram[0x10000u], &g_disk[0][39u * 9u * 512u], 512u), 0);
+
+    wb(0xFF8802u, 0x04u); /* side 1 */
+    set(3u, 7u);
+    (void)command(0x13u);
+    dma(0x10000u, 1u, false);
+    set(2u, 1u);
+    (void)command_dma(0x80u, false);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0x10u);
+    CHECK_EQ(dma_address(), 0x10000u);
+
+    wb(0xFF8802u, 0x05u); /* no track 40: not an ID on it */
+    set(3u, 40u);
+    (void)command(0x13u);
+    (void)command_dma(0xC0u, false);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0x10u);
+}
+
 /* ------------------------------------------------------------------ */
 /* When it comes by                                                    */
 /* ------------------------------------------------------------------ */
@@ -2477,8 +2512,9 @@ static void test_dma(void)
     UNTIL(done());
     CHECK_EQ(rd(FDC, 2u) & 0x7Fu, 0u);
     CHECK_EQ(g_disk[0][2u * 512u + 255u], 0xA2u);
-    CHECK_EQ(g_disk[0][2u * 512u + 256u], 0xFFu);
-    CHECK_EQ(g_disk[0][2u * 512u + 511u], 0xFFu);
+    for (uint32_t i = 256u; i < 512u; i++) {
+        CHECK_EQ(g_disk[0][2u * 512u + i], 0xFFu);
+    }
 
     /* An ID off track 0, and its track in the sector register. */
     drive(false);
@@ -3717,6 +3753,7 @@ void test_atarist(void)
     test_force_interrupt();
     test_geometry();
     test_no_disk();
+    test_one_side();
     test_when();
     test_track_layout();
     test_format();
