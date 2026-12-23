@@ -20,14 +20,12 @@
  * the store that hits for the other's sake costs a translation, not a
  * wrong answer.
  */
-#ifndef M68K_CODE_LINE_SHIFT
-#if defined(EMU_HOST_JIT_X86_64)
+#if M68K_DTLB
 #define M68K_CODE_LINE_SHIFT 1u
 #define M68K_CODE_SPAN_SHIFT 24u
 #else
 #define M68K_CODE_LINE_SHIFT 4u
 #define M68K_CODE_SPAN_SHIFT 18u
-#endif
 #endif
 
 #define PAGE_SHIFT EMU_DTLB_PAGE_SHIFT

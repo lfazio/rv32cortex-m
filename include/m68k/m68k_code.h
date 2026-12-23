@@ -34,14 +34,13 @@ extern "C" {
 /*
  * Whether blocks may reach memory through a table of pages. A board has
  * its RAM in one window and no room for the table: once there is code in
- * that RAM, every store there is the helper's.
+ * that RAM, every store there is the helper's. -DM68K_BOARD_CODE=1 is
+ * that on a host, for the tests (build-matrix.sh, host-m68k-board).
  */
-#ifndef M68K_DTLB
-#if defined(EMU_HOST_JIT_X86_64)
+#if defined(EMU_HOST_JIT_X86_64) && !defined(M68K_BOARD_CODE)
 #define M68K_DTLB 1
 #else
 #define M68K_DTLB 0
-#endif
 #endif
 
 #define M68K_DTLB_ENTRIES 256u

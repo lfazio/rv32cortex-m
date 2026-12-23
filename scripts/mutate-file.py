@@ -5,7 +5,7 @@ no unit test and no guest notices.
 
     scripts/mutate-file.py BUILD FILE [--lines A-B] [--guest IMAGE.elf]...
                            [--every N] [--jobs J] [--log OUT]
-                           [--test test_NAME]
+                           [--test test_NAME] [--again LOG]
 
 unit-mutant.sh asks about one line somebody chose; this asks about all of
 them. Each mutant is one change to one line of FILE -- an operator for its
@@ -21,6 +21,9 @@ frontend, or each link costs seconds:
     cmake -S . -B build/mut -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF -DEMU_JIT=OFF
           -DEMU_GUEST_ARCH_RV32=OFF ...
+
+--again tries only what an earlier run's --log says survived, for after the
+tests that were written because of it; FILE has to be as it was then.
 
 Prints each survivor with its line. A survivor is a hole in the tests or a
 line that does nothing (CLAUDE.md): read it before writing the test.
@@ -82,6 +85,10 @@ def mutants(lines, lo, hi):
             yield n, re.match(r"\s*", line)[0] + ";", "call removed"
 
 
+def entry(n, new, what):
+    return "%d: %-22s %s" % (n, what, new.strip())
+
+
 def flags_of(build, target, src):
     """How BUILD compiles SRC: from the Makefile generator's flags.make."""
     d = os.path.join(build, "CMakeFiles", target + ".dir")
@@ -122,12 +129,19 @@ def main():
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 4))
     ap.add_argument("--log")
     ap.add_argument("--test", help="only this one of emu-unit's: test_NAME")
+    ap.add_argument("--again", help="only what this log has")
     a = ap.parse_args()
     lo, hi = (int(x) for x in a.lines.split("-"))
 
     with open(a.file, encoding="utf-8") as f:
         lines = f.read().split("\n")
     todo = list(mutants(lines, lo, hi))[::a.every]
+    if a.again:
+        with open(a.again, encoding="utf-8") as f:
+            was = set(f.read().split("\n")) - {""}
+        todo = [m for m in todo if entry(*m) in was]
+        if len({entry(*m) for m in todo}) != len(was):
+            sys.exit("mutate-file: %s is not of this file as it is" % a.again)
     cc = flags_of(a.build, "emucore", a.file)
     unit = link_of(a.build, "tests/unit", "emu-unit")
     host = link_of(a.build, "src/platform/host", "emu-host")
@@ -188,7 +202,7 @@ def main():
             k = (why or "survived").split()[0]
             count[k] = count.get(k, 0) + 1
             if why is None:
-                s = "%d: %-22s %s" % (n, what, new.strip())
+                s = entry(n, new, what)
                 print(s, flush=True)
                 if log:
                     log.write(s + "\n")

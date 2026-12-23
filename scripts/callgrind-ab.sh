@@ -72,7 +72,11 @@ ppc-whet-jit|--jit ppc-whetstone.elf
 ppc-spebench-jit|--jit ppc-spebench.elf
 ppc-spedsp-jit|--jit ppc-spedsp.elf
 g4-cm-interp|--frontend g4mh --load 0x80000000 g4mh-coremark.bin
-g4-cm-jit|--frontend g4mh --load 0x80000000 --jit g4mh-coremark.bin'
+g4-cm-jit|--frontend g4mh --load 0x80000000 --jit g4mh-coremark.bin
+m68k-cm-interp|m68k-coremark.elf
+m68k-cm-jit|--jit m68k-coremark.elf
+m68k-crypto-interp|m68k-crypto.elf
+m68k-crypto-jit|--jit m68k-crypto.elf'
 
 total() { # PREFIX RUNNER ARGS...: host instructions of one run
     p=$1 b=$2

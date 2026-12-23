@@ -44,6 +44,9 @@
 #define DEV_REGS 0x100u
 #define DEV_LINE 0x80u /* a write here raises a level */
 #define DEV_SOON 0x90u /* ... or brings the deadline this much nearer */
+#define DEV_COPY 0xA0u /* ... or writes itself into RAM, at COPY_AT */
+#define DEV_MAP 0xB0u /* ... or puts other memory at address 0 */
+#define COPY_AT (RAM + 0x1802u)
 #define OWN 0x7000u
 #define OWN_SIZE 0x800u
 #define CODE 0x100000u
@@ -70,8 +73,15 @@ typedef struct {
 static side_t g_i = {.by = &m68k_backend_interp};
 static side_t g_j = {.by = &m68k_backend_jit};
 static uint8_t g_low[LOW_SIZE];
+static uint8_t g_low_other[LOW_SIZE];
 static uint8_t g_code[CODE_SIZE];
 static uint8_t g_init[RAM_SIZE];
+
+static void put16(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
 
 static uint32_t mix(uint32_t h, uint32_t v)
 {
@@ -111,6 +121,14 @@ static emu_fault_t dev_write(void *ctx, uint32_t off, uint32_t size,
     }
     if (f == EMU_FAULT_NONE && (off & ~1u) == DEV_SOON) {
         s->cpu.deadline = s->cpu.cycles + (val & 0xFFu);
+    }
+    if (f == EMU_FAULT_NONE && off == DEV_COPY) {
+        put16(&s->ram[COPY_AT - RAM], val);
+        m68k_code_wrote(&s->cpu, COPY_AT, 2u);
+    }
+    if (f == EMU_FAULT_NONE && off == DEV_MAP) {
+        emu_bus_remove(&s->bus, 0u);
+        CHECK(emu_bus_add_rom(&s->bus, "other", 0u, g_low_other, LOW_SIZE));
     }
     return f;
 }
@@ -153,12 +171,6 @@ static uint32_t iack(void *ctx, uint32_t level)
     s->irqs++;
     m68k_set_line(&s->cpu, level, false);
     return M68K_VEC_AUTO + level;
-}
-
-static void put16(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t)(v >> 8);
-    p[1] = (uint8_t)v;
 }
 
 static uint32_t get(const side_t *s, uint32_t at, uint32_t size)
@@ -310,8 +322,9 @@ static void show(const char *what, uint32_t n)
 /* Run both to a stop, `n` units at most, and hold them to each other. */
 static void both(const char *what, uint32_t n)
 {
-    (void)go(&g_i, n);
-    (void)go(&g_j, n);
+    const uint32_t units = go(&g_i, n);
+
+    CHECK_EQ(go(&g_j, n), units);
     CHECK_EQ(g_i.cpu.state, EMU_STATE_WFI); /* or it is no comparison */
     CHECK(same());
     if (!same()) {
@@ -400,6 +413,22 @@ typedef struct {
     uint32_t given_up; /* by a block, with no exception to show for it */
 } seen_t;
 
+/* An instruction in its own slot of the ROM, then the store and a STOP. */
+static void place(uint32_t w, const m68k_insn_t *d, const uint16_t ext[4])
+{
+    uint8_t *const p = &g_code[w * SLOT];
+
+    put16(p, w);
+    for (uint32_t i = 1u; i < d->words; i++) {
+        put16(p + 2u * i, ext[i - 1u]);
+    }
+    put16(p + 2u * d->words, 0x40F9u); /* movew %sr,SR_AT */
+    put16(p + 2u * d->words + 2u, SR_AT >> 16);
+    put16(p + 2u * d->words + 4u, SR_AT & 0xFFFFu);
+    put16(p + 2u * d->words + 6u, STOP);
+    put16(p + 2u * d->words + 8u, 0x2700u);
+}
+
 static seen_t every_word(const round_t *r)
 {
     seen_t n = {0};
@@ -407,19 +436,10 @@ static seen_t every_word(const round_t *r)
 
     machines();
     for (uint32_t w = 0u; w < 0x10000u; w++) {
-        uint8_t *const p = &g_code[w * SLOT];
         m68k_insn_t d;
 
         m68k_decode((uint16_t)w, &d);
-        put16(p, w);
-        for (uint32_t i = 1u; i < d.words; i++) {
-            put16(p + 2u * i, r->ext[i - 1u]);
-        }
-        put16(p + 2u * d.words, 0x40F9u); /* movew %sr,SR_AT */
-        put16(p + 2u * d.words + 2u, SR_AT >> 16);
-        put16(p + 2u * d.words + 4u, SR_AT & 0xFFFFu);
-        put16(p + 2u * d.words + 6u, STOP);
-        put16(p + 2u * d.words + 8u, 0x2700u);
+        place(w, &d, r->ext);
     }
     for (uint32_t w = 0u; w < 0x10000u; w++) {
         side_t *const at[2] = {&g_i, &g_j};
@@ -502,6 +522,103 @@ static void test_every_word(void)
     }
 }
 
+/*
+ * And the ones that work on a register, on memory or on both, given what
+ * their results turn on: every pair of these, with X and without. Above,
+ * the registers are small, for being counts and indices too, and X is a
+ * bit of the word: it was never set in an ADDX.
+ */
+static void test_values(void)
+{
+    static const uint32_t k_val[] = {
+        0x00000000u, 0x00000001u, 0x0000007Fu, 0x12340080u, 0x000000FFu,
+        0x43217FFFu, 0x00008000u, 0x7FFFFFFFu, 0x80000000u, 0xFFFFFFFFu,
+    };
+    static const uint16_t k_ext[4] = {0x8080u, 0x00FFu, 0x8080u, 0x00FFu};
+    static const uint8_t k_goes[] = {
+        M68K_OP_BCC,  M68K_OP_BRA,     M68K_OP_BSR,    M68K_OP_DBCC,
+        M68K_OP_JMP,  M68K_OP_JSR,     M68K_OP_RTS,    M68K_OP_RTR,
+        M68K_OP_RTE,  M68K_OP_TRAP,    M68K_OP_STOP,   M68K_OP_RESET,
+        M68K_OP_LINK, M68K_OP_ILLEGAL, M68K_OP_LINE_A, M68K_OP_LINE_F,
+    };
+    const uint32_t a0 = RAM + 0x800u;
+    const uint32_t a1 = RAM + 0x900u;
+    uint32_t words = 0u;
+    uint32_t wrong = 0u;
+
+    machines();
+    for (uint32_t w = 0u; w < 0x10000u; w++) {
+        const uint32_t line = w >> 12;
+        const uint32_t mode = (w >> 3) & 7u;
+        m68k_insn_t d;
+
+        m68k_decode((uint16_t)w, &d);
+        /* one register each, but where those bits are the operation; and
+         * the line of shifts has theirs where the mode is */
+        if ((w & 7u) != 0u || (mode > 4u && line != 0xEu) ||
+            (line != 0u && line != 4u && ((w >> 9) & 7u) != 1u) ||
+            memchr(k_goes, d.op, sizeof(k_goes)) != NULL) {
+            continue;
+        }
+        words++;
+        place(w, &d, k_ext);
+        for (uint32_t i = 0u; i < 200u; i++) {
+            const uint32_t x = k_val[i % 10u];
+            const uint32_t y = k_val[i / 10u % 10u];
+
+            start(CODE + w * SLOT);
+            for (uint32_t k = 0u; k < 2u; k++) {
+                side_t *const s = (k == 0u) ? &g_i : &g_j;
+
+                /* on both sides of the address: one form counts down */
+                for (uint32_t j = 0u; j < 2u; j++) {
+                    put16(&s->ram[a0 - RAM - 4u + 4u * j], x >> 16);
+                    put16(&s->ram[a0 - RAM - 2u + 4u * j], x);
+                    put16(&s->ram[a1 - RAM - 4u + 4u * j], y >> 16);
+                    put16(&s->ram[a1 - RAM - 2u + 4u * j], y);
+                }
+                s->cpu.r[0] = x;
+                s->cpu.r[1] = y;
+                s->cpu.r[8] = a0;
+                s->cpu.r[9] = a1;
+                m68k_set_ccr(&s->cpu, (i >= 100u) ? 0x1Fu : 0u);
+                (void)go(s, 10u);
+            }
+            if (!same() && ++wrong <= 3u) {
+                show("values", w);
+                printf("    of %08x and %08x\n", (unsigned)x, (unsigned)y);
+            }
+        }
+    }
+    CHECK_EQ(wrong, 0u);
+    CHECK(words > 500u);
+}
+
+/* An index is a register or its low half with a sign, and a displacement
+ * that is odd is one bit away from the bit that says which. */
+static void test_index(void)
+{
+    static const uint16_t k[] = {
+        0x43F0u, 0x1003u, /* leal %a0@(3,%d1:w),%a1  */
+        0x45F0u, 0x1803u, /* leal %a0@(3,%d1:l),%a2  */
+        0x47F0u, 0xC0FDu, /* leal %a0@(-3,%a4:w),%a3 */
+        0x4BF0u, 0xC8FDu, /* leal %a0@(-3,%a4:l),%a5 */
+        STOP,    0x2700u,
+    };
+
+    machines();
+    rom_code(CODE, k, 10u);
+    start(CODE);
+    g_i.cpu.r[8] = g_j.cpu.r[8] = 0x2000u;
+    g_i.cpu.r[1] = g_j.cpu.r[1] = 0x0012FFF0u;
+    g_i.cpu.r[12] = g_j.cpu.r[12] = 0x00348000u;
+    both("an index", 100u);
+    CHECK_EQ(g_j.cpu.r[9], 0x1FF3u);
+    CHECK_EQ(g_j.cpu.r[10], 0x131FF3u);
+    CHECK_EQ(g_j.cpu.r[11], 0xFFFF9FFDu);
+    CHECK_EQ(g_j.cpu.r[13], 0x349FFDu);
+}
+
 /* A shift by a register: every count, and from the 32nd on what is left is
  * not what the host's own shift leaves. */
 static void test_shift_counts(void)
@@ -562,6 +679,34 @@ static void test_odd_return(void)
         CHECK_EQ(g_j.cpu.pc, (odd != 0u) ? HANDLER(M68K_VEC_ADDRESS_ERROR) + 4u
                                          : CODE + 0x104u);
     }
+}
+
+/* A pc past the bus's 24 bits is the same code by another name, and a
+ * store to it would not find a block of that name. */
+static void test_long_pc(void)
+{
+    static const uint16_t k[] = {0x5281u, 0x5281u, STOP, 0x2700u};
+
+    machines();
+    rom_code(CODE, k, 4u);
+    start(0xAB000000u + CODE);
+    both("a pc with something above", 10u);
+    CHECK_EQ(g_j.cpu.r[1], 0x01234567u * 3u + 2u);
+}
+
+/* An instruction whose second word is past the end of its memory: here
+ * that is the device's, and so the interpreter's to ask for. */
+static void test_end_of_memory(void)
+{
+    static const uint16_t k[] = {0x5281u, 0x303Cu /* movew #.,%d0 */};
+
+    machines();
+    start(RAM + RAM_SIZE - 4u);
+    ram_code(RAM + RAM_SIZE - 4u, k, 2u);
+    g_i.refuses = g_j.refuses = true;
+    both("an instruction half in memory", 10u);
+    g_i.refuses = g_j.refuses = false;
+    CHECK_EQ(g_j.cpu.pc, HANDLER(M68K_VEC_BUS_ERROR) + 4u);
 }
 
 /* ------------------------------------------------------------------ */
@@ -635,6 +780,56 @@ static void test_device_half(void)
     CHECK_EQ(g_j.cpu.pc, HANDLER(M68K_VEC_BUS_ERROR) + 4u);
 }
 
+/* A device that writes over the block that asked it, as a disk's does. */
+static void test_device_writes_code(void)
+{
+    static const uint16_t k[] = {
+        0x3080u, /* movew %d0,%a0@: COPY_AT is the next */
+        0x5281u, /* addql #1,%d1                        */
+        0x5281u, 0xC142u, /* exg %d0,%d2                         */
+        0x51CFu, 0xFFF6u, /* dbf %d7,k                           */
+        STOP,    0x2700u,
+    };
+
+    machines();
+    start(COPY_AT - 2u);
+    ram_code(COPY_AT - 2u, k, 8u);
+    g_i.cpu.r[8] = g_j.cpu.r[8] = DEV + DEV_COPY;
+    g_i.cpu.r[0] = g_j.cpu.r[0] = 0x5483u; /* addql #2,%d3 */
+    g_i.cpu.r[2] = g_j.cpu.r[2] = 0x5881u; /* addql #4,%d1 */
+    g_i.cpu.r[7] = g_j.cpu.r[7] = 9u;
+    both("a device writing the next instruction", 1000u);
+    CHECK_EQ(g_j.cpu.r[1], 0x01234567u * 3u + 10u + 5u * 4u);
+    CHECK_EQ(g_j.cpu.r[3], 0x01234567u * 7u + 5u * 2u);
+}
+
+/* A device that changes what is mapped where: seen by the block's next
+ * instruction, though the one before it was in that page. */
+static void test_device_maps(void)
+{
+    static const uint16_t k[] = {
+        0x2210u, /* movel %a0@,%d1 */
+        0x2410u, /* movel %a0@,%d2 */
+        0x3280u, /* movew %d0,%a1@ */
+        0xD290u, /* addl %a0@,%d1  */
+        0xD490u, /* addl %a0@,%d2  */
+        STOP,    0x2700u,
+    };
+
+    machines();
+    memcpy(g_low_other, g_low, LOW_SIZE);
+    put16(&g_low[0x200u], 0x1111u);
+    put16(&g_low_other[0x200u], 0x2222u);
+    /* in RAM: only then is the page in the table */
+    start(RAM + 0x1800u);
+    ram_code(RAM + 0x1800u, k, 7u);
+    g_i.cpu.r[8] = g_j.cpu.r[8] = 0x200u;
+    g_i.cpu.r[9] = g_j.cpu.r[9] = DEV + DEV_MAP;
+    both("other memory in the same place", 100u);
+    CHECK_EQ(g_j.cpu.r[1] >> 16, 0x3333u);
+    CHECK_EQ(g_j.cpu.r[2] >> 16, 0x3333u);
+}
+
 /* A register read in a loop leaves neither the block nor the chain. */
 static void test_device_polled(void)
 {
@@ -691,6 +886,10 @@ static void test_supervisors_memory(void)
                  (user != 0u) ? HANDLER(M68K_VEC_BUS_ERROR) + 4u : CODE + 14u);
         CHECK_EQ(m68k_ir_get_stats()->whole - whole, user);
     }
+    start(CODE); /* half of it past the end: nothing is there */
+    g_i.cpu.r[8] = g_j.cpu.r[8] = OWN + OWN_SIZE - 2u;
+    both("the end of the supervisor's memory", 1000u);
+    CHECK_EQ(g_j.cpu.pc, HANDLER(M68K_VEC_BUS_ERROR) + 4u);
 }
 
 /* ------------------------------------------------------------------ */
@@ -748,6 +947,7 @@ static void test_operand_rewritten(void)
             STOP,    0x2700u,
         };
         uint64_t steps;
+        uint64_t whole;
 
         machines();
         start(at);
@@ -757,11 +957,20 @@ static void test_operand_rewritten(void)
         g_i.cpu.r[1] = g_j.cpu.r[1] = 4u;
         g_i.cpu.r[9] = g_j.cpu.r[9] = RAM + 0x3000u;
         steps = m68k_ir_get_stats()->steps;
+        whole = m68k_ir_get_stats()->whole;
         both(k[i].what, 5000u);
         CHECK_EQ(get(&g_j, moved, 2u), (k[i].w[k[i].word] + 200u) & 0xFFFFu);
         steps = m68k_ir_get_stats()->steps - steps;
-        /* one for the STOP */
+        /* a store into a translation, each time there still is one */
+        whole = m68k_ir_get_stats()->whole - whole;
+        CHECK_EQ(whole, 4u);
+#if M68K_DTLB
+        /* One for the STOP. As a board marks code the first word is in the
+         * operand's line, and all of these are the interpreter's. */
         CHECK(k[i].steps ? steps > 60u : steps < 8u);
+#else
+        CHECK(steps > 60u);
+#endif
     }
 }
 
@@ -839,62 +1048,93 @@ static void test_step_writes_ahead(void)
     }
 }
 
-/* An instruction whose operand moves on, and then its first word: what is
- * read as it is does not keep the word before it from being noticed. */
+/* A routine one of whose operands moves on, and then its first word does:
+ * the operand is read as it is and not marked, and the word before it is.
+ * It is run once between the last of the one and the first of the other,
+ * so that there is a translation to be left behind. */
 static void test_opcode_by_an_operand(void)
 {
     const uint32_t at = RAM + 0x1800u;
+    static const uint16_t f[] = {
+        0x0640u,
+        0x0001u, /* addiw #1,%d0 */
+        0x4E75u, /* rts          */
+    };
     static const uint16_t k[] = {
-        0x0640u, 0x0001u, /* addiw #1,%d0       */
-        0x5278u, 0x3802u, /* addqw #1,the 1     */
-        0x51CFu, 0xFFF6u, /* dbf %d7,k          */
-        0x31FCu, 0x0440u, 0x3800u, /* movew #subiw's,k   */
-        0x7E03u, /* moveq #3,%d7       */
-        0x51CEu, 0xFFEAu, /* dbf %d6,k          */
+        0x4E90u, /* jsr %a0@              */
+        0x5268u, 0x0002u, /* addqw #1,%a0@(2)      */
+        0x51CFu, 0xFFF8u, /* dbf %d7,k             */
+        0x4E90u, /* jsr %a0@              */
+        0x30BCu, 0x0440u, /* movew #subiw's,%a0@   */
+        0x4E90u, /* jsr %a0@              */
         STOP,    0x2700u,
     };
 
     machines();
-    start(at);
-    ram_code(at, k, 14u);
+    rom_code(CODE, k, 11u);
+    start(CODE);
+    ram_code(at, f, 3u);
     g_i.cpu.r[0] = g_j.cpu.r[0] = 0u;
-    g_i.cpu.r[7] = g_j.cpu.r[7] = 99u;
-    g_i.cpu.r[6] = g_j.cpu.r[6] = 2u;
+    g_i.cpu.r[8] = g_j.cpu.r[8] = at;
+    g_i.cpu.r[7] = g_j.cpu.r[7] = 9u;
     both("an opcode beside an operand", 5000u);
-    /* 1 to 100 added, and 101 to 108 taken away */
-    CHECK_EQ(g_j.cpu.r[0], 5050u - 836u);
+    /* 1 to 10, then 11 and less 11 */
+    CHECK_EQ(g_j.cpu.r[0], 55u);
 }
 
-/* A long word stored across the end of a page, into one that has code in
- * its first word: found, though the store began where there is none. */
-static void test_page_edge(void)
+/*
+ * A page written before there is code in it, or after: what lets a block
+ * store there by itself is taken back when code is found there, and not
+ * given while there is some. The store that changes the routine is a long
+ * word, whose second half is the routine's first word: in the same page,
+ * or from the end of the one before.
+ */
+static void test_page_before_code(void)
 {
-    const uint32_t at = RAM + 0x1000u; /* a page's start */
-    static const uint16_t k_far[] = {
+    static const uint16_t f[] = {
         0x5281u, /* addql #1,%d1 */
         0x4E75u, /* rts          */
     };
-    static const uint16_t k_near[] = {
-        0x2080u, /* movel %d0,%a0@       */
-        0x4E91u, /* jsr %a1@             */
-        0x51CFu, 0xFFFAu, /* dbf %d7,.-4          */
-        0xC141u, /* exg %d0,%d1's place  */
-        STOP,    0x2700u,
+    static const uint16_t k_first = 0x4E95u; /* jsr %a5@ */
+    static const uint16_t k_rts = 0x4E75u;
+    static const uint16_t k[2][9] = {
+        {
+            0x2480u, /* movel %d0,%a2@: somewhere in the page */
+            0x4E91u, /* jsr %a1@                              */
+            0x2683u, /* movel %d3,%a3@: over the routine      */
+            0x4E91u,
+            0xC744u, /* exg %d3,%d4                    */
+            0x51CFu,
+            0xFFF4u, /* dbf %d7,k                      */
+            STOP,
+            0x2700u,
+        },
+        {0x4E91u, 0x2480u, 0x2683u, 0x4E91u, 0xC744u, 0x51CFu, 0xFFF4u, STOP,
+         0x2700u},
     };
 
-    machines();
-    for (uint32_t turn = 0u; turn < 2u; turn++) {
+    for (uint32_t which = 0u; which < 4u; which++) {
+        const uint32_t page = RAM + 0x1000u;
+        const uint32_t at = page + (((which & 1u) != 0u) ? 0x1000u : 0x40u);
+        const uint32_t other = RAM + 0x3000u;
+
+        machines();
+        rom_code(CODE, &k_first, 1u);
+        rom_code(CODE + 2u, k[which >> 1], 9u);
         start(CODE);
-        rom_code(CODE, k_near, 7u);
-        ram_code(at, k_far, 2u);
-        m68k_code_forget(&g_j.cpu);
-        g_i.cpu.r[8] = g_j.cpu.r[8] = at - 2u;
+        ram_code(at, f, 2u);
+        /* blocks go by the table of pages once there is code in RAM */
+        ram_code(other, &k_rts, 1u);
+        g_i.cpu.r[3] = g_j.cpu.r[3] = 0x4E715482u; /* addql #2,%d2 */
+        g_i.cpu.r[4] = g_j.cpu.r[4] = 0x4E715281u;
         g_i.cpu.r[9] = g_j.cpu.r[9] = at;
-        g_i.cpu.r[7] = g_j.cpu.r[7] = 20u;
-        /* the same word again, then another: addql #2,%d2 */
-        g_i.cpu.r[0] = g_j.cpu.r[0] = (turn == 0u) ? 0x12345281u : 0x12345482u;
-        both("a long word into the next page's code", 1000u);
-        CHECK_EQ(g_j.cpu.r[2], 0x01234567u * 5u + ((turn == 0u) ? 0u : 42u));
+        g_i.cpu.r[10] = g_j.cpu.r[10] = page + 0x800u;
+        g_i.cpu.r[11] = g_j.cpu.r[11] = at - 2u;
+        g_i.cpu.r[13] = g_j.cpu.r[13] = other;
+        g_i.cpu.r[7] = g_j.cpu.r[7] = 9u;
+        both("a page written, then run", 1000u);
+        CHECK_EQ(g_j.cpu.r[1], 0x01234567u * 3u + 10u);
+        CHECK_EQ(g_j.cpu.r[2], 0x01234567u * 5u + 20u);
     }
 }
 
@@ -950,6 +1190,84 @@ static void test_every_deadline(void)
     /* and it was not the interpreter's work */
     fell = m68k_ir_get_stats()->short_blocks - fell;
     CHECK(fell > 700u && fell < 12000u);
+}
+
+/*
+ * What a block allows for an instruction whose time its data decides is
+ * the most it can take: given data that takes it, every deadline from the
+ * first to past the end is kept by the three instructions after it.
+ */
+static void test_longest(void)
+{
+    static const struct {
+        const char *what;
+        uint16_t w[2];
+        uint32_t n;
+    } k[] = {
+        {"mulu", {0xC2C2u}, 1u},
+        {"mulu %a0@", {0xC2D0u}, 1u},
+        {"muls", {0xC3C5u}, 1u},
+        {"rorl", {0xE8B9u}, 1u},
+        {"aslw", {0xE961u}, 1u},
+        {"lsrb", {0xE829u}, 1u},
+        {"roxll", {0xE9B1u}, 1u},
+        {"divu", {0x82C6u}, 1u},
+        {"divs", {0x83C6u}, 1u},
+        {"st", {0x50C1u}, 1u},
+        {"moveml", {0x48D0u, 0xFFFFu}, 2u},
+        {"moveml", {0x4CD0u, 0x00FFu}, 2u},
+        {"bclr", {0x0981u}, 1u},
+        {"bset %a0@", {0x09D0u}, 1u},
+        {"chk", {0x4384u}, 1u},
+        {"nbcd", {0x4810u}, 1u},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        uint16_t w[12];
+        uint32_t n = 0u;
+
+        w[n++] = 0x5283u; /* addql #1,%d3 */
+        for (uint32_t j = 0u; j < k[i].n; j++) {
+            w[n++] = k[i].w[j];
+        }
+        for (uint32_t j = 0u; j < 3u; j++) {
+            w[n++] = 0x5283u;
+        }
+        w[n++] = STOP;
+        w[n++] = 0x2700u;
+        for (uint32_t d = 1u; d < 2u * 260u; d++) {
+            const uint32_t round = (d >= 260u) ? 3u : 0u;
+            uint32_t did;
+
+            if (d == 1u || d == 260u) {
+                machines(); /* the rounding is in the translated code */
+                rom_code(CODE, w, n);
+            }
+            start(CODE);
+            for (uint32_t s = 0u; s < 2u; s++) {
+                m68k_cpu_t *const c = (s == 0u) ? &g_i.cpu : &g_j.cpu;
+
+                c->timed = true;
+                c->bus_round = round;
+                c->deadline = (d >= 260u) ? d - 259u : d;
+                c->r[1] = 0x00001234u;
+                c->r[2] = 0xFFFFu; /* sixteen ones            */
+                c->r[4] = 63u; /* the longest count       */
+                c->r[5] = 0x5555u; /* sixteen changes         */
+                c->r[6] = 0x7FFFu;
+                memset(((s == 0u) ? &g_i : &g_j)->ram + 0x100u, 0xFF, 2u);
+                c->r[8] = RAM + 0x100u;
+            }
+            (void)m68k_run_until(&g_i.cpu, 100u, &did);
+            (void)m68k_backend_jit.run((emu_cpu_t *)(void *)&g_j.cpu, 100u,
+                                       &did);
+            CHECK(same());
+            if (!same()) {
+                show(k[i].what, d);
+                break;
+            }
+        }
+    }
 }
 
 /* One a device brings nearer, to now and to after a few instructions. */
@@ -1046,19 +1364,26 @@ void test_m68k_jit(void)
      * test_jit, whose buffer this then is, it fills up again and again. */
     emu_jit_set_hot_threshold(1u);
     test_every_word();
+    test_values();
+    test_index();
     test_shift_counts();
     test_odd_return();
+    test_long_pc();
+    test_end_of_memory();
     test_device_interrupts();
     test_device_told_twice();
     test_device_half();
     test_device_polled();
+    test_device_writes_code();
+    test_device_maps();
     test_supervisors_memory();
     test_operand_rewritten();
     test_writes_ahead();
     test_step_writes_ahead();
     test_opcode_by_an_operand();
-    test_page_edge();
+    test_page_before_code();
     test_every_deadline();
+    test_longest();
     test_deadline_moved();
     test_trace();
     test_usp();
