@@ -426,10 +426,13 @@ static uint32_t block_page_lo(const jit_block_t *b)
     return b->guest_pc >> JIT_PAGE_SHIFT;
 }
 
+/* emu_jit_ops_t::insn_bytes, of the frontend whose blocks these are. */
+static EMU_PER_CORE uint32_t g_insn_bytes = 4u;
+
 static uint32_t block_page_hi(const jit_block_t *b)
 {
     const uint64_t span =
-        (b->insns != 0u) ? ((uint64_t)b->insns * 4u - 1u) : 0u;
+        (b->insns != 0u) ? ((uint64_t)b->insns * g_insn_bytes - 1u) : 0u;
     const uint64_t end = (uint64_t)b->guest_pc + span;
 
     /* Clamped, so a block at the top of memory does not wrap to page 0. */
@@ -1538,6 +1541,10 @@ static jit_block_t *translate_once(emu_cpu_t *cpu, uint32_t pc,
 
     g_xlat_active = true;
     g_xlat_context = context;
+    if (ops->insn_bytes != 0u) {
+        g_insn_bytes = ops->insn_bytes;
+    }
+
     const uint32_t insns = ops->translate(cpu, pc);
     g_xlat_active = false;
 #ifdef EMU_JIT_PROFILE
@@ -1911,7 +1918,7 @@ static EMU_NOINLINE emu_run_reason_t interp_to_jump(emu_cpu_t *cpu,
         }
         const uint32_t step = *pcp - before;
 
-        if (step == 0u || step > 6u) {
+        if (step == 0u || step > ((g_insn_bytes > 6u) ? g_insn_bytes : 6u)) {
             /* Learnt once: what ran before the jump. */
             if (hint == 0u && total >= 2u && total <= 256u) {
                 g_neg_run[slot] = (uint8_t)(total - 1u);

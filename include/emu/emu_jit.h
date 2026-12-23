@@ -680,6 +680,13 @@ typedef struct emu_jit_ops {
     bool (*take_irq)(emu_cpu_t *cpu);
     bool irq_not_retired;
     /*
+     * The most a guest instruction is long, in bytes; 0 for four. Which
+     * pages a block came from is worked out from how many it holds, and
+     * emu_jit_invalidate_range finds a block by that: too few is a stale
+     * one left.
+     */
+    uint32_t insn_bytes;
+    /*
      * Whether this frontend's interpreter charges a fault nothing, and a
      * fault that faults again ends of its own accord, so that a block
      * which retired and spent nothing may be charged nothing. Otherwise

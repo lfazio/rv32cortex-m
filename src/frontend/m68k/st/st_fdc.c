@@ -100,6 +100,9 @@ static bool dma_put(st_t *s, uint8_t v)
         f->held = 0u;
         if (f->address + sizeof(f->fifo) <= s->ram_size) {
             memcpy(s->ram + f->address, f->fifo, sizeof(f->fifo));
+#if EMU_HAVE_JIT
+            m68k_code_wrote(s->cpu, f->address, sizeof(f->fifo));
+#endif
         }
         count_down(f);
     }

@@ -98,6 +98,7 @@ static bool reads_a_in_t0(uint8_t op)
     case EMU_IR_SHL:
     case EMU_IR_SHR:
     case EMU_IR_SAR:
+    case EMU_IR_ROTL:
     case EMU_IR_SHLI:
     case EMU_IR_SHRI:
     case EMU_IR_SARI:
@@ -112,6 +113,7 @@ static bool reads_a_in_t0(uint8_t op)
     case EMU_IR_HSWAP:
     case EMU_IR_CLZ:
     case EMU_IR_CTZ:
+    case EMU_IR_POPCNT:
     case EMU_IR_SEXT8:
     case EMU_IR_SEXT16:
     case EMU_IR_ZEXT8:
@@ -686,6 +688,13 @@ static EMU_PER_CORE bool g_has_fast;
 /* Or the data TLB it may probe instead -- see emu_ir_dtlb_t. */
 static EMU_PER_CORE emu_ir_dtlb_t g_dtlb;
 static EMU_PER_CORE bool g_has_dtlb;
+/* What an access of `size` has to be aligned by (emu_ir_target_t). */
+static EMU_PER_CORE uint32_t g_align_max;
+
+static uint32_t align_of(uint32_t size)
+{
+    return (g_align_max != 0u && g_align_max < size) ? g_align_max : size;
+}
 
 /* And the image, for loads that miss the RAM window: emu_ir_rom_window. */
 static EMU_PER_CORE emu_ir_fastmem_t g_rom;
@@ -957,7 +966,7 @@ static uint32_t emit_window_guard(const emu_ir_fastmem_t *w, int addr_reg,
     out[n++] = x86_jcc8(X86_CC_A);
 
     if (size > 1u) {
-        x86_test8_imm(addr_reg, (uint8_t)(size - 1u));
+        x86_test8_imm(addr_reg, (uint8_t)(align_of(size) - 1u));
         out[n++] = x86_jcc8(X86_CC_NE);
     }
     return n;
@@ -1007,7 +1016,7 @@ static uint32_t emit_inline_guard(int addr_reg, uint32_t size, bool store,
     } else {
         n = 0u;
         if (size > 1u) {
-            x86_test8_imm(addr_reg, (uint8_t)(size - 1u));
+            x86_test8_imm(addr_reg, (uint8_t)(align_of(size) - 1u));
             out[n++] = x86_jcc8(X86_CC_NE);
         }
         guard = g_dtlb.store_guard_offset;
@@ -1633,9 +1642,24 @@ static bool vred_lowerable(uint8_t aux)
 
 #endif /* EMU_IR_VECTOR */
 
+/* The processor's own flag, whatever this was compiled for. */
+static bool can_popcnt(void)
+{
+    static int8_t has = -1;
+
+    if (has < 0) {
+        has = __builtin_cpu_supports("popcnt") ? 1 : 0;
+    }
+    return has != 0;
+}
+
 bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
 {
     switch (op) {
+    case EMU_IR_POPCNT:
+        return can_popcnt();
+    case EMU_IR_ROTL:
+        return true;
 #if EMU_IR_VECTOR
     case EMU_IR_VOP:
         return vop_lowerable(aux);
@@ -3668,11 +3692,13 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 
     case EMU_IR_SHL:
     case EMU_IR_SHR:
-    case EMU_IR_SAR: {
+    case EMU_IR_SAR:
+    case EMU_IR_ROTL: {
         static const uint8_t k_sh[] = {
             [EMU_IR_SHL - EMU_IR_SHL] = X86_SHL,
             [EMU_IR_SHR - EMU_IR_SHL] = X86_SHR,
             [EMU_IR_SAR - EMU_IR_SHL] = X86_SAR,
+            [EMU_IR_ROTL - EMU_IR_SHL] = X86_ROL,
         };
         const int rd = dst_reg(in->dst);
 
@@ -4849,11 +4875,22 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         st_slot(T0, in->dst);
         break;
 
+    case EMU_IR_POPCNT: {
+        const int rd = dst_reg(in->dst);
+
+        if (!can_popcnt()) {
+            return false;
+        }
+        /* 64 bits of it, the high half zero as every 32-bit load leaves it */
+        ld_operand(T0, in->a);
+        x86_popcnt64(rd, T0);
+        st_slot(rd, in->dst);
+        break;
+    }
+
     case EMU_IR_FMIN:
     case EMU_IR_FMAX:
     case EMU_IR_FCLASS:
-    case EMU_IR_POPCNT:
-    case EMU_IR_ROTL:
     default:
         return false;
     }
@@ -4956,6 +4993,7 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
     g_has_fast = b->has_fast;
     g_fast = b->fast;
     g_has_dtlb = !b->has_fast && b->has_dtlb;
+    g_align_max = t->align_max;
     g_dtlb = b->dtlb;
     g_has_rom = b->has_fast && b->has_rom;
     g_rom = b->rom;

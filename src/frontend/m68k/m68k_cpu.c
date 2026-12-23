@@ -185,6 +185,11 @@ static bool exc_access(m68k_cpu_t *c, bool write, uint32_t addr, uint32_t size,
 
     if (!odd && (write ? m68k_bus_write(c, addr, size, *v)
                        : m68k_bus_read(c, addr, size, v))) {
+#if EMU_HAVE_JIT
+        if (write && c->code.on) {
+            m68k_code_wrote(c, addr, size);
+        }
+#endif
         return true;
     }
     m68k_group0(c, odd ? M68K_VEC_ADDRESS_ERROR : M68K_VEC_BUS_ERROR, addr,

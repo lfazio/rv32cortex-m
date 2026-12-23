@@ -102,6 +102,9 @@ endif()
 if(EMU_GUEST_ARCH_PPC)
     emu_fuzz_jit_target(ppc)
 endif()
+if(EMU_GUEST_ARCH_M68K AND M68K_ATARI_ST) # which has the deadlines
+    emu_fuzz_jit_target(m68k)
+endif()
 
 #
 # The IR itself, with no frontend: random blocks through the passes and

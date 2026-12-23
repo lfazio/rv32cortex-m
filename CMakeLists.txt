@@ -1095,12 +1095,14 @@ endif()
 
 if(EMU_GUEST_ARCH_M68K)
     target_sources(emucore PRIVATE
+        src/frontend/m68k/m68k_code.c
         src/frontend/m68k/m68k_cpu.c
         src/frontend/m68k/m68k_decode.c
         src/frontend/m68k/m68k_disasm.c
         src/frontend/m68k/m68k_frontend.c
         src/frontend/m68k/m68k_gdb.c
         src/frontend/m68k/m68k_interp.c
+        src/frontend/m68k/m68k_ir.c
         src/frontend/m68k/mc68901.c
         $<$<BOOL:${EMU_PAIR_STATS}>:src/frontend/m68k/m68k_pairstats.c>
     )

@@ -12,6 +12,7 @@
 #include "m68k/m68k_cpu.h"
 #include "m68k/m68k_decode.h"
 #include "m68k/m68k_disasm.h"
+#include "m68k/m68k_ir.h"
 #include "m68k/m68k_memmap.h"
 #include "m68k/mc68901.h"
 
@@ -43,6 +44,29 @@ void m68k_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
 {
     (void)coreid;
     m68k_cpu_init(cpu_of(cpu), bus);
+}
+
+/* After a reset of either machine: what was translated is another run's. */
+void m68k_ops_reset_backend(emu_cpu_t *cpu)
+{
+#if EMU_HAVE_JIT
+    m68k_code_forget(cpu_of(cpu));
+#endif
+    if (m68k_backend->reset != NULL) {
+        m68k_backend->reset(cpu);
+    }
+}
+
+/* Memory was written by something that is not the guest -- a debugger, an
+ * upload -- and it may have been code. */
+void m68k_ops_invalidate(emu_cpu_t *cpu, uint32_t addr, uint32_t len)
+{
+#if EMU_HAVE_JIT
+    m68k_code_forget(cpu_of(cpu));
+#endif
+    if (m68k_backend->invalidate != NULL) {
+        m68k_backend->invalidate(cpu, addr, len);
+    }
 }
 
 /* 2.4576 MHz of 1 MHz, exactly: 1536/625. */
@@ -111,9 +135,7 @@ static void m68k_ops_reset(emu_cpu_t *cpu, uint32_t reset_pc)
         mc68901_reset(&g_mfp);
     }
     m68k_cpu_reset(cpu_of(cpu), reset_pc);
-    if (m68k_backend->reset != NULL) {
-        m68k_backend->reset(cpu);
-    }
+    m68k_ops_reset_backend(cpu);
 }
 
 /*
@@ -149,10 +171,13 @@ static emu_run_reason_t m68k_ops_step(emu_cpu_t *cpu)
 
 bool m68k_ops_select_backend(emu_cpu_t *cpu, bool want_jit)
 {
-    (void)cpu;
-    (void)want_jit; /* no translator yet; the status says "interp" */
+#if EMU_HAVE_JIT
+    m68k_backend = want_jit ? &m68k_backend_jit : &m68k_backend_interp;
+#else
+    (void)want_jit;
     m68k_backend = &m68k_backend_interp;
-    return true;
+#endif
+    return m68k_backend->init == NULL || m68k_backend->init(cpu);
 }
 
 void m68k_ops_halt(emu_cpu_t *cpu)
@@ -275,11 +300,60 @@ void m68k_out_dec(emu_print_fn out, void *ctx, uint64_t v)
     out(ctx, &b[i]);
 }
 
+#if EMU_HAVE_JIT
+/* What the translator did with each instruction it put in a block: the
+ * framework counts a call to the interpreter as a translation. */
+static void report_translator(emu_print_fn out, void *ctx)
+{
+    const m68k_ir_stats_t *const s = m68k_ir_get_stats();
+    uint32_t last = UINT32_MAX;
+    uint32_t last_op = 0u;
+
+    if (s->native + s->helper == 0u) {
+        return;
+    }
+    out(ctx, "\n-- m68k translator (per instruction translated) --\n  lowered  ");
+    m68k_out_dec(out, ctx, s->native);
+    out(ctx, "  interpreter ");
+    m68k_out_dec(out, ctx, s->helper);
+    out(ctx, "  of them written over ");
+    m68k_out_dec(out, ctx, s->restless);
+    out(ctx, "\n  interpreter ");
+    for (uint32_t k = 0u; k < 12u; k++) { /* the most first */
+        uint32_t best = 0u;
+        uint32_t at = 0u;
+
+        for (uint32_t i = 0u; i < (uint32_t)M68K_OP_COUNT; i++) {
+            const uint32_t n = s->helper_by_op[i];
+
+            if (n > best && (n < last || (n == last && i > last_op))) {
+                best = n;
+                at = i;
+            }
+        }
+        if (best == 0u) {
+            break;
+        }
+        last = best;
+        last_op = at;
+        out(ctx, " ");
+        out(ctx, m68k_op_name(at));
+        out(ctx, ":");
+        m68k_out_dec(out, ctx, best);
+    }
+    out(ctx, "\n");
+}
+#endif
+
 /* What a part would have taken, by the manual's clock counts. */
 void m68k_ops_report(emu_print_fn out, void *ctx)
 {
     const m68k_cpu_t *const c = &g_cpu;
     uint64_t each;
+
+#if EMU_HAVE_JIT
+    report_translator(out, ctx);
+#endif
 
     if (c->retired == 0u) {
         return;
@@ -340,6 +414,7 @@ const emu_cpu_ops_t m68k_frontend = {
     .add_core_devices = m68k_add_core_devices,
     .advance_time = m68k_ops_advance_time,
     .set_time = m68k_ops_set_time,
+    .invalidate = m68k_ops_invalidate,
     .report = m68k_ops_report,
     .dump = m68k_ops_dump,
 #if M68K_ENABLE_DISASM

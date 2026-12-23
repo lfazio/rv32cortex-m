@@ -26,6 +26,15 @@
 #define M68K_CCR_X 0x10u
 #define M68K_CCR_NZVC 0x0Fu
 
+/*
+ * N, Z, V and C as the core keeps them (m68k_cpu_t::ccr): where an ARM
+ * host's flags are, so that translated code there stores its own.
+ */
+#define M68K_F_N (1u << 31)
+#define M68K_F_Z (1u << 30)
+#define M68K_F_C (1u << 29)
+#define M68K_F_V (1u << 28)
+
 /* The bits a 68000 has; the others read zero. */
 #define M68K_SR_SYS (M68K_SR_T | M68K_SR_S | M68K_SR_I)
 #define M68K_SR_IMPL (M68K_SR_SYS | M68K_CCR_X | M68K_CCR_NZVC)

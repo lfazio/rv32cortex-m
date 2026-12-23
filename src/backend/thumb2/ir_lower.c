@@ -494,6 +494,13 @@ static EMU_PER_CORE bool g_has_fast;
 /* Or the data TLB it may probe instead -- see emu_ir_dtlb_t. */
 static EMU_PER_CORE emu_ir_dtlb_t g_dtlb;
 static EMU_PER_CORE bool g_has_dtlb;
+/* What an access of `size` has to be aligned by (emu_ir_target_t). */
+static EMU_PER_CORE uint32_t g_align_max;
+
+static uint32_t align_of(uint32_t size)
+{
+    return (g_align_max != 0u && g_align_max < size) ? g_align_max : size;
+}
 /* The peripheral window, when the block was translated armed. */
 static EMU_PER_CORE emu_ir_ptwin_t g_pt;
 static EMU_PER_CORE bool g_has_pt;
@@ -863,8 +870,11 @@ static uint32_t emit_window_guard(uint32_t base, uint32_t wsize,
                                   uint32_t addr_reg, uint32_t size,
                                   uint8_t **out)
 {
-    const uint32_t k = (size == 4u) ? 2u : (size == 2u) ? 1u : 0u;
-    const uint32_t lim = wsize >> k;
+    const uint32_t al = align_of(size);
+    const uint32_t k = (al == 4u) ? 2u : (al == 2u) ? 1u : 0u;
+    /* the window less what an access has past its alignment: nothing, but
+     * for a long that need only be even */
+    const uint32_t lim = (wsize - (size - al)) >> k;
     uint16_t enc;
 
     if (t2_expand_imm(base, &enc)) {
@@ -915,7 +925,7 @@ static uint32_t emit_dtlb_probe(uint32_t addr, uint32_t size, bool store,
     uint16_t enc;
 
     if (size > 1u) {
-        (void)t2_tst_imm8(addr, size - 1u);
+        (void)t2_tst_imm8(addr, align_of(size) - 1u);
         out[n++] = t2_bcond_forward_n(0x1u); /* NE */
     }
     /* See the same guard in STORE: a byte, and before r0 is spoken for. */
@@ -6790,6 +6800,7 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
     g_exits_lost = false;
     g_has_fast = b->has_fast;
     g_has_dtlb = !b->has_fast && b->has_dtlb;
+    g_align_max = t->align_max;
     g_dtlb = b->dtlb;
     g_fast = b->fast;
     g_has_pt = b->has_fast && b->has_pt;

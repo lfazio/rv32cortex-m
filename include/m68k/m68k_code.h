@@ -1,0 +1,95 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * m68k_code.h - what translated code was made from, and what it may reach.
+ *
+ * A 68000 has no instruction cache and so no instruction to say that code
+ * has changed: a program writes over its own and goes on, and on the
+ * machines this frontend is for they do -- an address in a loop's
+ * instruction, a routine unpacked over the last one. So the words a block
+ * was made from are marked, and a store to a marked word discards what was
+ * made of its page. A store that translated code makes by itself reaches
+ * no page that has a marked word in it.
+ *
+ * **A word at a time on a host**, because an assembler program keeps its
+ * variables between its routines: sixty-four bytes at a time, each store
+ * to one of those would be a store into code.
+ *
+ * And an instruction written over again and again -- the loop's address --
+ * is not translated at all: the block hands it to the interpreter, which
+ * reads it as it is then, and nothing marks it (m68k_code_restless).
+ */
+#ifndef M68K_CODE_H
+#define M68K_CODE_H
+
+#include "emu/emu_bus.h"
+#include "emu/emu_dtlb.h"
+#include "emu/emu_ir.h"
+#include "emu/emu_jit.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/*
+ * Whether blocks may reach memory through a table of pages. A board has
+ * its RAM in one window and no room for the table: once there is code in
+ * that RAM, every store there is the helper's.
+ */
+#ifndef M68K_DTLB
+#if defined(EMU_HOST_JIT_X86_64)
+#define M68K_DTLB 1
+#else
+#define M68K_DTLB 0
+#endif
+#endif
+
+#define M68K_DTLB_ENTRIES 256u
+#define M68K_DTLB_PAGE_MASK ((1u << EMU_DTLB_PAGE_SHIFT) - 1u)
+
+/* In the core's state, where translated code finds it. */
+typedef struct m68k_code {
+    uint32_t epoch; /* the bus's, when the pages were looked up         */
+    bool on; /* some word is marked: a store has to ask          */
+    bool hit; /* a store found one, since this was last cleared   */
+    bool in_ram; /* code in RAM has been translated                  */
+    uint8_t guard; /* the same, as the byte an inlined store looks at  */
+#if M68K_DTLB
+    emu_dtlb_entry_t dtlb[M68K_DTLB_ENTRIES];
+#endif
+} m68k_code_t;
+
+struct m68k_cpu;
+
+/* Nothing marked, nothing known of any page, and every block discarded:
+ * after a reset, a new image, or a change of what is mapped where. */
+void m68k_code_forget(struct m68k_cpu *c);
+
+/* Plain memory at `a` -- 24 bits, and all `size` bytes of it -- or NULL. */
+uint8_t *m68k_code_plain(struct m68k_cpu *c, uint32_t a, uint32_t size,
+                         bool store, const emu_region_t **region);
+
+/* How a block about to be made reaches memory. */
+void m68k_code_window(struct m68k_cpu *c, emu_ir_block_t *b);
+
+/* An access to `addr`, all 32 bits of it, was plain memory in `r`: the
+ * next one to its page may be made without asking. */
+void m68k_code_reach(struct m68k_cpu *c, uint32_t addr, const emu_region_t *r);
+
+/* A block is being made of code in RAM. */
+void m68k_code_in_ram(struct m68k_cpu *c);
+/* And holds what [lo, hi) said. */
+void m68k_code_mark(struct m68k_cpu *c, uint32_t lo, uint32_t hi);
+
+/* Whether any of the bytes is marked. */
+bool m68k_code_at(const struct m68k_cpu *c, uint32_t a, uint32_t size);
+/* The bytes were written, by anything but a block. */
+void m68k_code_wrote(struct m68k_cpu *c, uint32_t a, uint32_t size);
+/* Whether an instruction there has been written over too often to be worth
+ * translating. */
+bool m68k_code_restless(uint32_t pc, uint32_t bytes);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* M68K_CODE_H */

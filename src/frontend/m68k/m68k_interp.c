@@ -106,6 +106,11 @@ static EMU_ALWAYS_INLINE bool wr(ex_t *x, uint32_t addr, uint32_t size, uint32_t
     }
     if (EMU_LIKELY(emu_bus_write_be_hit(x->c->bus, addr & M68K_ADDR_MASK, size, v)) ||
         m68k_bus_write(x->c, addr, size, v)) {
+#if EMU_HAVE_JIT
+        if (EMU_UNLIKELY(x->c->code.on)) {
+            m68k_code_wrote(x->c, addr, size);
+        }
+#endif
         return true;
     }
     return fault(x, addr, size, false, M68K_FC_DATA);
@@ -328,56 +333,59 @@ static EMU_ALWAYS_INLINE bool put(ex_t *x, uint32_t ea, uint32_t size, uint32_t 
 /* Condition codes                                                     */
 /* ------------------------------------------------------------------ */
 
+/* The top bit of a value of `size`, at the top of the word. */
+static EMU_ALWAYS_INLINE uint32_t to_top(uint32_t v, uint32_t size)
+{
+    return v << (32u - 8u * size);
+}
+
 static EMU_ALWAYS_INLINE uint32_t flags_nz(uint32_t v, uint32_t size)
 {
-    return (((v & msb_of(size)) != 0u) ? M68K_CCR_N : 0u) |
-           (((v & mask_of(size)) == 0u) ? M68K_CCR_Z : 0u);
+    const uint32_t top = to_top(v, size);
+
+    return (top & M68K_F_N) | ((top == 0u) ? M68K_F_Z : 0u);
 }
 
 /* d + s (+ carry in) = r: the carry and the overflow out of the top bit. */
 static EMU_ALWAYS_INLINE uint32_t flags_add(uint32_t s, uint32_t d, uint32_t r,
                                             uint32_t size)
 {
-    const uint32_t top = msb_of(size);
-    const uint32_t c = (s & d) | (~r & (s | d));
-    const uint32_t v = (s ^ r) & (d ^ r);
+    const uint32_t c = to_top((s & d) | (~r & (s | d)), size);
+    const uint32_t v = to_top((s ^ r) & (d ^ r), size);
 
-    return flags_nz(r, size) | (((c & top) != 0u) ? M68K_CCR_C : 0u) |
-           (((v & top) != 0u) ? M68K_CCR_V : 0u);
+    return flags_nz(r, size) | ((c >> 2) & M68K_F_C) | ((v >> 3) & M68K_F_V);
 }
 
 /* d - s (- borrow in) = r. */
 static EMU_ALWAYS_INLINE uint32_t flags_sub(uint32_t s, uint32_t d, uint32_t r,
                                             uint32_t size)
 {
-    const uint32_t top = msb_of(size);
-    const uint32_t c = (s & ~d) | (r & (s | ~d));
-    const uint32_t v = (s ^ d) & (d ^ r);
+    const uint32_t c = to_top((s & ~d) | (r & (s | ~d)), size);
+    const uint32_t v = to_top((s ^ d) & (d ^ r), size);
 
-    return flags_nz(r, size) | (((c & top) != 0u) ? M68K_CCR_C : 0u) |
-           (((v & top) != 0u) ? M68K_CCR_V : 0u);
+    return flags_nz(r, size) | ((c >> 2) & M68K_F_C) | ((v >> 3) & M68K_F_V);
 }
 
 static EMU_ALWAYS_INLINE void set_with_x(m68k_cpu_t *c, uint32_t f)
 {
     c->ccr = f;
-    c->x = f & M68K_CCR_C;
+    c->x = (f >> 29) & 1u;
 }
 
 /* The extended forms clear Z for a result that is not zero and otherwise
  * leave it, so that a chain of them says whether the whole is zero. */
 static EMU_ALWAYS_INLINE void set_extended(m68k_cpu_t *c, uint32_t f)
 {
-    set_with_x(c, (f & ~M68K_CCR_Z) | (f & c->ccr & M68K_CCR_Z));
+    set_with_x(c, (f & ~M68K_F_Z) | (f & c->ccr & M68K_F_Z));
 }
 
 bool m68k_cond(const m68k_cpu_t *c, uint32_t cc)
 {
     const uint32_t f = c->ccr;
-    const bool cf = (f & M68K_CCR_C) != 0u;
-    const bool vf = (f & M68K_CCR_V) != 0u;
-    const bool zf = (f & M68K_CCR_Z) != 0u;
-    const bool nf = (f & M68K_CCR_N) != 0u;
+    const bool cf = (f & M68K_F_C) != 0u;
+    const bool vf = (f & M68K_F_V) != 0u;
+    const bool zf = (f & M68K_F_Z) != 0u;
+    const bool nf = (f & M68K_F_N) != 0u;
     bool r;
 
     /* in pairs, the odd one the even one's opposite */
@@ -429,12 +437,9 @@ static uint32_t bcd_add(m68k_cpu_t *c, uint32_t s, uint32_t d)
     const uint32_t dc = (((ss + 0x66u) ^ ss) & 0x110u) >> 1;
     const uint32_t fix = (bc | dc) - ((bc | dc) >> 2);
     const uint32_t r = ss + fix;
-    uint32_t f = ((bc | (ss & ~r)) >> 7) & 1u; /* C */
 
-    f |= (r >> 4) & M68K_CCR_N;
-    f |= ((~ss & r) >> 6) & M68K_CCR_V;
-    f |= ((r & 0xFFu) == 0u) ? M68K_CCR_Z : 0u;
-    set_extended(c, f);
+    set_extended(c, flags_nz(r, 1u) | (((bc | (ss & ~r)) << 22) & M68K_F_C) |
+                        (((~ss & r) << 21) & M68K_F_V));
     return r & 0xFFu;
 }
 
@@ -443,12 +448,9 @@ static uint32_t bcd_sub(m68k_cpu_t *c, uint32_t s, uint32_t d)
     const uint32_t dd = d - s - c->x;
     const uint32_t bc = ((~d & s) | (dd & (~d | s))) & 0x88u;
     const uint32_t r = dd - (bc - (bc >> 2));
-    uint32_t f = ((bc | (~dd & r)) >> 7) & 1u;
 
-    f |= (r >> 4) & M68K_CCR_N;
-    f |= ((dd & ~r) >> 6) & M68K_CCR_V;
-    f |= ((r & 0xFFu) == 0u) ? M68K_CCR_Z : 0u;
-    set_extended(c, f);
+    set_extended(c, flags_nz(r, 1u) | (((bc | (~dd & r)) << 22) & M68K_F_C) |
+                        (((dd & ~r) << 21) & M68K_F_V));
     return r & 0xFFu;
 }
 
@@ -542,7 +544,7 @@ static uint32_t shift(m68k_cpu_t *c, uint32_t op, uint32_t v, uint32_t n, uint32
         break;
     }
     }
-    c->ccr = flags_nz(r, size) | (carry ? M68K_CCR_C : 0u) | (over ? M68K_CCR_V : 0u);
+    c->ccr = flags_nz(r, size) | (carry << 29) | (over << 28);
     if (x_too) {
         c->x = carry;
     }
@@ -567,7 +569,7 @@ static bool divide(ex_t *x, bool sgn, uint32_t s)
     bool fits;
 
     if (s == 0u) {
-        c->ccr &= ~M68K_CCR_C; /* always cleared; the rest undefined */
+        c->ccr &= ~M68K_F_C; /* always cleared; the rest undefined */
         c->cycles += m68k_ea_cycles(x->d->src, 2u);
         m68k_exception(c, M68K_VEC_ZERO_DIVIDE, next_pc(x));
         return false;
@@ -587,7 +589,7 @@ static bool divide(ex_t *x, bool sgn, uint32_t s)
         fits = q <= 0xFFFFu;
     }
     if (!fits) {
-        c->ccr = (c->ccr & (M68K_CCR_N | M68K_CCR_Z)) | M68K_CCR_V;
+        c->ccr = (c->ccr & (M68K_F_N | M68K_F_Z)) | M68K_F_V;
         return true;
     }
     *dn = (rem << 16) | (q & 0xFFFFu);
@@ -1054,7 +1056,7 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
         if (!rmw_read(x, d->dst, size, &m, &v) || !rmw_write(x, d->dst, size, &m, 0u)) {
             return false;
         }
-        c->ccr = M68K_CCR_Z;
+        c->ccr = M68K_F_Z;
         break;
     case M68K_OP_TST:
         if (!src(x, d->dst, size, &v)) {
@@ -1118,8 +1120,8 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
         if (!src(x, d->dst, size, &v)) {
             return false;
         }
-        c->ccr = (c->ccr & ~M68K_CCR_Z) |
-                 ((((v >> (s & (8u * size - 1u))) & 1u) == 0u) ? M68K_CCR_Z : 0u);
+        c->ccr = (c->ccr & ~M68K_F_Z) |
+                 ((((v >> (s & (8u * size - 1u))) & 1u) == 0u) ? M68K_F_Z : 0u);
         break;
     case M68K_OP_BCHG:
     case M68K_OP_BCLR:
@@ -1137,7 +1139,7 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
         if (!rmw_write(x, d->dst, size, &m, res)) {
             return false;
         }
-        c->ccr = (c->ccr & ~M68K_CCR_Z) | (((v & bit) == 0u) ? M68K_CCR_Z : 0u);
+        c->ccr = (c->ccr & ~M68K_F_Z) | (((v & bit) == 0u) ? M68K_F_Z : 0u);
         break;
     }
 
@@ -1199,12 +1201,12 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
         v = r[d->dst] & 0xFFFFu;
         /* N says which bound; Z, V and C are undefined, and left. */
         if (emu_sext(v, 16u) < 0) {
-            c->ccr |= M68K_CCR_N;
+            c->ccr |= M68K_F_N;
             c->cycles += m68k_ea_cycles(d->src, 2u);
             return trap(x, M68K_VEC_CHK);
         }
         if (emu_sext(v, 16u) > emu_sext(s, 16u)) {
-            c->ccr &= ~M68K_CCR_N;
+            c->ccr &= ~M68K_F_N;
             c->cycles += m68k_ea_cycles(d->src, 2u);
             return trap(x, M68K_VEC_CHK);
         }
@@ -1215,7 +1217,7 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
         }
         break;
     case M68K_OP_TRAPV:
-        if ((c->ccr & M68K_CCR_V) != 0u) {
+        if ((c->ccr & M68K_F_V) != 0u) {
             return trap(x, M68K_VEC_TRAPV);
         }
         break;

@@ -1557,6 +1557,9 @@ typedef struct emu_ir_fastmem {
  * The frontend owns every invalidation. A backend has nothing to keep
  * consistent: it reads the table each time, so an entry cleared between
  * two block entries is a miss at the next access.
+ *
+ * An entry is for a page, and for emu_ir_target_t::align_max bytes past
+ * it where that is less than an access can be.
  */
 typedef struct emu_ir_dtlb {
     uint32_t table_offset; /* of entry 0, from the emu_cpu_t pointer */
@@ -2096,6 +2099,14 @@ typedef struct emu_ir_target {
      */
     uint32_t (*load)(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
                      uint32_t *out);
+    /*
+     * The most an access has to be aligned by, or 0 for its own size: a
+     * 68000's long word is two of its bus's words, and as good at any
+     * even address. An inlined access tests no more than this -- so in a
+     * TLB's page the last long can end in the next, which the frontend
+     * that fills the TLB has to have promised (emu_ir_dtlb_t).
+     */
+    uint32_t align_max;
     uint32_t (*store)(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
                       uint32_t val);
 
@@ -2339,6 +2350,9 @@ typedef struct emu_ir_frontend {
     bool irq_not_retired;
     /* As emu_jit_ops_t::fault_not_charged; copied with irq_not_retired. */
     bool fault_not_charged;
+    /* The longest instruction, in bytes, where that is more than four and
+     * the frontend has code invalidated by its address; or 0. */
+    uint32_t insn_bytes;
     void (*count)(emu_cpu_t *cpu, uint32_t n);
     void (*after_interp)(emu_cpu_t *cpu);
 

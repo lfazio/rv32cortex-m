@@ -14,6 +14,7 @@
 #include "emu/emu_cpu.h"
 #include "emu/emu_jit.h"
 
+#include "m68k_code.h"
 #include "m68k_types.h"
 
 #ifdef __cplusplus
@@ -30,14 +31,26 @@ typedef struct m68k_cpu {
     uint32_t pc;
 
     /*
-     * The condition codes: N Z V C where the architecture has them, bits
-     * 3 to 0, and nothing else in the word; X apart, 0 or 1. X is written
-     * by the arithmetic and by nothing else -- MOVE, TST and the logicals
-     * leave it -- so kept with the rest it would make each of those a
-     * read, a merge and a write where they are now one store.
+     * The condition codes: N Z V C at the top of the word (M68K_F_*), and
+     * what else is in it means nothing: translated code on an ARM host
+     * stores the host's whole word. X apart, 0 or 1. X is written by the
+     * arithmetic and by nothing else -- MOVE, TST and the logicals leave
+     * it -- so kept with the rest it would make each of those a read, a
+     * merge and a write where they are now one store.
      */
     uint32_t ccr;
     uint32_t x;
+
+#if EMU_HAVE_JIT
+    /*
+     * The clock as translated code has it: periods left until `until`,
+     * counted down, so that each instruction is one subtraction and a
+     * block's question -- does it fit before the deadline -- a compare
+     * with a constant. `cycles` is until - left, and is brought up to date
+     * wherever something else may read it (m68k_ir.c).
+     */
+    uint32_t left;
+#endif
 
     struct emu_bus *bus;
 
@@ -81,6 +94,18 @@ typedef struct m68k_cpu {
      */
     uint64_t deadline;
     uint32_t bus_round;
+    bool timed; /* there is somebody to stop for: m68k_run_until's machine */
+
+#if EMU_HAVE_JIT
+    /* --- the translator's (m68k_ir.c) --- */
+    uint8_t jit_state;   /* the dispatcher's reason to go on, or not    */
+    bool jit_blocked;    /* the interpreter's alone: stopped, or traced */
+    uint32_t jit_gen;    /* what every block was made under             */
+    uint32_t ir_charged; /* what blocks had the interpreter run         */
+    uint64_t jit_ctx;    /* nothing: every block is for every mode      */
+    uint64_t until;
+    m68k_code_t code;
+#endif
 
     /* --- run control --- */
     emu_state_t state;
@@ -136,12 +161,14 @@ bool m68k_cpu_reset_vectors(m68k_cpu_t *c);
 
 static inline uint32_t m68k_get_ccr(const m68k_cpu_t *c)
 {
-    return c->ccr | (c->x << 4);
+    return ((c->ccr >> 28) & (M68K_CCR_N | M68K_CCR_Z)) |
+           ((c->ccr >> 27) & M68K_CCR_V) | ((c->ccr >> 29) & M68K_CCR_C) | (c->x << 4);
 }
 
 static inline void m68k_set_ccr(m68k_cpu_t *c, uint32_t v)
 {
-    c->ccr = v & M68K_CCR_NZVC;
+    c->ccr = ((v & (M68K_CCR_N | M68K_CCR_Z)) << 28) | ((v & M68K_CCR_V) << 27) |
+             ((v & M68K_CCR_C) << 29);
     c->x = (v >> 4) & 1u;
 }
 
@@ -242,6 +269,9 @@ emu_run_reason_t m68k_run_until(m68k_cpu_t *c, uint32_t budget, uint32_t *retire
 #endif
 
 extern const emu_backend_t m68k_backend_interp;
+#if EMU_HAVE_JIT
+extern const emu_backend_t m68k_backend_jit;
+#endif
 extern const emu_backend_t *m68k_backend;
 
 #ifdef __cplusplus

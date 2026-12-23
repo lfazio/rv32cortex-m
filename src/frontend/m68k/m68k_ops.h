@@ -16,6 +16,8 @@ const emu_gdb_target_t *m68k_gdb_target(void);
 
 emu_cpu_t *m68k_ops_instance(unsigned index);
 void m68k_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid);
+void m68k_ops_reset_backend(emu_cpu_t *cpu);
+void m68k_ops_invalidate(emu_cpu_t *cpu, uint32_t addr, uint32_t len);
 void m68k_ops_halt(emu_cpu_t *cpu);
 void m68k_ops_status(const emu_cpu_t *cpu, emu_cpu_status_t *out);
 bool m68k_ops_select_backend(emu_cpu_t *cpu, bool want_jit);

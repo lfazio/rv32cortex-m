@@ -909,6 +909,7 @@ static bool ir_diff_ref(emu_cpu_t *cpu, uint32_t *retired,
         prefix##_ops_live = prefix##_jit_ops;                                                           \
         prefix##_ops_live.interp = (fe).interp;                                                         \
         prefix##_ops_live.irq_not_retired = (fe).irq_not_retired;                                       \
+        prefix##_ops_live.insn_bytes = (fe).insn_bytes;                                                 \
         prefix##_ops_live.count_events = (fe).target->count_events;                                     \
         prefix##_ops_live.count_horizon = (fe).target->count_horizon;                                   \
         prefix##_ops_live.fault_not_charged = (fe).fault_not_charged;                                   \
@@ -1007,6 +1008,19 @@ EMU_IR_DEFINE_X86_BACKEND(ppc_backend_jit, ppc_ir_frontend, ppcj);
 void ppc_jit_invalidate_range(uint32_t lo, uint32_t hi)
 {
     emu_jit_invalidate_range(lo, hi, &ppcj_ops_live);
+}
+#endif
+
+#if EMU_GUEST_ARCH_M68K
+#include "m68k/m68k_ir.h"
+extern const emu_backend_t m68k_backend_jit;
+/* `m68kj`, for the same reason. The Atari ST runs on it too. */
+EMU_IR_DEFINE_X86_BACKEND(m68k_backend_jit, m68k_ir_frontend, m68kj);
+
+/* A store into code (m68k_code.c). */
+void m68k_jit_invalidate_range(uint32_t lo, uint32_t hi)
+{
+    emu_jit_invalidate_range(lo, hi, &m68kj_ops_live);
 }
 #endif
 
