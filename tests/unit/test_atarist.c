@@ -28,7 +28,7 @@ extern const emu_cpu_ops_t atari_st_frontend;
 
 #define ROM 0xE00000u
 #define ROM_SMALL 0xFC0000u
-#define LOOP 0x20u      /* in the ROM: bra.s * */
+#define LOOP 0x20u /* in the ROM: bra.s * */
 #define HANDLER 0x4000u /* in RAM: one for each vector, the same */
 #define PAL_FRAME (512u * 313u)
 #define NTSC_FRAME (508u * 263u)
@@ -221,7 +221,9 @@ static uint32_t vector_taken(uint32_t mask)
     c->attn.why.irq = 1u;
     run_insns(2u);
     c->sr_sys = M68K_SR_S | M68K_SR_I;
-    return (c->pc >= HANDLER && c->pc < HANDLER + 0x1000u) ? (c->pc - HANDLER) / 16u : 0u;
+    return (c->pc >= HANDLER && c->pc < HANDLER + 0x1000u)
+               ? (c->pc - HANDLER) / 16u
+               : 0u;
 }
 
 /* ------------------------------------------------------------------ */
@@ -234,7 +236,7 @@ static void test_start(void)
     CHECK_EQ(c->pc, ROM + LOOP);
     CHECK_EQ(c->r[15], 0x8000u);
     CHECK_EQ(c->sr_sys, M68K_SR_S | M68K_SR_I);
-    CHECK_EQ(rd(0u, 4u), 0x8000u);     /* the ROM's first eight bytes */
+    CHECK_EQ(rd(0u, 4u), 0x8000u); /* the ROM's first eight bytes */
     CHECK_EQ(rd(4u, 4u), ROM + LOOP);
     CHECK_EQ(emu_bus_write_slow(&g_bus, 0u, 2u, 0u), EMU_FAULT_STORE);
     CHECK_EQ(emu_bus_write_slow(&g_bus, ROM, 2u, 0u), EMU_FAULT_STORE);
@@ -430,15 +432,16 @@ static void test_sizing(void)
 static void test_io_map(void)
 {
     static const uint32_t k_nothing[] = {
-        0xFF8002u, 0xFF8210u, 0xFF823Fu, 0xFF8280u, 0xFF8600u, 0xFF860Eu,
-        0xFF8900u, 0xFF8A00u, 0xFF9200u, 0xFFFA00u, 0xFFFA40u, 0xFFFE00u,
-        0xFF0000u, 0xFEFFFEu, 0xF00000u};
+        0xFF8002u, 0xFF8210u, 0xFF823Fu, 0xFF8280u, 0xFF8600u,
+        0xFF860Eu, 0xFF8900u, 0xFF8A00u, 0xFF9200u, 0xFFFA00u,
+        0xFFFA40u, 0xFFFE00u, 0xFF0000u, 0xFEFFFEu, 0xF00000u};
     uint32_t v;
 
     fresh(NULL);
     for (uint32_t i = 0u; i < sizeof(k_nothing) / sizeof(k_nothing[0]); i++) {
         CHECK_EQ(load(k_nothing[i], 1u, &v), EMU_FAULT_LOAD);
-        CHECK_EQ(emu_bus_write_slow(&g_bus, k_nothing[i], 1u, 0u), EMU_FAULT_STORE);
+        CHECK_EQ(emu_bus_write_slow(&g_bus, k_nothing[i], 1u, 0u),
+                 EMU_FAULT_STORE);
     }
     CHECK_EQ(s->bus_errors, 24u); /* the last three are not the page's */
     /* All a chip's address lines reach answers, a register there or not. */
@@ -538,9 +541,9 @@ static void test_frame(void)
             const bool picture = l >= k[i].first && l < k[i].first + k[i].rows;
             const uint32_t bytes = k[i].wide / 2u;
             const uint32_t addr =
-                0x023400u + ((l < k[i].first)                 ? 0u
+                0x023400u + ((l < k[i].first)               ? 0u
                              : (l < k[i].first + k[i].rows) ? l - k[i].first
-                                                             : k[i].rows) *
+                                                            : k[i].rows) *
                                 bytes;
 
             at(line);
@@ -549,7 +552,8 @@ static void test_frame(void)
             /* the address counter: two bytes fetched in four cycles, from
              * the picture's start to its end */
             at(line + k[i].on);
-            if (rd(0xFF8204u, 2u) % 0x100u != addr >> 16 || rb(0xFF8207u) != ((addr >> 8) & 0xFFu) ||
+            if (rd(0xFF8204u, 2u) % 0x100u != addr >> 16 ||
+                rb(0xFF8207u) != ((addr >> 8) & 0xFFu) ||
                 rb(0xFF8209u) != (addr & 0xFFu)) {
                 CHECK_EQ(l, 0xFFFFFFFFu);
                 break;
@@ -856,8 +860,8 @@ static void test_scroll(void)
         CHECK_EQ(rb(0xFF8265u), 0x05u);
         wb(0xFF820Fu, 10u); /* words */
         CHECK_EQ(rb(0xFF820Fu), 10u);
-        word_at(0u, 0x0600u);        /* x 5 and 6: at 0 and 1 */
-        word_at(line, 0x0800u);      /* the word past the line's: its x 4 */
+        word_at(0u, 0x0600u); /* x 5 and 6: at 0 and 1 */
+        word_at(line, 0x0800u); /* the word past the line's: its x 4 */
         word_at(k[i].next, 0x0400u); /* x 5 of the second line */
         (void)frame_start();
         (void)frame_start();
@@ -961,20 +965,20 @@ static void say(const uint8_t *v, uint32_t n)
     }
 }
 
-#define SAY(...)                              \
-    do {                                      \
-        const uint8_t v_[] = {__VA_ARGS__};   \
-        say(v_, sizeof(v_));                  \
+#define SAY(...)                                                               \
+    do {                                                                       \
+        const uint8_t v_[] = {__VA_ARGS__};                                    \
+        say(v_, sizeof(v_));                                                   \
     } while (0)
 
 /* All of what was heard, and nothing else. */
-#define HEARD(ms, ...)                                             \
-    do {                                                           \
-        const uint8_t v_[] = {__VA_ARGS__};                        \
-        CHECK_EQ(hear(ST_MS(ms)), sizeof(v_));                     \
-        for (uint32_t i_ = 0u; i_ < sizeof(v_); i_++) {            \
-            CHECK_EQ(g_said[i_], v_[i_]);                          \
-        }                                                          \
+#define HEARD(ms, ...)                                                         \
+    do {                                                                       \
+        const uint8_t v_[] = {__VA_ARGS__};                                    \
+        CHECK_EQ(hear(ST_MS(ms)), sizeof(v_));                                 \
+        for (uint32_t i_ = 0u; i_ < sizeof(v_); i_++) {                        \
+            CHECK_EQ(g_said[i_], v_[i_]);                                      \
+        }                                                                      \
     } while (0)
 
 static void keyboard(const char *options)
@@ -1080,13 +1084,14 @@ static void test_keys(void)
         uint16_t ev;
         uint8_t st;
     } k[] = {
-        {1u, 0x01u},   {2u, 0x02u},   {14u, 0x0Eu},  {15u, 0x0Fu},  {28u, 0x1Cu},
-        {29u, 0x1Du},  {42u, 0x2Au},  {44u, 0x2Cu},  {54u, 0x36u},  {56u, 0x38u},
-        {57u, 0x39u},  {58u, 0x3Au},  {59u, 0x3Bu},  {68u, 0x44u},  {55u, 0x66u},
-        {74u, 0x4Au},  {78u, 0x4Eu},  {71u, 0x67u},  {82u, 0x70u},  {83u, 0x71u},
-        {96u, 0x72u},  {98u, 0x65u},  {102u, 0x47u}, {103u, 0x48u}, {105u, 0x4Bu},
-        {106u, 0x4Du}, {108u, 0x50u}, {110u, 0x52u}, {111u, 0x53u}, {87u, 0x62u},
-        {88u, 0x61u},  {86u, 0x60u},
+        {1u, 0x01u},   {2u, 0x02u},   {14u, 0x0Eu},  {15u, 0x0Fu},
+        {28u, 0x1Cu},  {29u, 0x1Du},  {42u, 0x2Au},  {44u, 0x2Cu},
+        {54u, 0x36u},  {56u, 0x38u},  {57u, 0x39u},  {58u, 0x3Au},
+        {59u, 0x3Bu},  {68u, 0x44u},  {55u, 0x66u},  {74u, 0x4Au},
+        {78u, 0x4Eu},  {71u, 0x67u},  {82u, 0x70u},  {83u, 0x71u},
+        {96u, 0x72u},  {98u, 0x65u},  {102u, 0x47u}, {103u, 0x48u},
+        {105u, 0x4Bu}, {106u, 0x4Du}, {108u, 0x50u}, {110u, 0x52u},
+        {111u, 0x53u}, {87u, 0x62u},  {88u, 0x61u},  {86u, 0x60u},
     };
 
     for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
@@ -1110,7 +1115,7 @@ static void test_mouse(void)
 {
     keyboard(NULL);
     wb(0xFF8260u, 1u); /* a pixel of the window across is one of these */
-    move(100u, 100u);  /* where it is to begin with is not a movement */
+    move(100u, 100u); /* where it is to begin with is not a movement */
     CHECK_EQ(hear(ST_MS(20u)), 0u);
     move(105u, 100u);
     HEARD(20u, 0xF8u, 5u, 0u);
@@ -1166,6 +1171,15 @@ static void test_mouse(void)
     move(100u, 100u);
     move(110u, 110u);
     HEARD(20u, 0xF8u, 5u, 5u);
+    move(111u, 110u); /* half of one, and the other half */
+    CHECK_EQ(hear(ST_MS(20u)), 0u);
+    move(112u, 110u);
+    HEARD(20u, 0xF8u, 1u, 0u);
+    /* A pointer with no edges goes round: it is how far that counts. */
+    keyboard(NULL);
+    move(0u, 2u);
+    move(0u - 4u, 0u - 2u);
+    HEARD(20u, 0xF8u, 0xFEu, 0xFEu);
     /* and in high, one */
     keyboard(NULL);
     wb(0xFF8260u, 2u);
@@ -1275,8 +1289,8 @@ static void test_joystick(void)
     emu_input_post(&g_keys, 97u, 0u);
     emu_input_post(&g_keys, 105u, 0u);
     emu_input_post(&g_keys, 106u, 1u);
-    HEARD(80u, 0xFFu, 0x80u, 0xFFu, 0x82u, 0xFFu, 0x86u, 0xFFu, 0x06u, 0xFFu, 0x02u,
-          0xFFu, 0x0Au);
+    HEARD(80u, 0xFFu, 0x80u, 0xFFu, 0x82u, 0xFFu, 0x86u, 0xFFu, 0x06u, 0xFFu,
+          0x02u, 0xFFu, 0x0Au);
     SAY(0x16u); /* asked for both */
     HEARD(40u, 0xFDu, 0x00u, 0x0Au);
     SAY(0x15u); /* and only when asked */
@@ -1489,7 +1503,8 @@ static uint32_t dma_address(void)
     return (rb(0xFF8609u) << 16) | (rb(0xFF860Bu) << 8) | rb(0xFF860Du);
 }
 
-static uint32_t sector_wrong(uint32_t mem, uint32_t track, uint32_t side, uint32_t sector)
+static uint32_t sector_wrong(uint32_t mem, uint32_t track, uint32_t side,
+                             uint32_t sector)
 {
     const uint32_t from = ((track * 2u + side) * 9u + sector - 1u) * 512u;
     uint32_t wrong = 0u;
@@ -1776,7 +1791,8 @@ static void test_tracks(void)
             while (memcmp(&p[i], "\xA1\xA1\xA1\xFB", 4u) != 0) {
                 i++;
             }
-            wrong += memcmp(&p[i + 4u], &g_disk[0][(fields - 1u) * 512u], 512u) != 0;
+            wrong +=
+                memcmp(&p[i + 4u], &g_disk[0][(fields - 1u) * 512u], 512u) != 0;
         }
     }
     CHECK_EQ(fields, 9u);
@@ -1908,6 +1924,694 @@ static void test_no_disk(void)
     s->fdc.drive[1].head = 0u;
     (void)command(0x03u);
     CHECK_EQ(reg(0u) & 0x04u, 0u);
+}
+
+/* ------------------------------------------------------------------ */
+/* A disk as it was read: .STX                                         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Written here from the format's description, a field at a time, and read
+ * by the controller: three tracks of it.
+ */
+static uint8_t g_stx[32768];
+static uint32_t g_stx_end;
+
+static void le(uint32_t at_byte, uint32_t v, uint32_t n)
+{
+    for (uint32_t i = 0u; i < n; i++) {
+        g_stx[at_byte + i] = (uint8_t)(v >> (8u * i));
+    }
+}
+
+typedef struct {
+    uint8_t track, side, number, size;
+    uint16_t bits; /* from the index */
+    uint16_t us; /* 0: as long as a sector takes */
+    uint8_t flags;
+} stx_sector_t;
+
+/* What is in byte i of the nth sector. */
+static uint8_t stx_byte(uint32_t n, uint32_t i)
+{
+    return (uint8_t)(0x5Bu + 29u * n + i + (i >> 8));
+}
+
+static uint8_t fuzzy_mask(uint32_t n, uint32_t i)
+{
+    return (i >= 16u * n && i < 16u * n + 16u) ? 0x0Fu : 0xFFu;
+}
+
+#define STX_IMAGE 6240u
+
+static uint8_t image_byte(uint32_t i)
+{
+    return (uint8_t)(i * 7u + (i >> 8) + 3u);
+}
+
+static void stx_track(uint8_t track, const stx_sector_t *t, uint32_t n,
+                      bool image)
+{
+    const uint32_t start = g_stx_end;
+    const uint32_t about = start + 16u;
+    uint32_t fuzzy = 0u;
+    uint32_t at_byte = about + 16u * n;
+    uint32_t data;
+    bool uneven = false;
+
+    for (uint32_t i = 0u; i < n; i++) {
+        if ((t[i].flags & 0x80u) != 0u) {
+            for (uint32_t b = 0u; b < 512u; b++) {
+                g_stx[at_byte++] = fuzzy_mask(i, b);
+            }
+            fuzzy += 512u;
+        }
+        uneven = uneven || (t[i].flags & 1u) != 0u;
+    }
+    data = at_byte;
+    if (image) {
+        le(at_byte, 0x20u, 2u); /* a sync's place, and how long it is */
+        le(at_byte + 2u, STX_IMAGE, 2u);
+        at_byte += 4u;
+        for (uint32_t i = 0u; i < STX_IMAGE; i++) {
+            g_stx[at_byte++] = image_byte(i);
+        }
+    }
+    for (uint32_t i = 0u; i < n; i++) {
+        const uint32_t d = about + 16u * i;
+
+        le(d, at_byte - data, 4u);
+        le(d + 4u, t[i].bits, 2u);
+        le(d + 6u, t[i].us, 2u);
+        g_stx[d + 8u] = t[i].track;
+        g_stx[d + 9u] = t[i].side;
+        g_stx[d + 10u] = t[i].number;
+        g_stx[d + 11u] = t[i].size;
+        g_stx[d + 12u] = 0xC5u;
+        g_stx[d + 13u] = (uint8_t)i;
+        g_stx[d + 14u] = t[i].flags;
+        g_stx[d + 15u] = 0u;
+        for (uint32_t b = 0u;
+             b < (128u << t[i].size) && (t[i].flags & 0x10u) == 0u; b++) {
+            g_stx[at_byte++] = stx_byte(i, b);
+        }
+    }
+    if (uneven && g_stx[11] == 2u) {
+        le(at_byte, 5u, 2u);
+        le(at_byte + 2u, 4u + 64u, 2u);
+        at_byte += 4u;
+        for (uint32_t i = 0u; i < 32u; i++) { /* the other way round, these */
+            g_stx[at_byte++] = 0u;
+            g_stx[at_byte++] = (i < 8u) ? 200u : 100u;
+        }
+    }
+    le(start, at_byte - start, 4u);
+    le(start + 4u, fuzzy, 4u);
+    le(start + 8u, n, 2u);
+    le(start + 10u, 0x21u | (image ? 0xC0u : 0u), 2u);
+    le(start + 12u, 6250u, 2u);
+    g_stx[start + 14u] = track;
+    g_stx[start + 15u] = 0u;
+    g_stx_end = at_byte;
+    g_stx[10]++;
+}
+
+static void stx_file(uint8_t revision)
+{
+    static const stx_sector_t k_first[] = {
+        {0u, 0u, 1u, 2u, 800u, 0u, 0x00u},
+        {0u, 0u, 2u, 2u, 6000u, 17098u, 0x08u}, /* slow, its CRC wrong */
+        {0u, 0u, 3u, 2u, 11000u, 0u, 0x80u}, /* some of it never the same */
+        {0u, 0u, 4u, 1u, 16000u, 0u, 0x20u}, /* 256 bytes, deleted */
+        {0u, 0u, 5u, 2u, 20000u, 0u, 0x10u}, /* no data behind it */
+        {0u, 0u, 6u, 2u, 24000u, 0u, 0x18u}, /* its ID's CRC wrong */
+        {0u, 0u, 7u, 2u, 28000u, 0u, 0x80u},
+        {9u, 0u, 8u, 2u, 34000u, 0u, 0x00u}, /* it says another track */
+        {0u, 0u, 1u, 2u, 40000u, 0u, 0x00u}, /* a second 1 */
+    };
+    static const stx_sector_t k_uneven[] = {
+        {0x02u, 0u, 1u, 2u, 1000u, 0u, 0x01u}};
+
+    memset(g_stx, 0, sizeof(g_stx));
+    memcpy(g_stx, "RSY", 4u);
+    le(4u, 3u, 2u);
+    le(6u, 0xCCu, 2u);
+    g_stx[11] = revision;
+    g_stx_end = 16u;
+    stx_track(0x00u, k_first, sizeof(k_first) / sizeof(k_first[0]), true);
+    /* one with nothing to say of its sectors: only their bytes */
+    le(g_stx_end, 16u + 3u * 512u, 4u);
+    le(g_stx_end + 8u, 3u, 2u);
+    le(g_stx_end + 12u, 6250u, 2u);
+    g_stx[g_stx_end + 14u] = 0x81u; /* track 1, side 1 */
+    for (uint32_t i = 0u; i < 3u * 512u; i++) {
+        g_stx[g_stx_end + 16u + i] = stx_byte(20u + i / 512u, i % 512u);
+    }
+    g_stx_end += 16u + 3u * 512u;
+    g_stx[10]++;
+    stx_track(0x02u, k_uneven, 1u, false);
+}
+
+static void stx_drive(uint32_t size)
+{
+    memset(g_io.floppy, 0, sizeof(g_io.floppy));
+    g_io.floppy[0].data = g_stx;
+    g_io.floppy[0].size = size;
+    fresh(NULL);
+    wb(0xFF8800u, 14u);
+    wb(0xFF8802u, 0x05u);
+    memset(&g_ram[0x10000u], 0, 0x3000u);
+}
+
+static uint32_t stx_wrong(uint32_t mem, uint32_t n, uint32_t bytes)
+{
+    uint32_t wrong = 0u;
+
+    for (uint32_t i = 0u; i < bytes; i++) {
+        wrong += g_ram[mem + i] != stx_byte(n, i);
+    }
+    return wrong;
+}
+
+static uint32_t read_one(uint32_t sector)
+{
+    dma(0x10000u, 1u, false);
+    set(2u, sector);
+    (void)command_dma(0x80u, false);
+    return reg(0u) & 0x7Fu;
+}
+
+/* The microseconds from a sector's bytes [16, `to`) arriving, as a program
+ * sees it that watches the DMA's address: what Copylock does. */
+static uint32_t watch(uint32_t sector, uint32_t from, uint32_t to)
+{
+    uint64_t t;
+    uint64_t t0;
+
+    dma(0x10000u, 1u, false);
+    set(2u, sector);
+    wr(DMA, 2u, 0x80u);
+    wr(FDC, 2u, 0x80u);
+    t = c->cycles;
+    while (dma_address() < 0x10000u + from &&
+           c->cycles < t + 3u * (uint64_t)TURN) {
+        later(8u);
+    }
+    t0 = c->cycles;
+    while (dma_address() < 0x10000u + to &&
+           c->cycles < t0 + 3u * (uint64_t)TURN) {
+        later(8u);
+    }
+    t = c->cycles - t0;
+    later(ST_MS(20u));
+    return (uint32_t)(t * 1000000u / ST_HZ);
+}
+
+static void test_stx(void)
+{
+    static const uint8_t k_where[] = {1u, 2u, 3u, 4u, 5u, 7u, 8u, 1u};
+    uint8_t before[512];
+    uint32_t moved = 0u;
+    uint32_t us;
+
+    stx_file(0u);
+    stx_drive(g_stx_end);
+    (void)command(0x03u);
+    CHECK_EQ(reg(0u) & 0x40u, 0u); /* it can be written */
+
+    /* Two sectors of one number: the next to come by. */
+    CHECK_EQ(read_one(1u), 0u);
+    us = (stx_wrong(0x10000u, 0u, 512u) == 0u) ? 0u : 8u;
+    CHECK_EQ(stx_wrong(0x10000u, us, 512u), 0u);
+    CHECK_EQ(read_one(1u), 0u);
+    CHECK_EQ(stx_wrong(0x10000u, 8u - us, 512u), 0u);
+
+    /* The bytes come all the same, and then it says they are wrong. */
+    CHECK_EQ(read_one(2u), 0x08u);
+    CHECK_EQ(stx_wrong(0x10000u, 1u, 512u), 0u);
+    CHECK_EQ(dma_address(), 0x10200u);
+    us = watch(2u, 16u, 512u);
+    CHECK(us >= 17098u * 31u / 32u - 3u && us <= 17098u * 31u / 32u + 3u);
+    us = watch(1u, 16u, 512u); /* and one that is as it should be */
+    CHECK(us >= 16384u * 31u / 32u - 6u && us <= 16384u * 31u / 32u + 3u);
+
+    /* Bits that are read differently each time: those, and no others. */
+    CHECK_EQ(read_one(3u), 0u);
+    memcpy(before, &g_ram[0x10000u], sizeof(before));
+    for (uint32_t turn = 0u; turn < 8u; turn++) {
+        uint32_t wrong = 0u;
+
+        CHECK_EQ(read_one(3u), 0u);
+        for (uint32_t i = 0u; i < 512u; i++) {
+            wrong += ((g_ram[0x10000u + i] ^ stx_byte(2u, i)) &
+                      fuzzy_mask(2u, i)) != 0u;
+            moved |= (uint32_t)(g_ram[0x10000u + i] ^ before[i]);
+        }
+        CHECK_EQ(wrong, 0u);
+    }
+    CHECK_EQ(moved, 0xF0u);
+    CHECK_EQ(read_one(7u), 0u); /* the second mask is the second's */
+    moved = 0u;
+    for (uint32_t i = 0u; i < 512u; i++) {
+        moved +=
+            ((g_ram[0x10000u + i] ^ stx_byte(6u, i)) & fuzzy_mask(6u, i)) != 0u;
+    }
+    CHECK_EQ(moved, 0u);
+
+    CHECK_EQ(read_one(4u), 0x20u); /* a deleted one says so, and is short */
+    CHECK_EQ(stx_wrong(0x10000u, 3u, 256u), 0u);
+    CHECK_EQ(dma_address(), 0x10100u);
+    CHECK_EQ(read_one(5u), 0x10u); /* no data: not found */
+    CHECK_EQ(read_one(6u), 0x18u); /* and with its own CRC wrong, both */
+    CHECK_EQ(read_one(8u), 0x10u); /* another track's */
+    set(1u, 9u);
+    CHECK_EQ(read_one(8u), 0u); /* unless that is what is asked for */
+    CHECK_EQ(stx_wrong(0x10000u, 7u, 512u), 0u);
+    set(1u, 0u);
+
+    /* The IDs, in the order they come by: every one, and what each says. */
+    dma(0x10000u, 1u, false);
+    for (uint32_t i = 0u; i < 24u; i++) {
+        (void)command_dma(0xC0u, false);
+        if ((reg(0u) & 8u) != 0u) {
+            /* sector 6, whose CRC is wrong: it is one of nine */
+            us = (moved == 0u) ? i : us;
+            CHECK_EQ(i, us + 9u * moved);
+            moved++;
+        }
+    }
+    CHECK(moved >= 2u && moved <= 3u);
+    {
+        const uint8_t *const p = &g_ram[0x10000u];
+        uint32_t i = 0u;
+
+        while (i < 9u && !(p[6u * i + 2u] == 1u && p[6u * i + 5u] == 0u)) {
+            i++;
+        }
+        CHECK(i < 9u);
+        for (uint32_t k = 1u; k < sizeof(k_where) - 1u; k++) {
+            const uint32_t n = i + k + ((k >= 5u) ? 1u : 0u); /* past the 6 */
+
+            CHECK_EQ(p[6u * n + 2u], k_where[k]);
+            CHECK_EQ(p[6u * n + 4u], 0xC5u);
+            CHECK_EQ(p[6u * n + 5u], n - i);
+        }
+    }
+
+    /* The track as it was read, which only the file can know. */
+    dma(0x10000u, 13u, false);
+    (void)command_dma(0xE0u, false);
+    CHECK_EQ(dma_address(), 0x10000u + STX_IMAGE);
+    moved = 0u;
+    for (uint32_t i = 0u; i < STX_IMAGE; i++) {
+        moved += g_ram[0x10000u + i] != image_byte(i);
+    }
+    CHECK_EQ(moved, 0u);
+
+    /* A track that has no more than its sectors. */
+    set(3u, 1u);
+    (void)command(0x13u);
+    CHECK_EQ(read_one(1u), 0x10u); /* not on this side */
+    wb(0xFF8802u, 0x04u);
+    CHECK_EQ(read_one(3u), 0u);
+    CHECK_EQ(stx_wrong(0x10000u, 22u, 512u), 0u);
+    CHECK_EQ(read_one(4u), 0x10u);
+    wb(0xFF8802u, 0x05u);
+
+    /* What is written is there to read, in memory. */
+    memset(&g_ram[0x11000u], 0xA7, 512u);
+    set(3u, 0u);
+    (void)command(0x13u);
+    dma(0x11000u, 1u, true);
+    wr(DMA, 2u, 0x184u);
+    wr(FDC, 2u, 7u);
+    (void)command_dma(0xA0u, true);
+    CHECK_EQ(reg(0u) & 0x7Fu, 0u);
+    g_ram[0x11000u] = 0u;
+    CHECK_EQ(read_one(4u), 0x20u);
+    CHECK_EQ(read_one(7u), 0u);
+    CHECK_EQ(g_ram[0x10000u], 0xA7u);
+    CHECK_EQ(g_ram[0x101FFu], 0xA7u);
+
+    /* Speed that changes inside a sector: what a file that did not measure
+     * it means, by quarters, and then what one that did says. */
+    for (uint32_t revision = 0u; revision <= 2u; revision += 2u) {
+        static const uint16_t k_block[2][4] = {{508u, 532u, 484u, 508u},
+                                               {800u, 400u, 400u, 400u}};
+
+        stx_file((uint8_t)revision);
+        stx_drive(g_stx_end);
+        (void)command(0x03u);
+        set(3u, 2u);
+        (void)command(0x13u);
+        for (uint32_t q = 0u; q < 4u; q++) {
+            const uint32_t want = 7u * k_block[revision / 2u][q];
+
+            us = watch(1u, 128u * q + 16u, 128u * q + 128u);
+            CHECK(us >= want - 3u && us <= want + 3u);
+        }
+        CHECK_EQ(stx_wrong(0x10000u, 0u, 512u), 0u);
+    }
+}
+
+/*
+ * What a file says is where to look, and it may say anything: cut short at
+ * every length, and with bytes changed at random, each asked for a sector,
+ * the IDs and the track. The sanitizers are what fails here.
+ */
+static void ask_all(void)
+{
+    static const uint8_t k_commands[] = {0x0Bu, 0x88u, 0xC8u, 0xE8u,
+                                         0xA8u, 0x5Bu, 0x98u, 0xF8u};
+
+    wb(0xFF8800u, 14u);
+    wb(0xFF8802u, 0x05u);
+    for (uint32_t i = 0u; i < sizeof(k_commands); i++) {
+        const bool write =
+            (k_commands[i] & 0xE0u) == 0xA0u || k_commands[i] == 0xF8u;
+
+        dma(0x10000u, 2u, write);
+        wr(DMA, 2u, write ? 0x184u : 0x84u);
+        wr(FDC, 2u, 1u + i);
+        wr(DMA, 2u, write ? 0x180u : 0x80u);
+        wr(FDC, 2u, k_commands[i]);
+        later(((k_commands[i] & 0xE0u) == 0xE0u ? 2u : 1u) * (uint64_t)TURN);
+        wr(FDC, 2u, 0xD0u);
+    }
+}
+
+static void test_stx_damaged(void)
+{
+    uint32_t r = 2463534242u;
+    uint32_t reads = 0u;
+
+    g_io.show_every = 1000u; /* no pictures: this is minutes of the machine */
+    stx_file(2u);
+    for (uint32_t size = 1u; size < g_stx_end;
+         size += (size < 200u) ? 13u : 631u) {
+        stx_file(2u);
+        stx_drive(size);
+        ask_all();
+    }
+    for (uint32_t i = 0u; i < 300u; i++) {
+        stx_file((i & 1u) != 0u ? 2u : 0u);
+        for (uint32_t k = 0u; k < 6u; k++) {
+            r ^= r << 13;
+            r ^= r >> 17;
+            r ^= r << 5;
+            /* mostly in the first track's record, which says the most */
+            g_stx[(r >> 8) % ((k < 4u) ? 180u : g_stx_end)] = (uint8_t)r;
+        }
+        stx_drive(g_stx_end);
+        ask_all();
+        reads += s->fdc.reads;
+    }
+    CHECK(reads > 100u); /* they were still disks */
+    g_io.show_every = 0u;
+    memset(g_io.floppy, 0, sizeof(g_io.floppy));
+}
+
+/* A disk changed for another: none for a second, which the system sees as
+ * the write protection coming and going. */
+static uint64_t g_change_at;
+
+static bool new_disk(void *ctx, uint64_t frame, unsigned *which,
+                     emu_media_t *disk)
+{
+    CHECK(ctx == &g_change_at);
+    if (frame != g_change_at) {
+        return false;
+    }
+    *which = 0u;
+    disk->data = g_disk[1];
+    disk->size = sizeof(g_disk[1]);
+    disk->read_only = false;
+    return true;
+}
+
+static void test_change_disk(void)
+{
+    g_io.new_disk = new_disk;
+    g_io.disk_ctx = &g_change_at;
+    g_change_at = 100u;
+    drive(false);
+    (void)command(0x03u);
+    CHECK_EQ(read_one(9u), 0u);
+    CHECK_EQ(g_ram[0x10003u], g_disk[0][8u * 512u + 3u]);
+    CHECK_EQ(reg(0u) & 0x40u, 0u);
+    while (s->video.frames < 101u) {
+        later(1000u);
+    }
+    CHECK_EQ(read_one(9u), 0x10u);
+    (void)command(0x0Bu); /* the sensor is a type I command's to see */
+    CHECK_EQ(reg(0u) & 0x40u, 0u); /* that was more than a second */
+    CHECK_EQ(read_one(9u), 0u);
+    CHECK_EQ(g_ram[0x10003u], g_disk[1][8u * 512u + 3u]);
+
+    g_change_at = s->video.frames + 2u;
+    while (s->video.frames < g_change_at + 1u) {
+        later(1000u);
+    }
+    (void)command(0x0Bu);
+    CHECK_EQ(reg(0u) & 0x40u, 0x40u);
+    later(ST_MS(1000u));
+    CHECK_EQ(reg(0u) & 0x40u, 0u);
+    g_io.new_disk = NULL;
+    memset(g_io.floppy, 0, sizeof(g_io.floppy));
+}
+
+/* ------------------------------------------------------------------ */
+/* The sound                                                           */
+/* ------------------------------------------------------------------ */
+
+static int16_t g_pcm[96000];
+static uint32_t g_npcm;
+
+static void audio(void *ctx, const int16_t *pairs, uint32_t n)
+{
+    CHECK(ctx == &g_npcm);
+    for (uint32_t i = 0u; i < n; i++) {
+        CHECK_EQ(pairs[2u * i], pairs[2u * i + 1u]);
+        if (g_npcm < sizeof(g_pcm) / sizeof(g_pcm[0])) {
+            g_pcm[g_npcm] = pairs[2u * i];
+        }
+        g_npcm++;
+    }
+}
+
+static void psg(uint32_t r, uint32_t v)
+{
+    wb(0xFF8800u, r);
+    wb(0xFF8802u, v);
+}
+
+static void sound(void)
+{
+    g_io.audio = audio;
+    g_io.audio_ctx = &g_npcm;
+    g_io.audio_hz = 48000u;
+    fresh(NULL);
+    g_npcm = 0u;
+}
+
+static void listen(uint32_t ms)
+{
+    g_npcm = 0u;
+    s->psg.have = 0u;
+    later(ST_MS(ms));
+    st_psg_run(s);
+    st_psg_flush(s);
+}
+
+static uint32_t rises(void)
+{
+    uint32_t n = 0u;
+    bool low = false;
+
+    for (uint32_t i = 0u; i < g_npcm; i++) {
+        if (g_pcm[i] < -200) {
+            low = true;
+        } else if (low && g_pcm[i] > 200) {
+            low = false;
+            n++;
+        }
+    }
+    return n;
+}
+
+static int32_t swing(uint32_t from, uint32_t to)
+{
+    int32_t low = 32767;
+    int32_t high = -32768;
+
+    for (uint32_t i = from; i < to; i++) {
+        low = (g_pcm[i] < low) ? g_pcm[i] : low;
+        high = (g_pcm[i] > high) ? g_pcm[i] : high;
+    }
+    return high - low;
+}
+
+/* Tones: a sixteenth of 2 MHz over the period; volumes 3 dB apart. */
+static void test_tones(void)
+{
+    int32_t loud;
+    int32_t half;
+
+    sound();
+    CHECK_EQ(swing(0u, g_npcm), -65535); /* nothing made until time passes */
+    listen(100u);
+    CHECK(g_npcm >= 4799u && g_npcm <= 4801u);
+    CHECK_EQ(swing(0u, g_npcm), 0);
+
+    for (uint32_t ch = 0u; ch < 3u; ch++) {
+        sound();
+        psg(2u * ch, 284u & 0xFFu); /* A: 441.3 Hz on this crystal */
+        psg(2u * ch + 1u, 284u >> 8);
+        psg(7u, 0x3Fu ^ (1u << ch));
+        psg(8u + ch, 15u);
+        listen(1000u);
+        CHECK(rises() >= 440u && rises() <= 442u);
+        loud = swing(24000u, g_npcm);
+        CHECK(loud >= 10780 && loud <= 11100); /* it leans: the capacitor */
+        psg(8u + ch, 13u); /* two down is half */
+        listen(500u);
+        half = swing(12000u, g_npcm);
+        CHECK(half >= loud / 2 - 40 && half <= loud / 2 + 40);
+        psg(8u + ch, 0u);
+        listen(500u);
+        CHECK(swing(12000u, g_npcm) <= 1);
+        psg(8u + ch, 15u);
+        psg(7u, 0x3Fu); /* neither tone nor noise: it is held, not silent */
+        listen(500u);
+        CHECK(swing(12000u, g_npcm) <= 60);
+        psg(2u * ch + 1u, 0u); /* an octave and a half up, of 12 bits */
+        psg(7u, 0x3Fu ^ (1u << ch));
+        listen(1000u);
+        CHECK(rises() >= 4470u && rises() <= 4477u); /* 28: 4476 */
+    }
+}
+
+/* A sound that is a register written: each write where it was in time. */
+static void test_samples(void)
+{
+    uint32_t wrong = 0u;
+
+    sound();
+    psg(7u, 0x3Fu);
+    psg(8u, 0u);
+    listen(10u);
+    g_npcm = 0u;
+    for (uint32_t i = 0u; i < 480u; i++) { /* a square of ten samples */
+        psg(8u, ((i / 5u) & 1u) != 0u ? 0u : 15u);
+        later(ST_HZ / 48000u);
+    }
+    st_psg_run(s);
+    st_psg_flush(s);
+    CHECK(g_npcm >= 478u && g_npcm <= 481u);
+    for (uint32_t i = 6u; i + 1u < g_npcm; i++) {
+        const bool step = (g_pcm[i] > g_pcm[i - 1u] + 1000) ||
+                          (g_pcm[i] < g_pcm[i - 1u] - 1000);
+
+        /* a step is one sample, or two where it falls inside one */
+        wrong += step && (i % 5u > 1u && i % 5u < 4u);
+    }
+    CHECK_EQ(wrong, 0u);
+    CHECK(rises() >= 40u);
+}
+
+/* The ten shapes of the data sheet's figure, as where the level is at four
+ * points of the first four ramps: L or H, and where it moves, / or \. */
+static void test_envelopes(void)
+{
+    static const char *const k_shapes[16] = {
+        "\\LLL", "\\LLL", "\\LLL",    "\\LLL", "/LLL",   "/LLL",
+        "/LLL",  "/LLL",  "\\\\\\\\", "\\LLL", "\\/\\/", "\\HHH",
+        "////",  "/HHH",  "/\\/\\",   "/LLL"};
+
+    sound();
+    psg(7u, 0x3Fu);
+    psg(8u, 0x1Fu); /* the envelope's, whatever the four bits say */
+    psg(11u, 0xE8u); /* 1000: a ramp is 32000 ticks, 127.7 ms */
+    psg(12u, 0x03u);
+    for (uint32_t shape = 0u; shape < 16u; shape++) {
+        const uint64_t t = c->cycles;
+
+        CHECK_EQ(strlen(k_shapes[shape]), 4u);
+        psg(13u, shape);
+        for (uint32_t ramp = 0u; ramp < 4u; ramp++) {
+            uint32_t v[2];
+
+            for (uint32_t i = 0u; i < 2u; i++) {
+                /* at an eighth and at seven eighths of it */
+                at(t + 32000u * 32u * ramp + 32000u * 4u * (1u + 6u * i));
+                g_npcm = 0u;
+                st_psg_run(s);
+                s->psg.have = 0u;
+                later(3000u);
+                /* what comes out, without what the capacitor takes */
+                st_psg_run(s);
+                v[i] = (uint32_t)(s->psg.out[2u * (s->psg.have - 1u)] +
+                                  s->psg.level / 256);
+            }
+            switch (k_shapes[shape][ramp]) {
+            case '/':
+                CHECK(v[0] < 200u && v[1] > 4000u);
+                break;
+            case '\\':
+                CHECK(v[0] > 4000u && v[1] < 200u);
+                break;
+            case 'H':
+                CHECK(v[0] > 10700u && v[1] > 10700u);
+                break;
+            default:
+                CHECK_EQ(v[0], 0u);
+                CHECK_EQ(v[1], 0u);
+                break;
+            }
+        }
+    }
+    /* Written with what it already has, it begins again. */
+    psg(13u, 13u);
+    later(ST_MS(300u));
+    psg(13u, 13u);
+    st_psg_run(s);
+    CHECK_EQ(s->psg.step, 0u);
+}
+
+/* Seventeen bits that come round after 131071 steps, a prime, so not
+ * before; a step is sixteen of its clock's periods over the register. */
+static void test_noise(void)
+{
+    uint32_t ones = 0u;
+    uint32_t n[2];
+    bool early = false;
+
+    sound();
+    psg(6u, 1u);
+    psg(7u, 0x37u);
+    psg(8u, 15u);
+    st_psg_run(s);
+    s->psg.shift = 1u;
+    s->psg.noise = 0u;
+    s->psg.at = c->cycles;
+    for (uint32_t i = 0u; i < 131071u; i++) {
+        later(64u);
+        st_psg_run(s);
+        ones += s->psg.shift & 1u;
+        early = early || (s->psg.shift == 1u && i != 131070u);
+    }
+    CHECK_EQ(s->psg.shift, 1u);
+    CHECK(!early);
+    CHECK_EQ(ones, 65536u); /* which is what every such sequence has */
+    for (uint32_t i = 0u; i < 2u; i++) {
+        psg(6u, (i == 0u) ? 15u : 30u);
+        listen(1000u);
+        n[i] = rises();
+    }
+    CHECK(n[0] > 1700u && n[0] < 2500u); /* a quarter of 8355 steps */
+    CHECK(n[1] > n[0] * 9u / 20u && n[1] < n[0] * 11u / 20u);
+    g_io.audio = NULL;
+    g_io.audio_hz = 0u;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2047,7 +2751,8 @@ static void test_run(void)
     CHECK_EQ(ops->run(cpu, 1000000u, &n), EMU_RUN_BUDGET);
     CHECK_EQ(n, 1u);
     CHECK_EQ64(s->video.frames, 2u);
-    CHECK(c->cycles - t <= NTSC_FRAME + 4u && c->cycles - t >= NTSC_FRAME - 24u);
+    CHECK(c->cycles - t <= NTSC_FRAME + 4u &&
+          c->cycles - t >= NTSC_FRAME - 24u);
     c->state = EMU_STATE_RUNNING;
     c->attn.why.state = 0u;
     wr(0x2002u, 2u, 0x2700u);
@@ -2116,6 +2821,14 @@ void test_atarist(void)
     test_force_interrupt();
     test_geometry();
     test_no_disk();
+    test_stx();
+    test_stx_damaged();
+    test_change_disk();
+
+    test_tones();
+    test_samples();
+    test_envelopes();
+    test_noise();
 
     test_psg();
     test_lines();

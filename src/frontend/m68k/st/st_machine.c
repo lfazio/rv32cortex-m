@@ -196,7 +196,8 @@ static bool supervisor(const st_t *s)
 }
 
 /* From 8 to 2 KB: RAM that asks who is there. */
-static emu_fault_t low_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
+static emu_fault_t low_read(void *ctx, uint32_t off, uint32_t size,
+                            uint32_t *out)
 {
     const st_t *const s = ctx;
 
@@ -219,7 +220,8 @@ static emu_fault_t low_write(void *ctx, uint32_t off, uint32_t size, uint32_t v)
 }
 
 /* Where RAM might have been, and the cartridge port. */
-static emu_fault_t void_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
+static emu_fault_t void_read(void *ctx, uint32_t off, uint32_t size,
+                             uint32_t *out)
 {
     (void)ctx;
     (void)off;
@@ -227,7 +229,8 @@ static emu_fault_t void_read(void *ctx, uint32_t off, uint32_t size, uint32_t *o
     return EMU_FAULT_NONE;
 }
 
-static emu_fault_t void_write(void *ctx, uint32_t off, uint32_t size, uint32_t v)
+static emu_fault_t void_write(void *ctx, uint32_t off, uint32_t size,
+                              uint32_t v)
 {
     (void)ctx;
     (void)off;
@@ -236,7 +239,8 @@ static emu_fault_t void_write(void *ctx, uint32_t off, uint32_t size, uint32_t v
     return EMU_FAULT_NONE;
 }
 
-static emu_fault_t cartridge_write(void *ctx, uint32_t off, uint32_t size, uint32_t v)
+static emu_fault_t cartridge_write(void *ctx, uint32_t off, uint32_t size,
+                                   uint32_t v)
 {
     (void)ctx;
     (void)off;
@@ -266,7 +270,8 @@ static uint8_t *aliased(const st_t *s, uint32_t addr)
     uint32_t hi;
     uint32_t at;
 
-    if (s->bank[bank] == 0u || told[bank] == 3u || in >= (0x20000u << (2u * told[bank]))) {
+    if (s->bank[bank] == 0u || told[bank] == 3u ||
+        in >= (0x20000u << (2u * told[bank]))) {
         return NULL;
     }
     lo = (in >> 1) & ((1u << said) - 1u) & ((1u << pins) - 1u);
@@ -278,7 +283,8 @@ static uint8_t *aliased(const st_t *s, uint32_t addr)
     return s->ram + at;
 }
 
-static emu_fault_t aliased_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
+static emu_fault_t aliased_read(void *ctx, uint32_t off, uint32_t size,
+                                uint32_t *out)
 {
     const st_t *const s = ctx;
     const uint8_t *p;
@@ -291,7 +297,8 @@ static emu_fault_t aliased_read(void *ctx, uint32_t off, uint32_t size, uint32_t
     return EMU_FAULT_NONE;
 }
 
-static emu_fault_t aliased_write(void *ctx, uint32_t off, uint32_t size, uint32_t v)
+static emu_fault_t aliased_write(void *ctx, uint32_t off, uint32_t size,
+                                 uint32_t v)
 {
     const st_t *const s = ctx;
     uint8_t *p;
@@ -308,8 +315,10 @@ static emu_fault_t aliased_write(void *ctx, uint32_t off, uint32_t size, uint32_
 
 static const emu_dev_ops_t k_low = {.read = low_read, .write = low_write};
 static const emu_dev_ops_t k_void = {.read = void_read, .write = void_write};
-static const emu_dev_ops_t k_cartridge = {.read = void_read, .write = cartridge_write};
-static const emu_dev_ops_t k_aliased = {.read = aliased_read, .write = aliased_write};
+static const emu_dev_ops_t k_cartridge = {.read = void_read,
+                                          .write = cartridge_write};
+static const emu_dev_ops_t k_aliased = {.read = aliased_read,
+                                        .write = aliased_write};
 
 /* A device a program may run in. */
 static bool add_space(st_t *s, const char *name, uint32_t base, uint32_t size,
@@ -333,7 +342,8 @@ static bool add_space(st_t *s, const char *name, uint32_t base, uint32_t size,
 static bool map_ram(st_t *s)
 {
     const uint8_t fitted =
-        (uint8_t)(((s->bank[0] - 1u) << 2) | ((s->bank[1] != 0u) ? s->bank[1] - 1u : 0u));
+        (uint8_t)(((s->bank[0] - 1u) << 2) |
+                  ((s->bank[1] != 0u) ? s->bank[1] - 1u : 0u));
 
     /* An empty second bank can be said to be anything. */
     s->aliased = (s->bank[1] != 0u) ? s->memory != fitted
@@ -348,7 +358,8 @@ static bool map_ram(st_t *s)
            emu_bus_add_ram(s->bus, "ram", PROTECTED, s->ram + PROTECTED,
                            s->ram_size - PROTECTED) &&
            (s->ram_size >= RAM_SPACE ||
-            add_space(s, "ram-none", s->ram_size, RAM_SPACE - s->ram_size, &k_void));
+            add_space(s, "ram-none", s->ram_size, RAM_SPACE - s->ram_size,
+                      &k_void));
 }
 
 /* The most a machine had that fits in `given`, as its two banks. */
@@ -361,7 +372,9 @@ static bool fit_ram(st_t *s, uint32_t given)
         uint32_t size = 0u;
 
         for (uint32_t b = 0u; b < 2u; b++) {
-            size += (k_banks[i][b] != 0u) ? 0x20000u << (2u * (k_banks[i][b] - 1u)) : 0u;
+            size += (k_banks[i][b] != 0u)
+                        ? 0x20000u << (2u * (k_banks[i][b] - 1u))
+                        : 0u;
         }
         if (size <= given) {
             s->bank[0] = k_banks[i][0];
@@ -386,7 +399,9 @@ static bool io_read_at(st_t *s, uint32_t off, uint32_t size, uint32_t *out)
         if (reg >= 2u) {
             return false;
         }
-        *out = (size == 2u) ? 0xFF00u | s->memory : (reg == 1u) ? s->memory : 0xFFu;
+        *out = (size == 2u)  ? 0xFF00u | s->memory
+               : (reg == 1u) ? s->memory
+                             : 0xFFu;
         return true;
     case 0x02u:
         return st_video_read(s, reg, size, out);
@@ -399,7 +414,8 @@ static bool io_read_at(st_t *s, uint32_t off, uint32_t size, uint32_t *out)
         if (reg >= 0x40u || (size == 1u && (reg & 1u) == 0u)) {
             return false; /* the MFP is not there on an even address */
         }
-        *out = (reg < 2u * MC68901_NREGS) ? mc68901_read(&s->mfp, reg >> 1) : 0xFFu;
+        *out = (reg < 2u * MC68901_NREGS) ? mc68901_read(&s->mfp, reg >> 1)
+                                          : 0xFFu;
         if (size == 2u) {
             *out |= 0xFF00u;
         }
@@ -461,7 +477,8 @@ static bool io_write_at(st_t *s, uint32_t off, uint32_t size, uint32_t v)
     }
 }
 
-static emu_fault_t io_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
+static emu_fault_t io_read(void *ctx, uint32_t off, uint32_t size,
+                           uint32_t *out)
 {
     st_t *const s = ctx;
 
@@ -608,7 +625,8 @@ static void st_boot(emu_cpu_t *cpu, const emu_boot_info_t *info)
     (void)emu_bus_remove(s->bus, info->ram_base);
 
     r = emu_bus_find(s->bus, ROM_256);
-    if (r != NULL && r->kind == EMU_MEM_ROM && r->base == ROM_256 && r->size >= 8u) {
+    if (r != NULL && r->kind == EMU_MEM_ROM && r->base == ROM_256 &&
+        r->size >= 8u) {
         rom = r->host;
         if (((load(rom + 4u, 2u) << 16) | load(rom + 6u, 2u)) >= ROM_192 &&
             r->size <= IO_PAGE - ROM_192) {
@@ -623,7 +641,8 @@ static void st_boot(emu_cpu_t *cpu, const emu_boot_info_t *info)
             rom = r->host;
         }
     }
-    if (!map_ram(s) || (rom != NULL && !emu_bus_add_rom(s->bus, "vectors", 0u, rom, 8u))) {
+    if (!map_ram(s) ||
+        (rom != NULL && !emu_bus_add_rom(s->bus, "vectors", 0u, rom, 8u))) {
         c->halt_why = "the bus has no room for an Atari ST";
         m68k_ops_halt(cpu);
         return;
@@ -670,7 +689,8 @@ static void pace(st_t *s)
     }
 }
 
-static emu_run_reason_t st_run(emu_cpu_t *cpu, uint32_t budget, uint32_t *retired)
+static emu_run_reason_t st_run(emu_cpu_t *cpu, uint32_t budget,
+                               uint32_t *retired)
 {
     m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
     st_t *const s = &g_st;
@@ -692,7 +712,8 @@ static emu_run_reason_t st_run(emu_cpu_t *cpu, uint32_t budget, uint32_t *retire
             }
             /* STOP: the time until something happens */
             if (c->cycles < c->deadline) {
-                c->cycles = (c->deadline + c->bus_round) & ~(uint64_t)c->bus_round;
+                c->cycles =
+                    (c->deadline + c->bus_round) & ~(uint64_t)c->bus_round;
             }
             reason = EMU_RUN_BUDGET;
         }

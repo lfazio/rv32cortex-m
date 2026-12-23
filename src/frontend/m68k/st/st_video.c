@@ -95,9 +95,10 @@ static void draw(st_t *s, uint32_t row)
         const uint32_t ink = ((d->palette[0] & 1u) != 0u) ? 0u : 0xFFFFFFu;
 
         for (uint32_t i = 0u; i < 40u; i++, at += 2u) {
-            const uint32_t w =
-                ((st_ram16(s, at & 0x3FFFFEu) << 16 |
-                  st_ram16(s, (at + 2u) & 0x3FFFFEu)) << d->hscroll) >> 16;
+            const uint32_t w = ((st_ram16(s, at & 0x3FFFFEu) << 16 |
+                                 st_ram16(s, (at + 2u) & 0x3FFFFEu))
+                                << d->hscroll) >>
+                               16;
 
             for (uint32_t bit = 16u; bit-- != 0u;) {
                 *to++ = (((w >> bit) & 1u) != 0u) ? ink : ink ^ 0xFFFFFFu;
@@ -355,7 +356,8 @@ static void write_byte(st_t *s, uint32_t reg, uint8_t v)
         break;
     case 0x05u:
         if (s->ste) {
-            d->counter = (d->counter & 0x00FFFFu) | ((uint32_t)(v & 0x3Fu) << 16);
+            d->counter =
+                (d->counter & 0x00FFFFu) | ((uint32_t)(v & 0x3Fu) << 16);
         }
         break;
     case 0x07u:

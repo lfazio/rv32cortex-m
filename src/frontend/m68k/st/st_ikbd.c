@@ -18,7 +18,7 @@
 
 enum { KBD, MIDI };
 
-#define ACIA_RESET 3u     /* control, bits 1-0 */
+#define ACIA_RESET 3u /* control, bits 1-0 */
 #define ACIA_RX_IRQ 0x80u /* control */
 
 /* Ten bits, of a 500 kHz clock divided by what the control register says:
@@ -41,7 +41,8 @@ static bool acia_asks(const st_acia_t *a)
 
 static void acia_settle(st_t *s)
 {
-    st_line(s, ST_LINE_ACIA, !(acia_asks(&s->acia[KBD]) || acia_asks(&s->acia[MIDI])));
+    st_line(s, ST_LINE_ACIA,
+            !(acia_asks(&s->acia[KBD]) || acia_asks(&s->acia[MIDI])));
 }
 
 static void acia_load(st_t *s, uint32_t i, uint64_t now)
@@ -98,7 +99,8 @@ uint8_t st_acia_read(st_t *s, uint32_t reg)
     }
     if ((reg & 2u) == 0u) {
         return (uint8_t)((a->rx_full ? 0x01u : 0u) | (a->tx_full ? 0u : 0x02u) |
-                         (a->overrun ? 0x20u : 0u) | (acia_asks(a) ? 0x80u : 0u));
+                         (a->overrun ? 0x20u : 0u) |
+                         (acia_asks(a) ? 0x80u : 0u));
     }
     a->rx_full = false;
     a->overrun = false;
@@ -195,12 +197,13 @@ static int64_t days_of(uint32_t year, uint32_t month, uint32_t day)
     const uint32_t y = year - ((month <= 2u) ? 1u : 0u);
     const uint32_t m = (month + 9u) % 12u;
 
-    return (int64_t)(365u * y + y / 4u - y / 100u + y / 400u + (153u * m + 2u) / 5u +
-                     day - 1u) -
+    return (int64_t)(365u * y + y / 4u - y / 100u + y / 400u +
+                     (153u * m + 2u) / 5u + day - 1u) -
            719468;
 }
 
-static void date_of(int64_t days, uint32_t *year, uint32_t *month, uint32_t *day)
+static void date_of(int64_t days, uint32_t *year, uint32_t *month,
+                    uint32_t *day)
 {
     const uint32_t z = (uint32_t)(days + 719468);
     const uint32_t era = z / 146097u;
@@ -249,8 +252,9 @@ static void clock_set(st_t *s, const uint8_t *v)
     }
     f[1] = (f[1] == 0u) ? 1u : (f[1] > 12u) ? 12u : f[1];
     f[2] = (f[2] == 0u) ? 1u : f[2];
-    s->ikbd.clock_base = days_of(f[0] + ((f[0] < 80u) ? 2000u : 1900u), f[1], f[2]) * 86400 +
-                         (int64_t)(f[3] * 3600u + f[4] * 60u + f[5]);
+    s->ikbd.clock_base =
+        days_of(f[0] + ((f[0] < 80u) ? 2000u : 1900u), f[1], f[2]) * 86400 +
+        (int64_t)(f[3] * 3600u + f[4] * 60u + f[5]);
     s->ikbd.clock_at = st_now(s);
     s->ikbd.clock_known = true;
 }
@@ -351,14 +355,16 @@ static void mouse_button(st_t *s, uint8_t which, bool down)
 
     k->buttons = (uint8_t)(down ? k->buttons | which : k->buttons & ~which);
     if ((k->button_action & 4u) != 0u || k->mouse_mode == 0x0Au) {
-        send_key(s, (uint8_t)((which == LEFT ? 0x74u : 0x75u) | (down ? 0u : 0x80u)));
+        send_key(s, (uint8_t)((which == LEFT ? 0x74u : 0x75u) |
+                              (down ? 0u : 0x80u)));
         return;
     }
     if (k->mouse_mode == 0x08u) {
         report_relative(s, true);
         return;
     }
-    k->button_edges |= (uint8_t)((down ? 1u : 2u) << ((which == LEFT) ? 2u : 0u));
+    k->button_edges |=
+        (uint8_t)((down ? 1u : 2u) << ((which == LEFT) ? 2u : 0u));
     if ((k->button_action & (down ? 1u : 2u)) != 0u) {
         report_absolute(s);
     }
@@ -725,12 +731,14 @@ static uint8_t scan_code(uint32_t ev)
         uint8_t ev;
         uint8_t st;
     } k_map[] = {
-        {55u, 0x66u},  {69u, 0x63u},  {70u, 0x64u},  {71u, 0x67u},  {72u, 0x68u},
-        {73u, 0x69u},  {74u, 0x4Au},  {75u, 0x6Au},  {76u, 0x6Bu},  {77u, 0x6Cu},
-        {78u, 0x4Eu},  {79u, 0x6Du},  {80u, 0x6Eu},  {81u, 0x6Fu},  {82u, 0x70u},
-        {83u, 0x71u},  {86u, 0x60u},  {87u, 0x62u},  {88u, 0x61u},  {96u, 0x72u},
-        {97u, 0x1Du},  {98u, 0x65u},  {100u, 0x38u}, {102u, 0x47u}, {103u, 0x48u},
-        {105u, 0x4Bu}, {106u, 0x4Du}, {108u, 0x50u}, {110u, 0x52u}, {111u, 0x53u},
+        {55u, 0x66u},  {69u, 0x63u},  {70u, 0x64u},  {71u, 0x67u},
+        {72u, 0x68u},  {73u, 0x69u},  {74u, 0x4Au},  {75u, 0x6Au},
+        {76u, 0x6Bu},  {77u, 0x6Cu},  {78u, 0x4Eu},  {79u, 0x6Du},
+        {80u, 0x6Eu},  {81u, 0x6Fu},  {82u, 0x70u},  {83u, 0x71u},
+        {86u, 0x60u},  {87u, 0x62u},  {88u, 0x61u},  {96u, 0x72u},
+        {97u, 0x1Du},  {98u, 0x65u},  {100u, 0x38u}, {102u, 0x47u},
+        {103u, 0x48u}, {105u, 0x4Bu}, {106u, 0x4Du}, {108u, 0x50u},
+        {110u, 0x52u}, {111u, 0x53u},
     };
 
     if (ev >= 1u && ev <= 0x44u && ev != 55u) {
@@ -745,18 +753,17 @@ static uint8_t scan_code(uint32_t ev)
 }
 
 /* The joystick in port 1, where a game looks for it: a gamepad's cross and
- * its button, and with `joystick` the arrows and the right control key. */
+ * its button, and with `joystick` the arrows and, for the trigger, the
+ * right Control or Alt, not every keyboard having both. */
 static bool joystick_key(st_t *s, uint32_t ev, bool down)
 {
     static const struct {
         uint16_t pad;
         uint8_t key;
         uint8_t bit;
-    } k[] = {{0x220u, 103u, 0x01u},
-             {0x221u, 108u, 0x02u},
-             {0x222u, 105u, 0x04u},
-             {0x223u, 106u, 0x08u},
-             {0x130u, 97u, TRIGGER}};
+    } k[] = {{0x220u, 103u, 0x01u},  {0x221u, 108u, 0x02u},
+             {0x222u, 105u, 0x04u},  {0x223u, 106u, 0x08u},
+             {0x130u, 97u, TRIGGER}, {0x130u, 100u, TRIGGER}};
 
     for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
         if (ev == k[i].pad || (s->ikbd.joy_keys && ev == k[i].key)) {
@@ -804,19 +811,25 @@ void st_ikbd_poll(st_t *s)
     }
     /* The platform's pointer has a place and a mouse has only travel: its
      * travel, in the picture's pixels, which in low resolution are two of
-     * the window's. What the guest's pointer loses against an edge the
-     * host's gives back when it reaches its own. */
-    if (k->host_seen && (mouse->abs_x != k->host_x || mouse->abs_y != k->host_y)) {
-        const uint32_t wide = (s->video.mode == 0u) ? 2u : 1u;
-        const uint32_t high = ((s->video.mode & 2u) == 0u) ? 2u : 1u;
+     * the window's, what is left of one kept for the next. */
+    {
+        const int32_t across[2] = {(s->video.mode == 0u) ? 2 : 1,
+                                   ((s->video.mode & 2u) == 0u) ? 2 : 1};
+        const uint32_t at_now[2] = {mouse->abs_x, mouse->abs_y};
+        bool moved = false;
 
-        k->moved[0] += (int32_t)(mouse->abs_x / wide) - (int32_t)(k->host_x / wide);
-        k->moved[1] += (int32_t)(mouse->abs_y / high) - (int32_t)(k->host_y / high);
-        mouse_moved(s);
+        for (uint32_t i = 0u; i < 2u; i++) {
+            k->rest[i] += k->host_seen ? (int32_t)(at_now[i] - k->host[i]) : 0;
+            k->host[i] = at_now[i];
+            k->moved[i] += k->rest[i] / across[i];
+            moved = moved || k->rest[i] / across[i] != 0;
+            k->rest[i] %= across[i];
+        }
+        k->host_seen = true;
+        if (moved) {
+            mouse_moved(s);
+        }
     }
-    k->host_x = mouse->abs_x;
-    k->host_y = mouse->abs_y;
-    k->host_seen = true;
 
     while (take_event(s->io.mouse, &code, &down)) {
         if (code == EMU_INPUT_BTN_LEFT) {

@@ -23,7 +23,7 @@
 #define SECTOR 512u
 #define TURN (ST_HZ / 5u) /* 300 a minute */
 #define TRACK_BYTES 6250u /* of a turn, at 250 kbit/s */
-#define BLOCK 16u         /* the DMA chip's */
+#define BLOCK 16u /* the DMA chip's */
 
 /* A .STX's flags: of a track, and of a sector -- which are the status the
  * controller gave, where they are not the format's own. */
@@ -58,17 +58,17 @@
 
 enum {
     NOTHING,
-    SPIN_UP,   /* six turns                       */
-    START,     /* the disk is at speed            */
-    SEEK,      /* a type I command is over        */
-    VERIFY,    /* ... and an ID has been read     */
+    SPIN_UP, /* six turns                       */
+    START, /* the disk is at speed            */
+    SEEK, /* a type I command is over        */
+    VERIFY, /* ... and an ID has been read     */
     SECTOR_IN, /* sixteen bytes of one            */
     SECTOR_END,
-    ADDRESS,   /* an ID, for Read Address         */
-    TRACK,     /* the index, for a whole turn     */
-    TRACK_IN,  /* sixteen bytes of it             */
+    ADDRESS, /* an ID, for Read Address         */
+    TRACK, /* the index, for a whole turn     */
+    TRACK_IN, /* sixteen bytes of it             */
     NOT_FOUND, /* five turns, for nothing         */
-    INDEX,     /* the interrupt on an index pulse */
+    INDEX, /* the interrupt on an index pulse */
 };
 
 /* ------------------------------------------------------------------ */
@@ -91,7 +91,8 @@ static bool dma_put(st_t *s, uint8_t v)
 {
     st_fdc_t *const f = &s->fdc;
 
-    if ((f->mode & (M_OFF | M_WRITE | M_FLOPPY)) != M_FLOPPY || f->count == 0u) {
+    if ((f->mode & (M_OFF | M_WRITE | M_FLOPPY)) != M_FLOPPY ||
+        f->count == 0u) {
         return false;
     }
     f->fifo[f->held++] = v;
@@ -119,7 +120,8 @@ static bool dma_get(st_t *s, uint8_t *v)
             return false;
         }
         for (uint32_t i = 0u; i < sizeof(f->fifo); i++) {
-            f->fifo[i] = (f->address + i < s->ram_size) ? s->ram[f->address + i] : 0xFFu;
+            f->fifo[i] =
+                (f->address + i < s->ram_size) ? s->ram[f->address + i] : 0xFFu;
         }
         f->held = sizeof(f->fifo);
         count_down(f);
@@ -234,10 +236,10 @@ typedef struct {
     uint32_t side;
     uint32_t count; /* of sectors, or of IDs */
     uint32_t bytes; /* that go by in a turn */
-    bool tight;     /* more sectors than TOS's gaps have room for */
+    bool tight; /* more sectors than TOS's gaps have room for */
 
     /* a .STX's, from the start of the file */
-    uint32_t about;  /* the sectors' descriptions, or 0 */
+    uint32_t about; /* the sectors' descriptions, or 0 */
     uint64_t fuzzy;
     uint64_t data;
     uint64_t timing; /* 0 if there is none */
@@ -293,7 +295,8 @@ static bool track_of(const st_drive_t *d, uint32_t side, track_t *t)
             if (h != NULL) {
                 t->image_bytes = le16(sync ? h + 2 : h);
                 end = (sync ? 4u : 2u) + (uint64_t)t->image_bytes;
-                t->image = bytes_at(d, t->data + (sync ? 4u : 2u), t->image_bytes);
+                t->image =
+                    bytes_at(d, t->data + (sync ? 4u : 2u), t->image_bytes);
             }
         }
         /* The speeds, where there are any, follow the last of the data. */
@@ -348,8 +351,10 @@ static void sector_of(const track_t *t, uint32_t n, st_sector_t *x)
         memcpy(x->id, r + 8, 6u);
         x->flags = r[14];
         x->size = sector_bytes(r[11]);
-        x->at = (uint32_t)((uint64_t)le16(r + 4) * TURN / (8u * t->bytes)) % TURN;
-        x->takes = (le16(r + 6) != 0u) ? ST_US(le16(r + 6)) : cycles_of(t, x->size);
+        x->at =
+            (uint32_t)((uint64_t)le16(r + 4) * TURN / (8u * t->bytes)) % TURN;
+        x->takes =
+            (le16(r + 6) != 0u) ? ST_US(le16(r + 6)) : cycles_of(t, x->size);
         if ((x->flags & F_NO_DATA) != 0u) {
             return;
         }
@@ -362,9 +367,12 @@ static void sector_of(const track_t *t, uint32_t n, st_sector_t *x)
                 const uint8_t *const q = bytes_at(d, t->about + 16u * i, 16u);
 
                 fuzzy += ((q[14] & F_FUZZY) != 0u) ? sector_bytes(q[11]) : 0u;
-                timing += ((q[14] & F_UNEVEN) != 0u) ? sector_bytes(q[11]) / 8u : 0u;
+                timing +=
+                    ((q[14] & F_UNEVEN) != 0u) ? sector_bytes(q[11]) / 8u : 0u;
             }
-            x->fuzzy = ((x->flags & F_FUZZY) != 0u) ? bytes_at(d, fuzzy, x->size) : NULL;
+            x->fuzzy = ((x->flags & F_FUZZY) != 0u)
+                           ? bytes_at(d, fuzzy, x->size)
+                           : NULL;
             x->timing = ((x->flags & F_UNEVEN) != 0u && t->timing != 0u)
                             ? bytes_at(d, timing, x->size / 8u)
                             : NULL;
@@ -389,12 +397,14 @@ static void sector_of(const track_t *t, uint32_t n, st_sector_t *x)
     x->takes = cycles_of(t, SECTOR);
     /* TOS's gaps, or where there are too many sectors for those, what the
      * programs leave that write eleven */
-    x->at = cycles_of(t, t->tight ? 10u + 3u + 4u + 566u * n : 60u + 12u + 4u + 614u * n);
-    x->data = bytes_at(d,
-                       d->pasti ? t->data + (uint64_t)SECTOR * n
-                                : (uint64_t)SECTOR *
-                                      ((d->head * d->sides + t->side) * d->sectors + n),
-                       SECTOR);
+    x->at = cycles_of(t, t->tight ? 10u + 3u + 4u + 566u * n
+                                  : 60u + 12u + 4u + 614u * n);
+    x->data = bytes_at(
+        d,
+        d->pasti ? t->data + (uint64_t)SECTOR * n
+                 : (uint64_t)SECTOR *
+                       ((d->head * d->sides + t->side) * d->sectors + n),
+        SECTOR);
 }
 
 /* The bit of a turn the head is over. */
@@ -415,8 +425,8 @@ enum { ANY, TRACK_ONLY, TRACK_AND_SECTOR };
  * ID whose own CRC is wrong is not one, nor, to read or write its sector,
  * is one with nothing behind it; `status` says if any was of the first.
  */
-static bool find(st_t *s, uint32_t what, uint64_t from, st_sector_t *x, uint64_t *when,
-                 uint32_t *status)
+static bool find(st_t *s, uint32_t what, uint64_t from, st_sector_t *x,
+                 uint64_t *when, uint32_t *status)
 {
     st_fdc_t *const f = &s->fdc;
     uint32_t side;
@@ -435,7 +445,8 @@ static bool find(st_t *s, uint32_t what, uint64_t from, st_sector_t *x, uint64_t
 
         sector_of(&t, i, &y);
         if (what != ANY) {
-            if (y.id[0] != f->track || (what == TRACK_AND_SECTOR && y.id[2] != f->sector)) {
+            if (y.id[0] != f->track ||
+                (what == TRACK_AND_SECTOR && y.id[2] != f->sector)) {
                 continue;
             }
             if ((y.flags & (F_NO_DATA | F_CRC)) == (F_NO_DATA | F_CRC)) {
@@ -632,7 +643,8 @@ static void lay_track(st_fdc_t *f, const track_t *t)
 {
     f->turn = (t->bytes < ST_TRACK_BYTES) ? t->bytes : ST_TRACK_BYTES;
     if (t->image != NULL) {
-        f->turn = (t->image_bytes < ST_TRACK_BYTES) ? t->image_bytes : ST_TRACK_BYTES;
+        f->turn =
+            (t->image_bytes < ST_TRACK_BYTES) ? t->image_bytes : ST_TRACK_BYTES;
         memcpy(f->raw, t->image, f->turn);
         return;
     }
@@ -752,7 +764,8 @@ static void track_in(st_t *s, uint64_t when)
     const bool writing = (f->command & 0x10u) != 0u;
 
     for (uint32_t i = 0u; i < BLOCK && f->done < f->turn; i++) {
-        if (writing ? !dma_get(s, &f->raw[f->done]) : !dma_put(s, f->raw[f->done])) {
+        if (writing ? !dma_get(s, &f->raw[f->done])
+                    : !dma_put(s, f->raw[f->done])) {
             f->status |= S_LOST;
             if (writing && f->done == 0u) {
                 finish(s, 0u, when);
@@ -815,9 +828,9 @@ static void step_head(st_t *s, uint64_t when)
     if (there) {
         const int32_t to = (int32_t)d->head + by;
 
-        d->head = (to < 0)                         ? 0u
+        d->head = (to < 0)                        ? 0u
                   : (to > (int32_t)ST_TRACKS - 1) ? ST_TRACKS - 1u
-                                                   : (uint32_t)to;
+                                                  : (uint32_t)to;
     }
     then(s, SEEK, when + ST_MS(k_ms[f->command & 3u]) * steps + ST_US(100u));
 }
@@ -843,8 +856,8 @@ static void start(st_t *s, uint64_t when)
     if ((f->command & 0x04u) != 0u) {
         when += ST_MS(30u);
     }
-    if (((f->command & 0xE0u) == 0xA0u || (f->command & 0xF0u) == 0xF0u) && d != NULL &&
-        d->present && protected_disk(d)) {
+    if (((f->command & 0xE0u) == 0xA0u || (f->command & 0xF0u) == 0xF0u) &&
+        d != NULL && d->present && protected_disk(d)) {
         finish(s, S_PROTECT, when);
         return;
     }
@@ -933,7 +946,8 @@ void st_fdc_event(st_t *s, uint64_t when)
     case SEEK:
         if ((f->command & 0x04u) == 0u) {
             finish(s, 0u, when);
-        } else if (find(s, TRACK_ONLY, when + ST_MS(30u), &f->now, &when, &status)) {
+        } else if (find(s, TRACK_ONLY, when + ST_MS(30u), &f->now, &when,
+                        &status)) {
             then(s, VERIFY, when + f->now.start * 6u / 44u);
         } else {
             give_up(s, status, when);
@@ -1018,7 +1032,8 @@ static uint8_t read_status(st_t *s)
         }
         if (d != NULL && d->present) {
             v |= protected_disk(d) ? S_PROTECT : 0u;
-            if (d->disk.data != NULL && motor(s) && angle(f, st_now(s)) < ST_MS(4u)) {
+            if (d->disk.data != NULL && motor(s) &&
+                angle(f, st_now(s)) < ST_MS(4u)) {
                 v |= S_INDEX;
             }
         }

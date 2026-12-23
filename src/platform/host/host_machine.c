@@ -50,8 +50,8 @@ static bool map_disk(const char *path, bool read_only, emu_media_t *m)
     bool copy = read_only;
     int fd = open(path, O_RDONLY);
 
-    if (fd < 0 || fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > 0x7FFFFFFF ||
-        read(fd, magic, sizeof(magic)) < 0) {
+    if (fd < 0 || fstat(fd, &st) != 0 || st.st_size <= 0 ||
+        st.st_size > 0x7FFFFFFF || read(fd, magic, sizeof(magic)) < 0) {
         fprintf(stderr, "emu: cannot use %s as a disk: %s\n", path,
                 (fd < 0) ? strerror(errno) : "not a size a disk has");
         if (fd >= 0) {
@@ -66,8 +66,8 @@ static bool map_disk(const char *path, bool read_only, emu_media_t *m)
         (void)close(fd);
         fd = open(path, O_RDWR);
         if (fd < 0) {
-            fprintf(stderr, "emu: cannot write %s: %s (--floppy-ro reads it)\n", path,
-                    strerror(errno));
+            fprintf(stderr, "emu: cannot write %s: %s (--floppy-ro reads it)\n",
+                    path, strerror(errno));
             return false;
         }
     }
@@ -127,18 +127,44 @@ void host_key(uint32_t code, bool down)
 /* A key's name in --keys: a letter, a digit, or one of these. */
 static uint32_t key_named(const char *s, size_t n)
 {
-    static const char k_rows[] = "\0\0" "1234567890-=\0\0" "qwertyuiop[]\0\0"
-                                 "asdfghjkl;'`\0\\" "zxcvbnm,./";
+    static const char k_rows[] = "\0\0"
+                                 "1234567890-=\0\0"
+                                 "qwertyuiop[]\0\0"
+                                 "asdfghjkl;'`\0\\"
+                                 "zxcvbnm,./";
     static const struct {
         const char *name;
-        uint8_t code;
+        uint16_t code;
     } k_names[] = {
-        {"esc", 1u},    {"backspace", 14u}, {"tab", 15u},   {"enter", 28u}, {"ctrl", 29u},
-        {"shift", 42u}, {"alt", 56u},       {"space", 57u}, {"f1", 59u},    {"f2", 60u},
-        {"f3", 61u},    {"f4", 62u},        {"f5", 63u},    {"f6", 64u},    {"f7", 65u},
-        {"f8", 66u},    {"f9", 67u},        {"f10", 68u},   {"fire", 97u},  {"up", 103u},
-        {"pgup", 104u}, {"left", 105u},     {"right", 106u}, {"down", 108u}, {"pgdn", 109u},
-        {"insert", 110u}, {"delete", 111u},
+        {"esc", 1u},
+        {"backspace", 14u},
+        {"tab", 15u},
+        {"enter", 28u},
+        {"ctrl", 29u},
+        {"shift", 42u},
+        {"alt", 56u},
+        {"space", 57u},
+        {"f1", 59u},
+        {"f2", 60u},
+        {"f3", 61u},
+        {"f4", 62u},
+        {"f5", 63u},
+        {"f6", 64u},
+        {"f7", 65u},
+        {"f8", 66u},
+        {"f9", 67u},
+        {"f10", 68u},
+        {"fire", 97u},
+        {"up", 103u},
+        {"pgup", 104u},
+        {"left", 105u},
+        {"right", 106u},
+        {"down", 108u},
+        {"pgdn", 109u},
+        {"insert", 110u},
+        {"delete", 111u},
+        {"click", EMU_INPUT_BTN_LEFT},
+        {"rclick", EMU_INPUT_BTN_RIGHT},
     };
 
     if (n == 1u) {
@@ -149,7 +175,8 @@ static uint32_t key_named(const char *s, size_t n)
         }
     }
     for (size_t i = 0u; i < sizeof(k_names) / sizeof(k_names[0]); i++) {
-        if (strlen(k_names[i].name) == n && memcmp(k_names[i].name, s, n) == 0) {
+        if (strlen(k_names[i].name) == n &&
+            memcmp(k_names[i].name, s, n) == 0) {
             return k_names[i].code;
         }
     }
@@ -157,65 +184,106 @@ static uint32_t key_named(const char *s, size_t n)
 }
 
 /*
- * --keys FRAME:KEY,...: in order. A key alone is held for five frames, long
- * enough for a game that looks once a frame at every other.
+ * --keys FRAME:WHAT,...: in order. A key alone, or a click, is held for
+ * five frames, long enough for a game that looks at every other; KEY+ and
+ * KEY- are its two halves; @XxY is the mouse moved by so many of the
+ * window's pixels.
  */
+typedef struct {
+    uint64_t frame;
+    uint32_t code; /* 0: the mouse moves */
+    char how; /* '+', '-', or neither */
+    int dx, dy;
+} typed_t;
+
+/* The next of them, and what follows it; NULL if that is not one. */
+static const char *next_typed(const char *k, typed_t *t)
+{
+    char *end;
+    size_t n;
+
+    memset(t, 0, sizeof(*t));
+    t->frame = strtoull(k, &end, 10);
+    if (end == k || *end != ':') {
+        return NULL;
+    }
+    k = end + 1;
+    n = strcspn(k, ",");
+    if (*k == '@') {
+        int used = 0;
+
+        if (sscanf(k, "@%dx%d%n", &t->dx, &t->dy, &used) != 2 ||
+            (size_t)used != n) {
+            return NULL;
+        }
+    } else {
+        const size_t name =
+            (n > 1u && (k[n - 1u] == '+' || k[n - 1u] == '-')) ? n - 1u : n;
+
+        t->how = (name != n) ? k[name] : '\0';
+        t->code = key_named(k, name);
+        if (t->code == 0u) {
+            return NULL;
+        }
+    }
+    return k + n + ((k[n] == ',') ? 1u : 0u);
+}
+
 static const char *g_keys;
 static uint32_t g_held;
 static uint64_t g_release;
 
 static bool keys_ok(const char *k)
 {
-    while (*k != '\0') {
-        char *end;
-        size_t n;
+    typed_t t;
 
-        (void)strtoull(k, &end, 10);
-        if (end == k || *end != ':') {
-            return false;
-        }
-        k = end + 1;
-        n = strcspn(k, ",");
-        if (n == 0u || key_named(k, (n > 1u && (k[n - 1u] == '+' || k[n - 1u] == '-'))
-                                        ? n - 1u : n) == 0u) {
-            return false;
-        }
-        k += n + ((k[n] == ',') ? 1u : 0u);
+    while (k != NULL && *k != '\0') {
+        k = next_typed(k, &t);
     }
-    return true;
+    return k != NULL;
+}
+
+static void press(uint32_t code, bool down)
+{
+    if (code == EMU_INPUT_BTN_LEFT || code == EMU_INPUT_BTN_RIGHT) {
+        emu_input_post(board_mouse(), code, down ? 1u : 0u);
+    } else {
+        host_key(code, down);
+    }
 }
 
 static void type_keys(uint64_t frame)
 {
     if (g_held != 0u && frame >= g_release) {
-        host_key(g_held, false);
+        press(g_held, false);
         g_held = 0u;
     }
     while (g_keys != NULL && *g_keys != '\0' && g_held == 0u) {
-        char *k;
-        const uint64_t at = strtoull(g_keys, &k, 10);
-        size_t n;
-        char how;
-        uint32_t code;
+        typed_t t;
+        const char *const rest = next_typed(g_keys, &t);
 
-        if (frame < at) {
+        if (frame < t.frame) {
             return;
         }
-        k++;
-        n = strcspn(k, ",");
-        how = (n > 1u) ? k[n - 1u] : '\0';
-        code = key_named(k, (how == '+' || how == '-') ? n - 1u : n);
-        host_key(code, how != '-');
-        if (how != '+' && how != '-') {
-            g_held = code;
+        g_keys = rest;
+        if (t.code == 0u) {
+            emu_input_t *const m = board_mouse();
+
+            /* past an edge it goes round, and is still so much travel */
+            emu_input_motion(m, m->abs_x + (uint32_t)t.dx, m->abs_y + (uint32_t)t.dy);
+            continue;
+        }
+        press(t.code, t.how != '-');
+        if (t.how == '\0') {
+            g_held = t.code;
             g_release = frame + 5u;
         }
-        g_keys = k + n + ((k[n] == ',') ? 1u : 0u);
     }
 }
 
 /* Once a frame of the machine's. */
-static bool new_disk(void *ctx, uint64_t frame, unsigned *drive, emu_media_t *disk)
+static bool new_disk(void *ctx, uint64_t frame, unsigned *drive,
+                     emu_media_t *disk)
 {
     (void)ctx;
     type_keys(frame);
@@ -288,11 +356,22 @@ static void audio(void *ctx, const int16_t *pairs, uint32_t n)
 
 /* ------------------------------------------------------------------ */
 
+/* To an hour, not for a while: FreeRTOS's tick is a signal a millisecond,
+ * and each ends the wait it finds. */
 static void machine_sleep(uint32_t us)
 {
-    struct timespec ts = {(time_t)(us / 1000000u), (long)(us % 1000000u) * 1000L};
+    struct timespec until;
 
-    (void)nanosleep(&ts, NULL);
+    (void)clock_gettime(CLOCK_MONOTONIC, &until);
+    until.tv_sec += (time_t)(us / 1000000u);
+    until.tv_nsec += (long)(us % 1000000u) * 1000L;
+    if (until.tv_nsec >= 1000000000L) {
+        until.tv_nsec -= 1000000000L;
+        until.tv_sec++;
+    }
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &until, NULL) ==
+           EINTR) {
+    }
 }
 
 bool host_machine_running(void)
@@ -316,7 +395,9 @@ bool host_machine_io(const emu_args_t *args, emu_machine_io_t *io)
         return false;
     }
     if (args->keys != NULL && !keys_ok(args->keys)) {
-        fprintf(stderr, "emu: --keys is FRAME:KEY,FRAME:KEY+,FRAME:KEY-,...\n");
+        fprintf(stderr, "emu: --keys is FRAME:WHAT,... where WHAT is KEY, "
+                        "KEY+, KEY-, click, "
+                        "rclick or @XxY\n");
         return false;
     }
     g_keys = args->keys;

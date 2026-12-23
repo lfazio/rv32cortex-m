@@ -22,6 +22,7 @@
 
 static SDL_AudioStream *g_stream;
 static uint32_t g_hz;
+static uint32_t g_starts; /* the first, and one for each time it ran dry */
 
 bool host_audio_open(uint32_t hz)
 {
@@ -30,8 +31,8 @@ bool host_audio_open(uint32_t hz)
 
     host_sdl_enter(&old);
     if (SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-        g_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec,
-                                             NULL, NULL);
+        g_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,
+                                             &spec, NULL, NULL);
     }
     if (g_stream == NULL) {
         emu_console_printf("emu: no sound: %s\n", SDL_GetError());
@@ -54,7 +55,8 @@ void host_audio_push(void *ctx, const int16_t *pairs, uint32_t n)
         return;
     }
     host_sdl_enter(&old);
-    ms = (int)((int64_t)SDL_GetAudioStreamQueued(g_stream) * 1000 / (4 * (int64_t)g_hz));
+    ms = (int)((int64_t)SDL_GetAudioStreamQueued(g_stream) * 1000 /
+               (4 * (int64_t)g_hz));
     if (ms > MOST_MS) {
         (void)SDL_ClearAudioStream(g_stream);
         ms = 0;
@@ -62,9 +64,11 @@ void host_audio_push(void *ctx, const int16_t *pairs, uint32_t n)
     if (ms == 0) {
         /* the first, or it ran dry: something to be ahead by */
         for (int i = 0; i < TARGET_MS / 10; i++) {
-            (void)SDL_PutAudioStreamData(g_stream, k_silence, (int)sizeof(k_silence));
+            (void)SDL_PutAudioStreamData(g_stream, k_silence,
+                                         (int)sizeof(k_silence));
         }
         ms = TARGET_MS;
+        g_starts++;
     }
     {
         const float off = (float)(ms - TARGET_MS) / (float)TARGET_MS;
@@ -86,6 +90,10 @@ void host_audio_shutdown(void)
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         host_sdl_leave(&old);
         g_stream = NULL;
+        if (g_starts > 1u) {
+            emu_console_printf("emu: the sound was cut %u times\n",
+                               (unsigned)(g_starts - 1u));
+        }
     }
 }
 
@@ -104,8 +112,6 @@ void host_audio_push(void *ctx, const int16_t *pairs, uint32_t n)
     (void)n;
 }
 
-void host_audio_shutdown(void)
-{
-}
+void host_audio_shutdown(void) {}
 
 #endif /* EMU_SDL */

@@ -91,10 +91,10 @@ static struct {
     uint32_t cached[EMU_FB_PALETTE_ENTRIES];
     bool cached_valid;
     bool failed;
-    /* The mouse is the guest's: where it would be, had it no edges. */
+    /* The mouse is the guest's; and what it moved by of a pixel. */
     bool grabbed;
-    float grab_x;
-    float grab_y;
+    float rest_x;
+    float rest_y;
     SDL_Gamepad *pad;
     uint8_t stick; /* which way it leans: up 1, down 2, left 4, right 8 */
     uint64_t pumped_ns; /* SDL_GetTicksNS at the last drain of the queue */
@@ -363,10 +363,6 @@ static void grab(bool on)
     }
     g_disp.grabbed = on;
     (void)SDL_SetWindowRelativeMouseMode(g_disp.window, on);
-    if (on) {
-        g_disp.grab_x = 16777216.0f / 2.0f; /* far from zero both ways */
-        g_disp.grab_y = 16777216.0f / 2.0f;
-    }
 }
 
 static void mouse_motion(emu_input_t *mouse, const SDL_MouseMotionEvent *m)
@@ -380,15 +376,24 @@ static void mouse_motion(emu_input_t *mouse, const SDL_MouseMotionEvent *m)
     }
     if (g_disp.grabbed) {
         SDL_FRect r;
+        int32_t dx;
+        int32_t dy;
 
         if (SDL_GetRenderLogicalPresentationRect(g_disp.renderer, &r) && r.w > 0.0f) {
             scale = (float)g_disp.width / r.w;
         }
-        g_disp.grab_x += m->xrel * scale;
-        g_disp.grab_y += m->yrel * scale;
-        x = g_disp.grab_x;
-        y = g_disp.grab_y;
-    } else if (host_machine_running()) {
+        /* Only how far: where from is where it was, and past an edge the
+         * coordinates go round, the difference being the same. */
+        g_disp.rest_x += m->xrel * scale;
+        g_disp.rest_y += m->yrel * scale;
+        dx = (int32_t)g_disp.rest_x;
+        dy = (int32_t)g_disp.rest_y;
+        g_disp.rest_x -= (float)dx;
+        g_disp.rest_y -= (float)dy;
+        emu_input_motion(mouse, mouse->abs_x + (uint32_t)dx, mouse->abs_y + (uint32_t)dy);
+        return;
+    }
+    if (host_machine_running()) {
         return; /* the host's pointer is the host's */
     } else if (!SDL_RenderCoordinatesFromWindow(g_disp.renderer, m->x, m->y, &x, &y)) {
         return;

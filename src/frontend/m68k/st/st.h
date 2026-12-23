@@ -42,8 +42,8 @@
 /* What can happen by itself. */
 enum {
     ST_EV_VIDEO, /* the next thing in a line                */
-    ST_EV_MFP,   /* a timer, or the serial port             */
-    ST_EV_KBD,   /* a byte of the keyboard's, either way    */
+    ST_EV_MFP, /* a timer, or the serial port             */
+    ST_EV_KBD, /* a byte of the keyboard's, either way    */
     ST_EV_MIDI,
     ST_EV_IKBD, /* the keyboard has something to say       */
     ST_EV_FDC,
@@ -68,23 +68,23 @@ enum {
 
 typedef struct {
     /* registers */
-    uint32_t base;       /* the picture's address, for the next frame */
-    uint8_t sync;        /* bit 1: 50 Hz                             */
-    uint8_t mode;        /* 0 low, 1 medium, 2 high                  */
+    uint32_t base; /* the picture's address, for the next frame */
+    uint8_t sync; /* bit 1: 50 Hz                             */
+    uint8_t mode; /* 0 low, 1 medium, 2 high                  */
     uint8_t line_offset; /* STE: words to skip after a line          */
-    uint8_t hscroll;     /* STE: pixels to skip before one           */
-    bool prefetch;       /* ... with the fetch that makes up for it  */
+    uint8_t hscroll; /* STE: pixels to skip before one           */
+    bool prefetch; /* ... with the fetch that makes up for it  */
     uint16_t palette[16];
 
     /* where the beam is */
     uint64_t line_at; /* when this line started                      */
-    uint32_t line;    /* of the frame                                */
-    uint32_t cycles;  /* of this line                                */
-    uint32_t de_on;   /* the picture, in this line                   */
+    uint32_t line; /* of the frame                                */
+    uint32_t cycles; /* of this line                                */
+    uint32_t de_on; /* the picture, in this line                   */
     uint32_t de_off;
-    uint8_t phase;    /* what the next event is                      */
-    bool rows;        /* a line with picture in it                   */
-    bool shown;       /* a frame that will be                        */
+    uint8_t phase; /* what the next event is                      */
+    bool rows; /* a line with picture in it                   */
+    bool shown; /* a frame that will be                        */
     uint32_t counter; /* the address the line is fetched from        */
     uint64_t frames;
 
@@ -113,7 +113,7 @@ typedef struct {
     uint32_t head;
     uint32_t count;
     uint64_t wire_free; /* when the last byte sent will have arrived */
-    bool on_wire;       /* out[head] is on its way                   */
+    bool on_wire; /* out[head] is on its way                   */
 
     uint8_t command[ST_IKBD_COMMAND];
     uint32_t have;
@@ -133,7 +133,7 @@ typedef struct {
     int32_t pos[2];
     int32_t moved[2]; /* not reported yet, in ticks */
     bool y_up;
-    uint8_t buttons;      /* bit 1 left, bit 0 right: as reported */
+    uint8_t buttons; /* bit 1 left, bit 0 right: as reported */
     uint8_t button_edges; /* since the last interrogation         */
 
     uint8_t joy_mode; /* 0x14, 0x15; 0x17 to 0x19; 0x1A off */
@@ -142,8 +142,8 @@ typedef struct {
     uint64_t joy_next;
 
     bool joy_keys; /* option: the arrows are a joystick */
-    uint32_t host_x;
-    uint32_t host_y;
+    uint32_t host[2]; /* where the platform's pointer was */
+    int32_t rest[2];
     bool host_seen;
 
     int64_t clock_base; /* seconds since 1970, at `clock_at` */
@@ -151,8 +151,8 @@ typedef struct {
     bool clock_known;
 } st_ikbd_t;
 
-#define ST_TRACKS 86u          /* what a drive's head can reach */
-#define ST_TRACK_BYTES 12800u  /* of a turn, at the higher density */
+#define ST_TRACKS 86u /* what a drive's head can reach */
+#define ST_TRACK_BYTES 12800u /* of a turn, at the higher density */
 
 typedef struct {
     emu_media_t disk;
@@ -178,7 +178,7 @@ typedef struct {
     const uint8_t *fuzzy;
     const uint8_t *timing;
     uint32_t size;
-    uint32_t at;    /* cycles, from the index to its ID */
+    uint32_t at; /* cycles, from the index to its ID */
     uint32_t start; /* ... from its ID to its data      */
     uint32_t takes; /* ... for the data to go by        */
 } st_sector_t;
@@ -229,11 +229,11 @@ typedef struct {
     uint32_t noise;
     uint32_t shift;
     uint32_t envelope;
-    uint32_t step;   /* of an envelope: 32 to a ramp */
-    uint8_t high;    /* the three square waves, a bit each */
-    uint32_t phase;  /* of the sample being made */
+    uint32_t step; /* of an envelope: 32 to a ramp */
+    uint8_t high; /* the three square waves, a bit each */
+    uint32_t phase; /* of the sample being made */
     uint64_t sum;
-    int32_t level;   /* of silence, slowly followed */
+    int32_t level; /* of silence, slowly followed */
     uint32_t have;
     int16_t out[2u * ST_AUDIO];
 } st_psg_t;
@@ -250,8 +250,8 @@ typedef struct {
     uint8_t *ram; /* the platform's; never NULL once started */
     uint32_t ram_size;
     uint8_t bank[2]; /* what is fitted: 0, or 1 to 3 for 128K to 2M */
-    uint8_t memory;  /* FF8001                                     */
-    bool aliased;    /* it does not say what is fitted             */
+    uint8_t memory; /* FF8001                                     */
+    bool aliased; /* it does not say what is fitted             */
 
     bool ste;
     bool mono;

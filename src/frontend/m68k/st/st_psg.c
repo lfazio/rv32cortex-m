@@ -42,8 +42,8 @@ enum {
  * a sample's range.
  */
 static const uint16_t k_level[32] = {
-    0u,    60u,   71u,   84u,   100u,  119u,  142u,  168u,  200u,  238u,   283u,
-    337u,  401u,  476u,  567u,  674u,  801u,  953u,  1133u, 1348u, 1603u,  1906u,
+    0u,    60u,   71u,   84u,   100u,  119u,  142u,  168u,  200u,  238u,  283u,
+    337u,  401u,  476u,  567u,  674u,  801u,  953u,  1133u, 1348u, 1603u, 1906u,
     2266u, 2695u, 3205u, 3811u, 4532u, 5390u, 6410u, 7622u, 9065u, 10780u};
 
 /*
@@ -93,9 +93,11 @@ static uint32_t tick(st_psg_t *p)
     if (++p->noise >= 2u * period(p, NOISE_PERIOD, 0u)) {
         p->noise = 0u;
         /* seventeen bits, the first and the fourth fed back */
-        p->shift = (p->shift >> 1) | (((p->shift ^ (p->shift >> 3)) & 1u) << 16);
+        p->shift =
+            (p->shift >> 1) | (((p->shift ^ (p->shift >> 3)) & 1u) << 16);
     }
-    if (++p->envelope >= period(p, ENVELOPE_PERIOD, p->reg[ENVELOPE_PERIOD + 1])) {
+    if (++p->envelope >=
+        period(p, ENVELOPE_PERIOD, p->reg[ENVELOPE_PERIOD + 1])) {
         p->envelope = 0u;
         /* two ramps say all there is: 32 to 95 over again */
         p->step = (p->step < 95u) ? p->step + 1u : 32u;
@@ -107,9 +109,9 @@ static uint32_t tick(st_psg_t *p)
         if (tone && noise) {
             const uint8_t v = p->reg[VOLUME + i];
 
-            sum += k_level[(v & 0x10u) != 0u  ? envelope(p->reg[SHAPE], p->step)
+            sum += k_level[(v & 0x10u) != 0u ? envelope(p->reg[SHAPE], p->step)
                            : (v & 15u) != 0u ? 2u * v + 1u
-                                              : 0u];
+                                             : 0u];
         }
     }
     return sum;
