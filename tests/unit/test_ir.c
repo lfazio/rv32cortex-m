@@ -2759,9 +2759,35 @@ static void test_lower_span(void)
             others[r] = emu_ir_get(&g_b, 8u + r);
         }
 
+        /* A register and the flags, written again behind the span: a block
+         * that stops there leaves what they were before it. */
+        const uint16_t at_reg = emu_ir_get(&g_b, 1u);
+
+        emu_ir_put(&g_b, 15u, emu_ir_const(&g_b, 1u));
+        (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_SUB, at_reg, at_reg, 0u,
+                          EMU_IR_F_ALL);
+
         const uint16_t s = emu_ir_emit(
-            &g_b, EMU_IR_SPAN, 0u, emu_ir_get(&g_b, 1u), EMU_IR_NO_TEMP,
+            &g_b, EMU_IR_SPAN, 0u, at_reg, EMU_IR_NO_TEMP,
             EMU_IR_SPAN_IMM(k[c].bytes, k[c].al, k[c].store), 0u);
+
+        emu_ir_put(&g_b, 15u, emu_ir_const(&g_b, 2u));
+        (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_SUB, at_reg,
+                          emu_ir_const(&g_b, 1u), 0u, EMU_IR_F_ALL);
+        if (kind == 1u) {
+            /* All live at the span and read for the last time before what
+             * is in it: the allocator then leaves the span the frame, at
+             * each of the four places its end may have there. */
+            const uint32_t adds = 24u + (c + way) % 4u;
+            uint16_t x = others[0];
+
+            want13 = cpu.r[8];
+            for (uint32_t j = 0; j < adds; j++) {
+                x = emu_ir_alu(&g_b, EMU_IR_ADD, x, others[j % 6u]);
+                want13 += cpu.r[8u + j % 6u];
+            }
+            emu_ir_put(&g_b, 13u, x);
+        }
 #define LD(sz, sg, o)                                                          \
     emu_ir_emit(&g_b, EMU_IR_SPAN_LD, EMU_IR_MEM_AUX(sz, sg), s,               \
                 EMU_IR_NO_TEMP, (o), 0u)
@@ -2784,18 +2810,6 @@ static void test_lower_span(void)
         }
 #undef LD
 #undef ST
-        if (kind == 1u) {
-            uint16_t x = others[0];
-
-            for (uint32_t j = 0; j < 48u; j++) {
-                x = emu_ir_alu(&g_b, EMU_IR_ADD, x, others[j % 6u]);
-            }
-            emu_ir_put(&g_b, 13u, x);
-            want13 = cpu.r[8];
-            for (uint32_t j = 0; j < 48u; j++) {
-                want13 += cpu.r[8u + j % 6u];
-            }
-        }
         emu_ir_put(&g_b, 14u, emu_ir_const(&g_b, 0xABCDu));
 
         g_fake_spans = 0u;
@@ -2805,7 +2819,9 @@ static void test_lower_span(void)
                          : lower_and_run(&cpu);
         uint8_t want[sizeof(g_mem)];
         bool ok = ran && g_fake_spans == ((asks || way == NOWHERE || kind == 2u) ? 1u : 0u) &&
-                  cpu.r[14] == (k[c].traps ? 0u : 0xABCDu);
+                  cpu.r[14] == (k[c].traps ? 0u : 0xABCDu) &&
+                  cpu.r[15] == (k[c].traps ? 1u : 2u) &&
+                  ((cpu.flags & FAKE_F_Z) != 0u) == k[c].traps;
 
         memcpy(want, before, sizeof(want));
         if (!k[c].traps && k[c].store) {
