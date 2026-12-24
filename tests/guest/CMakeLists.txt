@@ -187,6 +187,9 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M)
         add_armv7m_guest(spwrite V7_ONLY SOURCES spwrite.S)
         # PendSV taken after an ISB, before what follows, every round.
         add_armv7m_guest(isbpend SOURCES isbpend.S)
+        # ARMv8-M's stack limits: every way sp moves down, one address
+        # under no limit, one it meets and one it breaks.
+        add_armv7m_guest(stklim V8_ONLY SOURCES start.S stklim.c stklim.S)
 
         #
         # **The Thumb-2 encoder, as a guest, executing what it emits.**

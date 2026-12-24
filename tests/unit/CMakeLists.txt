@@ -592,16 +592,23 @@ if(EMU_JIT AND Python3_EXECUTABLE)
             if(_ans STREQUAL sys)
                 set(_suite sys)
             endif()
-            add_test(NAME armv8m-board-${_ans}
-                     COMMAND ${Python3_EXECUTABLE} "${_m7}/run.py"
-                             --suite ${_suite} --board rp2350
-                             --emu $<TARGET_FILE:emu-host>
-                             --answers "${_m7}/answers/m33-${_ans}.tar.xz"
-                             --out "${CMAKE_BINARY_DIR}/m33-answers-${_ans}")
-            set_tests_properties(armv8m-board-${_ans} PROPERTIES
-                LABELS "fast;oracle"
-                PASS_REGULAR_EXPRESSION "differ 0,.* board ran ${_count}"
-                FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
+            foreach(_be "" -jit)
+                set(_jit "")
+                if(_be)
+                    set(_jit --emu-args=--jit)
+                endif()
+                add_test(NAME armv8m-board-${_ans}${_be}
+                         COMMAND ${Python3_EXECUTABLE} "${_m7}/run.py"
+                                 --suite ${_suite} --board rp2350
+                                 --emu $<TARGET_FILE:emu-host>
+                                 --answers "${_m7}/answers/m33-${_ans}.tar.xz"
+                                 --out "${CMAKE_BINARY_DIR}/m33-answers${_be}-${_ans}"
+                                 ${_jit})
+                set_tests_properties(armv8m-board-${_ans}${_be} PROPERTIES
+                    LABELS "fast;oracle"
+                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran ${_count}"
+                    FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
+            endforeach()
         endforeach()
     endif()
     if(EMU_GUEST_ARCH_G4MH)
@@ -621,6 +628,7 @@ if(EMU_GUEST_ARCH_ARMV8M)
                nvic:ARMV7M-NVIC-OK:5000000 t2exec:T2EXEC-OK:2000000
                hello:OKAAA:1000 isbpend:ISBPEND-OK:100000
                faulthead:FAULTHEAD-OK:100000
+               stklim:STKLIM-OK:1000000
                coremark:Correct\ operation\ validated:400000000
                dhrystone:Dhrystones\ per\ Second:400000000
                crypto:failures\ 0x00000000:400000000)
@@ -635,6 +643,25 @@ if(EMU_GUEST_ARCH_ARMV8M)
             set_tests_properties(guest-armv8m-${_name} PROPERTIES
                 LABELS fast
                 PASS_REGULAR_EXPRESSION "${_want}")
+            # And translated: line for line and to the instruction, but
+            # for the two that print when a SysTick came, which is up to a
+            # chain later there (a7_count).
+            if(EMU_JIT AND _name MATCHES "^(nvic|dhrystone)$")
+                add_test(NAME guest-armv8m-${_name}-jit
+                         COMMAND emu-host --frontend armv8m --jit
+                                 --max-insn ${_cap}
+                                 "${CMAKE_BINARY_DIR}/guest/armv8m-${_name}.bin")
+                set_tests_properties(guest-armv8m-${_name}-jit PROPERTIES
+                    LABELS fast PASS_REGULAR_EXPRESSION "${_want}")
+            elseif(EMU_JIT AND Python3_FOUND)
+                add_test(NAME guest-armv8m-${_name}-both
+                         COMMAND ${Python3_EXECUTABLE} "${_both}"
+                                 $<TARGET_FILE:emu-host>
+                                 "${CMAKE_BINARY_DIR}/guest/armv8m-${_name}.bin"
+                                 ${_want} --frontend armv8m --max-insn ${_cap})
+                set_tests_properties(guest-armv8m-${_name}-both PROPERTIES
+                    LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
+            endif()
         endif()
     endforeach()
 endif()

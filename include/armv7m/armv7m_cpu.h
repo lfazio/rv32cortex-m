@@ -617,6 +617,8 @@ static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
  *   handler  BX to 0xFxxxxxxx is an exception return there and a branch
  *            to nowhere in Thread mode
  *   priv     which MPU permissions a fetch is checked against
+ *   limit    ARMv8-M: a stack limit is set, so an instruction writing sp
+ *            may be refused, and the interpreter is asked about each
  *
  * Deliberately *not* the flags, the exception number or the rest of
  * xPSR: a key that included them would give every block as many copies
@@ -626,13 +628,23 @@ static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
 #define ARMV7M_CTX_IT 2u
 #define ARMV7M_CTX_HANDLER 4u
 #define ARMV7M_CTX_PRIV 8u
+#define ARMV8M_CTX_LIMIT 16u
+
+#if EMU_GUEST_ARCH_ARMV8M
+#define ARMV8M_CTX_LIMIT_OF(c)                                                 \
+    ((armv7m_is_v8(c) && ((c)->msplim | (c)->psplim) != 0u) ? ARMV8M_CTX_LIMIT \
+                                                            : 0u)
+#else
+#define ARMV8M_CTX_LIMIT_OF(c) 0u
+#endif
 
 static inline uint64_t armv7m_jit_ctx(const armv7m_cpu_t *c)
 {
     return ((c->xpsr & ARMV7M_T) ? ARMV7M_CTX_T : 0u) |
            (armv7m_in_it(c->xpsr) ? ARMV7M_CTX_IT : 0u) |
            (armv7m_handler_mode(c) ? ARMV7M_CTX_HANDLER : 0u) |
-           (armv7m_privileged(c) ? ARMV7M_CTX_PRIV : 0u);
+           (armv7m_privileged(c) ? ARMV7M_CTX_PRIV : 0u) |
+           ARMV8M_CTX_LIMIT_OF(c);
 }
 
 /*

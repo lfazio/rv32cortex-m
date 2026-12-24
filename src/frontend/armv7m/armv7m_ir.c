@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * armv7m_ir.c - ARMv7-M (Thumb-2) to IR.
+ * armv7m_ir.c - ARMv7-M (Thumb-2) to IR, and ARMv8-M Mainline.
  *
  * The frontend half of frontend -> IR -> optimisation -> backend. It
  * knows the guest and nothing about any host.
@@ -59,6 +59,17 @@
  *   - whoever changes the context from inside a block -- a fault taken
  *     by a helper, an interworking branch -- rewrites jit_ctx before the
  *     dispatcher looks at it. See ir_fault and exit_interwork.
+ *
+ * ARMv8-M
+ * -------
+ * The same instructions and a few more, so the same file, asking
+ * armv7m_is_v8 where the two differ: which decoder, what an exception
+ * return looks like, the ordered loads and stores (lower_ordered), and
+ * **the stack limits**. A write to sp below one is a UsageFault, and
+ * nothing here can refuse a register write; so a block built while either
+ * limit is set leaves every instruction that writes sp to the
+ * interpreter, and one built while none is does not ask. That is a bit of
+ * the context: only MSR writes a limit, and MSR is declined.
  */
 
 #include "armv7m/armv7m_ir.h"
@@ -439,6 +450,19 @@ static bool a7_fast_mem(armv7m_cpu_t *c, emu_ir_fastmem_t *out)
 /* ------------------------------------------------------------------ */
 /* Building blocks                                                     */
 /* ------------------------------------------------------------------ */
+
+/* Which decoder: the core's. One, in a build with one of the two. */
+static void decode(const armv7m_cpu_t *c, uint16_t w0, uint16_t w1, I *d)
+{
+#if EMU_GUEST_ARCH_ARMV8M
+    if (armv7m_is_v8(c)) {
+        armv8m_decode(w0, w1, d);
+        return;
+    }
+#endif
+    (void)c;
+    armv7m_decode(w0, w1, d);
+}
 
 typedef struct {
     B *b;
@@ -1648,6 +1672,52 @@ static bool lower_dual(T *t, const I *d)
     return true;
 }
 
+#if EMU_GUEST_ARCH_ARMV8M
+/*
+ * LDA, STL and their bytes and halfwords, not exclusive: a load or a
+ * store that has to be aligned. On one core running one instruction at a
+ * time there is no order to keep. Misaligned, the address is taken out of
+ * the inlined window as aligned_base does it.
+ */
+static bool lower_ordered(T *t, const I *d)
+{
+    B *const b = t->b;
+    const bool load = d->op == ARMV7M_OP_LDA || d->op == ARMV7M_OP_LDAB ||
+                      d->op == ARMV7M_OP_LDAH;
+    const uint8_t spec = (uint8_t)(EMU_IR_MEM_AUX(d->size, 0u) | A7_MEM_ALIGNED);
+    uint16_t addr = G(b, d->rn);
+    uint16_t p;
+
+    if (b->has_fast && d->size > 1u) {
+        addr = OP(b, EMU_IR_OR, addr,
+                  ANDK(b, OP(b, EMU_IR_SUB, K(b, 0u),
+                             ANDK(b, addr, d->size - 1u)),
+                       0xF0000000u));
+    }
+    if (load) {
+        uint16_t v;
+
+        p = it_access(t);
+        v = emu_ir_mem_if(b, EMU_IR_LOAD, spec, addr, NOT, 0u, p);
+        it_access_done(t);
+        wreg(t, d->rd, v);
+    } else {
+        const uint16_t val = G(b, d->rd);
+
+        p = it_access(t);
+        (void)emu_ir_mem_if(b, EMU_IR_STORE, spec, addr, val, 0u, p);
+        it_access_done(t);
+    }
+    return true;
+}
+
+/* An instruction that writes sp, or might: a store to be conservative. */
+static bool writes_sp(const I *d)
+{
+    return d->rd == R_SP || (d->wback && d->rn == R_SP);
+}
+#endif
+
 /*
  * LDM, STM, PUSH and POP, in the interpreter's order: every load into a
  * value first, then the base, then the registers -- so a fault part way
@@ -1820,6 +1890,11 @@ static bool lower_branch(T *t, const I *d)
  */
 static bool lower_native(T *t, const I *d)
 {
+#if EMU_GUEST_ARCH_ARMV8M
+    if ((t->ctx & ARMV8M_CTX_LIMIT) != 0u && writes_sp(d)) {
+        return false; /* the interpreter knows the limit */
+    }
+#endif
     switch (d->op) {
     case ARMV7M_OP_AND:
     case ARMV7M_OP_BIC:
@@ -1907,6 +1982,19 @@ static bool lower_native(T *t, const I *d)
     case ARMV7M_OP_PUSH:
     case ARMV7M_OP_POP:
         return lower_multi(t, d);
+
+#if EMU_GUEST_ARCH_ARMV8M
+    case ARMV7M_OP_LDA:
+    case ARMV7M_OP_LDAB:
+    case ARMV7M_OP_LDAH:
+    case ARMV7M_OP_STL:
+    case ARMV7M_OP_STLB:
+    case ARMV7M_OP_STLH:
+        return lower_ordered(t, d);
+
+    case ARMV7M_OP_SG: /* outside a Secure gate, a NOP */
+        return true;
+#endif
 
     case ARMV7M_OP_B:
     case ARMV7M_OP_BCC:
@@ -2145,7 +2233,7 @@ static uint32_t lower_it(T *t, const I *it, uint32_t room, uint32_t *next_pc,
         if (!fetch(t->c, cur, &w0, &w1, &len)) {
             goto give_back;
         }
-        armv7m_decode(w0, w1, &d);
+        decode(t->c, w0, w1, &d);
         m.pc = cur;
         m.len = len;
         m.insn = (uint32_t)w0 | ((uint32_t)w1 << 16);
@@ -2243,8 +2331,7 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
      * which is not an address.
      */
     if ((ctx & ARMV7M_CTX_T) == 0u || (ctx & ARMV7M_CTX_IT) != 0u ||
-        ((ctx & ARMV7M_CTX_HANDLER) != 0u &&
-         (pc & ARMV7M_EXC_RETURN_MASK) == ARMV7M_EXC_RETURN_MASK)) {
+        ((ctx & ARMV7M_CTX_HANDLER) != 0u && armv7m_is_exc_return(c, pc))) {
         return 0u;
     }
 
@@ -2269,7 +2356,7 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
         if (!fetch(c, cur, &w0, &w1, &len)) {
             break;
         }
-        armv7m_decode(w0, w1, &d);
+        decode(c, w0, w1, &d);
 
         memset(&t, 0, sizeof(t));
         t.b = b;
@@ -2366,8 +2453,7 @@ static bool a7_take_irq(emu_cpu_t *cpu)
     bool preempts = false;
     uint32_t exc;
 
-    if (armv7m_handler_mode(c) &&
-        (c->r[R_PC] & ARMV7M_EXC_RETURN_MASK) == ARMV7M_EXC_RETURN_MASK) {
+    if (armv7m_handler_mode(c) && armv7m_is_exc_return(c, c->r[R_PC])) {
         return false; /* and irq_maybe stays set: the interpreter is next */
     }
     /* Cleared before the look, not after: a line raised by a host
