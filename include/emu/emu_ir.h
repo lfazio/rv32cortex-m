@@ -2231,10 +2231,9 @@ typedef struct emu_ir_kernel_dot {
     uint32_t fimm[2][EMU_IR_DOT_FN_OPS];
     bool q;              /* a sticky overflow bit, as emu_ir_dot_t's: */
     uint32_t qo, qbit;   /* its register's offset and its bit */
+    uintptr_t *inline_iters; /* where the emitted loop counts what it ran */
 } emu_ir_kernel_dot_t;
 bool emu_ir_kernel_dot(uint32_t index, emu_ir_kernel_dot_t *out);
-/* Iterations the loops a backend emitted itself ran, for the report. */
-extern uint32_t emu_ir_kernel_inline_iters;
 /*
  * A dot product is emitted in its block only where the code buffer holds
  * this many bytes (emu_jit_code_bytes); below, a backend that emits them
@@ -2257,11 +2256,23 @@ extern uint32_t emu_ir_kernel_inline_min;
 extern uint32_t emu_ir_kernel_kinds;
 void emu_ir_kernel_reset(void); /* no block may name one: a harness's */
 /*
- * Descriptors made, calls, calls that ran iterations, iterations run, and
- * loops refused one because the table was full.
+ * What the kernels did, since the process began: the report's section on
+ * them (emu_print_loop_stats), and the harnesses' proof that one ran. By
+ * kind, a mapped dot product's as DOT16_F. The guest instructions are the
+ * ones the scalar loop would have run in those iterations, so their share
+ * of the retired count is how much of a program is vectorised.
  */
-void emu_ir_kernel_stats(uint32_t *kernels, uint32_t *calls, uint32_t *runs,
-                         uint32_t *iters, uint32_t *full);
+typedef struct emu_ir_kernel_stats {
+    uint32_t kernels; /* descriptors, a shared one once */
+    uint32_t full;    /* loops refused one: the table was full */
+    uint32_t calls;   /* of emu_ir_kernel_run */
+    uint32_t runs;    /* ... that ran iterations */
+    uint64_t iters;   /* by those calls */
+    uint64_t inline_iters; /* by the loops a backend emitted in the block */
+    uint32_t made[EMU_IR_LOOP_AFFINE];
+    uint64_t insns[EMU_IR_LOOP_AFFINE]; /* guest instructions, both ways */
+} emu_ir_kernel_stats_t;
+void emu_ir_kernel_stats(emu_ir_kernel_stats_t *out);
 
 /*
  * Lower an optimised block to host code through emu_jit_emit*().

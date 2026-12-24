@@ -151,6 +151,13 @@ bool emu_guest_syscall(emu_cpu_t *cpu, emu_syscall_t *sc, void *user);
  */
 void emu_print_run_summary(uint64_t retired, uint64_t host_cycles);
 bool emu_print_jit_stats(void);
+/*
+ * The guest's own loops: how many of the blocks that loop on themselves
+ * were given a kernel (docs/jit/autovectorisation.md), why the others
+ * were not, and how much of `retired` ran in one. Nothing where no such
+ * block was translated, or the build does not look for them.
+ */
+void emu_print_loop_stats(uint64_t retired);
 
 #ifdef __cplusplus
 }

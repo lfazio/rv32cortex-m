@@ -1294,7 +1294,7 @@ static void test_kernel_table_full(void)
     static uint8_t ram[64];
     const emu_ir_fastmem_t w = {.base = 0x1000u, .size = sizeof(ram), .host = ram};
     emu_ir_dot_t d;
-    uint32_t kn, kc, kr, ki, kf0, kf;
+    emu_ir_kernel_stats_t ks0, ks;
 
     memset(&d, 0, sizeof(d));
     d.ok = true;
@@ -1308,7 +1308,7 @@ static void test_kernel_table_full(void)
     d.estep = 2;
     d.insns = 6u;
     emu_ir_kernel_reset();
-    emu_ir_kernel_stats(&kn, &kc, &kr, &ki, &kf0);
+    emu_ir_kernel_stats(&ks0);
     for (uint32_t i = 0; i < EMU_IR_KERNELS; i++) {
         d.xoff = (int32_t)i; /* a different loop each time */
         CHECK_EQ(emu_ir_kernel_add(&d, &g_fake_target, &w), i);
@@ -1317,9 +1317,10 @@ static void test_kernel_table_full(void)
     CHECK_EQ(emu_ir_kernel_add(&d, &g_fake_target, &w), 3u); /* shared */
     d.xoff = (int32_t)EMU_IR_KERNELS;
     CHECK_EQ(emu_ir_kernel_add(&d, &g_fake_target, &w), EMU_IR_NO_KERNEL);
-    emu_ir_kernel_stats(&kn, &kc, &kr, &ki, &kf);
-    CHECK_EQ(kn, EMU_IR_KERNELS);
-    CHECK_EQ(kf - kf0, 1u);
+    emu_ir_kernel_stats(&ks);
+    CHECK_EQ(ks.kernels, EMU_IR_KERNELS);
+    CHECK_EQ(ks.full - ks0.full, 1u);
+    CHECK_EQ(ks.made[EMU_IR_LOOP_DOT16] - ks0.made[EMU_IR_LOOP_DOT16], EMU_IR_KERNELS);
     emu_ir_kernel_reset();
     d.xoff = 1000;
     CHECK_EQ(emu_ir_kernel_add(&d, &g_fake_target, &w), 0u); /* room again */
@@ -1365,6 +1366,9 @@ static void test_kernel_sticky_q(void)
     d.qreg = 4u;
     d.qbit = 27u;
 
+    emu_ir_kernel_stats_t ks0, ks;
+
+    emu_ir_kernel_stats(&ks0);
     for (uint32_t k = 0; k < 3u; k++) {
         const uint32_t acc0 = (k == 1u) ? 0u : 0x7FFF0000u;
 
@@ -1383,6 +1387,17 @@ static void test_kernel_sticky_q(void)
         CHECK_EQ(c.r[3], acc0 + 1u); /* +p - p + 1 */
         CHECK_EQ(c.r[4], (k == 0u) ? 0x09000000u : 0x01000000u);
     }
+    /* The report's: what each call returned, through three resets, and a
+     * call that runs nothing -- the array's end past the window. */
+    c.r[1] = 0x1000u + (uint32_t)sizeof(ram) - 4u;
+    CHECK_EQ(emu_ir_kernel_run((emu_cpu_t *)(void *)&c, 0u, 0u), 0u);
+    emu_ir_kernel_stats(&ks);
+    CHECK_EQ(ks.calls - ks0.calls, 4u);
+    CHECK_EQ(ks.runs - ks0.runs, 3u);
+    CHECK_EQ64(ks.iters - ks0.iters, 9u);
+    CHECK_EQ64(ks.inline_iters - ks0.inline_iters, 0u);
+    CHECK_EQ(ks.made[EMU_IR_LOOP_DOT16] - ks0.made[EMU_IR_LOOP_DOT16], 3u);
+    CHECK_EQ64(ks.insns[EMU_IR_LOOP_DOT16] - ks0.insns[EMU_IR_LOOP_DOT16], 54u);
     emu_ir_kernel_reset();
 }
 #endif

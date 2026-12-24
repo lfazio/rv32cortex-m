@@ -2315,16 +2315,18 @@ static void print_stats(void)
             loops += o.loop_shape[k];
             kernels += (k < EMU_IR_LOOP_AFFINE) ? o.loop_shape[k] : 0u;
         }
-        uint32_t kn = 0u, kc = 0u, kr = 0u, ki = 0u, kf = 0u;
+        emu_ir_kernel_stats_t ks;
 
+        memset(&ks, 0, sizeof(ks));
 #if defined(EMU_IR_LOOP_SHAPE) && EMU_IR_LOOP_SHAPE
-        emu_ir_kernel_stats(&kn, &kc, &kr, &ki, &kf);
+        emu_ir_kernel_stats(&ks);
 #endif
         fprintf(stderr,
                 "fuzz-ir: loops analysed %u, a kernel's shape %u, kernels %u (%u made, "
                 "%u calls, %u ran %u iterations, %u left scalar by a full table)\n",
-                (unsigned)loops, (unsigned)kernels, (unsigned)o.kernels, (unsigned)kn,
-                (unsigned)kc, (unsigned)kr, (unsigned)ki, (unsigned)kf);
+                (unsigned)loops, (unsigned)kernels, (unsigned)o.kernels,
+                (unsigned)ks.kernels, (unsigned)ks.calls, (unsigned)ks.runs,
+                (unsigned)(ks.iters + ks.inline_iters), (unsigned)ks.full);
     }
 }
 

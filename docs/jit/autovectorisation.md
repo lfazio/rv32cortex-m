@@ -178,9 +178,9 @@ loops reach it:
   Anything else -- a helper, a second store, an access not affine, a
   register written twice -- and the block is left alone.
 
-The pass reports what it saw (`-- ir --`: loops seen, matched by kernel,
-refused by reason), so that a kernel nothing reaches shows as a zero,
-not as a speed-up nobody can find.
+A run reports what the pass saw (the `-- autovectorisation --` section,
+[below](#what-a-run-says)), so that a kernel nothing reaches shows as a
+zero, not as a speed-up nobody can find.
 
 ## Phases
 
@@ -203,7 +203,8 @@ register plus a constant or plus an invariant, this iteration's, or
 carried other than affinely -- every register the body writes is
 per-iteration, an induction, a sum or a sticky bit ORed in, and a loop
 is one of five kernels or refused for one of seven reasons, counted in
-`loop_shape[]`. The census labels each loop with it:
+`loop_shape[]` and printed at the end of a run ([below](#what-a-run-says)).
+The census labels each loop with it:
 
 | | RV32 | ARMv7-M | PowerPC |
 |---|---|---|---|
@@ -420,6 +421,41 @@ flags right; a census per frontend first.
 
 **P5 -- general vectorisation**, only if P0's census or a later one
 shows loop shapes that no handful of kernels covers.
+
+## What a run says
+
+The end of a run under the JIT, on the host and on a board alike
+(`emu_print_loop_stats`), here Dhrystone's on RV32:
+
+```
+-- autovectorisation --
+  loops    10 translated, 2 with a kernel
+  scalar   shape 0  affine 0  call 0  fp 0  side exit 5  carried 1  address 2  exit 0  flags 0
+  kernels  2: dot16 0  dot16-f 0  copy-nul 2  copy 0  fill 0
+  called   340345 iterations, in 24995 of 25163 calls
+  inline   0 iterations, in loops emitted in their block
+  covered  1701725 instructions, 18.04% of the run
+```
+
+- **`covered` is the figure to read first**: the guest instructions the
+  scalar loops would have run in the kernels' iterations, and their share
+  of those retired. The iteration each kernel leaves to the block's body
+  is not in it. It is how much of the program is vectorised, not how much
+  faster it runs: that is a measurement's.
+- `loops` counts the blocks that loop on themselves as they are
+  translated, one translated again counted again. `scalar` is the first
+  thing that kept each of the others so, in the order `emu_ir_loop_shape`
+  asks; `shape` is a kernel's, but of a kind that is off
+  (`emu_ir_kernel_kinds`), without a RAM window, or of a form no kernel has.
+- `called` is the C kernel's, `inline` the loops the backend emitted, the
+  dot products of a board. A kernel that never runs reads 0 in both: in a
+  code buffer below `emu_ir_kernel_inline_min` the dot products do, their
+  loops left scalar.
+
+The two-iteration CoreMark of the tests, on the host, 2026-12-24: 14.02% of
+RV32's instructions, and of ARMv7-M's and PowerPC's own runs 11.74% and
+10.64%, in the matrix products. The 68000 has no kernel there: 24 of its 33
+loops leave by the side.
 
 ## How it is checked
 

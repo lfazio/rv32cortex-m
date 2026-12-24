@@ -143,27 +143,6 @@ bool emu_print_jit_stats(void)
     emu_console_printf("  thrash   %u (cached %u, retries %u)\n",
                        (unsigned)js.thrashed, (unsigned)js.thrash_cached,
                        (unsigned)js.thrash_retries);
-#if defined(EMU_IR_LOOP_SHAPE) && EMU_IR_LOOP_SHAPE
-    {
-        /* docs/jit/autovectorisation.md: a kernel that never runs reads 0 */
-        uint32_t kn, kc, kr, ki, kf;
-
-        emu_ir_kernel_stats(&kn, &kc, &kr, &ki, &kf);
-        if (kn != 0u) {
-            emu_console_printf("  kernels  %u made, %u calls, %u ran %u iterations\n",
-                               (unsigned)kn, (unsigned)kc, (unsigned)kr, (unsigned)ki);
-        }
-        if (kf != 0u) {
-            emu_console_printf("  kernels  %u loops left scalar: the table (%u) was full\n",
-                               (unsigned)kf, (unsigned)EMU_IR_KERNELS);
-        }
-        if (emu_ir_kernel_inline_iters != 0u) {
-            /* not "backend ": board-run.py finds the banner by it */
-            emu_console_printf("  kernels  %u iterations in loops emitted inline\n",
-                               (unsigned)emu_ir_kernel_inline_iters);
-        }
-    }
-#endif
 
 #ifdef EMU_JIT_DIFF
     /*
@@ -186,4 +165,82 @@ bool emu_print_jit_stats(void)
                        (unsigned)js.cyc_compact);
 #endif
     return true;
+}
+
+void emu_print_loop_stats(uint64_t retired)
+{
+#if defined(EMU_IR_LOOP_SHAPE) && EMU_IR_LOOP_SHAPE
+    emu_ir_opt_stats_t o;
+    emu_ir_kernel_stats_t k;
+    uint32_t loops = 0u, shaped = 0u;
+    uint64_t in = 0u;
+    char n[21];
+
+    emu_ir_opt_totals(&o);
+    emu_ir_kernel_stats(&k);
+    for (uint32_t i = 0; i < EMU_IR_LOOP_KINDS; i++) {
+        loops += o.loop_shape[i];
+        if (i < EMU_IR_LOOP_AFFINE) {
+            shaped += o.loop_shape[i];
+            in += k.insns[i];
+        }
+    }
+    if (loops == 0u) {
+        return;
+    }
+    /* A loop translated again is counted again, as the blocks are above. */
+    emu_console_printf("\n-- autovectorisation --\n"
+                       "  loops    %u translated, %u with a kernel\n",
+                       (unsigned)loops, (unsigned)o.kernels);
+    /*
+     * The rest by the first thing that kept each scalar, in the order
+     * emu_ir_loop_shape asks. `shape`: a kernel's, but of a kind that is
+     * off, without a RAM window, or of a form no kernel has.
+     */
+    emu_console_printf("  scalar   shape %u  affine %u  call %u  fp %u  side exit %u"
+                       "  carried %u  address %u  exit %u  flags %u\n",
+                       (unsigned)(shaped - o.kernels),
+                       (unsigned)o.loop_shape[EMU_IR_LOOP_AFFINE],
+                       (unsigned)o.loop_shape[EMU_IR_LOOP_NO_CALL],
+                       (unsigned)o.loop_shape[EMU_IR_LOOP_NO_FP],
+                       (unsigned)o.loop_shape[EMU_IR_LOOP_NO_SIDE],
+                       (unsigned)o.loop_shape[EMU_IR_LOOP_NO_CARRIED],
+                       (unsigned)o.loop_shape[EMU_IR_LOOP_NO_ADDR],
+                       (unsigned)o.loop_shape[EMU_IR_LOOP_NO_EXIT],
+                       (unsigned)o.loop_shape[EMU_IR_LOOP_NO_FLAGS]);
+    if (k.full != 0u) {
+        emu_console_printf("  full     %u loops left scalar: the table holds %u\n",
+                           (unsigned)k.full, (unsigned)EMU_IR_KERNELS);
+    }
+    if (k.kernels == 0u) {
+        return;
+    }
+    emu_console_printf("  kernels  %u: dot16 %u  dot16-f %u  copy-nul %u  copy %u  fill %u\n",
+                       (unsigned)k.kernels, (unsigned)k.made[EMU_IR_LOOP_DOT16],
+                       (unsigned)k.made[EMU_IR_LOOP_DOT16_F],
+                       (unsigned)k.made[EMU_IR_LOOP_COPY_NUL],
+                       (unsigned)k.made[EMU_IR_LOOP_COPY],
+                       (unsigned)k.made[EMU_IR_LOOP_FILL]);
+    /* A kernel that never runs reads 0 here. */
+    emu_console_printf("  called   %s iterations, in %u of %u calls\n",
+                       emu_u64_str(n, (unsigned long long)k.iters), (unsigned)k.runs,
+                       (unsigned)k.calls);
+    emu_console_printf("  inline   %s iterations, in loops emitted in their block\n",
+                       emu_u64_str(n, (unsigned long long)k.inline_iters));
+    /*
+     * The figure to read first: the instructions those iterations stand
+     * for, and their share. None is given where it could not be one --
+     * the counts here outlive a reload, and `retired` does not.
+     */
+    emu_console_printf("  covered  %s instructions", emu_u64_str(n, (unsigned long long)in));
+    if (retired != 0u && in <= retired) {
+        const uint32_t x100 = (uint32_t)(in * 10000u / retired);
+
+        emu_console_printf(", %u.%02u%% of the run", (unsigned)(x100 / 100u),
+                           (unsigned)(x100 % 100u));
+    }
+    emu_console_printf("\n");
+#else
+    (void)retired;
+#endif
 }

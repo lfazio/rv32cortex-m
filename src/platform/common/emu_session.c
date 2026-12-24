@@ -478,6 +478,7 @@ void emu_session_report(emu_system_t *sys, uint64_t retired,
                                (unsigned)unkept, (unsigned)op, (unsigned)aux);
         }
     }
+    emu_print_loop_stats(retired);
 
 #if EMU_JIT_DUMP
     jit_dump_snapshot(); /* and one before every compaction and flush */

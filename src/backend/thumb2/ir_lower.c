@@ -1914,7 +1914,7 @@ static int emit_dot_inline(uint32_t index)
     /* what it retired, and the report's count */
     t2_imm32(T2_R12, d.insns);
     t2_mla(T2_CNT, T2_R1, T2_R12, T2_CNT, false);
-    t2_imm32(T2_R12, (uint32_t)(uintptr_t)&emu_ir_kernel_inline_iters);
+    t2_imm32(T2_R12, (uint32_t)(uintptr_t)d.inline_iters);
     t2_ldr_imm(T2_R3, T2_R12, 0u);
     t2_add(T2_R3, T2_R3, T2_R1);
     t2_str_imm(T2_R3, T2_R12, 0u);

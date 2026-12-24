@@ -16,6 +16,7 @@
  * the pairs of products are SMLAD.
  */
 
+#include <stddef.h>
 #include <string.h>
 
 #include "emu/emu_ir.h"
@@ -56,6 +57,13 @@ typedef struct {
     uint8_t flen[2];
     uint8_t fop[2][EMU_IR_DOT_FN_OPS];
     uint32_t fimm[2][EMU_IR_DOT_FN_OPS];
+    /*
+     * From here not what the loop is but what it did, and not compared.
+     * A host's word each: 32 bits on a board, where 2^32 iterations are
+     * most of an hour of nothing else.
+     */
+    uintptr_t iters;        /* by emu_ir_kernel_run */
+    uintptr_t inline_iters; /* by the loop a backend emitted */
 } kernel_t;
 
 uint32_t emu_ir_kernel_kinds =
@@ -64,7 +72,7 @@ uint32_t emu_ir_kernel_kinds =
 static kernel_t g_kernels[EMU_IR_KERNELS];
 static uint32_t g_nkernels;
 /* What the kernels did: a kernel that never runs shows as zeros here. */
-static uint32_t g_calls, g_runs, g_iters, g_full;
+static uint32_t g_calls, g_runs, g_full;
 static emu_lock_t g_kernel_lock = EMU_LOCK_INIT;
 
 static uint32_t kernel_insert(const kernel_t *kp);
@@ -147,7 +155,7 @@ static uint32_t kernel_insert(const kernel_t *kp)
 
     emu_lock(&g_kernel_lock);
     for (i = 0; i < g_nkernels; i++) {
-        if (memcmp(&g_kernels[i], &k, sizeof(k)) == 0) {
+        if (memcmp(&g_kernels[i], &k, offsetof(kernel_t, iters)) == 0) {
             break;
         }
     }
@@ -200,6 +208,23 @@ static EMU_ALWAYS_INLINE int32_t elem(const kernel_t *k, uint32_t addr, bool swa
     return (int16_t)v;
 }
 
+/* What the descriptors a reset dropped had counted. */
+static emu_ir_kernel_stats_t g_forgotten;
+
+/* Add what every descriptor counted to `out`. */
+static void kernels_add_up(emu_ir_kernel_stats_t *out)
+{
+    for (uint32_t i = 0; i < g_nkernels; i++) {
+        const kernel_t *const k = &g_kernels[i];
+        const uint32_t kind = (k->fchains != 0u) ? (uint32_t)EMU_IR_LOOP_DOT16_F : k->kind;
+
+        out->iters += k->iters;
+        out->inline_iters += k->inline_iters;
+        out->made[kind]++;
+        out->insns[kind] += ((uint64_t)k->iters + k->inline_iters) * k->insns;
+    }
+}
+
 /*
  * Forget every descriptor: for a harness that builds and drops blocks by
  * the thousand (fuzz-ir), with no block left that names one. The JIT
@@ -208,11 +233,11 @@ static EMU_ALWAYS_INLINE int32_t elem(const kernel_t *k, uint32_t addr, bool swa
 void emu_ir_kernel_reset(void)
 {
     emu_lock(&g_kernel_lock);
+    kernels_add_up(&g_forgotten);
     g_nkernels = 0u;
     emu_unlock(&g_kernel_lock);
 }
 
-uint32_t emu_ir_kernel_inline_iters;
 uint32_t emu_ir_kernel_inline_min = 65536u;
 
 bool emu_ir_kernel_dot(uint32_t index, emu_ir_kernel_dot_t *out)
@@ -220,8 +245,9 @@ bool emu_ir_kernel_dot(uint32_t index, emu_ir_kernel_dot_t *out)
     if (index >= g_nkernels || g_kernels[index].kind != EMU_IR_LOOP_DOT16) {
         return false;
     }
-    const kernel_t *const k = &g_kernels[index];
+    kernel_t *const k = &g_kernels[index];
 
+    out->inline_iters = &k->inline_iters;
     out->xo = k->xo;
     out->yo = k->yo;
     out->eo = k->eo;
@@ -252,14 +278,16 @@ bool emu_ir_kernel_dot(uint32_t index, emu_ir_kernel_dot_t *out)
     return true;
 }
 
-void emu_ir_kernel_stats(uint32_t *kernels, uint32_t *calls, uint32_t *runs,
-                         uint32_t *iters, uint32_t *full)
+void emu_ir_kernel_stats(emu_ir_kernel_stats_t *out)
 {
-    *kernels = g_nkernels;
-    *calls = g_calls;
-    *runs = g_runs;
-    *iters = g_iters;
-    *full = g_full;
+    emu_lock(&g_kernel_lock);
+    *out = g_forgotten;
+    kernels_add_up(out);
+    out->kernels = g_nkernels;
+    out->calls = g_calls;
+    out->runs = g_runs;
+    out->full = g_full;
+    emu_unlock(&g_kernel_lock);
 }
 
 /*
@@ -399,7 +427,7 @@ static EMU_ALWAYS_INLINE bool byte_in_rom(const kernel_t *k, uint32_t addr)
  * entry, and only where that iteration's bytes are in the window too: it
  * is the body's, and must complete (emu_ir_kernel_run's dot product).
  */
-KERNEL_TEXT static uint32_t kernel_bytes(emu_cpu_t *cpu, const kernel_t *k, uint32_t retired)
+KERNEL_TEXT static uint32_t kernel_bytes(emu_cpu_t *cpu, kernel_t *k, uint32_t retired)
 {
     if (k->guard != EMU_IR_NO_GUARD && ((const uint8_t *)cpu)[k->guard] != 0u) {
         return 0u; /* the inlined stores' guard: they would take the slow path */
@@ -466,7 +494,7 @@ KERNEL_TEXT static uint32_t kernel_bytes(emu_cpu_t *cpu, const kernel_t *k, uint
         set_reg(cpu, k->eo, reg(cpu, k->eo) + (uint32_t)k->estep * n);
     }
     g_runs++;
-    g_iters += n;
+    k->iters += n;
     return n * k->insns;
 }
 
@@ -482,7 +510,7 @@ KERNEL_TEXT uint32_t emu_ir_kernel_run(emu_cpu_t *cpu, uint32_t index, uint32_t 
     if (index >= g_nkernels) {
         return 0u;
     }
-    const kernel_t *const k = &g_kernels[index];
+    kernel_t *const k = &g_kernels[index];
 
     if (k->kind != EMU_IR_LOOP_DOT16) {
         return kernel_bytes(cpu, k, retired);
@@ -562,7 +590,7 @@ KERNEL_TEXT uint32_t emu_ir_kernel_run(emu_cpu_t *cpu, uint32_t index, uint32_t 
     }
     set_reg(cpu, k->ao, reg(cpu, k->ao) + sum);
     g_runs++;
-    g_iters += m;
+    k->iters += m;
     return m * k->insns;
 }
 
