@@ -110,6 +110,7 @@ mve_insn_t armv81m_mve_decode(uint32_t w);
 /* A row by its place in the table, for a caller that keeps a byte of it. */
 uint32_t armv81m_mve_index(const mve_row_t *row);
 const mve_row_t *armv81m_mve_row(uint32_t i);
+uint32_t armv81m_mve_count(void);
 
 /* AdvSIMDExpandImm, and which of eq ne cs hi ge lt gt le a VCMP asks. */
 uint64_t armv81m_expand_imm(uint32_t op, uint32_t cmode, uint32_t imm8);

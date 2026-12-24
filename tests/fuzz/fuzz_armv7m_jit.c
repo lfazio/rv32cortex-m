@@ -52,6 +52,14 @@
  * whose interpreter is held to a Cortex-M33: with a limit under either
  * stack, too, a frame and a half below where it starts.
  *
+ * fuzz_armv81m_jit.c is it again for a Cortex-M55 (FUZZ_ARMV81M, whose
+ * interpreter is held to an STM32N6's), with a loop's tail predication, a
+ * VPT block and a small lr in the configuration. Random words are hardly
+ * ever vector instructions, so with CFG_ROWS the program is a list of
+ * five-byte records -- a row of the decoder's table, and the bits it
+ * leaves free -- with the loops and the moves to VPR and FPSCR after the
+ * table's rows, and any word at all after those (expand()).
+ *
  * Built only with -DEMU_FUZZ=ON; see scripts/fuzz.sh, docs/fuzzing.md
  * and fuzz_harness.h.
  */
@@ -72,6 +80,12 @@
 
 #ifndef FUZZ_ARMV8M
 #define FUZZ_ARMV8M 0
+#endif
+#ifndef FUZZ_ARMV81M
+#define FUZZ_ARMV81M 0
+#endif
+#if FUZZ_ARMV81M
+#include "../../src/frontend/armv7m/armv81m.h"
 #endif
 
 /*
@@ -116,6 +130,15 @@
 #define CFG_PSPLIM (1u << 16)
 #define LIMIT_BELOW 0xA0u
 
+/* FUZZ_ARMV81M: how the program is written, and where a loop and a VPT
+ * block had got to. */
+#define CFG_ROWS (1u << 17)
+#define CFG_LTPSIZE(c) ((((c) >> 18) & 7u) ^ 4u) /* 0 is 4, no predication */
+#define CFG_LR (1u << 21) /* lr a number of lanes, in the next four */
+#define CFG_LR_LANES(c) (((c) >> 22) & 15u)
+#define CFG_VPT (1u << 26)
+#define CFG_VPR(c) ((c) >> 27)
+
 #define CCR_UNALIGN_TRP (1u << 3)
 #define CCR_DIV_0_TRP (1u << 4)
 #define SHCSR_FAULT_ENABLES 0x00070000u
@@ -154,7 +177,9 @@ static void after_run(emu_cpu_t *cpu)
 }
 
 static const fz_target_t g_target = {
-    .name = FUZZ_ARMV8M ? "fuzz-armv8m-jit" : "fuzz-armv7m-jit",
+    .name = FUZZ_ARMV81M  ? "fuzz-armv81m-jit"
+            : FUZZ_ARMV8M ? "fuzz-armv8m-jit"
+                          : "fuzz-armv7m-jit",
     .active = &armv7m_backend,
     .budget = 20000u,
     .slice = 1024u,
@@ -272,6 +297,9 @@ static void build(side_t *sd)
 #if FUZZ_ARMV8M
     c->v8 = true;
 #endif
+#if FUZZ_ARMV81M
+    c->v81 = true;
+#endif
     armv7m_reset_state(c);
     c->access_priv = true;
     c->state = EMU_STATE_RUNNING;
@@ -309,6 +337,30 @@ static void build(side_t *sd)
     c->fpscr = (((g_cfg >> CFG_RMODE_SHIFT) & 3u) << 22) |
                ((g_cfg & CFG_FZ) ? (1u << 24) : 0u) |
                ((g_cfg & CFG_DN) ? (1u << 25) : 0u);
+#if FUZZ_ARMV81M
+    c->fpscr |= CFG_LTPSIZE(g_cfg) << 16;
+    c->vpr = (CFG_VPR(g_cfg) * 0x9E37u) & 0xFFFFu;
+    if (g_cfg & CFG_VPT) {
+        c->vpr |= ((CFG_VPR(g_cfg) % 15u) + 1u) * 0x00110000u;
+    }
+    if (g_cfg & CFG_LR) {
+        c->r[ARMV7M_LR] = CFG_LR_LANES(g_cfg);
+    }
+    /* A vector instruction to finish, or a state nothing leaves. */
+    if ((g_cfg & CFG_VPT) && !(g_cfg & CFG_FAULTMASK) &&
+        (g_cfg & CFG_PRIMASK)) {
+        c->xpsr |= (CFG_VPR(g_cfg) & 7u) << ECI_SHIFT;
+    }
+    /* In use already, as in all but a program's first vector block. */
+    if ((g_cfg & CFG_ROWS) && !(g_cfg & CFG_DIV0)) {
+        c->control |= ARMV7M_CONTROL_FPCA;
+    }
+    /* Q4 to Q7: offsets a gather can use, by the byte and by the word. */
+    for (uint32_t i = 0; i < 8u; i++) {
+        c->s[16u + i] = i * 12u;
+        c->s[24u + i] = 0x03020100u * (i & 1u) + 0x08040201u * i;
+    }
+#endif
     c->primask = (g_cfg & CFG_PRIMASK) ? 1u : 0u;
     c->faultmask = (g_cfg & CFG_FAULTMASK) ? 1u : 0u;
     c->basepri = (g_cfg & CFG_BASEPRI) ? 0x40u : 0u;
@@ -421,6 +473,9 @@ static void compare(void)
         SAME_AT(s, i);
     }
     SAME(fpscr);
+#if FUZZ_ARMV81M
+    SAME(vpr);
+#endif
     SAME(fpccr);
     SAME(fpcar);
     /*
@@ -442,6 +497,80 @@ static void compare(void)
     }
 }
 
+#if FUZZ_ARMV81M
+/*
+ * What a vector program is made of beside its vector instructions, and the
+ * vector instructions it is mostly made of: a table of two hundred rows
+ * drawn evenly has three plain loads. **And every kind that writes lr,
+ * writing lr**: the lanes a loop leaves are read from it once and kept
+ * until something writes it, which one register in sixteen seldom was.
+ */
+static const struct {
+    uint32_t mask, value;
+} k_more[] = {
+    {0xFE481E00u, 0xEC001E00u}, /* VLDR and VSTR, r0 to r7   */
+    {0xFE581E00u, 0xEC101E00u}, /* the loads                 */
+    {0xFE4F1E00u, 0xEC0D1E00u}, /* by sp                     */
+    {0xFE4F1E00u, 0xEC0E1E00u}, /* by lr                     */
+    {0xFFC1EF70u, 0xFE010F00u}, /* VCMP Qn, Qm               */
+    {0xFFC1EF50u, 0xFE010F40u}, /* VCMP Qn, Rm               */
+    {0xEFC01FF1u, 0xEF800050u}, /* VSHR                      */
+    {0xEF811F51u, 0xEF000840u}, /* VADD                      */
+    {0xFFFFFFF0u, 0xF2400E00u}, /* MOVW lr, a few            */
+    {0xFFF0FF00u, 0xF1000E00u}, /* ADD lr, Rn, #imm8         */
+    {0xFFFFFFF0u, 0xF1AE0E00u}, /* SUB lr, lr, a few         */
+    {0xFFFF6000u, 0xE89F4000u}, /* CLRM with lr              */
+    {0xFFF0CF00u, 0xEA508E00u}, /* CSEL and its kind, lr     */
+    {0xEFF3FF71u, 0xEEE2EF00u}, /* VMAXV, VMINV lr           */
+    {0xEFF3FFD1u, 0xEEF1EF00u}, /* VADDV lr                  */
+    {0xFF90FF90u, 0xEE10EB10u}, /* VMOV lr, Qn[i]            */
+    {0xFFF0C000u, 0xEA508000u}, /* CSEL and its kind         */
+    {0xFBF08000u, 0xF2C00000u}, /* MOVT, for lr past 2^31    */
+    {0xFFC0FFFFu, 0xF000E001u}, /* DLSTP.<size> lr, Rn       */
+    {0xFFC0F001u, 0xF000C001u}, /* WLSTP.<size> lr, Rn, on   */
+    {0xFFFFF001u, 0xF01FC001u}, /* LETP lr, back             */
+    {0xFFFFF7F1u, 0xF01FC001u}, /* the same, not far         */
+    {0xFFFFF7F1u, 0xF00FC001u}, /* LE lr, back               */
+    {0xFFFFF000u, 0xF2400000u}, /* MOVW Rd, a small number   */
+    {0xFFF0F000u, 0xF1000000u}, /* ADD Rd, Rn, #imm8         */
+    {0xFFFF0FFFu, 0xEEEC0A10u}, /* VMSR VPR, Rt              */
+    {0xFFFF0FFFu, 0xEEED0A10u}, /* VMSR P0, Rt               */
+    {0xFFFF0FFFu, 0xEEFC0A10u}, /* VMRS Rt, VPR              */
+    {0xFFFF0FFFu, 0xEEE10A10u}, /* VMSR FPSCR, Rt            */
+    {0xFFFF0FFFu, 0xEEE20A10u}, /* VMSR FPSCR_nzcvqc, Rt     */
+    {0xFF000000u, 0xBF000000u}, /* IT, or a hint; a halfword */
+    {0xFF000F00u, 0xEE000A00u}, /* scalar floating point     */
+    {0xFE000F00u, 0xEC000A00u}, /* and its loads and stores  */
+    {0xFFE08000u, 0xEA400000u}, /* the long shifts           */
+};
+
+/* The program from CFG_ROWS's records; its length in bytes. */
+static size_t expand(uint8_t *to, size_t room, const uint8_t *data, size_t size)
+{
+    const uint32_t rows = armv81m_mve_count();
+    size_t n = 0u;
+
+    for (; size >= 5u && n + 4u <= room; data += 5, size -= 5u, n += 4u) {
+        uint32_t w = (uint32_t)data[1] | ((uint32_t)data[2] << 8) |
+                     ((uint32_t)data[3] << 16) | ((uint32_t)data[4] << 24);
+
+        if (data[0] < rows) {
+            const mve_row_t *const r = armv81m_mve_row(data[0]);
+
+            w = (w & ~r->mask) | r->value;
+        } else if (data[0] != 0xFFu) { /* 255: any word at all */
+            const uint32_t i =
+                (data[0] - rows) % (uint32_t)(sizeof k_more / sizeof k_more[0]);
+
+            w = (w & ~k_more[i].mask) | k_more[i].value;
+        }
+        put16(&to[n], (uint16_t)(w >> 16));
+        put16(&to[n + 2u], (uint16_t)w);
+    }
+    return n;
+}
+#endif
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     once();
@@ -458,7 +587,12 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     for (uint32_t i = 0; i < CODE_SIZE; i += 2u) {
         put16(&g_code[i], BKPT);
     }
-    memcpy(g_code, data, g_len);
+#if FUZZ_ARMV81M
+    if (g_cfg & CFG_ROWS) {
+        g_len = expand(g_code, CODE_SIZE - 4u, data, size);
+    } else
+#endif
+        memcpy(g_code, data, g_len);
 
     build(&g_interp);
     build(&g_jit);

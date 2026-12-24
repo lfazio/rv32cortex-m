@@ -633,6 +633,37 @@ if(EMU_JIT AND Python3_EXECUTABLE)
             endforeach()
         endforeach()
     endif()
+    # And what a Cortex-M55 did (an STM32N6's, Secure): ARMv7-M's cases and
+    # ARMv8-M's forms on it, every form ARMv8.1-M adds (f81), and MVE's --
+    # each row of the table many times over (mve), with one bit wrong that
+    # should tell it from another (near), its accesses faulting partway
+    # (mem), and the scalar floating point the M33 has not (scalar).
+    if(EMU_GUEST_ARCH_ARMV81M)
+        set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
+        foreach(_ans cases:2500 forms:2113 f81:2761 mve:2300 near:2173
+                     mem:2300 scalar:2300)
+            string(REPLACE ":" ";" _ans "${_ans}")
+            list(GET _ans 1 _count)
+            list(GET _ans 0 _ans)
+            foreach(_be "" -jit)
+                set(_jit "")
+                if(_be)
+                    set(_jit --emu-args=--jit)
+                endif()
+                add_test(NAME armv81m-board-${_ans}${_be}
+                         COMMAND ${Python3_EXECUTABLE} "${_m7}/run.py"
+                                 --suite mve --board n6
+                                 --emu $<TARGET_FILE:emu-host>
+                                 --answers "${_m7}/answers/m55-${_ans}.tar.xz"
+                                 --out "${CMAKE_BINARY_DIR}/m55-answers${_be}-${_ans}"
+                                 ${_jit})
+                set_tests_properties(armv81m-board-${_ans}${_be} PROPERTIES
+                    LABELS "fast;oracle"
+                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran ${_count}"
+                    FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
+            endforeach()
+        endforeach()
+    endif()
     if(EMU_GUEST_ARCH_G4MH)
         add_test(NAME guest-g4mh-mmiobench-both
                  COMMAND ${Python3_EXECUTABLE} "${_both}" $<TARGET_FILE:emu-host>

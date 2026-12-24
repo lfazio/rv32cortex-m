@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""run.py - the ARMv7-M frontend against a real Cortex-M7.
+"""run.py - the ARMv7-M frontend against a real Cortex-M7, ARMv8-M's
+against a Cortex-M33 (--board rp2350) and ARMv8.1-M's against a Cortex-M55
+(--board n6), whose vector unit's cases are `--suite mve` (mve.py).
 
 Generates cases, builds them twice -- an emulator guest and native
 Nucleo-F746ZG firmware -- runs both, and compares what each printed.

@@ -362,7 +362,8 @@ static bool vred(T *t, uint32_t op, uint32_t es, uint32_t vd, uint32_t vs,
  * VLDR and VSTR of whole vectors, as they are in memory. Two things the
  * IR's access does not do are asked here, and make its count 0, which is
  * always the helper's: lanes that are not aligned, which fault, and a load
- * of a loop's last few, which zeroes the rest of the register.
+ * of a loop's last few, which zeroes the rest of the register. The M55
+ * refuses the pc for a base, and sp for one that is written.
  */
 static bool lower_vmem(T *t, uint32_t w, uint32_t es)
 {
@@ -378,12 +379,8 @@ static bool lower_vmem(T *t, uint32_t w, uint32_t es)
     uint16_t n = vl;
     uint16_t no = NOT; /* not 0: the helper's */
 
-    if (!b->has_fast || vl == NOT || rn == 15u ||
+    if (!b->has_fast || vl == NOT ||
         !emu_ir_can_lower(EMU_IR_VMEM, 0u)) {
-        return false;
-    }
-    if (rn == R_SP && wb &&
-        ((imm & 3u) != 0u || (t->ctx & ARMV8M_CTX_LIMIT) != 0u)) {
         return false;
     }
     base = G(b, rn);
@@ -746,7 +743,7 @@ static bool lower_mve(T *t, uint32_t w)
         }
         t->b->count = mark;
         t->b->next_temp = mark_temp;
-        *t->tail = NOT;
+        *t->tail = NOT; /* taken back with them; and a helper may write lr */
     }
 #endif
     if (i.row->op >= MVE_VLD2) { /* the table's last are its accesses */
@@ -755,7 +752,6 @@ static bool lower_mve(T *t, uint32_t w)
     (void)emu_ir_emit(t->b, EMU_IR_HELPER_TRAP, 0u, K(t->b, w),
                       K(t->b, armv81m_mve_index(i.row) | (i.lane << 8)),
                       A7_HELPER_MVE, 0u);
-    *t->tail = NOT; /* it may have written lr */
     return true;
 }
 

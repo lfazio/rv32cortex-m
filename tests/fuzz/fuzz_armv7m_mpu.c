@@ -64,7 +64,12 @@
 #ifndef FUZZ_ARMV8M
 #define FUZZ_ARMV8M 0
 #endif
-#if FUZZ_ARMV8M
+#ifndef FUZZ_ARMV81M
+#define FUZZ_ARMV81M 0
+#endif
+#if FUZZ_ARMV81M
+#define NAME "fuzz-armv81m-mpu"
+#elif FUZZ_ARMV8M
 #define NAME "fuzz-armv8m-mpu"
 #else
 #define NAME "fuzz-armv7m-mpu"
@@ -895,6 +900,9 @@ static void build_side(side_t *sd)
     c->bus = &sd->bus;
 #if FUZZ_ARMV8M
     c->v8 = true;
+#endif
+#if FUZZ_ARMV81M
+    c->v81 = true;
 #endif
     armv7m_reset_state(c);
     c->access_priv = true;

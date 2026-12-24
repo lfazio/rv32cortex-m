@@ -4,7 +4,7 @@
 # fuzz.sh - build the fuzz tree and run an interpreter-against-JIT
 # fuzzer.
 #
-#   scripts/fuzz.sh [SECONDS] [rv32|armv7m|armv8m|g4mh|g4mh-smp|ppc|m68k|ir|rv32-mmu|g4mh-mpu|armv7m-mpu|armv8m-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|all] [libFuzzer options...]
+#   scripts/fuzz.sh [SECONDS] [rv32|armv7m|armv8m|armv81m|g4mh|g4mh-smp|ppc|m68k|ir|rv32-mmu|g4mh-mpu|armv7m-mpu|armv8m-mpu|armv81m-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|all] [libFuzzer options...]
 #
 # Configures build/fuzz (FUZZ_BUILD overrides) with clang and
 # -DEMU_FUZZ=ON, which builds the whole tree under ASan and UBSan with
@@ -57,14 +57,14 @@ T=${1:-rv32}
 [ $# -gt 0 ] && shift
 
 case $T in
-rv32 | rv32-vec | armv7m | armv8m | g4mh | g4mh-smp | ppc | m68k | ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | all) ;;
+rv32 | rv32-vec | armv7m | armv8m | armv81m | g4mh | g4mh-smp | ppc | m68k | ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | armv81m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | all) ;;
 *)
-    echo "fuzz: no target '$T' (rv32, rv32-vec, armv7m, armv8m, g4mh, g4mh-smp, ppc, m68k, ir, rv32-mmu, g4mh-mpu, armv7m-mpu, armv8m-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet or all)"
+    echo "fuzz: no target '$T' (rv32, rv32-vec, armv7m, armv8m, armv81m, g4mh, g4mh-smp, ppc, m68k, ir, rv32-mmu, g4mh-mpu, armv7m-mpu, armv8m-mpu, armv81m-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet or all)"
     exit 2
     ;;
 esac
 if [ "$T" = all ]; then
-    for t in rv32 armv7m armv8m g4mh ppc m68k g4mh-smp ir rv32-mmu g4mh-mpu armv7m-mpu armv8m-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet; do
+    for t in rv32 armv7m armv8m armv81m g4mh ppc m68k g4mh-smp ir rv32-mmu g4mh-mpu armv7m-mpu armv8m-mpu armv81m-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet; do
         "$0" "$SECS" "$t" "$@" || exit 1
     done
     exit 0
@@ -83,7 +83,7 @@ SEEDS=$T-jit
 # instruction stream: the guests that seed fuzz-elf are tens of KB.
 MAXLEN=1024
 case $T in
-ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet)
+ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | armv81m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet)
     BIN=fuzz-$T
     SET=$T
     ;;
@@ -119,6 +119,7 @@ rv32 | elf) GUESTS="guest-isatest guest-coremark guest-dhrystone" ;;
 rv32-vec) GUESTS="guest-vecbench" ;;
 armv7m) GUESTS="guest-armv7m-coremark guest-armv7m-dhrystone guest-armv7m-crypto" ;;
 armv8m) GUESTS="guest-armv8m-coremark guest-armv8m-dhrystone guest-armv8m-crypto guest-armv8m-stklim" ;;
+armv81m) GUESTS="guest-armv81m-coremark guest-armv81m-crypto guest-armv81m-stklim guest-armv81m-vloops guest-armv81m-vloops-clang" ;;
 ppc) GUESTS="guest-ppc-coremark guest-ppc-dhrystone guest-ppc-alu" ;;
 m68k) GUESTS="guest-m68k-sys guest-m68k-coremark guest-m68k-crypto" ;;
 *) GUESTS="" ;;
@@ -197,6 +198,10 @@ asm() {
         CC_SEED=$(command -v arm-none-eabi-gcc || true)
         FLAGS="-mcpu=cortex-m33 -mthumb"
         ;;
+    armv81m)
+        CC_SEED=$(command -v arm-none-eabi-gcc || true)
+        FLAGS="-mcpu=cortex-m55 -mthumb -mfloat-abi=hard"
+        ;;
     ppc) # Book E: the seeds run behind configuration word 1
         CC_SEED=$(grep -m1 '^PPC_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
         FLAGS="-m32 -Wa,-a32,-mbig,-mregnames,-me500mc"
@@ -215,7 +220,7 @@ asm() {
     [ "$T" = ppc ] && LD_EMU="-m elf32ppc"
     # Where the target runs its program: ARMv7-M's is the M7's flash.
     TEXT=0x20000000
-    case $T in armv7m | armv8m) TEXT=0x08000000 ;; esac
+    case $T in armv7m | armv8m | armv81m) TEXT=0x08000000 ;; esac
     [ "$T" = m68k ] && TEXT=0x10000
     # shellcheck disable=SC2086 # FLAGS and LD_EMU are word lists
     "$CC_SEED" $FLAGS -c -o "$2.o" "$1" &&
@@ -272,6 +277,29 @@ armv8m)
     for g in coremark dhrystone crypto stklim; do
         text "$B/guest/armv8m-$g.elf" "$B/corpus/a8-$g.text" &&
             seed "$B/corpus/a8-$g.text" "$g" "$Z" "$LIM" "$SMC"
+    done
+    seeds "$SEEDS" "$Z" "$LIM" "$SMC"
+    seeds armv7m-jit "$Z" "$LIM" "$SMC"
+    cp "$ROOT"/tests/fuzz/regressions/armv7m-jit/* "$C"/ 2>/dev/null || true
+    ;;
+armv81m)
+    # As ARMv8-M's, and the vectorised guests: outside any loop, inside a
+    # tail-predicated one of bytes and one of words with 5 and 3 lanes to
+    # go (LTPSIZE xor 4 in bits 18-20, lr in 21-25), and in a VPT block.
+    # Then ROWS (bit 17), where any bytes are a program of vector
+    # instructions; the text of a guest will do for them.
+    LIM='\000\200\001\000'
+    ROWS='\000\000\002\000'
+    for g in coremark crypto stklim vloops vloops-clang; do
+        text "$B/guest/armv81m-$g.elf" "$B/corpus/a81-$g.text" || continue
+        case $g in
+        vloops*)
+            seed "$B/corpus/a81-$g.text" "$g" "$Z" "$SMC" "$ROWS" \
+                '\000\000\160\001' '\000\000\370\000' '\000\000\000\154' \
+                '\000\000\162\001' '\000\000\372\000' '\000\000\002\154'
+            ;;
+        *) seed "$B/corpus/a81-$g.text" "$g" "$Z" "$LIM" "$SMC" "$ROWS" ;;
+        esac
     done
     seeds "$SEEDS" "$Z" "$LIM" "$SMC"
     seeds armv7m-jit "$Z" "$LIM" "$SMC"
