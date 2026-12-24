@@ -6747,3 +6747,76 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   was a worktree that had none. They included the 68000's 317,500 cases, in a
   round that had changed how x86-64 multiplies. Linked in and run, all pass;
   the matrix prints the count of skipped tests now.
+
+## 2026-12-24: a second Cortex-M from the first one's sources
+
+- **The successor does not refuse what its elder did.** The F746 raises
+  UNDEFINSTR for a should-be bit that is wrong, everywhere it was asked, and
+  the expectation was that a Cortex-M33 would too. It ignores nearly all
+  of them, runs `LDR r1, [r1], #4` and leaves the base in r1, extracts what there is
+  of a bitfield past bit 31, takes an empty register list for nothing to do,
+  and refuses the one malformed hint the M7 runs. `LDRD` of one register twice it
+  refuses as the M7 does, so no rule covers the lot: `forms.py` makes one
+  field wrong at a time and then all of them, 2,107 forms. A new core of a
+  known family is asked everything its elder was.
+- **The board's suites run the interpreter.** All 9,429 of the M33's
+  answers agreed and the decoder still had five mistakes in it, since only
+  the translator and the disassembler ask it. The unit test that holds the two
+  readings equal over all 402,712,576 encodings found them.
+- **A stack limit is a fault on a register write.** Translated code can
+  refuse an access, whose helper returns a verdict, and has nowhere to refuse
+  `sub sp, #16`. Testing the limit in every block that moves sp would have
+  been paid by every guest, and nearly none sets one. So whether a limit is
+  set is a bit of the block's context: without it nothing is asked, with it
+  each such instruction is the interpreter's. The bit is identity, not
+  invalidation: a scheduler that sets PSPLIM at each switch would otherwise
+  discard every translation at each.
+- **The base register of a random case is an address, and addresses are the
+  linker's.** 60 of 28,000 cases differed, every one a register that held
+  a pointer into a buffer placed at one address in the board's image and at
+  another in the emulator's. The first idea was to mask pointers, which is
+  a filter that would hide a real difference in the same register. The images
+  were linked alike instead.
+- **A null result had two holes in it.** fuzz-armv8m-mpu agreed over 638,000
+  instructions on its first long run. Two of eighteen mutants passed as well:
+  a region's limit read as exclusive, and TT's answer for an address in two
+  regions. Overlapping the regions on purpose found neither. Each needs
+  three things at once -- the MPU on with a default map, or no code runs;
+  privileged code; and the one address in 32 at a region's end -- and each
+  was drawn by a different step. One step draws them together now, and both
+  are found by eight or nine seeds of ten in 4,000 runs.
+- **The harness's own memory is memory.** The same fuzzer's first
+  disagreement was a load of its vector table: the reference said zeroes,
+  having no copy of it. In ARMv7-M the harness's region wins over any the
+  input makes, being the highest numbered; PMSAv8 has no such rank, and an
+  address in two regions is refused. What had kept the harness safe was
+  a rule of the architecture being replaced.
+- **A guest that prints a latency differs between backends by design.**
+  `nvic` and `dhrystone` compared unequal under the JIT on ARMv8-M, and so
+  they do on ARMv7-M, where nobody had asked: the test there judges each run
+  on its own verdict.
+- **A table written from memory is wrong in the rows one is sure of.** The
+  page on this core said that a load writing back its own base keeps the
+  loaded value, and that `LDRD` of one register twice runs. The decoder's
+  own comments, written with the answers in view, say the opposite of both.
+  Read each row back from the code that passes the test.
+- **The cause that explains it is still a guess.** ARMv8-M's interpreter was
+  13% behind ARMv7-M's on the F746, and `nm` showed `t32_ldst`, every 32-bit
+  load and store, in flash on one side only. Forced into the loop, it gave
+  160.6 to 159.7. The board's PC profile said `step`: a test after every
+  instruction for a retry only a refused one needs, on `&hw` and `&w1`,
+  which had both living on the stack. Moved to the refused path it read
+  178.8, since the compiler took the room as a reason to put all of
+  `exec16` in flash. Forced in as well: 150.5, and 149.7 with `t32_dual`.
+  Three builds of five would have been the wrong one to stop at.
+- **A build row nobody rebuilt says nothing.** `host-jitdiff` had not linked
+  since the 68000's single-step tool was written, and once it linked a unit
+  test failed that the last round had written without this option in mind.
+  Both were in `main`, under a matrix whose rows had been run by name that
+  day. All of it is run before a merge.
+- **A test's window is a window.** `host-sdl` failed one test of forty under
+  load and passed it four times after. Its runs open real SDL windows, in
+  whatever desktop the tests were started from -- 16 connections to its
+  compositor in that test alone; closing one, or typing, is input. Whether that was it cannot be said: the matrix had thrown the
+  output away. Tests get SDL's dummy drivers now, and failures are printed
+  into the log.

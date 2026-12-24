@@ -31,7 +31,7 @@ Three axes, independent of each other:
 | axis | what it decides | selected by |
 |---|---|---|
 | platform | where it runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6\|rp2350` |
-| frontend | what it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,M68K}` |
+| frontend | what it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,M68K}` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`; `--jit` on the host runner |
 
 ```
@@ -47,7 +47,8 @@ include/g4mh/  src/frontend/g4mh/  Renesas RH850 G4MH: core, decoder,
 include/ppc/   src/frontend/ppc/   NXP e200z7: core, decoder, disassembler,
                                  interpreter, IR translator, EFPU2
 include/armv7m/ src/frontend/armv7m/  ARMv7E-M: core, decoder, interpreter,
-                                 IR translator, NVIC
+                                 IR translator, NVIC; and ARMv8-M, a
+                                 frontend of its own over them
 include/m68k/  src/frontend/m68k/  MC68000: core, decoder, disassembler,
                                  interpreter, IR translator; and st/,
                                  the Atari ST, a frontend of its own
@@ -110,7 +111,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv7m-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
+./scripts/fuzz.sh SECS [ISA|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv7m-mpu|armv8m-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -141,7 +142,9 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/ir-board-mutant.sh FILE OLD NEW [CORPUS]  # break a line of
                                 # that lowering and see whether the
                                 # replay notices; run it from a worktree
-tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7;
+tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7,
+                                # ARMv8-M's against an M33 (--board rp2350,
+                                # its SRAM alone);
                                 # --answers FILE replays what it answered
                                 # (ctest armv7m-board-*), --pack makes one
 tests/m68k-check/sst.py BUILD/m68k-sst --jit  # the 68000 against 317,500
@@ -288,6 +291,9 @@ Each has cost more than one session, and every one recurred.
   relation in. And a
   mixed run spreads a corner thin: `evmwhssf`'s -1.0 squared met none of
   8,000 mixed `spe.py` cases, and six of 4,000 of its class alone.
+  An MPU's limit taken as exclusive needed the MPU on, code still allowed
+  to run and one address in 32: 250,000 runs missed it, a step that draws all
+  three finds it in 4,000 (`fuzz_armv7m_mpu.c`, step 5).
   A relation of several draws is drawn by one byte: a `vfirst` that
   counts each word from 0 needs 128 elements, all active, the first word
   clear, and 504 replayed inputs had it nowhere (fuzz-ir's kind 25). And
@@ -307,6 +313,10 @@ Each has cost more than one session, and every one recurred.
   until the guest put branches before an `mret`. A check two layers make
   survives a mutant of either: the SPE word loads' alignment, which the
   backends' inline guard tests too.
+- **Two layouts are one more variable**: 60 of 28,000 cases differed between
+  the board and the emulator by where each image's linker had put a buffer
+  the base register pointed at. Both images have their data and stack at one
+  address now, and nothing is masked (`rp2350_emu.ld`).
 - **What a case does not use holds noise, not the value that would do**: a
   blitter's line of one word uses its first mask, the test wrote the same
   one in the last, and 6,000 rectangles passed a mutant that used it
@@ -346,6 +356,10 @@ Each has cost more than one session, and every one recurred.
   mmiobench read 0 failures at 7223b08 and 96 from the next commit, which
   made stores' bus errors imprecise, until a sibling guest was run
   beside it. Rerun every guest that asserts a behaviour you change.
+- **A test that opens a window is in the desktop's hands**: every ctest of an
+  SDL build drew real windows, open to the user's keys and close button, and
+  one failed once in five runs with nothing kept to say why. Dummy drivers for every
+  test, and the matrix keeps what a failure prints.
 - **A suite result is about the binary and the configuration that made
   it.** Suites that bring their own start-up never saw `start.S` break;
   a test written in one configuration failed 20 times in `host-all`; a
@@ -728,6 +742,11 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   went on with the old instructions; stopped there, the rerun must use
   the encoding from before the store, or a store that rewrote itself
   runs as what it wrote (`smc_stop`, `armv7m-jit/smc-*`).
+- **What translated code cannot refuse goes in the context, not the
+  generation**: a write to sp below ARMv8-M's stack limit faults, and a
+  register write has nothing to fault with. "Is a limit set" is a context
+  bit, and a block made under one steps what writes sp; a guest with no
+  limit pays nothing (`ARMV8M_CTX_LIMIT`, `stklim.c`).
 - **Where nothing says that code changed, the store has to** (the
   68000): mark the words a block came from, take back the inline store to
   their page -- and to the page before, whose last long word reaches them
@@ -918,6 +937,11 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   `test_it_board_answers`), and ask dangerous encodings last -- or
   resume past them (`run.py --resume`): a case after which the board
   says nothing more is an answer too.
+- **What one core refuses its successor may run**: the M33 ignores nearly
+  every should-be bit the M7 faults on, runs loads that write back their own
+  target, the base last, and clips a bitfield past bit 31 -- and refuses the hint with bit 13
+  the M7 runs. A second core of a family is asked the whole table again,
+  each field wrong alone and all together (`forms.py`, 2,107 forms).
 - **An `else` after the cases you lower takes every case you did not
   list**: the vector translator tested funct3 for OPM and read every
   other value as OPI, so an OPFVV ran as `vadd.vx`
@@ -1339,6 +1363,11 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   out and one back every traced instruction -- made the interpreter
   0.6% slower; with the entry beside it, 5.3% faster
   (`EMU_IN_HOT_TEXT_LATE`).
+- **A variable whose address a rare case takes is in memory for the common
+  one**, and moving that case out can push a whole half of the interpreter
+  into flash: ARMv8-M's retry off the hot path read 160 -> 179 cycles on the
+  F746, `exec16` having left ITCM, and 150 with it forced back. Read `nm`
+  after each variant, not after the last (`step`, armv7m_interp.c).
 - **An out-parameter on a hot function is not free** (+1.3%), and cold
   state goes at the end of a hot struct -- unless the struct's size
   places what follows it: E-Trace's flags at `rv_hart_t`'s end cost the

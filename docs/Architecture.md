@@ -6,7 +6,7 @@ independent of each other:
 | axis | what it decides | selected by | values |
 |---|---|---|---|
 | **platform** | where the emulator runs | `EMU_PLATFORM` | `host`, `stm32f446`, `stm32f746`, `stm32n6`, `rp2350` |
-| **frontend** | what it emulates | `EMU_GUEST_ARCH_*` | `RV32`, `G4MH`, `PPC`, `ARMV7M`, `M68K` |
+| **frontend** | what it emulates | `EMU_GUEST_ARCH_*` | `RV32`, `G4MH`, `PPC`, `ARMV7M`, `ARMV8M`, `M68K` |
 | **backend** | how it executes | `EMU_JIT`, and `--jit` on the host | interpreter; JIT through the shared IR |
 
 Any platform can host any frontend, and every frontend has both
@@ -19,7 +19,7 @@ about which instruction set the guest runs.
 ┌──────────────────────────────────────────────────────────────────────┐
 │  platform    host runner | STM32F446 | F746 | N6 | RP2350            │
 ├──────────────────────────────────────────────────────────────────────┤
-│  frontend    emu_cpu_ops_t ──▶ rv32 | g4mh | ppc | armv7m            │
+│  frontend    emu_cpu_ops_t ──▶ rv32 | g4mh | ppc | armv7m | armv8m   │
 ├──────────────────────────────────────────────────────────────────────┤
 │  backend     emu_backend_t ──▶ interpreter                           │
 │                              | translator ─▶ IR ─▶ Thumb-2 | x86-64  │
@@ -50,7 +50,8 @@ src/frontend/
   ppc/            core, decoder, disassembler, interpreter, IR translator,
                   the embedded FP unit
   armv7m/         core, decoder, disassembler, interpreter, IR translator,
-                  exceptions, NVIC and SysTick, FP unit
+                  exceptions, NVIC and SysTick, FP unit; and ARMv8-M's
+                  exceptions, stack limits, MPU and TT (armv8m_exc.c)
   softfloat/      Berkeley SoftFloat, which is every frontend's FP unit
 src/platform/
   common/         the session: argv, images, the run loop, reporting
@@ -148,7 +149,7 @@ cache, block table, chaining, compaction and dispatch for all of them.
 | RV32 | `rv_interp.c` | `rv_ir.c` | x86-64, Thumb-2 (hardware) |
 | G4MH | `g4mh_interp.c` | `g4mh_ir.c` | x86-64, Thumb-2 (hardware) |
 | PowerPC | `ppc_interp.c` | `ppc_ir.c` | x86-64, Thumb-2 (hardware) |
-| ARMv7-M | `armv7m_interp.c` | `armv7m_ir.c` | x86-64, Thumb-2 (hardware) |
+| ARMv7-M, and ARMv8-M from the same sources | `armv7m_interp.c` | `armv7m_ir.c` | x86-64, Thumb-2 (hardware) |
 | 68000, and the Atari ST round it | `m68k_interp.c` | `m68k_ir.c` | x86-64, Thumb-2 (hardware; the 68000 alone) |
 
 **Every platform runs the backends under FreeRTOS**, one task per

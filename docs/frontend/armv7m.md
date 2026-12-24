@@ -1076,6 +1076,9 @@ the host's, so "copy it" is unlikely to survive contact.
 
 ## Not done
 
+- **CCR.BFHFNMIGN is kept and has no effect**: a precise bus error at
+  priority -1 or -2 is a lockup whatever it says. The M7 was not asked; the
+  M33 was, and [its core](armv8m.md) ignores the error as the bit says.
 - **The interpreter is still behind RV32's** on the F746 -- CoreMark
   143.6 host cycles an instruction against RV32's 103.0, both from
   ITCM now ([performance.md](../performance.md#the-interpreters-loops-in-itcm)). A decode cache is not the way to close it; see
