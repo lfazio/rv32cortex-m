@@ -257,6 +257,17 @@ static mve_insn_t decode_slow(uint32_t w)
     return d;
 }
 
+uint32_t armv81m_mve_index(const mve_row_t *row)
+{
+    return (uint32_t)(row - k_rows);
+}
+
+const mve_row_t *armv81m_mve_row(uint32_t i)
+{
+    return &k_rows[i];
+}
+_Static_assert(NROWS <= 256u, "a row's number is a byte to a7_ir_mve");
+
 /*
  * Two hundred rows are looked at once an instruction word, and then it is
  * remembered: what a word is depends on nothing else. The word is the

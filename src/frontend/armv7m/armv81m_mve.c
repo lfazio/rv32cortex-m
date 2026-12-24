@@ -247,7 +247,7 @@ static uint32_t rbit(uint32_t v)
 }
 
 /* AdvSIMDExpandImm. */
-static uint64_t expand_imm(uint32_t op, uint32_t cmode, uint32_t imm8)
+uint64_t armv81m_expand_imm(uint32_t op, uint32_t cmode, uint32_t imm8)
 {
     uint32_t w;
 
@@ -289,7 +289,7 @@ static uint64_t expand_imm(uint32_t op, uint32_t cmode, uint32_t imm8)
  * The conditions of VCMP and VPT, as their three bits spell them: eq, ne;
  * cs, hi, which compare unsigned; ge, lt, gt, le.
  */
-static uint32_t cond3(uint32_t w)
+uint32_t armv81m_vcmp_cond(uint32_t w)
 {
     const uint32_t fc = bit(w, 7);
 
@@ -1366,7 +1366,7 @@ static void set_p0(armv7m_cpu_t *c, uint32_t p, uint32_t todo)
 static uint32_t compare(armv7m_cpu_t *c, uint32_t w, uint32_t op, uint32_t es,
                         uint32_t flags, uint32_t mask)
 {
-    const uint32_t k = cond3(w);
+    const uint32_t k = armv81m_vcmp_cond(w);
     const uint32_t lane = (1u << (1u << es)) - 1u;
     /* A scalar pc reads as zero: `vcmp ..., zr`. */
     const uint32_t rm = w & 15u;
@@ -1448,7 +1448,7 @@ static bool logic(armv7m_cpu_t *c, uint32_t w, uint32_t op, uint32_t es,
     const uint32_t *const m = &c->s[((w >> 1) & 7u) * 4u];
     const uint32_t *const d = &c->s[qd * 4u];
     const uint64_t imm =
-        expand_imm(bit(w, 5), (w >> 8) & 15u,
+        armv81m_expand_imm(bit(w, 5), (w >> 8) & 15u,
                    (bit(w, 28) << 7) | (((w >> 16) & 7u) << 4) | (w & 15u));
     uint32_t r[4];
 

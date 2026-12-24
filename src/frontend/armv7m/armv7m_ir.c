@@ -362,16 +362,62 @@ static uint32_t a7_ir_step81(emu_cpu_t *cpu, uint32_t insn, uint32_t pc)
     }
     return r;
 }
+
+/*
+ * EMU_IR_VMEM's: the access that is not a whole vector of RAM, aligned.
+ * The instruction, all of it -- an address written back is what the block
+ * then writes there again.
+ */
+static uint32_t a7_ir_vmem(emu_cpu_t *cpu, uint32_t insn, uint32_t addr,
+                           uint32_t vl)
+{
+    (void)addr;
+    (void)vl;
+    return a7_ir_step81(cpu, insn, ((const armv7m_cpu_t *)cpu)->r[R_PC]);
+}
+
+/*
+ * One that only computes, in a block whose context has the unit on: no
+ * check, no decoding and nothing to refuse, so none of a step. `d` is the
+ * table's row and, from bit 8, the lane's size. A VPT block that opens or
+ * ends with it changes the context, and stops this one.
+ */
+static uint32_t a7_ir_mve(emu_cpu_t *cpu, uint32_t w, uint32_t d)
+{
+    armv7m_cpu_t *const c = (armv7m_cpu_t *)cpu;
+    const bool vpt = (c->vpr & VPR_MASK) != 0u;
+    const mve_insn_t i = {armv81m_mve_row(d & 0xFFu), d >> 8, false};
+
+    c->r[R_PC] += 4u; /* as the interpreter has it, and as it stays */
+    (void)armv81m_mve_exec(c, w, i);
+    if (((c->vpr & VPR_MASK) != 0u) != vpt) {
+        c->jit_ctx = armv7m_jit_ctx(c);
+        a7_count(cpu, 1u);
+        c->ir_charged++;
+        return 1u;
+    }
+    return 0u;
+}
+
+#if EMU_IR_VECTOR
+/* Q0 to Q7, and the four after them. */
+static uint32_t a7_vreg_offset(uint32_t n)
+{
+    return n < ARMV81M_VTMP
+               ? (uint32_t)offsetof(armv7m_cpu_t, s) + n * 16u
+               : (uint32_t)offsetof(armv7m_cpu_t, vtmp) + (n - ARMV81M_VTMP) * 16u;
+}
+#endif
 #endif
 
 static const void *const a7_ir_helpers[] = {
     (const void *)a7_ir_step,
 #if EMU_GUEST_ARCH_ARMV81M
     (const void *)a7_ir_step81,
+    (const void *)a7_ir_vmem,
+    (const void *)a7_ir_mve,
 #endif
 };
-#define A7_HELPER_STEP 0u
-#define A7_HELPER_STEP81 1u
 
 static uint32_t a7_reg_offset(uint32_t n)
 {
@@ -419,6 +465,11 @@ const emu_ir_target_t armv7m_ir_target = {
     .count_horizon = a7_count_horizon, /* and when it fires next */
     .reg_is_zero = a7_reg_zero,
     .pc_offset = (uint32_t)offsetof(armv7m_cpu_t, r) + R_PC * 4u,
+#if EMU_GUEST_ARCH_ARMV81M && EMU_IR_VECTOR
+    .vreg_offset = a7_vreg_offset,
+    /* Nothing emitted here saturates: FPSCR.QC is the interpreter's. */
+    .vsat_offset = (uint32_t)offsetof(armv7m_cpu_t, vtmp),
+#endif
     .helpers = a7_ir_helpers,
     .helper_count = (uint32_t)(sizeof(a7_ir_helpers) / sizeof(a7_ir_helpers[0])),
     .load = a7_ir_load,
@@ -2173,6 +2224,7 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
     const uint32_t ctx = (uint32_t)c->jit_ctx;
     uint32_t cur = pc;
     uint32_t count = 0u;
+    uint16_t tail = NOT; /* T::tail's */
 
     emu_ir_reset(b);
     b->start_pc = pc;
@@ -2224,6 +2276,7 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
         t.ctx = ctx;
         t.cond = NOT;
         t.cmask = NOT;
+        t.tail = &tail;
 
 #if EMU_GUEST_ARCH_ARMV81M
         if (len == 4u && armv7m_is_v81(c) && armv81m_claims(w0, w1)) {
@@ -2237,6 +2290,7 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
                 b->next_temp = mark_temp;
                 t.ends = false;
                 t.counted = false;
+                tail = NOT;
                 (void)emu_ir_emit(b, EMU_IR_HELPER_TRAP, 0u, K(b, t.insn),
                                   K(b, t.pc), A7_HELPER_STEP81, 0u);
                 g_stats.helper++;
@@ -2245,6 +2299,7 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
             goto lowered;
         }
 #endif
+        tail = NOT;
         decode(c, w0, w1, &d);
         if (d.op == ARMV7M_OP_IT) {
             bool ends = false;

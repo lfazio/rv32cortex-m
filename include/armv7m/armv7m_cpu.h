@@ -471,6 +471,10 @@ typedef struct armv7m_cpu {
      */
     bool v81;
     uint32_t vpr;
+    /* What a translated vector instruction needs between two of its IR's
+     * operations, laid out as four more vectors (ARMV81M_VTMP); no value
+     * lives in them from one instruction to the next. */
+    uint32_t vtmp[16];
 #endif
 } armv7m_cpu_t;
 

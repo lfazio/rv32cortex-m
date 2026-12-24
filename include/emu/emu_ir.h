@@ -1046,7 +1046,11 @@ typedef enum emu_ir_op {
      * guard clear), the group is copied between that RAM and the
      * registers -- under a mask, its active elements. Otherwise -- a shorter vl, an address outside, no
      * window -- r = helpers[aux](cpu, c, a, vl), and a non-zero r is a
-     * trap, as EMU_IR_HELPER_TRAP's: the block stops there. The two are
+     * trap, as EMU_IR_HELPER_TRAP's: the block stops there. A backend may
+     * copy a shorter vl itself, the rest of the group left alone, but
+     * **vl 0 is always the helper's**: a frontend whose access asks more
+     * than this one does (ARMv8.1-M's alignment, and the lanes a load
+     * zeroes) sends it there with a 0. The two are
      * the same access, so the helper is the meaning; the IR interpreter
      * always calls it. A guest register, flag or memory may be touched
      * by the helper, so every pass treats this one as it treats a helper.

@@ -24,6 +24,14 @@
 #define R_VPR 19u /* ARMv8.1-M's, and FPSCR, whose LTPSIZE a loop moves */
 #define R_FPSCR 20u
 
+/* The first of the vectors no instruction can name (armv7m_cpu_t::vtmp),
+ * and what a7_ir_helpers holds for armv81m_ir.c. */
+#define ARMV81M_VTMP 8u
+#define A7_HELPER_STEP 0u
+#define A7_HELPER_STEP81 1u
+#define A7_HELPER_VMEM 2u
+#define A7_HELPER_MVE 3u
+
 #define NOT EMU_IR_NO_TEMP
 
 typedef emu_ir_block_t B;
@@ -53,6 +61,12 @@ typedef struct {
      */
     uint32_t itstate;
     uint16_t it_xpsr;
+    /*
+     * ARMv8.1-M's: the lanes of LTPSIZE's width a tail-predicated loop
+     * leaves an instruction, a temp the vector instructions of a block
+     * share until one writes lr or the interpreter runs; NOT before.
+     */
+    uint16_t *tail;
     bool ends;      /* the instruction left the block              */
     bool counted;   /* ...or emitted its own RETIRE                */
 } T;
