@@ -70,6 +70,20 @@ extern const uint32_t diff_seed;
 /* Supplied by the target: the emulator's UART, or the board's USART3. */
 void diff_putc(char c);
 
+/*
+ * With DIFF_MPU, supplied by the target: the three ranges a case may reach,
+ * as base and last byte -- the image, the RAM and the console. The harness
+ * gives them to a PMSAv8 MPU and nothing else is mapped, so that an access
+ * gone astray is the same MemManage on both sides, whatever each part has
+ * there. The STM32N6 has external memories with their clocks off, and an
+ * access to one never ends (run.py, run_n6).
+ */
+extern const uint32_t diff_map[3][2];
+
+/* ...and CFSR as it would have been, where the part made another fault of
+ * the same access: nothing, but on the N6. */
+extern volatile uint32_t diff_strayed;
+
 /* Supplied by the target: the run is over and cannot continue. */
 void diff_stop(void) __attribute__((noreturn));
 

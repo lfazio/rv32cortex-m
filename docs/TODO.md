@@ -99,6 +99,11 @@ neither.
       FPU adds; and the N657's own map, as ARMv7-M has the F746's
       (`emu_cpu_ops_t::guest_map`, [memory.md](memory.md#armv7-m)). The N6
       answers for it as the F746 and the RP2350 do for theirs.
+- [ ] **The Security Extension (TrustZone) of ARMv8-M**, after Helium: the two
+      states and their banked registers, the SAU, the gates (SG, BXNS,
+      BLXNS), the secure exception frames and TT's secure answers. The RP2350's
+      Cortex-M33 has it, and its harness starts in the Secure state already
+      ([frontend/armv8m.md](frontend/armv8m.md)).
 - [ ] **The ETMv3/v4 trace unit, and the trace buffer in the JIT**:
       capture a guest's execution -- its instructions, the values of its
       registers, its memory accesses -- with the BPU's and the trace

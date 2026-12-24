@@ -6,6 +6,15 @@
 
 #include "diff.h"
 
+volatile uint32_t diff_strayed; /* the N6's alone: diff.h */
+
+/* Under -DDIFF_MPU: the guest map's flash, n6_emu.ld's RAM, the UART. */
+const uint32_t diff_map[3][2] = {
+    { 0x08000000u, 0x080FFFFFu },
+    { 0x20000000u, 0x2001FFFFu },
+    { 0x10000000u, 0x10000FFFu },
+};
+
 void diff_putc(char c)
 {
     *(volatile unsigned char *)0x10000000u = (unsigned char)c;

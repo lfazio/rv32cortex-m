@@ -135,6 +135,10 @@ void diff_fault(uint32_t *frame)
 
     if (at != 0u) {
         g_fault = CFSR;
+#if defined(DIFF_MPU)
+        g_fault |= diff_strayed;
+        diff_strayed = 0u;
+#endif
         g_fault_at = frame[6] - at;
         CFSR = g_fault;
         HFSR = HFSR;
@@ -162,6 +166,28 @@ __attribute__((naked)) static void fault_entry(void)
                      "bl diff_fault\n"
                      "pop {r4, pc}\n");
 }
+
+#if defined(DIFF_MPU)
+static void mpu_on(void)
+{
+    static const uint32_t k_ap_xn[3] = {
+        3u << 1,        /* the image: read-only, executable */
+        1u << 1,        /* the RAM: read-write, executable  */
+        (1u << 1) | 1u, /* the console                      */
+    };
+
+    REG(0xE000EDC0u) = 0x00440044u; /* MAIR0: 0 non-cacheable, 1 Device */
+    for (uint32_t i = 0u; i < 3u; i++) {
+        REG(0xE000ED98u) = i;
+        REG(0xE000ED9Cu) = diff_map[i][0] | k_ap_xn[i];
+        REG(0xE000EDA0u) =
+            (diff_map[i][1] & ~31u) | ((i == 2u) ? 2u : 0u) | 1u;
+    }
+    __asm__ volatile("dsb" ::: "memory");
+    REG(0xE000ED94u) = 1u; /* ENABLE, and no default map */
+    __asm__ volatile("dsb\n isb" ::: "memory");
+}
+#endif
 
 static void (*g_vtab[16])(void) __attribute__((aligned(128)));
 
@@ -194,6 +220,10 @@ int main(void)
     SHCSR |= 7u << 16;
     __asm__ volatile("dsb\n isb" ::: "memory");
 
+#if defined(DIFF_MPU)
+    mpu_on();
+#endif
+
     puts_("DIFF-BEGIN ");
     putx(diff_seed);
     putsp(diff_ncases);
@@ -218,6 +248,11 @@ int main(void)
          * case raised is visible.
          */
         st.fpscr = ((rnd() & 3u) == 0u) ? (rnd() & 0x07C00000u) : 0u;
+#if defined(DIFF_LTPSIZE)
+        /* An ARMv8.1-M core's reset value, and what "no tail predication"
+         * is: with any other, LE is an INVSTATE UsageFault. */
+        st.fpscr |= 4u << 16;
+#endif
 
         g_fault = 0u;
         g_fault_at = 0u;

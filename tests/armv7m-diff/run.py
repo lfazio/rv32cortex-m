@@ -67,8 +67,9 @@ class Board:
     """Which processor is asked, and which of the emulator's answers."""
 
     def __init__(self, cpu, frontend, ram, srcs, ld, emu_ld="emu.ld",
-                 cflags=()):
+                 cflags=(), asm_cpu=None):
         self.cpu = cpu              # -mcpu= for both builds
+        self.asm_cpu = asm_cpu      # ...and the cases', where it is another
         self.frontend = frontend    # the emulator's --frontend
         self.ram = ram              # ...and its --ram: what the part has
         self.srcs = srcs
@@ -88,6 +89,14 @@ BOARDS = {
     "rp2350": Board("cortex-m33", "armv8m", 0x82000,
                     ["rp2350_start.S", "rp2350_con.c"], "rp2350.ld",
                     "rp2350_emu.ld", ["-fdata-sections"]),
+    # The STM32N6's Cortex-M55, Non-secure as well (n6_start.S). RAM is
+    # its DTCM: 128 KiB, and nothing after it. The harness is an M33's
+    # code: GCC makes an M55's loops with DLS and LE, which are under test
+    # and which a case leaves FPSCR.LTPSIZE unfit for.
+    "n6": Board("cortex-m33", "armv8m", 0x20000,
+                ["n6_start.S", "n6_con.c"], "n6.ld", "n6_emu.ld",
+                ["-fdata-sections", "-DDIFF_LTPSIZE", "-DDIFF_MPU"],
+                "cortex-m55"),
 }
 BOARD = BOARDS["f746"]
 
@@ -118,6 +127,11 @@ def build(out, target, suite="cases"):
         body = [os.path.join(HERE, "sys.c"), os.path.join(HERE, "sys.S")]
     else:
         body = [os.path.join(HERE, "harness.c"), os.path.join(out, "cases.S")]
+        if BOARD.asm_cpu:
+            obj = os.path.join(out, "cases.o")
+            sh(["arm-none-eabi-gcc", "-mcpu=" + BOARD.asm_cpu, "-mthumb",
+                "-mfloat-abi=soft", "-I", HERE, "-c", body[1], "-o", obj])
+            body[1] = obj
     flags = (["-mcpu=" + BOARD.cpu] + CFLAGS + BOARD.cflags +
              ["-D" + d for d in DEFINES])
     if suite == "sys":
@@ -244,9 +258,80 @@ def run_rp2350(out, probe, timeout, lockup=False):
     return text
 
 
+def n6_tools():
+    """ST's gdbserver, its programmer's directory and a gdb: what the N6
+    firmware's `flash` target finds (src/platform/stm32n6/CMakeLists.txt),
+    or as EMU_ST_GDBSERVER, EMU_ST_TOOLS and EMU_GDB say."""
+    import glob
+    import shutil
+
+    p = "/opt/st/stm32cubeide_*/plugins/*"
+    pick = lambda g: (sorted(glob.glob(p + g)) or [""])[-1]
+    return [os.environ.get("EMU_ST_GDBSERVER") or
+            pick("stlink-gdb-server*/tools/bin/ST-LINK_gdbserver"),
+            os.environ.get("EMU_ST_TOOLS") or
+            pick("externaltools.cubeprogrammer.linux64*/tools/bin"),
+            os.environ.get("EMU_GDB") or shutil.which("gdb-multiarch") or
+            shutil.which("arm-none-eabi-gdb") or ""]
+
+
+def run_n6(out, port, probe, timeout, lockup=False):
+    """The harness loaded into the N6's AXISRAM and started there, as its
+    firmware is. The console is read from before the load: the core runs
+    from the moment gdb detaches."""
+    import serial
+
+    elf = os.path.join(out, "board.elf")
+    tools = n6_tools()
+    # The reset pin first. A case that reads the external memories' windows
+    # stops the bus for good, their clocks being off, and after one the
+    # reset n6-load.sh asks of the core does nothing: every run then printed
+    # nothing, behind a load that said it had worked.
+    subprocess.run([os.path.join(tools[1], "STM32_Programmer_CLI"), "-q", "-c",
+                    "port=SWD"] +
+                   (["sn=" + probe.split(":")[-1]] if probe else []) +
+                   ["mode=UR", "reset=HWrst"], stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+    ser = serial.Serial(port, 921600, timeout=0.05)
+    ser.reset_input_buffer()
+    load = subprocess.Popen(
+        [os.path.join(ROOT, "scripts", "n6-load.sh")] + tools +
+        [elf] + ([probe.split(":")[-1]] if probe else []),
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    buf = b""
+    t0 = last = time.time()
+    while time.time() - t0 < timeout:
+        got = ser.read(65536)
+        if got:
+            buf += got
+            last = time.time()
+        if b"DIFF-END" in buf:
+            time.sleep(0.1)
+            buf += ser.read(65536)
+            break
+        if load.poll() is None:
+            last = time.time()
+        elif load.returncode != 0:
+            sys.exit("the N6 did not load:\n" +
+                     load.stdout.read().decode("latin1"))
+        elif time.time() - last > 5.0:
+            print("the board stopped printing")
+            break
+    load.wait()
+    ser.close()
+    # What came before the harness is the last program's.
+    at = buf.rfind(b"DIFF-BEGIN" if b"DIFF-BEGIN" in buf else b"")
+    text = buf[max(at, 0):].decode("latin1").replace("\r", "")
+    with open(os.path.join(out, "board.out"), "w") as f:
+        f.write(text)
+    return text
+
+
 def run_board(out, port, baud, probe, timeout, lockup=False):
     if BOARD is BOARDS["rp2350"]:
         return run_rp2350(out, probe, timeout, lockup)
+    if BOARD is BOARDS["n6"]:
+        return run_n6(out, port, probe, timeout, lockup)
     import serial  # pyserial; only the board run needs it
 
     elf = os.path.join(out, "board.elf")
@@ -543,9 +628,10 @@ def main():
                     help="no board: run the cases interpreted and through "
                          "the JIT, and require identical output")
     ap.add_argument("--board", choices=sorted(BOARDS), default="f746",
-                    help="the processor asked: the F746's Cortex-M7, or "
+                    help="the processor asked: the F746's Cortex-M7, "
                          "the RP2350's Cortex-M33 (--probe is then its "
-                         "CMSIS-DAP probe's serial, and --port unused)")
+                         "CMSIS-DAP probe's serial, and --port unused) or "
+                         "the STM32N6's Cortex-M55")
     a = ap.parse_args()
     global BOARD
     BOARD = BOARDS[a.board]
