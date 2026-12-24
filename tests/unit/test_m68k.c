@@ -707,6 +707,19 @@ static void test_movem_movep(void)
     CHECK_EQ(c->r[9], 0x00007FFFu);
     CHECK_EQ(c->r[8], DATA + 6u);
 
+    /* on A7, as every function has it */
+    c = fresh();
+    code(CODE, &(insn_t){"movem.l %d0-%d1,-(%sp)", 2u, {0x48E7u, 0xC000u}});
+    code(CODE + 4u, &(insn_t){"movem.l (%sp)+,%d2-%d3", 2u, {0x4CDFu, 0x000Cu}});
+    c->r[0] = 0x11111111u;
+    c->r[1] = 0x22222222u;
+    go(1u);
+    CHECK_EQ(c->r[15], SSP - 8u);
+    go(1u);
+    CHECK_EQ(c->r[2], 0x11111111u);
+    CHECK_EQ(c->r[3], 0x22222222u);
+    CHECK_EQ(c->r[15], SSP);
+
     /* the list comes before the mode's own word */
     c = fresh();
     code(CODE, &(insn_t){"movem.w %d0-%d1,(4,%a0)", 3u, {0x48A8u, 0x0003u, 0x0004u}});
@@ -1295,9 +1308,11 @@ static void test_group0(void)
         {{"move.l %d0,(4,%a0)", 2u, {0x2140u, 0x0004u}}, DATA + 1u, false, 3u, 0x05u, DATA + 5u, 0, 4u, X | C, 62u},
         {{"move.l %d0,0x3001.l", 3u, {0x23C0u, 0x0000u, 0x3001u}}, 0u, false, 3u, 0x05u, 0x3001u, 0, 6u, X, 66u},
         {{"move.l %d0,-(%a0)", 1u, {0x2100u}}, DATA + 1u, false, 3u, 0x05u, DATA - 1u, 0, 4u, X, 62u},
+        {{"tst.w (4,%a0,%d2.w)", 2u, {0x4A70u, 0x2004u}}, DATA + 1u, false, 3u, 0x15u, DATA + 5u, 0, 2u, 0x15u, 64u},
         /* both of two operands, and of a long word the low half first */
         {{"addx.w -(%a1),-(%a0)", 1u, {0xD149u}}, DATA + 1u, false, 3u, 0x15u, DATA - 1u, -2, 4u, 0x15u, 64u},
         {{"addx.l -(%a0),-(%a1)", 1u, {0xD388u}}, DATA + 1u, false, 3u, 0x15u, DATA - 1u, 0, 4u, 0x15u, 60u},
+        {{"addx.l -(%a1),-(%a0)", 1u, {0xD189u}}, DATA + 1u, false, 3u, 0x15u, DATA - 1u, 0, 4u, 0x15u, 68u},
         {{"cmpm.l (%a0)+,(%a1)+", 1u, {0xB388u}}, DATA + 1u, false, 3u, 0x15u, DATA + 1u, 2, 4u, 0x15u, 58u},
         {{"movem.w (%a0),%d0-%d1", 2u, {0x4C90u, 0x0003u}}, DATA + 1u, false, 3u, 0x15u, DATA + 1u, 0, 6u, 0x15u, 62u},
         {{"movem.l %d0-%d1,-(%a0)", 2u, {0x48E0u, 0xC000u}}, DATA + 1u, false, 3u, 0x05u, DATA - 1u, 0, 6u, 0x15u, 62u},
@@ -1307,11 +1322,17 @@ static void test_group0(void)
         {{"tst.w (%a0)", 1u, {0x4A50u}}, HOLE, true, 2u, 0x11u, HOLE, 0, 2u, 0x1Fu, 58u},
         /* a program-space read: PC-relative data */
         {{"move.w (1,%pc,%d2.w),%d0", 2u, {0x303Bu, 0x2001u}}, 0u, false, 3u, 0x16u, CODE + 3u, 0, 2u, 0x15u, 64u},
+        {{"move.w (1,%pc),%d0", 2u, {0x303Au, 0x0001u}}, 0u, false, 3u, 0x16u, CODE + 3u, 0, 2u, 0x15u, 62u},
         /* a jump to an odd address, from the instruction that jumps, with
          * nothing pushed or counted */
         {{"jmp (%a0)", 1u, {0x4ED0u}}, DATA + 1u, true, 3u, 0x12u, DATA + 1u, 0, 2u, 0x1Fu, 58u},
         {{"jsr (%a0)", 1u, {0x4E90u}}, DATA + 1u, false, 3u, 0x16u, DATA + 1u, 0, 2u, 0x15u, 58u},
         {{"jsr (4,%a0)", 2u, {0x4EA8u, 0x0004u}}, DATA + 1u, false, 3u, 0x16u, DATA + 5u, 0, 4u, 0x15u, 60u},
+        {{"jsr 0x3001.l", 3u, {0x4EB9u, 0x0000u, 0x3001u}}, 0u, false, 3u, 0x16u, 0x3001u, 0, 6u, 0x15u, 62u},
+        {{"jmp (4,%a0,%d2.w)", 2u, {0x4EF0u, 0x2004u}}, DATA + 1u, false, 3u, 0x16u, DATA + 5u, 0, 2u, 0x15u, 64u},
+        {{"jmp 0x3001.w", 2u, {0x4EF8u, 0x3001u}}, 0u, false, 3u, 0x16u, 0x3001u, 0, 2u, 0x15u, 60u},
+        {{"jmp (5,%pc)", 2u, {0x4EFAu, 0x0005u}}, 0u, false, 3u, 0x16u, CODE + 7u, 0, 2u, 0x15u, 60u},
+        {{"jmp (5,%pc,%d2.w)", 2u, {0x4EFBu, 0x2005u}}, 0u, false, 3u, 0x16u, CODE + 7u, 0, 2u, 0x15u, 64u},
         {{"bra.s .+3", 1u, {0x6001u}}, 0u, false, 3u, 0x16u, CODE + 3u, 0, 2u, 0x15u, 60u},
         {{"beq.s .+3", 1u, {0x6701u}}, 0u, false, 3u, 0x16u, CODE + 3u, 0, 2u, 0x15u, 60u},
         {{"dbf %d0,.+3", 2u, {0x51C8u, 0x0001u}}, 0u, false, 3u, 0x16u, CODE + 3u, 0, 4u, 0x15u, 60u},
@@ -1331,7 +1352,9 @@ static void test_group0(void)
         check_group0(k[i].vector, SSP, k[i].access, k[i].addr, k[i].i.w[0],
                      sys | k[i].ccr, CODE + k[i].past);
         CHECK_EQ(c->r[8], k[i].a0 + (uint32_t)k[i].moved);
-        CHECK_EQ(c->r[9], DATA + 0x100u - ((k[i].i.w[0] == 0xD149u) ? 2u : 0u));
+        CHECK_EQ(c->r[9], DATA + 0x100u - ((k[i].i.w[0] == 0xD149u)   ? 2u
+                                           : (k[i].i.w[0] == 0xD189u) ? 4u
+                                                                      : 0u));
         CHECK_EQ(c->r[0], 0x55u);
         CHECK_EQ(c->retired, 0u);
         CHECK_EQ64(c->cycles, k[i].periods);
@@ -1340,16 +1363,66 @@ static void test_group0(void)
         }
     }
 
+    /* A MOVE from memory, whose store comes after a load; A1's operand is a
+     * long word with nothing in its low half, and that half is what a store
+     * that has no word of its own to fetch has tested. */
+    {
+        static const struct {
+            insn_t i;
+            uint32_t a0;
+            uint32_t a1;
+            uint32_t addr;
+            int32_t moved0;
+            int32_t moved1;
+            bool write;
+            uint32_t past;
+            uint32_t ccr;
+            uint32_t periods;
+        } m[] = {
+            {{"move.l (%a1),(%a0)", 1u, {0x2091u}}, DATA + 1u, DATA, DATA + 1u, 0, 0, true, 4u, X | Z, 66u},
+            {{"move.l (%a1),(%a0)+", 1u, {0x20D1u}}, DATA + 1u, DATA, DATA + 1u, 0, 0, true, 4u, X | Z, 66u},
+            {{"move.l (%a1),(4,%a0)", 2u, {0x2151u, 0x0004u}}, DATA + 1u, DATA, DATA + 5u, 0, 0, true, 4u, X | N, 70u},
+            {{"move.l (%a1),0x3001.w", 2u, {0x21D1u, 0x3001u}}, 0u, DATA, 0x3001u, 0, 0, true, 4u, X | N, 70u},
+            {{"move.l (%a1),0x3001.l", 3u, {0x23D1u, 0x0000u, 0x3001u}}, 0u, DATA, 0x3001u, 0, 0, true, 4u, X | Z, 70u},
+            {{"move.w (%a1)+,0x3001.l", 3u, {0x33D9u, 0x0000u, 0x3001u}}, 0u, DATA, 0x3001u, 0, 2, true, 4u, X | N, 66u},
+            {{"move.w -(%a1),(%a0)", 1u, {0x30A1u}}, DATA + 1u, DATA + 2u, DATA + 1u, 0, -2, true, 4u, X | N, 64u},
+            {{"move.w (2,%a1),(4,%a0)", 3u, {0x3169u, 0x0002u, 0x0004u}}, DATA + 1u, DATA, DATA + 5u, 0, 0, true, 6u, X | Z, 70u},
+            /* and with another register than A0 */
+            {{"move.w (%a0),(%a1)+", 1u, {0x32D0u}}, DATA, DATA + 1u, DATA + 1u, 0, 0, true, 4u, X | N, 62u},
+            {{"tst.w (%a1)+", 1u, {0x4A59u}}, 0u, DATA + 1u, DATA + 1u, 0, 2, false, 2u, 0x15u, 58u},
+            {{"tst.w -(%a1)", 1u, {0x4A61u}}, 0u, DATA + 1u, DATA - 1u, 0, -2, false, 4u, 0x15u, 60u},
+        };
+
+        for (unsigned i = 0u; i < sizeof(m) / sizeof(m[0]); i++) {
+            const int was = g_failures;
+            m68k_cpu_t *const c = fresh();
+
+            code(CODE, &m[i].i);
+            put(DATA, 4u, 0x80000000u);
+            c->r[8] = m[i].a0;
+            c->r[9] = m[i].a1;
+            m68k_set_sr(c, 0x2715u);
+            CHECK_EQ(go(1u), 1u);
+            check_group0(3u, SSP, m[i].write ? 0x05u : 0x15u, m[i].addr, m[i].i.w[0],
+                         0x2700u | m[i].ccr, CODE + m[i].past);
+            CHECK_EQ(c->r[8], m[i].a0 + (uint32_t)m[i].moved0);
+            CHECK_EQ(c->r[9], m[i].a1 + (uint32_t)m[i].moved1);
+            CHECK_EQ64(c->cycles, m[i].periods);
+            if (g_failures != was) {
+                fail_at(m[i].i.what);
+            }
+        }
+    }
     /* MOVE.W to -(An) stores behind the fetch of the instruction after it,
      * and that is the one its frame has */
     {
         m68k_cpu_t *const c = fresh();
 
-        code(CODE, &(insn_t){"move.w %d0,-(%a0); nop", 2u, {0x3100u, 0x4E71u}});
-        c->r[8] = DATA + 1u;
+        code(CODE, &(insn_t){"move.w %d0,-(%a1); nop", 2u, {0x3300u, 0x4E71u}});
+        c->r[9] = DATA + 1u;
         CHECK_EQ(go(1u), 1u);
         check_group0(3u, SSP, 0x05u, DATA - 1u, 0x4E71u, 0x2704u, CODE + 4u);
-        CHECK_EQ(c->r[8], DATA - 1u);
+        CHECK_EQ(c->r[9], DATA - 1u);
         CHECK_EQ64(c->cycles, 62u);
     }
     /* What has pushed or popped before it goes to an odd address */
@@ -1517,6 +1590,10 @@ static void test_every_access_refused(void)
         CHECK_EQ(get(SSP - 14u, 2u) & 0x18u, rom ? 0u : (get(SSP - 14u, 2u) & 0x10u));
         CHECK_EQ(get(SSP - 6u, 2u), (k[i].i.w[0] == 0x3081u) ? X : (X | V));
         CHECK_EQ(c->other_sp, HOLE + 0x80u);
+        if (k[i].i.w[0] == 0x4851u || k[i].i.w[0] == 0x6102u) {
+            /* a push: no test has one, and the pc is the instruction after */
+            CHECK_EQ(get(SSP - 4u, 4u), CODE + 2u * k[i].i.n);
+        }
         for (uint32_t j = 0u; j < 15u; j++) {
             /* A0 has moved for the read refused; A1 for the one before */
             const bool two = strstr(k[i].i.what, "),-(%a") != NULL;
@@ -2460,6 +2537,10 @@ static void test_cycles_run(void)
         {{"divu %d1,%d0", 1u, {0x80C1u}}, 0xFFFEFFFF, 0xFFFF, 0, 76},
         {{"divs %d1,%d0", 1u, {0x81C1u}}, 0, 1, 0, 150},
         {{"divs %d1,%d0", 1u, {0x81C1u}}, 0xFFFFFFFF, 0x7FFF, 0, 156},
+        {{"divs %d1,%d0", 1u, {0x81C1u}}, 0xFFFF0001, 1, 0, 126},
+        /* a subtraction that leaves nothing, and the first that is early */
+        {{"divu %d1,%d0", 1u, {0x80C1u}}, 2, 1, 0, 134},
+        {{"divs %d1,%d0", 1u, {0x81C1u}}, 0x00010000, 1, 0, 16},
         /* table 8-5 */
         {{"addi.w #1,%d0", 2u, {0x0640u, 0x0001u}}, 0, 0, 0, 8},
         {{"addi.l #1,%d0", 3u, {0x0680u, 0x0000u, 0x0001u}}, 0, 0, 0, 16},

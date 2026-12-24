@@ -32,7 +32,7 @@ both backends shared it.
 | `fuzz-armv7m-jit` | the interpreter; the Nucleo-F746ZG for what it might have wrong (`tests/armv7m-diff/`) |
 | `fuzz-g4mh-jit` | the interpreter and the manual, and nothing else: no RH850 is attached |
 | `fuzz-ppc-jit` | the interpreter and the manual, and nothing else: no e200 is attached |
-| `fuzz-m68k-jit` | the interpreter and the manual, and nothing else: no 68000 is attached |
+| `fuzz-m68k-jit` | the interpreter; SingleStepTests, an instruction at a time, for what it might have wrong (`tests/m68k-check/sst.py`); no 68000 is attached |
 | `fuzz-ir` | the IR interpreter on the block as built, before any pass; the rules both lowerings state in `emu_ir.h` for what it might have wrong |
 | `fuzz-rv32-mmu` | a Sv32 walk and PMP written from the privileged spec, sharing nothing with `rv_mmu.c`; Sail and Spike, through a probe, for what it might have wrong |
 | `fuzz-g4mh-mpu` | the MPU's check, the cause codes and the instructions' pages, written from the U2B and G4MH manuals; the manual and nothing else |

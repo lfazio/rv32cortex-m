@@ -658,6 +658,25 @@ static void test_shift_counts(void)
     }
 }
 
+/* BCHG, BCLR and BSET of a register, by an immediate: every bit number,
+ * whose value is two of the periods, and those past the 31st. */
+static void test_bit_numbers(void)
+{
+    static const uint8_t k_least[4] = {10u, 10u, 12u, 10u}; /* btst bchg bclr bset */
+
+    machines();
+    for (uint32_t i = 0u; i < 4u * 64u; i++) {
+        const uint16_t k[] = {
+            (uint16_t)(0x0800u | ((i >> 6) << 6)), (uint16_t)(i & 63u), STOP, 0x2700u};
+
+        rom_code(CODE + i * SLOT, k, 4u);
+        start(CODE + i * SLOT);
+        both("a bit", 10u);
+        CHECK_EQ(g_i.cpu.cycles, /* and STOP's 4 */
+                 4u + k_least[i >> 6] + ((i < 64u) ? 0u : ((i >> 3) & 2u)));
+    }
+}
+
 /* A return to an odd address, which is what was on the stack. */
 static void test_odd_return(void)
 {
@@ -1368,6 +1387,7 @@ void test_m68k_jit(void)
     test_values();
     test_index();
     test_shift_counts();
+    test_bit_numbers();
     test_odd_return();
     test_long_pc();
     test_end_of_memory();

@@ -139,6 +139,9 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # that lowering and see whether the
                                 # replay notices; run it from a worktree
 tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7
+tests/m68k-check/sst.py BUILD/m68k-sst --jit  # the 68000 against 317,500
+                                # cases of a microcode model, both backends;
+                                # scripts/fetch-m68000-tests.sh first
 ```
 
 **Run both RISC-V suites.** They cover different things: a regression
@@ -224,7 +227,9 @@ Each has cost more than one session, and every one recurred.
   `CHECK_EQ` casts to `uint32_t`; doubles compared their low halves.
   `CHECK_EQ64` exists. A checksum of rotate-and-XOR is linear: a uniform
   error over a 32-word fold cancels when it flips an even number of
-  bits -- the vector probes' `MIX` multiplies now.
+  bits -- the vector probes' `MIX` multiplies now. It recurred: `m68k-sst`
+  compared the periods in 32 bits, and 317,500 cases passed over a
+  `(uint32_t)-2` that put the 64-bit clock 4 G ahead at each DIVS of two positives.
 - **An A/B that reports zero failures may not have changed anything.**
   Assert the edit's match count; disable *every* site (the second
   halfword check caught what the first missed); a failing build looks
@@ -390,6 +395,11 @@ Each has cost more than one session, and every one recurred.
 - **A model reads state the way the IR does**: fuzz-ir's `h_vmems` read
   `r[n]` where the IR's GET went through `reg_offset`, and the first
   target with a register elsewhere (ARMv7-M's flag word) split them.
+- **A guest that leans on a choice the manual leaves open tests the
+  choice**: `sys` and `cdiff.py` went on from the pc a 68000 stacks for an
+  address error, "the next instruction's" here and nowhere else. Two
+  backends, 230,000 runs and a fuzzer agreed on it, and on 92,076 of
+  317,500 cases a model of the microcode did not.
 - **A test input is checked against the mutant it is for**: a
   dictionary's own sequence took its interrupt and passed under a
   dispatcher that never takes one -- only interpreted code followed the
@@ -792,7 +802,7 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
 - **The code cache dominates JIT performance**: below the working set the
   JIT loses to the interpreter (68000 CoreMark on the F746, host cycles an
   instruction: 92 at 64 KB, 16.9 at 96, 225 interpreted: ask each new
-  frontend its size). A cyclic hot set larger than the buffer
+  frontend its size -- and how near the edge: 0.7% more code made it 18.9). A cyclic hot set larger than the buffer
   is no retention problem -- no order holds it -- and cost Whetstone 20x
   until the framework gave up on pcs that keep being evicted
   (`EMU_JIT_THRASH_EVICTIONS`), a few per compaction, interpreting each
@@ -1295,7 +1305,9 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
 ### Oracles
 
 - **No GPL emulator, even as a reference.** The references are the real
-  boards, Sail, and Spike (BSD-3, built by `scripts/fetch-spike.sh`).
+  boards, Sail, Spike (BSD-3, built by `scripts/fetch-spike.sh`), and for
+  the 68000 SingleStepTests' cases (MIT, `scripts/fetch-m68000-tests.sh`):
+  a model of the microcode and not a processor, so say which.
 - **The oracle is a reading too**: the interpreter was the wrong side
   eight times of eighteen; ask Sail and Spike or the board rather than reason
   which to fix. Where no suite exists, write a probe

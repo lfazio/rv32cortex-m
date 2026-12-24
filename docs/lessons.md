@@ -6405,3 +6405,40 @@ mistakes get made rather than what the mistakes were:
   "1.5 M MOVEP" for ten minutes, from a counter of everything a block hands
   over; the histogram said half of them were RTE.) Ask what the program is
   doing in the stretch that is measured.
+- **92,076 cases that two backends and a fuzzer had agreed on.** The 68000
+  had 2.4 M checks, 230,000 runs of one backend against the other and a
+  fuzzer, and one thing to read, the manual. SingleStepTests is 317,500
+  single instructions from a model of the part's microcode. 36,470 differed
+  in which half of a long word goes first, which the manual does not say,
+  and all 55,606 that end in an address error, where it says "unpredictable".
+  Six more were in lines the manual has: ANDI.L and BTST's periods, a
+  divide's, LINK A7, CHK's flags, a DBcc to an odd address. The rules came
+  out of the data by tabulating one column against the addressing mode, and
+  the ones that did not fit were each a rule of their own (MOVE.W to -(An)
+  stacks the *next* instruction's word). Each was written for every case and
+  checked over every case; there is no list of exceptions.
+- **The guest that went on from the frame's pc.** `sys` skipped a refused
+  access by returning from its handler, since the pc in the frame was the
+  next instruction's: a choice of this emulator's, in the range the manual
+  allows, and noted as "the one a handler that skips the instruction wants".
+  `cdiff.py` read the same pc to find the instruction before it. With the
+  68000's own pc one ran the end of its instruction as a program and halted,
+  and the other called GCC's mistake the emulator's. Both name where to go
+  on, or look on both sides of the pc, now.
+- **`(uint32_t)-2`, added to 64 bits.** A divide's time has a term that is
+  two less for two positives. The 317,500 cases passed, on both backends:
+  the runner took the difference of two clocks as 32 bits. The unit test
+  beside it reads the clock with `CHECK_EQ64` and said `0x100000094`. The
+  rule about a harness narrower than the value was already in CLAUDE.md. The
+  runner now counts in 64, and was seen to fail, 179 cases, before the fix.
+- **Zero differences under the JIT, at the first attempt**, is the result
+  to doubt. The runner says who ran each case since: a block by itself
+  189,881, the interpreter called from one 127,619, nobody outside of one.
+- **0.7% more code, 12% more time.** What the cases changed made the
+  translated CoreMark 816 bytes larger on the F746, and at 96 KB it went from
+  354 translations to 553. At 128 KB, where it fits, it is 0.5%. 680 of the
+  bytes were the word MOVEM reads too many, in the epilogue of every
+  function. Reading a byte of it, to save the test for an odd address and the
+  swap, saved 8: the Thumb-2 check has the alignment in its mask, for
+  nothing. It was put back. What would pay is one check for the whole list,
+  which is in TODO.md.

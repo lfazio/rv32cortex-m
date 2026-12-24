@@ -131,7 +131,9 @@ Two things games showed that no test had asked:
   reads and writes files, formats a track, times the video against the
   timers and asks the keyboard; the file it leaves is then read from the
   disk image (ctest `atari-st-emutos-*`, skipped without the ROM).
-- **No ST has been asked, nor another emulator.**
+- **No ST has been asked, nor another emulator.** The processor has been
+  held to a model of its microcode ([m68k.md](m68k.md#what-holds-it)); the
+  machine around it has not been held to anything.
 
 The sources, none of them code: Motorola's and Yamaha's data sheets, the
 WD1772's, Atari's keyboard protocol, and for `.STX`, whose author
