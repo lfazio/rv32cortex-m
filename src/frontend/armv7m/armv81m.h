@@ -1,0 +1,120 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * armv81m.h - what an ARMv8.1-M core executes that ARMv8-M does not.
+ *
+ * armv81m.c has the scalar instructions -- the low-overhead loops, the
+ * conditional selects, the long shifts, and a floating-point unit of
+ * three widths -- and armv81m_mve.c the vector ones, decoded from the
+ * table scripts/mve-table.py writes. The interpreter hands both what
+ * armv81m_claims says is theirs.
+ */
+#ifndef ARMV81M_H
+#define ARMV81M_H
+
+#include "armv7m/armv7m_cpu.h"
+#include "armv7m/armv7m_decode.h"
+
+#include "armv7m/armv7m_disasm.h" /* ARMV7M_ENABLE_DISASM */
+
+#include "armv81m_fp.h"
+
+/* The operations of the table. */
+typedef enum {
+#define MVE_OP(o) MVE_##o,
+#include "armv81m_mve.inc"
+#undef MVE_OP
+    MVE_NOPS
+} mve_op_t;
+
+/* One encoding. `mask` and `value` pick it out, the first that matches;
+ * `size` says where its lane size is, `core` its general registers, and
+ * `flags` what else it asks. */
+typedef struct {
+    uint32_t mask;
+    uint32_t value;
+    uint16_t flags;
+    uint8_t op;
+    uint8_t size : 4;
+    uint8_t core : 4;
+#if ARMV7M_ENABLE_DISASM
+    const char *fmt;
+#endif
+} mve_row_t;
+
+/* mve_row_t::flags. */
+enum {
+    F_N0 = 1 << 0, /* the lane sizes that are not this instruction */
+    F_N1 = 1 << 1,
+    F_N2 = 1 << 2,
+    F_N3 = 1 << 3,
+    F_SC = 1 << 4, /* the last operand is a general register */
+    F_UX = 1 << 5, /* unsigned and exchanged: UNDEFINED */
+    F_RD = 1 << 6, /* Rm 13 is another encoding */
+    F_RN = 1 << 7, /* Rn 15 is another encoding */
+    F_LN = 1 << 8, /* a lane's number, with holes */
+    F_PW = 1 << 9, /* neither indexed nor written back: another */
+    F_SG = 1 << 10, /* a load whose signed form must widen */
+    F_WB = 1 << 11, /* what memory holds: bytes, */
+    F_WH = 1 << 12, /* halfwords, */
+    F_WW = 1 << 13  /* words */
+};
+
+/* A decoded instruction: the row, and log2 of its lane's bytes. */
+typedef struct {
+    const mve_row_t *row; /* NULL: no MVE instruction */
+    uint32_t lane;
+    bool refused; /* one it is, and that a Cortex-M55 will not run */
+} mve_insn_t;
+
+/* VPR: P0, a bit a byte of the vector, and the two VPT masks. */
+#define VPR_P0 0x0000FFFFu
+#define VPR_MASK01 0x000F0000u
+#define VPR_MASK23 0x00F00000u
+#define VPR_MASK (VPR_MASK01 | VPR_MASK23)
+
+/* EPSR.ECI: which beats of the instruction at the pc have been done. It
+ * is in the bits of an IT block's condition, whose own mask is then 0. */
+#define ECI_SHIFT 12
+#define ECI_MASK (0xFu << ECI_SHIFT)
+enum { ECI_NONE = 0, ECI_A0 = 1, ECI_A0A1 = 2, ECI_A0A1A2 = 4, ECI_A0A1A2B0 = 5 };
+
+/* LTPSIZE(): 4, which is no tail predication, unless the current context
+ * has floating-point state. */
+static inline uint32_t armv81m_ltpsize(const armv7m_cpu_t *c)
+{
+    return (c->control & ARMV7M_CONTROL_FPCA) != 0u ? (c->fpscr >> 16) & 7u
+                                                    : 4u;
+}
+
+/* Whether a 32-bit encoding is one armv81m_exec decides about. */
+static inline bool armv81m_claims(uint32_t w0, uint32_t w1)
+{
+    return (w0 & 0xEC00u) == 0xEC00u || /* the coprocessor space */
+           ((w0 & 0xF800u) == 0xF000u && (w1 & 0xD001u) == 0xC001u) ||
+           ((w0 & 0xFFF0u) == 0xEA50u &&
+            ((w1 & 0x8000u) != 0u || (w1 & 0x000Du) == 0x000Du)) ||
+           (w0 & 0xFFDFu) == 0xE89Fu; /* CLRM */
+}
+
+/* What a Cortex-M55 runs a refused encoding as, or false: more should-be
+ * bits that it does not look at than armv8m_canonical's Cortex-M33. */
+bool armv81m_canonical(uint16_t *pw0, uint16_t *pw1);
+
+/* An exception returned here with EPSR.ECI or ICI set: is this something
+ * that can be resumed partway? INVSTATE otherwise. */
+bool armv81m_continues(const armv7m_cpu_t *c, uint16_t w0, uint16_t w1,
+                       uint32_t len);
+
+/* Decode by the table; row NULL where it is no MVE instruction. */
+mve_insn_t armv81m_mve_decode(uint32_t w);
+
+/* One claimed instruction, r[15] already past it. */
+armv7m_exc_t armv81m_exec(armv7m_cpu_t *c, uint16_t w0, uint16_t w1,
+                          uint32_t pc);
+/* One MVE instruction, the unit known to be on and the context's own. */
+armv7m_exc_t armv81m_mve_exec(armv7m_cpu_t *c, uint32_t w, mve_insn_t d);
+
+/* What armv7m_interp.c lends: APSR conditions, and the accesses. */
+bool armv81m_cond_holds(const armv7m_cpu_t *c, uint32_t cond);
+
+#endif /* ARMV81M_H */

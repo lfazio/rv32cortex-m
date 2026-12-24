@@ -203,6 +203,33 @@ static bool stack_word(armv7m_cpu_t *c, uint32_t addr, uint32_t v, bool priv,
     return true;
 }
 
+/*
+ * The FP half of a frame: S0 to S15, FPSCR, and on ARMv8.1-M VPR in the
+ * word ARMv8-M leaves alone.
+ */
+#if EMU_GUEST_ARCH_ARMV81M
+#define FP_WORDS(c) (armv7m_is_v81(c) ? 18u : 17u)
+#define VPR_PUT(c, v)                    \
+    do {                                 \
+        if (armv7m_is_v81(c)) {          \
+            (c)->vpr = (v) & 0xFFFFFFu;  \
+        }                                \
+    } while (0)
+
+static uint32_t fp_word(const armv7m_cpu_t *c, uint32_t i)
+{
+    return i < 16u ? c->s[i] : i == 16u ? c->fpscr : c->vpr;
+}
+#else
+#define FP_WORDS(c) 17u
+#define VPR_PUT(c, v) ((void)0)
+
+static uint32_t fp_word(const armv7m_cpu_t *c, uint32_t i)
+{
+    return i < 16u ? c->s[i] : c->fpscr;
+}
+#endif
+
 /* UpdateFPCCR: where the FP half belongs, whose it is, and which faults
  * could be taken while it was reserved. */
 static void reserve_fp(armv7m_cpu_t *c, uint32_t at)
@@ -251,9 +278,9 @@ static uint32_t push_stack(armv7m_cpu_t *c, uint32_t return_pc)
     if (fp && (c->fpccr & FPCCR_LSPEN) != 0u) {
         reserve_fp(c, frame + 0x20u);
     } else if (fp) {
-        for (uint32_t i = 0u; i < 17u && ok; i++) {
-            ok = stack_word(c, frame + 0x20u + 4u * i,
-                            i < 16u ? c->s[i] : c->fpscr, priv, &faults);
+        for (uint32_t i = 0u; i < FP_WORDS(c) && ok; i++) {
+            ok = stack_word(c, frame + 0x20u + 4u * i, fp_word(c, i), priv,
+                            &faults);
         }
     }
     c->r[ARMV7M_SP] = ((faults & UFSR_STKOF) == 0u) ? frame
@@ -336,7 +363,8 @@ EMU_NOINLINE armv7m_exc_t armv8m_fp_lazy_save(armv7m_cpu_t *c)
     const bool priv = (c->fpccr & FPCCR_USER) == 0u;
     const bool hfrdy = (c->fpccr & FPCCR_HFRDY) != 0u;
     const bool mpu = hfrdy || (c->mpu_ctrl & MPU_CTRL_HFNMIENA) != 0u;
-    const uint32_t words = (c->fpccr & FPCCR_SPLIMVIOL) != 0u ? 0u : 17u;
+    const uint32_t words =
+        (c->fpccr & FPCCR_SPLIMVIOL) != 0u ? 0u : FP_WORDS(c);
     uint32_t faults = 0u;
 
     for (uint32_t i = 0u; i < words; i++) {
@@ -346,8 +374,7 @@ EMU_NOINLINE armv7m_exc_t armv8m_fp_lazy_save(armv7m_cpu_t *c)
             faults |= MMFSR_MLSPERR;
             break;
         }
-        if (emu_bus_write(c->bus, addr, 4u, i < 16u ? c->s[i] : c->fpscr) !=
-            EMU_FAULT_NONE) {
+        if (emu_bus_write(c->bus, addr, 4u, fp_word(c, i)) != EMU_FAULT_NONE) {
             faults |= BFSR_LSPERR;
             break;
         }
@@ -432,7 +459,7 @@ static void pop_stack(armv7m_cpu_t *c, uint32_t excret)
     const uint32_t frame = process ? c->psp : c->msp;
     const bool restore = fp && (c->fpccr & FPCCR_LSPACT) == 0u;
     uint32_t w[8];
-    uint32_t s[17];
+    uint32_t s[18];
     bool ok = true;
 
     for (uint32_t i = 0u; i < 8u && ok; i++) {
@@ -442,7 +469,7 @@ static void pop_stack(armv7m_cpu_t *c, uint32_t excret)
         invalid_return(c, excret);
         return;
     }
-    for (uint32_t i = 0u; i < 17u && ok && restore; i++) {
+    for (uint32_t i = 0u; i < FP_WORDS(c) && ok && restore; i++) {
         ok = pop_word(c, frame + 0x20u + 4u * i, &s[i], priv);
     }
     if (!ok) {
@@ -456,6 +483,7 @@ static void pop_stack(armv7m_cpu_t *c, uint32_t excret)
     if (restore) {
         memcpy(c->s, s, 16u * sizeof(s[0]));
         c->fpscr = s[16];
+        VPR_PUT(c, s[17]);
     } else if (fp) {
         c->fpccr &= ~FPCCR_LSPACT; /* never saved: still in the registers */
     }
@@ -498,6 +526,7 @@ armv7m_exc_t armv8m_exc_return(armv7m_cpu_t *c, uint32_t excret)
         (c->control & ARMV7M_CONTROL_FPCA) != 0u) {
         memset(c->s, 0, 16u * sizeof(c->s[0]));
         c->fpscr = 0u;
+        VPR_PUT(c, 0u);
     }
     if (EMU_UNLIKELY(c->pending_any) && tail_chain(c, excret)) {
         return OK;

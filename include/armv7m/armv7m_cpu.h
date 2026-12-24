@@ -31,6 +31,12 @@
  * (armv8m_exc.c), in the stack limits, and in what each part's core
  * chose. armv7m_is_v8 says which one a core is, and costs nothing in a
  * build of one of them.
+ *
+ * **And an ARMv8.1-M one, `armv81m`**: a Cortex-M55, again without its
+ * Security Extension, whose reference is the STM32N6's. Everything of
+ * ARMv8-M is true of it -- armv7m_is_v8 says yes -- and it adds the
+ * vector extension, half and double precision, and the low-overhead
+ * loops (armv81m.c, armv81m_mve.c, armv81m_fp.c), behind armv7m_is_v81.
  */
 #ifndef ARMV7M_CPU_H
 #define ARMV7M_CPU_H
@@ -46,9 +52,6 @@
 /* A tool or a test compiled apart from the library names one of them. */
 #ifndef EMU_GUEST_ARCH_ARMV7M
 #define EMU_GUEST_ARCH_ARMV7M 1
-#endif
-#ifndef EMU_GUEST_ARCH_ARMV8M
-#define EMU_GUEST_ARCH_ARMV8M 0
 #endif
 
 #ifdef __cplusplus
@@ -117,6 +120,8 @@ static inline bool armv7m_in_it(uint32_t xpsr)
 /* FPSCR's bits a write may change: N Z C V, AHP DN FZ RMode, and the
  * cumulative exception flags (B1.4.3). VMSR and a debugger alike. */
 #define ARMV7M_FPSCR_WRITABLE 0xF7C0009Fu
+/* ...and on ARMv8.1-M, with QC, FZ16 and LTPSIZE. */
+#define ARMV81M_FPSCR_WRITABLE 0xFFCF009Fu
 
 /* CONTROL */
 #define ARMV7M_CONTROL_NPRIV 1u
@@ -438,7 +443,7 @@ typedef struct armv7m_cpu {
      */
     uint32_t ir_charged;
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     /*
      * ---- ARMv8-M alone ----
      *
@@ -453,6 +458,18 @@ typedef struct armv7m_cpu {
     uint32_t psplim;
     uint32_t mpu_mair[2];
 #endif
+#if EMU_GUEST_ARCH_ARMV81M
+    /*
+     * ---- ARMv8.1-M alone ----
+     *
+     * VPR: the predicate P0 in bits 15:0, a bit a byte lane, and the two
+     * VPT masks, MASK01 in 19:16 and MASK23 in 23:20, which say how many
+     * more instructions of a VPT block the predicate governs. FPSCR's
+     * LTPSIZE, the other half of predication, is in `fpscr`.
+     */
+    bool v81;
+    uint32_t vpr;
+#endif
 } armv7m_cpu_t;
 
 /*
@@ -463,13 +480,23 @@ typedef struct armv7m_cpu {
  * nothing in it changed. Compiled without ARMv8-M, the frontend is the
  * code it was before there was one.
  */
-#if EMU_GUEST_ARCH_ARMV8M && EMU_GUEST_ARCH_ARMV7M
+#if ARMV8M_ANY && EMU_GUEST_ARCH_ARMV7M
 static inline bool armv7m_is_v8(const armv7m_cpu_t *c)
 {
     return c->v8;
 }
 #else
-#define armv7m_is_v8(c) (EMU_GUEST_ARCH_ARMV8M != 0)
+#define armv7m_is_v8(c) ARMV8M_ANY
+#endif
+
+/* ARMv8.1-M, a Cortex-M55? The same way, and it implies the other. */
+#if EMU_GUEST_ARCH_ARMV81M && (EMU_GUEST_ARCH_ARMV7M || EMU_GUEST_ARCH_ARMV8M)
+static inline bool armv7m_is_v81(const armv7m_cpu_t *c)
+{
+    return c->v81;
+}
+#else
+#define armv7m_is_v81(c) (EMU_GUEST_ARCH_ARMV81M != 0)
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -568,7 +595,7 @@ armv7m_exc_t armv7m_fp_lazy_save(armv7m_cpu_t *c);
 emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget,
                             uint32_t *retired);
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
 /* ---- ARMv8-M alone: armv8m_exc.c ---- */
 
 /* The MPU as PMSAv8 has it, and what TT (`unpriv` for TTT) says of an
@@ -591,7 +618,7 @@ bool armv8m_below_limit(const armv7m_cpu_t *c, uint32_t v);
  * limit? UsageFault STKOF then, with nothing written and nothing stored.
  * Never on ARMv7-M, which has no limits.
  */
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
 static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
 {
     return armv7m_is_v8(c) && EMU_UNLIKELY((c->msplim | c->psplim) != 0u) &&
@@ -630,7 +657,7 @@ static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
 #define ARMV7M_CTX_PRIV 8u
 #define ARMV8M_CTX_LIMIT 16u
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
 #define ARMV8M_CTX_LIMIT_OF(c)                                                 \
     ((armv7m_is_v8(c) && ((c)->msplim | (c)->psplim) != 0u) ? ARMV8M_CTX_LIMIT \
                                                             : 0u)

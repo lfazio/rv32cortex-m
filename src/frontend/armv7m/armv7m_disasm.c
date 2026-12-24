@@ -190,7 +190,7 @@ static const char *sysm_name(uint32_t sysm)
         return "MSP";
     case 9u:
         return "PSP";
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     case 10u:
         return "MSPLIM";
     case 11u:
@@ -236,7 +236,7 @@ static void undefined(out_t *o, uint32_t w0, uint32_t w1, unsigned len)
 
 /* Which core's encodings the text is of. Set by armv8m_disasm around its
  * call: the state armv7m_disasm keeps is one stream's already. */
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
 static bool s_v8;
 
 static void decode(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
@@ -561,7 +561,7 @@ size_t armv7m_disasm_it(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
     case ARMV7M_OP_LDREX:
     case ARMV7M_OP_LDREXB:
     case ARMV7M_OP_LDREXH:
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     case ARMV7M_OP_LDA:
     case ARMV7M_OP_LDAB:
     case ARMV7M_OP_LDAH:
@@ -583,7 +583,7 @@ size_t armv7m_disasm_it(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
     case ARMV7M_OP_STREX:
     case ARMV7M_OP_STREXB:
     case ARMV7M_OP_STREXH:
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     case ARMV7M_OP_STLEX:
     case ARMV7M_OP_STLEXB:
     case ARMV7M_OP_STLEXH:
@@ -597,13 +597,13 @@ size_t armv7m_disasm_it(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
         break;
 
     case ARMV7M_OP_CLREX:
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     case ARMV7M_OP_SG:
 #endif
         head(o, name, false, cc, "");
         break;
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     case ARMV7M_OP_TT:
     case ARMV7M_OP_TTT:
         head(o, name, false, cc, "");
@@ -935,18 +935,21 @@ static uint32_t it_advance(uint32_t itstate)
     return (itstate & 0xE0u) | ((itstate << 1) & 0x1Fu);
 }
 
+static uint32_t s_next_pc;
+static uint32_t s_itstate;
+
+uint32_t armv7m_disasm_itstate(uint32_t pc)
+{
+    return pc == s_next_pc ? s_itstate : 0u;
+}
+
 size_t armv7m_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
                      unsigned len)
 {
-    static uint32_t s_next_pc;
-    static uint32_t s_itstate;
     const uint32_t w0 = (uint32_t)(insn & 0xFFFFu);
-    uint32_t it = 0u;
+    const uint32_t it = armv7m_disasm_itstate(pc);
     size_t n;
 
-    if (pc == s_next_pc) {
-        it = s_itstate;
-    }
     n = armv7m_disasm_it(buf, buflen, pc, insn, len, it);
 
     if (len == 2u && (w0 & 0xFF00u) == 0xBF00u && (w0 & 0x000Fu) != 0u) {
@@ -958,7 +961,7 @@ size_t armv7m_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
     return n;
 }
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
 size_t armv8m_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
                      unsigned len)
 {

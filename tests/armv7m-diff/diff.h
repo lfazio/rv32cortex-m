@@ -25,6 +25,8 @@ typedef struct {
     uint32_t apsr;   /* NZCVQ and GE, as MSR APSR_nzcvqg takes them */
     uint32_t s[32];  /* only when the case says it uses the FPU */
     uint32_t fpscr;
+    uint32_t vpr;    /* an MVE case's alone, as lr is: mvegen.py */
+    uint32_t lr;
 } diff_state_t;
 
 #define DIFF_OFF_APSR 52
@@ -56,10 +58,12 @@ typedef struct {
  * result like any other and is compared like any other.
  */
 #define DIFF_FLAG_RAW 2u
+/* An MVE case, which is a raw one with VPR and lr in its state. */
+#define DIFF_FLAG_MVE 4u
 
 #define DIFF_MEM_BYTES 16384u
 
-extern uint8_t diff_mem[DIFF_MEM_BYTES];
+extern uint8_t diff_mem[];
 
 typedef void (*diff_case_fn)(diff_state_t *);
 extern const diff_case_fn diff_cases[];

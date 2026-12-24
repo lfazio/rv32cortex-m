@@ -227,8 +227,10 @@ Reset_Handler:
     ldr     r3, [r0], #4
     str     r3, [r1], #4
     b       1b
+    /* All of the RAM and not .bss alone: a read of DTCM nothing has written
+     * since power-on is an ECC error, a BusFault. No stack is in use yet. */
 2:  ldr     r1, =__bss_start
-    ldr     r2, =__bss_end
+    ldr     r2, =__ram_end
     movs    r3, #0
 3:  cmp     r1, r2
     bhs     4f

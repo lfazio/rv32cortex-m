@@ -32,6 +32,11 @@
 #ifndef EMU_GUEST_ARCH_ARMV8M
 #define EMU_GUEST_ARCH_ARMV8M 0
 #endif
+#ifndef EMU_GUEST_ARCH_ARMV81M
+#define EMU_GUEST_ARCH_ARMV81M 0
+#endif
+/* Either ARMv8-M core: what the two share is compiled for one of them. */
+#define ARMV8M_ANY (EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV81M)
 
 #ifdef __cplusplus
 extern "C" {
@@ -412,7 +417,7 @@ static EMU_ALWAYS_INLINE bool armv7m_tb_regs_ok(uint32_t n, uint32_t m)
  * list as its number. Most are the mnemonic; the ones that are not --
  * VCVT_TOS, VMOV_CORE2 -- name one of several things a mnemonic means.
  */
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
 /* What ARMv8-M Mainline adds, in the holes of LDREX's table. */
 #define ARMV8M_OPS(X)                                                          \
     X(LDA) X(LDAB) X(LDAH) X(LDAEX) X(LDAEXB) X(LDAEXH)                        \
@@ -533,7 +538,7 @@ typedef struct armv7m_insn {
  */
 void armv7m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *out);
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
 /* The same for an ARMv8-M Mainline core: ARMv7-M's encodings, and the
  * ones that are UNDEFINED there and not here. */
 void armv8m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *out);

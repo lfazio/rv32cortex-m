@@ -968,7 +968,7 @@ static X fp_ldst(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
         uint32_t addr = (p && !u) ? base - imm8 * 4u : base;
         uint32_t vals[32];
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
         /*
          * An odd count of words with doubles is FSTMX and FLDMX, and the
          * M33 counts their registers up to d31: the list may run past the

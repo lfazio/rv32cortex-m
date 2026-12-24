@@ -1526,7 +1526,7 @@ void armv7m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *out)
     }
 }
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
 /*
  * **The M7 refuses a wrong should-be bit and the M33 mostly does not look
  * at it.** Every instruction with one was asked of an RP2350's, a bit at

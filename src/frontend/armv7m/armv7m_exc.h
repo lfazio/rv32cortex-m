@@ -89,7 +89,7 @@ static inline uint32_t active_bank(const armv7m_cpu_t *c)
                : 0u;
 }
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
 #define A7_SHARED
 
 void pending_put(armv7m_cpu_t *c, uint32_t exc, bool on);

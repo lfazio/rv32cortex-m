@@ -23,6 +23,10 @@
 #include "emu/emu_bus.h"
 #include "emu/emu_jit.h" /* EMU_HAVE_JIT: where rd_u and wr_u go */
 
+#if EMU_GUEST_ARCH_ARMV81M
+#include "armv81m.h"
+#endif
+
 #include <string.h>
 
 typedef armv7m_exc_t X;
@@ -502,7 +506,7 @@ static uint32_t mrs(armv7m_cpu_t *c, uint32_t sysm)
         if (!priv) {
             return 0u;
         }
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
         if (armv7m_is_v8(c) && (sysm == 10u || sysm == 11u)) {
             return (sysm == 10u) ? c->msplim : c->psplim;
         }
@@ -546,7 +550,7 @@ static void msr(armv7m_cpu_t *c, uint32_t sysm, uint32_t mask, uint32_t v)
         }
         return;
     case 1u:
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
         if (armv7m_is_v8(c) && priv && (sysm == 10u || sysm == 11u)) {
             /* Doubleword granules, as a frame's alignment. */
             *((sysm == 10u) ? &c->msplim : &c->psplim) = v & ~7u;
@@ -740,7 +744,7 @@ static EMU_ALWAYS_INLINE X t16_special(armv7m_cpu_t *c, uint16_t insn,
         const uint32_t v = reg_pc(c, rd, pc) + reg_pc(c, rm, pc);
 
         if (EMU_UNLIKELY(armv7m_sp_or_pc(rd))) {
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
             if (armv8m_sp_refused(c, v) && rd == ARMV7M_SP) {
                 return ARMV7M_X_STKOF;
             }
@@ -761,7 +765,7 @@ static EMU_ALWAYS_INLINE X t16_special(armv7m_cpu_t *c, uint16_t insn,
         const uint32_t v = reg_pc(c, rm, pc);
 
         if (EMU_UNLIKELY(armv7m_sp_or_pc(rd))) {
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
             if (armv8m_sp_refused(c, v) && rd == ARMV7M_SP) {
                 return ARMV7M_X_STKOF;
             }
@@ -1608,7 +1612,8 @@ static X t32_dp_register(armv7m_cpu_t *c, uint16_t w0, uint16_t w1)
 
         /* QADD to QDSUB and SEL read rn; the rest have one operand. */
         if ((sel <= 3u || sel == 8u) ? !armv7m_dnm_ok(rd, rn, rm)
-                                     : !armv7m_dm_ok(rd, rm)) {
+                                     : !armv7m_dm_ok(rd, rm) ||
+                                           (armv7m_sp_or_pc(rn) && armv7m_is_v81(c))) {
             return ARMV7M_X_UNDEF;
         }
         switch (sel) {
@@ -2066,7 +2071,7 @@ static EMU_ALWAYS_INLINE X t32_dual(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, u
     }
 }
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
 /*
  * What ARMv8-M puts in the holes of that table: TT and TTT where a STREX
  * would store the pc, and the load-acquires and store-releases, exclusive
@@ -2166,7 +2171,7 @@ static X t32_dual_excl(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
         }
         return t32_dual(c, w0, w1, pc);
     }
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     if (armv7m_is_v8(c)) {
         X x;
 
@@ -2554,9 +2559,23 @@ static inline X step(armv7m_cpu_t *c, uint16_t hw, uint16_t w1, uint32_t pc,
     X x = OK;
 
     c->r[ARMV7M_PC] = pc + len;
-#if EMU_GUEST_ARCH_ARMV8M
+#if EMU_GUEST_ARCH_ARMV81M
+    if (EMU_UNLIKELY((c->xpsr & ECI_MASK) != 0u) && !was_in_it &&
+        armv7m_is_v81(c) && !armv81m_continues(c, hw, w1, len)) {
+        x = ARMV7M_X_INVSTATE;
+        goto refused;
+    }
+#endif
+#if ARMV8M_ANY
     uint32_t as_written = 0u; /* where it is not what hw and w1 are */
 again:
+#endif
+#if EMU_GUEST_ARCH_ARMV81M
+    if (armv7m_is_v81(c) && len == 4u && armv81m_claims(hw, w1)) {
+        if (runs) {
+            x = armv81m_exec(c, hw, w1, pc);
+        }
+    } else
 #endif
     if (runs) {
         x = (len == 4u) ? exec32(c, hw, w1, pc) : exec16(c, hw, pc);
@@ -2568,7 +2587,7 @@ again:
         }
         return x;
     }
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     /*
      * Refused, and perhaps for a bit the M33 does not look at: once more
      * as what it runs that as, from the one call the loop has inlined.
@@ -2583,7 +2602,12 @@ again:
         if (as_written == 0u) {
             as_written = ((uint32_t)hw << 16) | w1;
         }
+#if EMU_GUEST_ARCH_ARMV81M
+        if (armv7m_is_v81(c) ? armv81m_canonical(&n0, &n1)
+                             : armv8m_canonical(&n0, &n1)) {
+#else
         if (armv8m_canonical(&n0, &n1)) {
+#endif
             hw = n0;
             w1 = n1;
             goto again;
@@ -2591,6 +2615,9 @@ again:
         hw = (uint16_t)(as_written >> 16);
         w1 = (uint16_t)as_written;
     }
+#endif
+#if EMU_GUEST_ARCH_ARMV81M
+refused:
 #endif
     if (x != ARMV7M_X_BKPT) {
         /*
@@ -2605,6 +2632,13 @@ again:
     c->r[ARMV7M_PC] = pc;
     return x;
 }
+
+#if EMU_GUEST_ARCH_ARMV81M
+bool armv81m_cond_holds(const armv7m_cpu_t *c, uint32_t cond)
+{
+    return cond_holds(c, cond);
+}
+#endif
 
 bool armv7m_step_insn(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
 {

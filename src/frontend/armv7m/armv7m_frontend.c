@@ -107,6 +107,16 @@ static void armv8m_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
 }
 #endif
 
+#if EMU_GUEST_ARCH_ARMV81M
+static void armv81m_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
+{
+    armv7m_ops_init(cpu, bus, coreid);
+    cpu_of(cpu)->v8 = true;
+    cpu_of(cpu)->v81 = true;
+    armv7m_reset_state(cpu_of(cpu));
+}
+#endif
+
 static void armv7m_ops_reset(emu_cpu_t *cpu, uint32_t reset_pc)
 {
     armv7m_cpu_t *const c = cpu_of(cpu);
@@ -629,4 +639,17 @@ static const emu_guest_map_t k_armv8m_map = {
 const emu_cpu_ops_t armv8m_frontend =
     ARMVXM_FRONTEND("armv8m", "ARM Cortex-M33 (ARMv8-M Mainline)",
                     &k_armv8m_map, armv8m_ops_init, armv8m_disasm);
+#endif
+
+#if EMU_GUEST_ARCH_ARMV81M
+/* The same addresses, where every Cortex-M image may be linked: the N6's
+ * own are its boot ROM's, and it has no flash to give (armv7m_memmap.h). */
+static const emu_guest_map_t k_armv81m_map = {
+    .rom_base = ARMV7M_GUEST_FLASH_BASE,
+    .ram_base = ARMV7M_GUEST_RAM_BASE,
+};
+
+const emu_cpu_ops_t armv81m_frontend =
+    ARMVXM_FRONTEND("armv81m", "ARM Cortex-M55 (ARMv8.1-M, MVE)",
+                    &k_armv81m_map, armv81m_ops_init, armv81m_disasm);
 #endif

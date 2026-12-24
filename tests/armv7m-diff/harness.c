@@ -17,7 +17,13 @@
 
 #include "diff.h"
 
+#if defined(DIFF_MPU)
+/* With thirty-two bytes after it that nothing may touch, for a vector
+ * that runs off its end partway. */
+uint8_t diff_mem[DIFF_MEM_BYTES + 32u] __attribute__((aligned(32)));
+#else
 uint8_t diff_mem[DIFF_MEM_BYTES] __attribute__((aligned(16)));
+#endif
 
 static uint32_t g_rng;
 
@@ -72,6 +78,64 @@ static uint32_t fvalue(void)
     return rnd();
 }
 
+#if defined(DIFF_LTPSIZE)
+/*
+ * What an MVE case starts from instead: lanes of every width at their
+ * corners, registers that are shift counts and element counts, and a
+ * predicate -- P0 all ones, all zeroes or anything, a VPT block's masks in
+ * a quarter of them, and in half a loop's tail, LTPSIZE and lr together.
+ */
+static void mve_state(diff_state_t *st)
+{
+    static const uint8_t k_byte[8] = {0u, 1u, 0x7Fu, 0x80u, 0x81u, 0xFEu, 0xFFu, 0x40u};
+    static const uint16_t k_half[16] = {
+        0x0000u, 0x8000u, 0x3C00u, 0xBC00u, 0x7C00u, 0xFC00u, 0x7E00u, 0xFE12u,
+        0x7D01u, 0xFD55u, 0x0001u, 0x83FFu, 0x0400u, 0x7BFFu, 0x7FFFu, 0x3800u};
+    static const uint16_t k_p0[4] = {0xFFFFu, 0u, 0u, 0u};
+
+    for (uint32_t q = 0u; q < 8u; q++) {
+        const uint32_t how = rnd() & 7u;
+
+        for (uint32_t i = 0u; i < 4u && how >= 2u; i++) {
+            uint32_t v = rnd();
+            const uint32_t pick = rnd();
+
+            if (how == 2u) {
+                v = k_byte[pick & 7u] | (uint32_t)k_byte[(pick >> 3) & 7u] << 8 |
+                    (uint32_t)k_byte[(pick >> 6) & 7u] << 16 |
+                    (uint32_t)k_byte[(pick >> 9) & 7u] << 24;
+            } else if (how <= 4u) {
+                v = k_half[pick & 15u] | (uint32_t)k_half[(pick >> 4) & 15u] << 16;
+            } else if (how == 5u) {
+                v = k_special[pick % (sizeof(k_special) / sizeof(k_special[0]))];
+            } else if (how == 6u) { /* another register's */
+                v = st->s[(4u * q + i + 4u) & 31u];
+            }
+            st->s[4u * q + i] = v;
+        }
+    }
+    for (uint32_t r = 0u; r < 13u; r++) {
+        if ((rnd() & 3u) == 0u) {
+            st->r[r] = (rnd() % 81u) - 40u;
+        }
+    }
+    {
+        const uint32_t a = rnd();
+        const uint32_t b = rnd();
+
+        st->lr = (a & 3u) != 0u ? (a >> 2) % 18u : value();
+        st->fpscr = ((a >> 8) & 3u) == 0u ? b & 0xFFC8009Fu
+                                          : b & 0x20000000u; /* C, for VADC */
+        st->fpscr |= (((a >> 10) & 1u) != 0u ? 4u : (a >> 11) & 3u) << 16;
+        st->vpr = (a >> 16) & 7u;
+        st->vpr = st->vpr < 4u ? k_p0[st->vpr] : b >> 16;
+        if (((a >> 20) & 3u) == 0u) {
+            st->vpr |= (a >> 8) & 0x00FF0000u;
+        }
+    }
+}
+#endif
+
 /* The memory a load sees: a fixed function of the offset. */
 static uint8_t mem_pattern(uint32_t i)
 {
@@ -111,6 +175,7 @@ static void putsp(uint32_t v)
 static volatile uint32_t g_case;
 static volatile uint32_t g_fault;    /* CFSR at the fault, or zero        */
 static volatile uint32_t g_fault_at; /* its pc, relative to the probe     */
+static volatile uint32_t g_fault_it; /* and xPSR's IT, ICI or ECI bits    */
 
 /*
  * A fault inside a raw case is the case's result: record it and resume
@@ -140,6 +205,7 @@ void diff_fault(uint32_t *frame)
         diff_strayed = 0u;
 #endif
         g_fault_at = frame[6] - at;
+        g_fault_it = frame[7] & 0x0600FC00u;
         CFSR = g_fault;
         HFSR = HFSR;
         frame[6] = diff_meta[n].resume;
@@ -175,14 +241,19 @@ static void mpu_on(void)
         1u << 1,        /* the RAM: read-write, executable  */
         (1u << 1) | 1u, /* the console                      */
     };
+    const uint32_t hole = (uint32_t)(uintptr_t)diff_mem + DIFF_MEM_BYTES;
 
     REG(0xE000EDC0u) = 0x00440044u; /* MAIR0: 0 non-cacheable, 1 Device */
     for (uint32_t i = 0u; i < 3u; i++) {
         REG(0xE000ED98u) = i;
         REG(0xE000ED9Cu) = diff_map[i][0] | k_ap_xn[i];
         REG(0xE000EDA0u) =
-            (diff_map[i][1] & ~31u) | ((i == 2u) ? 2u : 0u) | 1u;
+            (((i == 1u) ? hole - 1u : diff_map[i][1]) & ~31u) |
+            ((i == 2u) ? 2u : 0u) | 1u;
     }
+    REG(0xE000ED98u) = 3u; /* the RAM after the hole */
+    REG(0xE000ED9Cu) = (hole + 32u) | k_ap_xn[1];
+    REG(0xE000EDA0u) = (diff_map[1][1] & ~31u) | 1u;
     __asm__ volatile("dsb" ::: "memory");
     REG(0xE000ED94u) = 1u; /* ENABLE, and no default map */
     __asm__ volatile("dsb\n isb" ::: "memory");
@@ -254,8 +325,15 @@ int main(void)
         st.fpscr |= 4u << 16;
 #endif
 
+#if defined(DIFF_LTPSIZE)
+        if ((m->flags & DIFF_FLAG_MVE) != 0u) {
+            mve_state(&st);
+        }
+#endif
+
         g_fault = 0u;
         g_fault_at = 0u;
+        g_fault_it = 0u;
         g_case = n;
         diff_cases[n](&st);
         g_case = 0xFFFFFFFFu;
@@ -289,6 +367,11 @@ int main(void)
         if ((m->flags & DIFF_FLAG_RAW) != 0u) {
             putsp(g_fault);
             putsp(g_fault_at);
+        }
+        if ((m->flags & DIFF_FLAG_MVE) != 0u) {
+            putsp(st.vpr);
+            putsp(st.lr);
+            putsp(g_fault_it);
         }
         diff_putc('\n');
     }

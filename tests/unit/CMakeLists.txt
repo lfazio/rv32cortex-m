@@ -292,6 +292,28 @@ if(EMU_ARM_AS)
         LABELS fast PASS_REGULAR_EXPRESSION "match the assembler")
 endif()
 
+# MVE's decode table: the generated file is the script's, and what it
+# decodes and prints is what binutils assembles, for every encoding.
+if(EMU_GUEST_ARCH_ARMV81M)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_EXECUTABLE)
+        add_test(NAME mve-table
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/scripts/mve-table.py" --check)
+        set_tests_properties(mve-table PROPERTIES LABELS fast)
+        if(EMU_ARM_AS)
+            add_test(NAME mve-disasm
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${CMAKE_SOURCE_DIR}/tests/armv7m-diff/mve-disasm-check.py"
+                             $<TARGET_FILE:armv7m-dis> --words 30 --random 30000)
+            set_tests_properties(mve-disasm PROPERTIES
+                LABELS fast
+                PASS_REGULAR_EXPRESSION "mve-disasm: [0-9]+ words.* 0 wrong"
+                FAIL_REGULAR_EXPRESSION "no word assembled")
+        endif()
+    endif()
+endif()
+
 if(TARGET guest-armv7m-t2exec)
     add_test(NAME guest-armv7m-t2exec
              COMMAND emu-host --frontend armv7m --max-insn 2000000
@@ -962,7 +984,8 @@ target_link_libraries(emu-unit PRIVATE emucore)
 target_compile_definitions(emu-unit PRIVATE
     EMU_REGIONS_RV32=${_regions_rv32} EMU_REGIONS_G4MH=${_regions_g4mh}
     EMU_REGIONS_PPC=${_regions_ppc} EMU_REGIONS_ARMV7M=${_regions_armv7m}
-    EMU_REGIONS_M68K=${_regions_m68k} EMU_REGIONS_ARMV8M=${_regions_armv8m})
+    EMU_REGIONS_M68K=${_regions_m68k} EMU_REGIONS_ARMV8M=${_regions_armv8m}
+    EMU_REGIONS_ARMV81M=${_regions_armv81m})
 target_include_directories(emu-unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # -Wundef with the rest, and it earns its place here rather than being
 # tidiness: it is the warning that catches a capability macro read

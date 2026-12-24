@@ -2,9 +2,10 @@
 /*
  * armv7m_dis.c - disassemble ranges of a flat Thumb-2 image.
  *
- *     armv7m-dis [--v8] image.bin 0x08000000 < ranges
+ *     armv7m-dis [--v8|--v81] image.bin 0x08000000 < ranges
  *
- * --v8 reads ARMv8-M's encodings, which are ARMv7-M's and more.
+ * --v8 reads ARMv8-M's encodings, which are ARMv7-M's and more, and --v81
+ * ARMv8.1-M's with MVE, more again.
  *
  * `ranges` is one `start end` pair per line, in hex, absolute addresses.
  * A flat image is code and data together -- literal pools sit inside
@@ -35,7 +36,7 @@ int main(int argc, char **argv)
         armv7m_disasm;
 
     if (argc > 1 && strcmp(argv[1], "--v8") == 0) {
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
         disasm = armv8m_disasm;
         argc--;
         argv++;
@@ -44,8 +45,18 @@ int main(int argc, char **argv)
         return 2;
 #endif
     }
+    if (argc > 1 && strcmp(argv[1], "--v81") == 0) {
+#if EMU_GUEST_ARCH_ARMV81M
+        disasm = armv81m_disasm;
+        argc--;
+        argv++;
+#else
+        fprintf(stderr, "--v81: built without EMU_GUEST_ARCH_ARMV81M\n");
+        return 2;
+#endif
+    }
     if (argc != 3) {
-        fprintf(stderr, "usage: %s [--v8] image.bin base < ranges\n", argv[0]);
+        fprintf(stderr, "usage: %s [--v8|--v81] image.bin base < ranges\n", argv[0]);
         return 2;
     }
     base = strtoul(argv[2], NULL, 0);

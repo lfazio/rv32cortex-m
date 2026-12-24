@@ -61,6 +61,13 @@ size_t armv7m_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
 size_t armv8m_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
                      unsigned len);
 
+/* And for an ARMv8.1-M one, which follows VPT blocks in the same way. */
+size_t armv81m_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
+                      unsigned len);
+
+/* The ITSTATE armv7m_disasm would print the instruction at `pc` with. */
+uint32_t armv7m_disasm_itstate(uint32_t pc);
+
 #ifdef __cplusplus
 }
 #endif

@@ -79,6 +79,12 @@
  * from the Non-secure state (sys8.h). */
 #define CPUID_M33_R1P0 0x411FD210u
 
+/* And a Cortex-M55 r1p1, with half and double precision and all of MVE:
+ * the STM32N6's. */
+#define CPUID_M55_R1P1 0x411FD221u
+#define MVFR0_M55 0x10110221u
+#define MVFR1_M55 0x12100211u
+
 /* CFSR, HFSR and the rest are write-one-to-clear. */
 #define CCR_WRITABLE 0x0003031Bu
 /* USERSETMPEND, the two traps, BFHFNMIGN and STKOFHFNMIGN; no caches. */
@@ -107,7 +113,7 @@ static uint32_t impl_mask(const armv7m_cpu_t *c, uint32_t bank)
     return (1u << (NIRQ(c) - first)) - 1u;
 }
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
 /*
  * What the M33 says it is, 0xE000ED40 to 0xE000ED84: the CPUID scheme
  * ARMv8-M defines for every core, where the M7 answers zeroes here. Two
@@ -115,7 +121,7 @@ static uint32_t impl_mask(const armv7m_cpu_t *c, uint32_t bank)
  * Security Extension (ID_PFR1 bits 7:4) and no coprocessor but the FPU
  * (ID_ISAR0 bits 19:16).
  */
-static uint32_t id_reg_v8(uint32_t off)
+static uint32_t id_reg_v8(const armv7m_cpu_t *c, uint32_t off)
 {
     static const uint32_t id[18] = {
         0x00000030u, 0x00000200u, 0x00200000u, 0x00000000u, /* PFR DFR AFR */
@@ -132,6 +138,27 @@ static uint32_t id_reg_v8(uint32_t off)
         0x0000000Du, 0x00000090u, 0x00000005u, 0x000000B1u, /* CIDR0-3     */
     };
 
+#if EMU_GUEST_ARCH_ARMV81M
+    /* The M55's: the N6's but for what this core is without -- the
+     * Security Extension, RAS, the performance counters and the caches. */
+    static const uint32_t id81[18] = {
+        0x00000030u, 0x00000200u, 0x10200000u, 0x00000000u, /* PFR DFR AFR */
+        0x00111040u, 0x00000000u, 0x01000000u, 0x00000011u, /* MMFR0-3     */
+        0x01103110u, 0x02212000u, 0x20232232u, 0x01111131u, /* ISAR0-3     */
+        0x01310132u, 0x00000000u, 0x00000000u,              /* ISAR4-5 CLIDR */
+        0x8303C003u, 0x00000000u, 0x00000000u,              /* CTR CCSIDR CSSELR */
+    };
+
+    if (armv7m_is_v81(c)) {
+        if (off >= 0xD40u && off < 0xD88u) {
+            return id81[(off - 0xD40u) >> 2];
+        }
+        if (off == 0xFE0u) {
+            return 0x22u; /* PIDR0 */
+        }
+    }
+#endif
+    (void)c;
     if (off >= 0xD40u && off < 0xD88u) {
         return id[(off - 0xD40u) >> 2];
     }
@@ -362,7 +389,7 @@ static bool word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
 {
     const uint32_t r = off & ~3u;
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     if (armv7m_is_v8(c)) {
         uint32_t *reg;
 
@@ -375,7 +402,7 @@ static bool word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
             return true;
         }
         if ((r >= 0xD40u && r < 0xD88u) || r >= 0xFBCu) {
-            *out = id_reg_v8(r);
+            *out = id_reg_v8(c, r);
             return true;
         }
     }
@@ -408,7 +435,9 @@ static bool word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
         *out = armv7m_is_v8(c) ? 10000u : 0u;
         return true;
     case SCB_CPUID:
-        *out = armv7m_is_v8(c) ? CPUID_M33_R1P0 : CPUID_M7_R0P1;
+        *out = armv7m_is_v81(c) ? CPUID_M55_R1P1
+               : armv7m_is_v8(c) ? CPUID_M33_R1P0
+                                 : CPUID_M7_R0P1;
         return true;
     case SCB_ICSR:
         *out = icsr_read(c);
@@ -480,10 +509,10 @@ static bool word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
         *out = c->fpdscr;
         return true;
     case FP_MVFR0:
-        *out = MVFR0_FPV5_SP;
+        *out = armv7m_is_v81(c) ? MVFR0_M55 : MVFR0_FPV5_SP;
         return true;
     case FP_MVFR1:
-        *out = MVFR1_FPV5_SP;
+        *out = armv7m_is_v81(c) ? MVFR1_M55 : MVFR1_FPV5_SP;
         return true;
     case FP_MVFR2:
         *out = MVFR2_FPV5_SP;
@@ -539,7 +568,7 @@ static bool word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
 {
     const uint32_t r = off & ~3u;
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     if (armv7m_is_v8(c)) {
         uint32_t *reg;
 
@@ -670,7 +699,9 @@ static bool word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
         c->fpcar = v & ~7u;
         return true;
     case FP_FPDSCR:
-        c->fpdscr = v & 0x07C00000u;
+        /* LTPSIZE reads as the 4 every context starts with. */
+        c->fpdscr = armv7m_is_v81(c) ? (v & 0x07C80000u) | 0x00040000u
+                                     : v & 0x07C00000u;
         return true;
     default:
         break;

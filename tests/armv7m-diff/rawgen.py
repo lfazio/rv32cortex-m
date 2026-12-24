@@ -299,6 +299,8 @@ def main():
     ap.add_argument("--dis", required=True)
     ap.add_argument("--v8", action="store_true",
                     help="the decoder that filters is ARMv8-M's")
+    ap.add_argument("--v81", action="store_true",
+                    help="...or ARMv8.1-M's")
     ap.add_argument("--from", dest="src", action="append", default=[],
                     help="an ELF whose instructions are mutated; repeatable")
     ap.add_argument("--enc", default="",
@@ -321,7 +323,7 @@ def main():
                          "after which the board said nothing more")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
-    a.dis = [a.dis] + (["--v8"] if a.v8 else [])
+    a.dis = [a.dis] + (["--v81"] if a.v81 else ["--v8"] if a.v8 else [])
     rng = random.Random(a.seed)
     sources = corpus(a.src, a.dis) if a.src else []
     cases = []

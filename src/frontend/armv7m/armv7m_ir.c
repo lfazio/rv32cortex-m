@@ -454,7 +454,7 @@ static bool a7_fast_mem(armv7m_cpu_t *c, emu_ir_fastmem_t *out)
 /* Which decoder: the core's. One, in a build with one of the two. */
 static void decode(const armv7m_cpu_t *c, uint16_t w0, uint16_t w1, I *d)
 {
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     if (armv7m_is_v8(c)) {
         armv8m_decode(w0, w1, d);
         return;
@@ -1672,7 +1672,7 @@ static bool lower_dual(T *t, const I *d)
     return true;
 }
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
 /*
  * LDA, STL and their bytes and halfwords, not exclusive: a load or a
  * store that has to be aligned. On one core running one instruction at a
@@ -1890,7 +1890,7 @@ static bool lower_branch(T *t, const I *d)
  */
 static bool lower_native(T *t, const I *d)
 {
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     if ((t->ctx & ARMV8M_CTX_LIMIT) != 0u && writes_sp(d)) {
         return false; /* the interpreter knows the limit */
     }
@@ -1983,7 +1983,7 @@ static bool lower_native(T *t, const I *d)
     case ARMV7M_OP_POP:
         return lower_multi(t, d);
 
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     case ARMV7M_OP_LDA:
     case ARMV7M_OP_LDAB:
     case ARMV7M_OP_LDAH:

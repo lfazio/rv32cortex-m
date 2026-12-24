@@ -93,7 +93,7 @@ BOARDS = {
     # its DTCM: 128 KiB, and nothing after it. The harness is an M33's
     # code: GCC makes an M55's loops with DLS and LE, which are under test
     # and which a case leaves FPSCR.LTPSIZE unfit for.
-    "n6": Board("cortex-m33", "armv8m", 0x20000,
+    "n6": Board("cortex-m33", "armv81m", 0x20000,
                 ["n6_start.S", "n6_con.c"], "n6.ld", "n6_emu.ld",
                 ["-fdata-sections", "-DDIFF_LTPSIZE", "-DDIFF_MPU"],
                 "cortex-m55"),
@@ -101,7 +101,8 @@ BOARDS = {
 BOARD = BOARDS["f746"]
 
 FIELDS = (["r%d" % i for i in range(13)] + ["apsr", "mem"] +
-          ["s%d" % i for i in range(32)] + ["fpscr", "cfsr", "fault-pc"])
+          ["s%d" % i for i in range(32)] + ["fpscr", "cfsr", "fault-pc"] +
+          ["vpr", "lr", "eci"])
 
 
 # --define: macros for both builds, the emulator's and the board's.
@@ -582,10 +583,13 @@ def main():
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--no-board", action="store_true")
-    ap.add_argument("--suite", choices=["cases", "sys", "raw"],
+    ap.add_argument("--suite", choices=["cases", "sys", "raw", "mve"],
                     default="cases",
                     help="raw: encodings rather than instructions, see "
                          "rawgen.py")
+    ap.add_argument("--mve", default="",
+                    help="--suite mve: arguments for mvegen.py, such as "
+                         "'--ops VLDRG,VSTRG' or --odd")
     ap.add_argument("--from", dest="src", action="append", default=[],
                     help="raw: an ELF whose instructions are mutated")
     ap.add_argument("--enc", default="",
@@ -681,8 +685,8 @@ def main():
         gen = [sys.executable, os.path.join(HERE, "rawgen.py"), "--seed",
                a.seed, "--count", str(a.count), "--out", a.out, "--dis",
                os.path.join(os.path.dirname(a.emu), "armv7m-dis")]
-        if BOARD.frontend == "armv8m":
-            gen.append("--v8")
+        if BOARD.frontend != "armv7m":
+            gen.append("--v81" if BOARD.frontend == "armv81m" else "--v8")
         for src in a.src:
             gen += ["--from", src]
         if a.enc_file:
@@ -705,6 +709,11 @@ def main():
             sys.exit(0 if resume_raw(a, gen, extra) else 1)
         sh(gen)
         a.suite = "cases"   # the same harness; only the cases differ
+    elif a.suite == "mve":
+        gen = [sys.executable, os.path.join(HERE, "mvegen.py"), "--seed",
+               a.seed, "--count", str(a.count), "--out", a.out] + a.mve.split()
+        sh(gen)
+        a.suite = "cases"
     build(a.out, "emu", a.suite)
     if a.self_check:
         sys.exit(0 if self_check(a.out, a.emu) else 1)

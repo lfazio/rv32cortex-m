@@ -117,12 +117,19 @@ void armv7m_reset_state(armv7m_cpu_t *c)
     c->reset_by = NULL;
     c->fault_pc = 0u;
     c->fault_insn = 0u;
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     c->msplim = 0u;
     c->psplim = 0u;
     memset(c->mpu_mair, 0, sizeof(c->mpu_mair));
     if (armv7m_is_v8(c)) {
         c->r[ARMV7M_LR] = 0xFFFFFFFFu; /* "an illegal exception return" */
+    }
+#endif
+#if EMU_GUEST_ARCH_ARMV81M
+    c->vpr = 0u;
+    if (armv7m_is_v81(c)) { /* LTPSIZE 4: no tail predication */
+        c->fpscr = 0x00040000u;
+        c->fpdscr = 0x00040000u;
     }
 #endif
 }
@@ -346,7 +353,7 @@ uint32_t armv7m_rettobase(const armv7m_cpu_t *c)
 static bool mpu_permits(const armv7m_cpu_t *c, uint32_t addr, bool priv,
                         uint32_t acc)
 {
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     if (armv7m_is_v8(c)) {
         return armv8m_mpu_permits(c, addr, priv, acc);
     }
@@ -606,7 +613,7 @@ static bool push_word(armv7m_cpu_t *c, uint32_t addr, uint32_t v, bool priv)
  */
 EMU_NOINLINE armv7m_exc_t armv7m_fp_lazy_save(armv7m_cpu_t *c)
 {
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     if (armv7m_is_v8(c)) {
         return armv8m_fp_lazy_save(c);
     }
@@ -766,7 +773,7 @@ static bool exception_taken(armv7m_cpu_t *c, uint32_t exc)
     c->xpsr = armv7m_it_put(c->xpsr, 0u);
     c->control &= ~(ARMV7M_CONTROL_FPCA | ARMV7M_CONTROL_SPSEL);
     sp_load(c);
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     if (armv7m_is_v8(c)) {
         /* What the frame holds is cleared, a tail-chain's too: the M33's
          * Security Extension at work, and UNKNOWN on a core without one
@@ -812,7 +819,7 @@ A7_SHARED bool vector_to(armv7m_cpu_t *c, uint32_t exc, uint32_t pc)
 
 bool armv7m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
 {
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     if (armv7m_is_v8(c)) {
         return armv8m_take(c, exc, return_pc);
     }
@@ -876,7 +883,7 @@ void armv7m_raise(armv7m_cpu_t *c, armv7m_exc_t x, uint32_t pc)
         c->cfsr |= UFSR_DIVBYZERO;
         exc = ARMV7M_EXC_USAGEFAULT;
         break;
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     case ARMV7M_X_STKOF:
         c->cfsr |= UFSR_STKOF;
         exc = ARMV7M_EXC_USAGEFAULT;
@@ -1060,7 +1067,7 @@ armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
         }
         return armv7m_mem_fetch16_checked(c, excret, &hw);
     }
-#if EMU_GUEST_ARCH_ARMV8M
+#if ARMV8M_ANY
     if (armv7m_is_v8(c)) {
         return armv8m_exc_return(c, excret);
     }
