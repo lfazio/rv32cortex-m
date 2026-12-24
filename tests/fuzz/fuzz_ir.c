@@ -1148,8 +1148,20 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         const uint16_t a = val(in), b = val(in), c = val(in);
         const uint16_t m = E(EMU_IR_MUL, 0u, a, b, 0u, 0u);
 
-        d = (byte(in) & 1u) ? E(EMU_IR_SUB, 0u, c, m, 0u, 0u)
-                            : E(EMU_IR_ADD, 0u, m, c, 0u, 0u);
+        const uint8_t form = byte(in);
+
+        /*
+         * a*b - c is no host's accumulate and must stay two operations:
+         * drawn by the top bits, so that the regressions build what they
+         * did.
+         */
+        if ((form & 1u) != 0u) {
+            d = E(EMU_IR_SUB, 0u, c, m, 0u, 0u);
+        } else if (form >= 0xC0u) {
+            d = E(EMU_IR_SUB, 0u, m, c, 0u, 0u);
+        } else {
+            d = E(EMU_IR_ADD, 0u, m, c, 0u, 0u);
+        }
         break;
     }
     case 16: /* the pc, as a value */
