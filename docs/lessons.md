@@ -6466,3 +6466,50 @@ mistakes get made rather than what the mistakes were:
   the user, it took an hour, and the first thing it said was that 13 of RV32
   CoreMark's 25 loops, and 24 of the 68000's 33, are refused for an exit
   before their back edge.
+
+## 2026-12-24: Gods at half the cost, and the picture that was the RAM
+
+*Gods* being played went from 81 host instructions an instruction to 42
+under the JIT, in five commits (`c005a38` to `808e8eb`).
+
+- **The window was the host's framebuffer.** A 68000 block reaches one
+  region by itself, "the largest RAM there is". On the host runner that was
+  the picture, 3 MB at `0x30000000`, where 24 bits of address do not reach;
+  the guest's RAM is 1 MB. Every load and store of a bare-board guest had
+  been a call since the translator was written. All the tests passed: a call
+  is right, and that is what makes it invisible. It was found by taking a
+  documentation table again instead of copying it: `crypto` and CoreMark
+  were 6-7% *slower* after a branch that made the game twice as fast.
+  Corrected, crypto is 66.0 M host instructions for 194.7 M, CoreMark 35.8
+  for 58.1. Two things would have shown it on the first day: a counter of
+  the plain memory a block did not reach (the report has one now), and the
+  ratio, 2.6 for crypto where RV32, PowerPC and ARMv7-M have 8.3, 9.2 and 11.
+- **The wrong cause, fixed and tested.** The counts by page said that the
+  slow accesses were all to `8ff000`, the last page of the RAM, and the
+  table of pages does refuse the last page of a region. So the probe was
+  rewritten to need no promise about the page after, with a test of every
+  offset at a page's end, all of it correct -- and crypto went from 208 M to
+  232 M. The program does not use the table at all. One breakpoint in the
+  slow path, printing the core's state and the regions, took a minute and
+  had the answer. Look at the state where the thing goes
+  wrong before writing the fix for a reason that would explain it. The
+  rewrite cost *Gods* 0.5% and is not kept.
+- **A contract that only a chained program tests.** The exit stub takes the
+  pc in `eax`. Nothing said so, and a lowering that stored the pc from the
+  register it was in left another value there. Unit tests, SingleStepTests
+  and fuzz-ir run a block and leave it; the stub's lookup is only used where
+  one block follows another. A game's picture showed it.
+- **The cause written in the list was not the cause.** `TODO.md` and the
+  68000's page had *Gods* slow for its ten thousand interrupts a second,
+  "with one MOVEP and an RTE in each", both stepped by the interpreter. The
+  profile gave the interpreter 48,000 instructions of 40 million, under 1%.
+  The time was in the flags, in the slow paths standing in the way, in a
+  loop that waits and in the picture. The list also said that `--warp` draws
+  every frame; it draws one in eight.
+- **A loop that waits has a test by time.** Making its turns at once is only
+  right if it stops where the turns one by one would have: fourteen loops
+  are held to the interpreter at every deadline, and the machine, asked for
+  its events at its deadlines, to one asked at every cycle.
+- **`perf` can be throttled and not say it.** At one sample in 100,003
+  instructions the kernel dropped a third of them; the shares were still
+  usable and the total was not. The totals are counted, not sampled.

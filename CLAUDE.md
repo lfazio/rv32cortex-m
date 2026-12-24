@@ -508,6 +508,14 @@ Each has cost more than one session, and every one recurred.
   every run -- ZXB, MULH, ZXH, a far jump, and in CC-RH's loops LOOP --
   and lowering them halved its cycles on the F746; a benchmark whose
   RAM control is slow is measuring that, not the thing under test.
+- **A slow path that is right is invisible**: the 68000's window was "the
+  largest RAM there is", on a host its picture, and every access of a bare
+  guest was a call, with every test green: crypto 194.7 M host instructions
+  for 66.0. Count what a fast path did not take (`memory by a call`), take
+  a table again instead of copying it, and look at the state where it goes
+  wrong before fixing what would explain it: the last page's probe was
+  rewritten, tested and 11% slower. The cause a TODO names is a hypothesis
+  too: *Gods*'s MOVEP and RTE were 48,000 instructions of 40 M.
 - **Break `interp` down before acting on it.** Count single
   instructions to ask which one, and pairs only to ask what follows what
   (under a JIT the interpreted ones arrive alone); run the count under
@@ -921,6 +929,10 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
 - **ARM orders FP flags opposite to RISC-V** (`RBIT`, `LSR #27`); set
   FPSCR.DN, clear FZ; float-to-int differs only on NaN (`VCVTR`, then
   fix with `VCMP` and `IT VS`).
+- **What a stub is handed is part of its contract, and only a chained
+  program tests it**: the x86-64 exit stub takes the pc in `eax`; a block
+  that stored it from elsewhere passed the unit tests, 317,500 cases and
+  fuzz-ir, and *Gods* went wrong.
 - **A block that sets a mode states it**: MXCSR is a constant, not the
   caller's masked.
 - **System V wants rsp 16-aligned at a call**, and `jalr ra, ra` computes
