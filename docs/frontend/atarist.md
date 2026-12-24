@@ -22,7 +22,7 @@ cmake -B build/play -DCMAKE_BUILD_TYPE=Release -DEMU_SDL=ON
 cmake --build build/play --target emu-host
 
 build/play/emu-host --frontend atari-st --ram 1048576 \
-  --floppy disk1.st --floppy disk2.st \
+  --floppy games/ishar \
   build/emutos/emutos-256k-1.4/etos256uk.img
 ```
 
@@ -30,6 +30,7 @@ build/play/emu-host --frontend atari-st --ram 1048576 \
 |---|---|
 | `--ram N` | bytes; the largest size a machine was sold with that fits: 128, 256 or 512 KB, 1, 2, 2.5 or 4 MB |
 | `--floppy FILE` | drive A's disk, a `.ST` or a `.STX`. Given again, a disk to change it for |
+| `--floppy DIR` | every `.ST` and `.STX` in a directory, in the order of their names as a person counts ("Disk 2" before "Disk 10"); the first is in the drive. The list is printed as it starts |
 | `--floppy-b FILE` | drive B's |
 | `--floppy-ro` | no disk is written |
 | `--machine LIST` | `model=st` or `ste`, `monitor=colour` or `mono`, `joystick` |

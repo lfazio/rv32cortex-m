@@ -13,11 +13,14 @@
 #include "emu/emu_dev.h"
 #include "emu/emu_virtio.h"
 
+#include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -33,7 +36,13 @@ static const emu_args_t *g_args;
 /* Disks                                                               */
 /* ------------------------------------------------------------------ */
 
-static emu_media_t g_disk[EMU_ARGS_DISKS];
+/* What drive A can be given, in turn: a directory may have more than there
+ * are options for. */
+#define DISKS 32u
+
+static emu_media_t g_disk[DISKS];
+static char *g_name[DISKS];
+static unsigned g_disks;
 static unsigned g_in; /* the one in the drive */
 static bool g_change;
 
@@ -84,19 +93,107 @@ static bool map_disk(const char *path, bool read_only, emu_media_t *m)
     return true;
 }
 
+static void say_disk(unsigned i)
+{
+    const char *const name = strrchr(g_name[i], '/');
+
+    emu_console_printf("emu: drive A: disk %u of %u, ", i + 1u, g_disks);
+    emu_console_puts((name != NULL) ? name + 1 : g_name[i]);
+    emu_console_puts("\n");
+}
+
 static void change_disk(int by)
 {
-    const char *name;
-
-    if (g_args == NULL || g_args->floppies < 2u) {
+    if (g_args == NULL || g_disks < 2u) {
         return;
     }
-    g_in = (g_in + g_args->floppies + (unsigned)by) % g_args->floppies;
+    g_in = (g_in + g_disks + (unsigned)by) % g_disks;
     g_change = true;
-    name = strrchr(g_args->floppy[g_in], '/');
-    emu_console_puts("emu: drive A: ");
-    emu_console_puts((name != NULL) ? name + 1 : g_args->floppy[g_in]);
-    emu_console_puts("\n");
+    say_disk(g_in);
+}
+
+static bool add_disk(const char *path, bool read_only)
+{
+    if (g_disks == DISKS) {
+        fprintf(stderr, "emu: %u disks are the most; %s is one more\n", DISKS,
+                path);
+        return false;
+    }
+    if (!map_disk(path, read_only, &g_disk[g_disks])) {
+        return false;
+    }
+    g_name[g_disks] = strdup(path);
+    return g_name[g_disks] != NULL && ++g_disks != 0u;
+}
+
+/* As a person counts: "Disk 2" is before "Disk 10", whatever the case. */
+static int by_number(const struct dirent **a, const struct dirent **b)
+{
+    const unsigned char *p = (const unsigned char *)(*a)->d_name;
+    const unsigned char *q = (const unsigned char *)(*b)->d_name;
+
+    while (*p != 0u && *q != 0u) {
+        if (isdigit(*p) && isdigit(*q)) {
+            char *pe;
+            char *qe;
+            const unsigned long long x = strtoull((const char *)p, &pe, 10);
+            const unsigned long long y = strtoull((const char *)q, &qe, 10);
+
+            if (x != y) {
+                return (x < y) ? -1 : 1;
+            }
+            p = (const unsigned char *)pe;
+            q = (const unsigned char *)qe;
+        } else if (tolower(*p) != tolower(*q)) {
+            return tolower(*p) - tolower(*q);
+        } else {
+            p++;
+            q++;
+        }
+    }
+    return (*p != *q) ? (int)*p - (int)*q
+                      : strcmp((*a)->d_name, (*b)->d_name);
+}
+
+static int is_disk(const struct dirent *d)
+{
+    const char *const dot = strrchr(d->d_name, '.');
+
+    return d->d_name[0] != '.' && dot != NULL &&
+           (strcasecmp(dot, ".st") == 0 || strcasecmp(dot, ".stx") == 0);
+}
+
+/* A disk, or a directory: every disk in it, in the order of their names. */
+static bool add_disks(const char *path, bool read_only)
+{
+    struct dirent **list = NULL;
+    struct stat st;
+    bool ok = true;
+    int n;
+
+    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        return add_disk(path, read_only);
+    }
+    n = scandir(path, &list, is_disk, by_number);
+    if (n <= 0) {
+        fprintf(stderr, "emu: no .st or .stx in %s\n", path);
+        free(list);
+        return false;
+    }
+    for (int i = 0; i < n; i++) {
+        const size_t len = strlen(path) + strlen(list[i]->d_name) + 2u;
+        char *const file = ok ? malloc(len) : NULL;
+
+        ok = file != NULL;
+        if (ok) {
+            (void)snprintf(file, len, "%s/%s", path, list[i]->d_name);
+            ok = add_disk(file, read_only);
+        }
+        free(file);
+        free(list[i]);
+    }
+    free(list);
+    return ok;
 }
 
 /* ------------------------------------------------------------------ */
@@ -386,9 +483,12 @@ bool host_machine_io(const emu_args_t *args, emu_machine_io_t *io)
     struct tm tm;
 
     for (unsigned i = 0u; i < args->floppies; i++) {
-        if (!map_disk(args->floppy[i], args->floppy_ro, &g_disk[i])) {
+        if (!add_disks(args->floppy[i], args->floppy_ro)) {
             return false;
         }
+    }
+    for (unsigned i = 0u; g_disks > 1u && i < g_disks; i++) {
+        say_disk(i);
     }
     io->floppy[0] = g_disk[0];
     if (args->floppy_b != NULL &&
