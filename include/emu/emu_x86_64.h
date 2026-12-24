@@ -337,6 +337,14 @@ void x86_cmp_imm32(int reg, uint32_t imm);
 
 void x86_count_one(void);
 
+/*
+ * Whether x86-64 says it lowers EMU_IR_MAC. It can, and gains nothing by
+ * it, so it says no -- and what the host declines no host test sees:
+ * pass_mac ran on the boards alone until 2026-12-24. fuzz-ir and the unit
+ * tests set this.
+ */
+extern bool emu_ir_x86_mac;
+
 #ifdef __cplusplus
 }
 #endif

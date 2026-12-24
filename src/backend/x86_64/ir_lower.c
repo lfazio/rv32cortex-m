@@ -420,6 +420,32 @@ static int src_reg(uint16_t n)
 }
 
 /*
+ * dst = a * b. The operand T0 still holds goes first, as only the first
+ * can come from there: a value read once by the instruction after it has
+ * no register, and second it was stored in its slot and loaded again --
+ * the sample a multiply has just loaded.
+ */
+static void mul_operands(int dst, uint16_t a, uint16_t b)
+{
+    if (g_t0_first && b != EMU_IR_NO_TEMP && b == g_t0_avail) {
+        const uint16_t t = a;
+
+        a = b;
+        b = t;
+    }
+    ld_operand(dst, a);
+
+    const int p = phys(b);
+
+    if (p >= 0) {
+        x86_imul_rr(dst, p);
+    } else {
+        ld_operand(T1, b);
+        x86_imul_rr(dst, T1);
+    }
+}
+
+/*
  * dst <op>= b, from wherever b is: an immediate, its register, its slot.
  * `ext` is the operation's number in the immediate group. CMP sets the
  * flags and leaves dst.
@@ -2013,6 +2039,8 @@ static bool can_popcnt(void)
     return has != 0;
 }
 
+bool emu_ir_x86_mac; /* emu_x86_64.h */
+
 bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
 {
     switch (op) {
@@ -2157,13 +2185,13 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
         return false;
 
     /*
-     * An IMUL and an ADD: no instruction of its own here, but the product
-     * never leaves its register, where a MUL and an ADD store it and load
-     * it back. And what this backend declines no host test sees: until
-     * 2026-12-24 it did, and pass_mac was the F746's alone.
+     * An IMUL and an ADD, which is what the MUL and the ADD were, with
+     * the multiply's operands kept until the add: lowered, and offered
+     * only to the tests. Offered to every block, G4MH CoreMark took 1.1%
+     * more host instructions and nothing took fewer.
      */
     case EMU_IR_MAC:
-        return true;
+        return emu_ir_x86_mac;
 
     case EMU_IR_FCVT_FROM_I:
         return (aux & EMU_IR_F_UNSIGNED) == 0u &&
@@ -4887,14 +4915,36 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         st_slot(T0, in->dst);
         break;
 
-    case EMU_IR_MAC:
-        ld_operand(T0, in->a);
-        ld_operand(T1, in->b);
-        x86_imul_rr(T0, T1);
-        ld_operand(T1, in->c);
-        x86_alu_rr((in->aux & EMU_IR_MAC_SUB) != 0u ? X86_SUB : X86_ADD, T1, T0);
-        st_slot(T1, in->dst);
+    /*
+     * The two-operand imul, in the destination as ADD is: b and c are read
+     * here, so neither can have had its register given to it. The
+     * subtraction is c less the product, so there it is c that goes in the
+     * destination, and the product in T0.
+     */
+    case EMU_IR_MUL: {
+        const int rd = dst_reg(in->dst);
+
+        mul_operands(rd, in->a, in->b);
+        st_slot(rd, in->dst);
         break;
+    }
+
+    case EMU_IR_MAC: {
+        const bool sub = (in->aux & EMU_IR_MAC_SUB) != 0u;
+        int rd = dst_reg(in->dst);
+
+        if (!sub) {
+            mul_operands(rd, in->a, in->b);
+            alu_operand(X86_ADD, X86_X_ADD, rd, in->c);
+        } else {
+            mul_operands(T0, in->a, in->b);
+            rd = (rd == T0) ? T1 : rd;
+            ld_operand(rd, in->c);
+            x86_alu_rr(X86_SUB, rd, T0);
+        }
+        st_slot(rd, in->dst);
+        break;
+    }
 
     case EMU_IR_QADD:
     case EMU_IR_QSUB:
@@ -4918,18 +4968,12 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         st_slot(T0, in->dst);
         break;
 
-    case EMU_IR_MUL:
     case EMU_IR_MULHS:
     case EMU_IR_MULHU: {
         /*
          * The one-operand form: it multiplies eax by the operand and
-         * writes the full 64-bit product to edx:eax, which is what the
-         * high-half opcodes need. The two-operand imul gives only the
-         * low half.
-         *
-         * Signedness matters only for the high half -- the low 32 bits
-         * of a product are the same either way -- so MUL uses the signed
-         * form and takes eax.
+         * writes the full 64-bit product to edx:eax. The two-operand imul
+         * gives only the low half, which is MUL's.
          */
         ld_operand(T0, in->a);
         ld_operand(T1, in->b);
@@ -4937,9 +4981,7 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         emu_jit_emit8((uint8_t)((in->op == (uint8_t)EMU_IR_MULHU)
                                     ? 0xE1u /* mul  ecx */
                                     : 0xE9u)); /* imul ecx */
-        if (in->op != (uint8_t)EMU_IR_MUL) {
-            x86_mov_rr(T0, T2); /* the high half */
-        }
+        x86_mov_rr(T0, T2); /* the high half */
         st_slot(T0, in->dst);
         break;
     }

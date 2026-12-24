@@ -60,10 +60,10 @@ rv-bench-jit|--jit bench.bin
 rv-isatest-jit|--jit isatest.bin
 rv-etrace-interp|etrace-long.bin
 rv-etrace-jit|--jit etrace-long.bin
-a7-dhry-interp|--frontend armv7m armv7m-dhrystone.bin
-a7-dhry-jit|--frontend armv7m --jit armv7m-dhrystone.bin
-a7-cm-interp|--frontend armv7m armv7m-coremark.bin
-a7-cm-jit|--frontend armv7m --jit armv7m-coremark.bin
+a7-dhry-interp|armv7m-dhrystone.elf
+a7-dhry-jit|--jit armv7m-dhrystone.elf
+a7-cm-interp|armv7m-coremark.elf
+a7-cm-jit|--jit armv7m-coremark.elf
 ppc-dhry-jit|--jit ppc-dhrystone.elf
 ppc-cm-interp|ppc-coremark.elf
 ppc-cm-jit|--jit ppc-coremark.elf
@@ -146,6 +146,13 @@ echo "$ROWS" | while IFS='|' read -r label args; do
     n=$(total "$OUT/$label.new" "$NEW" $opts "$G/$img")
     ro=$(grep -a -m1 '^  retired' "$OUT/$label.old.log" | awk '{print $2}')
     rn=$(grep -a -m1 '^  retired' "$OUT/$label.new.log" | awk '{print $2}')
+    # Both sides stopping at one fault agree on everything below: two rows
+    # timed the same lockup, their images linked for an older memory map.
+    st=$(grep -a -h -m1 '^emu: core [0-9]* stopped' "$OUT/$label.old.log" "$OUT/$label.new.log" | head -1)
+    if [ -n "$st" ]; then
+        printf '%-18s (not measured: %s)\n' "$label" "$st"
+        continue
+    fi
     awk -v l="$label" -v o="$o" -v n="$n" \
         -v go="$(guestout "$OUT/$label.old.log")" -v gn="$(guestout "$OUT/$label.new.log")" \
         -v ro="$ro" -v rn="$rn" 'BEGIN {

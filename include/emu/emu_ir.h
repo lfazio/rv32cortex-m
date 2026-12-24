@@ -680,7 +680,7 @@ typedef enum emu_ir_op {
      * rounding question here, unlike EMU_IR_FMA -- integer arithmetic
      * wraps identically whether it is fused or not -- so this is purely
      * an instruction-count saving, and a host without a multiply-
-     * accumulate may decline it.
+     * accumulate declines it (emu_ir_x86_mac).
      *
      * **The frontend does not emit this; pass_mac creates it.** RISC-V
      * has no multiply-accumulate instruction, so the pattern only exists

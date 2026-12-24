@@ -4602,7 +4602,7 @@ static void test_lower_bit_ops(void)
 
 /*
  * A multiply and the one add or subtract that reads it become a MAC
- * (pass_mac), on this host since 2026-12-24 and not on the board alone.
+ * (pass_mac), here when a test asks the host for it (emu_ir_x86_mac).
  * MLS is c - a * b, so `a * b - c` is not one and stays two, as does a
  * product read twice; each value is one the wrong sign, the wrong order
  * or a lost carry out of the low half would change.
@@ -4630,7 +4630,11 @@ static void test_lower_mac(void)
     cpu.r[2] = b;
     cpu.r[3] = c;
 
-    if (!lower_and_run(&cpu)) {
+    emu_ir_x86_mac = true;
+    const bool ran = lower_and_run(&cpu);
+
+    emu_ir_x86_mac = false;
+    if (!ran) {
         CHECK(false);
         return;
     }

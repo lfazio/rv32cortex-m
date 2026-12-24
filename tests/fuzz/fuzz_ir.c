@@ -44,6 +44,9 @@
 #include "emu/emu_dtlb.h"
 #include "emu/emu_ir.h"
 #include "emu/emu_jit.h"
+#if !defined(EMU_IR_BOARD)
+#include "emu/emu_x86_64.h" /* emu_ir_x86_mac */
+#endif
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -2343,6 +2346,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         g_show = 0; /* the replay prints the differences it finds */
 #else
         g_show = getenv("FUZZ_SHOW") != NULL;
+        emu_ir_x86_mac = true; /* or pass_mac is asked by the board alone */
         if (getenv("FUZZ_STATS") != NULL) {
             atexit(print_stats);
         }
