@@ -1,8 +1,8 @@
 # The Atari ST
 
 A frontend of its own, `atari-st`, on the [68000](m68k.md): the machine of
-1985 with its chips, a blitter if it is asked for, and an STE's palette,
-scrolling, sampled sound and controller ports. It boots EmuTOS and Atari's own TOS to
+1985 with its chips, drawn as the beam goes, a blitter if it is asked for,
+and an STE's palette, scrolling, sampled sound and controller ports. It boots EmuTOS and Atari's own TOS to
 their desktops, runs programs from disks, and plays the games below. What
 is missing is in [TODO.md](../TODO.md#m68k).
 
@@ -47,7 +47,7 @@ build/play/emu-host --frontend atari-st --ram 1048576 \
 | `--floppy DIR` | every one of those in a directory, in the order of their names as a person counts ("Disk 2" before "Disk 10"); the first is in the drive. The list is printed as it starts |
 | `--floppy-b FILE` | drive B's |
 | `--floppy-ro` | no disk is written |
-| `--machine LIST` | `model=st` or `ste`, `monitor=colour` or `mono`, `blitter` for an ST with one (an STE always has it), `joystick`, and `pad`, a controller in an STE's first port |
+| `--machine LIST` | `model=st` or `ste`, `monitor=colour` or `mono`, `blitter` for an ST with one (an STE always has it), `joystick`, `pad`, a controller in an STE's first port, and `borders`, a colour monitor's picture with what is round it, 416 pixels by 276 lines: for what draws there |
 | `--jit` | [the 68000's translator](m68k.md#the-translator): the same machine to the clock period, for half the host's work |
 | `--warp` | as fast as it goes, without the window's keys or its sound |
 | `--keys LIST`, `--fb-dump`, `--audio-dump FILE.wav` | for a run with nobody at it: what is typed and when, the last picture, the sound |
@@ -85,13 +85,22 @@ decides what they type.
 - **Time** is the processor's count of clock periods, rounded up to four
   an instruction for the memory shared with the display. The next event of
   any chip is a deadline the processor runs up to, interpreted or
-  translated. STOP goes straight to it.
+  translated. STOP goes straight to it. An interrupt no chip has a vector
+  for, as the picture's two, waits for the 6800's clock, a tenth of the
+  processor's: 0 to 8 periods more, by the moment.
 - **MMU and GLUE**: the two banks as they are configured, which is how a
   ROM finds how much there is; bus errors where nothing answers; the
   supervisor's first 2 KB; interrupts at levels 2, 4 and 6.
-- **Video**: the three modes at 50, 60 and 71 Hz, drawn a line at a time
-  with the palette as it is at the line's end. A program that opens the
-  lower border has its extra lines counted and not shown.
+- **Video**: the three modes at 50, 60 and 71 Hz. GLUE looks at the rate at
+  a few places in a line, and what it sees there starts the picture, ends
+  it, ends the line or gives the next one a picture: a program that changes
+  the rate over one of them opens that border, or makes a line of any of the
+  published lengths, 0 to 230 bytes. A colour changes from the pixel the
+  beam is at when the instruction's own bus cycle writes it, whether that is
+  the second word of a `movem` or the blitter's. The borders are drawn if
+  `borders` is asked for; without it they are there, and not shown. That
+  the beam is followed costs the host 0.3% more while *Gods* is played and
+  3.3% while it loads.
 - **MC68901**: [the frontend's](m68k.md#the-mc68901), its timer B counting
   lines.
 - **Keyboard**: the protocol of its 6301, not the 6301: keys, the mouse in
@@ -108,7 +117,8 @@ decides what they type.
   processor for as long, or all of them at once with HOG. The clock moves
   by what the accesses take, so what falls due meanwhile comes in between.
   It reaches what the processor's supervisor does, the ROM and the chips'
-  registers too. The cycles the bus takes to change hands are not counted.
+  registers too. The bus takes four periods to change hands when it starts;
+  what it takes between two turns is not counted.
   TOS 1.02 and later draw with it once "Blitter" is ticked in the desktop's
   Options menu; the report counts the words.
 - **RS-232** is the console: what a program prints on `AUX:` appears there.
@@ -130,8 +140,18 @@ On an STE also:
 - **The controller ports** at `FF9200`: one pad, in the first, without its
   keypad; the paddles' and the light pen's registers read as nothing.
 
-**Not there**: a colour changed inside a line, the left, right
-and upper borders, and wait states inside an instruction.
+**Not there**:
+
+- Wait states inside an instruction: it is rounded up as a whole, and its
+  bus cycles are where that leaves them.
+- A shifter thrown off its count. After a line that is no multiple of eight
+  bytes long, or a change of resolution inside the picture, a real one shows
+  the planes shifted until a program puts it right; here each line starts
+  afresh. A program that takes the trouble gets the same picture on both.
+- A store to a line's own words between the beam and the picture's end is
+  seen until something writes a colour: the words are taken then, or at
+  the end.
+- An STE that scrolls starts its fetches sixteen pixels early.
 
 ## Games
 
@@ -194,6 +214,25 @@ Two things games showed that no test had asked:
   TOS 2.06 finds an STE's memory, at five sizes, sets the LMC1992 up and
   waits for the Microwire as it does on one. No game that plays a sampled
   sound has been run here.
+- **Colours and borders by the pixel, against what runs on the machines.**
+  [Zerkman's MPP viewer](https://codeberg.org/zerkman/mpp) shows pictures of
+  48 to 56 colours a line by four routines that count cycles, one by the
+  blitter and one with all four borders open, and its converter says which
+  pixel each of their writes is for. `tests/m68k-check/mpp.py` runs all four
+  on a picture of noise, on an ST and an STE and on both backends: of
+  1,227,264 pixels, none differs from the converter's (ctest
+  `atari-st-colours-in-line`, skipped until `scripts/fetch-mpp.sh` has
+  fetched it). That holds the interrupts, each instruction's time, the
+  blitter's, the fetches and the shifter together, and is the nearest thing
+  to a real ST that has been asked here.
+- GLUE by the cycle: a model of a dozen lines, one cycle a step, written from
+  Alien's pseudo-code, beside the machine through 120 runs of three frames
+  with the rate written at random; the ten line lengths of the same articles;
+  and what the machine says will happen next, asked 8,000 times after a few
+  such writes, against what does. Of 71 mutants of the picture, the
+  blitter's bus and the 6800's clock, five are not noticed: three change
+  nothing, one only looks sooner, and one needs a frame's first line to go
+  by with nobody asking what its second is.
 - `scripts/mutate-file.py` on the two largest chips. Of 245 mutants of the
   sound, 47 survive, 32 of them one unit in the table of levels; of 962 of
   the disk controller, 108, read as lines that change nothing or a time by
@@ -206,10 +245,14 @@ Two things games showed that no test had asked:
   times against the system's clock; the file it leaves is then read from the
   disk image (ctest `atari-st-emutos-*`, skipped without the ROM).
 - **No ST has been asked, nor another emulator.** The processor has been
-  held to a model of its microcode ([m68k.md](m68k.md#what-holds-it)); the
-  machine around it has not been held to anything.
+  held to a model of its microcode ([m68k.md](m68k.md#what-holds-it)), and
+  the picture to a program timed on the machines; the other chips have not
+  been held to anything.
 
-The sources, none of them code: Motorola's and Yamaha's data sheets, the
-WD1772's, Atari's keyboard protocol, for `.STX`, whose author published no
+The sources: Motorola's and Yamaha's data sheets, the WD1772's, Atari's
+keyboard protocol, for the borders Alien's "Overscan Techniques"
+([where the places are](https://alive.atari.org/alive9/ovrscn1.php), and
+[what the shifter makes of them](https://alive.atari.org/alive11/oscan2a.php)),
+for `.STX`, whose author published no
 description, J. Louis-Guerin's and P. Putnik's, and for `.MSA`, whose author
 published none either, Damien Burke's of 1997.

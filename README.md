@@ -87,6 +87,7 @@ the tool is missing.
 | 68000 guests | `gcc-m68k-linux-gnu`, or `scripts/fetch-m68k-tools.sh` |
 | the Atari ST's ROM | `scripts/fetch-emutos.sh`, which wants `curl` and `unzip` |
 | the 68000's single-step tests | `scripts/fetch-m68000-tests.sh`, which wants `curl`; 132 MB, unpacked |
+| the Atari ST's colours by the pixel | `scripts/fetch-mpp.sh`, which wants `curl`, and the 68000's assembler |
 | flashing a Nucleo board | `probe-rs` (`cargo install probe-rs-tools`); the N6 also needs STM32CubeIDE |
 | DOOM's host stage | `gcc-multilib` (it runs `gcc -m32`) |
 | a window for DOOM, Quake and the Atari ST | `libsdl3-dev`; without it a run has no window, and `--fb-dump` writes the last frame |

@@ -142,6 +142,9 @@ tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7
 tests/m68k-check/sst.py BUILD/m68k-sst --jit  # the 68000 against 317,500
                                 # cases of a microcode model, both backends;
                                 # scripts/fetch-m68000-tests.sh first
+tests/m68k-check/mpp.py EMU --as M68K-AS --jit  # the Atari ST's picture by
+                                # the pixel, against routines timed on the
+                                # machines; scripts/fetch-mpp.sh first
 ```
 
 **Run both RISC-V suites.** They cover different things: a regression
@@ -353,6 +356,11 @@ Each has cost more than one session, and every one recurred.
   through the admission in front of it: Helium's byte clips, "lowered"
   since faf9079, never ran -- `emu_ir_can_lower` answers per operation,
   not per rounding mode, and no path had the byte clip at all four.
+- **An answer about the future is asked directly**: `st_video_due`, held by
+  its effect over 160 set-ups, let five mutants live; asked at 8,000 random
+  moments against stepping to what comes, it was wrong three ways, late in
+  two. Late is a defect; early is allowed only where the answer may still
+  change (`test_due`).
 - **A target that says no is tested by nobody**: Thumb-2's `VMINNM` was
   gated on a macro GCC defines for no M-profile core, so both boards
   declined it and 31,266 inputs, two guests and Spike's lines agreed --
@@ -1334,7 +1342,10 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
 - **No GPL emulator, even as a reference.** The references are the real
   boards, Sail, Spike (BSD-3, built by `scripts/fetch-spike.sh`), and for
   the 68000 SingleStepTests' cases (MIT, `scripts/fetch-m68000-tests.sh`):
-  a model of the microcode and not a processor, so say which.
+  a model of the microcode and not a processor, so say which. A program
+  timed on the machine is one too, and outranks a rule: MPP's overscan
+  routine refused by 18,304 pixels a line the articles, the model and the
+  tests had all agreed to remove (`mpp.py`).
 - **The oracle is a reading too**: the interpreter was the wrong side
   eight times of eighteen; ask Sail and Spike or the board rather than reason
   which to fix. Where no suite exists, write a probe

@@ -215,15 +215,16 @@ static bool ensure_window(const emu_fb_frame_t *f)
             disable("SDL_CreateWindowAndRenderer");
             return false;
         }
-        /*
-         * Let SDL letterbox a resized window rather than doing the
-         * arithmetic here. A guest's 320x200 is not the shape of any
-         * modern screen, and stretching it to fit is the wrong answer.
-         */
-        SDL_SetRenderLogicalPresentation(g_disp.renderer, (int)f->width,
-                                         (int)f->height,
-                                         SDL_LOGICAL_PRESENTATION_LETTERBOX);
     }
+    /*
+     * Let SDL letterbox a resized window rather than doing the
+     * arithmetic here. A guest's 320x200 is not the shape of any
+     * modern screen, and stretching it to fit is the wrong answer. Nor is
+     * the mode before this one's shape.
+     */
+    SDL_SetRenderLogicalPresentation(g_disp.renderer, (int)f->width,
+                                     (int)f->height,
+                                     SDL_LOGICAL_PRESENTATION_LETTERBOX);
 
     g_disp.texture =
         SDL_CreateTexture(g_disp.renderer, want, SDL_TEXTUREACCESS_STREAMING,

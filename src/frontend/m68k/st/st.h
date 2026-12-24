@@ -81,17 +81,32 @@ typedef struct {
     bool prefetch; /* ... with the fetch that makes up for it  */
     uint16_t palette[16];
 
-    /* where the beam is */
+    /* where the beam is: places in a line are its cycles */
     uint64_t line_at; /* when this line started                      */
     uint32_t line; /* of the frame                                */
-    uint32_t cycles; /* of this line                                */
-    uint32_t de_on; /* the picture, in this line                   */
-    uint32_t de_off;
-    uint8_t phase; /* what the next event is                      */
+    uint32_t place; /* everything before it, and at it, is done    */
+    uint32_t what; /* the next event does                         */
+    uint16_t de_on; /* the picture, in this line, once it is known */
+    uint16_t de_off;
+    uint8_t de; /* it is ahead, on or over                     */
     bool rows; /* a line with picture in it                   */
-    bool shown; /* a frame that will be                        */
+    bool next; /* ... and the next, once it has been looked at */
+    bool sixty; /* the line began as one of 60 Hz              */
+    uint8_t scroll; /* `hscroll` when the picture started          */
     uint32_t counter; /* the address the line is fetched from        */
     uint64_t frames;
+
+    /* what is shown: lines of a frame, and places of them */
+    bool shown; /* this frame will be                          */
+    bool seen; /* ... and this line is in it                  */
+    bool mono; /* it is the monochrome monitor's              */
+    uint32_t top;
+    uint32_t bottom;
+    uint32_t left;
+    uint32_t right;
+    uint32_t coloured; /* this line, up to here                       */
+    uint32_t fetched; /* bytes of it in `words`                      */
+    uint8_t words[240]; /* 230 is the most there are                  */
 
     uint32_t rgb[16];
     uint64_t spread[256]; /* a byte's bits, a byte each, in memory's order */
@@ -243,6 +258,7 @@ typedef struct {
 
     uint32_t latch; /* the source's last two words                  */
     uint32_t over; /* bus cycles of its next turn it has had       */
+    bool fresh; /* it has not had the bus yet                  */
     uint64_t words;
 } st_blit_t;
 
@@ -330,6 +346,7 @@ typedef struct {
     bool ste;
     bool mono;
     bool blitter;
+    bool borders; /* option: the picture has them */
 
     uint64_t at[ST_EV_COUNT];
     bool others_known; /* st_events' soonest but the video's is still it */
@@ -351,6 +368,11 @@ typedef struct {
     st_pads_t pads;
 
     uint32_t bus_errors; /* I/O addresses nothing answers at */
+
+    /* the bus cycle a chip is being asked in: st_bus_time */
+    uint64_t asked_at; /* by the instruction that started then */
+    uint32_t asked[2]; /* the video's reads and writes of it   */
+    uint64_t blit_at; /* the blitter's, or 0: the processor's */
 } st_t;
 
 /* An event's time, or ST_NEVER. */
@@ -377,6 +399,10 @@ static inline uint64_t st_now(const st_t *s)
     return s->cpu->cycles;
 }
 
+/* When the bus cycle that reaches a chip now starts: st_now is when its
+ * instruction did. For the video alone, once for each. */
+uint64_t st_bus_time(st_t *s, bool write);
+
 /* A word of the machine's memory, for the chips that fetch their own. */
 static inline uint32_t st_ram16(const st_t *s, uint32_t addr)
 {
@@ -397,7 +423,7 @@ void st_dma_write(st_t *s, uint32_t addr, uint32_t v);
 
 void st_video_init(st_t *s);
 void st_video_reset(st_t *s);
-void st_video_event(st_t *s, uint64_t when);
+void st_video_run(st_t *s, uint64_t until);
 /* The first time its events may no longer wait for somebody to look: see
  * st_events. */
 uint64_t st_video_due(const st_t *s);

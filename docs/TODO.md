@@ -376,11 +376,10 @@ machines asked for:
         whose frames are the address errors' by analogy, a divide by zero's
         flags, interrupts and traces. No 68000 is attached.
   - [ ] The F446 and the N6: the F746 runs its guests, on both backends.
-- [ ] **An Atari 1040STE**: the ST is in, and the STE's video, blitter, DMA
-      sound and controller ports ([frontend/atarist.md](frontend/atarist.md));
+- [ ] **An Atari 1040STE**: the ST is in, with its borders and the colours
+      changed inside a line, and the STE's video, blitter, DMA sound and
+      controller ports ([frontend/atarist.md](frontend/atarist.md));
       EmuTOS, TOS 1.02 to 2.06 and nine games run. What is left:
-  - [ ] Colours changed inside a line, and the left, right and upper
-        borders: a picture drawn as the beam goes and not a line at a time.
   - [ ] An optional 68881.
   - [ ] The machine on a board: a display, a disk and the RAM.
 - [ ] **The 68020 to 68040**, the Amiga 3000's 68030 among them: their

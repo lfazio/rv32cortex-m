@@ -725,6 +725,19 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
         set_tests_properties(m68k-single-step PROPERTIES
             LABELS "fast;oracle" SKIP_RETURN_CODE 77)
     endif()
+    # The MPP viewer's routines on the Atari ST: skipped until
+    # scripts/fetch-mpp.sh has fetched them.
+    if(Python3_FOUND AND M68K_AS AND M68K_ATARI_ST AND TARGET emu-host)
+        set(_mpp_jit "")
+        if(EMU_JIT)
+            set(_mpp_jit --jit)
+        endif()
+        add_test(NAME atari-st-colours-in-line
+                 COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/mpp.py"
+                         $<TARGET_FILE:emu-host> --as ${M68K_AS} ${_mpp_jit})
+        set_tests_properties(atari-st-colours-in-line PROPERTIES
+            LABELS "fast;oracle" SKIP_RETURN_CODE 77)
+    endif()
     if(Python3_FOUND AND M68K_GCC AND TARGET emu-host)
         add_test(NAME m68k-compiled-c
                  COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/cdiff.py"

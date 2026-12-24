@@ -6601,3 +6601,44 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   pointer, nothing has to be saved at the end, and a run that is killed has
   lost nothing. It needs to be told before the first byte changes, not
   after: that is the only thing the contract gained (`disk_written`).
+
+## 2026-12-24: a picture drawn as the beam goes
+
+- **A program timed on the machine is a reference, and it outranks a rule.**
+  Nobody here has an ST. Zerkman's MPP viewer writes 48 to 56 colours into
+  each line by counting cycles, and its converter says which pixel each of
+  those writes is for, by numbers its author found on the machines. Run on
+  the emulator with a picture of noise, one such routine holds the
+  interrupt's entry, every instruction's time, the bus cycle of the second
+  word of a MOVEM, the blitter's, the fetches and the shifter, to one pixel
+  of 64,000. The first run was wrong by a constant 4 to 12 pixels, and that
+  was the test: its start-up began the display routine in the middle of a
+  frame, which the viewer never does.
+- **It also refused a simplification the tests had agreed to.** The place
+  that ends a line's picture for the last time was asked at one rate and
+  obeyed at all three. The articles' pseudo-code gives it one rate at a
+  time, a mutant of the exception survived, so the exception went, from the
+  machine, from the model beside it and from the test, and all three agreed.
+  Mode 3 did not: 18,304 pixels below the line that opens the lower border,
+  whose 60 Hz lies over that place, and which has 230 bytes like the others.
+  A survivor is a question for the reference before it is a line to remove.
+- **Ask a deadline what it promises.** `st_video_due` says when the video next
+  matters, and `test_deadlines` held it by its effect: the same interrupts at
+  the same cycles as from a machine looked at every cycle, in 160 set-ups.
+  Five mutants of it survived. Asked directly instead, at 8,000 random moments
+  after a few writes of the rate, against stepping the machine to what does
+  come next, it was wrong in three ways: late for a picture that only its
+  line's end ends, late for a line never asked about its successor, and 29
+  lines early for one asked twice, at two rates. Each needs a rate changed at
+  one place in a line and a counter waiting for the next, which is what an
+  overscan routine is. The flag that said a line had been asked was the cause
+  of two, and is gone: how far the beam is says it.
+- **An early deadline is a cost and a late one a defect**, so the two want
+  two checks. Late is never allowed. Early is allowed only where the answer
+  can still change, a frame's end; everywhere else it has to be exact, or a
+  mutant that answers "now" passes and the machine crawls.
+- **Three conditions in front of a fast path, and two did nothing.** A write
+  to the palette that no one will see skips the beam; it also asked that no
+  blit was going on and that no event was late. Both mutants survived, since
+  a frame that starts within the blit's 256 cycles has 34 lines before its
+  first pixel. Fewer conditions, and the loading phase 0.5% faster.

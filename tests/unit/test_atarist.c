@@ -38,7 +38,9 @@ extern const emu_cpu_ops_t atari_st_frontend;
 
 static uint8_t g_ram[4u << 20];
 static uint8_t g_rom[0x100];
-static uint32_t g_pixels[640u * 400u];
+static uint32_t g_pixels[832u * 552u];
+static uint32_t g_wide = 640u;
+static uint32_t g_high = 400u;
 static uint8_t g_disk[2][80u * 2u * 9u * 512u];
 
 static emu_bus_t g_bus;
@@ -58,9 +60,9 @@ static void shown(void *ctx, const emu_fb_frame_t *f)
 {
     CHECK(ctx == &g_fb);
     CHECK(f->pixels == g_pixels);
-    CHECK_EQ(f->width, 640u);
-    CHECK_EQ(f->height, 400u);
-    CHECK_EQ(f->stride, 2560u);
+    CHECK_EQ(f->width, g_wide);
+    CHECK_EQ(f->height, g_high);
+    CHECK_EQ(f->stride, 4u * g_wide);
     CHECK_EQ(f->format, EMU_FB_FMT_XRGB8888);
     g_shown++;
 }
@@ -259,6 +261,7 @@ static void test_start(void)
     CHECK(!switch_on(0x1F000u, ROM, NULL)); /* less than one ever had */
     CHECK(!switch_on(1u << 20, ROM, "model=tt"));
     CHECK(!switch_on(1u << 20, ROM, "monitor=green"));
+    CHECK(!switch_on(1u << 20, ROM, "monitor=mono,borders"));
 }
 
 /* RAM goes down to what a machine could have; past it nothing answers and
@@ -720,7 +723,7 @@ static void test_palette(void)
 
 static uint32_t pixel(uint32_t x, uint32_t y)
 {
-    return g_pixels[640u * y + x];
+    return g_pixels[g_wide * y + x];
 }
 
 static void test_colours(void)
@@ -973,6 +976,759 @@ static void test_timer_b(void)
     CHECK_EQ(rb(0xFFFA21u), 5u); /* 200 lines are forty of them */
 }
 
+/* ------------------------------------------------------------------ */
+/* The borders                                                         */
+/* ------------------------------------------------------------------ */
+
+#define SYNC 0xFF820Au
+#define MODE 0xFF8260u
+
+static uint32_t address(void)
+{
+    return (rb(0xFF8205u) << 16) | (rb(0xFF8207u) << 8) | rb(0xFF8209u);
+}
+
+/* A write of `reg` at a cycle of a line, and one that takes it back. */
+typedef struct {
+    uint32_t at;
+    uint32_t reg;
+    uint8_t v;
+    uint32_t back_at;
+    uint8_t back;
+} pulse_t;
+
+static void pulse(uint64_t line, const pulse_t *p)
+{
+    at(line + p->at);
+    wb(p->reg, p->v);
+    at(line + p->back_at);
+    wb(p->reg, p->back);
+}
+
+/*
+ * What a line fetches when the rate is another for a moment. The bytes are
+ * those Alien's "Overscan Techniques" has for each (part II, 1 and 4), and
+ * the places his positions of four cycles; the last three rows are a pulse
+ * that comes or ends too early for the place it is for.
+ */
+static void test_line_lengths(void)
+{
+    static const struct {
+        uint8_t sync;
+        uint32_t bytes;
+        uint32_t n;
+        pulse_t p[2];
+    } k[] = {
+        {2u, 160u, 0u, {{0u, 0u, 0u, 0u, 0u}, {0u, 0u, 0u, 0u, 0u}}},
+        {0u, 160u, 0u, {{0u, 0u, 0u, 0u, 0u}, {0u, 0u, 0u, 0u, 0u}}},
+        /* the right border */
+        {2u, 204u, 1u, {{372u, SYNC, 0u, 380u, 2u}, {0u, 0u, 0u, 0u, 0u}}},
+        /* a word less */
+        {2u, 158u, 1u, {{368u, SYNC, 0u, 376u, 2u}, {0u, 0u, 0u, 0u, 0u}}},
+        /* nothing */
+        {2u, 0u, 1u, {{52u, SYNC, 0u, 60u, 2u}, {0u, 0u, 0u, 0u, 0u}}},
+        /* the left border, at 50 Hz and at 60 */
+        {2u, 186u, 1u, {{0u, MODE, 2u, 8u, 0u}, {0u, 0u, 0u, 0u, 0u}}},
+        {0u, 184u, 1u, {{0u, MODE, 2u, 8u, 0u}, {0u, 0u, 0u, 0u, 0u}}},
+        /* the right one at 60, and one that ends in high resolution */
+        {0u, 204u, 1u, {{368u, SYNC, 2u, 372u, 0u}, {0u, 0u, 0u, 0u, 0u}}},
+        {2u,
+         204u,
+         2u,
+         {{372u, SYNC, 0u, 380u, 2u}, {456u, MODE, 2u, 468u, 0u}}},
+        /* the last end is one at 60 Hz too, as in the line that opens the
+         * lower border */
+        {2u,
+         204u,
+         2u,
+         {{372u, SYNC, 0u, 380u, 2u}, {460u, SYNC, 0u, 468u, 2u}}},
+        /* both */
+        {2u, 230u, 2u, {{0u, MODE, 2u, 8u, 0u}, {372u, SYNC, 0u, 380u, 2u}}},
+        /* an end where the monochrome monitor's is */
+        {2u, 80u, 2u, {{0u, MODE, 2u, 8u, 0u}, {160u, MODE, 2u, 168u, 0u}}},
+        {2u, 54u, 1u, {{160u, MODE, 2u, 168u, 0u}, {0u, 0u, 0u, 0u, 0u}}},
+        /* two bytes more: a start at 60 Hz and an end at 50 */
+        {2u, 162u, 1u, {{48u, SYNC, 0u, 56u, 2u}, {0u, 0u, 0u, 0u, 0u}}},
+        {2u, 160u, 1u, {{376u, SYNC, 0u, 384u, 2u}, {0u, 0u, 0u, 0u, 0u}}},
+        {2u, 160u, 1u, {{364u, SYNC, 0u, 368u, 2u}, {0u, 0u, 0u, 0u, 0u}}},
+        {2u, 160u, 1u, {{4u, MODE, 2u, 12u, 0u}, {0u, 0u, 0u, 0u, 0u}}},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        const uint32_t wide = (k[i].sync == 2u) ? 512u : 508u;
+        uint64_t line;
+        uint32_t from;
+
+        fresh(NULL);
+        wb(SYNC, k[i].sync);
+        wb(0xFFFA21u, 200u); /* timer B counts one end for each */
+        wb(0xFFFA1Bu, 8u);
+        line = frame_start() + 100u * wide;
+        for (uint32_t l = 0u; l < 3u; l++, line += wide) {
+            const uint32_t count = 200u -
+                                   (100u - ((wide == 512u) ? 63u : 34u)) -
+                                   ((k[i].bytes != 0u) ? l : 0u);
+
+            at(line);
+            CHECK_EQ64(s->video.line_at, line);
+            CHECK_EQ(rb(0xFFFA21u), count);
+            from = address();
+            for (uint32_t n = 0u; n < k[i].n; n++) {
+                pulse(line, &k[i].p[n]);
+            }
+            at(line + wide);
+            CHECK_EQ(address() - from, k[i].bytes);
+        }
+        CHECK_EQ(s->video.line, 103u);
+    }
+}
+
+/* How many lines of the frame that starts have picture, and the first; the
+ * rate is 60 Hz from `on` to `off` on each of the lines named. */
+static uint32_t rows_with(const uint32_t *lines, uint32_t n, uint32_t on,
+                          uint32_t off, uint32_t *first, uint32_t *all)
+{
+    const uint64_t t = frame_start();
+    const uint64_t frames = s->video.frames;
+    uint32_t rows = 0u;
+
+    *first = 0u;
+    for (*all = 0u; s->video.frames == frames; ++*all) {
+        const uint64_t line = t + 512u * *all;
+        const uint32_t from = address();
+
+        for (uint32_t i = 0u; i < n; i++) {
+            if (lines[i] == *all) {
+                const pulse_t p = {on, SYNC, 0u, off, 2u};
+
+                pulse(line, &p);
+            }
+        }
+        at(line + 511u);
+        if (address() != from) {
+            *first = (rows == 0u) ? *all : *first;
+            rows++;
+        }
+        at(line + 512u);
+        if (*all > 400u) {
+            break;
+        }
+    }
+    return rows;
+}
+
+/*
+ * The upper border opens for a picture that starts where 60 Hz has it, and
+ * the lower for one that is not over where 50 Hz has it: what counts is the
+ * rate near the end of the line before. The frame is as long as ever.
+ */
+static void test_upper_and_lower(void)
+{
+    static const struct {
+        uint32_t lines[2];
+        uint32_t n;
+        uint32_t on;
+        uint32_t off;
+        uint32_t first;
+        uint32_t rows;
+    } k[] = {
+        {{0u, 0u}, 0u, 0u, 0u, 63u, 200u},
+        {{33u, 0u}, 1u, 488u, 504u, 34u, 229u}, /* to 263, with 50's end */
+        {{262u, 0u}, 1u, 488u, 504u, 63u, 247u}, /* to line 310 */
+        {{33u, 262u}, 2u, 488u, 504u, 34u, 276u},
+        /* a line early, a line late, and over before anybody looks */
+        {{32u, 261u}, 2u, 488u, 504u, 63u, 200u},
+        {{34u, 263u}, 2u, 488u, 504u, 63u, 200u},
+        {{33u, 262u}, 2u, 480u, 496u, 63u, 200u},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        uint32_t first;
+        uint32_t all;
+
+        fresh(NULL);
+        wb(SYNC, 2u);
+        CHECK_EQ(rows_with(k[i].lines, k[i].n, k[i].on, k[i].off, &first, &all),
+                 k[i].rows);
+        CHECK_EQ(first, k[i].first);
+        CHECK_EQ(all, 313u);
+    }
+}
+
+/* A number below `n`. */
+static uint32_t draw(uint32_t *state, uint32_t n)
+{
+    *state = *state * 1664525u + 1013904223u;
+    return (uint32_t)(((uint64_t)(*state >> 4) * n) >> 28);
+}
+
+/*
+ * GLUE a cycle at a time, as Alien's pseudo-code has it: at each position,
+ * what the rate it is has there. The one thing the machine has beside is
+ * that it does nothing at the others.
+ */
+typedef struct {
+    uint32_t x;
+    uint32_t line;
+    uint32_t frames;
+    uint8_t sync;
+    uint8_t mode;
+    bool de;
+    bool had; /* a line's picture starts once */
+    bool rows;
+    bool asked;
+    bool next;
+    bool sixty;
+    uint32_t bytes; /* fetched, all told: two in four cycles of it */
+    uint32_t part;
+    uint32_t ends;
+    uint64_t line_at;
+    uint64_t now;
+} glue_t;
+
+static void glue_cycle(glue_t *g)
+{
+    static const struct {
+        uint32_t on, off, shut, look, end, first, rows, close, lines;
+    } k[3] = {
+        {52u, 372u, 460u, 500u, 508u, 34u, 200u, 260u, 263u},
+        {56u, 376u, 464u, 500u, 512u, 63u, 200u, 310u, 313u},
+        {4u, 164u, 464u, 212u, 224u, 34u, 400u, 500u, 501u},
+    };
+    const uint32_t f = ((g->mode & 2u) != 0u) ? 2u : (g->sync >> 1) & 1u;
+
+    /* what was fetched in the cycle before this position */
+    if (g->de && ++g->part == 4u) {
+        g->part = 0u;
+        g->bytes += 2u;
+    }
+    if (g->x == 56u) {
+        g->sixty = f == 0u;
+    }
+    if (g->x == k[f].on && g->rows && !g->had) {
+        g->de = g->had = true;
+        g->part = 0u;
+    } else if (g->de && (g->x == k[f].off || g->x == k[f].shut ||
+                         g->x == 464u || g->x == k[f].end || g->x == 512u)) {
+        g->de = false;
+        g->ends++;
+    }
+    if (g->x == k[f].look) {
+        const uint32_t l = g->line + 1u;
+
+        g->asked = true;
+        g->next = l == k[f].first ||
+                  (g->rows && l != k[f].first + k[f].rows && l != k[f].close);
+    }
+    if (g->x == k[f].end || g->x == 512u) {
+        g->x = 0u;
+        g->line++;
+        g->line_at = g->now;
+        g->rows = g->asked ? g->next : g->rows;
+        g->asked = g->had = false;
+        if (g->line >= ((f == 0u && !g->sixty) ? 313u : k[f].lines)) {
+            g->line = 0u;
+            g->rows = false;
+            g->frames++;
+            g->bytes = 0u;
+        }
+    }
+}
+
+/*
+ * The machine beside that, with the two registers written at any time: most
+ * often near a place, and back a few cycles later. It is looked at after a
+ * write, at any other time and at a line's end, or not for a frame.
+ */
+static void test_glue(void)
+{
+    static const uint16_t k_near[] = {0u,   4u,   52u,  56u,  160u, 164u,
+                                      212u, 224u, 372u, 376u, 460u, 464u,
+                                      496u, 500u, 504u, 508u};
+    uint32_t rand = 12345u;
+    uint32_t looks = 0u;
+    uint32_t wrong = 0u;
+    uint32_t odd = 0u;
+
+    for (uint32_t n = 0u; n < 120u && wrong == 0u; n++) {
+        glue_t g;
+        uint64_t end;
+        uint64_t next;
+        uint32_t back = 0u;
+        const uint32_t rest = (n % 4u == 0u)   ? 1u
+                              : (n % 4u == 1u) ? 700u
+                                               : 60000u;
+
+        g_io.show_every = (n % 3u == 0u) ? 1000u : 0u;
+        g_wide = (n % 2u == 0u) ? 640u : 832u;
+        g_high = (n % 2u == 0u) ? 400u : 552u;
+        fresh((n % 2u == 0u) ? NULL : "borders");
+        g_io.show_every = 0u;
+        wb(SYNC, 2u);
+        memset(&g, 0, sizeof(g));
+        g.sync = 2u;
+        g.now = g.line_at = frame_start();
+        wb(0xFFFA21u, 0u); /* timer B counts from 256 */
+        wb(0xFFFA1Bu, 8u);
+        g.frames = (uint32_t)s->video.frames;
+        end = g.now + 3u * PAL_FRAME;
+        next = g.now + 5000u;
+        while (g.now < end && wrong == 0u) {
+            uint32_t r;
+
+            /* up to `next`, whose own cycle is done before the write */
+            while (g.now < next) {
+                g.now++;
+                g.x++;
+                glue_cycle(&g);
+            }
+            at(g.now);
+            looks++;
+            odd += g.line_at % 4u != 0u ? 1u : 0u;
+            if (s->video.line != g.line || s->video.frames != g.frames ||
+                s->video.line_at != g.line_at || address() != g.bytes ||
+                rb(0xFFFA21u) != (uint8_t)(0u - g.ends)) {
+                printf(
+                    "  glue %u at %u:%u of frame %u, for %u:%u of %u: address"
+                    " %u for %u, ends %u for %u\n",
+                    (unsigned)n, (unsigned)s->video.line,
+                    (unsigned)(c->cycles - s->video.line_at),
+                    (unsigned)s->video.frames, (unsigned)g.line, (unsigned)g.x,
+                    (unsigned)g.frames, (unsigned)address(), (unsigned)g.bytes,
+                    (unsigned)(uint8_t)(0u - rb(0xFFFA21u)),
+                    (unsigned)(uint8_t)g.ends);
+                wrong++;
+            }
+            r = draw(&rand, 8u);
+            if (back != 0u) { /* what was changed, as it was */
+                g.sync = 2u;
+                g.mode = 0u;
+                back--;
+            } else if (r < 5u) {
+                g.sync = (uint8_t)(2u * draw(&rand, 2u));
+                back = 1u;
+            } else if (r < 7u) {
+                g.mode = 2u;
+                back = 1u;
+            }
+            wb(SYNC, g.sync);
+            wb(MODE, g.mode);
+            if (back != 0u) {
+                next = g.now + 4u * (1u + draw(&rand, 6u));
+            } else {
+                const uint32_t to =
+                    k_near[draw(&rand, 16u)] + 4u * draw(&rand, 3u);
+
+                next = g.now + 4u + 4u * draw(&rand, rest);
+                if (draw(&rand, 4u) != 0u) { /* near a place, then */
+                    next += (to + 512u - (next - g.line_at) % 512u) % 512u;
+                }
+            }
+        }
+    }
+    CHECK_EQ(wrong, 0u);
+    CHECK(looks > 50000u);
+    CHECK_EQ(odd, 0u);
+    g_wide = 640u;
+    g_high = 400u;
+}
+
+/* The STE's counter is told in the middle of a line: the next word fetched
+ * is that address's, and so are the picture's from there on. */
+static void test_counter_written(void)
+{
+    uint64_t t;
+
+    fresh("model=ste");
+    screen(0u);
+    wb(SYNC, 2u);
+    wr(0xFF8240u, 2u, 0u);
+    memset(g_ram + 0x20000u, 0xFF, 0x200u); /* colour 15 */
+    (void)frame_start();
+    t = frame_start() + 512u * 70u;
+    at(t + 56u + 80u);
+    CHECK_EQ(address(), SCREEN + 7u * 160u + 40u);
+    wb(0xFF8205u, 0x02u);
+    wb(0xFF8207u, 0x00u);
+    wb(0xFF8209u, 0x28u);
+    CHECK_EQ(address(), 0x020028u);
+    at(t + 56u + 128u);
+    CHECK_EQ(address(), 0x020028u + 24u);
+    wb(0xFF8205u, SCREEN >> 16);
+    wb(0xFF8207u, (SCREEN >> 8) & 0xFFu);
+    wb(0xFF8209u, 64u);
+    CHECK_EQ(address(), SCREEN + 64u);
+    at(t + 511u);
+    CHECK_EQ(address(), SCREEN + 160u);
+    (void)frame_start();
+    /* 80 cycles are 80 pixels, and 48 more are the other place's */
+    CHECK_EQ(colour_at(2u * 79u, 14u), 0u);
+    CHECK_EQ(colour_at(2u * 80u, 14u), 15u);
+    CHECK_EQ(colour_at(2u * 127u, 14u), 15u);
+    CHECK_EQ(colour_at(2u * 128u, 14u), 0u);
+}
+
+/*
+ * A colour written inside a line. The pixel it changes first is where the
+ * author of the MPP viewer has it for each of three routines, by the cycle
+ * its write starts at; and in the borders one, a line that starts at 4.
+ */
+static void test_colour_in_line(void)
+{
+    static const struct {
+        uint32_t at;
+        uint32_t x;
+    } k[] = {{112u, 33u}, {88u, 9u}, {84u, 5u}};
+    uint64_t t;
+
+    fresh(NULL);
+    wb(SYNC, 2u);
+    wr(0xFF8240u, 2u, 0x700u);
+    t = frame_start();
+    for (uint32_t i = 0u; i < 3u; i++) {
+        at(t + 512u * (70u + i) + k[i].at);
+        wr(0xFF8240u, 2u, 0x007u);
+        at(t + 512u * (70u + i) + 480u);
+        wr(0xFF8240u, 2u, 0x700u);
+    }
+    /* before the picture's first pixel, and past its last */
+    at(t + 512u * 80u + 79u);
+    wr(0xFF8240u, 2u, 0x070u);
+    at(t + 512u * 80u + 399u);
+    wr(0xFF8240u, 2u, 0x700u);
+    at(t + 512u * 80u + 480u);
+    wr(0xFF8240u, 2u, 0x070u);
+    at(t + 512u * 81u + 398u);
+    wr(0xFF8240u, 2u, 0x700u);
+    (void)frame_start();
+    for (uint32_t i = 0u; i < 3u; i++) {
+        for (uint32_t two = 0u; two < 2u; two++) {
+            const uint32_t y = 2u * (7u + i) + two;
+
+            CHECK_EQ(pixel(2u * k[i].x - 1u, y), 0xFF0000u);
+            CHECK_EQ(pixel(2u * k[i].x, y), 0x0000FFu);
+            CHECK_EQ(pixel(639u, y), 0x0000FFu);
+        }
+    }
+    CHECK_EQ(pixel(639u, 33u), 0xFF0000u);
+    CHECK_EQ(pixel(0u, 34u), 0x00FF00u);
+    CHECK_EQ(pixel(639u, 34u), 0x00FF00u);
+    CHECK_EQ(pixel(0u, 36u), 0x00FF00u);
+    CHECK_EQ(pixel(637u, 36u), 0x00FF00u);
+    CHECK_EQ(pixel(638u, 36u), 0xFF0000u);
+
+    /* medium resolution has two pixels where low has one */
+    fresh(NULL);
+    wb(SYNC, 2u);
+    wb(MODE, 1u);
+    t = frame_start();
+    at(t + 512u * 70u + 112u);
+    wr(0xFF8240u, 2u, 0x007u);
+    (void)frame_start();
+    CHECK_EQ(pixel(65u, 14u), 0u);
+    CHECK_EQ(pixel(66u, 14u), 0x0000FFu);
+
+    /* and a monochrome one shows register 0's lowest bit the same way */
+    fresh("monitor=mono");
+    wb(MODE, 2u);
+    (void)frame_start();
+    t = frame_start();
+    at(t + 224u * 50u + 63u);
+    wr(0xFF8240u, 2u, 1u);
+    (void)frame_start();
+    CHECK_EQ(pixel(4u * 36u - 1u, 16u), 0u);
+    CHECK_EQ(pixel(4u * 36u, 16u), 0xFFFFFFu);
+}
+
+/* What the picture's words are is what memory had when a colour was last
+ * written after they were fetched, or at the picture's end. */
+static void test_fetched_when(void)
+{
+    uint64_t t;
+
+    fresh(NULL);
+    screen(0u);
+    wb(SYNC, 2u);
+    (void)frame_start();
+    t = frame_start() + 512u * 63u;
+    at(t + 56u + 100u); /* 100 cycles of it: 50 bytes, six groups */
+    wr(0xFF825Eu, 2u, 0x222u);
+    word_at(5u * 8u, 0xFFFFu); /* behind the beam */
+    word_at(10u * 8u, 0xFFFFu); /* and ahead of it */
+    (void)frame_start();
+    CHECK_EQ(colour_at(2u * 80u, 0u), 0u);
+    CHECK_EQ(colour_at(2u * 160u, 0u), 1u);
+}
+
+/* The processor's own instructions: a long word is two colours, the bus
+ * cycles of `movel %a0@+,%a1@+` being its reads and then its writes, and
+ * those of `movew %d0,%a1@` the write alone. One that would start between
+ * two of the display's waits for the second: the read of `%a0@-` at 2. */
+static void test_colour_by_program(void)
+{
+    static const struct {
+        uint16_t op;
+        uint8_t first; /* cycle of its first write to a colour */
+        uint8_t n;
+        uint8_t back; /* where the address registers start past it */
+    } k[] = {
+        {0x22D8u, 8u, 2u, 0u}, /* movel %a0@+,%a1@+    */
+        {0x32C0u, 0u, 1u, 0u}, /* movew %d0,%a1@+      */
+        {0x22C1u, 0u, 2u, 0u}, /* movel %d1,%a1@+      */
+        {0x32E0u, 8u, 1u, 1u}, /* movew %a0@-,%a1@+    */
+        {0x3300u, 4u, 1u, 2u}, /* movew %d0,%a1@-      */
+        {0x4CD8u, 0u, 0u, 0u}, /* moveml %a0@+,... : it writes none */
+    };
+
+    for (uint32_t i = 0u; i < 2u * sizeof(k) / sizeof(k[0]); i++) {
+        const uint32_t reg = i & 1u; /* the colour that is looked at */
+        const uint32_t n = k[i / 2u].n;
+        const uint32_t x = 100u + k[i / 2u].first + 4u * reg - 79u;
+        uint64_t t;
+
+        fresh(NULL);
+        screen(0u);
+        for (uint32_t w = 0u; w < 32000u; w += 8u) {
+            word_at(w, (reg != 0u) ? 0xFFFFu : 0u);
+        }
+        wr(0xFF8240u, 2u, 0u);
+        wr(0xFF8242u, 2u, 0u);
+        wb(SYNC, 2u);
+        put32(&g_ram[0x7000u], 0x07000070u);
+        t = frame_start() + 512u * 70u;
+        at(t + 100u);
+        g_ram[0x6000u] = (uint8_t)(k[i / 2u].op >> 8);
+        g_ram[0x6001u] = (uint8_t)k[i / 2u].op;
+        g_ram[0x6002u] = 0x00u; /* moveml's list: %d2 */
+        g_ram[0x6003u] = 0x04u;
+        c->pc = 0x6000u;
+        c->r[0] = 0x700u;
+        c->r[1] = 0x07000070u;
+        c->r[8] = 0x7000u + ((k[i / 2u].back == 1u) ? 2u : 0u);
+        c->r[9] = 0xFF8240u + ((k[i / 2u].back == 2u) ? 2u : 0u);
+        run_insns(1u);
+        CHECK(c->pc >= 0x6002u && c->pc <= 0x6004u);
+        c->pc = ROM + LOOP;
+        at(t + 511u);
+        (void)frame_start();
+        if (n <= reg) {
+            CHECK_EQ(pixel(639u, 14u), 0u);
+            continue;
+        }
+        /* register 0 is the first word's; 79 is where the picture's first
+         * pixel is */
+        CHECK_EQ(pixel(2u * x - 1u, 14u), 0u);
+        CHECK_EQ(pixel(2u * x, 14u), (reg != 0u) ? 0x00FF00u : 0xFF0000u);
+    }
+}
+
+/*
+ * And the blitter's, one every four cycles while it keeps the bus: a line's
+ * pixels are the halftone's colours four at a time, from the bus cycle after
+ * the one the bus changes hands in, over three lines and their borders.
+ */
+static void test_colour_by_blitter(void)
+{
+    uint32_t wrong = 0u;
+    uint64_t t;
+
+    fresh("blitter");
+    wb(0xFF8001u, 5u);
+    wb(SYNC, 2u);
+    for (uint32_t i = 0u; i < 16u; i++) {
+        wr(0xFF8A00u + 2u * i, 2u, (i < 8u) ? i : (i - 8u) << 4 | 0x700u);
+    }
+    for (uint32_t i = 0u; i < 3u; i++) {
+        wr(0xFF8A28u + 2u * i, 2u, 0xFFFFu);
+    }
+    wr(0xFF8A2Eu, 2u, 0u); /* nor does the address move */
+    wr(0xFF8A30u, 2u, 0u);
+    wr(0xFF8A32u, 2u, 0xFFu);
+    wr(0xFF8A34u, 2u, 0x8240u);
+    wr(0xFF8A36u, 2u, 1u);
+    wr(0xFF8A38u, 2u, 400u);
+    wr(0xFF8A3Au, 2u, 0x0103u); /* the halftone alone, stored */
+    t = frame_start() + 512u * 70u;
+    s->leave = false; /* the frame's end has been seen */
+    at(t + 99u); /* what is asked for is due a period later */
+    wb(0xFF8A3Cu, 0xC0u);
+    c->cycles = t + 100u;
+    st_events(s);
+    CHECK_EQ64(c->cycles, t + 104u + 4u * 400u);
+    (void)frame_start();
+    for (uint32_t l = 0u; l < 4u; l++) {
+        for (uint32_t x = 0u; x < 320u; x++) {
+            const uint32_t cycle = 512u * l + 79u + x;
+            uint32_t n = 399u;
+            uint32_t want = 0u;
+
+            if (cycle < 104u + 4u * 400u) {
+                n = (cycle - 104u) / 4u;
+            }
+            if (cycle >= 104u) {
+                const uint32_t i = n & 15u;
+
+                want = (i < 8u) ? i * 255u / 7u
+                                : 0xFF0000u | ((i - 8u) * 255u / 7u) << 8;
+            }
+            wrong += pixel(2u * x, 14u + 2u * l) != want ? 1u : 0u;
+        }
+    }
+    CHECK_EQ(wrong, 0u);
+}
+
+/* The counter goes past the last of 4 MB to the first, in a line too. */
+static void test_counter_wraps(void)
+{
+    CHECK(switch_on(4u << 20, ROM, NULL));
+    screen(0u);
+    wb(0xFF8001u, 10u);
+    wb(0xFF8201u, 0x3Fu);
+    wb(0xFF8203u, 0xFFu);
+    wb(SYNC, 2u);
+    memset(g_ram + 0x3FFF00u, 0, 0x100u);
+    memset(g_ram, 0, 0x100u);
+    memset(g_ram + 0x10u, 0xFF, 8u); /* the second line's 15th group */
+    (void)frame_start();
+    at(frame_start() + 512u * 65u);
+    CHECK_EQ(address(), 0x40u);
+    (void)frame_start();
+    CHECK_EQ(colour_at(2u * 223u, 2u), 0u);
+    CHECK_EQ(colour_at(2u * 224u, 2u), 15u);
+    CHECK_EQ(colour_at(2u * 239u, 2u), 15u);
+    CHECK_EQ(colour_at(2u * 240u, 2u), 0u);
+}
+
+/* What a monitor shows around the picture: colour 0, or more of it. */
+static void test_borders(void)
+{
+    static const uint8_t k_sync[] = {2u, 0u};
+
+    g_wide = 832u;
+    g_high = 552u;
+    for (uint32_t i = 0u; i < 2u; i++) {
+        /* the picture is 52 pixels in at 50 Hz and 48 at 60, 29 lines down */
+        const uint32_t x = (k_sync[i] == 2u) ? 104u : 96u;
+        const uint32_t y = 58u;
+
+        fresh("borders");
+        screen(0u);
+        wb(SYNC, k_sync[i]);
+        for (uint32_t b = 0u; b < 32000u; b += 2u) { /* colour 9 */
+            word_at(b, ((b & 6u) == 0u || (b & 6u) == 6u) ? 0xFFFFu : 0u);
+        }
+        wr(0xFF8240u, 2u, 0x070u);
+        (void)frame_start();
+        (void)frame_start();
+        (void)frame_start();
+        CHECK_EQ(g_shown, 3u);
+        CHECK_EQ(pixel(0u, 0u), 0x00FF00u);
+        /* 60 Hz has 263 lines, and the view starts at its line 5 */
+        CHECK_EQ(pixel(831u, 515u), 0x00FF00u);
+        CHECK_EQ(pixel(0u, 516u), (i == 0u) ? 0x00FF00u : 0u);
+        CHECK_EQ(pixel(831u, 551u), (i == 0u) ? 0x00FF00u : 0u);
+        CHECK_EQ(colour_at(x, y), 9u);
+        CHECK_EQ(pixel(x - 1u, y), 0x00FF00u);
+        CHECK_EQ(pixel(x, y - 1u), 0x00FF00u);
+        CHECK_EQ(colour_at(x + 639u, y + 399u), 9u);
+        CHECK_EQ(pixel(x + 640u, y + 399u), 0x00FF00u);
+        CHECK_EQ(pixel(x, y + 400u), 0x00FF00u);
+    }
+
+    /* a line with both open is picture from side to side: 230 bytes, and
+     * what is past them is the border; a moment of high resolution in the
+     * middle of the next is nothing this monitor shows */
+    {
+        static const pulse_t k_left = {0u, MODE, 2u, 8u, 0u};
+        static const pulse_t k_right = {372u, SYNC, 0u, 380u, 2u};
+        static const pulse_t k_black = {200u, MODE, 2u, 212u, 0u};
+        uint64_t t;
+
+        fresh("borders");
+        screen(0u);
+        wb(SYNC, 2u);
+        memset(g_ram + SCREEN, 0xFF, 32000u);
+        wr(0xFF8240u, 2u, 0x070u);
+        (void)frame_start();
+        t = frame_start() + 512u * 100u;
+        pulse(t, &k_left);
+        pulse(t, &k_right);
+        pulse(t + 512u, &k_black);
+        (void)frame_start();
+        CHECK_EQ(colour_at(0u, 2u * 66u), 15u);
+        CHECK_EQ(colour_at(831u, 2u * 66u), 15u);
+        CHECK_EQ(pixel(0u, 2u * 67u), 0x00FF00u);
+        CHECK_EQ(colour_at(2u * (181u - 4u) - 1u, 2u * 67u), 15u);
+        CHECK_EQ(pixel(2u * (181u - 4u), 2u * 67u), 0u);
+        CHECK_EQ(pixel(2u * (193u - 4u) - 1u, 2u * 67u), 0u);
+        CHECK_EQ(colour_at(2u * (193u - 4u), 2u * 67u), 15u);
+        CHECK_EQ(colour_at(2u * (376u - 4u) - 1u, 2u * 67u), 15u);
+        CHECK_EQ(pixel(2u * (376u - 4u), 2u * 67u), 0x00FF00u);
+    }
+
+    /* a picture in high resolution has none to show, and a frame buffer
+     * with room for a picture alone gets none with borders */
+    fresh("borders");
+    wb(MODE, 2u);
+    (void)frame_start(); /* begun before that */
+    g_shown = 0u;
+    g_wide = 640u;
+    g_high = 400u;
+    (void)frame_start();
+    CHECK_EQ(g_shown, 1u);
+    g_wide = 832u;
+    g_high = 552u;
+    fresh("borders");
+    g_fb.bytes = 640u * 400u * 4u;
+    (void)frame_start();
+    g_shown = 0u;
+    (void)frame_start();
+    CHECK_EQ(g_shown, 0u);
+    g_wide = 640u;
+    g_high = 400u;
+}
+
+/*
+ * An interrupt no chip answers with a vector ends with the E clock, which
+ * is a tenth of the processor's (UM, 3.7): its acknowledge, ten periods
+ * into the 44, takes until the first tenth that is ten or more away, and
+ * the next access waits for a fourth period. By hand, from each place in
+ * twenty; lines are 512 apart, which goes round all five.
+ */
+static void test_e_clock(void)
+{
+    static const uint8_t k_took[5] = {
+        52u, /* from 0: 10 and 10 is 20; 30 more are 50, and 52 */
+        56u, /* 4: 14 to 30, and 60                             */
+        52u, /* 8: 18 to 30, and 60                             */
+        60u, /* 12: 22 to 40, and 70: 72                        */
+        56u, /* 16: 26 to 40, and 72                            */
+    };
+    uint32_t seen = 0u;
+
+    fresh(NULL);
+    wb(SYNC, 2u);
+    (void)frame_start();
+    m68k_set_line(c, 4u, false); /* the frame's */
+    for (uint32_t i = 0u; i < 40u; i++) {
+        const uint64_t line = s->video.line_at + 512u;
+        uint64_t from;
+
+        at(line);
+        c->pc = ROM + LOOP;
+        c->r[15] = 0x8000u;
+        c->sr_sys = M68K_SR_S | (1u << M68K_SR_I_SHIFT);
+        c->attn.why.irq = 1u;
+        from = c->cycles;
+        run_insns(1u);
+        CHECK_EQ(c->pc, HANDLER + 16u * 26u);
+        CHECK_EQ(c->cycles - from, k_took[from % 20u / 4u]);
+        seen |= 1u << (from % 20u / 4u);
+        c->sr_sys = M68K_SR_S | M68K_SR_I;
+    }
+    CHECK_EQ(seen, 0x1Fu);
+}
+
 /* One frame in so many, for a run nobody watches. */
 static void test_show_every(void)
 {
@@ -1157,16 +1913,31 @@ typedef struct {
     uint8_t vector[SEEN_MAX];
 } seen_t;
 
+/* The writes that open the borders: the right one of every line, and the
+ * upper and the lower. The nth's cycle in the frame, and the rate it sets. */
+static uint32_t opening(uint32_t n, uint8_t *sync)
+{
+    static const uint16_t k_at[4] = {372u, 380u, 488u, 504u};
+    const uint32_t line = n / 4u;
+    const bool twice = line % 313u == 33u || line % 313u == 262u;
+
+    *sync = ((n & 1u) == 0u && ((n & 2u) == 0u || twice)) ? 0u : 2u;
+    return 512u * line + k_at[n & 3u];
+}
+
 static void look_out(uint32_t how, bool every_cycle, seen_t *out)
 {
     uint64_t start;
+    uint64_t frame;
+    uint32_t opened = 0u;
+    uint8_t sync = 2u;
 
     out->n = 0u;
     g_io.show_every = ((how & 1u) != 0u) ? 1000u : 0u;
     keyboard(NULL);
     g_io.show_every = 0u;
     wb(0xFF820Au, 2u);
-    (void)frame_start(); /* the one frame in a thousand is over */
+    frame = frame_start(); /* the one frame in a thousand is over */
     wb(0xFFFA03u, ((how & 2u) != 0u) ? 0x08u : 0u); /* line 3: which edge */
     /* timer B: 1, 3, 5 or 7 lines, or 800 clocks of pulse */
     wb(0xFFFA21u, ((how & 64u) != 0u) ? 200u : 1u + ((how >> 2) & 3u) * 2u);
@@ -1192,6 +1963,17 @@ static void look_out(uint32_t how, bool every_cycle, seen_t *out)
             out->at[out->n] = (uint32_t)(c->cycles - start);
             out->vector[out->n++] = (uint8_t)v;
         }
+        if ((how & 128u) != 0u) {
+            const uint64_t next = frame + opening(opened, &sync);
+
+            if (every_cycle ? c->cycles + 1u == next : c->deadline >= next) {
+                c->cycles = next;
+                st_events(s);
+                wb(0xFF820Au, sync);
+                opened++;
+                continue;
+            }
+        }
         c->cycles = every_cycle ? c->cycles + 1u : c->deadline;
         st_events(s);
     }
@@ -1203,7 +1985,7 @@ static void test_deadlines(void)
     static seen_t got;
     uint32_t vectors = 0u;
 
-    for (uint32_t how = 0u; how < 128u; how++) {
+    for (uint32_t how = 0u; how < 256u; how++) {
         if ((how & 64u) != 0u && (how & 12u) != 0u) {
             continue; /* a pulse, measured from one count */
         }
@@ -1225,6 +2007,110 @@ static void test_deadlines(void)
         }
     }
     CHECK_EQ(vectors, 0x2148u); /* timers A and B, the keyboard and input 3 */
+}
+
+/*
+ * When the video next matters, asked anywhere in a frame after a few writes
+ * of the rate, against the machine taken there one event at a time: the end
+ * of a line that is drawn, of any line with level 2 let in, timer B's count
+ * down to nothing, and the frame's end. It is that time and no later; at 60
+ * Hz a frame's end may be told early, since a line decides at its start
+ * whether it can be the last of 263.
+ */
+static void test_due(void)
+{
+    static const uint16_t k_line[] = {0u,   31u,  32u,  33u,  34u,  61u,  62u,
+                                      63u,  64u,  120u, 232u, 233u, 234u, 235u,
+                                      259u, 260u, 261u, 262u, 263u, 264u, 308u,
+                                      309u, 310u, 311u, 312u};
+    static const uint16_t k_near[] = {0u,   4u,   52u,  56u,  160u, 212u, 220u,
+                                      368u, 372u, 456u, 460u, 496u, 500u, 504u};
+    uint32_t rand = 777u;
+    uint32_t seen[4] = {0u, 0u, 0u, 0u};
+    uint32_t wrong = 0u;
+
+    for (uint32_t n = 0u; n < 8000u && wrong < 4u; n++) {
+        uint64_t due;
+        uint64_t when;
+        uint64_t frames;
+        uint32_t line;
+        uint32_t what = 0u;
+        uint32_t writes;
+        uint32_t asked;
+        bool may_end;
+        const bool drawn = n >= 4000u;
+        const bool low = draw(&rand, 3u) == 0u;
+        const uint8_t count =
+            (uint8_t)(1u + draw(&rand, (draw(&rand, 4u) == 0u) ? 220u : 4u));
+
+        if (n % 4000u == 0u) {
+            g_io.show_every = drawn ? 0u : 1u << 20;
+            fresh(NULL);
+            g_io.show_every = 0u;
+            (void)frame_start();
+        }
+        wb(SYNC, 2u);
+        wb(MODE, 0u);
+        wb(0xFFFA1Bu, 0u);
+        wb(0xFFFA03u, 8u * draw(&rand, 2u));
+        wb(0xFFFA07u, 1u); /* timer B alone */
+        wb(0xFFFA13u, 1u);
+        c->sr_sys = M68K_SR_S | (low ? 1u : 5u) << M68K_SR_I_SHIFT;
+        when = frame_start() + 512u * k_line[draw(&rand, 25u)];
+        at(when);
+        for (writes = draw(&rand, 5u); writes != 0u; writes--) {
+            const uint32_t place =
+                k_near[draw(&rand, 14u)] + 4u * draw(&rand, 3u);
+
+            when = c->cycles + 4u;
+            when += (place + 512u - (when - s->video.line_at) % 512u) % 512u;
+            at(when);
+            if (draw(&rand, 4u) == 0u) {
+                wb(MODE, 2u * draw(&rand, 2u));
+            } else {
+                wb(SYNC, 2u * draw(&rand, 2u));
+            }
+        }
+        wb(0xFFFA21u, count);
+        wb(0xFFFA1Bu, 8u);
+        wb(0xFFFA0Bu, 0xFEu); /* nothing pending yet */
+        frames = s->video.frames;
+        due = st_video_due(s);
+        may_end = s->video.sync == 0u && s->video.mode == 0u &&
+                  (s->video.line >= 262u || !s->video.sixty);
+        asked = (uint32_t)(c->cycles - s->video.line_at);
+        while (what == 0u) {
+            const bool on =
+                s->video.de_on != 0xFFFFu && s->video.de_off == 0xFFFFu;
+
+            line = s->video.line;
+            when = s->at[ST_EV_VIDEO];
+            c->cycles = when;
+            st_events(s);
+            if ((rb(0xFFFA0Bu) & 1u) != 0u) {
+                what = 1u;
+            } else if (drawn && on &&
+                       (s->video.line != line || s->video.de_off != 0xFFFFu)) {
+                what = 2u;
+            } else if (s->video.frames != frames) {
+                what = 4u;
+            } else if (low && s->video.line != line) {
+                what = 3u;
+            }
+        }
+        seen[what - 1u]++;
+        if (due > when || (due < when && !may_end)) {
+            printf("  due %u: %d of %u (%u), line %u:%u sync %u mode %u\n",
+                   (unsigned)n, (int)(int64_t)(due - when), (unsigned)what,
+                   (unsigned)count, (unsigned)line, (unsigned)asked,
+                   s->video.sync, s->video.mode);
+            wrong++;
+        }
+    }
+    CHECK_EQ(wrong, 0u);
+    for (uint32_t i = 0u; i < 4u; i++) {
+        CHECK(seen[i] > 200u);
+    }
 }
 
 /* Codes are positions: what a PC has under one, where they differ. */
@@ -4250,7 +5136,8 @@ static void test_blit_rectangles(void)
             return;
         }
 
-        /* the time: an access is four periods, and a turn is 64 */
+        /* the time: an access is four periods, and a turn is 64; and four
+         * more before the first, for the bus to be let go of */
         cost = 0u;
         for (uint32_t i = 0u; i < x; i++) {
             const uint32_t m = (x == 1u)      ? m0
@@ -4269,7 +5156,7 @@ static void test_blit_rectangles(void)
         }
         cost *= (uint32_t)h;
         CHECK_EQ64(took,
-                   4u * (uint64_t)cost +
+                   4u + 4u * (uint64_t)cost +
                        (hog ? 0u : 256u * (uint64_t)((cost - unit) / 64u)));
 
         CHECK_EQ(rd(BLIT + 0x38u, 2u), 0u);
@@ -4410,7 +5297,8 @@ static void run_program(const uint16_t *w, uint32_t n)
  * Who has the bus when. A copy of 20,000 words is 40,000 cycles: with HOG
  * the program's next instruction is after all of it; without, the program
  * has as long again; and the loop of the manual's example, which starts it
- * again after 7 cycles, has it at nine tenths of HOG's speed.
+ * again after 7 cycles and waits one for it, has it at nine tenths of
+ * HOG's speed.
  */
 static void test_blit_turns(void)
 {
@@ -4470,8 +5358,8 @@ static void test_blit_turns(void)
             CHECK(took >= 2u * alone - 256u &&
                   took < 2u * alone + 10u * turns + 100u);
         } else {
-            CHECK(took >= alone + 28u * (turns - 1u) &&
-                  took < alone + 28u * (turns + 1u) + 100u);
+            CHECK(took >= alone + 32u * (turns - 1u) &&
+                  took < alone + 32u * (turns + 1u) + 100u);
         }
     }
 }
@@ -5317,6 +6205,17 @@ void test_atarist(void)
     test_raster();
     test_scroll();
     test_timer_b();
+    test_line_lengths();
+    test_upper_and_lower();
+    test_glue();
+    test_counter_written();
+    test_colour_in_line();
+    test_fetched_when();
+    test_colour_by_program();
+    test_colour_by_blitter();
+    test_counter_wraps();
+    test_borders();
+    test_e_clock();
     test_show_every();
 
     test_blit_registers();
@@ -5332,6 +6231,7 @@ void test_atarist(void)
 
     test_acia();
     test_keyboard_interrupt();
+    test_due();
     test_deadlines();
     test_keys();
     test_mouse();

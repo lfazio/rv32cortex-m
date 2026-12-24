@@ -222,7 +222,7 @@ static void edges(mc68901_t *m, uint8_t was, bool counting)
                                       MC68901_CH_I6, MC68901_CH_I7};
     const uint32_t fell = (uint32_t)was & ~(uint32_t)detectors(m);
 
-    for (uint32_t i = 0u; i < 8u; i++) {
+    for (uint32_t i = 0u; (fell >> i) != 0u; i++) {
         if (((fell >> i) & 1u) != 0u) {
             raise_channel(m, k_line[i]);
         }

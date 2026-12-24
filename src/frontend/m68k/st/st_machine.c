@@ -22,6 +22,7 @@
 
 #include "emu/emu_memmap.h"
 
+#include "m68k/m68k_decode.h"
 #include "m68k/m68k_disasm.h"
 
 #include <string.h>
@@ -112,7 +113,7 @@ void st_events(st_t *s)
             if (s->at[ST_EV_VIDEO] > now) {
                 break;
             }
-            st_video_event(s, s->at[ST_EV_VIDEO]);
+            st_video_run(s, (other < now) ? other : now);
         } else {
             /* A long blit that keeps the bus stops for the platform where
              * a program would: at a frame's end. It is due then, still. */
@@ -140,6 +141,40 @@ static void video_wait(st_t *s)
     }
     c->held_level = LEVEL_HBL;
     c->held_until = s->at[ST_EV_VIDEO];
+}
+
+/*
+ * The processor's nth read, or write, of the video's registers in this
+ * instruction, and where that is by its operation word; a machine round
+ * this core starts each bus cycle on a fourth period. One that has no
+ * access is not who is asking: a debugger is.
+ */
+uint64_t st_bus_time(st_t *s, bool write)
+{
+    m68k_cpu_t *const c = s->cpu;
+    m68k_insn_t d;
+    uint16_t w;
+    uint32_t nth;
+
+    if (s->blit_at != 0u) {
+        return s->blit_at;
+    }
+    if (s->asked_at != c->cycles) {
+        s->asked_at = c->cycles;
+        s->asked[0] = s->asked[1] = 0u;
+    }
+    nth = s->asked[write ? 1 : 0]++;
+    if (emu_bus_fetch16_be(c->bus, c->pc & M68K_ADDR_MASK, &w) !=
+        EMU_FAULT_NONE) {
+        return c->cycles;
+    }
+    m68k_decode(w, &d);
+    if (d.op == (uint8_t)M68K_OP_BRA || d.op == (uint8_t)M68K_OP_BCC ||
+        d.op == (uint8_t)M68K_OP_STOP) {
+        return c->cycles;
+    }
+    return (c->cycles + m68k_access_time(&d, write, nth) + c->bus_round) &
+           ~(uint64_t)c->bus_round;
 }
 
 /* Before anything is asked of the machine. */
@@ -209,6 +244,20 @@ static void serial_poll(st_t *s)
     }
 }
 
+/*
+ * An acknowledge that nobody answers with a vector is a 6800's bus cycle
+ * (UM, 3.7 and figure 10-6): it ends with the E clock, a tenth of the
+ * processor's, and takes ten periods to eighteen where another takes four.
+ * So a line's interrupt comes 0, 4 or 8 cycles late, over and over in five
+ * lines, which programs that want to be steady measure and make up for.
+ */
+static void wait_for_e(m68k_cpu_t *c)
+{
+    const uint64_t from = c->cycles + 10u; /* into the exception */
+
+    c->cycles += (from + 19u) / 10u * 10u - from - 4u;
+}
+
 /* The acknowledge cycle. The two video interrupts are latches that it
  * clears; only the MFP has vectors of its own. */
 static uint32_t iack(void *ctx, uint32_t level)
@@ -220,6 +269,7 @@ static uint32_t iack(void *ctx, uint32_t level)
         return mc68901_iack(&s->mfp);
     }
     m68k_set_line(s->cpu, level, false);
+    wait_for_e(s->cpu);
     return M68K_VEC_AUTO + level;
 }
 
@@ -701,6 +751,10 @@ static const char *st_attach(const emu_machine_io_t *io)
     }
     if (emu_machine_option(io->options, "joystick", v, sizeof(v))) {
         g_st.ikbd.joy_keys = true;
+    }
+    g_st.borders = emu_machine_option(io->options, "borders", v, sizeof(v));
+    if (g_st.borders && g_st.mono) {
+        return "borders are for monitor=colour";
     }
     g_st.pads.plugged = emu_machine_option(io->options, "pad", v, sizeof(v));
     if (g_st.pads.plugged && !g_st.ste) {

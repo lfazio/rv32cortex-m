@@ -22,8 +22,9 @@
  * four periods, and then the processor does for as long; with HOG, it goes
  * on to the end. Both are an event here (ST_EV_BLIT) that moves the clock
  * by what the accesses took, so whatever else is due comes in between. The
- * cycles the bus takes to change hands are not in the manual and are not
- * counted.
+ * cycles the bus takes to change hands are not in the manual. The one before
+ * a first turn is counted: a published routine that writes colours by it is
+ * timed by that (docs/frontend/atarist.md).
  */
 
 #include "st.h"
@@ -76,6 +77,14 @@ void st_blit_reset(st_t *s)
 /* A word                                                              */
 /* ------------------------------------------------------------------ */
 
+static uint32_t bus_read(st_t *s, uint32_t addr)
+{
+    const uint32_t v = st_dma_read(s, addr);
+
+    s->blit_at += PERIODS;
+    return v;
+}
+
 /* The latch is two words. One comes in where the addresses go from, and
  * the one that was there moves over; without a read, that alone. */
 static void source(st_t *s, bool read, bool last)
@@ -86,7 +95,7 @@ static void source(st_t *s, bool read, bool last)
     b->latch = down ? (b->latch & 0xFFFF0000u) | (b->latch >> 16)
                     : (b->latch << 16) | (b->latch & 0xFFFFu);
     if (read) {
-        const uint32_t v = st_dma_read(s, b->src);
+        const uint32_t v = bus_read(s, b->src);
 
         b->latch = down ? (v << 16) | (b->latch & 0xFFFFu)
                         : (b->latch & 0xFFFF0000u) | v;
@@ -95,8 +104,8 @@ static void source(st_t *s, bool read, bool last)
     }
 }
 
-/* One word of the destination, and the bus cycles it took. */
-static uint32_t word(st_t *s)
+/* One word of the destination. */
+static void word(st_t *s)
 {
     st_blit_t *const b = &s->blit;
     const bool first = b->x_count == b->x_again;
@@ -108,7 +117,6 @@ static uint32_t word(st_t *s)
     const bool src_counts = ((b->op ^ (b->op >> 2)) & 3u) != 0u;
     const bool dst_counts = ((b->op ^ (b->op >> 1)) & 5u) != 0u;
     const bool smudge = (b->control & SMUDGE) != 0u;
-    uint32_t cycles = 1u;
     uint32_t in = 0xFFFFu;
     uint32_t dst = 0u;
     uint32_t out;
@@ -120,10 +128,8 @@ static uint32_t word(st_t *s)
 
         if (extra) {
             source(s, true, !read);
-            cycles++;
         }
         source(s, read, last || (no_final && b->x_count == 2u));
-        cycles += read ? 1u : 0u;
         skewed = (b->latch >> (b->skew & 15u)) & 0xFFFFu;
         in = ((b->hop & 2u) != 0u) ? skewed : 0xFFFFu;
         if ((b->hop & 1u) != 0u) {
@@ -134,14 +140,14 @@ static uint32_t word(st_t *s)
     }
 
     if (dst_counts || mask != 0xFFFFu || (last && no_final)) {
-        dst = st_dma_read(s, b->dst);
-        cycles++;
+        dst = bus_read(s, b->dst);
     }
     out = (((b->op & 1u) != 0u) ? in & dst : 0u) |
           (((b->op & 2u) != 0u) ? in & ~dst : 0u) |
           (((b->op & 4u) != 0u) ? ~in & dst : 0u) |
           (((b->op & 8u) != 0u) ? ~in & ~dst : 0u);
     st_dma_write(s, b->dst, ((out & mask) | (dst & ~mask)) & 0xFFFFu);
+    s->blit_at += PERIODS;
 
     b->dst =
         (b->dst + (uint32_t)(int16_t)(last ? b->dst_y : b->dst_x)) & ADDRESS;
@@ -154,7 +160,6 @@ static uint32_t word(st_t *s)
                                 15u));
     }
     b->words++;
-    return cycles;
 }
 
 /* ------------------------------------------------------------------ */
@@ -174,13 +179,21 @@ static void idle(st_t *s)
 void st_blit_event(st_t *s)
 {
     st_blit_t *const b = &s->blit;
-    uint32_t used = b->over;
+    uint64_t until;
 
-    while (used < SLICE && b->y_count != 0u) {
-        used += word(s);
+    if (b->fresh) { /* the processor lets go of the bus */
+        b->fresh = false;
+        s->cpu->cycles += PERIODS;
     }
-    s->cpu->cycles += PERIODS * (used - b->over);
-    b->over = (used > SLICE) ? used - SLICE : 0u;
+    s->blit_at = st_now(s);
+    until = s->blit_at + PERIODS * (uint64_t)(SLICE - b->over);
+    while (s->blit_at < until && b->y_count != 0u) {
+        word(s);
+    }
+    s->cpu->cycles = s->blit_at;
+    b->over =
+        (s->blit_at > until) ? (uint32_t)(s->blit_at - until) / PERIODS : 0u;
+    s->blit_at = 0u;
     if (b->y_count == 0u) {
         idle(s);
     } else {
@@ -204,6 +217,7 @@ static void control(st_t *s, uint8_t v)
         idle(s);
     } else {
         b->over = 0u;
+        b->fresh = true;
         st_line(s, ST_LINE_BLITTER, true);
         st_at(s, ST_EV_BLIT, st_now(s) + 1u);
     }
