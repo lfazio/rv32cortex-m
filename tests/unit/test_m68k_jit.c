@@ -1158,6 +1158,91 @@ static void test_page_before_code(void)
     }
 }
 
+/*
+ * A MOVEM whose memory is not all alike: its first word or its last in
+ * translated code -- its own block's, or a routine's that is then run
+ * again -- in a device, or past the end; and the word MOVEM reads too many
+ * where there is none. Seven registers each, both ways and both sizes, and
+ * warm: the block has run six times with all of it in plain RAM.
+ */
+static void test_movem_partly(void)
+{
+    enum { ROUTINE = 0x1800u, PLAIN = 0x3000u };
+    static const uint16_t op[6] = {
+        0x48D0u, /* moveml ..,%a0@  */
+        0x48E0u, /* moveml ..,%a0@- */
+        0x4890u, /* movemw ..,%a0@  */
+        0x4CD8u, /* moveml %a0@+,.. */
+        0x4C98u, /* movemw %a0@+,.. */
+        0x4CD0u, /* moveml %a0@,..  */
+    };
+
+    uint16_t f[33];
+
+    for (uint32_t i = 0u; i < 32u; i++) {
+        f[i] = 0x5282u; /* addql #1,%d2 */
+    }
+    f[32] = 0x4E75u; /* rts, which nothing here writes over */
+    for (uint32_t i = 0u; i < 6u; i++) {
+        const uint32_t size = (i == 2u || i == 4u) ? 2u : 4u;
+        const uint32_t bytes = 7u * size;
+        const bool down = i == 1u;
+        /* d0, d3-d6, a3, a4; the other way round for -(a0) */
+        const uint16_t k[] = {
+            0x4E91u, /* jsr %a1@        */
+            op[i], down ? 0x9E18u : 0x1879u,
+            0x4E91u, /* jsr %a1@        */
+            0x204Au, /* moveal %a2,%a0  */
+            0x51CFu, 0xFFF4u, /* dbf %d7,k       */
+            0x244Du, /* moveal %a5,%a2  */
+            0x204Du, /* moveal %a5,%a0  */
+            0x7E02u, /* moveq #2,%d7    */
+            0x51C9u, 0xFFEAu, /* dbf %d1,k: once */
+            STOP,    0x2700u,
+        };
+        const uint32_t where[] = {
+            RAM + ROUTINE - bytes,          /* up to the routine  */
+            RAM + ROUTINE - bytes + 2u,     /* its first word     */
+            RAM + ROUTINE - bytes + 4u,     /* its second         */
+            RAM + ROUTINE + 2u,             /* all but its first  */
+            RAM + ROUTINE + 0x42u,          /* just past it       */
+            RAM + 0x2000u - 10u,            /* across a page      */
+            RAM + RAM_SIZE - bytes,         /* no word more       */
+            RAM + RAM_SIZE - bytes - 2u,    /* one word more      */
+            RAM + RAM_SIZE - bytes + 2u,    /* a word short       */
+            RAM - 2u,                       /* the first is not   */
+            DEV,                            /* a device           */
+            RAM + PLAIN + 1u,               /* odd                */
+            CODE,                           /* its own block, ROM */
+        };
+
+        for (uint32_t j = 0u; j < sizeof(where) / sizeof(where[0]); j++) {
+            const uint32_t back = down ? bytes : 0u;
+
+            machines();
+            rom_code(CODE, k, 14u);
+            start(CODE);
+            ram_code(RAM + ROUTINE, f, 33u);
+            for (uint32_t s = 0u; s < 2u; s++) {
+                m68k_cpu_t *const c = (s == 0u) ? &g_i.cpu : &g_j.cpu;
+
+                /* what is stored is code that can be run */
+                c->r[0] = c->r[3] = c->r[4] = c->r[5] = 0x52825482u;
+                c->r[6] = c->r[11] = c->r[12] = 0x54825282u;
+                c->r[1] = 1u;
+                c->r[7] = 5u;
+                c->r[8] = c->r[10] = RAM + PLAIN + back;
+                c->r[9] = RAM + ROUTINE;
+                c->r[13] = where[j] + back;
+            }
+            both("movem, partly", 2000u);
+            if (!same()) {
+                printf("    op %04x at %06x\n", (unsigned)op[i], (unsigned)where[j]);
+            }
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Deadlines                                                           */
 /* ------------------------------------------------------------------ */
@@ -1403,6 +1488,7 @@ void test_m68k_jit(void)
     test_step_writes_ahead();
     test_opcode_by_an_operand();
     test_page_before_code();
+    test_movem_partly();
     test_every_deadline();
     test_longest();
     test_deadline_moved();

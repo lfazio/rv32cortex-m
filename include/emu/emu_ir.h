@@ -1253,6 +1253,29 @@ typedef enum emu_ir_op {
      */
     EMU_IR_VFRED,
 
+    /*
+     * Many accesses, checked once: a register list's (the 68000's MOVEM).
+     *
+     *   SPAN     dst = where the EMU_IR_SPAN_IMM bytes at guest address
+     *            `a` are on the host. Inline when all of them are in the
+     *            block's RAM window or its TLB's page, aligned as imm
+     *            says, and for a store the guard is clear; else what the
+     *            target's `span` says, whose NULL is a trap, as a load's
+     *            non-zero is: the block stops there
+     *   SPAN_LD  dst = the EMU_IR_MEM_AUX bytes at imm in span `a`
+     *   SPAN_ST  the same of `b`, stored
+     *
+     * **`dst` of a SPAN is for the other two's `a` and nothing else**: an
+     * address is wider than a temp on x86-64, which keeps it elsewhere
+     * unless the temp has a register -- so one span at a time. The other
+     * two ask nothing, cannot trap, and have to be inside what the SPAN
+     * asked for: with nothing left that can fail, a frontend may write
+     * registers between them.
+     */
+    EMU_IR_SPAN,
+    EMU_IR_SPAN_LD,
+    EMU_IR_SPAN_ST,
+
     EMU_IR_OP_COUNT
 } emu_ir_op_t;
 
@@ -1396,6 +1419,13 @@ typedef enum emu_ir_cond {
 #define EMU_IR_MEM_SIZE(aux) ((aux) & 7u)
 #define EMU_IR_MEM_SIGNED (1u << 3)
 #define EMU_IR_MEM_AUX(sz, sg) (uint8_t)((sz) | ((sg) ? EMU_IR_MEM_SIGNED : 0u))
+
+/* EMU_IR_SPAN's imm: 1 to 255 bytes, at a multiple of `al`: 1, 2 or 4. */
+#define EMU_IR_SPAN_IMM(bytes, al, store)                                      \
+    ((uint32_t)(bytes) | ((uint32_t)(al) << 8) | ((store) ? 0x1000u : 0u))
+#define EMU_IR_SPAN_BYTES(imm) ((uint32_t)(imm) & 0xFFu)
+#define EMU_IR_SPAN_ALIGN(imm) (((uint32_t)(imm) >> 8) & 0xFu)
+#define EMU_IR_SPAN_STORE(imm) (((uint32_t)(imm) & 0x1000u) != 0u)
 
 /* No operand in this slot. */
 #define EMU_IR_NO_TEMP 0xFFFFu
@@ -2109,6 +2139,14 @@ typedef struct emu_ir_target {
     uint32_t align_max;
     uint32_t (*store)(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
                       uint32_t val);
+    /*
+     * EMU_IR_SPAN's: where the bytes at `addr` are, `imm` as the
+     * operation has it, if every one of them is memory and nothing more
+     * -- for a store, nothing that has to hear of it either. NULL is a
+     * trap entered, or the whole instruction done some other way: the
+     * block stops. A target without it is given no EMU_IR_SPAN.
+     */
+    void *(*span)(emu_cpu_t *cpu, uint32_t addr, uint32_t imm);
 
     /*
      * Floating point. NULL where the guest has none, which is what a

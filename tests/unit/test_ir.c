@@ -809,7 +809,7 @@ static void test_only_pure_ops_are_removable(void)
         EMU_IR_SEXT8,   EMU_IR_SEXT16,  EMU_IR_ZEXT8,   EMU_IR_ZEXT16,
         EMU_IR_GETCOND, EMU_IR_SETCC,   EMU_IR_SELECT,  EMU_IR_FGET,
         EMU_IR_FSGNJ,   EMU_IR_FCLASS,  EMU_IR_CMP3,    EMU_IR_SMUL16,
-        EMU_IR_QADD,    EMU_IR_QSUB};
+        EMU_IR_QADD,    EMU_IR_QSUB,    EMU_IR_SPAN_LD};
     unsigned removed = 0;
 
     for (unsigned op = (unsigned)EMU_IR_NOP + 1u; op < (unsigned)EMU_IR_OP_COUNT;
@@ -1080,6 +1080,21 @@ static uint32_t fake_store(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
     return 0u;
 }
 
+/* EMU_IR_SPAN's: g_mem again, from an address that ends a page inside it. */
+#define SPAN_BASE 0x5F80u
+static unsigned g_fake_spans;
+
+static void *fake_span(emu_cpu_t *cpu, uint32_t addr, uint32_t imm)
+{
+    (void)cpu;
+    g_fake_spans++;
+    if ((addr & (EMU_IR_SPAN_ALIGN(imm) - 1u)) != 0u || addr < SPAN_BASE ||
+        addr - SPAN_BASE > sizeof(g_mem) - EMU_IR_SPAN_BYTES(imm)) {
+        return NULL;
+    }
+    return &g_mem[addr - SPAN_BASE];
+}
+
 static const emu_ir_target_t g_fake_target = {
     .reg_offset = fake_reg_offset,
     .flags_offset = (uint32_t)offsetof(fake_cpu_t, flags),
@@ -1090,6 +1105,7 @@ static const emu_ir_target_t g_fake_target = {
     .helper_count = 0u,
     .load = fake_load,
     .store = fake_store,
+    .span = fake_span,
     .freg_offset = fake_freg_offset,
     .fp_flags = fake_fp_flags,
 };
@@ -2648,6 +2664,181 @@ static void test_lower_vcmp(void)
     CHECK_EQ(lowerable, EMU_IR_VC_COUNT * 3u * 4u);
     CHECK_EQ(ran, cases);
     CHECK_EQ(ran, lowerable * 4u * 24u);
+}
+
+/*
+ * EMU_IR_SPAN and what is in one, lowered and run: by the window and by
+ * the TLB, at both ends of each and a step past -- a window's end and a
+ * page's are the same address here -- misaligned, for a store with the
+ * guard set or a page that may only be read, with the address in a
+ * register and, when others want them more, in the frame. The target's
+ * `span` counts, so what should have been inline and was not fails too.
+ */
+static void test_lower_span(void)
+{
+    enum { NOWHERE, WINDOW, TLB, NWAYS };
+    static const struct {
+        const char *what;
+        uint32_t addr;
+        uint32_t bytes;
+        uint32_t al;
+        bool store;
+        bool guard;
+        bool readonly;
+        bool asks; /* `span`, whatever the way */
+        bool traps;
+    } k[] = {
+        {"first", 0x5F80u, 66u, 2u, false, false, false, false, false},
+        {"last", 0x6000u - 66u, 66u, 2u, false, false, false, false, false},
+        {"all of it", 0x5F80u, 128u, 4u, false, false, false, false, false},
+        {"a word past", 0x6002u - 66u, 66u, 2u, false, false, false, true, false},
+        {"a byte past", 0x6001u - 5u, 5u, 1u, false, false, false, true, false},
+        {"a long past", 0x6004u - 12u, 12u, 4u, false, false, false, true, false},
+        {"past", 0x6000u, 8u, 2u, false, false, false, true, false},
+        {"below", 0x5F7Eu, 8u, 2u, false, false, false, true, true},
+        {"odd", 0x5F85u, 8u, 2u, false, false, false, true, true},
+        {"even, for a long", 0x5F86u, 8u, 4u, false, false, false, true, true},
+        {"odd, for a byte", 0x5F85u, 7u, 1u, false, false, false, false, false},
+        {"guarded, read", 0x5F90u, 8u, 2u, false, true, false, false, false},
+        {"read-only, read", 0x5F90u, 8u, 2u, false, false, true, false, false},
+        {"stored", 0x5F90u, 32u, 2u, true, false, false, false, false},
+        {"stored last", 0x6000u - 32u, 32u, 2u, true, false, false, false, false},
+        {"stored past", 0x6002u - 32u, 32u, 2u, true, false, false, true, false},
+        {"stored odd", 0x5F91u, 32u, 2u, true, false, false, true, true},
+        {"guarded", 0x5F90u, 32u, 2u, true, true, false, true, false},
+        {"read-only", 0x5F90u, 32u, 2u, true, false, true, true, false},
+    };
+    static fake_cpu_t cpu;
+    static uint8_t before[sizeof(g_mem)];
+
+    for (uint32_t i = 0; i < sizeof(g_mem); i++) {
+        before[i] = (uint8_t)(0x83u + 37u * i);
+    }
+    for (uint32_t n = 0; n < sizeof(k) / sizeof(k[0]) * NWAYS * 3u; n++) {
+        const uint32_t c = n / (NWAYS * 3u);
+        const uint32_t way = (n / 3u) % NWAYS;
+        const uint32_t kind = n % 3u; /* 2: interpreted */
+        const uint32_t end = k[c].bytes;
+        const uint8_t *const at = &before[k[c].addr - SPAN_BASE];
+        const bool asks = k[c].asks && !(k[c].readonly && way == WINDOW);
+        uint32_t want13 = 0u;
+
+        if (way == TLB && k[c].addr < SPAN_BASE) {
+            continue; /* the page has more below, and g_mem has not */
+        }
+        memset(&cpu, 0, sizeof(cpu));
+        memset(cpu.tlb, 0xFF, sizeof(cpu.tlb));
+        memcpy(g_mem, before, sizeof(g_mem));
+        cpu.tlb[1].read = 5u;
+        cpu.tlb[1].write = k[c].readonly ? EMU_DTLB_NONE : 5u;
+        cpu.tlb[1].addend = (uintptr_t)g_mem - SPAN_BASE;
+        cpu.guard = k[c].guard ? 1u : 0u;
+        cpu.r[1] = k[c].addr;
+        cpu.r[6] = 0xCAFEF00Du;
+        cpu.r[7] = 0x12345678u;
+
+        emu_ir_reset(&g_b);
+        if (way == WINDOW) {
+            g_b.has_fast = true;
+            g_b.fast.base = SPAN_BASE;
+            g_b.fast.size = 0x80u;
+            g_b.fast.host = g_mem;
+            g_b.fast.store_guard_offset = (uint32_t)offsetof(fake_cpu_t, guard);
+        } else if (way == TLB) {
+            g_b.has_dtlb = true;
+            g_b.dtlb.table_offset = (uint32_t)offsetof(fake_cpu_t, tlb);
+            g_b.dtlb.index_mask = 3u;
+            g_b.dtlb.store_guard_offset = (uint32_t)offsetof(fake_cpu_t, guard);
+        }
+
+        /* others with more uses than the span, for the frame's sake */
+        uint16_t others[6];
+
+        for (uint32_t r = 0; r < 6u && kind == 1u; r++) {
+            cpu.r[8u + r] = 0x01010101u << r;
+            others[r] = emu_ir_get(&g_b, 8u + r);
+        }
+
+        const uint16_t s = emu_ir_emit(
+            &g_b, EMU_IR_SPAN, 0u, emu_ir_get(&g_b, 1u), EMU_IR_NO_TEMP,
+            EMU_IR_SPAN_IMM(k[c].bytes, k[c].al, k[c].store), 0u);
+#define LD(sz, sg, o)                                                          \
+    emu_ir_emit(&g_b, EMU_IR_SPAN_LD, EMU_IR_MEM_AUX(sz, sg), s,               \
+                EMU_IR_NO_TEMP, (o), 0u)
+#define ST(sz, v, o)                                                           \
+    (void)emu_ir_emit(&g_b, EMU_IR_SPAN_ST, EMU_IR_MEM_AUX(sz, 0u), s, (v), (o), 0u)
+        if (k[c].store) {
+            const uint16_t v = emu_ir_get(&g_b, 6u);
+
+            ST(4u, v, 0u);
+            ST(1u, v, 5u);
+            ST(2u, emu_ir_get(&g_b, 7u), 6u);
+            ST(4u, emu_ir_get(&g_b, 7u), end - 4u);
+        } else {
+            emu_ir_put(&g_b, 2u, LD(4u, 0u, 0u));
+            emu_ir_put(&g_b, 3u, LD(1u, 1u, end - 1u));
+            emu_ir_put(&g_b, 4u, LD(1u, 0u, end - 1u));
+            emu_ir_put(&g_b, 5u, LD(2u, 1u, 1u));
+            emu_ir_put(&g_b, 6u, LD(2u, 0u, 1u));
+            emu_ir_put(&g_b, 7u, LD(4u, 0u, end - 4u));
+        }
+#undef LD
+#undef ST
+        if (kind == 1u) {
+            uint16_t x = others[0];
+
+            for (uint32_t j = 0; j < 48u; j++) {
+                x = emu_ir_alu(&g_b, EMU_IR_ADD, x, others[j % 6u]);
+            }
+            emu_ir_put(&g_b, 13u, x);
+            want13 = cpu.r[8];
+            for (uint32_t j = 0; j < 48u; j++) {
+                want13 += cpu.r[8u + j % 6u];
+            }
+        }
+        emu_ir_put(&g_b, 14u, emu_ir_const(&g_b, 0xABCDu));
+
+        g_fake_spans = 0u;
+
+        const bool ran =
+            (kind == 2u) ? emu_ir_interp(&g_b, (emu_cpu_t *)&cpu, &g_fake_target, NULL)
+                         : lower_and_run(&cpu);
+        uint8_t want[sizeof(g_mem)];
+        bool ok = ran && g_fake_spans == ((asks || way == NOWHERE || kind == 2u) ? 1u : 0u) &&
+                  cpu.r[14] == (k[c].traps ? 0u : 0xABCDu);
+
+        memcpy(want, before, sizeof(want));
+        if (!k[c].traps && k[c].store) {
+            uint8_t *const w = &want[k[c].addr - SPAN_BASE];
+            static const uint8_t first[8] = {0x0Du, 0xF0u, 0xFEu, 0xCAu, 0u,
+                                             0x0Du, 0x78u, 0x56u};
+            static const uint8_t last[4] = {0x78u, 0x56u, 0x34u, 0x12u};
+
+            for (uint32_t i = 0; i < 8u; i++) {
+                if (i != 4u) {
+                    w[i] = first[i];
+                }
+            }
+            memcpy(&w[end - 4u], last, 4u);
+        } else if (!k[c].traps) {
+#define B(i) ((uint32_t)at[i])
+            ok = ok && cpu.r[2] == (B(0) | B(1) << 8 | B(2) << 16 | B(3) << 24) &&
+                 cpu.r[3] == (uint32_t)(int32_t)(int8_t)at[end - 1u] &&
+                 cpu.r[4] == B(end - 1u) &&
+                 cpu.r[5] == (uint32_t)(int32_t)(int16_t)(B(1) | B(2) << 8) &&
+                 cpu.r[6] == (B(1) | B(2) << 8) &&
+                 cpu.r[7] == (B(end - 4u) | B(end - 3u) << 8 | B(end - 2u) << 16 |
+                              B(end - 1u) << 24);
+#undef B
+            ok = ok && (kind != 1u || cpu.r[13] == want13);
+        }
+        CHECK(ok);
+        CHECK(memcmp(g_mem, want, sizeof(want)) == 0);
+        if (!ok || memcmp(g_mem, want, sizeof(want)) != 0) {
+            printf("  span %s, way %u, kind %u: ran %d, asked %u, end %x\n", k[c].what,
+                   (unsigned)way, (unsigned)kind, ran, g_fake_spans, (unsigned)cpu.r[14]);
+        }
+    }
 }
 
 /*
@@ -5966,6 +6157,7 @@ void test_ir(void)
     test_lower_memory_trap();
     test_lower_predicated_memory();
     test_lower_dtlb_probe();
+    test_lower_span();
     test_lower_rom_window();
     test_lower_bitop_memory();
     test_lower_bitop_tst();

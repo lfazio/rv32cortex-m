@@ -210,6 +210,15 @@ void x86_movzx8_idx(int dst, int base, int index);
  */
 bool x86_ld_idx(int dst, int base, int index, uint32_t size, bool sign);
 bool x86_st_idx(int src, int base, int index, uint32_t size);
+/*
+ * [base + disp32], base any register, for a span and what is in it. Eight
+ * bytes too, and four sign-extended to nothing more: a value is 32 bits.
+ * A byte stored has to be in a register below 4 or above 7.
+ */
+void x86_ld_disp(int dst, int base, uint32_t disp, uint32_t size, bool sign);
+void x86_st_disp(int src, int base, uint32_t disp, uint32_t size);
+void x86_mov64_rr(int dst, int src);
+void x86_test64_rr(int a, int b);
 
 /*
  * The two-byte branches, for a forward branch known to land within 127

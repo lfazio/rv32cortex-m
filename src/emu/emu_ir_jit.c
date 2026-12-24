@@ -548,9 +548,11 @@ void emu_ir_census_begin(const emu_ir_block_t *b)
             r.insns += (in->imm == 0u) ? 1u : in->imm;
             break;
         case EMU_IR_LOAD:
+        case EMU_IR_SPAN_LD:
             r.loads++;
             break;
         case EMU_IR_STORE:
+        case EMU_IR_SPAN_ST:
             r.stores++;
             break;
         case EMU_IR_MUL:
@@ -739,6 +741,7 @@ static bool ir_diff_ref(emu_cpu_t *cpu, uint32_t *retired,
         }
         switch ((emu_ir_op_t)in->op) {
         case EMU_IR_STORE:
+        case EMU_IR_SPAN: /* and so neither of the other two */
         case EMU_IR_HELPER:
         case EMU_IR_HELPER_TRAP:
         case EMU_IR_VOP: /* writes the vector registers, past the state */

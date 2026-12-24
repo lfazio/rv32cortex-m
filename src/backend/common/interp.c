@@ -395,6 +395,11 @@ static bool interp_models(const emu_ir_block_t *b, const emu_ir_target_t *t)
                 return false;
             }
             break;
+        case EMU_IR_SPAN:
+            if (t->span == NULL) {
+                return false;
+            }
+            break;
         case EMU_IR_BITOP_SET:
         case EMU_IR_BITOP_CLR:
         case EMU_IR_BITOP_INV:
@@ -489,6 +494,7 @@ static ir_run_t interp_once(const emu_ir_block_t *b, emu_cpu_t *cpu,
                             const emu_ir_target_t *t, uint32_t *retired)
 {
     static uint32_t tmp[EMU_IR_MAX_TEMPS];
+    uint8_t *span = NULL; /* EMU_IR_SPAN's, which is one at a time */
 
     if (!interp_models(b, t)) {
         return IR_RUN_DECLINED;
@@ -970,6 +976,24 @@ static ir_run_t interp_once(const emu_ir_block_t *b, emu_cpu_t *cpu,
             if (t->store(cpu, a + in->imm, in->aux, bv) != 0u) {
                 return IR_RUN_DONE;
             }
+            continue;
+
+        case EMU_IR_SPAN:
+            span = (uint8_t *)t->span(cpu, a, in->imm);
+            if (span == NULL) {
+                return IR_RUN_DONE;
+            }
+            r = 0u; /* the temp has no meaning of its own */
+            break;
+        case EMU_IR_SPAN_LD:
+            r = 0u;
+            memcpy(&r, span + in->imm, EMU_IR_MEM_SIZE(in->aux));
+            if ((in->aux & EMU_IR_MEM_SIGNED) != 0u) {
+                r = (uint32_t)emu_sext(r, 8u * EMU_IR_MEM_SIZE(in->aux));
+            }
+            break;
+        case EMU_IR_SPAN_ST:
+            memcpy(span + in->imm, &bv, EMU_IR_MEM_SIZE(in->aux));
             continue;
 
         /*

@@ -739,6 +739,59 @@ bool x86_st_idx(int src, int base, int index, uint32_t size)
     }
 }
 
+/*
+ * mod=10 and a SIB byte with no index, whatever the base: rsp and r12
+ * need one, and at mod=10 rbp and r13 are themselves.
+ */
+static void mem_disp(unsigned w, unsigned reg, unsigned base, uint32_t disp,
+                     bool op66, bool two_byte, uint8_t op)
+{
+    if (op66) {
+        emu_jit_emit8(0x66);
+    }
+    emit_rex(w, reg, base);
+    if (two_byte) {
+        emu_jit_emit8(0x0F);
+    }
+    emu_jit_emit8(op);
+    emu_jit_emit8((uint8_t)(0x80u | ((reg & 7u) << 3) | 0x04u));
+    emu_jit_emit8((uint8_t)(0x20u | (base & 7u)));
+    emu_jit_emit32(disp);
+}
+
+void x86_ld_disp(int dst, int base, uint32_t disp, uint32_t size, bool sign)
+{
+    const bool narrow = size < 4u;
+    const uint8_t op = (size == 1u)   ? (sign ? 0xBEu : 0xB6u)
+                       : (size == 2u) ? (sign ? 0xBFu : 0xB7u)
+                                      : 0x8Bu;
+
+    mem_disp((size == 8u) ? 1u : 0u, (unsigned)dst, (unsigned)base, disp, false,
+             narrow, op);
+}
+
+void x86_st_disp(int src, int base, uint32_t disp, uint32_t size)
+{
+    mem_disp((size == 8u) ? 1u : 0u, (unsigned)src, (unsigned)base, disp,
+             size == 2u, false, (size == 1u) ? 0x88u : 0x89u);
+}
+
+/* mov r64, r64: REX.W 89 /r. */
+void x86_mov64_rr(int dst, int src)
+{
+    emit_rex(1u, (unsigned)src, (unsigned)dst);
+    emu_jit_emit8(0x89);
+    modrm_rr(src, dst);
+}
+
+/* test r64, r64: REX.W 85 /r. */
+void x86_test64_rr(int a, int b)
+{
+    emit_rex(1u, (unsigned)b, (unsigned)a);
+    emu_jit_emit8(0x85);
+    modrm_rr(b, a);
+}
+
 uint8_t *x86_jcc8(uint8_t cc)
 {
     emu_jit_emit8((uint8_t)(0x70u | (cc & 0x0Fu))); /* 0F 8x -> 7x */

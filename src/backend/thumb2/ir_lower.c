@@ -435,8 +435,11 @@ static bool takes_from_r0(const emu_ir_insn_t *in, uint16_t t)
     case EMU_IR_REMS:
     case EMU_IR_REMU:
     case EMU_IR_STORE:
+    case EMU_IR_SPAN_ST:
         return in->a == t || in->b == t;
     case EMU_IR_LOAD:
+    case EMU_IR_SPAN:
+    case EMU_IR_SPAN_LD:
         return in->a == t;
     default:
         return false;
@@ -2110,6 +2113,9 @@ static bool bisect_allows(uint8_t op)
         return T2_BISECT >= 7;
     case EMU_IR_LOAD:
     case EMU_IR_STORE:
+    case EMU_IR_SPAN:
+    case EMU_IR_SPAN_LD:
+    case EMU_IR_SPAN_ST:
     case EMU_IR_KERNEL: /* a call, as a helper's; a second list it fell off once */
     case EMU_IR_HELPER:
     case EMU_IR_HELPER_TRAP:
@@ -5574,6 +5580,73 @@ static void lower_vfop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 
 #endif /* EMU_IR_VECTOR */
 
+/*
+ * EMU_IR_SPAN: emit_window_guard's compare for all the bytes at once, and
+ * their host address, which a temp here holds. No probe of a TLB: a block
+ * that has one asks the target's `span` each time. Both ways end with the
+ * address in one place, r0 when the temp has no register.
+ */
+static void lower_span(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t bytes = EMU_IR_SPAN_BYTES(in->imm);
+    const uint32_t al = EMU_IR_SPAN_ALIGN(in->imm);
+    const uint32_t k = (al == 4u) ? 2u : (al == 2u) ? 1u : 0u;
+    const int pd = phys(in->dst);
+    const uint32_t rd = def_reg(in->dst, T2_R0);
+    const uint32_t ra = use_reg_fwd(in->a, T2_R1);
+    uint8_t *guard = NULL;
+    uint8_t *slow = NULL;
+    uint8_t *done = NULL;
+    uint16_t enc;
+
+    if (ra != T2_R1) {
+        t2_mov(T2_R1, ra); /* where `span` wants it */
+    }
+    if (g_has_fast && g_fast.size >= bytes) {
+        const uint32_t last = (g_fast.size - bytes) >> k;
+
+        if (EMU_IR_SPAN_STORE(in->imm) && g_fast.store_guard_offset != EMU_IR_NO_GUARD) {
+            t2_ldrb_imm(T2_R0, T2_CPU, g_fast.store_guard_offset);
+            (void)t2_cmp_imm8(T2_R0, 0u);
+            guard = t2_bcond_forward_n(0x1u); /* NE */
+        }
+        if (t2_expand_imm(g_fast.base, &enc)) {
+            t2_sub_imm(T2_R2, T2_R1, enc);
+        } else {
+            emit_pooled(T2_R12, g_fast.base);
+            t2_sub(T2_R2, T2_R1, T2_R12);
+        }
+        if (k != 0u) {
+            t2_shift_imm(T2_ROR, T2_R2, T2_R2, k);
+        }
+        if (t2_expand_imm(last, &enc)) {
+            t2_cmp_imm(T2_R2, enc);
+        } else {
+            emit_pooled(T2_R12, last);
+            t2_cmp(T2_R2, T2_R12);
+        }
+        slow = t2_bcond_forward_n(0x8u); /* HI: past where the last may start */
+        t2_add_lsl(rd, T2_RAMB, T2_R2, k);
+        done = t2_b_forward_n();
+        patch_branch_n(guard, emu_jit_here(), true);
+        patch_branch_n(slow, emu_jit_here(), true);
+    }
+    pc_store(T2_R0, false);
+    t2_mov(T2_R0, T2_CPU);
+    t2_imm32(T2_R2, in->imm);
+    emit_pooled(T2_R12, (uint32_t)(uintptr_t)t->span);
+    t2_blx(T2_R12);
+    (void)t2_cmp_imm8(T2_R0, 0u);
+    note_exit(t2_bcond_forward(t2_cond(EMU_IR_C_EQ)), true);
+    if (rd != T2_R0) {
+        t2_mov(rd, T2_R0);
+    }
+    patch_branch_n(done, emu_jit_here(), false);
+    if (pd < 0) {
+        st_slot(T2_R0, in->dst);
+    }
+}
+
 static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
     g_r0_avail = g_r0_holds;
@@ -6698,6 +6771,53 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         break;
     }
 
+    case EMU_IR_SPAN:
+        if (t->span == NULL) {
+            return false;
+        }
+        lower_span(in, t);
+        break;
+
+    case EMU_IR_SPAN_LD: {
+        const uint32_t rn = use_reg_fwd(in->a, T2_R1);
+        const uint32_t rd = def_reg(in->dst, T2_R0);
+
+        switch (EMU_IR_MEM_SIZE(in->aux)) {
+        case 1u:
+            t2_ldrb_imm(rd, rn, in->imm);
+            if ((in->aux & EMU_IR_MEM_SIGNED) != 0u) {
+                t2_sxtb(rd, rd);
+            }
+            break;
+        case 2u:
+            t2_ldrh_imm(rd, rn, in->imm, (in->aux & EMU_IR_MEM_SIGNED) != 0u);
+            break;
+        default:
+            t2_ldr_imm(rd, rn, in->imm);
+            break;
+        }
+        st_slot(rd, in->dst);
+        break;
+    }
+
+    case EMU_IR_SPAN_ST: {
+        const uint32_t rn = use_reg_fwd(in->a, T2_R1);
+        const uint32_t rv = use_reg_fwd(in->b, T2_R3);
+
+        switch (EMU_IR_MEM_SIZE(in->aux)) {
+        case 1u:
+            t2_strb_imm(rv, rn, in->imm);
+            break;
+        case 2u:
+            t2_strh_imm(rv, rn, in->imm);
+            break;
+        default:
+            t2_str_imm(rv, rn, in->imm);
+            break;
+        }
+        break;
+    }
+
     /*
      * Not lowered yet. Each is real work rather than an oversight:
      * SETF and GETCOND need the guest's flag word rebuilt from APSR,
@@ -6961,7 +7081,8 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
 
         for (uint32_t i = 0; i < b->count && !used; i++) {
             used = !b->insn[i].dead && (b->insn[i].op == (uint8_t)EMU_IR_LOAD ||
-                                        b->insn[i].op == (uint8_t)EMU_IR_STORE);
+                                        b->insn[i].op == (uint8_t)EMU_IR_STORE ||
+                                        b->insn[i].op == (uint8_t)EMU_IR_SPAN);
         }
         if (used) {
             emit_pooled(T2_RAMB, (uint32_t)(uintptr_t)g_fast.host);

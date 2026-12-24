@@ -223,6 +223,22 @@ static uint32_t f_store(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
     return 0u;
 }
 
+/* EMU_IR_SPAN's: RAM, or for loads the image, and never the device. */
+static void *f_span(emu_cpu_t *cpu, uint32_t addr, uint32_t imm)
+{
+    const uint32_t bytes = EMU_IR_SPAN_BYTES(imm);
+    uint8_t *p = NULL;
+
+    g_st.mem_helper++;
+    if ((addr & (EMU_IR_SPAN_ALIGN(imm) - 1u)) == 0u) {
+        p = backing(addr, bytes, EMU_IR_SPAN_STORE(imm));
+    }
+    if (p == NULL) {
+        (void)fault((fcpu_t *)(void *)cpu, addr);
+    }
+    return p;
+}
+
 /*
  * Helpers, called as both lowerings call them. Between them they read
  * the register file, the pc and the flags, and write a register and the
@@ -498,6 +514,7 @@ static uint32_t off_vreg(uint32_t n)
         .flag_bit = {(z), (s), (v), (cy)}, .reg_is_zero = (rz),                \
         .pc_offset = offsetof(fcpu_t, pc), .helpers = k_helpers,               \
         .helper_count = 6u, .load = f_load, .store = f_store,                  \
+        .span = f_span,                                                        \
         .freg_offset = off_freg, .fp_flags = f_fp_flags,                       \
         .vreg_offset = off_vreg, .vsat_offset = offsetof(fcpu_t, vsat),       \
         .vfop = f_vfop,                                                        \
@@ -518,6 +535,7 @@ static uint32_t off_vreg(uint32_t n)
         .flags_arm_carry = true, .flags_alone = (alone), .reg_is_zero = (rz),  \
         .pc_offset = offsetof(fcpu_t, pc), .helpers = k_helpers,               \
         .helper_count = 6u, .load = f_load, .store = f_store,                  \
+        .span = f_span,                                                        \
         .freg_offset = off_freg, .fp_flags = f_fp_flags,                       \
         .vreg_offset = off_vreg, .vsat_offset = offsetof(fcpu_t, vsat),       \
         .vfop = f_vfop,                                                        \
@@ -534,6 +552,7 @@ static uint32_t off_vreg(uint32_t n)
         .flags_alone = true, .reg_is_zero = (rz),                              \
         .pc_offset = offsetof(fcpu_t, pc), .helpers = k_helpers,               \
         .helper_count = 6u, .load = f_load, .store = f_store,                  \
+        .span = f_span,                                                        \
         .freg_offset = off_freg, .fp_flags = f_fp_flags,                       \
         .vreg_offset = off_vreg, .vsat_offset = offsetof(fcpu_t, vsat),       \
         .vfop = f_vfop,                                                        \
@@ -851,13 +870,14 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
      * compares (none of the regressions is one). Likewise 249 to 251,
      * a register write, a reduction and a strided access before, for what
      * is done with a mask; and 246 to 248 for the vector operations that
-     * are calls, and element 0 in and out.
+     * are calls, and element 0 in and out; and 243 to 245 for spans.
      */
     const uint32_t k8 = byte(in);
     const uint32_t kind = (k8 >= 253u)   ? 23u
                           : (k8 == 252u) ? 24u
                           : (k8 >= 249u) ? 25u
                           : (k8 >= 246u) ? 26u
+                          : (k8 >= 243u) ? 27u
                                          : k8 % 23u;
     uint16_t d = EMU_IR_NO_TEMP;
 
@@ -1595,6 +1615,52 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
 
         if (lowerable(op, aux)) {
             d = E(op, aux, a, b, 0u, 0u);
+        }
+        break;
+    }
+    case 27: { /* a span: at an edge of what there is, or anywhere */
+        static const uint32_t k_edge[8] = {
+            RAM_BASE, RAM_BASE + PAGE, RAM_BASE + 0x100u, RAM_BASE + 0x300u,
+            ROM_BASE, ROM_BASE + PAGE, DEV_BASE, RAM_BASE + PAGE - 3u};
+        const uint32_t how = byte(in);
+        const uint32_t bytes = 4u + pick(in, 250u);
+        const uint32_t al = 1u << ((how & 3u) % 3u);
+        const bool store = (how & 4u) != 0u;
+        const uint32_t n = 1u + pick(in, 6u);
+        uint16_t a, s;
+
+        if (!can(EMU_IR_SPAN, 0u) || !can(EMU_IR_SPAN_LD, 0u) || !can(EMU_IR_SPAN_ST, 0u)) {
+            break;
+        }
+        if ((how & 0xC0u) == 0u) {
+            a = val(in);
+        } else {
+            /* first byte or last at the edge, or a little to one side */
+            const uint32_t at = byte(in);
+
+            a = emu_ir_const(&g_built, k_edge[at & 7u] - ((at & 8u) != 0u ? bytes : 0u) +
+                                           ((at & 0x80u) != 0u ? (at >> 4) & 7u : 0u) -
+                                           ((at & 0xC0u) == 0x40u ? (at >> 4) & 3u : 0u));
+        }
+        s = E(EMU_IR_SPAN, 0u, a, EMU_IR_NO_TEMP, EMU_IR_SPAN_IMM(bytes, al, store), 0u);
+        for (uint32_t i = 0; i < n; i++) {
+            static const uint8_t k_size[4] = {1u, 2u, 4u, 4u};
+            const uint32_t b = byte(in);
+            const uint32_t size = k_size[b & 3u];
+            const uint32_t off = ((b & 0x18u) == 0u)    ? 0u
+                                 : ((b & 0x18u) == 8u) ? bytes - size
+                                                       : byte(in) % (bytes - size + 1u);
+
+            if (store) {
+                (void)E(EMU_IR_SPAN_ST, EMU_IR_MEM_AUX(size, false), s, val(in), off, 0u);
+            } else {
+                d = E(EMU_IR_SPAN_LD, EMU_IR_MEM_AUX(size, (b & 4u) != 0u), s, EMU_IR_NO_TEMP,
+                      off, 0u);
+                if ((b & 0x20u) != 0u) { /* a register between two of them */
+                    keep(d);
+                    emu_ir_put(&g_built, (b >> 6) | (how & 0x0Cu), d);
+                }
+            }
         }
         break;
     }

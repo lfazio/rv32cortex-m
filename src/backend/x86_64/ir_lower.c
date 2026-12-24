@@ -130,6 +130,8 @@ static bool reads_a_in_t0(uint8_t op)
 /* Two more for MXCSR: the caller's, and the one this block runs under. */
 #define SCRATCH_MXOLD ((uint16_t)(g_ntemps + 2u))
 #define SCRATCH_MXCUR ((uint16_t)(g_ntemps + 3u))
+/* And two for one address, where a span is that has no register. */
+#define SCRATCH_SPAN ((uint16_t)(g_ntemps + 4u))
 
 /*
  * MXCSR's sticky exception bits, mapped to EMU_IR_FE_*.
@@ -1003,6 +1005,8 @@ static uint32_t emit_fast_guard(int addr_reg, uint32_t size, uint8_t **out)
  * to index by. The reservation guard is a byte compare in place for
  * the window as well.
  */
+static uint8_t *emit_dtlb_probe(int addr_reg, bool store);
+
 static uint32_t emit_inline_guard(int addr_reg, uint32_t size, bool store,
                                   uint8_t **out, int *index)
 {
@@ -1039,6 +1043,14 @@ static uint32_t emit_inline_guard(int addr_reg, uint32_t size, bool store,
         x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)g_fast.host);
         return n;
     }
+    out[n++] = emit_dtlb_probe(addr_reg, store);
+    return n;
+}
+
+/* rax = the addend of the page `addr_reg` is in, or the branch returned. */
+static uint8_t *emit_dtlb_probe(int addr_reg, bool store)
+{
+    uint8_t *miss;
 
     x86_mov_rr(X86_EDX, addr_reg);
     x86_shift_imm(X86_EDX, X86_SHR, EMU_DTLB_PAGE_SHIFT);
@@ -1056,10 +1068,87 @@ static uint32_t emit_inline_guard(int addr_reg, uint32_t size, bool store,
     x86_cmp_cpu_idx(X86_EDX, X86_EAX,
                     g_dtlb.table_offset +
                         (store ? EMU_DTLB_OFF_WRITE : EMU_DTLB_OFF_READ));
-    out[n++] = x86_jcc8(X86_CC_NE);
+    miss = x86_jcc8(X86_CC_NE);
     x86_ld64_cpu_idx(X86_EAX, X86_EAX,
                      g_dtlb.table_offset + EMU_DTLB_OFF_ADDEND);
-    return n;
+    return miss;
+}
+
+/*
+ * EMU_IR_SPAN: the one guard of many accesses, and rax where they are.
+ * As emit_inline_guard's, for all the bytes at once -- which in a TLB's
+ * page have to end there -- and the slow path the target's `span`, which
+ * answers with an address too.
+ */
+static void lower_span(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t bytes = EMU_IR_SPAN_BYTES(in->imm);
+    const uint32_t al = EMU_IR_SPAN_ALIGN(in->imm);
+    const bool store = EMU_IR_SPAN_STORE(in->imm);
+    const uint32_t guard =
+        g_has_fast ? g_fast.store_guard_offset : g_dtlb.store_guard_offset;
+    const int pd = phys(in->dst);
+    uint8_t *slow[4];
+    uint32_t n = 0u;
+    uint8_t *done = NULL;
+
+    ld_operand(X86_ESI, in->a);
+    if (g_has_dtlb || (g_has_fast && g_fast.size >= bytes)) {
+        x86_mov_rr(X86_EDX, X86_ESI);
+        if (g_has_fast) {
+            x86_alu_imm32(X86_X_SUB, X86_EDX, g_fast.base);
+            x86_alu_imm32(X86_X_CMP, X86_EDX, g_fast.size - bytes);
+        } else {
+            x86_alu_imm32(X86_X_AND, X86_EDX, (1u << EMU_DTLB_PAGE_SHIFT) - 1u);
+            x86_alu_imm32(X86_X_CMP, X86_EDX, (1u << EMU_DTLB_PAGE_SHIFT) - bytes);
+        }
+        slow[n++] = x86_jcc8(X86_CC_A);
+        if (al > 1u) {
+            x86_test8_imm(X86_ESI, (uint8_t)(al - 1u));
+            slow[n++] = x86_jcc8(X86_CC_NE);
+        }
+        if (store && guard != EMU_IR_NO_GUARD) {
+            x86_cmp8_cpu_imm(guard, 0u);
+            slow[n++] = x86_jcc8(X86_CC_NE);
+        }
+        if (g_has_fast) {
+            x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)g_fast.host);
+            x86_add64_rr(X86_EAX, X86_EDX);
+        } else {
+            slow[n++] = emit_dtlb_probe(X86_ESI, store);
+            x86_add64_rr(X86_EAX, X86_ESI);
+        }
+        done = x86_jmp8();
+        for (uint32_t k = 0; k < n; k++) {
+            patch_short(slow[k], emu_jit_here());
+        }
+    }
+    x86_mov64_rr(X86_EDI, X86_CPU);
+    x86_mov_imm32(X86_EDX, in->imm);
+    x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)t->span);
+    x86_call_rax();
+    x86_test64_rr(X86_EAX, X86_EAX);
+    note_exit(x86_jcc32(X86_CC_E));
+    if (done != NULL) {
+        patch_short(done, emu_jit_here());
+    }
+    if (pd >= 0) {
+        x86_mov64_rr(pd, X86_EAX);
+    } else {
+        x86_st_disp(X86_EAX, X86_ESP, slot(SCRATCH_SPAN), 8u);
+    }
+}
+
+/* The register that says where span `n` is. */
+static int span_base(uint16_t n)
+{
+    const int p = phys(n);
+
+    if (p >= 0) {
+        return p;
+    }
+    x86_ld_disp(X86_EAX, X86_ESP, slot(SCRATCH_SPAN), 8u, false);
+    return X86_EAX;
 }
 
 /* Address of a memory operation: operand `a` plus the displacement. */
@@ -1745,6 +1834,11 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
 
     case EMU_IR_CMP3:
         return aux == (uint8_t)EMU_IR_C_LT || aux == (uint8_t)EMU_IR_C_LTU;
+
+    case EMU_IR_SPAN: /* and what is in it */
+    case EMU_IR_SPAN_LD:
+    case EMU_IR_SPAN_ST:
+        return true;
 
 #if defined(EMU_IR_LOOP_SHAPE) && EMU_IR_LOOP_SHAPE
     case EMU_IR_KERNEL:
@@ -4459,6 +4553,28 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         break;
     }
 
+    case EMU_IR_SPAN:
+        if (t->span == NULL) {
+            return false;
+        }
+        lower_span(in, t);
+        break;
+
+    case EMU_IR_SPAN_LD: {
+        const int pd = phys(in->dst);
+        const int rd = (pd >= 0) ? pd : T0;
+
+        x86_ld_disp(rd, span_base(in->a), in->imm, EMU_IR_MEM_SIZE(in->aux),
+                    (in->aux & EMU_IR_MEM_SIGNED) != 0u);
+        st_slot(rd, in->dst);
+        break;
+    }
+
+    case EMU_IR_SPAN_ST:
+        ld_operand(X86_ECX, in->b); /* T0 may hold it: first */
+        x86_st_disp(X86_ECX, span_base(in->a), in->imm, EMU_IR_MEM_SIZE(in->aux));
+        break;
+
     /*
      * The memory bit ops: one IR instruction, three host steps. Read the
      * byte, report the bit *as it was* in Z, write back unless this is
@@ -4980,7 +5096,7 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
      * routine a helper eventually reaches that uses an aligned SSE
      * store, which is a long way from the cause.
      */
-    uint32_t frame = (((b->next_temp + 4u) * 4u) + 15u) & ~15u;
+    uint32_t frame = (((b->next_temp + 6u) * 4u) + 15u) & ~15u;
 
     if ((g_nsaved & 1u) != 0u) {
         frame += 8u;

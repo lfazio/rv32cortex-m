@@ -734,7 +734,8 @@ const char *emu_ir_op_name(uint8_t op)
         N(VRED),      N(VMEMS),     N(VFOP),      N(CMP3),      N(KERNEL),
         N(SMUL16),    N(QADD),      N(QSUB),      N(VCMP),      N(VFCMP),
         N(VMLOG),     N(VMSCAN),    N(VIOTA),
-        N(VFN),       N(VTOX),      N(XTOV),      N(VFRED)};
+        N(VFN),       N(VTOX),      N(XTOV),      N(VFRED),
+        N(SPAN),      N(SPAN_LD),   N(SPAN_ST)};
 #undef N
     return (op < EMU_IR_OP_COUNT && k[op] != NULL) ? k[op] : "?";
 }
@@ -780,6 +781,7 @@ static bool op_writes(emu_ir_op_t op)
     case EMU_IR_VFN:
     case EMU_IR_XTOV:
     case EMU_IR_VFRED:
+    case EMU_IR_SPAN_ST:
         return false;
     default:
         return true;
@@ -938,6 +940,7 @@ static uint8_t op_reads_flags(const emu_ir_insn_t *in)
     case EMU_IR_HELPER_TRAP:
     case EMU_IR_VMEM:
     case EMU_IR_VMEMS:
+    case EMU_IR_SPAN: /* and not the other two, which cannot trap */
         return EMU_IR_F_ALL;
     default:
         return 0u;
@@ -1074,6 +1077,8 @@ static bool keeps_flags(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     switch ((emu_ir_op_t)in->op) {
     case EMU_IR_LOAD:  /* a trap leaves the block: nothing after runs */
     case EMU_IR_STORE:
+    case EMU_IR_SPAN:
+    case EMU_IR_SPAN_ST:
     case EMU_IR_EXIT_IF:
     case EMU_IR_RETIRE:
     case EMU_IR_SETPC:
@@ -1431,6 +1436,7 @@ static bool op_observes_state(uint8_t op)
     case EMU_IR_HELPER_TRAP:
     case EMU_IR_VMEM:
     case EMU_IR_VMEMS:
+    case EMU_IR_SPAN:
     case EMU_IR_KERNEL:
     case EMU_IR_EXIT:
     case EMU_IR_EXIT_IF:
@@ -1642,6 +1648,7 @@ static bool op_is_pure(uint8_t op)
     case EMU_IR_FGET:
     case EMU_IR_FSGNJ: /* moves bits; raises nothing */
     case EMU_IR_FCLASS: /* likewise */
+    case EMU_IR_SPAN_LD: /* of memory that is only that */
         return true;
     default:
         return false;
@@ -3159,6 +3166,9 @@ bool emu_ir_loop_shape(const emu_ir_block_t *b, emu_ir_loop_t *out)
         case EMU_IR_VTOX:
         case EMU_IR_XTOV:
         case EMU_IR_VFRED:
+        case EMU_IR_SPAN:
+        case EMU_IR_SPAN_LD:
+        case EMU_IR_SPAN_ST:
         case EMU_IR_BITOP_SET:
         case EMU_IR_BITOP_CLR:
         case EMU_IR_BITOP_INV:

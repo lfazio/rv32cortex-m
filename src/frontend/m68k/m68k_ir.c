@@ -313,6 +313,25 @@ static uint32_t m68k_ir_store(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
     return 0u;
 }
 
+/* All of a MOVEM's memory, or the instruction is the interpreter's. */
+static void *m68k_ir_span(emu_cpu_t *cpu, uint32_t addr, uint32_t imm)
+{
+    m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
+    const uint32_t bytes = EMU_IR_SPAN_BYTES(imm);
+    const bool store = EMU_IR_SPAN_STORE(imm);
+    const uint32_t a = addr & M68K_ADDR_MASK;
+    const emu_region_t *r = NULL;
+    uint8_t *const p =
+        ((addr & 1u) == 0u) ? m68k_code_plain(c, a, bytes, store, &r) : NULL;
+
+    if (p == NULL || (store && m68k_code_at(c, a, bytes))) {
+        (void)whole(c, 1u);
+        return NULL;
+    }
+    m68k_code_reach(c, addr, r);
+    return p;
+}
+
 /*
  * One instruction by the interpreter, in the middle of a block that means
  * to go on at `next`. It does if the instruction finished there, and
@@ -392,6 +411,7 @@ const emu_ir_target_t m68k_ir_target = {
     .helper_count = (uint32_t)(sizeof(k_helpers) / sizeof(k_helpers[0])),
     .load = m68k_ir_load,
     .store = m68k_ir_store,
+    .span = m68k_ir_span,
 };
 
 /* ------------------------------------------------------------------ */
@@ -1433,6 +1453,57 @@ static void lower_bit(T *t)
     setf(b, EMU_IR_FS_ZS, OP(b, EMU_IR_AND, x, bit), NOT, EMU_IR_F_Z);
 }
 
+/*
+ * MOVEM of more than one access, all of its memory asked for at once: a
+ * register is then loaded where it lives, for nothing after can fail. The
+ * order of the words on the bus is the interpreter's to keep, where there
+ * is something that could tell (m68k_ir_span).
+ */
+static void movem_span(T *t, bool to_mem, uint32_t list)
+{
+    B *const b = t->b;
+    const uint32_t size = t->d->size;
+    const uint32_t ea = to_mem ? t->d->dst : t->d->src;
+    const uint32_t an = M68K_A0 + M68K_EA_REG(ea);
+    const uint32_t bytes = size * (uint32_t)__builtin_popcount(list);
+    const bool down = to_mem && M68K_EA_MODE(ea) == 4u;
+    const uint8_t aux = EMU_IR_MEM_AUX(size, 0u);
+    uint16_t at;
+    uint16_t s;
+    uint32_t off = 0u;
+
+    if (down) { /* whose list is the other way round: A7 is bit 0 */
+        at = ADDK(b, R(t, an), 0u - bytes);
+    } else {
+        const M m = ea_mem(t, ea, size);
+
+        at = m_addr(b, &m);
+    }
+    /* to registers, one word more than they take: it has to be there */
+    s = emu_ir_emit(b, EMU_IR_SPAN, 0u, at, NOT,
+                    EMU_IR_SPAN_IMM(bytes + (to_mem ? 0u : 2u), 2u, to_mem), 0u);
+    for (uint32_t i = 0u; i < M68K_NREGS; i++) {
+        if (((list >> (down ? 15u - i : i)) & 1u) == 0u) {
+            continue;
+        }
+        if (to_mem) {
+            V v = v_any(size, R(t, i));
+
+            (void)emu_ir_emit(b, EMU_IR_SPAN_ST, aux, s, raw_of(b, &v), off, 0u);
+        } else {
+            V v = v_raw(size, emu_ir_emit(b, EMU_IR_SPAN_LD, aux, s, NOT, off, 0u));
+
+            emu_ir_put(b, i, sext_of(b, &v));
+        }
+        off += size;
+    }
+    if (down) {
+        W(t, an, at);
+    } else if (M68K_EA_MODE(ea) == 3u) {
+        W(t, an, ADDK(b, at, bytes)); /* over what was loaded */
+    }
+}
+
 static void lower_movem(T *t, bool to_mem)
 {
     B *const b = t->b;
@@ -1444,6 +1515,10 @@ static void lower_movem(T *t, bool to_mem)
 
     t->others = MEM_OTHERS;
     t->more = 2u * size * (uint32_t)__builtin_popcount(list);
+    if (__builtin_popcount(list) + (to_mem ? 0 : 1) > 1) {
+        movem_span(t, to_mem, list);
+        return;
+    }
     if (to_mem && M68K_EA_MODE(ea) == 4u) {
         const M m = {.base = R(t, an), .an = M68K_NREGS};
 
