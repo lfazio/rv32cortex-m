@@ -668,6 +668,84 @@ static uint32_t cycles_of(const m68k_insn_t *d)
     return 0u;
 }
 
+/* ------------------------------------------------------------------ */
+/* The order of an instruction's bus cycles                            */
+/* ------------------------------------------------------------------ */
+
+static bool in_memory(uint32_t ea)
+{
+    return M68K_EA_MODE(ea) >= 2u && ea < M68K_EA_IMM;
+}
+
+uint32_t m68k_ea_idle(uint32_t ea)
+{
+    const uint32_t mode = M68K_EA_MODE(ea);
+
+    return (mode == 4u || mode == 6u || ea == M68K_EA_PC_INDEX) ? 2u : 0u;
+}
+
+static uint32_t read_time(const m68k_insn_t *d, uint32_t nth)
+{
+    const uint32_t src = 4u * m68k_ea_words(d->src, d->size) + m68k_ea_idle(d->src);
+
+    switch ((m68k_op_t)d->op) {
+    case M68K_OP_MOVEM_TO_REG: /* the mask is fetched first */
+        return 4u + src + 4u * nth;
+    default:
+        break;
+    }
+    return (in_memory(d->src)
+                ? src
+                : src + 4u * m68k_ea_words(d->dst, d->size) + m68k_ea_idle(d->dst)) +
+           4u * nth;
+}
+
+static uint32_t write_time(const m68k_insn_t *d, uint32_t nth)
+{
+    const uint32_t words = (d->size == 4u) ? 2u : 1u;
+
+    switch ((m68k_op_t)d->op) {
+    case M68K_OP_MOVE: {
+        uint32_t at = m68k_ea_cycles(d->src, d->size) +
+                      4u * m68k_ea_words(d->dst, d->size) + m68k_ea_idle(d->dst);
+
+        if (M68K_EA_MODE(d->dst) == 4u) {
+            at += 2u; /* behind the next instruction's fetch */
+        } else if (d->dst == M68K_EA_ABS_L && in_memory(d->src)) {
+            at -= 4u; /* the address's second word is fetched after */
+        }
+        return at + 4u * nth;
+    }
+    case M68K_OP_MOVEM_TO_MEM:
+        return 4u + 4u * m68k_ea_words(d->dst, d->size) +
+               ((M68K_EA_MODE(d->dst) == 4u) ? 0u : m68k_ea_idle(d->dst)) + 4u * nth;
+    case M68K_OP_MOVEP_TO_MEM:
+        return 4u + 4u * nth;
+    case M68K_OP_ADDX: /* a long's halves are the fetch apart */
+    case M68K_OP_SUBX:
+        return (words == 2u) ? d->cycles - 12u + 8u * nth : d->cycles - 4u;
+    case M68K_OP_TAS: /* in one cycle with the read */
+        return d->cycles - 8u;
+    case M68K_OP_JSR:
+    case M68K_OP_LINK:
+        return d->cycles - 12u + 4u * nth;
+    case M68K_OP_BSR:
+        return d->cycles - 16u + 4u * nth;
+    case M68K_OP_PEA: /* behind the fetch, or in front if it is absolute */
+        return d->cycles -
+               ((M68K_EA_MODE(d->src) == 7u && d->src <= M68K_EA_ABS_L) ? 12u
+                                                                        : 8u) +
+               4u * nth;
+    default: /* what was read, worked on: the last thing done */
+        return d->cycles - 4u * words + 4u * nth;
+    }
+}
+
+uint32_t m68k_access_time(const m68k_insn_t *d, bool write, uint32_t nth)
+{
+    return write ? write_time(d, nth) : read_time(d, nth);
+}
+
 void m68k_decode(uint16_t raw, m68k_insn_t *d)
 {
     const uint32_t w = raw;

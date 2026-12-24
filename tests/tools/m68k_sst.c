@@ -22,6 +22,7 @@
  *     mem     memory
  *     time    the clock periods
  *     bus     the accesses, their order, size or data
+ *     when    their starts, as m68k_access_time has them
  *
  * `x` after a column is the same of the cases that end in an address
  * error, which are counted apart: what a 68000 has done by then, and what
@@ -83,6 +84,7 @@ typedef struct {
     struct {
         access_t a;
         bool program;
+        uint32_t when; /* its periods from the start */
     } bus[MAX_BUS];
 } case_t;
 
@@ -161,6 +163,8 @@ static void read_case(in_t *in, case_t *k)
     magic(in, 0x456789ABu);
     k->cycles = get(in, 4u);
     n = get(in, 4u);
+    uint32_t when = 0u;
+
     k->nbus = 0u;
     k->odd = false;
     for (uint32_t i = 0u; i < n && !in->bad; i++) {
@@ -171,7 +175,9 @@ static void read_case(in_t *in, case_t *k)
         uint32_t high;
         uint32_t low;
 
-        (void)get(in, 4u); /* its periods; the case has the sum */
+        const uint32_t began = when;
+
+        when += get(in, 4u);
         if (kind == 0u) {
             continue;
         }
@@ -195,6 +201,7 @@ static void read_case(in_t *in, case_t *k)
                              : (high != 0u) ? v >> 8
                                             : v & 0xFFu);
             k->bus[k->nbus].program = (fc & 3u) == 2u;
+            k->bus[k->nbus].when = began;
             k->bus[k->nbus++].a = a;
         }
     }
@@ -296,9 +303,9 @@ static bool build(emu_bus_t *bus, uint32_t pc, uint32_t words, bool ram,
 /* A case                                                              */
 /* ------------------------------------------------------------------ */
 
-enum { D_REGS, D_FLAGS, D_MEM, D_TIME, D_BUS, D_KINDS };
+enum { D_REGS, D_FLAGS, D_MEM, D_TIME, D_BUS, D_WHEN, D_KINDS };
 static const char *const k_kind[D_KINDS] = {"regs", "flags", "mem", "time",
-                                            "bus"};
+                                            "bus",  "when"};
 
 typedef struct {
     uint32_t ran;
@@ -366,6 +373,24 @@ static bool same_bus(const case_t *k, uint32_t from, uint32_t to)
     return n == g_nlog;
 }
 
+/* That m68k_access_time says when each of them starts. */
+static bool same_times(const case_t *k, const m68k_insn_t *d, uint32_t from,
+                       uint32_t to)
+{
+    uint32_t nth[2] = {0u, 0u};
+
+    for (uint32_t i = 0u; i < k->nbus; i++) {
+        const access_t *const a = &k->bus[i].a;
+
+        if (expected(k, i, from, to) &&
+            m68k_access_time(d, a->write, nth[a->write ? 1u : 0u]++) !=
+                k->bus[i].when) {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* The cases' pc is where the next word is fetched from: two words are held
  * already, but for a STOP, which waits before it asks for them. */
 static uint32_t pc_of(const m68k_cpu_t *c)
@@ -373,8 +398,9 @@ static uint32_t pc_of(const m68k_cpu_t *c)
     return c->pc + ((c->state == EMU_STATE_WFI) ? 0u : 4u);
 }
 
-static void show(const case_t *k, uint32_t kinds, uint32_t pc, uint32_t from,
-                 uint32_t to, uint64_t periods)
+static void show(const case_t *k, uint32_t kinds, uint32_t pc,
+                 const m68k_insn_t *d, uint32_t from, uint32_t to,
+                 uint64_t periods)
 {
     char text[128];
     uint16_t w[5];
@@ -422,6 +448,22 @@ static void show(const case_t *k, uint32_t kinds, uint32_t pc, uint32_t from,
         printf("    periods %u, wanted %u\n", (unsigned)periods,
                (unsigned)k->cycles);
     }
+    if (((kinds >> D_WHEN) & 1u) != 0u) {
+        uint32_t nth[2] = {0u, 0u};
+
+        printf("    said, wanted:");
+        for (uint32_t i = 0u; i < k->nbus; i++) {
+            const bool write = k->bus[i].a.write;
+
+            if (expected(k, i, from, to)) {
+                printf(" %s%u,%u", write ? "w" : "r",
+                       (unsigned)m68k_access_time(d, write,
+                                                  nth[write ? 1u : 0u]++),
+                       (unsigned)k->bus[i].when);
+            }
+        }
+        printf("\n");
+    }
     if (((kinds >> D_BUS) & 1u) != 0u) {
         printf("    did   ");
         for (uint32_t i = 0u; i < g_nlog; i++) {
@@ -454,6 +496,7 @@ static void run(const case_t *k, const emu_backend_t *by, bool ram,
     uint32_t to;
     uint32_t did = 0u;
     uint64_t periods;
+    uint64_t retired;
     uint64_t before[4];
     uint64_t after[4];
     m68k_insn_t d;
@@ -484,6 +527,7 @@ static void run(const case_t *k, const emu_backend_t *by, bool ram,
     c->deadline = 1001u;
     c->timed = true;
     g_nlog = 0u;
+    retired = c->retired;
     count(before);
     (void)by->run((emu_cpu_t *)(void *)c, 1u, &did);
     count(after);
@@ -516,6 +560,10 @@ static void run(const case_t *k, const emu_backend_t *by, bool ram,
     if (!ram && !same_bus(k, from, to)) {
         kinds |= 1u << D_BUS;
     }
+    /* An exception's own accesses are nobody's. */
+    if (!k->odd && c->retired != retired && !same_times(k, &d, from, to)) {
+        kinds |= 1u << D_WHEN;
+    }
     sum->ran++;
     sum->odd += x;
     sum->any[x] += (kinds != 0u) ? 1u : 0u;
@@ -524,7 +572,7 @@ static void run(const case_t *k, const emu_backend_t *by, bool ram,
     }
     if ((kinds & g_only) != 0u && k->odd == g_only_odd && *to_show != 0u) {
         (*to_show)--;
-        show(k, kinds, pc, from, to, periods);
+        show(k, kinds, pc, &d, from, to, periods);
     }
     /* What a case does not list is 0, in the next one too. */
     for (uint32_t i = 0u; i < k->from.nram; i++) {

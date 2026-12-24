@@ -15,7 +15,8 @@ processor: a second reading, and one made from the part's own insides. What
 they do not have is in docs/frontend/m68k.md.
 
 Every case is to be the same in everything: registers, SR, memory, periods,
-and the order, size and data on the bus. There is no list of exceptions; a
+the order, size and data on the bus, and when in the instruction each access
+starts. There is no list of exceptions; a
 line that differs is printed with the first of its cases.
 
 With --jit the translator runs them too, once with a device around the

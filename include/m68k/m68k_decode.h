@@ -150,6 +150,8 @@ void m68k_decode(uint16_t raw, m68k_insn_t *d);
 
 /* Extension words an addressing mode takes, for an operand of `size`. */
 uint32_t m68k_ea_words(uint32_t ea, uint32_t size);
+/* Clock periods working out its address takes beside fetching them. */
+uint32_t m68k_ea_idle(uint32_t ea);
 
 /*
  * Clock periods to calculate an address and fetch an operand of `size`
@@ -161,6 +163,16 @@ uint32_t m68k_ea_words(uint32_t ea, uint32_t size);
  * within 10% of the least.
  */
 uint32_t m68k_ea_cycles(uint32_t ea, uint32_t size);
+
+/*
+ * Clock periods from the instruction's start to the start of the bus cycle
+ * that is its `nth` read of data, or write, a long word being two. It is
+ * for a device whose register does something at a moment: an instruction is
+ * otherwise done at its start. The manual gives the cycles and not their
+ * order, which is SingleStepTests', every access of every case. An
+ * exception's frame is not the instruction's.
+ */
+uint32_t m68k_access_time(const m68k_insn_t *d, bool write, uint32_t nth);
 
 /* The op's name, for reports. */
 const char *m68k_op_name(uint32_t op);

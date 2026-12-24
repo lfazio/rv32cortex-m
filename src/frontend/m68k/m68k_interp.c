@@ -96,14 +96,6 @@ static bool raise0(ex_t *x, uint32_t addr, uint32_t size, uint32_t how,
     return false;
 }
 
-/* What working out an address takes beside fetching its words. */
-static uint32_t ea_idle(uint32_t ea)
-{
-    const uint32_t mode = M68K_EA_MODE(ea);
-
-    return (mode == 4u || mode == 6u || ea == M68K_EA_PC_INDEX) ? 2u : 0u;
-}
-
 /* The step of (An)+ and -(An): a byte through the stack pointer moves it
  * by two, so that it stays even (PRM 2.2.4). */
 static EMU_ALWAYS_INLINE uint32_t step_of(uint32_t reg, uint32_t size)
@@ -119,7 +111,7 @@ static EMU_COLD_NOINLINE bool rd_refused(ex_t *x, uint32_t addr, uint32_t size,
     const uint32_t mode = M68K_EA_MODE(ea);
     const uint32_t access = M68K_G0_READ | m68k_fc(x->c, space);
     uint32_t *const an = &x->c->r[M68K_A0 + M68K_EA_REG(ea)];
-    uint32_t spent = 4u * (x->at - 1u) + ea_idle(ea);
+    uint32_t spent = 4u * (x->at - 1u) + m68k_ea_idle(ea);
     uint32_t past = 2u * x->at;
 
     if (op == M68K_OP_MOVEM_TO_REG || op == M68K_OP_UNLK) {
@@ -159,7 +151,7 @@ static EMU_COLD_NOINLINE bool wr_refused(ex_t *x, uint32_t addr, uint32_t size,
     const m68k_insn_t *const d = x->d;
     const uint32_t mode = M68K_EA_MODE(ea);
     const uint32_t access = m68k_fc(c, M68K_FC_DATA);
-    uint32_t spent = 4u * (x->at - 1u) + ea_idle(ea);
+    uint32_t spent = 4u * (x->at - 1u) + m68k_ea_idle(ea);
     uint32_t past = 2u * x->at + 2u;
     uint32_t raw = d->raw;
 
@@ -167,7 +159,7 @@ static EMU_COLD_NOINLINE bool wr_refused(ex_t *x, uint32_t addr, uint32_t size,
         const bool from_mem = M68K_EA_MODE(d->src) >= 2u && d->src != M68K_EA_IMM;
         const bool far = ea == M68K_EA_ABS_L;
 
-        spent += ea_idle(d->src) + (from_mem ? ((size == 4u) ? 8u : 4u) : 0u);
+        spent += m68k_ea_idle(d->src) + (from_mem ? ((size == 4u) ? 8u : 4u) : 0u);
         if (mode == 4u) {
             spent += 2u;
             if (size != 4u) { /* stored behind the fetch of the next one */
