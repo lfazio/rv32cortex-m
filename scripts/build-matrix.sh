@@ -124,6 +124,7 @@ f746-ppc|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_PPC=ON -DEMU_NET=O
 f746-armv7m|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV7M=ON -DEMU_NET=OFF|the Cortex-M guest on a Cortex-M: its staging, and a frontend with no set_time -- the boards called it unconditionally
 f746-armv8m|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV8M=ON -DEMU_NET=OFF|a Cortex-M33 on a Cortex-M7: ARMv8-M through the Thumb-2 emitter
 f746-armv81m|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M=ON -DEMU_NET=OFF|a Cortex-M55 on a Cortex-M7: MVE through the vector lowerings of a part with no vectors
+f746-armv81m-nojit|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M=ON -DEMU_JIT=OFF -DEMU_NET=OFF|the same interpreted: its step is forced into the run loop, in ITCM, which has room for it here
 f746-m68k|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_M68K=ON -DEMU_NET=OFF|the 68000 on a Cortex-M, and its translator through the Thumb-2 emitter
 f746-nmi-button|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON -DEMU_NMI_BUTTON=ON -DEMU_NET=OFF|**the other value** of the user button as the NMI pin: built here, pressed by scripts/check-nmi-button.sh
 f746-g4-x3|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON -DG4MH_PE_COUNT=3 -DG4MH_CRAM_KIB=64 -DG4MH_LRAM_KIB=16|3 PEs of .bss on a 320 KB part -- see the sizing note

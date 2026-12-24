@@ -2542,8 +2542,22 @@ static EMU_ALWAYS_INLINE void it_after(armv7m_cpu_t *c, uint16_t hw,
     }
 }
 
-static inline X step(armv7m_cpu_t *c, uint16_t hw, uint16_t w1, uint32_t pc,
-                     uint32_t len)
+/*
+ * On ARMv8.1-M, where nothing but the run loop steps, inside it and so in the
+ * memory the loop is in: left to itself GCC finds that core's too big and
+ * calls it, in flash, for each instruction (CoreMark on the F746, 229 host
+ * cycles an instruction). With a JIT its helper steps too, and one copy
+ * serves both. The two smaller cores GCC inlines unasked, and forced at -O3
+ * ARMv8-M's does not fit the F746's ITCM.
+ */
+#if EMU_GUEST_ARCH_ARMV81M && !EMU_HAVE_JIT
+#define STEP_INLINE EMU_ALWAYS_INLINE
+#else
+#define STEP_INLINE inline
+#endif
+
+static STEP_INLINE X step(armv7m_cpu_t *c, uint16_t hw, uint16_t w1,
+                          uint32_t pc, uint32_t len)
 {
     /*
      * Whether this instruction runs at all, read before it executes:

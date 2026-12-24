@@ -117,6 +117,9 @@ endif()
 # Cortex-M7 answers, V8_ONLY for one that asks what only ARMv8-M has (the
 # M55 with it), V81_ONLY for what only ARMv8.1-M does.
 #
+# Of vloops.c, built for RV32 and for ARMv8.1-M. 4 is a test; a figure of
+# translated code wants enough to outlast the translator.
+set(VLOOPS_ROUNDS "4" CACHE STRING "vloops rounds of each loop")
 if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M)
     find_program(ARM_GCC arm-none-eabi-gcc)
     find_program(ARM_OBJCOPY arm-none-eabi-objcopy)
@@ -206,7 +209,7 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M)
             add_armv7m_guest(${_v} V81_ONLY OPT -O3
                 SOURCES start.S
                 EXTRA_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/vloops.c"
-                FLAGS ${_nomve} -ffp-contract=off -DVLOOPS_ROUNDS=4)
+                FLAGS ${_nomve} -ffp-contract=off -DVLOOPS_ROUNDS=${VLOOPS_ROUNDS})
         endforeach()
         # And by clang, where there is one that has the target: it
         # vectorises nearly every one of the 39 loops, tail-predicated, and
@@ -224,7 +227,7 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M)
                     COMMAND ${_cl} -O3 -g -ffreestanding -fno-common
                             -ffp-contract=off -fno-math-errno
                             -Wno-unknown-attributes -Wno-ignored-attributes
-                            -DVLOOPS_ROUNDS=4
+                            -DVLOOPS_ROUNDS=${VLOOPS_ROUNDS}
                             -c "${CMAKE_CURRENT_SOURCE_DIR}/vloops.c" -o "${_o}.o"
                     COMMAND ${ARM_GCC} -mthumb -mcpu=cortex-m55
                             -mfloat-abi=hard -nostdlib
@@ -671,7 +674,6 @@ add_guest_image(vfbench SOURCES start.S vfbench.c
 # the vector unit, which is what the first is held to: a line a loop
 # (vloops-check.py). -ffp-contract=off so that the two add and multiply
 # alike; the loops that want a fused multiply-add say fmaf.
-set(VLOOPS_ROUNDS "4" CACHE STRING "vloops rounds of each loop")
 foreach(_v vloops vloops-s)
     set(_march ${RV_GUEST_MARCH})
     if(_v STREQUAL "vloops")
