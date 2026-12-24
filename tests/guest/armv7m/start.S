@@ -68,6 +68,16 @@
     .thumb_func
     .global _start
 _start:
+#ifdef __ARM_FP
+    /* Compiled for a core with an FPU, main may push its registers before
+     * its first line: on, for everybody, and made to hold before that. */
+    ldr     r0, =0xE000ED88
+    ldr     r1, [r0]
+    orr     r1, r1, #0x00F00000
+    str     r1, [r0]
+    dsb
+    isb
+#endif
     /* .data from its load address in ROM to its run address in RAM. */
     ldr     r0, =__data_lma
     ldr     r1, =__data_start

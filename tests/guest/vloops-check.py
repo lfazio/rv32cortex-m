@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """vloops-check.py - vloops.c vectorised gives what it gives scalar.
 
-    vloops-check.py EMU VECTOR.bin SCALAR.bin
+    vloops-check.py EMU VECTOR.bin SCALAR.bin [EMU ARGUMENTS...]
 
 Runs SCALAR interpreted, and VECTOR interpreted and with --jit, and
 requires each run to reach VLOOPS-END and its `= name sum` lines to be
@@ -28,15 +28,16 @@ def run(emu, guest, args):
 
 
 def main():
-    if len(sys.argv) != 4:
+    if len(sys.argv) < 4:
         print(__doc__)
         return 2
-    emu, vector, scalar = sys.argv[1:]
-    want, _ = run(emu, scalar, [])
+    emu, vector, scalar = sys.argv[1:4]
+    more = sys.argv[4:]
+    want, _ = run(emu, scalar, more)
     ok = len(want) > 0
     totals = []
     for args in ([], ["--jit"]):
-        got, total = run(emu, vector, args)
+        got, total = run(emu, vector, args + more)
         totals.append(total)
         for name in sorted(set(want) | set(got)):
             if got.get(name) != want.get(name):

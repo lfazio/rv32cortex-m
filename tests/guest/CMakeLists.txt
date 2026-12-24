@@ -111,12 +111,13 @@ endif()
 # installs its own .data rather than depending on the loader.
 #
 # **And each is built twice where there is an ARMv8-M frontend too**, as
-# armv7m-NAME for a Cortex-M4 and armv8m-NAME for a Cortex-M33: the same
-# source, by a compiler that then uses what the core adds. V7_ONLY is for
-# a guest that asks what only the Cortex-M7 answers, V8_ONLY for one
-# that asks what only ARMv8-M has.
+# armv7m-NAME for a Cortex-M4 and armv8m-NAME for a Cortex-M33 -- and
+# armv81m-NAME for a Cortex-M55: the same source, by a compiler that then
+# uses what the core adds. V7_ONLY is for a guest that asks what only the
+# Cortex-M7 answers, V8_ONLY for one that asks what only ARMv8-M has (the
+# M55 with it), V81_ONLY for what only ARMv8.1-M does.
 #
-if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M)
+if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M)
     find_program(ARM_GCC arm-none-eabi-gcc)
     find_program(ARM_OBJCOPY arm-none-eabi-objcopy)
     if(ARM_GCC AND ARM_OBJCOPY)
@@ -132,7 +133,7 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M)
         # benchmark wants what a product would ship.
         #
         function(add_armv7m_guest name)
-            cmake_parse_arguments(A "V7_ONLY;V8_ONLY" "OPT"
+            cmake_parse_arguments(A "V7_ONLY;V8_ONLY;V81_ONLY" "OPT"
                                   "SOURCES;EXTRA_SOURCES;FLAGS;LIBS" ${ARGN})
             set(srcs "")
             foreach(f IN LISTS A_SOURCES)
@@ -142,16 +143,21 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M)
             if(NOT A_OPT)
                 set(A_OPT "-O1")
             endif()
-            foreach(_arch armv7m armv8m)
+            foreach(_arch armv7m armv8m armv81m)
                 string(TOUPPER "${_arch}" _on)
                 if(NOT EMU_GUEST_ARCH_${_on} OR
-                   (A_V7_ONLY AND _arch STREQUAL "armv8m") OR
-                   (A_V8_ONLY AND _arch STREQUAL "armv7m"))
+                   (A_V7_ONLY AND NOT _arch STREQUAL "armv7m") OR
+                   (A_V8_ONLY AND _arch STREQUAL "armv7m") OR
+                   (A_V81_ONLY AND NOT _arch STREQUAL "armv81m"))
                     continue()
                 endif()
                 set(_cpu cortex-m4)
                 if(_arch STREQUAL "armv8m")
                     set(_cpu cortex-m33)
+                elseif(_arch STREQUAL "armv81m")
+                    # With its vector unit and its registers, as a product
+                    # would be: every guest is one that has an FP context.
+                    set(_cpu cortex-m55 -mfloat-abi=hard)
                 endif()
                 add_custom_command(
                     OUTPUT "${_m7_dir}/${_arch}-${name}.bin"
@@ -190,6 +196,49 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M)
         # ARMv8-M's stack limits: every way sp moves down, one address
         # under no limit, one it meets and one it breaks.
         add_armv7m_guest(stklim V8_ONLY SOURCES start.S stklim.c stklim.S)
+        # Plain C loops GCC vectorises for Helium, and the same without it,
+        # which the first is held to: see RV32's vloops, further down.
+        foreach(_v vloops vloops-s)
+            set(_nomve "")
+            if(_v STREQUAL "vloops-s")
+                set(_nomve -mcpu=cortex-m55+nomve)
+            endif()
+            add_armv7m_guest(${_v} V81_ONLY OPT -O3
+                SOURCES start.S
+                EXTRA_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/vloops.c"
+                FLAGS ${_nomve} -ffp-contract=off -DVLOOPS_ROUNDS=4)
+        endforeach()
+        # And by clang, where there is one that has the target: it
+        # vectorises nearly every one of the 39 loops, tail-predicated, and
+        # GCC 15 about fifteen. The start-up and the link stay GCC's.
+        find_program(ARM_CLANG clang)
+        if(EMU_GUEST_ARCH_ARMV81M AND ARM_CLANG)
+            set(_cl ${ARM_CLANG} --target=thumbv8.1m.main-none-eabihf
+                    -mcpu=cortex-m55 -mfloat-abi=hard)
+            execute_process(COMMAND ${_cl} -x c -c /dev/null -o /dev/null
+                            RESULT_VARIABLE _cl_no OUTPUT_QUIET ERROR_QUIET)
+            if(_cl_no EQUAL 0)
+                set(_o "${_m7_dir}/armv81m-vloops-clang")
+                add_custom_command(
+                    OUTPUT "${_o}.bin"
+                    COMMAND ${_cl} -O3 -g -ffreestanding -fno-common
+                            -ffp-contract=off -fno-math-errno
+                            -Wno-unknown-attributes -Wno-ignored-attributes
+                            -DVLOOPS_ROUNDS=4
+                            -c "${CMAKE_CURRENT_SOURCE_DIR}/vloops.c" -o "${_o}.o"
+                    COMMAND ${ARM_GCC} -mthumb -mcpu=cortex-m55
+                            -mfloat-abi=hard -nostdlib
+                            -Wl,--no-warn-execstack -T "${_m7_src}/guest.ld"
+                            "${_m7_src}/start.S" "${_o}.o" -lgcc -o "${_o}.elf"
+                    COMMAND ${ARM_OBJCOPY} -O binary "${_o}.elf" "${_o}.bin"
+                    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/vloops.c"
+                            "${_m7_src}/start.S" "${_m7_src}/guest.ld"
+                    COMMENT "Building guest armv81m-vloops-clang.bin"
+                    VERBATIM)
+                add_custom_target(guest-armv81m-vloops-clang ALL
+                                  DEPENDS "${_o}.bin")
+            endif()
+        endif()
 
         #
         # **The Thumb-2 encoder, as a guest, executing what it emits.**

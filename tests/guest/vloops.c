@@ -19,6 +19,11 @@
  *
  * `t name instructions ticks` is each loop's share, the ticks mtime's.
  * A trap prints its cause and exits 1.
+ *
+ * And for a Cortex-M55, armv81m-vloops and armv81m-vloops-s: the same C
+ * for Helium and for the scalar core, where GCC wants other operations --
+ * tail-predicated loops, VPT blocks -- and the clock is SysTick, so both
+ * figures are instructions.
  */
 
 #include <stddef.h>
@@ -36,13 +41,6 @@
 #define EXACT_FP                                                               \
     __attribute__((noinline, optimize("O3", "associative-math", "no-signed-zeros", \
                                       "no-trapping-math", "finite-math-only")))
-
-#define csr_read(name)                                                         \
-    ({                                                                         \
-        uint32_t v_;                                                           \
-        __asm__ volatile("csrr %0, " name : "=r"(v_));                         \
-        v_;                                                                    \
-    })
 
 static void puts_(const char *s)
 {
@@ -72,6 +70,17 @@ static void putu(uint32_t v)
     }
 }
 
+/* ---- the machine: a clock, a trap handler, the units turned on ---- */
+
+#if defined(__riscv)
+
+#define csr_read(name)                                                         \
+    ({                                                                         \
+        uint32_t v_;                                                           \
+        __asm__ volatile("csrr %0, " name : "=r"(v_));                         \
+        v_;                                                                    \
+    })
+
 static __attribute__((noreturn)) void exit_(int code)
 {
     register int a0 __asm__("a0") = code;
@@ -91,6 +100,76 @@ static __attribute__((interrupt("machine"), aligned(4))) void on_trap(void)
     puts_("\n");
     exit_(1);
 }
+
+static uint32_t clock_insns(void)
+{
+    return csr_read("minstret");
+}
+
+static uint32_t clock_ticks(void)
+{
+    return csr_read("time");
+}
+
+static void machine_start(void)
+{
+    __asm__ volatile("csrw mtvec, %0" : : "r"((uintptr_t)on_trap));
+#ifdef __riscv_vector
+    __asm__ volatile("csrs mstatus, %0" : : "r"(0x600u)); /* VS on */
+#endif
+    __asm__ volatile("csrs mstatus, %0" : : "r"(0x2000u)); /* FS on */
+}
+
+#else /* a Cortex-M: start.S turned the FPU on, before anything pushes one */
+
+#define SYST_CSR (*(volatile uint32_t *)0xE000E010u)
+#define SYST_RVR (*(volatile uint32_t *)0xE000E014u)
+#define SYST_CVR (*(volatile uint32_t *)0xE000E018u)
+#define SCB_CFSR (*(volatile uint32_t *)0xE000ED28u)
+
+__attribute__((used)) void on_fault(const uint32_t *frame);
+void on_fault(const uint32_t *frame)
+{
+    puts_("VLOOPS-TRAP cfsr ");
+    puthex(SCB_CFSR);
+    puts_(" pc ");
+    puthex(frame[6]);
+    puts_("\n");
+    __asm__ volatile("bkpt #1");
+}
+
+void HardFault_Handler(void);
+__attribute__((naked)) void HardFault_Handler(void)
+{
+    __asm__ volatile("mov r0, sp\n\tb on_fault");
+}
+
+/* SysTick counts instructions here, and no loop is 16 million long. */
+static uint32_t clock_insns(void)
+{
+    return 0u - (SYST_CVR << 8);
+}
+
+static uint32_t clock_ticks(void)
+{
+    return clock_insns();
+}
+
+static void machine_start(void)
+{
+    SYST_RVR = 0xFFFFFFu;
+    SYST_CVR = 0u;
+    SYST_CSR = 5u; /* the processor clock, and no interrupt */
+}
+
+#endif
+
+/* A clock's difference, in instructions or ticks. */
+#if defined(__riscv)
+#define CLOCK_SINCE(now, then) ((now) - (then))
+#else
+#define CLOCK_SINCE(now, then) (((now) - (then)) >> 8)
+#endif
 
 /* The inputs, filled once, and one output wiped before every loop. */
 static union {
@@ -621,11 +700,7 @@ __attribute__((noinline, optimize("no-tree-vectorize"))) static void wipe(void)
 
 int main(void)
 {
-    __asm__ volatile("csrw mtvec, %0" : : "r"((uintptr_t)on_trap));
-#ifdef __riscv_vector
-    __asm__ volatile("csrs mstatus, %0" : : "r"(0x600u)); /* VS on */
-#endif
-    __asm__ volatile("csrs mstatus, %0" : : "r"(0x2000u)); /* FS on */
+    machine_start();
 
     for (size_t i = 0; i < sizeof(g_a.uw) / 4u; i++) {
         g_a.uw[i] = rnd();
@@ -647,12 +722,12 @@ int main(void)
                 if (r == 0) {
                     wipe();
                 }
-                const uint32_t t0 = csr_read("time");
-                const uint32_t i0 = csr_read("minstret");
+                const uint32_t t0 = clock_ticks();
+                const uint32_t i0 = clock_insns();
 
                 k_loops[k].fn((int)k_n[j]);
-                insns += csr_read("minstret") - i0;
-                ticks += csr_read("time") - t0;
+                insns += CLOCK_SINCE(clock_insns(), i0);
+                ticks += CLOCK_SINCE(clock_ticks(), t0);
                 sum = mix(sum, g_ret);
                 if (r == 0) {
                     sum = sum_out(sum);

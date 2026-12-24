@@ -644,8 +644,13 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     endif()
 endif()
 
-# The same guests as a Cortex-M33 runs them, built for one.
-if(EMU_GUEST_ARCH_ARMV8M)
+# The same guests as a Cortex-M33 runs them, built for one, and as a
+# Cortex-M55 does.
+foreach(_core armv8m armv81m)
+    string(TOUPPER "${_core}" _on)
+    if(NOT EMU_GUEST_ARCH_${_on})
+        continue()
+    endif()
     foreach(_g alu:ARMV7M-ALU-OK:200000 itblock:ARMV7M-IT-OK:200000
                nvic:ARMV7M-NVIC-OK:5000000 t2exec:T2EXEC-OK:2000000
                hello:OKAAA:1000 isbpend:ISBPEND-OK:100000
@@ -658,32 +663,49 @@ if(EMU_GUEST_ARCH_ARMV8M)
         list(GET _p 0 _name)
         list(GET _p 1 _want)
         list(GET _p 2 _cap)
-        if(TARGET guest-armv8m-${_name})
-            add_test(NAME guest-armv8m-${_name}
-                     COMMAND emu-host --frontend armv8m --max-insn ${_cap}
-                             "${CMAKE_BINARY_DIR}/guest/armv8m-${_name}.bin")
-            set_tests_properties(guest-armv8m-${_name} PROPERTIES
+        if(TARGET guest-${_core}-${_name})
+            add_test(NAME guest-${_core}-${_name}
+                     COMMAND emu-host --frontend ${_core} --max-insn ${_cap}
+                             "${CMAKE_BINARY_DIR}/guest/${_core}-${_name}.bin")
+            set_tests_properties(guest-${_core}-${_name} PROPERTIES
                 LABELS fast
                 PASS_REGULAR_EXPRESSION "${_want}")
             # And translated: line for line and to the instruction, but
             # for the two that print when a SysTick came, which is up to a
             # chain later there (a7_count).
             if(EMU_JIT AND _name MATCHES "^(nvic|dhrystone)$")
-                add_test(NAME guest-armv8m-${_name}-jit
-                         COMMAND emu-host --frontend armv8m --jit
+                add_test(NAME guest-${_core}-${_name}-jit
+                         COMMAND emu-host --frontend ${_core} --jit
                                  --max-insn ${_cap}
-                                 "${CMAKE_BINARY_DIR}/guest/armv8m-${_name}.bin")
-                set_tests_properties(guest-armv8m-${_name}-jit PROPERTIES
+                                 "${CMAKE_BINARY_DIR}/guest/${_core}-${_name}.bin")
+                set_tests_properties(guest-${_core}-${_name}-jit PROPERTIES
                     LABELS fast PASS_REGULAR_EXPRESSION "${_want}")
             elseif(EMU_JIT AND Python3_FOUND)
-                add_test(NAME guest-armv8m-${_name}-both
+                add_test(NAME guest-${_core}-${_name}-both
                          COMMAND ${Python3_EXECUTABLE} "${_both}"
                                  $<TARGET_FILE:emu-host>
-                                 "${CMAKE_BINARY_DIR}/guest/armv8m-${_name}.bin"
-                                 ${_want} --frontend armv8m --max-insn ${_cap})
-                set_tests_properties(guest-armv8m-${_name}-both PROPERTIES
+                                 "${CMAKE_BINARY_DIR}/guest/${_core}-${_name}.bin"
+                                 ${_want} --frontend ${_core} --max-insn ${_cap})
+                set_tests_properties(guest-${_core}-${_name}-both PROPERTIES
                     LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
             endif()
+        endif()
+    endforeach()
+endforeach()
+# Loops two compilers vectorised for Helium (vloops.c), interpreted and
+# translated, against the same source built without it.
+if(EMU_GUEST_ARCH_ARMV81M AND EMU_JIT AND Python3_FOUND)
+    foreach(_v vloops vloops-clang)
+        if(TARGET guest-armv81m-${_v})
+            add_test(NAME guest-armv81m-${_v}-check
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${CMAKE_SOURCE_DIR}/tests/guest/vloops-check.py"
+                             $<TARGET_FILE:emu-host>
+                             "${CMAKE_BINARY_DIR}/guest/armv81m-${_v}.bin"
+                             "${CMAKE_BINARY_DIR}/guest/armv81m-vloops-s.bin"
+                             --frontend armv81m)
+            set_tests_properties(guest-armv81m-${_v}-check PROPERTIES
+                LABELS fast PASS_REGULAR_EXPRESSION "^PASS 39 loops")
         endif()
     endforeach()
 endif()
