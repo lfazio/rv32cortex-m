@@ -182,7 +182,7 @@ def corpus(elfs, dis):
         base, img = dcheck.flat_image(elf, secs)
         tmp = elf + ".rawgen.bin"
         open(tmp, "wb").write(img)
-        r = subprocess.run([dis, tmp, "0x%x" % base],
+        r = subprocess.run(dis + [tmp, "0x%x" % base],
                            input="".join("%x %x\n" % x for x in ranges),
                            stdout=subprocess.PIPE, universal_newlines=True)
         os.unlink(tmp)
@@ -229,7 +229,7 @@ def disassemble(encs, dis, tmpdir):
     with open(path, "wb") as f:
         for e in encs:
             f.write(struct.pack("<HH", e >> 16, e & 0xFFFF))
-    r = subprocess.run([dis, path, "0x10000000"],
+    r = subprocess.run(dis + [path, "0x10000000"],
                        input="10000000 %x\n" % (0x10000000 + 4 * len(encs)),
                        stdout=subprocess.PIPE, universal_newlines=True)
     lines = r.stdout.splitlines()
@@ -239,6 +239,13 @@ def disassemble(encs, dis, tmpdir):
     return [l.split("\t")[3].split("  ;")[0].strip() for l in lines]
 
 
+def window(enc):
+    """The memory a named encoding is given and answers for: around its
+    base, and as far either way as a list of 32 doubles goes."""
+    n = 272 if (enc >> 25) == 0x76 else 24
+    return (gen.MEM_BASE - (n if n > 24 else 16), gen.MEM_BASE + n)
+
+
 def classify(enc, text):
     """A gen.Case for this encoding, or None if it is not safe to run."""
     line = [".inst.w 0x%08x" % enc]
@@ -246,6 +253,10 @@ def classify(enc, text):
         c = gen.Case(line, text="%08x  (not decoded)" % enc, fp=True)
         c.raw = True
         return c
+    if text.startswith(("sg", "tt", "lda", "stl")):
+        # ARMv8-M's own are asked by name (--enc), not by chance: TT's
+        # answer is the MPU's, and an exclusive's the monitor's.
+        return None
     mnem, _, ops = text.partition(" ")
     if re.search(r"\b(sp|lr|pc|r13|r14|r15)\b", ops):
         return None
@@ -286,6 +297,8 @@ def main():
     ap.add_argument("--seed", type=lambda x: int(x, 0), default=1)
     ap.add_argument("--count", type=int, default=2000)
     ap.add_argument("--dis", required=True)
+    ap.add_argument("--v8", action="store_true",
+                    help="the decoder that filters is ARMv8-M's")
     ap.add_argument("--from", dest="src", action="append", default=[],
                     help="an ELF whose instructions are mutated; repeatable")
     ap.add_argument("--enc", default="",
@@ -308,6 +321,7 @@ def main():
                          "after which the board said nothing more")
     ap.add_argument("--out", required=True)
     a = ap.parse_args()
+    a.dis = [a.dis] + (["--v8"] if a.v8 else [])
     rng = random.Random(a.seed)
     sources = corpus(a.src, a.dis) if a.src else []
     cases = []
@@ -327,7 +341,7 @@ def main():
                              text="%s    <- named" % text)
                 if base:
                     c.setup = ["ldr %s, =diff_mem+%d" % (base, gen.MEM_BASE)]
-                    c.mem = (gen.MEM_BASE - 16, gen.MEM_BASE + 24)
+                    c.mem = window(hws[0] << 16)
                     c.addr = 1 << int(base[1:])
                 c.raw = True
                 named.append(c)
@@ -339,15 +353,16 @@ def main():
                          text="%08x  %s    <- named" % (enc, text))
             if base:
                 c.setup = ["ldr %s, =diff_mem+%d" % (base, gen.MEM_BASE)]
-                c.mem = (gen.MEM_BASE - 16, gen.MEM_BASE + 24)
+                c.mem = window(enc)
                 # The base is printed relative to diff_mem -- the two
                 # images put it at different addresses -- *unless* the
                 # instruction loads over it, when what it holds afterwards
                 # is a value. Marking that one as an address printed a
                 # correct load as differing by exactly the distance
                 # between the two images' RAM, 0xA0000000.
-                dests = text.split("[")[0].split(None, 1)[-1]
-                loads_base = (text.startswith(("ldr", "ldm", "pop")) and
+                dests = (text.split(",", 1)[-1] if text.startswith("ldm")
+                         else text.split("[")[0].split(None, 1)[-1])
+                loads_base = (text.startswith(("ldr", "ldm", "pop", "lda")) and
                               re.search(r"\b%s\b" % base, dests))
                 if not loads_base:
                     c.addr = 1 << int(base[1:])

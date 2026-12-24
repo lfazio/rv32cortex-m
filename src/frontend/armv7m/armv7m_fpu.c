@@ -964,12 +964,26 @@ static X fp_ldst(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
     {
         /* VLDM / VSTM / VPUSH / VPOP: imm8 words. */
         const uint32_t base = c->r[rn];
-        const uint32_t nwords = imm8 & (dbl ? 0xFEu : 0xFFu);
+        uint32_t nwords = imm8 & (dbl ? 0xFEu : 0xFFu);
         uint32_t addr = (p && !u) ? base - imm8 * 4u : base;
         uint32_t vals[32];
 
-        /* No registers at all is nothing to do, to the M33. */
-        if ((p == u && w) || (nwords == 0u && !armv7m_is_v8(c)) ||
+#if EMU_GUEST_ARCH_ARMV8M
+        /*
+         * An odd count of words with doubles is FSTMX and FLDMX, and the
+         * M33 counts their registers up to d31: the list may run past the
+         * d15 this unit ends at, the words of what is not there are left
+         * alone, and the base moves by them all the same.
+         */
+        if (armv7m_is_v8(c) && dbl && (imm8 & 1u) != 0u && dbit == 0u &&
+            first + nwords <= 64u && first + nwords > 32u) {
+            nwords = 32u - first;
+        }
+#endif
+        /* No registers at all is nothing to do, to the M33 -- counted
+         * from one that is there. */
+        if ((p == u && w) ||
+            (nwords == 0u && !(armv7m_is_v8(c) && first < 32u)) ||
             first + nwords > 32u || rn == ARMV7M_PC) {
             return ARMV7M_X_UNDEF;
         }
@@ -978,7 +992,7 @@ static X fp_ldst(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
              (load && armv8m_sp_refused(c, addr)))) {
             return ARMV7M_X_STKOF; /* as LDM and STM, armv7m_interp.c */
         }
-        if ((addr & 3u) != 0u) {
+        if ((addr & 3u) != 0u && !(armv7m_is_v8(c) && nwords == 0u)) {
             return ARMV7M_X_UNALIGNED;
         }
         for (uint32_t i = 0u; i < nwords; i++) {

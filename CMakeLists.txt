@@ -1545,6 +1545,8 @@ if(EMU_PLATFORM STREQUAL "host" AND
                    src/frontend/armv7m/armv7m_disasm.c
                    src/frontend/armv7m/armv7m_decode.c)
     target_include_directories(armv7m-dis PRIVATE include)
+    target_compile_definitions(armv7m-dis PRIVATE
+        EMU_GUEST_ARCH_ARMV8M=$<BOOL:${EMU_GUEST_ARCH_ARMV8M}>)
 endif()
 
 # ---------------------------------------------------------------------

@@ -66,12 +66,15 @@ CFLAGS = ["-mthumb", "-mfloat-abi=soft", "-O1", "-g",
 class Board:
     """Which processor is asked, and which of the emulator's answers."""
 
-    def __init__(self, cpu, frontend, ram, srcs, ld):
+    def __init__(self, cpu, frontend, ram, srcs, ld, emu_ld="emu.ld",
+                 cflags=()):
         self.cpu = cpu              # -mcpu= for both builds
         self.frontend = frontend    # the emulator's --frontend
         self.ram = ram              # ...and its --ram: what the part has
         self.srcs = srcs
         self.ld = ld
+        self.emu_ld = emu_ld        # and the emulator's image's
+        self.cflags = list(cflags)
 
 
 BOARDS = {
@@ -80,9 +83,11 @@ BOARDS = {
     "f746": Board("cortex-m7", "armv7m", 0x54000,
                   ["board_start.S", "board_con.c"], "board.ld"),
     # An RP2350's Cortex-M33 in its Non-secure state (rp2350_start.S).
-    # The emulator's RAM ends where emu.ld's does, and has no TCM below it.
-    "rp2350": Board("cortex-m33", "armv8m", 0x50000,
-                    ["rp2350_start.S", "rp2350_con.c"], "rp2350.ld"),
+    # All 520 KiB of its RAM, and no TCM below it; the harness's data has
+    # one address in both images.
+    "rp2350": Board("cortex-m33", "armv8m", 0x82000,
+                    ["rp2350_start.S", "rp2350_con.c"], "rp2350.ld",
+                    "rp2350_emu.ld", ["-fdata-sections"]),
 }
 BOARD = BOARDS["f746"]
 
@@ -105,7 +110,7 @@ def build(out, target, suite="cases"):
     elf = os.path.join(out, target + ".elf")
     if target == "emu":
         srcs = [os.path.join(GUEST, "start.S"), os.path.join(HERE, "emu_con.c"),
-                "-T", os.path.join(HERE, "emu.ld")]
+                "-T", os.path.join(HERE, BOARD.emu_ld)]
     else:
         srcs = ([os.path.join(HERE, s) for s in BOARD.srcs] +
                 ["-T", os.path.join(HERE, BOARD.ld)])
@@ -113,7 +118,8 @@ def build(out, target, suite="cases"):
         body = [os.path.join(HERE, "sys.c"), os.path.join(HERE, "sys.S")]
     else:
         body = [os.path.join(HERE, "harness.c"), os.path.join(out, "cases.S")]
-    flags = (["-mcpu=" + BOARD.cpu] + CFLAGS + ["-D" + d for d in DEFINES])
+    flags = (["-mcpu=" + BOARD.cpu] + CFLAGS + BOARD.cflags +
+             ["-D" + d for d in DEFINES])
     if suite == "sys":
         # sys.c moves values through s0 itself; floats still travel in core
         # registers, so nothing else about the build changes.
@@ -208,9 +214,14 @@ def run_rp2350(out, probe, timeout, lockup=False):
         b.close()       # or it keeps the probe from the next run
         sys.exit("the RP2350 did not start:\n" + why)
     buf = b""
-    t0 = time.time()
-    while time.time() - t0 < timeout:
-        buf += b.read(65536)
+    t0 = last = time.time()
+    # A case prints a line, so silence is the end: a case that took the
+    # stack or the vectors with it leaves nothing to print the next.
+    while time.time() - t0 < timeout and time.time() - last < 5.0:
+        got = b.read(65536)
+        if got:
+            buf += got
+            last = time.time()
         if b"DIFF-END" in buf:
             t1 = time.time()
             while time.time() - t1 < 0.2:
@@ -494,6 +505,8 @@ def main():
                     help="raw: an ELF whose instructions are mutated")
     ap.add_argument("--enc", default="",
                     help="raw: encodings to run unfiltered, hex[:rN],...")
+    ap.add_argument("--enc-file", metavar="FILE",
+                    help="raw: --enc's encodings, one a line (forms.py)")
     ap.add_argument("--repeat", type=int, default=4,
                     help="raw: how many times each --enc encoding runs")
     ap.add_argument("--from-fuzz", dest="fuzz", action="append", default=[],
@@ -582,8 +595,13 @@ def main():
         gen = [sys.executable, os.path.join(HERE, "rawgen.py"), "--seed",
                a.seed, "--count", str(a.count), "--out", a.out, "--dis",
                os.path.join(os.path.dirname(a.emu), "armv7m-dis")]
+        if BOARD.frontend == "armv8m":
+            gen.append("--v8")
         for src in a.src:
             gen += ["--from", src]
+        if a.enc_file:
+            a.enc = ",".join([a.enc] * bool(a.enc) +
+                             open(a.enc_file).read().split())
         if a.enc:
             gen += ["--enc", a.enc, "--repeat", str(a.repeat)]
         for d in a.fuzz:

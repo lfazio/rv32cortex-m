@@ -2,7 +2,9 @@
 /*
  * armv7m_dis.c - disassemble ranges of a flat Thumb-2 image.
  *
- *     armv7m-dis image.bin 0x08000000 < ranges
+ *     armv7m-dis [--v8] image.bin 0x08000000 < ranges
+ *
+ * --v8 reads ARMv8-M's encodings, which are ARMv7-M's and more.
  *
  * `ranges` is one `start end` pair per line, in hex, absolute addresses.
  * A flat image is code and data together -- literal pools sit inside
@@ -19,6 +21,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 int main(int argc, char **argv)
 {
@@ -28,9 +31,21 @@ int main(int argc, char **argv)
     FILE *f;
     unsigned long lo;
     unsigned long hi;
+    size_t (*disasm)(char *, size_t, uint32_t, uint64_t, unsigned) =
+        armv7m_disasm;
 
+    if (argc > 1 && strcmp(argv[1], "--v8") == 0) {
+#if EMU_GUEST_ARCH_ARMV8M
+        disasm = armv8m_disasm;
+        argc--;
+        argv++;
+#else
+        fprintf(stderr, "--v8: built without EMU_GUEST_ARCH_ARMV8M\n");
+        return 2;
+#endif
+    }
     if (argc != 3) {
-        fprintf(stderr, "usage: %s image.bin base < ranges\n", argv[0]);
+        fprintf(stderr, "usage: %s [--v8] image.bin base < ranges\n", argv[0]);
         return 2;
     }
     base = strtoul(argv[2], NULL, 0);
@@ -65,8 +80,8 @@ int main(int argc, char **argv)
                 }
                 w1 = (unsigned)p[2] | ((unsigned)p[3] << 8);
             }
-            (void)armv7m_disasm(text, sizeof(text), (uint32_t)pc,
-                                (uint64_t)w0 | ((uint64_t)w1 << 16), len);
+            (void)disasm(text, sizeof(text), (uint32_t)pc,
+                         (uint64_t)w0 | ((uint64_t)w1 << 16), len);
             if (len == 4u) {
                 printf("%08lx\t4\t%04x%04x\t%s\n", pc, w0, w1, text);
             } else {

@@ -39,6 +39,9 @@ void board_init(void)
 {
     static const char id[16] = "SEGGER RTT";
 
+    /* Outside .bss (rp2350.ld): nothing has cleared it. */
+    _SEGGER_RTT.up.wr = 0u;
+    _SEGGER_RTT.up.rd = 0u;
     _SEGGER_RTT.nup = 1;
     _SEGGER_RTT.ndown = 0;
     _SEGGER_RTT.up.name = "diff";

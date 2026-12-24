@@ -1528,6 +1528,238 @@ void armv7m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *out)
 
 #if EMU_GUEST_ARCH_ARMV8M
 /*
+ * **The M7 refuses a wrong should-be bit and the M33 mostly does not look
+ * at it.** Every instruction with one was asked of an RP2350's, a bit at
+ * a time and all together (tests/armv7m-diff/forms.py), and what follows
+ * is the list of the bits it ignores. Not on it, because the M33 refuses
+ * them too: bit 13 of the system instructions' second halfword, bit 15 of
+ * the shifted registers', bit 6 of the extends', and bit 10 of the first
+ * and bit 5 of the second in the bitfields and saturations.
+ *
+ * A bitfield that runs past bit 31 is an extract of what there is of it,
+ * and one that ends before it starts inserts nothing. Neither is a guess:
+ * all 49 pairs of a grid of the two fields' corners were asked.
+ */
+bool armv8m_canonical(uint16_t *pw0, uint16_t *pw1)
+{
+    const uint32_t w0 = *pw0;
+    const uint32_t w1 = *pw1;
+    const uint32_t op3 = (w1 >> 4) & 15u;
+    const uint32_t lsb = ((w1 >> 10) & 0x1Cu) | ((w1 >> 6) & 3u);
+    const uint32_t msb = w1 & 31u;
+    const bool sys = (w1 & 0xF000u) == 0x8000u;
+    uint32_t n0 = w0;
+    uint32_t n1 = w1;
+
+    switch (w0 >> 4) {
+    case 0xE85u: /* LDREX */
+        n1 |= 0x0F00u;
+        break;
+    case 0xE8Cu: /* STREXB, STREXH */
+        if (op3 == 4u || op3 == 5u) {
+            n1 |= 0x0F00u;
+        }
+        break;
+    case 0xE8Du:
+        if (op3 <= 1u) { /* TBB, TBH */
+            n1 = (w1 & 0x00FFu) | 0xF000u;
+        } else if (op3 == 4u || op3 == 5u) { /* LDREXB, LDREXH */
+            n1 |= 0x0F0Fu;
+        }
+        break;
+    case 0xF32u:
+    case 0xF3Au:
+        if ((w1 & 0xF0F0u) == 0x0010u) { /* SSAT16, USAT16 */
+            n1 &= ~0x0010u;
+        }
+        break;
+    case 0xF34u:
+    case 0xF3Cu:
+        if ((w1 & 0x8020u) == 0u && lsb + msb > 31u) { /* SBFX, UBFX */
+            n1 = (w1 & ~31u) | (31u - lsb);
+        }
+        break;
+    case 0xF36u:
+        if ((w1 & 0x8020u) == 0u && msb < lsb && (w0 & 15u) != 13u &&
+            !armv7m_sp_or_pc((w1 >> 8) & 15u)) { /* BFI, BFC: NOP.W */
+            n0 = 0xF3AFu;
+            n1 = 0x8000u;
+        }
+        break;
+    case 0xF38u:
+    case 0xF39u:
+        if (sys && !armv7m_sp_or_pc(w0 & 15u)) { /* MSR */
+            n0 &= ~0x0010u;
+            n1 &= ~0x0300u;
+            if ((w1 & 0x0C00u) == 0u) {
+                /* Neither half of the APSR; the others have no halves. */
+                if ((w1 & 0xFFu) < 4u) {
+                    n0 = 0xF3AFu;
+                    n1 = 0x8000u;
+                } else {
+                    n1 |= 0x0800u;
+                }
+            }
+        }
+        break;
+    case 0xF3Bu:
+        if (sys) { /* CLREX, DSB, DMB, ISB */
+            n0 |= 15u;
+            n1 |= (op3 == 2u) ? 0x0F0Fu : 0x0F00u;
+        }
+        break;
+    case 0xF3Eu:
+    case 0xF3Fu:
+        if (sys) { /* MRS */
+            n0 = 0xF3EFu;
+        }
+        break;
+    case 0xFB9u:
+    case 0xFBBu:
+        if (op3 == 15u) { /* SDIV, UDIV */
+            n1 |= 0xF000u;
+        }
+        break;
+    case 0xEE0u:
+    case 0xEE1u:
+    case 0xEE2u:
+    case 0xEE3u:
+        if ((w1 & 0x0F70u) == 0x0B10u) { /* VMOV.32, a core register's */
+            n1 &= ~0x000Fu;
+        } else if ((w0 & 0x20u) == 0u && (w1 & 0x0F10u) == 0x0A10u) {
+            n1 &= ~0x006Fu; /* VMOV, with a single */
+        }
+        break;
+    case 0xEEEu:
+    case 0xEEFu:
+        if ((w0 & 15u) == 1u && (w1 & 0x0F10u) == 0x0A10u) {
+            n1 &= ~0x00EFu; /* VMSR, VMRS */
+        }
+        break;
+    default:
+        break;
+    }
+    if ((w0 & 0xFFB0u) == 0xEEB0u) {
+        if ((w1 & 0x0F50u) == 0x0A00u) { /* VMOV, an immediate */
+            n1 &= ~0x00A0u;
+        } else if ((w0 & 15u) == 5u && (w1 & 0x0F50u) == 0x0A40u) {
+            n1 &= ~0x002Fu; /* VCMP, with zero */
+        }
+    }
+    *pw0 = (uint16_t)n0;
+    *pw1 = (uint16_t)n1;
+    return n0 != w0 || n1 != w1;
+}
+
+/*
+ * One register in two places, which the M7 refuses and the M33 runs: a
+ * load's writes the base last, a store's stores the base as it was, and a
+ * store-exclusive's status is written over the data or the base. Decoded
+ * as the same instruction of a register that is not in the way, and
+ * named after. sp and pc are refused as ever.
+ */
+static uint32_t reg_beside(uint32_t a, uint32_t b)
+{
+    uint32_t r = 0u;
+
+    while (r == a || r == b) {
+        r++;
+    }
+    return r;
+}
+
+static bool decode_overlap(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
+{
+    const uint32_t rn = w0 & 15u;
+    const uint32_t rt = (w1 >> 12) & 15u;
+    const uint32_t r8 = (w1 >> 8) & 15u;
+    const uint32_t r0 = w1 & 15u;
+
+    if (rn == 15u) {
+        return false;
+    }
+
+    if ((w0 & 0xFE00u) == 0xF800u && (w1 & 0x0900u) == 0x0900u && rt == rn) {
+        /* LDR, STR and the narrow ones, writing back; sp a word only */
+        if (rn == 13u && (w0 & 0x60u) != 0x40u) {
+            return false;
+        }
+        armv7m_decode(w0, (uint16_t)((w1 & 0x0FFFu) | reg_beside(rn, rn) << 12),
+                      d);
+        d->rd = (uint8_t)rn;
+        return true;
+    }
+    if ((w0 & 0xFE60u) == 0xE860u && (rt == rn || r8 == rn)) {
+        /* LDRD, STRD, writing back; not a load of one register twice */
+        const uint32_t t = (rt == rn) ? reg_beside(rn, r8) : rt;
+        const uint32_t t2 = (r8 == rn) ? reg_beside(rn, t) : r8;
+
+        if ((rt == r8 && (w0 & 0x10u) != 0u) || armv7m_sp_or_pc(rt) ||
+            armv7m_sp_or_pc(r8)) {
+            return false;
+        }
+        armv7m_decode(w0, (uint16_t)((w1 & 0x00FFu) | t << 12 | t2 << 8), d);
+        d->rd = (uint8_t)rt;
+        d->ra = (uint8_t)r8;
+        return true;
+    }
+    if (((w0 & 0xFFF0u) == 0xE8A0u || (w0 & 0xFFF0u) == 0xE920u) &&
+        rn != 13u && ((w1 >> rn) & 1u) != 0u) { /* STM, STMDB, writing back */
+        armv7m_decode(w0, (uint16_t)(w1 & ~(1u << rn)), d);
+        d->imm = w1;
+        return true;
+    }
+    if ((w0 & 0xFFF0u) == 0xE840u && !armv7m_sp_or_pc(r8) &&
+        !armv7m_sp_or_pc(rt) &&
+        (r8 == rt || r8 == rn)) { /* STREX */
+        armv7m_decode(w0,
+                      (uint16_t)((w1 & 0xF0FFu) | reg_beside(rn, rt) << 8), d);
+        d->rd = (uint8_t)r8;
+        return true;
+    }
+    if ((w0 & 0xFFF0u) == 0xE8C0u && (w1 & 0xE0u) == 0x40u &&
+        !armv7m_sp_or_pc(r0) &&
+        (r0 == rt || r0 == rn)) {
+        /* STREXB, STREXH */
+        armv7m_decode(w0, (uint16_t)((w1 & 0xFFF0u) | reg_beside(rn, rt)), d);
+        d->rd = (uint8_t)r0;
+        return true;
+    }
+    return false;
+}
+
+/*
+ * The lists of FP registers the M7 refuses and the M33 does not: an empty
+ * one, and FSTMX and FLDMX running past d15 (armv7m_fpu.c). `imm` is the
+ * count of words as the encoding has it.
+ */
+static bool decode_fp_list(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
+{
+    const uint32_t vd = (w1 >> 12) & 15u;
+    const uint32_t imm8 = w1 & 0xFFu;
+    const bool dbl = (w1 & 0x0F00u) == 0x0B00u;
+    const bool p = (w0 & 0x0100u) != 0u;
+    const bool u = (w0 & 0x0080u) != 0u;
+    const bool w = (w0 & 0x0020u) != 0u;
+    const bool load = (w0 & 0x0010u) != 0u;
+    const bool dbit = (w0 & 0x0040u) != 0u;
+
+    if ((w0 & 0xFE00u) != 0xEC00u || (w1 & 0x0E00u) != 0x0A00u ||
+        (p ? u || !w : !u) || (w0 & 15u) == 15u || (dbl && dbit) ||
+        !(imm8 == 0u ||
+          (dbl && (imm8 & 1u) != 0u && vd + imm8 / 2u <= 32u))) {
+        return false;
+    }
+    armv7m_decode((uint16_t)(w0 & ~0x40u), 0x0A01u, d);
+    d->rd = dbl ? (uint8_t)(2u * vd) : (uint8_t)(2u * vd + (dbit ? 1u : 0u));
+    d->fp_dbl = dbl ? 1u : 0u;
+    set(d, p ? (load ? ARMV7M_OP_VLDMDB : ARMV7M_OP_VSTMDB)
+             : (load ? ARMV7M_OP_VLDM : ARMV7M_OP_VSTM));
+    d->imm = imm8;
+    return true;
+}
+
+/*
  * ARMv8-M gives nothing of ARMv7-M's another meaning; what it adds sits
  * where ARMv7-M has nothing. So a word is ARMv7-M's first, and this
  * looks only at what came back UNDEFINED -- which keeps the decoder the
@@ -1542,9 +1774,33 @@ void armv8m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
     const uint32_t rn = w0 & 15u;
     const uint32_t rd = w1 & 15u;
 
+    if ((w0 & 0xFFF0u) == 0xF3A0u && (w1 & 0xF000u) == 0xA000u) {
+        armv7m_decode(0xDE00u, 0u, d); /* the hint the M7 runs and this */
+        d->len = 4u;                   /* core does not: bit 13 */
+        set(d, ARMV7M_OP_UNDEF);
+        return;
+    }
     armv7m_decode(w0, w1, d);
     if (d->op != ARMV7M_OP_UNDEF) {
         return;
+    }
+    if (d->len == 2u && ((w0 & 0xF0FFu) == 0xC000u || (w0 & 0xF7FFu) == 0xB400u)) {
+        armv7m_decode(0xBF00u, 0u, d); /* an empty list: nothing to do */
+        return;
+    }
+    if (d->len == 4u) {
+        uint16_t n0 = w0;
+        uint16_t n1 = w1;
+
+        if (armv8m_canonical(&n0, &n1)) {
+            armv7m_decode(n0, n1, d);
+        }
+        if (d->op != ARMV7M_OP_UNDEF || decode_overlap(n0, n1, d) ||
+            decode_fp_list(n0, n1, d)) {
+            return;
+        }
+        w0 = n0;
+        w1 = n1;
     }
     if ((w0 & 0xFF07u) == 0x4700u + (w0 & 3u) || w0 == 0xE97Fu) {
         if (d->len == 2u) { /* BX and BLX whose should-be bits are not */
@@ -1554,15 +1810,12 @@ void armv8m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
         }
         return;
     }
-    if ((w0 & 0xFFE0u) == 0xF3E0u || (w0 & 0xFFE0u) == 0xF380u) {
+    if (((w0 & 0xFFE0u) == 0xF3E0u || (w0 & 0xFFE0u) == 0xF380u) &&
+        (w1 & 0xD000u) == 0x8000u) {
         /* MRS and MSR of a register that is not there: a zero, and
          * nothing. Decoded as one that is, and named after. */
         armv7m_decode(w0, (uint16_t)(w1 & 0xFF00u), d);
         d->imm2 = w1 & 0xFFu;
-        return;
-    }
-    if ((w0 & 0xFFF0u) == 0xF320u && (w1 & 0xF0F0u) == 0x0010u) {
-        armv7m_decode(w0, (uint16_t)(w1 & ~0x10u), d); /* SSAT16's bit 4 */
         return;
     }
     if ((w0 & 0xFFF0u) == 0xE840u && rt == 15u) {
@@ -1585,7 +1838,7 @@ void armv8m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
         const bool excl = (op3 & 4u) != 0u;
         const bool ld = (w0 & 0x10u) != 0u;
 
-        if ((!ld && excl) ? !armv7m_strex_regs_ok(rd, rt, rn)
+        if ((!ld && excl) ? !armv8m_strex_regs_ok(rd, rt, rn)
                           : !armv7m_ldrex_regs_ok(rt, rn)) {
             return;
         }

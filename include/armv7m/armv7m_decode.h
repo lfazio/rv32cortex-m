@@ -370,6 +370,33 @@ static EMU_ALWAYS_INLINE bool armv7m_strex_regs_ok(uint32_t d, uint32_t t,
            d != t;
 }
 
+/*
+ * What an ARMv8-M core lets through of those: one register in two places.
+ * A load writes the base and then what it read, a store stores the base
+ * as it was, and a store-exclusive's status goes over the data or the
+ * base. sp and pc are refused as they are above (forms.py, on the
+ * RP2350's Cortex-M33).
+ */
+static EMU_ALWAYS_INLINE bool armv8m_ldst_overlap_ok(bool load, uint32_t size,
+                                                     uint32_t t, uint32_t n,
+                                                     bool wback)
+{
+    return wback && n == t &&
+           armv7m_ldst_regs_rule(load, size, t, t ^ 1u, 0u, true, false);
+}
+
+static EMU_ALWAYS_INLINE bool armv8m_dual_overlap_ok(uint32_t t, uint32_t t2,
+                                                     uint32_t n, bool wback)
+{
+    return wback && n != 15u && !armv7m_sp_or_pc(t) && !armv7m_sp_or_pc(t2);
+}
+
+static EMU_ALWAYS_INLINE bool armv8m_strex_regs_ok(uint32_t d, uint32_t t,
+                                                   uint32_t n)
+{
+    return !armv7m_sp_or_pc(d) && !armv7m_sp_or_pc(t) && n != 15u;
+}
+
 /* TBB and TBH: a table may not be based on sp, nor indexed by sp or pc. */
 static EMU_ALWAYS_INLINE bool armv7m_tb_regs_ok(uint32_t n, uint32_t m)
 {
@@ -510,6 +537,14 @@ void armv7m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *out);
 /* The same for an ARMv8-M Mainline core: ARMv7-M's encodings, and the
  * ones that are UNDEFINED there and not here. */
 void armv8m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *out);
+
+/*
+ * The 32-bit encoding a Cortex-M33 runs `w0:w1` as, where it is one that
+ * ARMv7-M's decoding refuses for a should-be bit or a bitfield that runs
+ * off its register. False, and nothing changed, for every other. Both
+ * decoders ask it, and only once theirs has said UNDEFINED.
+ */
+bool armv8m_canonical(uint16_t *w0, uint16_t *w1);
 #endif
 
 /* An operation's name as spelled in ARMV7M_OPS; "?" out of range. */

@@ -955,8 +955,8 @@ static X t16_misc(armv7m_cpu_t *c, uint16_t insn, uint32_t pc)
         if ((insn & 0x0100u) != 0u) {
             list |= pop ? (1u << 15) : (1u << 14);
         }
-        if (list == 0u) {
-            return ARMV7M_X_UNDEF; /* UNPREDICTABLE: an empty list */
+        if (list == 0u) { /* UNPREDICTABLE: nothing to do, to the M33 */
+            return armv7m_is_v8(c) ? OK : ARMV7M_X_UNDEF;
         }
         return ldm_stm(c, ARMV7M_SP, list, pop, !pop, true);
     }
@@ -1042,7 +1042,7 @@ static X exec16(armv7m_cpu_t *c, uint16_t insn, uint32_t pc)
         const bool load = ((insn >> 11) & 1u) != 0u;
 
         if (list == 0u) {
-            return ARMV7M_X_UNDEF;
+            return armv7m_is_v8(c) ? OK : ARMV7M_X_UNDEF;
         }
         /* LDM writes back only when the base is not in the list. */
         return ldm_stm(c, rn, list, load, false,
@@ -1961,7 +1961,9 @@ static X t32_ldst(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
     } else {
         return ARMV7M_X_UNDEF;
     }
-    if (!armv7m_ldst_regs_ok(load, size, rt, rn, rm, wback, unpriv)) {
+    if (!armv7m_ldst_regs_ok(load, size, rt, rn, rm, wback, unpriv) &&
+        !(armv7m_is_v8(c) &&
+          armv8m_ldst_overlap_ok(load, size, rt, rn, wback))) {
         return ARMV7M_X_UNDEF; /* sp or pc where the M7 refuses them */
     }
 
@@ -2017,7 +2019,8 @@ static X t32_dual(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
     const uint32_t offaddr = add ? base + imm8 * 4u : base - imm8 * 4u;
     const uint32_t addr = index ? offaddr : base;
 
-    if (!armv7m_dual_regs_ok(load, rt, rt2, rn, wback)) {
+    if (!armv7m_dual_regs_ok(load, rt, rt2, rn, wback) &&
+        !(armv7m_is_v8(c) && armv8m_dual_overlap_ok(rt, rt2, rn, wback))) {
         return ARMV7M_X_UNDEF; /* sp or pc where the M7 refuses them */
     }
     if (wback && rn == ARMV7M_SP && armv8m_sp_refused(c, offaddr)) {
@@ -2111,7 +2114,7 @@ static EMU_COLD_NOINLINE bool dual_excl_v8(armv7m_cpu_t *c, uint16_t w0,
         }
         return true;
     }
-    if (excl ? !armv7m_strex_regs_ok(rd, rt, rn)
+    if (excl ? !armv8m_strex_regs_ok(rd, rt, rn)
              : !armv7m_ldrex_regs_ok(rt, rn)) {
         return true;
     }
@@ -2187,7 +2190,8 @@ static X t32_dual_excl(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
             c->r[rt] = v;
             return OK;
         }
-        if (!armv7m_strex_regs_ok(rt2, rt, rn)) {
+        if (!armv7m_strex_regs_ok(rt2, rt, rn) &&
+            !(armv7m_is_v8(c) && armv8m_strex_regs_ok(rt2, rt, rn))) {
             return ARMV7M_X_UNDEF;
         }
         if ((addr & 3u) != 0u) {
@@ -2229,7 +2233,9 @@ static X t32_dual_excl(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
 
         if (rt2 != 15u || (op2 == 1u && (w1 & 15u) != 15u) ||
             (op2 == 1u ? !armv7m_ldrex_regs_ok(rt, rn)
-                       : !armv7m_strex_regs_ok(w1 & 15u, rt, rn))) {
+                       : !armv7m_strex_regs_ok(w1 & 15u, rt, rn) &&
+                             !(armv7m_is_v8(c) &&
+                               armv8m_strex_regs_ok(w1 & 15u, rt, rn)))) {
             return ARMV7M_X_UNDEF;
         }
         if (op2 == 1u) {
@@ -2308,9 +2314,11 @@ static X t32_branch_misc(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
         if (op == 0x3Au) { /* hints */
             /*
              * Not strict, unlike everything around it: the board runs a
-             * hint whose should-be bits are wrong.
+             * hint whose should-be bits are wrong. The M33 looks at one of
+             * them, bit 13, here as in the instructions beside it.
              */
-            if (((w1 >> 8) & 7u) != 0u) {
+            if (((w1 >> 8) & 7u) != 0u ||
+                (armv7m_is_v8(c) && (w1 & 0x2000u) != 0u)) {
                 return ARMV7M_X_UNDEF; /* the A/R-profile CPS */
             }
             return OK; /* NOP, YIELD, WFE, WFI, SEV, CSDB, DBG */
@@ -2384,12 +2392,14 @@ static X exec32(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
             }
             /*
              * A store that writes back over a base it also stores is
-             * UNDEFINSTR on the M7. A load that does so executes -- the
-             * board was asked both -- as does a list of one.
+             * UNDEFINSTR on the M7, and stores it as it was on the M33. A
+             * load that does so executes -- the boards were asked both --
+             * as does a list of one.
              */
             if ((w1 & (1u << 13)) != 0u || (!load && (w1 & (1u << 15)) != 0u) ||
                 rn == ARMV7M_PC ||
-                (!load && wback && ((w1 >> rn) & 1u) != 0u)) {
+                (!load && wback && ((w1 >> rn) & 1u) != 0u &&
+                 !armv7m_is_v8(c))) {
                 return ARMV7M_X_UNDEF;
             }
             return ldm_stm(c, rn, w1, load, op == 2u, wback);
@@ -2539,9 +2549,24 @@ static inline X step(armv7m_cpu_t *c, uint16_t hw, uint16_t w1, uint32_t pc,
     X x = OK;
 
     c->r[ARMV7M_PC] = pc + len;
+#if EMU_GUEST_ARCH_ARMV8M
+    const uint32_t as_written = ((uint32_t)hw << 16) | w1;
+again:
+#endif
     if (runs) {
         x = (len == 4u) ? exec32(c, hw, w1, pc) : exec16(c, hw, pc);
     }
+#if EMU_GUEST_ARCH_ARMV8M
+    /* Refused, and perhaps for a bit the M33 does not look at: once more
+     * as what it runs that as, from the one call the loop has inlined. */
+    if (EMU_UNLIKELY(x == ARMV7M_X_UNDEF) && len == 4u && armv7m_is_v8(c)) {
+        if (armv8m_canonical(&hw, &w1)) {
+            goto again;
+        }
+        hw = (uint16_t)(as_written >> 16);
+        w1 = (uint16_t)as_written;
+    }
+#endif
     if (x == OK || x == ARMV7M_X_SVC) {
         /* SVC completes; the exception it raises returns to the next one. */
         if (was_in_it) {

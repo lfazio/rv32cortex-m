@@ -131,6 +131,19 @@ static void test_insn_len_boundary(void)
 static uint8_t g_ua_ram[UA_RAM_SIZE];
 static emu_bus_t g_ua_bus;
 static armv7m_cpu_t g_ua_cpu;
+/* ARMv7-M's pair, or ARMv8-M's: the same functions asked for its table. */
+static bool g_ua_v8;
+
+static void ua_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
+{
+#if EMU_GUEST_ARCH_ARMV8M
+    if (g_ua_v8) {
+        armv8m_decode(w0, w1, d);
+        return;
+    }
+#endif
+    armv7m_decode(w0, w1, d);
+}
 
 /* What one step did, as far as this test cares. */
 enum { UA_RAN, UA_UNDEF, UA_NOCP };
@@ -140,6 +153,9 @@ static uint32_t interp_outcome(uint16_t w0, uint16_t w1)
     armv7m_cpu_t *const c = &g_ua_cpu;
     uint32_t n = 0u;
 
+#if EMU_GUEST_ARCH_ARMV8M
+    c->v8 = g_ua_v8;
+#endif
     armv7m_reset_state(c);
     c->bus = &g_ua_bus;
     c->state = EMU_STATE_RUNNING;
@@ -186,7 +202,7 @@ static bool undef_agrees(uint16_t w0, uint16_t w1)
     uint32_t dec;
     uint32_t run;
 
-    armv7m_decode(w0, w1, &d);
+    ua_decode(w0, w1, &d);
     dec = (d.op == ARMV7M_OP_UNDEF || d.op == ARMV7M_OP_UDF) ? UA_UNDEF
           : (d.op == ARMV7M_OP_NOCP)                         ? UA_NOCP
                                                              : UA_RAN;
@@ -228,20 +244,29 @@ static void undef_report(void)
     }
 }
 
-static void test_decode_agrees_on_undefined(void)
+static void decode_agrees(bool v8)
 {
     /*
      * Every 16-bit encoding, and for each of the 6144 first halfwords of
      * a 32-bit one a spread of second halfwords -- or all 65536 of them
      * with ARMV7M_UNDEF_FULL set, which is 402 million steps and is how
-     * this was first run. The multiplier is odd, so the spread never
-     * repeats a value.
+     * this was first run; `K/N` there is one part in N of the first
+     * halfwords, for as many processes at once. The multiplier is odd,
+     * so the spread never repeats a value.
      */
-    const uint32_t per = (getenv("ARMV7M_UNDEF_FULL") != NULL) ? 65536u : 192u;
+    const char *const full = getenv("ARMV7M_UNDEF_FULL");
+    const uint32_t per = (full != NULL) ? 65536u : 192u;
+    unsigned part = 0u;
+    unsigned parts = 1u;
     uint32_t differ = 0u;
     uint32_t undef = 0u;
     uint32_t total = 0u;
 
+    if (full != NULL && (sscanf(full, "%u/%u", &part, &parts) != 2 || parts == 0u)) {
+        part = 0u;
+        parts = 1u;
+    }
+    g_ua_v8 = v8;
     memset(g_ua_ram, 0, sizeof(g_ua_ram));
     emu_bus_init(&g_ua_bus);
     CHECK(emu_bus_add_ram(&g_ua_bus, "ram", UA_RAM_BASE, g_ua_ram, UA_RAM_SIZE));
@@ -258,11 +283,14 @@ static void test_decode_agrees_on_undefined(void)
     for (uint32_t i = 0u; i <= 0xFFFFu; i++) {
         const uint16_t w0 = (uint16_t)i;
 
+        if (i % parts != part) {
+            continue;
+        }
         if (!armv7m_is_32bit(w0)) {
             armv7m_insn_t d;
 
             total++;
-            armv7m_decode(w0, 0u, &d);
+            ua_decode(w0, 0u, &d);
             undef += (d.op == ARMV7M_OP_UNDEF) ? 1u : 0u;
             differ += undef_agrees(w0, 0u) ? 0u : 1u;
             continue;
@@ -272,7 +300,7 @@ static void test_decode_agrees_on_undefined(void)
             armv7m_insn_t d;
 
             total++;
-            armv7m_decode(w0, w1, &d);
+            ua_decode(w0, w1, &d);
             undef += (d.op == ARMV7M_OP_UNDEF) ? 1u : 0u;
             differ += undef_agrees(w0, w1) ? 0u : 1u;
         }
@@ -287,10 +315,20 @@ static void test_decode_agrees_on_undefined(void)
      */
     CHECK(undef > total / 20u);
     CHECK(undef < total - total / 4u);
-    if (getenv("ARMV7M_UNDEF_FULL") != NULL || differ != 0u) {
-        printf("    undefined-agreement: %u encodings, %u undefined, %u differ\n",
+    if (full != NULL || differ != 0u) {
+        printf("    undefined-agreement (ARMv%u-M): %u encodings, %u undefined, "
+               "%u differ\n", v8 ? 8u : 7u,
                (unsigned)total, (unsigned)undef, (unsigned)differ);
     }
+}
+
+static void test_decode_agrees_on_undefined(void)
+{
+    decode_agrees(false);
+#if EMU_GUEST_ARCH_ARMV8M
+    decode_agrees(true);
+    g_ua_v8 = false;
+#endif
 }
 
 /*

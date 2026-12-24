@@ -579,19 +579,30 @@ if(EMU_JIT AND Python3_EXECUTABLE)
             endforeach()
         endforeach()
     endif()
-    # And what a Cortex-M33 did (an RP2350's, Non-secure): the same system
-    # suite with what ARMv8-M changes and adds (sys8.h).
+    # And what a Cortex-M33 did (an RP2350's, Non-secure): the same three,
+    # the system suite with what ARMv8-M changes and adds (sys8.h), and
+    # every form the manual leaves to the core (forms.py).
     if(EMU_GUEST_ARCH_ARMV8M)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        add_test(NAME armv8m-board-sys
-                 COMMAND ${Python3_EXECUTABLE} "${_m7}/run.py"
-                         --suite sys --board rp2350
-                         --emu $<TARGET_FILE:emu-host>
-                         --answers "${_m7}/answers/m33-sys.tar.xz"
-                         --out "${CMAKE_BINARY_DIR}/m33-answers-sys")
-        set_tests_properties(armv8m-board-sys PROPERTIES
-            LABELS "fast;oracle"
-            PASS_REGULAR_EXPRESSION "tests 228, differ 0, board ran 228")
+        foreach(_ans sys:228 cases:1000 raw:1000 forms:2107)
+            string(REPLACE ":" ";" _ans "${_ans}")
+            list(GET _ans 1 _count)
+            list(GET _ans 0 _ans)
+            set(_suite cases)
+            if(_ans STREQUAL sys)
+                set(_suite sys)
+            endif()
+            add_test(NAME armv8m-board-${_ans}
+                     COMMAND ${Python3_EXECUTABLE} "${_m7}/run.py"
+                             --suite ${_suite} --board rp2350
+                             --emu $<TARGET_FILE:emu-host>
+                             --answers "${_m7}/answers/m33-${_ans}.tar.xz"
+                             --out "${CMAKE_BINARY_DIR}/m33-answers-${_ans}")
+            set_tests_properties(armv8m-board-${_ans} PROPERTIES
+                LABELS "fast;oracle"
+                PASS_REGULAR_EXPRESSION "differ 0,.* board ran ${_count}"
+                FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
+        endforeach()
     endif()
     if(EMU_GUEST_ARCH_G4MH)
         add_test(NAME guest-g4mh-mmiobench-both
