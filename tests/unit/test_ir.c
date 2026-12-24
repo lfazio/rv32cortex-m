@@ -5005,6 +5005,259 @@ static void test_lower_predicated_memory(void)
 #endif /* EMU_HOST_JIT_X86_64 -- needs the lowering */
 
 /*
+ * What only a slow path writes (emu_ir_sink), and the two ways out of an
+ * access that have to leave the same values behind.
+ *
+ * One block of six loads, every one of which in turn is sent to an address
+ * the target refuses: the whole of the guest's state there, and how many
+ * instructions it says it has done, are the IR interpreter's, which knows
+ * nothing of sinking. It holds what fuzz-ir went forty seconds without:
+ * a value that writes kept for two different accesses both read -- it has
+ * to be there for the later of the two -- and one read of a register that
+ * a write after it changes. `at` past the last is a run nothing refuses,
+ * which ends with no exit, so what it has retired is counted by nothing
+ * but the end of the block.
+ */
+#if defined(EMU_HOST_JIT_X86_64)
+enum { SINK_LOADS = 6 };
+
+static uint16_t sink_op(emu_ir_op_t op, uint16_t a, uint32_t imm)
+{
+    return emu_ir_emit(&g_b, op, 0u, a, EMU_IR_NO_TEMP, imm, 0u);
+}
+
+static void sink_block(void)
+{
+    uint16_t x, old;
+
+    emu_ir_reset(&g_b);
+    g_b.has_fast = true;
+    g_b.fast.base = 0u;
+    g_b.fast.size = sizeof(g_mem);
+    g_b.fast.host = g_mem;
+    g_b.fast.store_guard_offset = EMU_IR_NO_GUARD;
+
+    x = sink_op(EMU_IR_XORI, emu_ir_get(&g_b, 1u), 0x55u);
+    old = emu_ir_get(&g_b, 4u);
+    emu_ir_put(&g_b, 2u, x); /* for the first load alone */
+    emu_ir_put(&g_b, 3u, sink_op(EMU_IR_ADDI, x, 1u)); /* for four */
+    emu_ir_put(&g_b, 5u, sink_op(EMU_IR_ADDI, old, 9u));
+    (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_SUB, x, old, 0u,
+                      EMU_IR_F_ALL);
+    for (uint32_t i = 0u; i < SINK_LOADS; i++) {
+        const uint16_t v =
+            emu_ir_emit(&g_b, EMU_IR_LOAD, EMU_IR_MEM_AUX(4u, 0u),
+                        emu_ir_get(&g_b, 8u + i), EMU_IR_NO_TEMP, 4u * i, 0u);
+
+        emu_ir_put(&g_b, 4u, v); /* over what `old` was */
+        if (i == 0u) {
+            emu_ir_put(&g_b, 2u, v);
+        } else if (i == 3u) {
+            emu_ir_put(&g_b, 3u, v);
+            emu_ir_put(&g_b, 5u, v);
+            (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_LOGIC, v,
+                              EMU_IR_NO_TEMP, 0u, EMU_IR_F_ALL);
+        }
+        (void)emu_ir_emit(&g_b, EMU_IR_RETIRE, 0u, EMU_IR_NO_TEMP,
+                          EMU_IR_NO_TEMP, 0u, 0u);
+    }
+}
+
+static void test_lower_sunk(void)
+{
+    static uint8_t *exec;
+
+    if (exec == NULL) {
+        exec = mmap(NULL, IR_TEST_CODE_BYTES, PROT_READ | PROT_WRITE | PROT_EXEC,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    }
+    if (exec == MAP_FAILED) {
+        CHECK(false);
+        return;
+    }
+    for (uint32_t i = 0u; i < sizeof(g_mem); i++) {
+        g_mem[i] = (uint8_t)(0x91u * i + 7u);
+    }
+    for (uint32_t at = 0u; at <= SINK_LOADS; at++) {
+        static fake_cpu_t want;
+        static fake_cpu_t got;
+        static emu_ir_sink_t sink;
+        uint32_t retired = 0u;
+        uint32_t n;
+
+        memset(&want, 0, sizeof(want));
+        for (uint32_t i = 1u; i < 8u; i++) {
+            want.r[i] = 0x1000001u * i;
+        }
+        for (uint32_t i = 0u; i < SINK_LOADS; i++) {
+            want.r[8u + i] = (i == at) ? 0x40000000u : 0x20u;
+        }
+        got = want;
+        sink_block();
+        CHECK(emu_ir_interp(&g_b, (emu_cpu_t *)&want, &g_fake_target, &retired));
+        CHECK_EQ(retired, (at < SINK_LOADS) ? at : SINK_LOADS);
+
+        emu_ir_optimise(&g_b, &g_fake_target, EMU_IR_F_ALL, NULL);
+        /* r2, r3, r5 and the flags as they were first, with what they are
+         * computed from; and r4 after every load but the last */
+        CHECK(emu_ir_sink(&g_b, &g_fake_target, &sink) >= 9u);
+        emu_jit_emit_begin(exec, IR_TEST_CODE_BYTES);
+        if (!emu_ir_lower(&g_b, &g_fake_target) || emu_jit_overflowed()) {
+            CHECK(false);
+            return;
+        }
+        n = ((uint32_t(*)(void *))(void *)exec)(&got);
+        CHECK_EQ(n, retired);
+        CHECK(memcmp(&got, &want, sizeof(got)) == 0);
+        if (memcmp(&got, &want, sizeof(got)) != 0) {
+            printf("  sunk, refused at load %u:", at);
+            for (uint32_t i = 0u; i < 16u; i++) {
+                if (got.r[i] != want.r[i]) {
+                    printf(" r%u %08x for %08x", i, got.r[i], want.r[i]);
+                }
+            }
+            printf(" flags %x for %x\n", got.flags, want.flags);
+        }
+    }
+}
+
+/*
+ * Every flag setting, every subset of the flags wanted, at guests' layouts
+ * of the word and at two no guest here has: one where moving all four in
+ * one multiplication would add two of them into one place -- C goes where
+ * S is wanted, and -1 as 0 - 1 sets both -- and one lower than the host has
+ * them. What else is in the word stays, unless it is the flags' alone.
+ */
+static void test_lower_flag_layouts(void)
+{
+    static const uint32_t k_bit[][4] = {
+        {1u << 30, 1u << 31, 1u << 28, 1u << 29}, /* ARM's, and the 68000's */
+        {1u << 22, 1u << 16, 1u << 30, 1u << 28}, /* C on S */
+        {1u << 0, 1u << 1, 1u << 2, 1u << 3},
+        {1u << 14, 1u << 15, 1u << 0, 1u << 8}, /* LAHF's own */
+    };
+    static const uint8_t k_how[] = {EMU_IR_FS_LOGIC, EMU_IR_FS_ADD,
+                                    EMU_IR_FS_SUB, EMU_IR_FS_ZS,
+                                    EMU_IR_FS_SHIFT};
+    static const uint32_t k_val[] = {0u, 1u, 0x7FFFFFFFu, 0x80000000u,
+                                     0xFFFFFFFFu};
+    static uint8_t *exec;
+    uint32_t bad = 0u;
+
+    if (exec == NULL) {
+        exec = mmap(NULL, IR_TEST_CODE_BYTES, PROT_READ | PROT_WRITE | PROT_EXEC,
+                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    }
+    if (exec == MAP_FAILED) {
+        CHECK(false);
+        return;
+    }
+    for (uint32_t n = 0u; n < 4u * 5u * 16u * 4u; n++) {
+        const uint32_t *const bit = k_bit[n & 3u];
+        const uint32_t every = bit[0] | bit[1] | bit[2] | bit[3];
+        const uint8_t live = (uint8_t)((n >> 2) & 15u);
+        const uint8_t how = k_how[(n >> 8) % 5u];
+        emu_ir_target_t t = g_fake_target;
+
+        memcpy(t.flag_bit, bit, sizeof(t.flag_bit));
+        t.flags_alone = ((n >> 6) & 1u) != 0u;
+        t.flags_arm_carry = ((n >> 7) & 1u) != 0u;
+
+        emu_ir_reset(&g_b);
+        (void)emu_ir_emit(&g_b, EMU_IR_SETF, how, emu_ir_get(&g_b, 1u),
+                          emu_ir_get(&g_b, 2u), 0u, live);
+        emu_jit_emit_begin(exec, IR_TEST_CODE_BYTES);
+        if (!emu_ir_lower(&g_b, &t) || emu_jit_overflowed()) {
+            CHECK(false);
+            return;
+        }
+        for (uint32_t v = 0u; v < 50u; v++) {
+            static fake_cpu_t want;
+            static fake_cpu_t got;
+
+            memset(&want, 0, sizeof(want));
+            want.r[1] = k_val[v % 5u];
+            want.r[2] = k_val[v / 5u % 5u];
+            want.flags = (v >= 25u) ? every : 0u;
+            want.flags |= t.flags_alone ? 0u : ~every;
+            got = want;
+            CHECK(emu_ir_interp(&g_b, (emu_cpu_t *)&want, &t, NULL));
+            ((uint32_t(*)(void *))(void *)exec)(&got);
+            CHECK_EQ(got.flags, want.flags);
+            if (got.flags != want.flags && bad++ < 4u) {
+                printf("  flags at layout %u, how %u, live %x, %08x and %08x:"
+                       " %08x for %08x\n",
+                       n & 3u, how, live, want.r[1], want.r[2], got.flags,
+                       want.flags);
+            }
+        }
+    }
+}
+
+/*
+ * A load's value is in one place whichever way the load went. More of them
+ * alive at once than there are registers, so that some live in the frame;
+ * from the RAM window, the image and the helper in turn, which are three
+ * ways to it.
+ */
+static void test_lower_load_ways(void)
+{
+    enum { N = 12 };
+    static uint8_t rom[64];
+
+    for (uint32_t i = 0u; i < sizeof(rom); i++) {
+        rom[i] = (uint8_t)(0x3Bu * i + 1u);
+    }
+    for (uint32_t i = 0u; i < sizeof(g_mem); i++) {
+        g_mem[i] = (uint8_t)(0x91u * i + 7u);
+    }
+    for (uint32_t turn = 0u; turn < 3u; turn++) {
+        uint16_t v[N];
+        fake_cpu_t cpu;
+
+        emu_ir_reset(&g_b);
+        g_b.has_fast = true;
+        g_b.fast.base = 0u;
+        g_b.fast.size = 64u;
+        g_b.fast.host = g_mem;
+        g_b.fast.store_guard_offset = EMU_IR_NO_GUARD;
+        g_b.has_rom = true;
+        g_b.rom.base = 0x20000000u;
+        g_b.rom.size = sizeof(rom);
+        g_b.rom.host = rom;
+        g_b.rom.store_guard_offset = EMU_IR_NO_GUARD;
+        for (uint32_t i = 0u; i < N; i++) {
+            v[i] = emu_ir_emit(&g_b, EMU_IR_LOAD, EMU_IR_MEM_AUX(4u, 0u),
+                               emu_ir_get(&g_b, 1u + (i + turn) % 3u),
+                               EMU_IR_NO_TEMP, 4u * i, 0u);
+        }
+        for (uint32_t i = 0u; i < N; i++) {
+            emu_ir_put(&g_b, 4u + i, v[i]);
+        }
+        memset(&cpu, 0, sizeof(cpu));
+        cpu.r[1] = 0u; /* the window */
+        cpu.r[2] = 0x20000000u; /* the image */
+        cpu.r[3] = 0x80u; /* past the window, and the helper has it */
+        g_fake_loads = 0u;
+        if (!lower_and_run(&cpu)) {
+            CHECK(false);
+            return;
+        }
+        CHECK_EQ(g_fake_loads, N / 3u);
+        for (uint32_t i = 0u; i < N; i++) {
+            const uint32_t from = (i + turn) % 3u;
+            const uint8_t *const p = ((from == 1u) ? rom : g_mem) +
+                                     ((from == 2u) ? 0x80u : 0u) + 4u * i;
+
+            CHECK_EQ(cpu.r[4u + i], (uint32_t)p[0] | (uint32_t)p[1] << 8 |
+                                        (uint32_t)p[2] << 16 |
+                                        (uint32_t)p[3] << 24);
+        }
+    }
+}
+#endif /* EMU_HOST_JIT_X86_64 -- needs the lowering */
+
+/*
  * The image window (emu_ir_rom_window), executed: a load that misses the
  * RAM window and lands in the image is a move from the image's host
  * address, and everything else is still the helper's.
@@ -6190,6 +6443,9 @@ void test_ir(void)
     test_lower_dtlb_probe();
     test_lower_span();
     test_lower_rom_window();
+    test_lower_sunk();
+    test_lower_flag_layouts();
+    test_lower_load_ways();
     test_lower_bitop_memory();
     test_lower_bitop_tst();
 #endif

@@ -87,6 +87,8 @@ extern "C" {
 #define EMU_IR_MAX_TEMPS 1024u
 #endif
 
+typedef struct emu_ir_sink emu_ir_sink_t; /* emu_ir_sink, at the end */
+
 /* ------------------------------------------------------------------ */
 /* Guest vector registers: EMU_IR_VOP                                  */
 /* ------------------------------------------------------------------ */
@@ -2353,10 +2355,57 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux);
  *
  * `consts` says whether a constant is worth a register: it is where making
  * one is two instructions (Thumb-2), and is not where it is an immediate
- * of whatever reads it (x86-64).
+ * of whatever reads it (x86-64). `sink`, when there is one, is what
+ * emu_ir_sink found: a sunk instruction reads its operands as late as it
+ * may be emitted, and what it computes has no register.
  */
 uint32_t emu_ir_regalloc(const emu_ir_block_t *b, uint32_t nregs, bool consts,
-                         uint8_t *assign);
+                         const emu_ir_sink_t *sink, uint8_t *assign);
+
+/*
+ * **Writes of guest state that only a slow path has to make.**
+ *
+ * An access may fault, so before each the guest's registers, flags and pc
+ * have to be what they would be there: that is why pass_dead_puts keeps a
+ * PUT that a later one overwrites, when there is an access between. But an
+ * access that is one move of memory cannot fault and reads none of them.
+ * Only its slow path does. A backend whose slow paths are out of the way
+ * leaves such a write out, and makes it at the start of the slow path of
+ * each access it was kept for.
+ *
+ * What is found here, an instruction at a time:
+ *
+ *   until[i] == 0           emitted where it stands;
+ *   EMU_IR_SINK_BARRIER     so is this, and it may leave the block or read
+ *                           its state: all of it is in place by then;
+ *   anything else           `i` is sunk. It is emitted in the slow paths of
+ *                           the LOADs and STOREs after it, up to and with
+ *                           insn[until[i]], in the block's order, and
+ *                           nowhere else.
+ *
+ * What is sunk is a PUT, SETPC or SETF that is overwritten before a
+ * barrier or a read, with an access between, and what computes values for
+ * those alone. A slow path that comes back has made writes that will be
+ * made over: nothing reads them first.
+ */
+#define EMU_IR_SINK_BARRIER 0xFFFFu
+
+struct emu_ir_sink {
+    uint16_t until[EMU_IR_MAX_INSNS];
+    /* the pass's own: how late a sunk reader wants each temp, and whether
+     * anything else does */
+    uint16_t late[EMU_IR_MAX_TEMPS];
+    bool here[EMU_IR_MAX_TEMPS];
+};
+
+static inline bool emu_ir_sunk(const emu_ir_sink_t *s, uint32_t i)
+{
+    return s != NULL && s->until[i] != 0u && s->until[i] != EMU_IR_SINK_BARRIER;
+}
+
+/* How many instructions were sunk. */
+uint32_t emu_ir_sink(const emu_ir_block_t *b, const emu_ir_target_t *t,
+                     emu_ir_sink_t *s);
 
 /* ------------------------------------------------------------------ */
 /* What a host's jit.c needs from a frontend                           */

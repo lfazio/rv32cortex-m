@@ -2251,6 +2251,229 @@ static void pass_count_uses(emu_ir_block_t *b, emu_ir_opt_stats_t *st)
 }
 
 /* ------------------------------------------------------------------ */
+/* Writes only a slow path makes                                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Nothing but arithmetic on its operands, which a slow path can do later
+ * with the same answer. Not a GET: what it reads may have been written
+ * since.
+ */
+static bool op_sinks(uint8_t op)
+{
+    switch ((emu_ir_op_t)op) {
+    case EMU_IR_MOV:
+    case EMU_IR_ADD:
+    case EMU_IR_SUB:
+    case EMU_IR_AND:
+    case EMU_IR_OR:
+    case EMU_IR_XOR:
+    case EMU_IR_SHL:
+    case EMU_IR_SHR:
+    case EMU_IR_SAR:
+    case EMU_IR_ROTL:
+    case EMU_IR_ADDI:
+    case EMU_IR_ANDI:
+    case EMU_IR_ORI:
+    case EMU_IR_XORI:
+    case EMU_IR_SHLI:
+    case EMU_IR_SHRI:
+    case EMU_IR_SARI:
+    case EMU_IR_ROTLI:
+    case EMU_IR_NEG:
+    case EMU_IR_NOT:
+    case EMU_IR_BSWAP32:
+    case EMU_IR_BSWAP16:
+    case EMU_IR_HSWAP:
+    case EMU_IR_SEXT8:
+    case EMU_IR_SEXT16:
+    case EMU_IR_ZEXT8:
+    case EMU_IR_ZEXT16:
+    case EMU_IR_SETCC:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/*
+ * What a write may be carried past, beside those: it neither leaves the
+ * block nor reads guest state by a way not followed below. **An operation
+ * not named here is a barrier**, which costs a store and no more.
+ */
+static bool op_lets_sink(uint8_t op)
+{
+    switch ((emu_ir_op_t)op) {
+    case EMU_IR_NOP:
+    case EMU_IR_CONST:
+    case EMU_IR_GET:
+    case EMU_IR_PUT:
+    case EMU_IR_SETPC:
+    case EMU_IR_RETIRE:
+    case EMU_IR_SETF:
+    case EMU_IR_GETCOND:
+    case EMU_IR_SELECT:
+    case EMU_IR_CMP3:
+    case EMU_IR_MUL:
+    case EMU_IR_MULHS:
+    case EMU_IR_MULHU:
+    case EMU_IR_CLZ:
+    case EMU_IR_CTZ:
+    case EMU_IR_POPCNT:
+    case EMU_IR_LOAD:
+    case EMU_IR_STORE:
+    case EMU_IR_SPAN_LD:
+    case EMU_IR_SPAN_ST:
+        return true;
+    default:
+        return op_sinks(op);
+    }
+}
+
+/*
+ * The words of guest state that the instructions ahead write over before
+ * anything reads them: which, which of its bits, and the last access before
+ * that happens. By offset, not by register number: the pc may be a register
+ * too, and the flag word one.
+ */
+typedef struct {
+    uint32_t at;
+    uint32_t bits;
+    uint16_t last;
+} over_t;
+
+#define SINK_WORDS 24u
+
+static over_t *over_find(over_t *w, uint32_t n, uint32_t at)
+{
+    for (uint32_t i = 0u; i < n; i++) {
+        if (w[i].at == at) {
+            return &w[i];
+        }
+    }
+    return NULL;
+}
+
+uint32_t emu_ir_sink(const emu_ir_block_t *b, const emu_ir_target_t *t,
+                     emu_ir_sink_t *s)
+{
+    over_t w[SINK_WORDS];
+    uint32_t n = 0u;
+    uint32_t sunk = 0u;
+    const uint32_t nt =
+        (b->next_temp < EMU_IR_MAX_TEMPS) ? b->next_temp : EMU_IR_MAX_TEMPS;
+
+    memset(s->until, 0, b->count * sizeof(s->until[0]));
+    memset(s->late, 0, nt * sizeof(s->late[0]));
+    memset(s->here, 0, nt * sizeof(s->here[0]));
+
+    for (uint32_t i = b->count; i-- > 0u;) {
+        const emu_ir_insn_t *const in = &b->insn[i];
+        const uint16_t from[3] = {in->a, in->b, in->c};
+        uint32_t at = 0u;
+        uint32_t bits = 0u; /* of state this writes, at `at` */
+
+        if (in->dead) {
+            continue;
+        }
+        switch ((emu_ir_op_t)in->op) {
+        case EMU_IR_PUT:
+            if (t->reg_is_zero == NULL || !t->reg_is_zero(in->imm)) {
+                at = t->reg_offset(in->imm);
+                bits = UINT32_MAX;
+            }
+            break;
+        case EMU_IR_SETPC:
+            at = t->pc_offset;
+            bits = UINT32_MAX;
+            break;
+        case EMU_IR_SETF:
+            at = t->flags_offset;
+            for (uint32_t f = 0u; f < 4u; f++) {
+                bits |= ((in->live & (1u << f)) != 0u) ? t->flag_bit[f] : 0u;
+            }
+            break;
+        case EMU_IR_GET:
+        case EMU_IR_GETCOND:
+        case EMU_IR_SELECT: {
+            over_t *const o = over_find(
+                w, n,
+                (in->op == (uint8_t)EMU_IR_GET) ? t->reg_offset(in->imm)
+                                                : t->flags_offset);
+
+            if (o != NULL) {
+                *o = w[--n];
+            }
+            break;
+        }
+        case EMU_IR_LOAD:
+        case EMU_IR_STORE:
+            for (uint32_t k = 0u; k < n; k++) {
+                if (w[k].last == 0u) {
+                    w[k].last = (uint16_t)i;
+                }
+            }
+            break;
+        case EMU_IR_EXIT:
+        case EMU_IR_EXIT_IF: {
+            /* EXIT writes the pc. EXIT_IF does where it is taken, and where
+             * it is not the pc is what it would be without it. */
+            const over_t *const o = over_find(w, n, t->pc_offset);
+            const over_t pc = {.at = t->pc_offset, .bits = UINT32_MAX};
+
+            s->until[i] = EMU_IR_SINK_BARRIER;
+            if (in->op == (uint8_t)EMU_IR_EXIT) {
+                w[0] = pc;
+                n = 1u;
+            } else if (o != NULL) {
+                w[0] = *o;
+                n = 1u;
+            } else {
+                n = 0u;
+            }
+            break;
+        }
+        default:
+            if (!op_lets_sink(in->op)) {
+                s->until[i] = EMU_IR_SINK_BARRIER;
+                n = 0u;
+            } else if (op_sinks(in->op) && in->dst < nt && !s->here[in->dst]) {
+                s->until[i] = s->late[in->dst]; /* 0 where nothing reads it */
+            }
+            break;
+        }
+        if (bits != 0u) {
+            over_t *o = over_find(w, n, at);
+
+            if (o != NULL && (bits & ~o->bits) == 0u) {
+                s->until[i] = o->last; /* 0 with no access to keep it for */
+            }
+            if (o == NULL && n < SINK_WORDS) {
+                o = &w[n++];
+            }
+            if (o != NULL) {
+                *o = (over_t){.at = at, .bits = bits};
+            }
+        }
+
+        const bool is = emu_ir_sunk(s, i);
+
+        sunk += is ? 1u : 0u;
+        for (uint32_t k = 0u; k < 3u; k++) {
+            if (from[k] >= nt) {
+                continue;
+            }
+            if (!is) {
+                s->here[from[k]] = true;
+            } else if (s->late[from[k]] < s->until[i]) {
+                s->late[from[k]] = s->until[i];
+            }
+        }
+    }
+    return sunk;
+}
+
+/* ------------------------------------------------------------------ */
 /* Register allocation                                                 */
 /* ------------------------------------------------------------------ */
 
@@ -2266,7 +2489,7 @@ static EMU_PER_CORE uint16_t g_last[EMU_IR_MAX_TEMPS];
 #define IR_NO_POS 0xFFFFu
 
 uint32_t emu_ir_regalloc(const emu_ir_block_t *b, uint32_t nregs, bool consts,
-                         uint8_t *assign)
+                         const emu_ir_sink_t *sink, uint8_t *assign)
 {
     uint16_t inreg[EMU_IR_MAX_HOST_REGS];
     const uint32_t nt =
@@ -2302,16 +2525,21 @@ uint32_t emu_ir_regalloc(const emu_ir_block_t *b, uint32_t nregs, bool consts,
         if (in->dead) {
             continue;
         }
-        if ((uint32_t)in->a < nt) {
-            g_last[in->a] = (uint16_t)i;
+
+        const bool sunk = emu_ir_sunk(sink, i);
+        const uint16_t at = sunk ? sink->until[i] : (uint16_t)i;
+
+        /* the later of the two: a sunk reader is read after its place */
+        if ((uint32_t)in->a < nt && g_last[in->a] < at) {
+            g_last[in->a] = at;
         }
-        if ((uint32_t)in->b < nt) {
-            g_last[in->b] = (uint16_t)i;
+        if ((uint32_t)in->b < nt && g_last[in->b] < at) {
+            g_last[in->b] = at;
         }
-        if ((uint32_t)in->c < nt) {
-            g_last[in->c] = (uint16_t)i;
+        if ((uint32_t)in->c < nt && g_last[in->c] < at) {
+            g_last[in->c] = at;
         }
-        if ((uint32_t)in->dst < nt) {
+        if ((uint32_t)in->dst < nt && !sunk) {
             g_def[in->dst] = (uint16_t)i;
         }
     }
@@ -2339,7 +2567,7 @@ uint32_t emu_ir_regalloc(const emu_ir_block_t *b, uint32_t nregs, bool consts,
         if (b->insn[d].uses == 1u) {
             uint32_t j = d + 1u;
 
-            while (j < b->count && b->insn[j].dead) {
+            while (j < b->count && (b->insn[j].dead || emu_ir_sunk(sink, j))) {
                 j++;
             }
             if (j == (uint32_t)g_last[tmp]) {

@@ -133,6 +133,16 @@ static bool leaves_t0(const emu_ir_insn_t *in)
            (in->op == (uint8_t)EMU_IR_SETPC && in->a == EMU_IR_NO_TEMP);
 }
 
+/* Is `cc`, which one instruction reads, what the access `in` is made on? */
+static bool is_pred(const emu_ir_insn_t *cc, const emu_ir_insn_t *in)
+{
+    return cc->op == (uint8_t)EMU_IR_SETCC &&
+           cc->aux != (uint8_t)EMU_IR_C_ALWAYS &&
+           (in->op == (uint8_t)EMU_IR_LOAD ||
+            in->op == (uint8_t)EMU_IR_STORE) &&
+           in->c == cc->dst;
+}
+
 #define SCRATCH_ADDR ((uint16_t)(g_ntemps))
 #define SCRATCH_VAL ((uint16_t)(g_ntemps + 1u))
 /* Two more for MXCSR: the caller's, and the one this block runs under. */
@@ -921,6 +931,53 @@ static void patch_short(uint8_t *slot, const uint8_t *target)
     }
 }
 
+/*
+ * A guard's branches go to the slow path: out of the way of the block, or
+ * the next thing emitted, and two bytes long then.
+ */
+static EMU_PER_CORE bool g_guard_far;
+
+static uint8_t *guard_jcc(uint8_t cc)
+{
+    return g_guard_far ? x86_jcc32(cc) : x86_jcc8(cc);
+}
+
+/*
+ * The slow paths of a block's accesses, emitted after it. An access is one
+ * move of memory in all but a few of its runs, and what it does in those
+ * had been in the way of all of them: a jump over the call each time, and
+ * before it every write of guest state that only a fault could show
+ * (emu_ir_sink).
+ */
+typedef struct {
+    uint8_t *from[4]; /* the guard's branches; the first is the window's */
+    uint8_t *back; /* where the access goes on */
+    uint16_t insn;
+    uint16_t unretired; /* g_unretired there */
+    uint8_t nfrom;
+    bool inlined; /* there is a guard, and esi has the address */
+    bool t0_only; /* a load's value: nothing reads its slot */
+} far_t;
+
+static EMU_PER_CORE far_t g_far[IR_MAX_EXITS]; /* each is an exit too */
+static EMU_PER_CORE uint32_t g_nfar;
+static EMU_PER_CORE emu_ir_sink_t g_sink;
+
+/*
+ * Instructions retired and not yet added to the count. Only what leaves
+ * the block reads it, so one addition there does for all of them.
+ */
+static EMU_PER_CORE uint32_t g_unretired;
+
+static void count_out(uint32_t n)
+{
+    if (n == 1u) {
+        x86_count_one();
+    } else if (n != 0u) {
+        x86_alu_imm32(X86_X_ADD, X86_CNT, n);
+    }
+}
+
 static void note_exit(uint8_t *slot)
 {
     if (g_nexits < IR_MAX_EXITS) {
@@ -1149,11 +1206,11 @@ static uint32_t emit_window_guard(const emu_ir_fastmem_t *w, int addr_reg,
      * window too. An access of 4 at base+size-1 must not be inlined.
      */
     x86_alu_imm32(7u, X86_EDX, w->size - size); /* cmp */
-    out[n++] = x86_jcc8(X86_CC_A);
+    out[n++] = guard_jcc(X86_CC_A);
 
     if (size > 1u) {
         x86_test8_imm(addr_reg, (uint8_t)(align_of(size) - 1u));
-        out[n++] = x86_jcc8(X86_CC_NE);
+        out[n++] = guard_jcc(X86_CC_NE);
     }
     return n;
 }
@@ -1168,8 +1225,7 @@ static uint32_t emit_fast_guard(int addr_reg, uint32_t size, uint8_t **out)
  * Everything an inlined access decides before the move, by whichever
  * means this block has: leave the host base in RAX and the register to
  * index it by in *index, and return the branches to aim at the helper --
- * three at most, every one a two-byte jcc, since the helper call is the
- * next thing emitted after the access.
+ * three at most.
  *
  * The window is a range test and a constant base, indexed by the offset
  * in EDX. The data TLB is a probe -- the page number is both the index
@@ -1205,7 +1261,7 @@ static uint32_t emit_inline_guard(int addr_reg, uint32_t size, bool store,
         n = 0u;
         if (size > 1u) {
             x86_test8_imm(addr_reg, (uint8_t)(align_of(size) - 1u));
-            out[n++] = x86_jcc8(X86_CC_NE);
+            out[n++] = guard_jcc(X86_CC_NE);
         }
         guard = g_dtlb.store_guard_offset;
         /* A 32-bit write zero-extends, so the address is an index. */
@@ -1220,7 +1276,7 @@ static uint32_t emit_inline_guard(int addr_reg, uint32_t size, bool store,
      */
     if (store && guard != EMU_IR_NO_GUARD) {
         x86_cmp8_cpu_imm(guard, 0u);
-        out[n++] = x86_jcc8(X86_CC_NE);
+        out[n++] = guard_jcc(X86_CC_NE);
     }
 
     if (g_has_fast) {
@@ -1252,7 +1308,7 @@ static uint8_t *emit_dtlb_probe(int addr_reg, bool store)
     x86_cmp_cpu_idx(X86_EDX, X86_EAX,
                     g_dtlb.table_offset +
                         (store ? EMU_DTLB_OFF_WRITE : EMU_DTLB_OFF_READ));
-    miss = x86_jcc8(X86_CC_NE);
+    miss = guard_jcc(X86_CC_NE);
     x86_ld64_cpu_idx(X86_EAX, X86_EAX,
                      g_dtlb.table_offset + EMU_DTLB_OFF_ADDEND);
     return miss;
@@ -1335,6 +1391,17 @@ static int span_base(uint16_t n)
     return X86_EAX;
 }
 
+/* What a compare of a and b leaves true for each EMU_IR_C_*. */
+static const uint8_t k_setcc[] = {
+    [EMU_IR_C_EQ] = X86_CC_E,   [EMU_IR_C_NE] = X86_CC_NE,
+    [EMU_IR_C_LT] = X86_CC_L,   [EMU_IR_C_GE] = X86_CC_GE,
+    [EMU_IR_C_LTU] = X86_CC_B,  [EMU_IR_C_GEU] = X86_CC_AE,
+    [EMU_IR_C_LE] = X86_CC_LE,  [EMU_IR_C_GT] = X86_CC_G,
+    [EMU_IR_C_LEU] = X86_CC_BE, [EMU_IR_C_GTU] = X86_CC_A,
+    [EMU_IR_C_MI] = X86_CC_S,   [EMU_IR_C_PL] = X86_CC_NS,
+    [EMU_IR_C_VS] = X86_CC_O,   [EMU_IR_C_VC] = X86_CC_NO,
+};
+
 /* Address of a memory operation: operand `a` plus the displacement. */
 static void emit_addr(const emu_ir_insn_t *in, int dst)
 {
@@ -1355,23 +1422,32 @@ static void emit_addr(const emu_ir_insn_t *in, int dst)
  * reaches operand `a`; eax is free until the access loads the host base
  * into it.
  */
+static uint8_t emit_pred(const emu_ir_insn_t *in);
+
+/* The SETCC that is the next access's predicate and nothing else. */
+static EMU_PER_CORE const emu_ir_insn_t *g_pred;
+
 static uint8_t *emit_pred_skip(const emu_ir_insn_t *in)
 {
     if (in->c == EMU_IR_NO_TEMP) {
         return NULL;
     }
-    ld_operand(T0, in->c);
-    x86_alu_rr(X86_TEST, T0, T0);
-    return x86_jcc32(X86_CC_E);
+    return x86_jcc32((uint8_t)(emit_pred(in) ^ 1u));
 }
 
-/* ...and where the skip lands. Whatever eax held, the paths differ. */
-static void end_pred_skip(uint8_t *skip)
+/* Compare the predicate, and say on which condition the access happens. */
+static uint8_t emit_pred(const emu_ir_insn_t *in)
 {
-    if (skip != NULL) {
-        x86_patch_rel32(skip, emu_jit_here());
-        g_t0_holds = EMU_IR_NO_TEMP;
+    const emu_ir_insn_t *const cc = g_pred;
+
+    g_pred = NULL;
+    if (cc != NULL) { /* its compare, left for here */
+        cmp_operands(cc->a, cc->b);
+        return k_setcc[cc->aux];
     }
+    ld_operand(T0, in->c);
+    x86_alu_rr(X86_TEST, T0, T0);
+    return X86_CC_NE;
 }
 
 /*
@@ -1695,7 +1771,7 @@ static void emit_cap_call_x86(uint8_t *stub)
     x86_call_rax();
 }
 
-static void emit_mem_call(const void *fn, uint32_t spec)
+static void emit_mem_fn(const void *fn, uint32_t spec)
 {
     uint8_t *const s = mem_stub(fn, spec);
 
@@ -1710,6 +1786,12 @@ static void emit_mem_call(const void *fn, uint32_t spec)
         x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)fn);
         x86_call_rax();
     }
+}
+
+/* And leave the block if it says so. */
+static void emit_mem_call(const void *fn, uint32_t spec)
+{
+    emit_mem_fn(fn, spec);
     x86_alu_rr(X86_TEST, X86_EAX, X86_EAX);
     note_exit(x86_jcc32(X86_CC_NE));
 }
@@ -3876,6 +3958,100 @@ static void lower_vfop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 
 #endif /* EMU_IR_VECTOR */
 
+/* The IR instruction being lowered, and its block's: g_insns[g_at]. */
+static EMU_PER_CORE const emu_ir_insn_t *g_insns;
+static EMU_PER_CORE uint32_t g_at;
+
+/* No access of this one can be the inlined move: it is known to be odd. */
+static bool known_misaligned(const emu_ir_insn_t *in)
+{
+    const uint32_t *const a = known(in->a);
+
+    return a != NULL &&
+           ((*a + in->imm) & (align_of(EMU_IR_MEM_SIZE(in->aux)) - 1u)) != 0u;
+}
+
+/*
+ * LOAD and STORE: the guard and one move of memory here, and all the rest
+ * in far_path, after the block. Roughly 40% of a guest's instructions are
+ * an access, and nearly all of them end here.
+ *
+ * Both ways leave a load's value in the same places -- its register; or T0,
+ * and its slot unless only the next instruction reads it -- so that what
+ * follows need not know which it was. A predicated one has a third way
+ * round, which leaves nothing: its value goes in its slot alone.
+ */
+static bool lower_access(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const bool store = in->op == (uint8_t)EMU_IR_STORE;
+    const uint32_t sz = EMU_IR_MEM_SIZE(in->aux);
+    const int pd = store ? -1 : phys(in->dst);
+    const bool inlined = (g_has_fast || g_has_dtlb) && !known_misaligned(in);
+    far_t *const f = &g_far[g_nfar];
+    uint8_t *skip = NULL;
+
+    if (store ? (t->store == NULL) : (t->load == NULL)) {
+        return false;
+    }
+    if (g_nfar == IR_MAX_EXITS) {
+        g_exits_lost = true;
+        return true;
+    }
+    g_nfar++;
+    f->insn = (uint16_t)g_at;
+    f->unretired = (uint16_t)g_unretired;
+    f->nfrom = 0u;
+    f->inlined = inlined;
+    f->t0_only = false;
+
+    if (!inlined) {
+        f->from[f->nfrom++] =
+            (in->c == EMU_IR_NO_TEMP) ? x86_jmp32() : x86_jcc32(emit_pred(in));
+    } else {
+        int value = X86_ECX;
+        int idx;
+
+        emit_addr(in, X86_ESI);
+        if (store) {
+            value = phys(in->b);
+            if (value < 0) {
+                value = X86_ECX;
+                ld_operand(value, in->b);
+            }
+        }
+        skip = emit_pred_skip(in);
+        g_guard_far = true;
+        f->nfrom = (uint8_t)emit_inline_guard(X86_ESI, sz, store, f->from, &idx);
+        g_guard_far = false;
+        if (store) {
+            if (!x86_st_idx(value, X86_EAX, idx, sz)) {
+                return false;
+            }
+        } else if (!x86_ld_idx((pd >= 0) ? pd : T0, X86_EAX, idx, sz,
+                               (in->aux & EMU_IR_MEM_SIGNED) != 0u)) {
+            return false;
+        }
+    }
+    if (!store && pd < 0) {
+        if (in->c != EMU_IR_NO_TEMP) {
+            g_dead_store = EMU_IR_NO_TEMP;
+        }
+        f->t0_only = in->dst == g_dead_store;
+        if (inlined) {
+            st_slot(T0, in->dst);
+        }
+        g_t0_holds = in->dst;
+    }
+    f->back = emu_jit_here();
+    if (in->c != EMU_IR_NO_TEMP) {
+        if (skip != NULL) {
+            x86_patch_rel32(skip, emu_jit_here());
+        }
+        g_t0_holds = EMU_IR_NO_TEMP;
+    }
+    return true;
+}
+
 static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
     /*
@@ -4393,20 +4569,11 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     }
 
     case EMU_IR_SETCC: {
-        static const uint8_t k_cc[] = {
-            [EMU_IR_C_EQ] = X86_CC_E,   [EMU_IR_C_NE] = X86_CC_NE,
-            [EMU_IR_C_LT] = X86_CC_L,   [EMU_IR_C_GE] = X86_CC_GE,
-            [EMU_IR_C_LTU] = X86_CC_B,  [EMU_IR_C_GEU] = X86_CC_AE,
-            [EMU_IR_C_LE] = X86_CC_LE,  [EMU_IR_C_GT] = X86_CC_G,
-            [EMU_IR_C_LEU] = X86_CC_BE, [EMU_IR_C_GTU] = X86_CC_A,
-            [EMU_IR_C_MI] = X86_CC_S,   [EMU_IR_C_PL] = X86_CC_NS,
-            [EMU_IR_C_VS] = X86_CC_O,   [EMU_IR_C_VC] = X86_CC_NO,
-        };
         if (in->aux == (uint8_t)EMU_IR_C_ALWAYS) {
             x86_mov_imm32(T0, 1u);
         } else {
             cmp_operands(in->a, in->b);
-            x86_setcc_eax(k_cc[in->aux]);
+            x86_setcc_eax(k_setcc[in->aux]);
         }
         st_slot(T0, in->dst);
         break;
@@ -4494,13 +4661,7 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     }
 
     case EMU_IR_RETIRE:
-        if (in->imm <= 1u) {
-            x86_count_one();
-        } else if (in->imm < 128u) {
-            x86_add_imm8(X86_CNT, (int8_t)in->imm);
-        } else {
-            x86_alu_imm32(0u, X86_CNT, in->imm); /* add */
-        }
+        g_unretired += (in->imm <= 1u) ? 1u : in->imm;
         g_t0_holds = g_t0_avail;
         break;
 
@@ -4573,167 +4734,9 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
      * a guest address is not a host address. x86 could otherwise do each
      * of these in a single bts/btr/btc with a memory operand.
      */
-    case EMU_IR_LOAD: {
-        if (t->load == NULL) {
-            return false;
-        }
-        const int pd = phys(in->dst);
-
-        emit_addr(in, X86_ESI);
-        uint8_t *const skip = emit_pred_skip(in);
-
-        /*
-         * The inlined path. Roughly 40% of a guest's instructions are a
-         * memory access and each was a C call into the region walk;
-         * this is a compare, a branch and a move.
-         */
-        if (g_has_fast || g_has_dtlb) {
-            const uint32_t sz = EMU_IR_MEM_SIZE(in->aux);
-            const bool sign = (in->aux & EMU_IR_MEM_SIGNED) != 0u;
-            uint8_t *slow[3];
-            int idx;
-            const uint32_t nslow =
-                emit_inline_guard(X86_ESI, sz, false, slow, &idx);
-
-            if (x86_ld_idx((pd >= 0) ? pd : T0, X86_EAX, idx, sz, sign)) {
-                if (pd < 0) {
-                    /*
-                     * **The slot has to be written even when the
-                     * dead-store rule says nobody reads it.** That rule
-                     * leaves the value in T0 for the next instruction,
-                     * which is true of this path and false of the
-                     * helper below -- and the two converge. Honouring
-                     * it here made isatest fail and crypto loop.
-                     */
-                    g_dead_store = EMU_IR_NO_TEMP;
-                    st_slot(T0, in->dst);
-                }
-                uint8_t *const done = x86_jmp8();
-                uint8_t *done_rom = NULL;
-
-                /*
-                 * Not guest RAM: the image, if the block is armed for it.
-                 * Only the RAM window's out-of-range branch comes here --
-                 * its misaligned one is misaligned in the image too -- and
-                 * the same guard and move follow, from the image's host
-                 * address. Under the TLB there is no RAM window and so no
-                 * image window either: see emu_ir_rom_window.
-                 */
-                uint32_t k0 = 0u;
-                if (g_has_rom) {
-                    patch_short(slow[0], emu_jit_here());
-                    k0 = 1u;
-
-                    uint8_t *rslow[2];
-                    const uint32_t nr =
-                        emit_window_guard(&g_rom, X86_ESI, sz, rslow);
-
-                    x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)g_rom.host);
-                    if (x86_ld_idx((pd >= 0) ? pd : T0, X86_EAX, X86_EDX, sz,
-                                   sign)) {
-                        if (pd < 0) {
-                            g_dead_store = EMU_IR_NO_TEMP;
-                            st_slot(T0, in->dst);
-                        }
-                        done_rom = x86_jmp8();
-                    }
-                    for (uint32_t k = 0; k < nr; k++) {
-                        patch_short(rslow[k], emu_jit_here());
-                    }
-                }
-
-                for (uint32_t k = k0; k < nslow; k++) {
-                    patch_short(slow[k], emu_jit_here());
-                }
-                lea_rcx_slot((pd >= 0) ? SCRATCH_VAL : in->dst);
-                emit_mem_call((const void *)t->load, in->aux);
-                if (pd >= 0) {
-                    ld_slot(pd, SCRATCH_VAL);
-                }
-                patch_short(done, emu_jit_here());
-                if (done_rom != NULL) {
-                    patch_short(done_rom, emu_jit_here());
-                }
-                /*
-                 * **The two paths converge and only one of them is
-                 * modelled.** st_slot above records that T0 holds this
-                 * temp, so the next instruction may read T0 instead of
-                 * reloading -- which is true of the inlined path and
-                 * false of the helper, whose call clobbers EAX. Leaving
-                 * the record standing made the fast path correct and
-                 * everything after a *slow* one read whatever the
-                 * helper left: crypto and atomics computed wrong
-                 * answers and fbtest looped for ever.
-                 */
-                g_t0_holds = EMU_IR_NO_TEMP;
-                end_pred_skip(skip);
-                break;
-            }
-            /*
-             * The encoding did not build. Fall through to the helper
-             * with the guard's branches aimed at it, which is correct
-             * but wastes the compare -- it does not happen for any
-             * register this allocator hands out.
-             */
-            for (uint32_t k = 0; k < nslow; k++) {
-                patch_short(slow[k], emu_jit_here());
-            }
-        }
-        /*
-         * The helper writes through a pointer, and a register has no
-         * address -- so an allocated destination lands in the scratch
-         * slot and is fetched from there. That costs a load the frame
-         * home would not have paid, which is the one place allocation
-         * can lose: a value read once, three bytes saved at the use
-         * against eight spent here. It is left to the allocator's own
-         * rule rather than special-cased, because a load result read
-         * twice already wins.
-         */
-        lea_rcx_slot((pd >= 0) ? SCRATCH_VAL : in->dst);
-        emit_mem_call((const void *)t->load, in->aux);
-        if (pd >= 0) {
-            ld_slot(pd, SCRATCH_VAL);
-        }
-        end_pred_skip(skip);
-        break;
-    }
-
-    case EMU_IR_STORE: {
-        if (t->store == NULL) {
-            return false;
-        }
-        emit_addr(in, X86_ESI);
-        ld_operand(X86_ECX, in->b); /* the value */
-        uint8_t *const skip = emit_pred_skip(in);
-
-        if (g_has_fast || g_has_dtlb) {
-            const uint32_t sz = EMU_IR_MEM_SIZE(in->aux);
-            uint8_t *slow[3];
-            int idx;
-            const uint32_t nslow =
-                emit_inline_guard(X86_ESI, sz, true, slow, &idx);
-
-            if (x86_st_idx(X86_ECX, X86_EAX, idx, sz)) {
-                uint8_t *const done = x86_jmp8();
-
-                for (uint32_t k = 0; k < nslow; k++) {
-                    patch_short(slow[k], emu_jit_here());
-                }
-                emit_mem_call((const void *)t->store, in->aux);
-                patch_short(done, emu_jit_here());
-                /* See the note in LOAD: the paths converge. */
-                g_t0_holds = EMU_IR_NO_TEMP;
-                end_pred_skip(skip);
-                break;
-            }
-            for (uint32_t k = 0; k < nslow; k++) {
-                patch_short(slow[k], emu_jit_here());
-            }
-        }
-        emit_mem_call((const void *)t->store, in->aux);
-        end_pred_skip(skip);
-        break;
-    }
+    case EMU_IR_LOAD:
+    case EMU_IR_STORE:
+        return lower_access(in, t);
 
     case EMU_IR_SPAN:
         if (t->span == NULL) {
@@ -5194,6 +5197,84 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     return true;
 }
 
+/*
+ * The slow path of an access: the image, where the block is armed for it
+ * and the RAM window's bound sent it here; or the target's function, before
+ * which the guest's state is made what it is at this instruction.
+ */
+static bool far_path(const far_t *f, const emu_ir_target_t *t)
+{
+    const emu_ir_insn_t *const in = &g_insns[f->insn];
+    const bool store = in->op == (uint8_t)EMU_IR_STORE;
+    const uint32_t sz = EMU_IR_MEM_SIZE(in->aux);
+    const int pd = store ? -1 : phys(in->dst);
+    uint32_t k = 0u;
+
+    g_dead_store = EMU_IR_NO_TEMP;
+    if (g_has_rom && !store && f->inlined) {
+        /*
+         * Not guest RAM: the image. Only the window's branch comes here --
+         * a misaligned access is misaligned in the image too. Under the TLB
+         * there is no RAM window and so no image window either: see
+         * emu_ir_rom_window.
+         */
+        uint8_t *miss[2];
+
+        x86_patch_rel32(f->from[0], emu_jit_here());
+        k = 1u;
+
+        const uint32_t n = emit_window_guard(&g_rom, X86_ESI, sz, miss);
+
+        x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)g_rom.host);
+        if (!x86_ld_idx((pd >= 0) ? pd : T0, X86_EAX, X86_EDX, sz,
+                        (in->aux & EMU_IR_MEM_SIGNED) != 0u)) {
+            return false;
+        }
+        if (pd < 0 && !f->t0_only) {
+            x86_st_rsp(T0, slot(in->dst));
+        }
+        x86_patch_rel32(x86_jmp32(), f->back);
+        for (uint32_t m = 0; m < n; m++) {
+            patch_short(miss[m], emu_jit_here());
+        }
+    }
+    for (; k < f->nfrom; k++) {
+        x86_patch_rel32(f->from[k], emu_jit_here());
+    }
+
+    g_t0_holds = EMU_IR_NO_TEMP;
+    for (uint32_t i = 0; i < f->insn; i++) {
+        if (emu_ir_sunk(&g_sink, i) && g_sink.until[i] >= f->insn &&
+            !lower_one(&g_insns[i], t)) {
+            return false;
+        }
+    }
+    g_t0_first = false;
+    emit_addr(in, X86_ESI);
+    if (store) {
+        ld_operand(X86_ECX, in->b);
+        emit_mem_fn((const void *)t->store, in->aux);
+    } else {
+        lea_rcx_slot((pd >= 0) ? SCRATCH_VAL : in->dst);
+        emit_mem_fn((const void *)t->load, in->aux);
+    }
+    x86_alu_rr(X86_TEST, X86_EAX, X86_EAX);
+    if (f->unretired == 0u) {
+        note_exit(x86_jcc32(X86_CC_NE));
+    } else {
+        uint8_t *const on = x86_jcc8(X86_CC_E);
+
+        count_out(f->unretired);
+        note_exit(x86_jmp32());
+        patch_short(on, emu_jit_here());
+    }
+    if (!store) {
+        ld_slot((pd >= 0) ? pd : T0, (pd >= 0) ? SCRATCH_VAL : in->dst);
+    }
+    x86_patch_rel32(x86_jmp32(), f->back);
+    return true;
+}
+
 bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
 {
     if (b->overflow) {
@@ -5227,7 +5308,10 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
      * inside whatever libc routine a helper reaches that uses an
      * aligned SSE store.
      */
-    (void)emu_ir_regalloc(b, X86_ALLOC_REGS, false, g_reg);
+    (void)emu_ir_sink(b, t, &g_sink);
+    (void)emu_ir_regalloc(b, X86_ALLOC_REGS, false, &g_sink, g_reg);
+    g_nfar = 0u;
+    g_unretired = 0u;
     for (uint32_t n = 0; n < g_ntemps && n < EMU_IR_MAX_TEMPS; n++) {
         g_const[n] = NULL;
     }
@@ -5398,9 +5482,19 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
     }
     g_body = emu_jit_here();
 
+    bool ends_in_exit = false;
+
+    g_insns = b->insn;
+    g_pred = NULL;
     for (uint32_t i = first; i < b->count; i++) {
-        if (b->insn[i].dead) {
-            continue;
+        if (b->insn[i].dead || emu_ir_sunk(&g_sink, i)) {
+            continue; /* a sunk one is far_path's */
+        }
+        g_at = i;
+        ends_in_exit = b->insn[i].op == (uint8_t)EMU_IR_EXIT;
+        if (g_sink.until[i] == EMU_IR_SINK_BARRIER) {
+            count_out(g_unretired);
+            g_unretired = 0u;
         }
         /*
          * Decide before lowering whether this instruction's store can be
@@ -5411,8 +5505,13 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
         if (b->insn[i].dst != EMU_IR_NO_TEMP && b->insn[i].uses == 1u) {
             uint32_t j = i + 1u;
 
-            while (j < b->count && leaves_t0(&b->insn[j])) {
+            while (j < b->count &&
+                   (leaves_t0(&b->insn[j]) || emu_ir_sunk(&g_sink, j))) {
                 j++;
+            }
+            if (j < b->count && is_pred(&b->insn[i], &b->insn[j])) {
+                g_pred = &b->insn[i]; /* the access compares */
+                continue;
             }
             if (j < b->count && b->insn[j].a == b->insn[i].dst &&
                 reads_a_in_t0(b->insn[j].op)) {
@@ -5436,6 +5535,17 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
         emu_ir_bytes_op(b->insn[i].op, (uint32_t)(emu_jit_here() - at));
 #endif
         if (emu_jit_overflowed()) {
+            return false;
+        }
+    }
+
+    /* A block that ends with no exit falls into the tail, past these. */
+    count_out(g_unretired);
+    if (g_nfar != 0u && !ends_in_exit) {
+        note_exit(x86_jmp32());
+    }
+    for (uint32_t i = 0; i < g_nfar; i++) {
+        if (!far_path(&g_far[i], t)) {
             return false;
         }
     }
