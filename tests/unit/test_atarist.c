@@ -16,8 +16,10 @@
 
 #include "emu/emu_cpu.h"
 #include "emu/emu_dev.h"
+#include "emu/emu_jit.h"
 #include "emu/emu_machine.h"
 #include "m68k/m68k_cpu.h"
+#include "m68k/m68k_ir.h"
 
 #include "../../src/frontend/m68k/st/st.h"
 
@@ -3804,6 +3806,588 @@ static void test_run(void)
     g_io.sleep_us = NULL;
 }
 
+/* ------------------------------------------------------------------ */
+/* The blitter                                                         */
+/* ------------------------------------------------------------------ */
+
+#define BLIT 0xFF8A00u
+#define FORM_W 256 /* pixels, and FORM_H lines: a plane of the picture */
+#define FORM_H 64
+#define PITCH (FORM_W / 8)
+#define FORM_BYTES ((uint32_t)(PITCH * FORM_H))
+#define SRC_FORM 0x20000u
+#define DST_FORM 0x30000u
+
+static uint32_t g_random;
+
+/* A long word, as a 68000 has it from its bus: in two. */
+static uint32_t rl(uint32_t addr)
+{
+    const uint32_t high = rd(addr, 2u);
+
+    return (high << 16) | rd(addr + 2u, 2u);
+}
+
+static void wl(uint32_t addr, uint32_t v)
+{
+    wr(addr, 2u, v >> 16);
+    wr(addr + 2u, 2u, v & 0xFFFFu);
+}
+
+static uint32_t below(uint32_t n)
+{
+    g_random ^= g_random << 13;
+    g_random ^= g_random >> 17;
+    g_random ^= g_random << 5;
+    return (g_random >> 7) % n;
+}
+
+/* A machine whose memory is where it says, as its ROM would leave it. */
+static void with_memory(const char *options)
+{
+    fresh(options);
+    wb(0xFF8001u, 5u); /* two banks of 512 KB */
+    CHECK(!s->aliased);
+}
+
+/* The clock runs until it is done. How long it took, from its first turn. */
+static uint64_t blitted(void)
+{
+    const uint64_t from = c->cycles + 1u;
+
+    while ((rb(BLIT + 0x3Cu) & 0x80u) != 0u) {
+        if (c->deadline > c->cycles) {
+            c->cycles = c->deadline;
+        }
+        s->leave = false;
+        st_events(s);
+    }
+    return c->cycles - from;
+}
+
+static void test_blit_registers(void)
+{
+    /* what each word keeps of FFFF: the manual's map */
+    static const uint16_t k[32] = {
+        0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu,
+        0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu,
+        0xFFFEu, 0xFFFEu, 0x00FFu, 0xFFFEu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFEu,
+        0xFFFEu, 0x00FFu, 0xFFFEu, 0xFFFFu, 0xFFFFu, 0x030Fu, 0x6FCFu, 0x0000u};
+    uint32_t v;
+
+    fresh(NULL);
+    CHECK_EQ(load(BLIT, 2u, &v), EMU_FAULT_LOAD); /* how it is looked for */
+    CHECK_EQ(emu_bus_write_slow(&g_bus, BLIT + 0x3Cu, 1u, 0u), EMU_FAULT_STORE);
+    for (uint32_t m = 0u; m < 2u; m++) {
+        fresh((m == 0u) ? "blitter" : "model=ste");
+        for (uint32_t i = 0u; i < 32u; i++) {
+            CHECK_EQ(rd(BLIT + 2u * i, 2u), 0u);
+        }
+        for (uint32_t i = 0u; i < 32u; i++) { /* but BUSY, which would go */
+            wr(BLIT + 2u * i, 2u, (i == 30u) ? 0x7FFFu : 0xFFFFu);
+        }
+        for (uint32_t i = 0u; i < 32u; i++) {
+            CHECK_EQ(rd(BLIT + 2u * i, 2u), k[i]);
+            CHECK_EQ(rb(BLIT + 2u * i), k[i] >> 8);
+            CHECK_EQ(rb(BLIT + 2u * i + 1u), k[i] & 0xFFu);
+        }
+        /* a byte is for the last four alone */
+        for (uint32_t i = 0u; i < 0x3Au; i++) {
+            wb(BLIT + i, 0x55u);
+        }
+        for (uint32_t i = 0u; i < 29u; i++) {
+            CHECK_EQ(rd(BLIT + 2u * i, 2u), k[i]);
+        }
+        wb(BLIT + 0x3Au, 2u);
+        wb(BLIT + 0x3Bu, 3u);
+        wb(BLIT + 0x3Cu, 5u);
+        wb(BLIT + 0x3Du, 0x89u);
+        CHECK_EQ(rl(BLIT + 0x3Au), 0x02030589u);
+        CHECK_EQ(load(BLIT + 0x40u, 2u, &v), EMU_FAULT_LOAD);
+        c->reset_out(c->reset_ctx);
+        CHECK_EQ(rl(BLIT + 0x3Au), 0u);
+        CHECK_EQ(rd(BLIT, 2u), 0u);
+    }
+}
+
+static uint32_t form_bit(const uint8_t *form, int32_t x, int32_t y)
+{
+    return ((uint32_t)form[y * PITCH + (x >> 3)] >> (7 - (x & 7))) & 1u;
+}
+
+/*
+ * Rectangles, by the pixel: what each is afterwards is worked out from
+ * where it came from, and no register comes into it but the halftone's
+ * line. The registers are set up as the manual's example does, and also
+ * from right to left, for which it has no table: a line starts with an
+ * extra read if its first word needs bits of two, and ends without one if
+ * its last word needs none of what would be read.
+ */
+static void test_blit_rectangles(void)
+{
+    static uint8_t src[FORM_BYTES];
+    static uint8_t dst[FORM_BYTES];
+    uint32_t seen = 0u; /* the kinds there were, below */
+
+    with_memory("blitter");
+    g_random = 0x2F6E2B1u;
+    for (uint32_t n = 0u; n < 6000u; n++) {
+        const bool same_form = below(4u) == 0u;
+        const bool smudge = below(8u) == 0u;
+        const int32_t w =
+            smudge ? 16 * (int32_t)(1u + below(6u))
+                   : (int32_t)(1u + below(below(2u) != 0u ? 90u : 20u));
+        const int32_t h = (int32_t)(1u + below(20u));
+        const int32_t sx = 16 + (int32_t)below(100u);
+        const int32_t sy = (int32_t)below(FORM_H - 20u);
+        const int32_t dx =
+            smudge ? 16 * (int32_t)(1u + below(6u)) : 16 + (int32_t)below(100u);
+        const int32_t dy = (int32_t)below(FORM_H - 20u);
+        const uint32_t from = same_form ? DST_FORM : SRC_FORM;
+        const bool over = sy * FORM_W + sx < dy * FORM_W + dx;
+        const bool left = same_form ? over : below(2u) != 0u;
+        const bool up = same_form ? over : below(2u) != 0u;
+        const uint32_t hop = same_form ? 2u : below(4u);
+        const uint32_t op = below(16u);
+        const uint32_t line = below(16u);
+        const bool hog = below(2u) != 0u;
+        const bool src_op = op != 0u && op != 5u && op != 10u && op != 15u;
+        const bool dst_op = op != 0u && op != 3u && op != 12u && op != 15u;
+        const bool reads = src_op && (hop >= 2u || (hop == 1u && smudge));
+
+        /* the destination's words, and the pixels of the outer two */
+        const int32_t d0 = dx >> 4;
+        const int32_t d1 = (dx + w - 1) >> 4;
+        const uint32_t x = (uint32_t)(d1 - d0) + 1u;
+        const uint32_t skew = (uint32_t)(dx - sx) & 15u;
+        uint32_t m0 = 0xFFFFu >> (dx & 15);
+        uint32_t m1 = (0xFFFFu << (15 - ((dx + w - 1) & 15))) & 0xFFFFu;
+        const uint32_t of_low = 0xFFFFu >> skew; /* pixels the later has */
+        /* the word of the source with a destination word's last pixels */
+        const int32_t s0 = (16 * d0 - dx + sx + 15) >> 4;
+        const int32_t s1 = (16 * d1 - dx + sx + 15) >> 4;
+        uint32_t reading;
+        uint32_t cost;
+        uint32_t unit = 0u;
+        bool extra;
+        bool no_final;
+        int32_t start;
+        uint16_t halftone[16];
+        uint64_t took;
+        uint32_t wrong = 0u;
+
+        if (x == 1u) {
+            m0 = m1 = m0 & m1;
+        }
+        if (!left) {
+            extra = (m0 & ~of_low) != 0u;
+            no_final = (m1 & of_low) == 0u;
+            start = extra ? s0 - 1 : s0;
+        } else {
+            extra = (m1 & of_low) != 0u;
+            no_final = (m0 & ~of_low) == 0u;
+            start = extra ? s1 : s1 - 1;
+        }
+        /* the manual's table, for a line of more than a word */
+        if (!left && x > 1u) {
+            const uint32_t spans = (uint32_t)(((sx + w - 1) >> 4) - (sx >> 4));
+            const bool to_left = (sx & 15) > (dx & 15);
+
+            CHECK_EQ(extra, to_left);
+            CHECK_EQ(no_final, (spans + 1u == x) ? to_left : spans + 1u < x);
+            CHECK_EQ((uint32_t)start, (uint32_t)(sx >> 4));
+        }
+        if (reads) {
+            seen |= 1u << ((extra ? 1u : 0u) + (no_final ? 2u : 0u) +
+                           (left ? 4u : 0u) + (x == 1u ? 8u : 0u));
+        }
+        reading = x + (extra ? 1u : 0u) - (no_final ? 1u : 0u);
+
+        for (uint32_t i = 0u; i < FORM_BYTES; i++) {
+            g_ram[SRC_FORM + i] = (uint8_t)below(256u);
+            g_ram[DST_FORM + i] = (uint8_t)below(256u);
+        }
+        memcpy(src, &g_ram[from], FORM_BYTES);
+        memcpy(dst, &g_ram[DST_FORM], FORM_BYTES);
+        for (uint32_t i = 0u; i < 16u; i++) {
+            halftone[i] = (uint16_t)below(0x10000u);
+            wr(BLIT + 2u * i, 2u, halftone[i]);
+        }
+        {
+            const int32_t xi = left ? -2 : 2;
+            const int32_t yi = up ? -PITCH : PITCH;
+            const int32_t row = up ? h - 1 : 0;
+
+            wr(BLIT + 0x20u, 2u, (uint16_t)xi);
+            wr(BLIT + 0x22u, 2u, (uint16_t)(yi - ((int32_t)reading - 1) * xi));
+            wl(BLIT + 0x24u, from + (uint32_t)((sy + row) * PITCH + 2 * start));
+            wr(BLIT + 0x28u, 2u, left ? m1 : m0);
+            /* a mask that no word of the line has is not used */
+            wr(BLIT + 0x2Au, 2u, (x > 2u) ? 0xFFFFu : below(0x10000u));
+            wr(BLIT + 0x2Cu, 2u, (x == 1u) ? below(0x10000u) : left ? m0 : m1);
+            wr(BLIT + 0x2Eu, 2u, (uint16_t)xi);
+            wr(BLIT + 0x30u, 2u, (uint16_t)(yi - (d1 - d0) * xi));
+            wl(BLIT + 0x32u, DST_FORM + (uint32_t)((dy + row) * PITCH +
+                                                   2 * (left ? d1 : d0)));
+        }
+        wr(BLIT + 0x36u, 2u, x);
+        wr(BLIT + 0x38u, 2u, (uint32_t)h);
+        wb(BLIT + 0x3Au, hop);
+        wb(BLIT + 0x3Bu, op);
+        wb(BLIT + 0x3Du, skew | (extra ? 0x80u : 0u) | (no_final ? 0x40u : 0u));
+        c->cycles = (c->cycles + 3u) & ~(uint64_t)3u;
+        wb(BLIT + 0x3Cu,
+           0x80u | (hog ? 0x40u : 0u) | (smudge ? 0x20u : 0u) | line);
+        CHECK_EQ(rb(BLIT + 0x3Cu) & 0x80u, 0x80u);
+        took = blitted();
+
+        for (int32_t y = 0; y < FORM_H; y++) {
+            for (int32_t px = 0; px < FORM_W; px++) {
+                const int32_t i = px - dx;
+                const int32_t j = y - dy;
+                uint32_t want = form_bit(dst, px, y);
+
+                if (i >= 0 && i < w && j >= 0 && j < h) {
+                    const uint32_t one = form_bit(src, sx + i, sy + j);
+                    const uint32_t turn = (uint32_t)(up ? h - 1 - j : j);
+                    uint32_t l = (up ? line - turn : line + turn) & 15u;
+                    uint32_t tone;
+                    uint32_t in = 1u;
+
+                    if (smudge) { /* the last four of the word it is in */
+                        l = 0u;
+                        for (int32_t b = 12; b < 16; b++) {
+                            l = (l << 1) |
+                                form_bit(src, sx + (i & ~15) + b, sy + j);
+                        }
+                    }
+                    tone = ((uint32_t)halftone[l] >> (15 - (px & 15))) & 1u;
+                    in = ((hop & 2u) != 0u) ? one : 1u;
+                    in &= ((hop & 1u) != 0u) ? tone : 1u;
+                    /* the table's columns are ~s~d, ~sd, s~d, sd */
+                    want = (op >> (3u - 2u * in - form_bit(dst, px, y))) & 1u;
+                }
+                wrong += want != form_bit(&g_ram[DST_FORM], px, y);
+            }
+        }
+        CHECK_EQ(wrong, 0u);
+        if (wrong != 0u) {
+            printf(
+                "  blit %u: %d,%d to %d,%d %dx%d hop %u op %u skew %u%s%s%s%s"
+                "%s: %u pixels\n",
+                n, sx, sy, dx, dy, w, h, hop, op, skew, extra ? " fxsr" : "",
+                no_final ? " nfsr" : "", left ? " left" : "", up ? " up" : "",
+                smudge ? " smudge" : "", wrong);
+            return;
+        }
+
+        /* the time: an access is four periods, and a turn is 64 */
+        cost = 0u;
+        for (uint32_t i = 0u; i < x; i++) {
+            const uint32_t m = (x == 1u)      ? m0
+                               : (i == 0u)    ? (left ? m1 : m0)
+                               : (i + 1u < x) ? 0xFFFFu
+                                              : (left ? m0 : m1);
+
+            unit = 1u + ((dst_op || m != 0xFFFFu || (no_final && i + 1u == x))
+                             ? 1u
+                             : 0u);
+            if (reads) {
+                unit += (i == 0u && extra) ? 1u : 0u;
+                unit += (i + 1u == x && no_final) ? 0u : 1u;
+            }
+            cost += unit;
+        }
+        cost *= (uint32_t)h;
+        CHECK_EQ64(took,
+                   4u * (uint64_t)cost +
+                       (hog ? 0u : 256u * (uint64_t)((cost - unit) / 64u)));
+
+        CHECK_EQ(rd(BLIT + 0x38u, 2u), 0u);
+        CHECK_EQ(rd(BLIT + 0x36u, 2u), x);
+        CHECK_EQ(rb(BLIT + 0x3Cu) & 15u,
+                 (up ? line - (uint32_t)h : line + (uint32_t)h) & 15u);
+        /* the addresses are a rectangle further */
+        CHECK_EQ(rl(BLIT + 0x32u),
+                 DST_FORM + (uint32_t)((up ? dy - 1 : dy + h) * PITCH +
+                                       2 * (left ? d1 : d0)));
+        if (reads) {
+            CHECK_EQ(
+                rl(BLIT + 0x24u),
+                from + (uint32_t)((up ? sy - 1 : sy + h) * PITCH + 2 * start));
+        }
+        /* nothing is left to do, and it says so */
+        wb(BLIT + 0x3Cu, 0x80u);
+        CHECK_EQ(rb(BLIT + 0x3Cu), 0u);
+    }
+    /* every pair of flags, both ways, and in a line of one word; which has
+     * to read something, so there it is not the last flag alone */
+    CHECK_EQ(seen, 0xFFFFu & ~(1u << 10) & ~(1u << 14));
+}
+
+/* `x` words a line and `y` lines of them, one after another, from `from` to
+ * `to`: a copy, started as `how` says. */
+static void blit_copy(uint32_t from, uint32_t to, uint32_t x, uint32_t y,
+                      uint32_t how)
+{
+    wl(BLIT + 0x20u, 0x00020002u);
+    wl(BLIT + 0x24u, from);
+    wl(BLIT + 0x28u, 0xFFFFFFFFu);
+    wl(BLIT + 0x2Cu, 0xFFFF0002u);
+    wr(BLIT + 0x30u, 2u, 2u);
+    wl(BLIT + 0x32u, to);
+    wr(BLIT + 0x36u, 2u, x);
+    wr(BLIT + 0x38u, 2u, y);
+    wr(BLIT + 0x3Au, 2u, 0x0203u);
+    wr(BLIT + 0x3Cu, 2u, how << 8);
+}
+
+/* It has all of the bus: the ROM, the chips, and what is not there. */
+static void test_blit_anywhere(void)
+{
+    with_memory("model=ste");
+    for (uint32_t i = 0u; i < 16u; i++) {
+        g_rom[0x40u + i] = (uint8_t)(0x31u * i + 5u);
+    }
+    blit_copy(ROM + 0x40u, 0x40000u, 8u, 1u, 0xC0u);
+    (void)blitted();
+    CHECK(memcmp(&g_ram[0x40000u], &g_rom[0x40u], 16u) == 0);
+    /* a palette in one go, which is what some do with it */
+    blit_copy(0x40000u, 0xFF8240u, 8u, 1u, 0x80u);
+    (void)blitted();
+    for (uint32_t i = 0u; i < 8u; i++) {
+        CHECK_EQ(rd(0xFF8240u + 2u * i, 2u),
+                 rd(0x40000u + 2u * i, 2u) & 0xFFFu);
+    }
+    /* the first eight bytes are the ROM's, and are not written */
+    wl(8u, 0x01020304u);
+    blit_copy(0x40000u, 0u, 8u, 1u, 0xC0u);
+    (void)blitted();
+    CHECK_EQ(g_ram[0], 0u);
+    CHECK_EQ(rl(0u), 0x8000u);
+    CHECK(memcmp(&g_ram[8], &g_rom[0x48u], 8u) == 0);
+    blit_copy(0u, 0x40100u, 8u, 1u, 0xC0u);
+    (void)blitted();
+    CHECK(memcmp(&g_ram[0x40100u], g_rom, 8u) == 0);
+    CHECK(memcmp(&g_ram[0x40108u], &g_rom[0x48u], 8u) == 0);
+    /* past the RAM, and where a processor would have a bus error */
+    blit_copy(0x100000u - 2u, 0x40200u, 2u, 1u, 0xC0u);
+    wr(0x100000u - 2u, 2u, 0x1234u);
+    (void)blitted();
+    CHECK_EQ(rl(0x40200u), 0x1234FFFFu);
+    blit_copy(0xF00000u, 0x40204u, 2u, 1u, 0xC0u);
+    (void)blitted();
+    CHECK_EQ(rl(0x40204u), 0xFFFFFFFFu);
+    blit_copy(0x40000u, 0xF00000u, 2u, 1u, 0xC0u);
+    (void)blitted();
+    blit_copy(0x40000u, ROM + 0x40u, 1u, 1u, 0xC0u);
+    g_rom[0x40u] ^= 0xFFu;
+    (void)blitted();
+    CHECK_EQ(g_rom[0x40u], 0xFAu);
+    CHECK_EQ(s->bus_errors, 0u);
+
+    /* memory the machine has not been told the size of: 1 MB in banks set
+     * for 128 KB each, where it is what the processor sees that is copied */
+    fresh("blitter");
+    CHECK(s->aliased);
+    for (uint32_t i = 0u; i < 8u; i++) {
+        wr(0x20100u + 2u * i, 2u, 0x1111u * (i + 1u));
+    }
+    blit_copy(0x20100u, 0x3C00u, 8u, 1u, 0xC0u);
+    (void)blitted();
+    for (uint32_t i = 0u; i < 8u; i++) {
+        CHECK_EQ(rd(0x3C00u + 2u * i, 2u), 0x1111u * (i + 1u));
+    }
+    CHECK_EQ(g_ram[0x7801u], 0x11u); /* a chip's 9 pins, given 8 */
+    CHECK_EQ(g_ram[0x3C01u], 0u);
+}
+
+/* The interrupt line is BUSY: the MFP's is asked for as it falls. */
+static void test_blit_interrupt(void)
+{
+    with_memory("model=ste");
+    wb(0xFFFA09u, 0x08u); /* its input 3 enabled ... */
+    wb(0xFFFA15u, 0x08u); /* ... not masked, and 1 to 0 */
+    CHECK_EQ(rb(0xFFFA01u) & 0x08u, 0u);
+    blit_copy(0x20000u, 0x30000u, 100u, 2u, 0x80u);
+    CHECK_EQ(rb(0xFFFA01u) & 0x08u, 0x08u);
+    CHECK_EQ(rb(0xFFFA0Du) & 0x08u, 0u);
+    CHECK_EQ(vector_taken(5u), 0u);
+    (void)blitted();
+    CHECK_EQ(rb(0xFFFA01u) & 0x08u, 0u);
+    CHECK_EQ(rb(0xFFFA0Du) & 0x08u, 0x08u);
+    CHECK_EQ(vector_taken(5u), 3u); /* its base is 0 */
+}
+
+/* A program at `CODE`, until it stops. */
+static void run_program(const uint16_t *w, uint32_t n)
+{
+    enum { CODE = 0x6000 };
+
+    for (uint32_t i = 0u; i < n; i++) {
+        g_ram[CODE + 2u * i] = (uint8_t)(w[i] >> 8);
+        g_ram[CODE + 2u * i + 1u] = (uint8_t)w[i];
+    }
+    c->pc = CODE;
+    c->sr_sys = M68K_SR_S | M68K_SR_I;
+    c->state = EMU_STATE_RUNNING;
+    for (uint32_t i = 0u; i < 100000u && c->state == EMU_STATE_RUNNING; i++) {
+        (void)atari_st_frontend.run((emu_cpu_t *)(void *)c, 1000u, NULL);
+    }
+    CHECK_EQ(c->state, EMU_STATE_WFI);
+}
+
+/*
+ * Who has the bus when. A copy of 20,000 words is 40,000 cycles: with HOG
+ * the program's next instruction is after all of it; without, the program
+ * has as long again; and the loop of the manual's example, which starts it
+ * again after 7 cycles, has it at nine tenths of HOG's speed.
+ */
+static void test_blit_turns(void)
+{
+    static const uint16_t k_hog[] = {
+        0x41F8u, 0x8A3Cu, /* lea (0xFF8A3C).w,%a0 */
+        0x10BCu, 0x00C0u, /* moveb #0xC0,%a0@     */
+        0x1210u, /* moveb %a0@,%d1       */
+        0x4E72u, 0x2700u, /* stop #0x2700         */
+    };
+    static const uint16_t k_share[] = {
+        0x41F8u, 0x8A3Cu, 0x7007u, /* moveq #7,%d0 */
+        0x7200u, /* moveq #0,%d1         */
+        0x10BCu, 0x0080u, /* moveb #0x80,%a0@     */
+        0x5281u, /* l: addql #1,%d1      */
+        0x0110u, /* btst %d0,%a0@        */
+        0x66FAu, /* bnes l               */
+        0x4E72u, 0x2700u,
+    };
+    static const uint16_t k_again[] = {
+        0x41F8u, 0x8A3Cu, 0x7007u, 0x7200u,
+        0x10BCu, 0x0080u, 0x01D0u, /* l: bset %d0,%a0@     */
+        0x4E71u, /* nop                  */
+        0x66FAu, /* bnes l               */
+        0x4E72u, 0x2700u,
+    };
+    const uint32_t words = 20000u;
+    const uint64_t alone = 4u * 2u * words;
+    const uint32_t turns = 2u * words / 64u;
+    uint64_t from;
+    uint64_t took;
+
+    for (uint32_t k = 0u; k < 3u; k++) {
+        with_memory("blitter");
+        for (uint32_t i = 0u; i < 2u * words; i++) {
+            g_ram[0x40000u + i] = (uint8_t)(i * 0x9E37u >> 7);
+        }
+        blit_copy(0x40000u, 0x60000u, 200u, words / 200u, 0u);
+        CHECK_EQ(rd(BLIT + 0x38u, 2u), words / 200u); /* not started */
+        from = c->cycles;
+        if (k == 0u) {
+            run_program(k_hog, 7u);
+        } else if (k == 1u) {
+            run_program(k_share, 11u);
+        } else {
+            run_program(k_again, 11u);
+        }
+        took = c->cycles - from;
+        CHECK_EQ(rd(BLIT + 0x38u, 2u), 0u);
+        CHECK(memcmp(&g_ram[0x40000u], &g_ram[0x60000u], 2u * words) == 0);
+        if (k == 0u) {
+            CHECK_EQ(c->r[1] & 0xFFu, 0x44u); /* BUSY is clear */
+            CHECK(took >= alone && took < alone + 100u);
+        } else if (k == 1u) {
+            /* 256 periods each time, of 28 the turn of the loop */
+            CHECK(c->r[1] >= turns * 256u / 28u - 2u);
+            /* and the instruction it is in, 10 at most, ends first */
+            CHECK(took >= 2u * alone - 256u &&
+                  took < 2u * alone + 10u * turns + 100u);
+        } else {
+            CHECK(took >= alone + 28u * (turns - 1u) &&
+                  took < alone + 28u * (turns + 1u) + 100u);
+        }
+    }
+}
+
+/* What else is due comes in between, and a long one that keeps the bus is
+ * still left at each frame's end. */
+static void test_blit_frames(void)
+{
+    uint64_t frames;
+    uint32_t left = 0u;
+
+    with_memory("blitter");
+    frames = s->video.frames;
+    blit_copy(0x40000u, 0x60000u, 8u, 0u, 0xC0u); /* 65,536 lines: 512K words */
+    c->pc = ROM + LOOP;
+    c->sr_sys = M68K_SR_S | M68K_SR_I;
+    while (s->blit.y_count != 0u && left < 100u) {
+        (void)atari_st_frontend.run((emu_cpu_t *)(void *)c, 1000000u, NULL);
+        left++;
+    }
+    /* 4,194,304 periods, in frames of 160,256 on a machine just reset at
+     * 50 Hz or 133,604 at 60 */
+    CHECK(s->video.frames - frames >= 26u && s->video.frames - frames <= 32u);
+    CHECK(left >= 26u && left <= 33u);
+    CHECK_EQ(s->blit.words, 512u * 1024u);
+}
+
+#if EMU_HAVE_JIT
+/* It writes over a routine that has been translated, and the next call is
+ * of the new one. */
+static void test_blit_over_code(void)
+{
+    static const uint16_t k_program[] = {
+        0x7400u, /* moveq #0,%d2              */
+        0x323Cu, 0x03E7u, /* movew #999,%d1            */
+        0x4EB9u, 0x0000u, 0x7000u, /* l: jsr 0x7000             */
+        0xD480u, /* addl %d0,%d2              */
+        0x51C9u, 0xFFF6u, /* dbra %d1,l                */
+        0x13FCu, 0x00C0u, 0xFFFFu, 0x8A3Cu, /* moveb #0xC0,0xFFFF8A3C */
+        0x323Cu, 0x03E7u, /* movew #999,%d1            */
+        0x4EB9u, 0x0000u, 0x7000u, /* m: jsr 0x7000             */
+        0xD480u, /* addl %d0,%d2              */
+        0x51C9u, 0xFFF6u, /* dbra %d1,m                */
+        0x4E72u, 0x2700u, /* stop #0x2700              */
+    };
+    uint64_t native;
+
+    with_memory("blitter");
+    CHECK(atari_st_frontend.select_backend((emu_cpu_t *)(void *)c, true));
+    wr(0x7000u, 2u, 0x7001u); /* moveq #1,%d0 */
+    wr(0x7002u, 2u, 0x4E75u); /* rts          */
+    wr(0x7100u, 2u, 0x7005u); /* moveq #5,%d0 */
+    wr(0x7102u, 2u, 0x4E75u);
+    blit_copy(0x7100u, 0x7000u, 2u, 1u, 0u);
+    native = m68k_ir_get_stats()->native;
+    run_program(k_program, sizeof(k_program) / sizeof(k_program[0]));
+    CHECK_EQ(c->r[2], 1000u + 5000u);
+    CHECK(m68k_ir_get_stats()->native > native); /* it was translated */
+    CHECK(atari_st_frontend.select_backend((emu_cpu_t *)(void *)c, false));
+}
+#endif
+
+/* Stopped by a write of BUSY as 0, and gone on with where it was. */
+static void test_blit_stopped(void)
+{
+    with_memory("blitter");
+    for (uint32_t i = 0u; i < 400u; i++) {
+        g_ram[0x40000u + i] = (uint8_t)(i * 13u + 1u);
+    }
+    blit_copy(0x40000u, 0x60000u, 20u, 10u, 0x80u);
+    c->cycles++;
+    st_events(s);
+    wb(BLIT + 0x3Cu, rb(BLIT + 0x3Cu) & 0x7Fu);
+    CHECK_EQ(rd(BLIT + 0x38u, 2u), 9u); /* 32 words: one line and 12 */
+    CHECK_EQ(rd(BLIT + 0x36u, 2u), 8u);
+    CHECK_EQ(rl(BLIT + 0x24u), 0x40040u);
+    CHECK_EQ(rb(BLIT + 0x3Cu), 1u);
+    later(5000u);
+    CHECK_EQ(rl(0x60040u), 0u); /* and does nothing */
+    wb(BLIT + 0x3Cu, 0x81u);
+    (void)blitted();
+    CHECK(memcmp(&g_ram[0x40000u], &g_ram[0x60000u], 400u) == 0);
+    CHECK_EQ(g_ram[0x60190u], 0u);
+}
+
 void test_atarist(void)
 {
     test_start();
@@ -3822,6 +4406,17 @@ void test_atarist(void)
     test_scroll();
     test_timer_b();
     test_show_every();
+
+    test_blit_registers();
+    test_blit_rectangles();
+    test_blit_anywhere();
+    test_blit_interrupt();
+    test_blit_turns();
+    test_blit_frames();
+    test_blit_stopped();
+#if EMU_HAVE_JIT
+    test_blit_over_code();
+#endif
 
     test_acia();
     test_keyboard_interrupt();

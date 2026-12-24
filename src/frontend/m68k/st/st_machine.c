@@ -74,6 +74,9 @@ static void happen(st_t *s, uint32_t event, uint64_t when)
     case ST_EV_FDC:
         st_fdc_event(s, when);
         break;
+    case ST_EV_BLIT:
+        st_blit_event(s);
+        break;
     default:
         break;
     }
@@ -83,7 +86,6 @@ static void video_wait(st_t *s);
 
 void st_events(st_t *s)
 {
-    const uint64_t now = st_now(s);
     uint64_t other = ST_NEVER;
     uint32_t event = 0u;
 
@@ -91,6 +93,8 @@ void st_events(st_t *s)
      * soonest of those is looked for again only when one has moved. */
     s->others_known = false;
     for (;;) {
+        const uint64_t now = st_now(s); /* which the blitter moves */
+
         if (!s->others_known) {
             other = ST_NEVER;
             for (uint32_t i = ST_EV_VIDEO + 1u; i < ST_EV_COUNT; i++) {
@@ -107,7 +111,9 @@ void st_events(st_t *s)
             }
             st_video_event(s, s->at[ST_EV_VIDEO]);
         } else {
-            if (other > now) {
+            /* A long blit that keeps the bus stops for the platform where
+             * a program would: at a frame's end. It is due then, still. */
+            if (other > now || (event == ST_EV_BLIT && s->leave)) {
                 break;
             }
             s->at[event] = ST_NEVER;
@@ -454,6 +460,8 @@ static bool io_read_at(st_t *s, uint32_t off, uint32_t size, uint32_t *out)
     case 0x08u:
         *out = ((reg & 1u) == 0u) ? st_psg_read(s, reg) : 0xFFu;
         break;
+    case 0x0Au:
+        return st_blit_read(s, reg, size, out);
     case 0x7Au:
         if (reg >= 0x40u || (size == 1u && (reg & 1u) == 0u)) {
             return false; /* the MFP is not there on an even address */
@@ -502,6 +510,8 @@ static bool io_write_at(st_t *s, uint32_t off, uint32_t size, uint32_t v)
             st_psg_write(s, reg, high);
         }
         return true;
+    case 0x0Au:
+        return st_blit_write(s, reg, size, v);
     case 0x7Au:
         if (reg >= 0x40u || (size == 1u && (reg & 1u) == 0u)) {
             return false;
@@ -547,6 +557,54 @@ static emu_fault_t io_write(void *ctx, uint32_t off, uint32_t size, uint32_t v)
     return EMU_FAULT_NONE;
 }
 
+/* ------------------------------------------------------------------ */
+/* A bus cycle that is not the processor's                             */
+/* ------------------------------------------------------------------ */
+
+/* RAM at `addr`, or NULL; the first eight bytes are the ROM's. */
+static uint8_t *ram_at(const st_t *s, uint32_t addr)
+{
+    if (s->aliased) {
+        return aliased(s, addr);
+    }
+    return (addr < s->ram_size) ? s->ram + addr : NULL;
+}
+
+uint32_t st_dma_read(st_t *s, uint32_t addr)
+{
+    const uint8_t *p = NULL;
+    uint32_t v;
+
+    if (addr >= 8u && addr < RAM_SPACE) {
+        p = ram_at(s, addr);
+    } else if (addr >= IO_PAGE) {
+        return io_read_at(s, addr - IO_PAGE, 2u, &v) ? v : 0xFFFFu;
+    } else {
+        const emu_region_t *const r = emu_bus_find(s->bus, addr);
+
+        if (r != NULL && r->host != NULL && r->size - (addr - r->base) >= 2u) {
+            p = (const uint8_t *)r->host + (addr - r->base);
+        }
+    }
+    return (p != NULL) ? load(p, 2u) : 0xFFFFu;
+}
+
+void st_dma_write(st_t *s, uint32_t addr, uint32_t v)
+{
+    if (addr >= 8u && addr < RAM_SPACE) {
+        uint8_t *const p = ram_at(s, addr);
+
+        if (p != NULL) {
+            store(p, 2u, v);
+#if EMU_HAVE_JIT
+            m68k_code_wrote(s->cpu, addr, 2u);
+#endif
+        }
+    } else if (addr >= IO_PAGE) {
+        (void)io_write_at(s, addr - IO_PAGE, 2u, v);
+    }
+}
+
 static const emu_dev_ops_t k_io = {.read = io_read, .write = io_write};
 
 /* ------------------------------------------------------------------ */
@@ -564,6 +622,7 @@ static void reset_devices(void *ctx)
     st_video_reset(s);
     st_psg_reset(s);
     st_fdc_reset(s);
+    st_blit_reset(s);
 }
 
 static void power_on(st_t *s)
@@ -587,8 +646,8 @@ static void power_on(st_t *s)
     st_fdc_init(s);
     reset_devices(s);
 
-    /* Clear to send and carrier present; no printer, no ring; the blitter
-     * done; and the monitor that was asked for. */
+    /* Clear to send and carrier present; no printer, no ring; and the
+     * monitor that was asked for. */
     st_line(s, ST_LINE_CTS, false);
     st_line(s, ST_LINE_DCD, false);
     st_line(s, ST_LINE_MONO, !s->mono);
@@ -609,6 +668,9 @@ static const char *st_attach(const emu_machine_io_t *io)
             return "model is st or ste";
         }
     }
+    /* Every STE has one, and an ST could be given one: a Mega ST's socket. */
+    g_st.blitter =
+        g_st.ste || emu_machine_option(io->options, "blitter", v, sizeof(v));
     if (emu_machine_option(io->options, "monitor", v, sizeof(v))) {
         if (strcmp(v, "mono") == 0) {
             g_st.mono = true;
@@ -828,6 +890,10 @@ static void st_report(emu_print_fn out, void *ctx)
     m68k_out_dec(out, ctx, s->fdc.reads);
     out(ctx, ", written ");
     m68k_out_dec(out, ctx, s->fdc.writes);
+    if (s->blitter) {
+        out(ctx, "\n  words blitted ");
+        m68k_out_dec(out, ctx, s->blit.words);
+    }
     out(ctx, "\n");
 }
 

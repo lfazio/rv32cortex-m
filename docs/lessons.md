@@ -6513,3 +6513,27 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
 - **`perf` can be throttled and not say it.** At one sample in 100,003
   instructions the kernel dropped a third of them; the shares were still
   usable and the total was not. The totals are counted, not sampled.
+
+## 2026-12-24: the blitter, and the ROM that draws with it
+
+- **What a case does not use holds noise.** The manual gives a line of one
+  word its first mask and says the last is not used. The test of 6,000
+  random rectangles knew that, worked out one mask for such a line, and
+  wrote it in both registers to have them tidy: the one mutant of 24 that
+  survived used the last. The registers no word of the line uses are random
+  now, and it is seen in the first rectangles.
+- **A line nothing drives has a level.** An ST without a blitter has the
+  MFP's input for it open, which reads high. Written with the blitter, its
+  reset drove the line low for a machine that has none. The blitter's own
+  tests all have one and could not ask; an older test, of what the MFP's
+  register reads with nothing connected (`F9`), did.
+- **A game asks the ROM which machine it is on.** *Ishar II* and *III*
+  write to the STE's sound chip if the ROM says it is 1.06 or later, and
+  the 256 KB EmuTOS says 2.06. The same disks run with the 192 KB one,
+  which says 1.04. Before looking for a defect in the machine, try the ROM
+  the program was sold with.
+- **Somebody else's code is the better test of a chip.** Atari's own ROMs
+  draw the desktop with the blitter when they are told to, and without it
+  when there is none. One session with each, and the two pictures are the
+  same to the pixel: 133,644 words over which its author's reading of the
+  manual and this one's agree.

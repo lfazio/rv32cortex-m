@@ -377,9 +377,8 @@ machines asked for:
         flags, interrupts and traces. No 68000 is attached.
   - [ ] The F446 and the N6: the F746 runs its guests, on both backends.
 - [ ] **An Atari 1040STE**: the ST is in, with a disk, sound and the STE's
-      video ([frontend/atarist.md](frontend/atarist.md)); EmuTOS, *Gods* and
-      *Frontier* run. What is left:
-  - [ ] The blitter, which TOS 1.02 and later use when there is one.
+      video, and the blitter ([frontend/atarist.md](frontend/atarist.md));
+      EmuTOS, TOS 1.02 to 2.06 and nine games run. What is left:
   - [ ] The STE's DMA sound, its Microwire volume and tone, and the
         joystick ports at `FF9200`.
   - [ ] Colours changed inside a line, and the left, right and upper
@@ -387,6 +386,8 @@ machines asked for:
   - [ ] `.MSA` images, and a `.STX`'s changes kept beside it.
   - [ ] A fuzz target for the `.STX` reader, which takes a file from
         outside; its unit test cuts and damages one.
+  - [ ] *Ishar III*'s introduction is noise, on both backends and on an ST
+        and an STE; the game after it is not.
   - [ ] An optional 68881.
   - [ ] The machine on a board: a display, a disk and the RAM.
 - [ ] **The 68020 to 68040**, the Amiga 3000's 68030 among them: their

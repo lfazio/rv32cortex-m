@@ -1,10 +1,10 @@
 # The Atari ST
 
 A frontend of its own, `atari-st`, on the [68000](m68k.md): the machine of
-1985 with its chips, and an STE's palette, scrolling and wider video
-address. It boots EmuTOS to its desktop, runs programs from disks, and
-plays two games to the point below. What is missing is in
-[TODO.md](../TODO.md#m68k).
+1985 with its chips, a blitter if it is asked for, and an STE's palette,
+scrolling and wider video address. It boots EmuTOS and Atari's own TOS to
+their desktops, runs programs from disks, and plays the games below. What
+is missing is in [TODO.md](../TODO.md#m68k).
 
 `-DM68K_ATARI_ST=ON`, the default on the host and off on a board. The
 window and the sound want `-DEMU_SDL=ON` (SDL3).
@@ -14,7 +14,17 @@ window and the sound want `-DEMU_SDL=ON` (SDL3).
 Atari's TOS is not free to pass on, so the ROM is EmuTOS 1.4, which
 `scripts/fetch-emutos.sh` fetches into `build/emutos`. A TOS of 192 or
 256 KB from a machine you own is given the same way: where it goes is read
-from its reset vector.
+from its reset vector. TOS 1.02 and 1.04 reach their desktops on an ST and
+an STE, and 2.06 on an ST; with no disk in the drive they first wait
+some forty seconds for one. An image that is not 196,608 or 262,144 bytes is
+not a ROM's: some are a loader with a TOS to put in RAM.
+
+**Games want the 192 KB ROM**, `emutos-192k-1.4/etos192us.img` (or `fr`,
+`de`...), which says it is TOS 1.04. The 256 KB one says 2.06, and games
+of the time take that for an STE whatever the machine is: *Ishar II* and
+*III* compare the ROM's version with 1.06 and write to the STE's sound
+registers, a bus error on an ST, and *International Karate +* says "BUM
+COPY" and crashes.
 
 ```sh
 scripts/fetch-emutos.sh
@@ -23,7 +33,7 @@ cmake --build build/play --target emu-host
 
 build/play/emu-host --frontend atari-st --ram 1048576 \
   --floppy games/ishar \
-  build/emutos/emutos-256k-1.4/etos256uk.img
+  build/emutos/emutos-192k-1.4/etos192us.img
 ```
 
 | option | |
@@ -33,7 +43,7 @@ build/play/emu-host --frontend atari-st --ram 1048576 \
 | `--floppy DIR` | every `.ST` and `.STX` in a directory, in the order of their names as a person counts ("Disk 2" before "Disk 10"); the first is in the drive. The list is printed as it starts |
 | `--floppy-b FILE` | drive B's |
 | `--floppy-ro` | no disk is written |
-| `--machine LIST` | `model=st` or `ste`, `monitor=colour` or `mono`, `joystick` |
+| `--machine LIST` | `model=st` or `ste`, `monitor=colour` or `mono`, `blitter` for an ST with one (an STE always has it), `joystick` |
 | `--jit` | [the 68000's translator](m68k.md#the-translator): the same machine to the clock period, for half the host's work |
 | `--warp` | as fast as it goes, without the window's keys or its sound |
 | `--keys LIST`, `--fb-dump`, `--audio-dump FILE.wav` | for a run with nobody at it: what is typed and when, the last picture, the sound |
@@ -79,14 +89,22 @@ decides what they type.
   sector is read when it comes round, at its own speed. From a `.STX` that
   is where and how fast the original had it, with its bad CRCs and the bits
   that read differently each time, which is what a copy protection asks.
+- **Blitter**: every operation and halftone, the skew with its extra and its
+  missing read, smudge, and its turns at the bus: 64 accesses, then the
+  processor for as long, or all of them at once with HOG. The clock moves
+  by what the accesses take, so what falls due meanwhile comes in between.
+  It reaches what the processor's supervisor does, the ROM and the chips'
+  registers too. The cycles the bus takes to change hands are not counted.
+  TOS 1.02 and later draw with it once "Blitter" is ticked in the desktop's
+  Options menu; the report counts the words.
 - **RS-232** is the console: what a program prints on `AUX:` appears there.
 
 On an STE also: 4,096 colours, the video address's low byte, lines longer
 than the screen, fine scrolling.
 
-**Not there**: the blitter, the STE's DMA sound and its extra joystick
-ports, `.MSA` images, a colour changed inside a line, the left, right and
-upper borders, and wait states inside an instruction.
+**Not there**: the STE's DMA sound and its extra joystick ports, `.MSA`
+images, a colour changed inside a line, the left, right and upper borders,
+and wait states inside an instruction.
 
 ## Games
 
@@ -94,6 +112,16 @@ upper borders, and wait states inside an instruction.
 |---|---|
 | *Gods* (Renegade, 1991), two `.STX` | passes its disk protection, intro and music, the change of disk, level 1 |
 | *Frontier: Elite II* (Gametek, 1993), one `.ST` | intro, a game started, the ship's screens, the station's services, taking off |
+
+With the 192 KB ROM, and less far: *Ishar* (its credits, then disk B asked
+for), *Ishar II* (credits), *Ishar III* (disk B asked for, once Escape has
+skipped an intro whose picture is noise: [TODO](../TODO.md#m68k)), *The
+Secret of Monkey Island* (its language's "press Enter"), *International
+Karate +* (its menu and its demonstration), *Ikari Warriors* (its
+demonstration) and *Indiana Jones and the Fate of Atlantis: The Action
+Game* (its introduction). *Monkey Island*, *Karate* and *Indiana Jones* do not
+start by themselves: open the disk from the desktop, then the `.PRG` or
+`.TOS` on it.
 
 **Gods** wants `--machine joystick`. The trigger goes past the intro and
 starts a game; at "Please insert disk 2" press Page Down, then the
@@ -122,6 +150,13 @@ Two things games showed that no test had asked:
 
 - `tests/unit/test_atarist.c`: each chip through its registers, with
   times. Values come from the data sheets and the published timings.
+- The blitter by the pixel: 6,000 random rectangles, each pixel after worked
+  out from where it came from, with no register in the model; the flags of
+  the extra and the missing read against the manual's table, and the time
+  to the period. 24 mutants of it are all noticed. And by Atari's code: one
+  session at the desktop of TOS 1.02 and of 1.04 (a window opened to the
+  whole screen, icons, menus) ends in the same picture with it and without,
+  90,664 and 133,644 words blitted, on both backends.
 - `scripts/mutate-file.py` on the two largest chips. Of 245 mutants of the
   sound, 47 survive, 32 of them one unit in the table of levels; of 962 of
   the disk controller, 108, read as lines that change nothing or a time by

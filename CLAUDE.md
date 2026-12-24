@@ -294,6 +294,10 @@ Each has cost more than one session, and every one recurred.
   until the guest put branches before an `mret`. A check two layers make
   survives a mutant of either: the SPE word loads' alignment, which the
   backends' inline guard tests too.
+- **What a case does not use holds noise, not the value that would do**: a
+  blitter's line of one word uses its first mask, the test wrote the same
+  one in the last, and 6,000 rectangles passed a mutant that used it
+  (`bl-firstmask`).
 - **A check named for a bug starts from the value the bug destroys**, and
   resets what it depends on inside the case -- a model too: `efpu.py`
   cleared SPEFSCR's SOVH and OVH on every FP instruction, and agreed

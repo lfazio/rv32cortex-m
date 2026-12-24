@@ -1111,6 +1111,7 @@ if(EMU_GUEST_ARCH_M68K)
 
     if(M68K_ATARI_ST)
         target_sources(emucore PRIVATE
+            src/frontend/m68k/st/st_blit.c
             src/frontend/m68k/st/st_fdc.c
             src/frontend/m68k/st/st_ikbd.c
             src/frontend/m68k/st/st_machine.c

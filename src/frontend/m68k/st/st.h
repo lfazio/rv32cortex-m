@@ -9,6 +9,7 @@
  *   st_video.c    GLUE's counters, the MMU's address counter, the shifter
  *   st_ikbd.c     the two 6850 ACIAs and the keyboard's processor
  *   st_fdc.c      the DMA chip and the WD1772 floppy controller
+ *   st_blit.c     the blitter
  *   st_psg.c      the YM2149's registers and the lines its port drives
  *
  * Written from Atari's "Engineering Hardware Specification of the ST
@@ -47,6 +48,7 @@ enum {
     ST_EV_MIDI,
     ST_EV_IKBD, /* the keyboard has something to say       */
     ST_EV_FDC,
+    ST_EV_BLIT, /* its turn at the bus: it takes time itself */
     ST_EV_COUNT
 };
 
@@ -55,7 +57,7 @@ enum {
     ST_LINE_PRINTER = 0, /* busy                            */
     ST_LINE_DCD = 1,
     ST_LINE_CTS = 2,
-    ST_LINE_BLITTER = 3,
+    ST_LINE_BLITTER = 3, /* high while it is busy          */
     ST_LINE_ACIA = 4, /* either of them, active low          */
     ST_LINE_DISK = 5, /* floppy or hard, active low          */
     ST_LINE_RING = 6,
@@ -217,6 +219,29 @@ typedef struct {
     uint32_t writes;
 } st_fdc_t;
 
+typedef struct {
+    /* registers */
+    uint16_t halftone[16];
+    uint16_t src_x; /* what an address moves by, signed: in a line, */
+    uint16_t src_y; /* and from its last word                       */
+    uint16_t dst_x;
+    uint16_t dst_y;
+    uint32_t src;
+    uint32_t dst;
+    uint16_t mask[3]; /* a line's first word, the others, its last    */
+    uint32_t x_count; /* left in this line, 1 to 65536                */
+    uint32_t x_again; /* ... and in the next                          */
+    uint32_t y_count; /* lines left; 0 is done                        */
+    uint8_t hop;
+    uint8_t op;
+    uint8_t control; /* busy, hog, smudge, line of the halftone      */
+    uint8_t skew; /* and FXSR and NFSR                            */
+
+    uint32_t latch; /* the source's last two words                  */
+    uint32_t over; /* bus cycles of its next turn it has had       */
+    uint64_t words;
+} st_blit_t;
+
 #define ST_AUDIO 1024u /* samples kept for the platform */
 
 typedef struct {
@@ -254,6 +279,7 @@ typedef struct {
 
     bool ste;
     bool mono;
+    bool blitter;
 
     uint64_t at[ST_EV_COUNT];
     bool others_known; /* st_events' soonest but the video's is still it */
@@ -270,6 +296,7 @@ typedef struct {
     st_ikbd_t ikbd;
     st_fdc_t fdc;
     st_psg_t psg;
+    st_blit_t blit;
 
     uint32_t bus_errors; /* I/O addresses nothing answers at */
 } st_t;
@@ -306,6 +333,11 @@ static inline uint32_t st_ram16(const st_t *s, uint32_t addr)
                : 0xFFFFu;
 }
 
+/* A bus cycle of the blitter's, which can be anywhere the supervisor's can:
+ * the chips' registers too. Nothing there reads as ones. */
+uint32_t st_dma_read(st_t *s, uint32_t addr);
+void st_dma_write(st_t *s, uint32_t addr, uint32_t v);
+
 /* ------------------------------------------------------------------ */
 /* Each chip: at reset, at its event, and its registers. The register  */
 /* functions return false where nothing answers, which is a bus error. */
@@ -338,6 +370,11 @@ void st_fdc_event(st_t *s, uint64_t when);
 void st_fdc_poll(st_t *s);
 bool st_fdc_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out);
 bool st_fdc_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v);
+
+void st_blit_reset(st_t *s);
+void st_blit_event(st_t *s);
+bool st_blit_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out);
+bool st_blit_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v);
 
 void st_psg_reset(st_t *s);
 /* The sound up to now, for before it changes; and at a frame's end, given
