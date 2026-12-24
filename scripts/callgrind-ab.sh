@@ -64,6 +64,8 @@ a7-dhry-interp|armv7m-dhrystone.elf
 a7-dhry-jit|--jit armv7m-dhrystone.elf
 a7-cm-interp|armv7m-coremark.elf
 a7-cm-jit|--jit armv7m-coremark.elf
+a8-cm-interp|--frontend armv8m armv8m-coremark.elf
+a8-cm-jit|--frontend armv8m --jit armv8m-coremark.elf
 ppc-dhry-jit|--jit ppc-dhrystone.elf
 ppc-cm-interp|ppc-coremark.elf
 ppc-cm-jit|--jit ppc-coremark.elf

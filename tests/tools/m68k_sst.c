@@ -50,6 +50,23 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(EMU_JIT_DIFF)
+/* What the platform has in emu_diag.c, which this program is without: a
+ * block that disagrees with the reference fails the run. */
+static unsigned g_diffs;
+
+void emu_jit_diff_report(uint32_t pc, uint32_t off, uint32_t want,
+                         uint32_t got);
+void emu_jit_diff_report(uint32_t pc, uint32_t off, uint32_t want,
+                         uint32_t got)
+{
+    if (g_diffs++ < 12u) {
+        printf("jit-diff pc 0x%08x +%u want 0x%08x got 0x%08x\n",
+               (unsigned)pc, (unsigned)off, (unsigned)want, (unsigned)got);
+    }
+}
+#endif
+
 #define MEM_SIZE (1u << 24)
 #define MEM_MASK (MEM_SIZE - 1u)
 #define MAX_RAM 128u
@@ -702,5 +719,8 @@ int main(int argc, char **argv)
     for (; i < argc; i++) {
         ok = file(argv[i], by, ram, to_show) && ok;
     }
+#if defined(EMU_JIT_DIFF)
+    ok = ok && g_diffs == 0u;
+#endif
     return ok ? 0 : 1;
 }

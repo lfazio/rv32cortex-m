@@ -1822,3 +1822,11 @@ if(EMU_GUEST_ARCH_G4MH AND G4MH_PE_COUNT EQUAL 3)
             PASS_REGULAR_EXPRESSION "^${_smp_want}\n$")
     endif()
 endif()
+
+# A runner with a window has one that nobody sees: the tests ran in the
+# desktop's own, open to its keyboard and its close button.
+get_property(_every_test DIRECTORY PROPERTY TESTS)
+foreach(_t IN LISTS _every_test)
+    set_property(TEST "${_t}" APPEND PROPERTY ENVIRONMENT
+        "SDL_VIDEO_DRIVER=dummy" "SDL_AUDIO_DRIVER=dummy")
+endforeach()

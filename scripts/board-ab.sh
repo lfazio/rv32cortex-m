@@ -53,6 +53,7 @@ mkdir -p "$ROOT/build/board"
 PPC="-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_PPC=ON -DPPC_GUEST=coremark"
 PPC="$PPC -DPPC_RUNTIME=$ROOT/build/ppc-runtime"
 A7="-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV7M=ON -DARMV7M_GUEST=coremark"
+A8="-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV8M=ON -DARMV8M_GUEST=coremark"
 G4="-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON"
 G4="$G4 -DG4MH_GUEST=$ROOT/build/g4mh-coremark.bin"
 
@@ -62,6 +63,8 @@ opts() {
     rv32-i) echo "-DRV32_GUEST=coremark -DCOREMARK_ITERATIONS=120 -DEMU_JIT=OFF" ;;
     a7-j)   echo "$A7 -DARMV7M_COREMARK_ITERATIONS=200" ;;
     a7-i)   echo "$A7 -DARMV7M_COREMARK_ITERATIONS=40 -DEMU_JIT=OFF" ;;
+    a8-j)   echo "$A8 -DARMV7M_COREMARK_ITERATIONS=200" ;;
+    a8-i)   echo "$A8 -DARMV7M_COREMARK_ITERATIONS=40 -DEMU_JIT=OFF" ;;
     ppc-j)  echo "$PPC" ;;
     ppc-i)  echo "$PPC -DEMU_JIT=OFF" ;;
     g4-j)   echo "$G4" ;;

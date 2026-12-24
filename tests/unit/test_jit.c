@@ -625,7 +625,12 @@ static void test_cap_limit(void)
         g_ret = k_case[i].budget;
         g_cap_seen = 0xDEADu;
         CHECK_EQ(run_ctx(k_case[i].budget, &ops), k_case[i].budget);
+#if defined(EMU_JIT_DIFF)
+        /* Each block alone, held to the reference: no chain, and no cap. */
+        CHECK_EQ(g_cap_seen, 0u);
+#else
         CHECK_EQ(g_cap_seen, k_case[i].want);
+#endif
     }
     emu_jit_cap_min = min;
     emu_jit_flush();
