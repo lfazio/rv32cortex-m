@@ -36,6 +36,14 @@
  * under 32 bytes, subregions below 256, HFNMIENA without ENABLE, and an
  * unaligned access to anything but Normal memory.
  *
+ * **fuzz_armv8m_mpu.c is this file for PMSAv8** (FUZZ_ARMV8M), a
+ * Cortex-M33's: the reference is MPUCheck(), CheckPermission() and
+ * TTResp() of the ARMv8-M ARM (DDI 0553B, E2.1), a region is a base and a
+ * limit, an address in two of them is refused, TT and TTT are asked with
+ * LDA and STL, and a store's bus error is precise (sys.c `bus-*` on an
+ * RP2350). No number overrides another there, so what the input writes is
+ * cut short of the harness's two.
+ *
  * Built only with -DEMU_FUZZ=ON; see docs/fuzzing.md.
  */
 
@@ -52,6 +60,15 @@
 #include "emu/emu_backend.h"
 #include "emu/emu_bus.h"
 #include "emu/emu_jit.h"
+
+#ifndef FUZZ_ARMV8M
+#define FUZZ_ARMV8M 0
+#endif
+#if FUZZ_ARMV8M
+#define NAME "fuzz-armv8m-mpu"
+#else
+#define NAME "fuzz-armv7m-mpu"
+#endif
 
 #if ARMV7M_MPU_REGIONS != 8
 #error "fuzz-armv7m-mpu expects eight MPU regions"
@@ -78,7 +95,7 @@
 #define MPU_CTRL 0xE000ED94u
 #define MPU_RNR 0xE000ED98u
 #define MPU_RBAR 0xE000ED9Cu
-#define MPU_RASR 0xE000EDA0u
+#define MPU_RASR 0xE000EDA0u /* RLAR on ARMv8-M */
 
 #define CFSR_IACCVIOL (1u << 0)
 #define CFSR_DACCVIOL (1u << 1)
@@ -149,7 +166,7 @@ static struct {
 static void print_stats(void)
 {
     fprintf(stderr,
-            "fuzz-armv7m-mpu: %llu inputs, %llu steps, %llu instructions: "
+            NAME ": %llu inputs, %llu steps, %llu instructions: "
             "%llu completed, %llu MemManage (%llu IACCVIOL, %llu DACCVIOL), "
             "%llu BusFault, %llu UsageFault, %llu HardFault (%llu forced); "
             "%llu unaligned accesses across a region's end, %llu stopped "
@@ -169,6 +186,79 @@ static void print_stats(void)
 
 typedef enum { A_FETCH, A_READ, A_WRITE } acc_t;
 
+/* DefaultPermissions()'s execute-never: Device memory and the system's. */
+static bool ref_default_xn(uint32_t addr)
+{
+    const uint32_t t = addr >> 29;
+
+    return t == 2u || t >= 5u;
+}
+
+#if FUZZ_ARMV8M
+/*
+ * MPUCheck(): the region the address is in, -1 for none, -2 for two or
+ * more, or -3 where the default map answers instead of the regions.
+ */
+static int ref_region(uint32_t addr)
+{
+    int hit = -1;
+
+    if ((addr >> 20) == 0xE00u || (R.ctrl & 1u) == 0u) {
+        return -3;
+    }
+    for (unsigned r = 0; r < 8u; r++) {
+        if ((R.rasr[r] & 1u) != 0u && (addr >> 5) >= (R.rbar[r] >> 5) &&
+            (addr >> 5) <= (R.rasr[r] >> 5)) {
+            hit = (hit == -1) ? (int)r : -2;
+        }
+    }
+    return hit;
+}
+
+/* CheckPermission() on RBAR.AP: any access privileged, or both. */
+static bool ref_ap(unsigned r, bool priv, bool write)
+{
+    switch ((R.rbar[r] >> 1) & 3u) {
+    case 0u:
+        return priv;
+    case 1u:
+        return true;
+    case 2u:
+        return priv && !write;
+    default:
+        return !write;
+    }
+}
+
+static bool ref_permits(uint32_t addr, acc_t acc, bool priv, bool neg_prio)
+{
+    const int r = (neg_prio && (R.ctrl & 2u) == 0u) ? -3 : ref_region(addr);
+    const bool bg = r == -3 || (r == -1 && priv && (R.ctrl & 4u) != 0u);
+    bool xn;
+
+    if (r < 0 && !bg) {
+        return false;
+    }
+    xn = (r < 0) ? ref_default_xn(addr) : (R.rbar[r] & 1u) != 0u;
+    xn |= (addr >> 29) == 7u;
+    return !(acc == A_FETCH && xn) &&
+           (r < 0 || ref_ap((unsigned)r, priv, acc == A_WRITE));
+}
+
+/* TTResp() of a core without the Security Extension. */
+static uint32_t ref_tt(uint32_t addr, bool forceunpriv)
+{
+    const int r = ref_region(addr);
+    const bool priv = !forceunpriv; /* and the caller is privileged */
+
+    if (R.npriv) {
+        return 0u;
+    }
+    return ((r >= 0) ? (1u << 16) | (uint32_t)r : 0u) |
+           (ref_permits(addr, A_READ, priv, false) ? 1u << 18 : 0u) |
+           (ref_permits(addr, A_WRITE, priv, false) ? 1u << 19 : 0u);
+}
+#else
 /*
  * ValidateAddress() and CheckPermission(), B3.5.8 and B2.3.8: the
  * highest-numbered enabled region holding the address, unless the
@@ -178,20 +268,9 @@ typedef enum { A_FETCH, A_READ, A_WRITE } acc_t;
  */
 static bool ref_permits(uint32_t addr, acc_t acc, bool priv, bool neg_prio)
 {
-    uint32_t ap = 3u, xn;
+    uint32_t ap = 3u, xn = ref_default_xn(addr) ? 1u : 0u;
     bool hit = false;
 
-    switch (addr >> 29) { /* DefaultPermissions() */
-    case 2u:
-    case 5u:
-    case 6u:
-    case 7u:
-        xn = 1u;
-        break;
-    default:
-        xn = 0u;
-        break;
-    }
     if ((addr >> 20) == 0xE00u || (R.ctrl & 1u) == 0u ||
         (neg_prio && (R.ctrl & 2u) == 0u)) {
         hit = true;
@@ -251,6 +330,30 @@ static bool ref_permits(uint32_t addr, acc_t acc, bool priv, bool neg_prio)
     }
     return !(fault || (acc == A_FETCH && xn != 0u));
 }
+#endif
+
+/* A region's first address, and its bytes: 0 for all 4 GB of them. */
+static uint32_t region_base(unsigned r)
+{
+#if FUZZ_ARMV8M
+    return R.rbar[r] & ~31u;
+#else
+    const uint32_t lsbit = ((R.rasr[r] >> 1) & 31u) + 1u;
+
+    return R.rbar[r] & ~(((lsbit >= 32u) ? 0u : (1u << lsbit)) - 1u);
+#endif
+}
+
+static uint32_t region_size(unsigned r)
+{
+#if FUZZ_ARMV8M
+    return (R.rasr[r] | 31u) + 1u - region_base(r);
+#else
+    const uint32_t lsbit = ((R.rasr[r] >> 1) & 31u) + 1u;
+
+    return (lsbit >= 32u) ? 0u : (1u << lsbit);
+#endif
+}
 
 /* RAM, read-write; the code, which is ROM: read-only to a data access. */
 static uint8_t *ref_byte(uint32_t addr, bool write)
@@ -307,7 +410,7 @@ static bool ref_mema(uint32_t pc, uint32_t addr, uint32_t size, acc_t acc,
     }
     if (ref_byte(addr, acc == A_WRITE) == NULL ||
         ref_byte(addr + size - 1u, acc == A_WRITE) == NULL) {
-        if (acc == A_WRITE) {
+        if (acc == A_WRITE && !FUZZ_ARMV8M) {
             /*
              * Imprecise, as the F746 has it: the store retires, BFAR is
              * not written, and the BusFault is pending -- escalated to a
@@ -378,9 +481,9 @@ static bool ref_memu(uint32_t pc, uint32_t addr, uint32_t size, acc_t acc,
 }
 
 /* An access that must be aligned, or a UsageFault (MemA_with_priv[]). */
-static bool ref_aligned(uint32_t pc, uint32_t addr)
+static bool ref_aligned(uint32_t pc, uint32_t addr, uint32_t size)
 {
-    if ((addr & 3u) != 0u) {
+    if ((addr & (size - 1u)) != 0u) {
         R.cfsr |= CFSR_UNALIGNED;
         ref_take(6u, pc);
         return false;
@@ -412,6 +515,14 @@ enum {
     K_NOP,
     K_NOPW,
     K_LDRLIT,
+#if FUZZ_ARMV8M
+    K_TT,
+    K_TTT,
+    K_LDA,
+    K_LDAH,
+    K_STL,
+    K_STLH,
+#endif
     K_COUNT
 };
 
@@ -420,6 +531,10 @@ static const char *const k_name[K_COUNT] = {
     "strb",  "ldrsh.w", "ldr.w #imm", "str.w #imm",  "ldrd",
     "strd",  "ldm.w",   "stm.w",      "ldrt",        "strt",
     "ldrex", "nop",     "nop.w",      "ldr literal",
+#if FUZZ_ARMV8M
+    "tt",    "ttt",     "lda",        "ldah",        "stl",
+    "stlh",
+#endif
 };
 
 /* r0 the address, r1 the value stored, r2.. the results. */
@@ -476,6 +591,23 @@ static unsigned encode(unsigned k, uint32_t imm, uint16_t *hw)
         hw[0] = 0xF3AFu;
         hw[1] = 0x8000u;
         return 2;
+#if FUZZ_ARMV8M
+    case K_TT:
+    case K_TTT:
+        hw[0] = 0xE840u;
+        hw[1] = (k == K_TT) ? 0xF200u : 0xF240u;
+        return 2;
+    case K_LDA:
+    case K_LDAH:
+        hw[0] = 0xE8D0u;
+        hw[1] = (k == K_LDA) ? 0x2FAFu : 0x2F9Fu;
+        return 2;
+    case K_STL:
+    case K_STLH:
+        hw[0] = 0xE8C0u;
+        hw[1] = (k == K_STL) ? 0x1FAFu : 0x1F9Fu;
+        return 2;
+#endif
     case K_LDRLIT: /* ldr r2, [pc, #imm8 * 4]: a constant from the code */
         hw[0] = (uint16_t)(0x4A00u | (imm & 0xFFu));
         return 1;
@@ -528,7 +660,7 @@ static bool ref_exec(unsigned k, uint32_t pc, uint32_t imm)
         const unsigned n = (k == K_LDM) ? 4u : (k == K_LDRD) ? 2u : 1u;
         uint32_t got[4];
 
-        if (!ref_aligned(pc, a)) {
+        if (!ref_aligned(pc, a, 4u)) {
             return false;
         }
         for (unsigned i = 0; i < n; i++) {
@@ -549,7 +681,7 @@ static bool ref_exec(unsigned k, uint32_t pc, uint32_t imm)
     case K_STM: {
         const unsigned n = (k == K_STM) ? 4u : 2u;
 
-        if (!ref_aligned(pc, a)) {
+        if (!ref_aligned(pc, a, 4u)) {
             return false;
         }
         for (unsigned i = 0; i < n; i++) {
@@ -561,6 +693,29 @@ static bool ref_exec(unsigned k, uint32_t pc, uint32_t imm)
         }
         return true;
     }
+#if FUZZ_ARMV8M
+    case K_TT:
+    case K_TTT:
+        R.r[2] = ref_tt(a, k == K_TTT);
+        return true;
+    case K_LDA:
+    case K_LDAH:
+    case K_STL:
+    case K_STLH: {
+        const uint32_t size = (k == K_LDA || k == K_STL) ? 4u : 2u;
+        const bool load = k == K_LDA || k == K_LDAH;
+
+        v = R.r[1];
+        if (!ref_aligned(pc, a, size) ||
+            !ref_mema(pc, a, size, load ? A_READ : A_WRITE, false, &v)) {
+            return false;
+        }
+        if (load) {
+            R.r[2] = v;
+        }
+        return true;
+    }
+#endif
     case K_LDRLIT: /* Align(PC, 4) + imm32, where PC reads pc + 4 */
         if (!ref_mema(pc, ((pc + 4u) & ~3u) + (imm & 0xFFu) * 4u, 4u, A_READ,
                       false, &v)) {
@@ -611,9 +766,8 @@ static uint32_t pick_near(in_t *in)
     case 3:
     case 4: { /* a byte or a few either side of a region's end */
         const unsigned r = k % 6u;
-        const uint32_t lsbit = ((R.rasr[r] >> 1) & 31u) + 1u;
-        const uint32_t size = (lsbit >= 32u) ? 0u : (1u << lsbit);
-        const uint32_t base = R.rbar[r] & ~(size - 1u) & ~31u;
+        const uint32_t size = region_size(r);
+        const uint32_t base = region_base(r) & ~31u;
         const uint32_t sub = (sel & 0x80u) ? (size / 8u) * ((k >> 3) & 7u) : 0u;
 
         return base + ((sel & 0x40u) ? size : sub) - 4u + ((k >> 6) & 7u);
@@ -631,7 +785,7 @@ static void scs_write(uint32_t addr, uint32_t v)
 {
     for (unsigned s = 0; s < 2u; s++) {
         if (emu_bus_write(&g_side[s].bus, addr, 4u, v) != EMU_FAULT_NONE) {
-            fprintf(stderr, "fuzz-armv7m-mpu: SCS write 0x%08x faulted\n",
+            fprintf(stderr, NAME ": SCS write 0x%08x faulted\n",
                     addr);
             abort();
         }
@@ -658,7 +812,7 @@ static void read_back(void)
                 R.rbar[r] = rbar;
                 R.rasr[r] = rasr;
             } else if (rbar != R.rbar[r] || rasr != R.rasr[r]) {
-                fprintf(stderr, "fuzz-armv7m-mpu: the two MPUs read back "
+                fprintf(stderr, NAME ": the two MPUs read back "
                                 "differently\n");
                 abort();
             }
@@ -670,9 +824,33 @@ static void read_back(void)
 static void write_region(unsigned r, uint32_t rbar, uint32_t rasr)
 {
     scs_write(MPU_RNR, r);
-    scs_write(MPU_RBAR, rbar & ~0x1Fu);
+    scs_write(MPU_RBAR, FUZZ_ARMV8M ? rbar : rbar & ~0x1Fu);
     scs_write(MPU_RASR, rasr);
 }
+
+#if FUZZ_ARMV8M
+/* base to last, less what the harness's own regions hold. */
+static const struct {
+    uint32_t base, size;
+} k_own[] = {{VEC_BASE, VEC_SIZE}, {STACK_BASE, STACK_SIZE}};
+
+static void write_range(unsigned r, uint32_t base, uint32_t last,
+                        uint32_t rbar_low, uint32_t rlar_low)
+{
+    for (unsigned i = 0; i < 2u; i++) {
+        const uint32_t end = k_own[i].base + k_own[i].size;
+
+        if (base < end && last >= k_own[i].base) {
+            if (base >= k_own[i].base) {
+                rlar_low &= ~1u; /* begins in it: off */
+            } else {
+                last = k_own[i].base - 1u;
+            }
+        }
+    }
+    write_region(r, (base & ~31u) | rbar_low, (last & ~31u) | rlar_low);
+}
+#endif
 
 static void put16(uint8_t *p, uint16_t v)
 {
@@ -710,11 +888,14 @@ static void build_side(side_t *sd)
         !emu_bus_add_rom(&sd->bus, "vectors", VEC_BASE, g_vec, VEC_SIZE) ||
         !emu_bus_add_mmio(&sd->bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,
                           &armv7m_scs_ops, c)) {
-        fprintf(stderr, "fuzz-armv7m-mpu: could not build the bus\n");
+        fprintf(stderr, NAME ": could not build the bus\n");
         abort();
     }
     memset(c, 0, sizeof(*c));
     c->bus = &sd->bus;
+#if FUZZ_ARMV8M
+    c->v8 = true;
+#endif
     armv7m_reset_state(c);
     c->access_priv = true;
     c->vtor = VEC_BASE;
@@ -753,7 +934,7 @@ static void expect(const side_t *sd, const char *what, unsigned idx,
     }
     if (g_fails++ == 0u) {
         fprintf(stderr,
-                "fuzz-armv7m-mpu: %s disagrees with the "
+                NAME ": %s disagrees with the "
                 "architecture\n",
                 sd->name);
         dump();
@@ -837,6 +1018,19 @@ static void compare(const side_t *sd)
         if (R.unknown_regs && i >= 2u && i <= 5u) {
             continue;
         }
+        if (FUZZ_ARMV8M && R.exc != 0u && (i < 4u || i == 12u)) {
+            /* The M33 enters a handler with these cleared
+             * (armv7m_take): what they were is in the frame. */
+            const uint32_t sp = c->r[ARMV7M_SP];
+            uint32_t was = 0u;
+
+            if (sp - STACK_BASE < STACK_SIZE - 32u) {
+                memcpy(&was, &sd->stack[sp - STACK_BASE + 4u * (i & 7u)], 4u);
+            }
+            expect(sd, "frame", i, was, R.r[i]);
+            expect(sd, "r", i, c->r[i], 0u);
+            continue;
+        }
         expect(sd, "r", i, c->r[i], R.r[i]);
     }
     for (uint32_t i = 0; i < RAM_SIZE; i += 4u) {
@@ -862,9 +1056,7 @@ static uint32_t pick_pc(in_t *in, uint32_t len)
     if ((sel & 3u) != 0u) {
         /* Ending at, or straddling, an input region's end in the code. */
         const unsigned r = (sel >> 2) % 6u;
-        const uint32_t lsbit = ((R.rasr[r] >> 1) & 31u) + 1u;
-        const uint32_t size = (lsbit >= 32u) ? 0u : (1u << lsbit);
-        const uint32_t end = (R.rbar[r] & ~(size - 1u)) + size;
+        const uint32_t end = region_base(r) + region_size(r);
         const uint32_t pc = end - 2u * (1u + ((sel >> 5) & 3u));
 
         if (pc - CODE_BASE <= room) {
@@ -874,7 +1066,8 @@ static uint32_t pick_pc(in_t *in, uint32_t len)
     return CODE_BASE + off;
 }
 
-static void do_insn(in_t *in, unsigned k)
+/* One instruction, its address the input's or the one given. */
+static void do_insn(in_t *in, unsigned k, const uint32_t *at)
 {
     uint16_t hw[2] = {0u, 0u};
     const uint32_t imm = (k == K_LDRLIT) ? half(in) & 0xFFu : half(in) & 0x1Fu;
@@ -886,7 +1079,18 @@ static void do_insn(in_t *in, unsigned k)
     for (unsigned i = 0; i < 13u; i++) {
         R.r[i] = 0x9E3779B9u * (i + 13u * (unsigned)g_cur.step);
     }
-    R.r[0] = pick_near(in) - ((k == K_LDRW || k == K_STRW) ? imm : 0u);
+    R.r[0] = (at != NULL) ? *at
+                          : pick_near(in) -
+                                ((k == K_LDRW || k == K_STRW) ? imm : 0u);
+#if FUZZ_ARMV8M
+    /* An end cut short of the harness's memory is beside it, and ref_byte
+     * has none of what is there. */
+    for (unsigned i = 0; i < 2u; i++) {
+        if (R.r[0] + 64u - k_own[i].base < k_own[i].size + 128u) {
+            R.r[0] = RAM_BASE + (R.r[0] & 63u);
+        }
+    }
+#endif
     R.r[13] = STACK_TOP;
     memcpy(regs, R.r, sizeof(regs));
 
@@ -974,6 +1178,26 @@ static void do_step(in_t *in)
     case 2: { /* a region */
         const unsigned r = byte(in) % 6u;
         const uint32_t sel = byte(in);
+#if FUZZ_ARMV8M
+        /* 32 bytes to 4 KB and a few more, or the rest of memory. */
+        const uint32_t attr = byte(in);
+        /* One in four over the end of another, whose addresses are then in
+         * two: met by chance too seldom to notice either rule for it. */
+        const unsigned o = (r + 1u + ((attr >> 5) & 1u)) % 6u;
+        const uint32_t base =
+            ((attr & 0x40u) != 0u && (sel & 0x40u) != 0u &&
+             (R.rasr[o] & 1u) != 0u)
+                ? region_base(o) + region_size(o) - 32u
+                : pick_near(in) & ~31u;
+        const uint64_t last = (uint64_t)base + (32u << (sel & 7u)) +
+                              32u * ((sel >> 3) & 7u) - 1u;
+
+        write_range(r, base,
+                    ((sel & 0x80u) || last > UINT32_MAX) ? UINT32_MAX
+                                                         : (uint32_t)last,
+                    attr & 0x1Fu, /* SH, AP, XN */
+                    (attr & 0x80u) ? 0u : 1u);
+#else
         /* 32 bytes to 4 KB, mostly; sometimes everything. */
         const uint32_t sz = (sel & 0x80u) ? 31u : 4u + (sel & 7u);
         static const uint8_t k_ap[7] = {0u, 1u, 2u, 3u, 5u, 6u, 7u};
@@ -987,6 +1211,7 @@ static void do_step(in_t *in)
             rasr |= 1u; /* enabled, mostly */
         }
         write_region(r, pick_near(in), rasr);
+#endif
         read_back();
         break;
     }
@@ -1006,8 +1231,26 @@ static void do_step(in_t *in)
                   ((sel & 8u) ? SHCSR_USGFAULTENA : 0u);
         break;
     }
+#if FUZZ_ARMV8M
+    case 5: { /* privileged, the MPU on over the default map, and an access
+               * at one of a region's ends: what TT says of the last byte
+               * of one, and of two at once, wants all of that together. */
+        static const uint8_t k_kinds[] = {K_TT, K_TTT, K_LDRB, K_STRB};
+        const uint32_t sel = byte(in);
+        const unsigned r = byte(in) % 6u;
+        const uint32_t base = region_base(r);
+        const uint32_t end = base + region_size(r);
+        const uint32_t at = ((sel & 4u) ? end : base) - ((sel >> 3) & 1u);
+
+        R.npriv = false;
+        scs_write(MPU_CTRL, 5u);
+        read_back();
+        do_insn(in, k_kinds[sel & 3u], &at);
+        break;
+    }
+#endif
     default:
-        do_insn(in, byte(in) % K_COUNT);
+        do_insn(in, byte(in) % K_COUNT, NULL);
         break;
     }
 }
@@ -1040,7 +1283,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
         if (armv7m_backend_jit.init != NULL &&
             !armv7m_backend_jit.init((emu_cpu_t *)&g_side[1].cpu)) {
-            fprintf(stderr, "fuzz-armv7m-mpu: the JIT did not start\n");
+            fprintf(stderr, NAME ": the JIT did not start\n");
             abort();
         }
     }
@@ -1059,9 +1302,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
      * and executable, and the stack, read-write for all. Highest numbered,
      * so nothing the input writes overrides them.
      */
+#if FUZZ_ARMV8M
+    scs_write(0xE000EDC0u, 0x44444444u); /* MAIR0: Normal, uncached */
+    write_region(6u, VEC_BASE | (2u << 1), (VEC_BASE + VEC_SIZE - 32u) | 1u);
+    write_region(7u, STACK_BASE | (1u << 1) | 1u,
+                 (STACK_BASE + STACK_SIZE - 32u) | 1u);
+#else
     write_region(6u, VEC_BASE, (5u << 24) | RASR_NORMAL | (10u << 1) | 1u);
     write_region(7u, STACK_BASE,
                  (1u << 28) | (3u << 24) | RASR_NORMAL | (11u << 1) | 1u);
+#endif
     read_back();
     R.shcsr = SHCSR_MEMFAULTENA | SHCSR_BUSFAULTENA | SHCSR_USGFAULTENA;
     g_cur.step = 0u;

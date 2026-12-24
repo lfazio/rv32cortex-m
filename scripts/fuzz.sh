@@ -4,7 +4,7 @@
 # fuzz.sh - build the fuzz tree and run an interpreter-against-JIT
 # fuzzer.
 #
-#   scripts/fuzz.sh [SECONDS] [rv32|armv7m|g4mh|g4mh-smp|ppc|m68k|ir|rv32-mmu|g4mh-mpu|armv7m-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|all] [libFuzzer options...]
+#   scripts/fuzz.sh [SECONDS] [rv32|armv7m|armv8m|g4mh|g4mh-smp|ppc|m68k|ir|rv32-mmu|g4mh-mpu|armv7m-mpu|armv8m-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|all] [libFuzzer options...]
 #
 # Configures build/fuzz (FUZZ_BUILD overrides) with clang and
 # -DEMU_FUZZ=ON, which builds the whole tree under ASan and UBSan with
@@ -18,7 +18,8 @@
 # from the spec, its regressions in tests/fuzz/regressions/rv32-mmu/.
 # `g4mh-mpu` is fuzz-g4mh-mpu: G4MH's MPU against a reference from the
 # U2B manual, its regressions in tests/fuzz/regressions/g4mh-mpu/;
-# `armv7m-mpu` the same for ARMv7-M's MPU, from the ARM ARM; `ppc-tlb`
+# `armv7m-mpu` the same for ARMv7-M's MPU, from the ARM ARM, and
+# `armv8m-mpu` for ARMv8-M's; `ppc-tlb`
 # the e200z7's TLB, from its manual, with the JIT's blocks kept;
 # `rv32-vm` RV32 code in S and U, fetch and the JIT's TLB probe.
 # `elf` is fuzz-elf: the ELF loader, both ways in, against a reference,
@@ -56,14 +57,14 @@ T=${1:-rv32}
 [ $# -gt 0 ] && shift
 
 case $T in
-rv32 | rv32-vec | armv7m | g4mh | g4mh-smp | ppc | m68k | ir | rv32-mmu | g4mh-mpu | armv7m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | all) ;;
+rv32 | rv32-vec | armv7m | armv8m | g4mh | g4mh-smp | ppc | m68k | ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | all) ;;
 *)
-    echo "fuzz: no target '$T' (rv32, rv32-vec, armv7m, g4mh, g4mh-smp, ppc, m68k, ir, rv32-mmu, g4mh-mpu, armv7m-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet or all)"
+    echo "fuzz: no target '$T' (rv32, rv32-vec, armv7m, armv8m, g4mh, g4mh-smp, ppc, m68k, ir, rv32-mmu, g4mh-mpu, armv7m-mpu, armv8m-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet or all)"
     exit 2
     ;;
 esac
 if [ "$T" = all ]; then
-    for t in rv32 armv7m g4mh ppc m68k g4mh-smp ir rv32-mmu g4mh-mpu armv7m-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet; do
+    for t in rv32 armv7m armv8m g4mh ppc m68k g4mh-smp ir rv32-mmu g4mh-mpu armv7m-mpu armv8m-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet; do
         "$0" "$SECS" "$t" "$@" || exit 1
     done
     exit 0
@@ -82,7 +83,7 @@ SEEDS=$T-jit
 # instruction stream: the guests that seed fuzz-elf are tens of KB.
 MAXLEN=1024
 case $T in
-ir | rv32-mmu | g4mh-mpu | armv7m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet)
+ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet)
     BIN=fuzz-$T
     SET=$T
     ;;
@@ -117,6 +118,7 @@ case $T in
 rv32 | elf) GUESTS="guest-isatest guest-coremark guest-dhrystone" ;;
 rv32-vec) GUESTS="guest-vecbench" ;;
 armv7m) GUESTS="guest-armv7m-coremark guest-armv7m-dhrystone guest-armv7m-crypto" ;;
+armv8m) GUESTS="guest-armv8m-coremark guest-armv8m-dhrystone guest-armv8m-crypto guest-armv8m-stklim" ;;
 ppc) GUESTS="guest-ppc-coremark guest-ppc-dhrystone guest-ppc-alu" ;;
 m68k) GUESTS="guest-m68k-sys guest-m68k-coremark guest-m68k-crypto" ;;
 *) GUESTS="" ;;
@@ -191,6 +193,10 @@ asm() {
         CC_SEED=$(command -v arm-none-eabi-gcc || true)
         FLAGS="-mcpu=cortex-m7 -mthumb"
         ;;
+    armv8m)
+        CC_SEED=$(command -v arm-none-eabi-gcc || true)
+        FLAGS="-mcpu=cortex-m33 -mthumb"
+        ;;
     ppc) # Book E: the seeds run behind configuration word 1
         CC_SEED=$(grep -m1 '^PPC_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
         FLAGS="-m32 -Wa,-a32,-mbig,-mregnames,-me500mc"
@@ -209,7 +215,7 @@ asm() {
     [ "$T" = ppc ] && LD_EMU="-m elf32ppc"
     # Where the target runs its program: ARMv7-M's is the M7's flash.
     TEXT=0x20000000
-    [ "$T" = armv7m ] && TEXT=0x08000000
+    case $T in armv7m | armv8m) TEXT=0x08000000 ;; esac
     [ "$T" = m68k ] && TEXT=0x10000
     # shellcheck disable=SC2086 # FLAGS and LD_EMU are word lists
     "$CC_SEED" $FLAGS -c -o "$2.o" "$1" &&
@@ -221,7 +227,9 @@ asm() {
 # without being shown the way (scripts/fuzz-mutant.sh).
 seeds() {
     [ -z "${FUZZ_NO_DEVICE_SEEDS:-}" ] || return 0
-    for src in "$ROOT"/tests/fuzz/seeds/"$SEEDS"/*.S; do
+    set_dir=$1
+    shift
+    for src in "$ROOT"/tests/fuzz/seeds/"$set_dir"/*.S; do
         [ -f "$src" ] || continue
         n=$(basename "$src" .S)
         if asm "$src" "$B/corpus/$n.bin"; then
@@ -240,21 +248,34 @@ case $T in
 rv32-vec)
     text "$B/guest/vecbench.elf" "$B/corpus/vecbench.text" &&
         seed "$B/corpus/vecbench.text" vecbench "$Z" "$SMC"
-    seeds "$Z" "$SMC"
+    seeds "$SEEDS" "$Z" "$SMC"
     ;;
 rv32)
     for g in isatest coremark dhrystone; do
         text "$B/guest/$g.elf" "$B/corpus/$g.text" &&
             seed "$B/corpus/$g.text" "$g" "$Z" "$SMC"
     done
-    seeds "$Z" "$SMC"
+    seeds "$SEEDS" "$Z" "$SMC"
     ;;
 armv7m)
     for g in coremark dhrystone crypto; do
         text "$B/guest/armv7m-$g.elf" "$B/corpus/a7-$g.text" &&
             seed "$B/corpus/a7-$g.text" "$g" "$Z" "$SMC"
     done
-    seeds "$Z" "$SMC"
+    seeds "$SEEDS" "$Z" "$SMC"
+    ;;
+armv8m)
+    # Without a stack limit, with one under each stack (bits 15 and 16),
+    # and rewriting themselves. ARMv7-M's seeds are its programs too, and
+    # so is what ever split that core's two backends.
+    LIM='\000\200\001\000'
+    for g in coremark dhrystone crypto stklim; do
+        text "$B/guest/armv8m-$g.elf" "$B/corpus/a8-$g.text" &&
+            seed "$B/corpus/a8-$g.text" "$g" "$Z" "$LIM" "$SMC"
+    done
+    seeds "$SEEDS" "$Z" "$LIM" "$SMC"
+    seeds armv7m-jit "$Z" "$LIM" "$SMC"
+    cp "$ROOT"/tests/fuzz/regressions/armv7m-jit/* "$C"/ 2>/dev/null || true
     ;;
 ppc)
     # VLE, Book E, and VLE on two cores (CFG_CORE1, bit 11); then VLE
@@ -269,7 +290,7 @@ ppc)
     # 120 s of mutating the word never set it, and a fast case that
     # ignored FINXE went unfound.
     # And rewriting themselves, on one core and on two.
-    seeds '\001\000\000\000' '\001\010\000\000' '\001\002\000\000' \
+    seeds "$SEEDS" '\001\000\000\000' '\001\010\000\000' '\001\002\000\000' \
         '\001\100\000\000' '\001\110\000\000'
     ;;
 m68k)
@@ -284,7 +305,7 @@ m68k)
         "$O" -O binary -j .text "$B/guest/m68k-$g.elf" "$B/corpus/m68k-$g.text" &&
             seed "$B/corpus/m68k-$g.text" "$g" "$Z" '\340\000\000\000' '\340\100\000\000'
     done
-    seeds "$Z" "$SMC" '\200\000\000\000' '\200\100\000\000' \
+    seeds "$SEEDS" "$Z" "$SMC" '\200\000\000\000' '\200\100\000\000' \
         '\340\000\000\000' '\340\100\000\000'
     ;;
 virtio)

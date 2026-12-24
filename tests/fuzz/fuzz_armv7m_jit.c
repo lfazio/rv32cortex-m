@@ -48,6 +48,10 @@
  *     return -- is compared, since the translator declines those and
  *     the interpreter takes it at the same boundary on both sides.
  *
+ * fuzz_armv8m_jit.c is this file for an ARMv8-M core (FUZZ_ARMV8M),
+ * whose interpreter is held to a Cortex-M33: with a limit under either
+ * stack, too, a frame and a half below where it starts.
+ *
  * Built only with -DEMU_FUZZ=ON; see scripts/fuzz.sh, docs/fuzzing.md
  * and fuzz_harness.h.
  */
@@ -65,6 +69,10 @@
 #include "emu/emu_bus.h"
 
 #include "fuzz_harness.h"
+
+#ifndef FUZZ_ARMV8M
+#define FUZZ_ARMV8M 0
+#endif
 
 /*
  * The M7's map, as an ARMv7-M guest has it (armv7m/armv7m_memmap.h): code
@@ -102,6 +110,11 @@
     (1u << 13) /* SHCSR: MemManage, BusFault and
                                   UsageFault enabled, not escalated */
 #define CFG_SMC (1u << 14) /* the program in RAM, written as it runs */
+
+/* FUZZ_ARMV8M: a limit under the stack, with room for a whole frame. */
+#define CFG_MSPLIM (1u << 15)
+#define CFG_PSPLIM (1u << 16)
+#define LIMIT_BELOW 0xA0u
 
 #define CCR_UNALIGN_TRP (1u << 3)
 #define CCR_DIV_0_TRP (1u << 4)
@@ -141,7 +154,7 @@ static void after_run(emu_cpu_t *cpu)
 }
 
 static const fz_target_t g_target = {
-    .name = "fuzz-armv7m-jit",
+    .name = FUZZ_ARMV8M ? "fuzz-armv8m-jit" : "fuzz-armv7m-jit",
     .active = &armv7m_backend,
     .budget = 20000u,
     .slice = 1024u,
@@ -256,6 +269,9 @@ static void build(side_t *sd)
     /* What armv7m_ops_init and armv7m_ops_reset do, on our own core. */
     memset(c, 0, sizeof(*c));
     c->bus = &sd->bus;
+#if FUZZ_ARMV8M
+    c->v8 = true;
+#endif
     armv7m_reset_state(c);
     c->access_priv = true;
     c->state = EMU_STATE_RUNNING;
@@ -305,6 +321,10 @@ static void build(side_t *sd)
     /* r13 mirrors whichever bank is active. */
     c->msp = MSP_INIT;
     c->psp = PSP_INIT;
+#if FUZZ_ARMV8M
+    c->msplim = (g_cfg & CFG_MSPLIM) ? MSP_INIT - LIMIT_BELOW : 0u;
+    c->psplim = (g_cfg & CFG_PSPLIM) ? PSP_INIT - LIMIT_BELOW : 0u;
+#endif
     c->r[ARMV7M_SP] =
         (!armv7m_handler_mode(c) && (c->control & ARMV7M_CONTROL_SPSEL))
             ? PSP_INIT
@@ -375,6 +395,12 @@ static void compare(void)
     SAME(systick_reload);
     SAME(systick_value);
     SAME(systick_countflag);
+#if FUZZ_ARMV8M
+    SAME(msplim);
+    SAME(psplim);
+    SAME_AT(mpu_mair, 0);
+    SAME_AT(mpu_mair, 1);
+#endif
     SAME(mpu_ctrl);
     SAME(mpu_rnr);
     for (unsigned i = 0; i < ARMV7M_MPU_REGIONS; i++) {

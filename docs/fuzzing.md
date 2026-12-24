@@ -8,7 +8,7 @@ M-mode ([below](#translation-and-protection-rv32)) and in running code
 ([below](#fetch-and-the-jits-data-tlb-rv32)); one each for G4MH's
 and ARMv7-M's MPUs and PowerPC's TLB, against references written from
 their manuals ([G4MH](#protection-g4mh),
-[ARMv7-M](#protection-armv7-m), [PowerPC](#translation-powerpc)); and
+[ARMv7-M and ARMv8-M](#protection-armv7-m-and-armv8-m), [PowerPC](#translation-powerpc)); and
 six for what arrives from outside the guest -- an image, a disk, a
 debugger's packets, an upload, a guest's virtio rings, a telnet client's
 bytes ([below](#what-arrives-from-outside-the-guest)). The first four of
@@ -30,6 +30,7 @@ both backends shared it.
 |---|---|
 | `fuzz-rv32-jit` | the interpreter; Sail and Spike for what it might have wrong (`scripts/run-probe.py`) |
 | `fuzz-armv7m-jit` | the interpreter; the Nucleo-F746ZG for what it might have wrong (`tests/armv7m-diff/`) |
+| `fuzz-armv8m-jit` | the interpreter; an RP2350's Cortex-M33 for what it might have wrong (`run.py --board rp2350`) |
 | `fuzz-g4mh-jit` | the interpreter and the manual, and nothing else: no RH850 is attached |
 | `fuzz-ppc-jit` | the interpreter and the manual, and nothing else: no e200 is attached |
 | `fuzz-m68k-jit` | the interpreter; SingleStepTests, an instruction at a time, for what it might have wrong (`tests/m68k-check/sst.py`); no 68000 is attached |
@@ -37,6 +38,7 @@ both backends shared it.
 | `fuzz-rv32-mmu` | a Sv32 walk and PMP written from the privileged spec, sharing nothing with `rv_mmu.c`; Sail and Spike, through a probe, for what it might have wrong |
 | `fuzz-g4mh-mpu` | the MPU's check, the cause codes and the instructions' pages, written from the U2B and G4MH manuals; the manual and nothing else |
 | `fuzz-armv7m-mpu` | the architecture's MPU pseudocode, with the F746's answers where it leaves room (`tests/armv7m-diff/sys.c`) |
+| `fuzz-armv8m-mpu` | the same for PMSAv8 and for TT, from `MPUCheck()` and `TTResp()` |
 | `fuzz-ppc-tlb` | chapter 10 and the interrupt tables of the e200z7 manual; the manual and nothing else |
 | `fuzz-rv32-vm` | `rv32_ref.h`, the same walk as `fuzz-rv32-mmu`'s, with fetch; Sail and Spike, through a probe, for what it might have wrong |
 | `fuzz-elf` | an ELF32 loader written from the specification, sharing nothing with `emu_elf.c`, applied to a shadow of every buffer the bus has |
@@ -1062,7 +1064,7 @@ fuzzing from an empty corpus:
 | MS dropped from a doubleword at a word boundary | `g4mh_load_dw` | 3 s |
 
 
-## Protection: ARMv7-M
+## Protection: ARMv7-M and ARMv8-M
 
 `fuzz-armv7m-mpu` (`tests/fuzz/fuzz_armv7m_mpu.c`) holds ARMv7-M's MPU
 to `ValidateAddress()`, `CheckPermission()`, `DefaultPermissions()` and
@@ -1144,6 +1146,24 @@ interpreter fallback not stopping it, each found within seconds by a
 saved input (`armv7m-jit/imprecise-store-in-a-translated-insn`,
 `imprecise-store-in-a-stepped-insn`); the second is how the fallback
 was found missing in the first place.
+
+**`fuzz-armv8m-mpu` is the same file for a Cortex-M33** (`FUZZ_ARMV8M`),
+its reference written from `MPUCheck()`, `CheckPermission()` and `TTResp()`
+of the ARMv8-M manual (DDI 0553B, E2.1): regions of a base and a limit, an
+address in two of them refused, a store's bus error precise, LDA, LDAH, STL
+and STLH, TT and TTT, and the registers a handler begins with -- zeroes,
+what they were being in the frame. No region outranks another there, so
+what the input writes is cut short of the harness's two and no access is
+aimed at them: the one disagreement of the first run was a load of the
+harness's own vector table, which the reference had no copy of.
+
+It found nothing in 3.8 million instructions (2026-12-24), and eighteen
+mutants vouch for that, each of a line of `armv8m_mpu_permits`, `region_of`
+or `armv8m_tt`, all found within 4,000 to 25,000 runs of ten seeds. Two were
+not at first, a limit taken as exclusive and TT's answer for an address in
+two regions: each wants the MPU on, code still allowed to run and one
+address in 32, which bytes drawn apart do not spell. A step draws the whole
+relation now, and a region is laid over another's end on purpose.
 
 
 ## Translation: PowerPC

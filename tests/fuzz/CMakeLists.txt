@@ -96,6 +96,9 @@ endif()
 if(EMU_GUEST_ARCH_ARMV7M)
     emu_fuzz_jit_target(armv7m)
 endif()
+if(EMU_GUEST_ARCH_ARMV8M)
+    emu_fuzz_jit_target(armv8m)
+endif()
 if(EMU_GUEST_ARCH_G4MH)
     emu_fuzz_jit_target(g4mh)
 endif()
@@ -203,34 +206,38 @@ endif()
 
 #
 # ARMv7-M's MPU against ValidateAddress(), CheckPermission() and MemU[]
-# from the architecture manual, with what the board answered where they
+# from the architecture manual, and ARMv8-M's against MPUCheck(), with what the board answered where they
 # leave room (fuzz_armv7m_mpu.c). The smoke test must show instructions
 # completed, refused on fetch and on data, a fault escalated, an
 # unaligned access across a region's end, and blocks translated.
 #
-if(EMU_GUEST_ARCH_ARMV7M)
-    add_executable(fuzz-armv7m-mpu fuzz_armv7m_mpu.c)
-    target_link_libraries(fuzz-armv7m-mpu PRIVATE emucore)
-    target_link_options(fuzz-armv7m-mpu PRIVATE -fsanitize=fuzzer)
-    target_compile_options(fuzz-armv7m-mpu PRIVATE -Wall -Wextra -Wundef)
-    add_test(NAME fuzz-armv7m-mpu-smoke
+foreach(_m armv7m armv8m) # PMSAv7 and PMSAv8
+    string(TOUPPER ${_m} _M)
+    if(NOT EMU_GUEST_ARCH_${_M})
+        continue()
+    endif()
+    add_executable(fuzz-${_m}-mpu fuzz_${_m}_mpu.c)
+    target_link_libraries(fuzz-${_m}-mpu PRIVATE emucore)
+    target_link_options(fuzz-${_m}-mpu PRIVATE -fsanitize=fuzzer)
+    target_compile_options(fuzz-${_m}-mpu PRIVATE -Wall -Wextra -Wundef)
+    add_test(NAME fuzz-${_m}-mpu-smoke
              COMMAND ${CMAKE_COMMAND} -E env FUZZ_STATS=1
-                     $<TARGET_FILE:fuzz-armv7m-mpu> -runs=20000 -seed=1
+                     $<TARGET_FILE:fuzz-${_m}-mpu> -runs=20000 -seed=1
                      -max_len=512 -timeout=10)
-    set_tests_properties(fuzz-armv7m-mpu-smoke PROPERTIES
+    set_tests_properties(fuzz-${_m}-mpu-smoke PROPERTIES
         PASS_REGULAR_EXPRESSION
             "[1-9][0-9]* completed, [1-9][0-9]* MemManage \\([1-9][0-9]* IACCVIOL, [1-9][0-9]* DACCVIOL\\).*[1-9][0-9]* forced\\); [1-9][0-9]* unaligned.*jit [1-9][0-9]* translations"
         LABELS fuzz)
-    file(GLOB _a7mpu_saved ${CMAKE_CURRENT_SOURCE_DIR}/regressions/armv7m-mpu/*)
-    if(_a7mpu_saved)
-        add_test(NAME fuzz-armv7m-mpu-regressions
-                 COMMAND $<TARGET_FILE:fuzz-armv7m-mpu> -runs=0 -timeout=10
-                         ${CMAKE_CURRENT_SOURCE_DIR}/regressions/armv7m-mpu)
-        set_tests_properties(fuzz-armv7m-mpu-regressions PROPERTIES
+    file(GLOB _mpu_saved ${CMAKE_CURRENT_SOURCE_DIR}/regressions/${_m}-mpu/*)
+    if(_mpu_saved)
+        add_test(NAME fuzz-${_m}-mpu-regressions
+                 COMMAND $<TARGET_FILE:fuzz-${_m}-mpu> -runs=0 -timeout=10
+                         ${CMAKE_CURRENT_SOURCE_DIR}/regressions/${_m}-mpu)
+        set_tests_properties(fuzz-${_m}-mpu-regressions PROPERTIES
             PASS_REGULAR_EXPRESSION "Done [0-9]+ runs"
             LABELS fuzz)
     endif()
-endif()
+endforeach()
 
 #
 # RV32 code running in S and U under Sv32 and PMP, on both backends,
