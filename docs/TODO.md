@@ -366,10 +366,15 @@ machines asked for:
 
 - [ ] **The 68000 frontend**: the core is in, interpreted and translated
       ([frontend/m68k.md](frontend/m68k.md)). What is left:
-  - [ ] What costs *Gods* its speed under the JIT, being played: ten
-        thousand interrupts a second, each with a MOVEP and an RTE, both
-        stepped, and the end of a block's time before each, up to 96
-        periods interpreted.
+  - [ ] What costs *Gods* its speed under the JIT, being played: 45 host
+        instructions an instruction on `wip/x86-flags`, from 81. Of them
+        43% are translated code, 23% the picture drawn (`draw`, every
+        frame even under `--warp`), about 20% the ST's events; then MOVEP
+        and RTE, still stepped. Before that branch is merged: the build
+        matrix on its last two commits, `arch-test-I` of one row at a
+        time, and its account in `backend/x86_64.md`, `frontend/m68k.md`
+        and `lessons.md` (the exit stub takes the pc in `eax`, which only
+        a chained program tests).
   - [ ] Loading a disk, two fifths of it a block asking a chip for a
         register: near 400 host instructions, 260 of them the way there
         through the bus. And the ST's first 2 KB, which a block asks a
