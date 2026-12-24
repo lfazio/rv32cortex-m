@@ -850,8 +850,8 @@ static X t16_ldst(armv7m_cpu_t *c, uint16_t insn, uint32_t pc)
     return wr_u(c, addr, size, false, c->r[rt]);
 }
 
-/* Miscellaneous 16-bit instructions: 1011. */
-static X t16_misc(armv7m_cpu_t *c, uint16_t insn, uint32_t pc)
+/* Miscellaneous 16-bit instructions: 1011. Inlined, forced: t32_ldst. */
+static EMU_ALWAYS_INLINE X t16_misc(armv7m_cpu_t *c, uint16_t insn, uint32_t pc)
 {
     const uint32_t op = (insn >> 5) & 0x7Fu;
 
@@ -991,7 +991,7 @@ static X t16_misc(armv7m_cpu_t *c, uint16_t insn, uint32_t pc)
     return ARMV7M_X_UNDEF;
 }
 
-static X exec16(armv7m_cpu_t *c, uint16_t insn, uint32_t pc)
+static EMU_ALWAYS_INLINE X exec16(armv7m_cpu_t *c, uint16_t insn, uint32_t pc)
 {
     /*
      * **Inside an IT block the 16-bit data-processing forms do not set
@@ -1906,8 +1906,13 @@ static EMU_INTERP_HELPER X t32_mull(armv7m_cpu_t *c, uint16_t w0, uint16_t w1)
  * **Rt == pc on a narrow load is a preload hint**, not a load into the
  * pc: PLD and PLI live in exactly those slots and must do nothing --
  * including not faulting on an address nobody can read.
+ *
+ * Inlined, forced, as t32_dp_reg is and for its reason: ARMv8-M's rules
+ * made it large enough for LTO to leave it in flash, one of the
+ * interpreter's hottest (docs/frontend/armv8m.md).
  */
-static X t32_ldst(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
+static EMU_ALWAYS_INLINE X t32_ldst(armv7m_cpu_t *c, uint16_t w0, uint16_t w1,
+                                    uint32_t pc)
 {
     const uint32_t sz = (w0 >> 5) & 3u;
     const bool load = ((w0 >> 4) & 1u) != 0u;
@@ -2005,7 +2010,7 @@ static X t32_ldst(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
 }
 
 /* LDRD and STRD, immediate and literal: word aligned, or a UsageFault. */
-static X t32_dual(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
+static EMU_ALWAYS_INLINE X t32_dual(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
 {
     const uint32_t rn = w0 & 15u;
     const uint32_t rt = (w1 >> 12) & 15u;
@@ -2375,7 +2380,7 @@ static X t32_branch_misc(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
     return ARMV7M_X_UNDEF; /* UDF, and BLX (immediate), which v7-M lacks */
 }
 
-static X exec32(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
+static EMU_ALWAYS_INLINE X exec32(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
 {
     const uint32_t op1 = (w0 >> 11) & 3u;
     const uint32_t op2 = (w0 >> 4) & 0x7Fu;
@@ -2550,23 +2555,12 @@ static inline X step(armv7m_cpu_t *c, uint16_t hw, uint16_t w1, uint32_t pc,
 
     c->r[ARMV7M_PC] = pc + len;
 #if EMU_GUEST_ARCH_ARMV8M
-    const uint32_t as_written = ((uint32_t)hw << 16) | w1;
+    uint32_t as_written = 0u; /* where it is not what hw and w1 are */
 again:
 #endif
     if (runs) {
         x = (len == 4u) ? exec32(c, hw, w1, pc) : exec16(c, hw, pc);
     }
-#if EMU_GUEST_ARCH_ARMV8M
-    /* Refused, and perhaps for a bit the M33 does not look at: once more
-     * as what it runs that as, from the one call the loop has inlined. */
-    if (EMU_UNLIKELY(x == ARMV7M_X_UNDEF) && len == 4u && armv7m_is_v8(c)) {
-        if (armv8m_canonical(&hw, &w1)) {
-            goto again;
-        }
-        hw = (uint16_t)(as_written >> 16);
-        w1 = (uint16_t)as_written;
-    }
-#endif
     if (x == OK || x == ARMV7M_X_SVC) {
         /* SVC completes; the exception it raises returns to the next one. */
         if (was_in_it) {
@@ -2574,6 +2568,30 @@ again:
         }
         return x;
     }
+#if EMU_GUEST_ARCH_ARMV8M
+    /*
+     * Refused, and perhaps for a bit the M33 does not look at: once more
+     * as what it runs that as, from the one call the loop has inlined.
+     * Here, and on copies: asked before the test above, and of hw and w1
+     * themselves, it kept both in memory for every instruction, and was
+     * most of what this core's loop cost over ARMv7-M's on the F746.
+     */
+    if (x == ARMV7M_X_UNDEF && len == 4u && armv7m_is_v8(c)) {
+        uint16_t n0 = hw;
+        uint16_t n1 = w1;
+
+        if (as_written == 0u) {
+            as_written = ((uint32_t)hw << 16) | w1;
+        }
+        if (armv8m_canonical(&n0, &n1)) {
+            hw = n0;
+            w1 = n1;
+            goto again;
+        }
+        hw = (uint16_t)(as_written >> 16);
+        w1 = (uint16_t)as_written;
+    }
+#endif
     if (x != ARMV7M_X_BKPT) {
         /*
          * A fault: the instruction did not happen, and the exception
