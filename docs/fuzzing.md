@@ -776,8 +776,10 @@ not; source and destination overlapping a few bytes either way; the NUL
 anywhere; arrays at the window's end. Every kind is on in fuzz-ir
 whatever the default. It found the kernel's one defect in minutes (an
 iteration left to the body that trapped), and six mutants of eight; a
-seventh was equivalent, a change no input can show, and the eighth, the store guard ignored, is invisible
-to its model target, whose slow-path store is the same write --
+seventh was equivalent, a change no input can show, and the eighth, the store guard ignored, was invisible
+to its model target, whose slow-path store was the same write (since
+2026-12-24 that store lowers the guard, as one drops a reservation, and an
+inlined one that did not ask leaves it up) --
 `seeds/rv32-jit/reservation-across-a-kernel.S` finds it in 5 s through
 RV32's reservation. The seed's first version reserved the word the
 loop's first iteration writes, which runs in the block before the one
@@ -822,6 +824,27 @@ recogniser's chain (a shift masked to four bits, a rotate the wrong
 way, the second chain dropped, a chain taken outside in) were found in
 6 to 35 s; `test_loop_shape` holds CoreMark's map operation by
 operation.
+
+**Spans** (`EMU_IR_SPAN`, 2026-12-24) are its 28th kind, first bytes 243
+to 245: 4 to 253 bytes, any alignment, a load or a store, at an edge of the
+RAM, the image or the device or up to seven bytes to a side, then up to six
+accesses in it. **Fuzzing alone hardly builds one**: of the 3,419 inputs a
+minute left, 45 held a span, and the board's replay of them all said little
+about it. 720 were written to `build()`'s layout instead, every one with a
+span, and run on both hosts:
+
+| changed | x86-64: of 720 | Thumb-2: of 720 |
+|---|---|---|
+| the window's bound, one more | 3 | 3 |
+| the page's bound, one more | 5 | -- |
+| no bound but the page's size | 12 | -- |
+| the alignment not asked, or only for a halfword | 15, 6 | 32 |
+| a store looking up the TLB's load tag | 10 | -- |
+| the store guard not asked | 14 | none, before the guard was made visible |
+| the target's NULL not stopping the block | over 40 | 494 |
+| the address not kept in its slot | over 40 | 56 |
+
+Six of them are regressions (`regressions/ir/span-*`), one for each check.
 
 **PowerPC's CR as eight fields**: fuzz-ppc-jit compares the eight
 fields. Of six mutants, three were found by it (a bit within a field

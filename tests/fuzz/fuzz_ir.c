@@ -197,6 +197,14 @@ static uint32_t f_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
     return 0u;
 }
 
+/*
+ * This block's inlined stores ask the guard first. What it guards has to
+ * be something, or a lowering that forgets to ask leaves nothing to see:
+ * a store by the target's functions lowers it, as one drops a
+ * reservation, and an inlined one is legal only where it was down.
+ */
+static bool g_guarded;
+
 static uint32_t f_store(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
                         uint32_t val)
 {
@@ -204,6 +212,9 @@ static uint32_t f_store(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
     const uint32_t size = EMU_IR_MEM_SIZE(spec);
 
     g_st.mem_helper++;
+    if (g_guarded) {
+        c->guard = 0u;
+    }
     if (bad_access(addr, spec, size)) {
         return fault(c, addr);
     }
@@ -230,6 +241,9 @@ static void *f_span(emu_cpu_t *cpu, uint32_t addr, uint32_t imm)
     uint8_t *p = NULL;
 
     g_st.mem_helper++;
+    if (g_guarded && EMU_IR_SPAN_STORE(imm)) {
+        ((fcpu_t *)(void *)cpu)->guard = 0u;
+    }
     if ((addr & (EMU_IR_SPAN_ALIGN(imm) - 1u)) == 0u) {
         p = backing(addr, bytes, EMU_IR_SPAN_STORE(imm));
     }
@@ -1967,6 +1981,7 @@ static const emu_ir_target_t *build(in_t *in, fcpu_t *c)
         c->f[i] = interesting_f(byte(in));
     }
     c->guard = (cfg & 0x10u) ? 1u : 0u;
+    g_guarded = (cfg & 0x20u) != 0u;
     /* The vector registers from a pattern, so a lane written shows. */
     for (uint32_t i = 0; i < sizeof(c->v); i++) {
         ((uint8_t *)c->v)[i] = (uint8_t)(0x5Au ^ (i * 29u) ^ (i >> 4));
