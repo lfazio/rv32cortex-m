@@ -264,7 +264,13 @@ echo "$matrix" | while IFS='|' read -r name plat opts why; do
         echo "ok (built; tests skipped -- the runner is native CoreMark)"
     elif [ "$run_tests" -eq 1 ] && [ "$plat" = host ]; then
         if ctest --test-dir "$dir" </dev/null >>"$dir.log" 2>&1; then
-            echo "ok (tests pass)"
+            # "100% passed" counts a test that found no reference to ask
+            skipped=$(grep -c '(Skipped)$' "$dir.log" || true)
+            if [ "$skipped" -gt 0 ]; then
+                echo "ok (tests pass, $skipped SKIPPED: a reference is missing, see $dir.log)"
+            else
+                echo "ok (tests pass)"
+            fi
         else
             echo "TESTS FAILED      (see $dir.log)"
             echo "$name tests" >>"$failures"

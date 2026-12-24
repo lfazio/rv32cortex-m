@@ -230,7 +230,9 @@ Each has cost more than one session, and every one recurred.
   called 0 inputs "clean" after a `cp *` too long to run -- and so are
   two empty files compared, "the same as Spike" -- and a corpus that holds
   none of what it is for: of 3,419 inputs replayed for `EMU_IR_SPAN`, 45
-  had one. Print how much was compared, and the status of the run itself: `fuzz.sh; tail` exits as
+  had one. And ctest's "100% passed" counts the skipped: 22 of 193 in a
+  worktree without Spike, EmuTOS and the 68000's cases (`build-matrix.sh`
+  says so now). Print how much was compared, and the status of the run itself: `fuzz.sh; tail` exits as
   `tail` does, over an AddressSanitizer report -- and six mutants were
   "not found (exit 127)", the shell's word for a fuzzer it never started.
 - **A harness narrower than the value passes against the bug.**

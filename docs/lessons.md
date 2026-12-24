@@ -6740,3 +6740,10 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
 - **"Somebody else tests that" is a claim to check.** A sentence saying lwIP's
   own project fuzzes TFTP and SLIP was written from its having a `test/fuzz`;
   a grep of that directory finds neither word.
+- **"100% tests passed" counts the tests that did not run.** The round's last
+  matrix said "ok (tests pass)" for two rows, and 22 of their 193 tests had
+  been skipped: the references they ask -- Spike, SingleStepTests, EmuTOS,
+  the E-Trace model, MPP -- are fetched into a tree's own `build/`, and this
+  was a worktree that had none. They included the 68000's 317,500 cases, in a
+  round that had changed how x86-64 multiplies. Linked in and run, all pass;
+  the matrix prints the count of skipped tests now.
