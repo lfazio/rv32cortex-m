@@ -58,9 +58,32 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 GUEST = os.path.join(ROOT, "tests", "guest", "armv7m")
 
-CFLAGS = ["-mthumb", "-mcpu=cortex-m7", "-mfloat-abi=soft", "-O1", "-g",
+CFLAGS = ["-mthumb", "-mfloat-abi=soft", "-O1", "-g",
           "-ffreestanding", "-nostdlib", "-fno-builtin", "-fno-common",
           "-Wall", "-Wextra", "-I", HERE]
+
+
+class Board:
+    """Which processor is asked, and which of the emulator's answers."""
+
+    def __init__(self, cpu, frontend, ram, srcs, ld):
+        self.cpu = cpu              # -mcpu= for both builds
+        self.frontend = frontend    # the emulator's --frontend
+        self.ram = ram              # ...and its --ram: what the part has
+        self.srcs = srcs
+        self.ld = ld
+
+
+BOARDS = {
+    # The board's 320 KiB behind the ITCM's 16. The runner's default is
+    # 1 MiB, where the accesses past the end that sys.c makes are RAM.
+    "f746": Board("cortex-m7", "armv7m", 0x54000,
+                  ["board_start.S", "board_con.c"], "board.ld"),
+    # An RP2350's Cortex-M33 in its Non-secure state (rp2350_start.S).
+    "rp2350": Board("cortex-m33", "armv7m", 0x86000,
+                    ["rp2350_start.S", "rp2350_con.c"], "rp2350.ld"),
+}
+BOARD = BOARDS["f746"]
 
 FIELDS = (["r%d" % i for i in range(13)] + ["apsr", "mem"] +
           ["s%d" % i for i in range(32)] + ["fpscr", "cfsr", "fault-pc"])
@@ -83,14 +106,13 @@ def build(out, target, suite="cases"):
         srcs = [os.path.join(GUEST, "start.S"), os.path.join(HERE, "emu_con.c"),
                 "-T", os.path.join(HERE, "emu.ld")]
     else:
-        srcs = [os.path.join(HERE, "board_start.S"),
-                os.path.join(HERE, "board_con.c"),
-                "-T", os.path.join(HERE, "board.ld")]
+        srcs = ([os.path.join(HERE, s) for s in BOARD.srcs] +
+                ["-T", os.path.join(HERE, BOARD.ld)])
     if suite == "sys":
         body = [os.path.join(HERE, "sys.c"), os.path.join(HERE, "sys.S")]
     else:
         body = [os.path.join(HERE, "harness.c"), os.path.join(out, "cases.S")]
-    flags = list(CFLAGS) + ["-D" + d for d in DEFINES]
+    flags = (["-mcpu=" + BOARD.cpu] + CFLAGS + ["-D" + d for d in DEFINES])
     if suite == "sys":
         # sys.c moves values through s0 itself; floats still travel in core
         # registers, so nothing else about the build changes.
@@ -106,10 +128,9 @@ def run_emu(out, emu, extra=()):
     # than one frontend would run it as its default -- RV32 -- and every
     # case would "differ". Name the frontend.
     # --dump: the state a lockup leaves is read from it (emu_lockup).
-    # --ram: the board's 320 KiB behind the ITCM's 16. The runner's default
-    # is 1 MiB, where the accesses past the end that sys.c makes are RAM.
-    r = subprocess.run([emu, "--frontend", "armv7m", "--max-insn", "400000000",
-                        "--ram", "0x54000", "--dump"] + list(extra) +
+    r = subprocess.run([emu, "--frontend", BOARD.frontend,
+                        "--max-insn", "400000000",
+                        "--ram", hex(BOARD.ram), "--dump"] + list(extra) +
                        [os.path.join(out, "emu.bin")],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     text = r.stdout.decode("latin1")
@@ -163,7 +184,57 @@ def emu_lockup(text):
                        int(m.group(2), 16), int(f.group(1), 16))
 
 
+def board_run_module():
+    """scripts/board-run.py, whose Rp2350 is an OpenOCD and a console."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "board_run", os.path.join(ROOT, "scripts", "board-run.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def run_rp2350(out, probe, timeout, lockup=False):
+    """The harness loaded into the RP2350's SRAM and started there: its
+    flash is neither read nor written, and a reset brings back whatever
+    program it holds -- which is how this leaves the board."""
+    br = board_run_module()
+    elf = os.path.abspath(os.path.join(out, "board.elf"))
+    b = br.Rp2350(out, probe, elf)
+    if not b.start(flash=False):
+        why = b.why()
+        b.close()       # or it keeps the probe from the next run
+        sys.exit("the RP2350 did not start:\n" + why)
+    buf = b""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        buf += b.read(65536)
+        if b"DIFF-END" in buf:
+            t1 = time.time()
+            while time.time() - t1 < 0.2:
+                buf += b.read(65536)
+            break
+    else:
+        # Nothing more came: say where the core is, and what a Secure
+        # fault left (rp2350_start.S).
+        b.cmd("halt")
+        print("the board stopped printing:")
+        print(b.cmd("reg pc") + b.cmd("reg xPSR") + b.cmd("reg sp"))
+        print(b.cmd("mdw 0x%x 6" % b.symbol("secure_why")))
+        print(b.cmd("mdw 0xe002ed28 5"))
+    b.cmd("reset halt")
+    b.cmd("resume")
+    b.close()
+    text = buf.decode("latin1").replace("\r", "")
+    with open(os.path.join(out, "board.out"), "w") as f:
+        f.write(text)
+    return text
+
+
 def run_board(out, port, baud, probe, timeout, lockup=False):
+    if BOARD is BOARDS["rp2350"]:
+        return run_rp2350(out, probe, timeout, lockup)
     import serial  # pyserial; only the board run needs it
 
     elf = os.path.join(out, "board.elf")
@@ -457,7 +528,13 @@ def main():
     ap.add_argument("--self", dest="self_check", action="store_true",
                     help="no board: run the cases interpreted and through "
                          "the JIT, and require identical output")
+    ap.add_argument("--board", choices=sorted(BOARDS), default="f746",
+                    help="the processor asked: the F746's Cortex-M7, or "
+                         "the RP2350's Cortex-M33 (--probe is then its "
+                         "CMSIS-DAP probe's serial, and --port unused)")
     a = ap.parse_args()
+    global BOARD
+    BOARD = BOARDS[a.board]
     DEFINES.extend(a.define)
     os.makedirs(a.out, exist_ok=True)
 

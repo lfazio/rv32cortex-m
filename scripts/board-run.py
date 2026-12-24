@@ -101,8 +101,9 @@ class Rp2350:
     """The RP2350 behind one OpenOCD: flash, restart, and a console with
     pyserial's read()."""
 
-    def __init__(self, build, probe):
-        self.elf = os.path.join(build, "src/platform/rp2350/emu-rp2350.elf")
+    def __init__(self, build, probe, elf=None):
+        self.elf = elf or os.path.join(build,
+                                       "src/platform/rp2350/emu-rp2350.elf")
         self.probe = probe
         self.log = ""
         self.proc = self.tcl = self.rtt = None
@@ -118,17 +119,20 @@ class Rp2350:
             k.close()
         return ports
 
-    def block(self):
-        """The control block's address, from this ELF and no other: SRAM
-        keeps the last firmware's through a reset, wherever that one had
-        it, and a search by its identifier would find it."""
+    def symbol(self, name):
         nm = subprocess.run(["arm-none-eabi-nm", self.elf],
                             stdout=subprocess.PIPE, universal_newlines=True)
         for line in nm.stdout.splitlines():
             f = line.split()
-            if f[-1:] == ["_SEGGER_RTT"]:
+            if f[-1:] == [name]:
                 return int(f[0], 16)
-        sys.exit("board-run: no _SEGGER_RTT in %s" % self.elf)
+        sys.exit("board-run: no %s in %s" % (name, self.elf))
+
+    def block(self):
+        """The control block's address, from this ELF and no other: SRAM
+        keeps the last firmware's through a reset, wherever that one had
+        it, and a search by its identifier would find it."""
+        return self.symbol("_SEGGER_RTT")
 
     def cmd(self, text, timeout=60.0):
         """One command over the Tcl port: (its error, its output)."""
@@ -155,8 +159,11 @@ class Rp2350:
                     raise
                 time.sleep(0.05)
 
-    def start(self):
-        """Program, verify, restart. False, with the log, if it did not."""
+    def start(self, flash=True):
+        """Program, verify, restart. False, with the log, if it did not.
+
+        Not `flash`: an image linked for SRAM is loaded there and entered,
+        and the flash keeps what it had (tests/armv7m-diff)."""
         addr = self.block()
         tcl, rtt = self.free_ports(2)
         self.ocd_log = open(self.elf + ".openocd.log", "w+")
@@ -167,15 +174,27 @@ class Rp2350:
             stdout=self.ocd_log, stderr=subprocess.STDOUT)
         try:
             self.tcl = self.connect(tcl, time.time() + 15.0)
-            out = self.cmd("program {%s} verify" %
-                           os.path.abspath(self.elf), 120.0)
-            if "Verified OK" not in out:
-                return False
+            if flash:
+                out = self.cmd("program {%s} verify" %
+                               os.path.abspath(self.elf), 120.0)
+                if "Verified OK" not in out:
+                    return False
             self.cmd("reset halt")
+            if not flash:
+                self.cmd("targets rp2350.cm0")
+                # The verification's own code goes in the target's work
+                # area, 0x20010000, which is the middle of the image:
+                # without one it reads the memory back instead.
+                self.cmd("rp2350.cm0 configure -work-area-size 0")
+                self.cmd("load_image {%s}" % self.elf, 60.0)
+                out = self.cmd("verify_image {%s}" % self.elf, 60.0)
+                if "verified" not in out:
+                    return False
+                self.cmd("reg pc 0x%x" % self.symbol("Secure_Start"))
             for off in range(0, 16, 4):  # the last run's identifier
                 self.cmd("mww 0x%x 0" % (addr + off))
             self.cmd('rtt setup 0x%x 256 "SEGGER RTT"' % addr)
-            self.cmd("rtt polling_interval 5")
+            self.cmd("rtt polling_interval %d" % (5 if flash else 1))
             self.cmd("rtt server start %d 0" % rtt)
             self.rtt = self.connect(rtt, time.time() + 5.0)
             self.rtt.settimeout(0.01)

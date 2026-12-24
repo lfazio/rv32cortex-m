@@ -55,11 +55,25 @@
 #define MPU_RNR REG(0xE000ED98u)
 #define MPU_RBAR REG(0xE000ED9Cu)
 #define MPU_RASR REG(0xE000EDA0u)
+#define MPU_RLAR REG(0xE000EDA0u) /* ARMv8-M: the same address */
+#define MPU_MAIR0 REG(0xE000EDC0u)
+#define MPU_MAIR1 REG(0xE000EDC4u)
 #define STIR REG(0xE000EF00u)
 #define FPCCR REG(0xE000EF34u)
 #define MVFR0 REG(0xE000EF40u)
 #define MVFR1 REG(0xE000EF44u)
 #define MVFR2 REG(0xE000EF48u)
+
+/*
+ * ARMv8-M (the RP2350's Cortex-M33, Non-secure): the same tests, but for
+ * its MPU, whose regions are a base and a limit and may not overlap, and
+ * what only it has, in sys8.h.
+ */
+#if defined(__ARM_ARCH_8M_MAIN__)
+#define V8M 1
+#else
+#define V8M 0
+#endif
 
 #define barrier() __asm__ volatile("dsb\n isb" ::: "memory")
 
@@ -648,12 +662,106 @@ static void hook_mpu(uint32_t *frame, uint32_t excret, uint32_t exc)
     }
 }
 
+/*
+ * The access permissions are ARMv7-M's AP everywhere here. ARMv8-M has
+ * four of its eight: no "no access" (AP 0), which is instead an address
+ * no region holds, and no "read-only to unprivileged code" (AP 2), for
+ * which AP 1's "nothing to unprivileged code" is asked.
+ */
+#if V8M
+static void mpu_range(uint32_t n, uint32_t base, uint32_t last, uint32_t ap,
+                      uint32_t xn)
+{
+    static const uint8_t k_ap[8] = {0u, 0u, 0u, 1u, 0u, 2u, 3u, 3u};
+
+    MPU_RNR = n;
+    MPU_RLAR = 0u; /* or the new base with the old limit covers the code */
+    MPU_RBAR = base | ((uint32_t)k_ap[ap] << 1) | xn;
+    MPU_RLAR = (last & ~31u) | ((ap != 0u && last > base) ? 1u : 0u);
+}
+#endif
+
 static void mpu_region(uint32_t n, uint32_t base, uint32_t sizelog2,
                        uint32_t ap, uint32_t xn, uint32_t srd)
 {
+#if V8M
+    (void)srd;
+    mpu_range(n, base, base + ((sizelog2 < 32u) ? (1u << sizelog2) : 0u) - 1u,
+              ap, xn);
+#else
     MPU_RNR = n;
     MPU_RBAR = base;
     MPU_RASR = (xn << 28) | (ap << 24) | (srd << 8) | ((sizelog2 - 1u) << 1) | 1u;
+#endif
+}
+
+/* The regions used here, off, and the MPU with them. */
+static void mpu_off(void)
+{
+    MPU_CTRL = 0u;
+    for (uint32_t i = 0u; i < (V8M ? 5u : 3u); i++) {
+        MPU_RNR = i;
+        MPU_RASR = 0u;
+    }
+    barrier();
+}
+
+/*
+ * Everything but g_mpubuf, read-write and executable. ARMv7-M: region 0,
+ * which higher numbers override. ARMv8-M: regions 0 and 3, one on each
+ * side of the buffer, since an address two regions hold is refused.
+ */
+static void mpu_background(void)
+{
+#if V8M
+    const uint32_t b = (uint32_t)g_mpubuf;
+
+    MPU_MAIR0 = 0x44444444u; /* Normal, every attribute */
+    MPU_MAIR1 = 0x44444444u;
+    mpu_range(0u, 0u, b - 1u, 3u, 0u);
+    mpu_range(3u, b + sizeof(g_mpubuf), 0xFFFFFFFFu, 3u, 0u);
+#else
+    mpu_region(0u, 0u, 32u, 3u, 0u, 0u);
+#endif
+}
+
+/*
+ * The buffer, execute-never, with `ap`, and in it a hole with an `ap` of
+ * its own -- 0 for no access at all. A hole at 0 is none. `type` is
+ * ARMv7-M's TEX, S, C and B bits, in place.
+ */
+static void mpu_buffer(uint32_t ap, uint32_t hole, uint32_t sizelog2,
+                       uint32_t hole_ap, uint32_t type)
+{
+    const uint32_t b = (uint32_t)g_mpubuf;
+
+#if V8M
+    const uint32_t end = b + sizeof(g_mpubuf);
+
+    (void)type;
+    mpu_range(2u, 0u, 0u, 0u, 1u);
+    mpu_range(4u, 0u, 0u, 0u, 1u);
+    if (hole == 0u) {
+        mpu_range(1u, b, end - 1u, ap, 1u);
+    } else {
+        const uint32_t h = b + hole;
+
+        mpu_range(1u, b, h - 1u, ap, 1u);
+        mpu_range(2u, h, h + (1u << sizelog2) - 1u, hole_ap, 1u);
+        mpu_range(4u, h + (1u << sizelog2), end - 1u, ap, 1u);
+    }
+#else
+    mpu_region(1u, b, 10u, ap, 1u, 0u);
+    MPU_RASR |= type;
+    if (hole != 0u) {
+        mpu_region(2u, b + hole, sizelog2, hole_ap, 1u, 0u);
+        MPU_RASR |= type;
+    } else {
+        MPU_RNR = 2u;
+        MPU_RASR = 0u;
+    }
+#endif
+    barrier();
 }
 
 static void unpriv_body(void)
@@ -674,8 +782,8 @@ static void t_mpu(void)
     *(volatile uint16_t *)(g_mpubuf + 64) = 0x4770u; /* bx lr */
     barrier();
 
-    /* Region 0: everything, read-write, executable -- the background. */
-    mpu_region(0u, 0u, 32u, 3u, 0u, 0u);
+    /* Everything else, read-write, executable -- the background. */
+    mpu_background();
     /* Region 1: the buffer, read-only for everyone, never executable. */
     mpu_region(1u, b, 10u, 6u, 1u, 0u);
     MPU_CTRL = 1u; /* no PRIVDEFENA: region 0 is the map */
@@ -685,19 +793,22 @@ static void t_mpu(void)
     ((void (*)(void))(b + 64u + 1u))();
     emit("mpu-ro-xn");
 
-    /* Region 2, higher numbered, overrides: its first 256 bytes RW. */
+    /* Region 2, higher numbered, overrides: its first 256 bytes RW.
+     * On ARMv8-M two regions there refuse the access. */
     mpu_region(2u, b, 8u, 3u, 0u, 0u);
     barrier();
     sys_do_store(b + 8u, 0u);   /* region 2: allowed */
     sys_do_store(b + 512u, 0u); /* region 1 only: refused */
     emit("mpu-overlap");
 
+#if !V8M
     /* Subregions: region 2 over the whole buffer, eighth 0 disabled. */
     mpu_region(2u, b, 10u, 3u, 0u, 0x01u);
     barrier();
     sys_do_store(b + 8u, 0u);   /* subregion 0 falls through to region 1 */
     sys_do_store(b + 136u, 0u); /* subregion 1: allowed */
     emit("mpu-srd");
+#endif
 
     /* Privileged read-write, unprivileged read-only. */
     MPU_RNR = 2u;
@@ -708,12 +819,7 @@ static void t_mpu(void)
     sys_thread_on_psp(unpriv_body, 1u, PSTACK_TOP);
     emit("mpu-unpriv");
 
-    MPU_CTRL = 0u;
-    for (uint32_t i = 0u; i < 3u; i++) {
-        MPU_RNR = i;
-        MPU_RASR = 0u;
-    }
-    barrier();
+    mpu_off();
     SHCSR &= ~(1u << 16);
     g_hook = 0;
 }
@@ -806,12 +912,9 @@ static void t_mpu_unaligned(void)
     for (uint32_t i = 0u; i < sizeof(g_mpubuf); i++) {
         g_mpubuf[i] = (uint8_t)i;
     }
-    mpu_region(0u, 0u, 32u, 3u, 0u, 0u);
+    mpu_background();
     /* The buffer, Normal, read-write; its second 32 bytes no access. */
-    mpu_region(1u, b, 10u, 3u, 1u, 0u);
-    MPU_RASR |= normal;
-    mpu_region(2u, b + 32u, 5u, 0u, 1u, 0u);
-    MPU_RASR |= normal;
+    mpu_buffer(3u, 32u, 5u, 0u, normal);
     MPU_CTRL = 1u;
     barrier();
 
@@ -834,20 +937,13 @@ static void t_mpu_unaligned(void)
     emit("mpu-ua-str-into-3");
 
     /* Region 2 read-write too: the same accesses go through. */
-    MPU_RNR = 2u;
-    MPU_RASR = (MPU_RASR & ~(7u << 24)) | (3u << 24);
-    barrier();
+    mpu_buffer(3u, 32u, 5u, 3u, normal);
     logv(ua_load(sys_do_load, b + 30u));
     sys_do_store(b + 30u, 0xA5A5A5A5u);
     log_boundary();
     emit("mpu-ua-both-allowed");
 
-    MPU_CTRL = 0u;
-    for (uint32_t i = 0u; i < 3u; i++) {
-        MPU_RNR = i;
-        MPU_RASR = 0u;
-    }
-    barrier();
+    mpu_off();
     SHCSR &= ~((1u << 16) | (1u << 17) | (1u << 18));
     g_hook = 0;
 }
@@ -1348,7 +1444,10 @@ static void t_excret(void)
     g_hook = hook_excret;
     SHCSR |= 7u << 16; /* MEMFAULTENA, BUSFAULTENA, USGFAULTENA */
     SHPR8(11) = 0x80u;
-    for (uint32_t i = 0u; i < sizeof(k_ret) / sizeof(k_ret[0]); i++) {
+    /* The last three branch there: not to be asked of an ARMv8-M core
+     * with the Security Extension (SYSTEM_SPACE_TARGETS, below). */
+    for (uint32_t i = 0u; i < (V8M ? 3u : sizeof(k_ret) / sizeof(k_ret[0]));
+         i++) {
         g_phase = (uint32_t)k_ret[i] & ~1u;
         g_vtab[11] = k_ret[i];
         barrier();
@@ -1362,6 +1461,21 @@ static void t_excret(void)
     SHCSR &= ~(7u << 16);
     g_hook = 0;
 }
+
+/*
+ * Where a branch in the System region may be asked to go. On a core with
+ * ARMv8-M's Security Extension, as the M33 here has, a fetch from
+ * 0xF0000000 up is Secure whatever the SAU says: from the Non-secure
+ * state these tests run in it is a SecureFault (INVEP), which says
+ * nothing of a core without the extension.
+ */
+#if V8M
+#define SYSTEM_SPACE_TARGETS 0xE0100001u, 0xE0000001u,
+#else
+#define SYSTEM_SPACE_TARGETS                                                   \
+    0xFFFFFFF9u, 0xFFFFFFF1u, 0xFFFFFFE9u, 0xFFFFFFE1u, 0xFFFFFFD9u,           \
+    0xFFFFFF01u, 0xFFFF0001u, 0xF0000001u, 0xE0100001u, 0xE0000001u,
+#endif
 
 /*
  * What pc a fetch from the System region stacks. The M7 stacked
@@ -1387,8 +1501,7 @@ static void hook_xn(uint32_t *frame, uint32_t excret, uint32_t exc)
 static void t_xn_fetch(void)
 {
     static const uint32_t k_target[] = {
-        0xFFFFFFF9u, 0xFFFFFFF1u, 0xFFFFFFE9u, 0xFFFFFFE1u, 0xFFFFFFD9u,
-        0xFFFFFF01u, 0xFFFF0001u, 0xF0000001u, 0xE0100001u, 0xE0000001u,
+        SYSTEM_SPACE_TARGETS
     };
 
     irqs_reset();
@@ -1428,8 +1541,7 @@ static void hook_xn_handler(uint32_t *frame, uint32_t excret, uint32_t exc)
 static void t_excret_mov_scan(void)
 {
     static const uint32_t k_target[] = {
-        0xFFFFFFF9u, 0xFFFFFFF1u, 0xFFFFFFE9u, 0xFFFFFFE1u, 0xFFFFFFD9u,
-        0xFFFFFF01u, 0xFFFF0001u, 0xF0000001u, 0xE0100001u, 0xE0000001u,
+        SYSTEM_SPACE_TARGETS
     };
 
     irqs_reset();
@@ -1500,6 +1612,11 @@ static void t_bus_pending(void)
     barrier();
     emit("bus-str-in-handler");
 
+#if V8M
+    /* The M33's is precise, and at priority -1 a lockup -- unless CCR
+     * has it ignored: BFHFNMIGN. */
+    CCR |= 1u << 8;
+#endif
     /* CPSIE, not MSR: MSR cannot clear FAULTMASK at priority -1. */
     __asm__ volatile("cpsid f" ::: "memory");
     sys_do_store(end, 0xA5A5A5A5u);
@@ -1508,6 +1625,8 @@ static void t_bus_pending(void)
     logv(CFSR);
     __asm__ volatile("cpsie f" ::: "memory");
     barrier();
+    CCR &= ~(1u << 8);
+    CFSR = CFSR;
     emit("bus-str-faultmask");
 
     SHCSR &= ~(1u << 17);
@@ -1685,9 +1804,8 @@ static void t_stacking(void)
     for (uint32_t i = 0u; i < sizeof(g_mpubuf); i++) {
         g_mpubuf[i] = 0u;
     }
-    mpu_region(0u, 0u, 32u, 3u, 0u, 0u);
-    mpu_region(1u, b, 10u, 3u, 1u, 0u);
-    mpu_region(2u, b + 32u, 5u, 0u, 1u, 0u);
+    mpu_background();
+    mpu_buffer(3u, 32u, 5u, 0u, 0u);
     MPU_CTRL = 1u;
     barrier();
     sys_stacking(b + 64u, 0u, 0u);
@@ -1712,9 +1830,7 @@ static void t_stacking(void)
      * Region 1 privileged read-write, unprivileged read-only: is an
      * unprivileged thread's frame pushed as unprivileged?
      */
-    MPU_RNR = 1u;
-    MPU_RASR = (MPU_RASR & ~(7u << 24)) | (2u << 24);
-    barrier();
+    mpu_buffer(2u, 32u, 5u, 0u, 0u);
     sys_stacking(b + 256u, 0u, 1u);
     stk_emit("stk-mm-unpriv");
 
@@ -1729,20 +1845,13 @@ static void t_stacking(void)
      * frame popped for an unprivileged thread read as unprivileged? If
      * not, the return lands at sys_unpriv_land, still unprivileged.
      */
-    MPU_RNR = 1u;
-    MPU_RASR = (MPU_RASR & ~(7u << 24)) | (1u << 24);
-    barrier();
+    mpu_buffer(1u, 32u, 5u, 0u, 0u);
     g_unstack_to = b + 256u;
     g_unstack_build = 1u;
     sys_stacking((uint32_t)PSTACK_TOP, 0u, 1u);
     stk_emit("unstk-mm-unpriv");
 
-    MPU_CTRL = 0u;
-    for (uint32_t i = 0u; i < 3u; i++) {
-        MPU_RNR = i;
-        MPU_RASR = 0u;
-    }
-    barrier();
+    mpu_off();
     g_ua_base = end;
     g_unstack_to = end + 0x40u;
     sys_stacking((uint32_t)PSTACK_TOP, 0u, 0u);
@@ -1883,19 +1992,11 @@ static void lazy_case(const char *name, uint32_t psp, uint32_t npriv,
 
 static void lazy_mpu(uint32_t hole, uint32_t sizelog2, uint32_t ap)
 {
-    const uint32_t b = (uint32_t)g_mpubuf;
-
     for (uint32_t i = 0u; i < sizeof(g_mpubuf); i++) {
         g_mpubuf[i] = 0u;
     }
-    mpu_region(0u, 0u, 32u, 3u, 0u, 0u);
-    mpu_region(1u, b, 10u, 3u, 1u, 0u);
-    if (hole != 0u) {
-        mpu_region(2u, b + hole, sizelog2, ap, 1u, 0u);
-    } else {
-        MPU_RNR = 2u;
-        MPU_RASR = 0u;
-    }
+    mpu_background();
+    mpu_buffer(3u, hole, sizelog2, ap, 0u);
     MPU_CTRL = 1u;
     barrier();
 }
@@ -1998,12 +2099,7 @@ static void t_lazy(void)
     lazy_case("lazy-mm-unpriv", b + 0x248u, 1u, buf + 0x200u / 4u, 17u);
 
     /* Past the end of RAM: the frame's eight words are its last 32. */
-    MPU_CTRL = 0u;
-    for (uint32_t i = 0u; i < 3u; i++) {
-        MPU_RNR = i;
-        MPU_RASR = 0u;
-    }
-    barrier();
+    mpu_off();
     g_ua_base = end;
     lazy_case("lazy-bus", end + 0x48u, 0u, sys_lazy_seen, 0u);
     /* s0-s3 the last 16 bytes of RAM, s4 onward past it. */
@@ -2097,10 +2193,19 @@ static void hook_lockup(uint32_t *frame, uint32_t excret, uint32_t exc)
         }
     }
     if (exc == 2u) {
+        const uint32_t h = FPCAR & ~31u;
+
+#if V8M
+        mpu_off();
+        MPU_MAIR0 = 0x44444444u;
+        mpu_range(0u, 0u, h - 1u, 3u, 0u);
+        mpu_range(1u, h + 32u, 0xFFFFFFFFu, 3u, 0u);
+#else
         mpu_region(0u, 0u, 32u, 3u, 0u, 0u);
-        mpu_region(1u, FPCAR & ~31u, 5u, 0u, 1u, 0u);
+        mpu_region(1u, h, 5u, 0u, 1u, 0u);
         MPU_RNR = 2u;
         MPU_RASR = 0u;
+#endif
         MPU_CTRL = 3u; /* ENABLE, HFNMIENA */
         barrier();
         puts_("LOCKUP-BEGIN\n");
