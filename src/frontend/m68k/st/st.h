@@ -11,6 +11,8 @@
  *   st_fdc.c      the DMA chip and the WD1772 floppy controller
  *   st_blit.c     the blitter
  *   st_psg.c      the YM2149's registers and the lines its port drives
+ *   st_sound.c    an STE's DMA sound, and the volumes it goes through
+ *   st_pads.c     an STE's controller ports
  *
  * Written from Atari's "Engineering Hardware Specification of the ST
  * Computer System" (7 January 1986), its STE developer notes, the
@@ -49,6 +51,7 @@ enum {
     ST_EV_IKBD, /* the keyboard has something to say       */
     ST_EV_FDC,
     ST_EV_BLIT, /* its turn at the bus: it takes time itself */
+    ST_EV_SOUND, /* a frame's last word is fetched, or some */
     ST_EV_COUNT
 };
 
@@ -262,6 +265,52 @@ typedef struct {
     int16_t out[2u * ST_AUDIO];
 } st_psg_t;
 
+typedef struct {
+    /* registers */
+    uint8_t control;
+    uint8_t mode;
+    uint32_t base; /* the next frame's; the end is past it */
+    uint32_t end;
+    uint16_t wire_data;
+    uint16_t wire_mask;
+    uint64_t wire_until; /* when its last transfer is over */
+
+    /* the frame that is being fetched */
+    uint32_t at;
+    uint32_t until;
+    bool fetching;
+    uint16_t fifo[4];
+    uint32_t first;
+    uint32_t have;
+
+    /* what is heard */
+    uint64_t next; /* when the sample after this one is, in cycles */
+    uint16_t word;
+    bool half; /* its second byte is to come, in mono */
+    int8_t out[2];
+    int64_t sum[2]; /* over the platform's sample */
+
+    /* the LMC1992 */
+    bool set_up;
+    uint8_t input;
+    uint8_t bass;
+    uint8_t treble;
+    uint8_t master;
+    uint8_t side[2];
+    int32_t bass_at;
+    int32_t treble_at;
+    int32_t low[2]; /* the two controls' filters, 256ths */
+    int32_t mid[2];
+
+    uint64_t frames;
+} st_sound_t;
+
+typedef struct {
+    bool plugged; /* option: a pad in the first port */
+    uint8_t driven; /* the lines that choose its rows, low */
+    uint8_t held[4]; /* a row's keys: four lines, fire, pause */
+} st_pads_t;
+
 /* ------------------------------------------------------------------ */
 /* The machine                                                         */
 /* ------------------------------------------------------------------ */
@@ -297,6 +346,8 @@ typedef struct {
     st_fdc_t fdc;
     st_psg_t psg;
     st_blit_t blit;
+    st_sound_t sound;
+    st_pads_t pads;
 
     uint32_t bus_errors; /* I/O addresses nothing answers at */
 } st_t;
@@ -375,6 +426,22 @@ void st_blit_reset(st_t *s);
 void st_blit_event(st_t *s);
 bool st_blit_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out);
 bool st_blit_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v);
+
+void st_sound_reset(st_t *s);
+void st_sound_event(st_t *s);
+/* Its samples up to `when`; the last of them, for `part` of the time the
+ * platform's lasts; and that one, with the YM2149's in it. */
+void st_sound_to(st_t *s, uint64_t when);
+void st_sound_last(st_t *s, uint32_t part);
+void st_sound_mix(st_t *s, int32_t ym, int32_t out[2]);
+bool st_sound_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out);
+bool st_sound_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v);
+
+void st_pads_reset(st_t *s);
+bool st_pads_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out);
+bool st_pads_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v);
+/* An evdev code, if it is one of the pad's. */
+bool st_pads_key(st_t *s, uint32_t ev, bool down);
 
 void st_psg_reset(st_t *s);
 /* The sound up to now, for before it changes; and at a frame's end, given

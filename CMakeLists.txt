@@ -1115,7 +1115,9 @@ if(EMU_GUEST_ARCH_M68K)
             src/frontend/m68k/st/st_fdc.c
             src/frontend/m68k/st/st_ikbd.c
             src/frontend/m68k/st/st_machine.c
+            src/frontend/m68k/st/st_pads.c
             src/frontend/m68k/st/st_psg.c
+            src/frontend/m68k/st/st_sound.c
             src/frontend/m68k/st/st_video.c
         )
     endif()

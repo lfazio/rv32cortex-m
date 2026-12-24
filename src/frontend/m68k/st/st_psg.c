@@ -139,22 +139,31 @@ void st_psg_run(st_t *s)
         const uint32_t level = tick(p);
         uint32_t left = TICK * hz; /* of the tick, a sample being ST_HZ */
 
+        if (s->ste) {
+            st_sound_to(s, p->at);
+        }
         while (left != 0u) {
             const uint32_t room = ST_HZ - p->phase;
             const uint32_t part = (left < room) ? left : room;
 
             p->sum += (uint64_t)level * part;
+            if (s->ste) {
+                st_sound_last(s, part);
+            }
             p->phase += part;
             left -= part;
             if (p->phase == ST_HZ) {
                 const int32_t v = (int32_t)(p->sum / ST_HZ);
-                int32_t out;
+                int32_t out[2];
 
                 /* The board's capacitor: a level held is silence. */
                 p->level += (v * 256 - p->level) / 1024;
-                out = v - p->level / 256;
-                p->out[2u * p->have] = (int16_t)out;
-                p->out[2u * p->have + 1u] = (int16_t)out;
+                out[0] = out[1] = v - p->level / 256;
+                if (s->ste) {
+                    st_sound_mix(s, out[0], out);
+                }
+                p->out[2u * p->have] = (int16_t)out[0];
+                p->out[2u * p->have + 1u] = (int16_t)out[1];
                 p->phase = 0u;
                 p->sum = 0u;
                 if (++p->have == ST_AUDIO) {

@@ -623,7 +623,8 @@ Each has cost more than one session, and every one recurred.
   Zacas "unfinished" were all false, and G4MH's "cannot happen for a
   halfword-aligned pc" let a 32-bit instruction at `...E` run from a
   refused area, FPSR's FS "set out of reset" was 0 and its windows
-  "routed" were plain storage. A constant chosen to avoid another
+  "routed" were plain storage; the LMC1992's tone controls "near their full
+  12 dB" gave 7 on the way down (`test_sound_tones`). A constant chosen to avoid another
   (FETRAP at `90H`, dodging an MDP that was itself wrong) is a reason to
   check the other.
 - **Prose telling a maintainer to change a constant is a constant that
@@ -1191,6 +1192,11 @@ sixteen defects the first time anything fuzzed them.
   stopped at the one it was given (`st_video.c`). And a wire two devices
   share is whose the last command said: the joystick's trigger is the
   mouse's right button until the mouse is turned off (`trigger`).
+- **The ROM written for a machine is a document of it**: TOS 2.06 waits for
+  the Microwire's data to be 0 where an article has it come back, writes
+  `FF860E` on any STE with no guard, and finds the RAM by where an STE
+  repeats it (`aliased`). And a wrong model can be what makes a ROM work:
+  TOS 1.04 found an STE's 1 MB for as long as it had an ST's controller.
 
 ### The contract and its callers
 

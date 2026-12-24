@@ -20,6 +20,7 @@ from disk import Disk  # noqa: E402
 
 BEGIN, END = "ATARI-ST-AUTOTEST\n", "ATARI-ST-AUTOTEST-END\n"
 CHECKS = 16
+ON_STE = 4  # more, of its sound
 
 
 def stream(x, n):
@@ -37,6 +38,7 @@ def main():
     if len(sys.argv) < 4:
         sys.exit(__doc__)
     runner, rom, program, *options = sys.argv[1:]
+    checks = CHECKS + (ON_STE if "model=ste" in options else 0)
     if not Path(rom).exists():
         print(f"boot-emutos: no {rom}: scripts/fetch-emutos.sh gets it")
         sys.exit(77)
@@ -66,8 +68,8 @@ def main():
     else:
         lines = text[text.index(BEGIN):text.index(END)].splitlines()
         ok = sum(line.startswith("  ok ") for line in lines)
-        if ok != CHECKS or any("FAIL" in line for line in lines):
-            bad.append(f"{ok} checks passed of {CHECKS}")
+        if ok != checks or any("FAIL" in line for line in lines):
+            bad.append(f"{ok} checks passed of {checks}")
     if "capped=1" in report:
         bad.append("the run was stopped by its cap")
 
@@ -78,7 +80,7 @@ def main():
         bad.append(f"the disk afterwards: {e!r}")
     if bad:
         sys.exit("boot-emutos: " + "; ".join(bad))
-    print(f"boot-emutos: {CHECKS} checks, and the file on the disk")
+    print(f"boot-emutos: {checks} checks, and the file on the disk")
 
 
 if __name__ == "__main__":

@@ -1156,6 +1156,10 @@ bool st_fdc_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out)
     case 0x0Cu:
         *out = 0xFFu;
         break;
+    case 0x0Eu: /* below */
+    case 0x0Fu:
+        *out = 0xFFu;
+        return s->ste;
     default:
         return false;
     }
@@ -1189,6 +1193,11 @@ bool st_fdc_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v)
     case 0x0Au:
     case 0x0Cu:
         break;
+    case 0x0Eu:
+    case 0x0Fu:
+        /* A Mega STE's density. An STE has none and is written to all the
+         * same: TOS 2.06 does at each drive command, with no guard. */
+        return s->ste;
     default:
         return false;
     }

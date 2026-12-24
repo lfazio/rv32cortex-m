@@ -2,7 +2,7 @@
 
 A frontend of its own, `atari-st`, on the [68000](m68k.md): the machine of
 1985 with its chips, a blitter if it is asked for, and an STE's palette,
-scrolling and wider video address. It boots EmuTOS and Atari's own TOS to
+scrolling, sampled sound and controller ports. It boots EmuTOS and Atari's own TOS to
 their desktops, runs programs from disks, and plays the games below. What
 is missing is in [TODO.md](../TODO.md#m68k).
 
@@ -14,9 +14,13 @@ window and the sound want `-DEMU_SDL=ON` (SDL3).
 Atari's TOS is not free to pass on, so the ROM is EmuTOS 1.4, which
 `scripts/fetch-emutos.sh` fetches into `build/emutos`. A TOS of 192 or
 256 KB from a machine you own is given the same way: where it goes is read
-from its reset vector. TOS 1.02 and 1.04 reach their desktops on an ST and
-an STE, and 2.06 on an ST; with no disk in the drive they first wait
-some forty seconds for one. An image that is not 196,608 or 262,144 bytes is
+from its reset vector. TOS 1.02, 1.04 and 2.06 reach their desktops on an
+ST, and 2.06 on an STE; with no disk in the drive they first wait some forty
+seconds for one. **1.02 and 1.04 on an STE want `--ram 4194304`**: an STE's
+memory answers their test of it as 4 MB whatever there is, and Atari sold
+it with TOS 1.06 and later. With less their screen is where there is no
+memory, and black; the report at the end then says what the RAM was "taken
+for". An image that is not 196,608 or 262,144 bytes is
 not a ROM's: some are a loader with a TOS to put in RAM.
 
 **Games want the 192 KB ROM**, `emutos-192k-1.4/etos192us.img` (or `fr`,
@@ -43,7 +47,7 @@ build/play/emu-host --frontend atari-st --ram 1048576 \
 | `--floppy DIR` | every `.ST` and `.STX` in a directory, in the order of their names as a person counts ("Disk 2" before "Disk 10"); the first is in the drive. The list is printed as it starts |
 | `--floppy-b FILE` | drive B's |
 | `--floppy-ro` | no disk is written |
-| `--machine LIST` | `model=st` or `ste`, `monitor=colour` or `mono`, `blitter` for an ST with one (an STE always has it), `joystick` |
+| `--machine LIST` | `model=st` or `ste`, `monitor=colour` or `mono`, `blitter` for an ST with one (an STE always has it), `joystick`, and `pad`, a controller in an STE's first port |
 | `--jit` | [the 68000's translator](m68k.md#the-translator): the same machine to the clock period, for half the host's work |
 | `--warp` | as fast as it goes, without the window's keys or its sound |
 | `--keys LIST`, `--fb-dump`, `--audio-dump FILE.wav` | for a run with nobody at it: what is typed and when, the last picture, the sound |
@@ -62,6 +66,7 @@ In the window:
 | the close button; Ctrl-C in the terminal | the end. A disk is written as the machine writes it, so nothing is lost but what the program had not saved |
 | arrows, right Ctrl or right Alt | with `--machine joystick`, the stick in port 1 and its trigger; the arrows are keys without it |
 | a gamepad | the same stick, with or without the option |
+| the arrows, right Ctrl, right Alt; a gamepad | with `--machine model=ste,pad`, the controller's cross and its A and B; a gamepad has C, option and pause too. It has no keypad here |
 
 Keys are taken by where they are, as an ST has them, so the ROM's country
 decides what they type.
@@ -99,12 +104,25 @@ decides what they type.
   Options menu; the report counts the words.
 - **RS-232** is the console: what a program prints on `AUX:` appears there.
 
-On an STE also: 4,096 colours, the video address's low byte, lines longer
-than the screen, fine scrolling.
+On an STE also:
 
-**Not there**: the STE's DMA sound and its extra joystick ports, `.MSA`
-images, a colour changed inside a line, the left, right and upper borders,
-and wait states inside an instruction.
+- 4,096 colours, the video address's low byte, lines longer than the
+  screen, fine scrolling.
+- **DMA sound**: 8 bits at 6,258 to 50,066 Hz, stereo or mono, fetched a
+  word at a time into a FIFO of four. A frame ends when its last word is
+  fetched, four words before it is heard; timer A counts that and the
+  MFP's input 7 shows it, to the period. A program may write over what has
+  been played. How loud it is against the YM2149 is a guess: no document
+  read here gives it.
+- **The LMC1992 behind it**, told over the Microwire: 80 dB of volume, 40 of
+  balance, 12 up and down of bass and treble, all at 2 dB a step, and the
+  YM2149 mixed in or not. RESET does not reach it. It starts as a ROM leaves
+  it, not at the silence of its own power-up.
+- **The controller ports** at `FF9200`: one pad, in the first, without its
+  keypad; the paddles' and the light pen's registers read as nothing.
+
+**Not there**: `.MSA` images, a colour changed inside a line, the left, right
+and upper borders, and wait states inside an instruction.
 
 ## Games
 
@@ -115,7 +133,8 @@ and wait states inside an instruction.
 
 With the 192 KB ROM, and less far: *Ishar* (its credits, then disk B asked
 for), *Ishar II* (credits), *Ishar III* (disk B asked for, once Escape has
-skipped an intro whose picture is noise: [TODO](../TODO.md#m68k)), *The
+skipped an intro whose picture is noise; the copy tried says itself, in its
+first screen, that it is three quarters of the game), *The
 Secret of Monkey Island* (its language's "press Enter"), *International
 Karate +* (its menu and its demonstration), *Ikari Warriors* (its
 demonstration) and *Indiana Jones and the Fate of Atlantis: The Action
@@ -157,6 +176,15 @@ Two things games showed that no test had asked:
   session at the desktop of TOS 1.02 and of 1.04 (a window opened to the
   whole screen, icons, menus) ends in the same picture with it and without,
   90,664 and 133,644 words blitted, on both backends.
+- The DMA sound by the sample: 400 random frames at every rate, in stereo and
+  mono, with the counter, the control bit and input 7 looked at on the way
+  and every sample heard compared with the byte it came from; the LMC1992 by
+  its data sheet, each step of each volume, and the tone controls within a
+  decibel at its 100 Hz and 10 kHz. Of 55 mutants of these, the ports and
+  the memory, two are not noticed, and change nothing. And by Atari's code:
+  TOS 2.06 finds an STE's memory, at five sizes, sets the LMC1992 up and
+  waits for the Microwire as it does on one. No game that plays a sampled
+  sound has been run here.
 - `scripts/mutate-file.py` on the two largest chips. Of 245 mutants of the
   sound, 47 survive, 32 of them one unit in the table of levels; of 962 of
   the disk controller, 108, read as lines that change nothing or a time by
@@ -165,7 +193,8 @@ Two things games showed that no test had asked:
 - `tests/guest/atarist/`: a program in the AUTO folder of a disk made
   here, started by EmuTOS on an ST with each size of ROM and on an STE. It
   reads and writes files, formats a track, times the video against the
-  timers and asks the keyboard; the file it leaves is then read from the
+  timers and asks the keyboard, and on an STE plays a sound of 50 ms twenty
+  times against the system's clock; the file it leaves is then read from the
   disk image (ctest `atari-st-emutos-*`, skipped without the ROM).
 - **No ST has been asked, nor another emulator.** The processor has been
   held to a model of its microcode ([m68k.md](m68k.md#what-holds-it)); the

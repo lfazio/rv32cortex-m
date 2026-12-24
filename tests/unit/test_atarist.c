@@ -360,6 +360,35 @@ static void test_low_code(void)
     CHECK_EQ(emu_bus_fetch16_slow(&g_bus, 0xFF8800u, &w), EMU_FAULT_FETCH);
 }
 
+static char g_report[2048];
+
+static void reported(void *ctx, const char *text)
+{
+    CHECK(ctx == g_report);
+    CHECK(strlen(g_report) + strlen(text) < sizeof(g_report));
+    strncat(g_report, text, sizeof(g_report) - strlen(g_report) - 1u);
+}
+
+/* What the machine says at its end, which is all there is to go by when a
+ * ROM has put its screen where there is no memory. */
+static void test_report(void)
+{
+    fresh("model=ste");
+    wb(0xFF8001u, 0x0Au);
+    g_report[0] = '\0';
+    atari_st_frontend.report(reported, g_report);
+    CHECK(strstr(g_report, "-- atari ste --\n  ram 1024 KB, taken for 2048 + "
+                           "2048, frames 0,") != NULL);
+    wb(0xFF8001u, 0x04u);
+    g_report[0] = '\0';
+    atari_st_frontend.report(reported, g_report);
+    CHECK(strstr(g_report, " KB, taken for 512 + 128, frames 0,") != NULL);
+    wb(0xFF8001u, 0x05u);
+    g_report[0] = '\0';
+    atari_st_frontend.report(reported, g_report);
+    CHECK(strstr(g_report, "  ram 1024 KB, frames 0,") != NULL);
+}
+
 /*
  * How a ROM finds out what memory it has: two banks of 2 MB, says it, and
  * looks for where a word written comes back. 128 KB chips do not have the
@@ -414,6 +443,32 @@ static void test_sizing(void)
         CHECK_EQ(g_ram[0x1000u], 0x33u);
     }
 
+    /* An STE's says it otherwise: a bank is there again at each multiple of
+     * its size and nowhere else. TOS 2.06 tries 256 KB on, then 512. */
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        CHECK(switch_on(k[i].ram, ROM, "model=ste"));
+        wb(0xFF8001u, 0x0Au);
+        for (uint32_t b = 0u; b < 2u; b++) {
+            const uint32_t base = b * 0x200000u + 0x1000u;
+            const uint32_t size = 0x8000u << (2u * s->bank[b]);
+
+            if (s->bank[b] == 0u) {
+                CHECK_EQ(rd(base, 2u), 0xFFFFu);
+                continue;
+            }
+            wr(base, 2u, 0xA5C3u);
+            for (uint32_t step = 2u; step < 0x200000u - 0x1000u; step <<= 1) {
+                CHECK_EQ(rd(base + step, 2u), (step >= size) ? 0xA5C3u : 0u);
+            }
+        }
+        CHECK_EQ(g_ram[0x1000u], 0xA5u);
+        CHECK_EQ(g_ram[0x1001u], 0xC3u);
+        wb(0xFF8001u, (uint32_t)(((s->bank[0] - 1u) << 2) |
+                                 (s->bank[1] != 0u ? s->bank[1] - 1u : 0u)));
+        CHECK_EQ(rd(0x1000u, 2u), 0xA5C3u);
+        CHECK(!s->aliased);
+    }
+
     /* Every address of the bank reaches a byte of it, and none twice:
      * smaller chips told to be larger, and larger told to be smaller. */
     CHECK(switch_on(0x80000u, ROM, NULL));
@@ -447,6 +502,11 @@ static void test_io_map(void)
                  EMU_FAULT_STORE);
     }
     CHECK_EQ(s->bus_errors, 24u); /* the last three are not the page's */
+    fresh("model=ste"); /* where it is written to, and there is no register */
+    wr(0xFF860Eu, 2u, 0x0003u);
+    CHECK_EQ(load(0xFF860Eu, 2u, &v), EMU_FAULT_NONE);
+    CHECK_EQ(load(0xFF8610u, 2u, &v), EMU_FAULT_LOAD);
+    fresh(NULL);
     /* All a chip's address lines reach answers, a register there or not. */
     for (uint32_t a = 0xFF8240u; a < 0xFF8280u; a += 2u) {
         CHECK_EQ(load(a, 2u, &v), EMU_FAULT_NONE);
@@ -4388,6 +4448,748 @@ static void test_blit_stopped(void)
     CHECK_EQ(g_ram[0x60190u], 0u);
 }
 
+/* ------------------------------------------------------------------ */
+/* An STE's sound                                                      */
+/* ------------------------------------------------------------------ */
+
+#define SND 0xFF8900u
+#define TUNE 0x20000u
+
+/* 127 of 128, times 96, at 2 dB a step: from a calculator. */
+static const int32_t k_master[41] = {
+    1,    2,    2,    2,    3,    4,    5,    6,    8,    10,   12,
+    15,   19,   24,   31,   39,   49,   61,   77,   97,   122,  153,
+    193,  243,  306,  386,  485,  611,  769,  968,  1219, 1535, 1932,
+    2433, 3062, 3855, 4854, 6110, 7693, 9684, 12192};
+static const int32_t k_side[21] = {122,  153,  193,  243,  306,  386,  485,
+                                   611,  769,  968,  1219, 1535, 1932, 2433,
+                                   3062, 3855, 4854, 6110, 7693, 9684, 12192};
+
+static int16_t g_pair[2][96000];
+
+static void audio_both(void *ctx, const int16_t *pairs, uint32_t n)
+{
+    CHECK(ctx == &g_npcm);
+    for (uint32_t i = 0u; i < n && g_npcm < 96000u; i++, g_npcm++) {
+        g_pair[0][g_npcm] = pairs[2u * i];
+        g_pair[1][g_npcm] = pairs[2u * i + 1u];
+    }
+}
+
+/* Heard at 192 kHz: a sample of the chip's fastest is four of those. */
+static void ste_sound(const char *options)
+{
+    g_io.audio = audio_both;
+    g_io.audio_ctx = &g_npcm;
+    g_io.audio_hz = 192000u;
+    with_memory(options);
+    g_npcm = 0u;
+}
+
+static void frame_at(uint32_t base, uint32_t end)
+{
+    for (uint32_t i = 0u; i < 3u; i++) {
+        wb(SND + 3u + 2u * i, base >> (16u - 8u * i));
+        wb(SND + 0xFu + 2u * i, end >> (16u - 8u * i));
+    }
+}
+
+static uint32_t counter(void)
+{
+    return (rb(SND + 9u) << 16) | (rb(SND + 0xBu) << 8) | rb(SND + 0xDu);
+}
+
+/* Sent, and waited for as TOS 2.06 does. */
+static void microwire(uint32_t function, uint32_t data)
+{
+    wr(SND + 0x24u, 2u, 0x07FFu);
+    wr(SND + 0x22u, 2u, 0x0400u | (function << 6) | data);
+    later(128u);
+    CHECK_EQ(rd(SND + 0x22u, 2u), 0u);
+}
+
+static void test_sound_registers(void)
+{
+    /* what each byte of the odd ones keeps of FF; the counter none */
+    static const uint8_t k[20] = {0x03u, 0x3Fu, 0xFFu, 0xFEu, 0x3Fu, 0xFFu,
+                                  0xFEu, 0x3Fu, 0xFFu, 0xFEu, 0u};
+    uint32_t v;
+
+    fresh("model=ste");
+    CHECK_EQ(load(SND + 0x40u, 2u, &v), EMU_FAULT_LOAD);
+    CHECK_EQ(emu_bus_write_slow(&g_bus, SND + 0x40u, 2u, 0u), EMU_FAULT_STORE);
+    for (uint32_t i = 0u; i < 0x40u; i += 2u) {
+        CHECK_EQ(rd(SND + i, 2u), 0u);
+    }
+    for (uint32_t i = 1u; i < 10u; i++) { /* not the control, yet */
+        wb(SND + 2u * i + 1u, 0xFFu);
+        wb(SND + 2u * i, 0x00u); /* there is no high half */
+    }
+    for (uint32_t i = 1u; i < 10u; i++) {
+        CHECK_EQ(rd(SND + 2u * i, 2u), k[i]);
+        CHECK_EQ(rb(SND + 2u * i + 1u), k[i]);
+        CHECK_EQ(rb(SND + 2u * i), 0u);
+    }
+    wr(SND + 0x20u, 2u, 0xFFFFu);
+    CHECK_EQ(rd(SND + 0x20u, 2u), 0x83u);
+    /* the counter is where the next frame starts, while there is none */
+    frame_at(0x123456u, 0x3ABCDEu);
+    CHECK_EQ(counter(), 0x123456u);
+    wb(SND + 0xDu, 0x00u);
+    CHECK_EQ(counter(), 0x123456u);
+    CHECK_EQ(rd(SND + 0xEu, 2u), 0x3Au);
+    CHECK_EQ(rd(SND + 0x10u, 2u), 0xBCu);
+    CHECK_EQ(rd(SND + 0x12u, 2u), 0xDEu);
+    wr(SND, 2u, 0xFFFFu);
+    CHECK_EQ(rd(SND, 2u), 3u);
+    c->reset_out(c->reset_ctx);
+    for (uint32_t i = 0u; i < 0x40u; i += 2u) {
+        CHECK_EQ(rd(SND + i, 2u), 0u);
+    }
+}
+
+/*
+ * A frame played once, at each rate, in stereo and mono. By `t` after it is
+ * started as many words have been fetched as have been taken to be played,
+ * one at the start and one each time its samples have lasted, and four
+ * more; the wire falls with the last, and the sound ends with its samples.
+ */
+static void test_sound_frames(void)
+{
+    ste_sound("model=ste");
+    g_random = 0x51D0A3u;
+    for (uint32_t n = 0u; n < 400u; n++) {
+        const uint32_t rate = n & 3u;
+        const bool mono = (n & 4u) != 0u;
+        const uint32_t lasts = 1280u >> rate; /* cycles a sample */
+        const uint32_t word = lasts * (mono ? 2u : 1u);
+        const uint32_t words = 1u + below((n < 40u) ? 8u : 200u);
+        const uint32_t samples = words * (mono ? 2u : 1u);
+        const uint32_t base = TUNE + 2u * below(0x1000u);
+        const uint32_t end = base + 2u * words;
+        uint32_t checked = 0u;
+        uint32_t wrong = 0u;
+        double begun;
+        uint64_t from;
+
+        for (uint32_t i = 0u; i < 2u * words + 16u; i++) {
+            g_ram[base + i] = (uint8_t)below(256u);
+        }
+        wb(SND + 0x21u, rate | (mono ? 0x80u : 0u));
+        frame_at(base, end);
+        CHECK_EQ(rb(0xFFFA01u) & 0x80u, 0x80u);
+        st_psg_run(s);
+        st_psg_flush(s);
+        g_npcm = 0u;
+        from = c->cycles;
+        /* the sample being made was begun a little before */
+        begun = (double)s->psg.at - (double)from - s->psg.phase / 192000.0;
+        wb(SND + 1u, 1u);
+        while (c->cycles - from < (uint64_t)word * words + 500u) {
+            const uint64_t t = c->cycles - from;
+            const uint64_t had = t / word + 5u;
+            const bool on = had < words;
+
+            if (below(4u) != 0u) { /* and at times nobody looks */
+                CHECK_EQ(counter(), on ? base + 2u * (uint32_t)had : base);
+                CHECK_EQ(rb(SND + 1u), on ? 1u : 0u);
+                CHECK_EQ(rb(0xFFFA01u) & 0x80u, on ? 0u : 0x80u);
+            }
+            later(4u * (1u + below(word / 2u)));
+        }
+        st_psg_run(s);
+        st_psg_flush(s);
+
+        /* What was heard, but for where one sample turns into the next, up to
+         * 32 cycles late, the YM2149's step, or as early for who looks. */
+        for (uint32_t i = 0u; i < g_npcm; i++) {
+            const double t = begun + i * ((double)ST_HZ / 192000.0);
+            const uint32_t is = (t < 0.0) ? 0u : (uint32_t)(t / lasts);
+            const double into = t - (double)is * lasts;
+
+            if (into < 32.0 || into > (double)lasts - 74.0) {
+                continue;
+            }
+            for (uint32_t side = 0u; side < 2u; side++) {
+                const int8_t v = (is >= samples) ? 0
+                                 : mono ? (int8_t)g_ram[base + is]
+                                        : (int8_t)g_ram[base + 2u * is + side];
+
+                wrong += g_pair[side][i] != 96 * v;
+            }
+            checked++;
+        }
+        CHECK_EQ(wrong, 0u);
+        CHECK(checked >= samples);
+        if (wrong != 0u) {
+            printf("  frame %u: rate %u%s, %u words: %u wrong of %u\n", n, rate,
+                   mono ? " mono" : "", words, wrong, 2u * checked);
+            return;
+        }
+    }
+}
+
+/* One after another without a gap, the addresses being for the next, and
+ * timer A counting them: TOS's and Atari's way to follow a sound. */
+static void test_sound_repeats(void)
+{
+    const uint32_t second = TUNE + 0x1000u;
+
+    for (uint32_t mono = 0u; mono < 2u; mono++) {
+        const uint32_t idle = (mono == 0u) ? 0x80u : 0u;
+        uint64_t from;
+
+        with_memory((mono == 0u) ? "model=ste" : "model=ste,monitor=mono");
+        wb(0xFFFA03u, idle); /* the edge there is when a frame ends */
+        wb(0xFFFA07u, 0xA0u); /* timer A's interrupt, and input 7's */
+        wb(0xFFFA13u, 0xA0u);
+        wb(0xFFFA17u, 0x48u);
+        wb(0xFFFA1Fu, 3u);
+        wb(0xFFFA19u, 8u); /* counts the falls of its input */
+        CHECK_EQ(rb(0xFFFA01u) & 0x80u, idle);
+        wb(SND + 0x21u, 3u);
+        frame_at(TUNE, TUNE + 200u); /* 100 words of 160 cycles */
+        from = c->cycles;
+        wb(SND + 1u, 3u);
+        CHECK_EQ(rb(0xFFFA01u) & 0x80u, idle ^ 0x80u);
+        frame_at(second, second + 100u); /* and then 50, over and over */
+        CHECK_EQ(rb(0xFFFA0Bu) & 0xA0u, 0u);
+        at(from + 95u * 160u - 1u);
+        CHECK_EQ(counter(), TUNE + 198u);
+        CHECK_EQ(rb(0xFFFA1Fu), 3u);
+        CHECK_EQ(rb(0xFFFA0Bu) & 0x80u, 0u);
+        at(from + 95u * 160u);
+        CHECK_EQ(rb(0xFFFA0Bu) & 0x80u, 0x80u);
+        wb(0xFFFA0Bu, 0x7Fu);
+        CHECK_EQ(counter(), second);
+        CHECK_EQ(rb(0xFFFA1Fu), 2u);
+        CHECK_EQ(rb(SND + 1u), 3u);
+        CHECK_EQ(rb(0xFFFA01u) & 0x80u, idle ^ 0x80u); /* and is up again */
+        at(from + 96u * 160u);
+        CHECK_EQ(counter(), second + 2u);
+        at(from + 145u * 160u - 1u);
+        CHECK_EQ(rb(0xFFFA1Fu), 2u);
+        CHECK_EQ(rb(0xFFFA0Bu) & 0xA0u, 0u);
+        at(from + 145u * 160u);
+        CHECK_EQ(rb(0xFFFA1Fu), 1u);
+        CHECK_EQ(vector_taken(5u), 0x4Fu);
+        CHECK_EQ(s->sound.frames, 2u);
+        at(from + 195u * 160u);
+        CHECK_EQ(rb(0xFFFA1Fu), 3u); /* and from the start */
+        CHECK_EQ(rb(0xFFFA0Bu) & 0x20u, 0x20u);
+        /* Told to stop repeating, it plays this one to its end. */
+        at(from + 200u * 160u);
+        wb(SND + 1u, 1u);
+        CHECK_EQ(counter(), second + 10u);
+        at(from + 245u * 160u - 1u);
+        CHECK_EQ(rb(SND + 1u), 1u);
+        at(from + 245u * 160u);
+        CHECK_EQ(rb(SND + 1u), 0u);
+        CHECK_EQ(rb(0xFFFA01u) & 0x80u, idle);
+        CHECK_EQ(s->sound.frames, 4u);
+        later(ST_MS(10u));
+        CHECK_EQ(s->sound.frames, 4u);
+    }
+}
+
+/* The loudest there is of one side, a while from now. */
+static int32_t loudest(uint32_t side)
+{
+    int32_t most = 0;
+
+    later(ST_MS(40u)); /* for the filters */
+    st_psg_run(s);
+    st_psg_flush(s);
+    g_npcm = 0u;
+    later(ST_MS(2u));
+    st_psg_run(s);
+    st_psg_flush(s);
+    for (uint32_t i = 0u; i < g_npcm; i++) {
+        const int32_t v = g_pair[side][i];
+
+        most = (v > most) ? v : (-v > most) ? -v : most;
+    }
+    return most;
+}
+
+static bool near(int32_t got, int32_t want, int32_t by)
+{
+    if (got < want - by || got > want + by) {
+        printf("  got %d want %d\n", got, want);
+        return false;
+    }
+    return true;
+}
+
+/* The same 100 words, `left` and `right` in each, every other one negated
+ * if `alternate`: 25 kHz, which is all treble. */
+static void hum(int8_t left, int8_t right, bool alternate)
+{
+    for (uint32_t i = 0u; i < 100u; i++) {
+        const int32_t sign = (alternate && (i & 1u) != 0u) ? -1 : 1;
+
+        g_ram[TUNE + 2u * i] = (uint8_t)(sign * left);
+        g_ram[TUNE + 2u * i + 1u] = (uint8_t)(sign * right);
+    }
+    wb(SND + 1u, 0u);
+    wb(SND + 0x21u, 3u);
+    frame_at(TUNE, TUNE + 200u);
+    wb(SND + 1u, 3u);
+}
+
+/* A sine of `length` samples, over and over at a rate. */
+static void whistle(uint32_t rate, uint32_t length, double cosine, double sine)
+{
+    double x = 60.0;
+    double y = 0.0;
+
+    for (uint32_t i = 0u; i < length; i++) {
+        const double was = x;
+        const int32_t v = (int32_t)(x + 128.5) - 128;
+
+        g_ram[TUNE + 2u * i] = (uint8_t)v;
+        g_ram[TUNE + 2u * i + 1u] = (uint8_t)-v;
+        x = x * cosine - y * sine;
+        y = was * sine + y * cosine;
+    }
+    wb(SND + 1u, 0u);
+    wb(SND + 0x21u, rate);
+    frame_at(TUNE, TUNE + 2u * length);
+    wb(SND + 1u, 3u);
+}
+
+/* The power of a side over 40 ms, once the filters have settled. */
+static double power(uint32_t side)
+{
+    double sum = 0.0;
+
+    later(ST_MS(20u));
+    st_psg_run(s);
+    st_psg_flush(s);
+    g_npcm = 0u;
+    later(ST_MS(40u));
+    st_psg_run(s);
+    st_psg_flush(s);
+    CHECK(g_npcm > 7600u && g_npcm < 7720u);
+    for (uint32_t i = 0u; i < g_npcm; i++) {
+        sum += (double)g_pair[side][i] * g_pair[side][i];
+    }
+    return sum;
+}
+
+/* Within a decibel, of a power. */
+static bool about(double got, double want)
+{
+    if (got < want * 0.7943 || got > want * 1.2589) {
+        printf("  %g times what it should be\n", got / want);
+        return false;
+    }
+    return true;
+}
+
+/* The data sheet gives the tone controls at 100 Hz and at 10 kHz: 2 dB a
+ * step, 12 up and 12 down. Each leaves the other's end alone. */
+static void test_sound_tones(void)
+{
+    /* 10^(n/5): from a calculator */
+    static const double k[13] = {0.063096, 0.1,  0.158489, 0.251189, 0.398107,
+                                 0.630957, 1.0,  1.584893, 2.511886, 3.981072,
+                                 6.309573, 10.0, 15.848932};
+
+    ste_sound("model=ste");
+    for (uint32_t high = 0u; high < 2u; high++) {
+        double flat;
+
+        if (high == 0u) { /* two waves in 125 samples of 6258 Hz */
+            whistle(0u, 125u, 0.994951, 0.100362);
+        } else { /* and twenty in a hundred of 50066 */
+            whistle(3u, 100u, 0.309017, 0.951057);
+        }
+        flat = power(0u);
+        for (uint32_t i = 0u; i < 16u; i++) {
+            const double want = flat * k[(i < 12u) ? i : 12u];
+
+            microwire(1u + high, i);
+            CHECK(about(power(0u), want));
+            CHECK(about(power(1u), want));
+        }
+        microwire(1u + high, 6u);
+        for (uint32_t i = 0u; i < 16u; i += 5u) {
+            microwire(2u - high, i);
+            CHECK(about(power(0u), flat));
+        }
+        microwire(2u - high, 6u);
+    }
+}
+
+/* The LMC1992: its data sheet's decibels, and what each control is for. */
+static void test_sound_volumes(void)
+{
+    ste_sound("model=ste");
+    hum(127, -127, false);
+    CHECK_EQ(loudest(0u), 127u * 96u); /* as a ROM would leave it */
+    CHECK_EQ(g_pair[0][0], 127u * 96u);
+    CHECK_EQ(g_pair[1][0], -127 * 96);
+    for (uint32_t i = 0u; i < 64u; i += (i < 38u) ? 3u : 1u) {
+        microwire(3u, i);
+        CHECK(near(loudest(0u), k_master[(i < 40u) ? i : 40u], 2));
+        CHECK(near(loudest(1u), k_master[(i < 40u) ? i : 40u], 2));
+    }
+    for (uint32_t i = 0u; i < 32u; i++) {
+        microwire(5u, i);
+        microwire(4u, 31u - i);
+        CHECK(near(loudest(0u), k_side[(i < 20u) ? i : 20u], 2));
+        CHECK(near(loudest(1u), k_side[(31u - i < 20u) ? 31u - i : 20u], 2));
+    }
+
+    /* Louder than there is: it stays at the end, and does not go round. */
+    ste_sound("model=ste");
+    hum(127, -128, false);
+    microwire(1u, 12u);
+    CHECK_EQ(loudest(0u), 32767u);
+    CHECK_EQ(g_pair[0][10], 32767);
+    CHECK_EQ(g_pair[1][10], -32768);
+
+    /* RESET stops the sound; the volumes have no such wire. Power has. */
+    microwire(1u, 6u);
+    microwire(3u, 30u);
+    c->reset_out(c->reset_ctx);
+    CHECK_EQ(rb(0xFFFA01u) & 0x80u, 0x80u);
+    CHECK_EQ(loudest(0u), 0u);
+    CHECK_EQ(rb(SND + 1u), 0u);
+    hum(127, -127, false);
+    CHECK(near(loudest(0u), k_master[30], 2));
+    ste_sound("model=ste");
+    hum(127, -127, false);
+    CHECK_EQ(loudest(0u), 127u * 96u);
+}
+
+/* The wire: what goes out, to whom, and what the registers read as. */
+static void test_microwire(void)
+{
+    static const struct {
+        uint16_t mask;
+        uint16_t data;
+        uint8_t master;
+    } k[] = {
+        {0x07FFu, 0x04C0u | 21u, 21u}, /* Atari's own example is 20 */
+        {0x07FFu, 0x0CC0u | 22u,
+         22u}, /* what the mask leaves out is not sent */
+        {0x0FFEu, 0x09D1u, 40u}, /* TOS 2.06's: one place up, and a last one */
+        {0x07FFu, 0x00C0u | 11u, 40u}, /* another device's address, each */
+        {0x07FFu, 0x02C0u | 11u, 40u},
+        {0x07FFu, 0x06C0u | 11u, 40u},
+        {0xFFFFu, 0x80C0u | 12u, 12u}, /* bits between are nobody's */
+        {0xFFFFu, 0xBEC0u | 13u, 13u},
+        {0xFFFFu, 0x04C0u | 14u, 13u}, /* and the address comes first */
+        {0xF0FFu, 0x90C0u | 15u, 13u}, /* 12 is the function's top bit here */
+        {0xF0FFu, 0x80C0u | 15u, 15u},
+        {0xC1FFu, 0x80C0u | 16u, 16u},
+        {0x03FFu, 0x02C0u | 17u, 16u}, /* a bit short: all of it, or none */
+        {0x0000u, 0x04C0u | 18u, 16u},
+    };
+
+    fresh("model=ste");
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        wr(SND + 0x24u, 2u, k[i].mask);
+        CHECK_EQ(rd(SND + 0x24u, 2u), k[i].mask);
+        wr(SND + 0x22u, 2u, k[i].data);
+        for (uint32_t t = 0u; t < 20u; t++) {
+            const uint32_t m = k[i].mask;
+            const uint32_t n = (t < 16u) ? t : 16u;
+            const uint32_t d = ((uint32_t)k[i].data << n) & 0xFFFFu;
+
+            CHECK_EQ(rd(SND + 0x24u, 2u),
+                     ((m << n) | (m >> (16u - n))) & 0xFFFFu);
+            CHECK_EQ(rd(SND + 0x22u, 2u), d);
+            CHECK_EQ(rb(SND + 0x22u), d >> 8);
+            CHECK_EQ(rb(SND + 0x23u), d & 0xFFu);
+            later(4u); /* and a bit takes eight cycles to go */
+            CHECK_EQ(rd(SND + 0x22u, 2u), d);
+            later(4u);
+        }
+        CHECK_EQ(s->sound.master, k[i].master);
+    }
+}
+
+/* The YM2149's goes through the same chip, which can leave it out. */
+static void test_sound_mixed(void)
+{
+    static int16_t st[4000];
+    uint32_t wrong = 0u;
+    uint32_t loud = 0u;
+
+    for (uint32_t ste = 0u; ste < 2u; ste++) {
+        ste_sound((ste == 0u) ? "model=st" : "model=ste");
+        psg(0u, 200u);
+        psg(7u, 0x3Eu);
+        psg(8u, 15u);
+        later(ST_MS(20u));
+        st_psg_run(s);
+        st_psg_flush(s);
+        CHECK(g_npcm > 3000u && g_npcm < 4000u);
+        for (uint32_t i = 0u; i < g_npcm && i < 4000u; i++) {
+            if (ste == 0u) {
+                st[i] = g_pair[0][i];
+                loud += st[i] > 4000;
+            } else {
+                wrong += g_pair[0][i] != st[i] || g_pair[1][i] != st[i];
+            }
+        }
+    }
+    CHECK_EQ(wrong, 0u); /* the same chip, and the same sound */
+    CHECK(loud > 1000u);
+    {
+        const int32_t all = loudest(0u);
+
+        microwire(0u, 2u);
+        CHECK_EQ(loudest(0u), 0u);
+        microwire(0u, 0u);
+        CHECK(near(loudest(0u), all / 4, 2));
+        microwire(0u, 1u);
+        CHECK(near(loudest(0u), all, 8));
+        /* one is added to the other */
+        psg(7u, 0x3Fu);
+        hum(10, 20, false);
+        CHECK(near(loudest(0u), 960, 8));
+        CHECK(near(loudest(1u), 1920, 8));
+        psg(7u, 0x3Eu);
+        CHECK(near(loudest(0u), all + 960, 60));
+    }
+}
+
+/* What a program does to a sound that is playing. */
+static void test_sound_changed(void)
+{
+    uint32_t wrong = 0u;
+    uint64_t from;
+
+    /* Written over behind where it is, by one that knows the time: what was
+     * played is what was there. */
+    ste_sound("model=ste");
+    memset(&g_ram[TUNE], 100, 8000u);
+    wb(SND + 0x21u, 3u);
+    frame_at(TUNE, TUNE + 8000u);
+    st_psg_flush(s);
+    g_npcm = 0u;
+    from = c->cycles;
+    wb(SND + 1u, 1u);
+    for (uint32_t i = 1u; i <= 20u; i++) {
+        at(from + 160u * 200u * i);
+        memset(&g_ram[TUNE], 0, 2u * (200u * i - 14u));
+    }
+    st_psg_run(s);
+    st_psg_flush(s);
+    for (uint32_t i = 4u; i + 4u < g_npcm; i++) {
+        wrong += g_pair[0][i] != 9600;
+    }
+    CHECK_EQ(wrong, 0u);
+    CHECK(g_npcm > 10000u);
+
+    /* Stopped, it stops: there and not after what is in the FIFO. */
+    ste_sound("model=ste");
+    wb(0xFFFA1Fu, 9u);
+    wb(0xFFFA19u, 8u);
+    hum(100, 100, false);
+    later(5000u);
+    CHECK(counter() != TUNE);
+    { /* which is to read: written to, it goes on */
+        const uint32_t was = counter();
+
+        wb(SND + 0xBu, 0x55u);
+        CHECK_EQ(counter(), was);
+    }
+    st_psg_run(s);
+    st_psg_flush(s);
+    g_npcm = 0u;
+    wb(SND + 1u, 0u);
+    CHECK_EQ(counter(), TUNE);
+    CHECK_EQ(rb(0xFFFA01u) & 0x80u, 0x80u);
+    CHECK_EQ(rb(0xFFFA1Fu), 8u); /* the wire fell */
+    later(5000u);
+    st_psg_run(s);
+    st_psg_flush(s);
+    CHECK(g_npcm > 100u);
+    for (uint32_t i = 2u; i < g_npcm; i++) {
+        wrong += g_pair[0][i] != 0;
+    }
+    CHECK_EQ(wrong, 0u);
+    wb(SND + 1u, 0u);
+    CHECK_EQ(rb(0xFFFA1Fu), 8u);
+
+    /* In mono too, between the two samples of a word: what is started then
+     * is heard from its first, and the one left out is never. */
+    ste_sound("model=ste");
+    memset(&g_ram[TUNE], 100, 200u);
+    memset(&g_ram[TUNE + 0x1000u], 50, 200u);
+    wb(SND + 0x21u, 0x80u);
+    frame_at(TUNE, TUNE + 200u);
+    wb(SND + 1u, 1u);
+    later(640u);
+    wb(SND + 1u, 0u);
+    frame_at(TUNE + 0x1000u, TUNE + 0x10C8u);
+    st_psg_run(s);
+    st_psg_flush(s);
+    g_npcm = 0u;
+    wb(SND + 1u, 1u);
+    later(6400u);
+    st_psg_run(s);
+    st_psg_flush(s);
+    for (uint32_t i = 2u; i < g_npcm; i++) {
+        wrong += g_pair[0][i] != 4800;
+    }
+    CHECK_EQ(wrong, 0u);
+    CHECK(g_npcm > 140u);
+    wb(SND + 1u, 0u);
+    wb(SND + 0x21u, 3u);
+    wb(0xFFFA1Fu, 8u);
+    wb(0xFFFA19u, 8u);
+
+    /* A frame of nothing, over and over, until it is one of something. */
+    frame_at(TUNE, TUNE);
+    wb(SND + 1u, 3u);
+    CHECK_EQ(rb(0xFFFA01u) & 0x80u, 0u);
+    later(ST_MS(5u));
+    CHECK_EQ(rb(SND + 1u), 3u);
+    CHECK_EQ(rb(0xFFFA1Fu), 8u);
+    CHECK_EQ(counter(), TUNE);
+    wb(SND + 0x13u, 100u);
+    CHECK_EQ(counter(), TUNE + 10u);
+    later(160u * 45u);
+    CHECK_EQ(rb(0xFFFA1Fu), 7u);
+    /* and once, which is over at once */
+    wb(SND + 1u, 0u);
+    frame_at(TUNE, TUNE);
+    wb(SND + 1u, 1u);
+    CHECK_EQ(rb(SND + 1u), 0u);
+    CHECK_EQ(rb(0xFFFA01u) & 0x80u, 0x80u);
+    CHECK_EQ(rb(0xFFFA1Fu), 5u); /* the stop's, and its own */
+
+    /* Another in the time that the FIFO lasts, and nothing is missed. */
+    ste_sound("model=ste");
+    hum(50, 50, false);
+    wb(SND + 1u, 0u);
+    st_psg_run(s);
+    st_psg_flush(s);
+    g_npcm = 0u;
+    from = c->cycles;
+    wb(SND + 1u, 1u);
+    at(from + 95u * 160u + 300u);
+    CHECK_EQ(rb(SND + 1u), 0u);
+    wb(SND + 1u, 1u);
+    CHECK_EQ(counter(), TUNE + 2u); /* one had been played since */
+    at(from + 190u * 160u);
+    st_psg_run(s);
+    st_psg_flush(s);
+    for (uint32_t i = 2u; i < g_npcm; i++) {
+        wrong += g_pair[0][i] != 4800;
+    }
+    CHECK_EQ(wrong, 0u);
+    CHECK(g_npcm > 700u);
+    g_io.audio = NULL;
+    g_io.audio_hz = 0u;
+
+    /* And with nobody listening it takes as long. */
+    with_memory("model=ste");
+    frame_at(TUNE, TUNE + 200u);
+    wb(SND + 0x21u, 3u);
+    from = c->cycles;
+    wb(SND + 1u, 1u);
+    at(from + 95u * 160u - 1u);
+    CHECK_EQ(s->sound.frames, 0u);
+    at(from + 95u * 160u);
+    CHECK_EQ(s->sound.frames, 1u);
+}
+
+/* ------------------------------------------------------------------ */
+/* An STE's controller ports                                           */
+/* ------------------------------------------------------------------ */
+
+static void test_pads(void)
+{
+    /* the Compendium's table: a row, a key of it, and what is low */
+    static const struct {
+        uint16_t key;
+        uint16_t pad;
+        uint8_t row;
+        uint16_t fires; /* of FF9200 */
+        uint16_t lines; /* of FF9202 */
+    } k[] = {
+        {103u, 0x220u, 0u, 0u, 0x0100u}, {108u, 0x221u, 0u, 0u, 0x0200u},
+        {105u, 0x222u, 0u, 0u, 0x0400u}, {106u, 0x223u, 0u, 0u, 0x0800u},
+        {97u, 0x130u, 0u, 2u, 0u},       {100u, 0x131u, 1u, 2u, 0u},
+        {0u, 0x134u, 2u, 2u, 0u},        {0u, 0x13Bu, 3u, 2u, 0u},
+        {0u, 0x13Au, 0u, 1u, 0u},
+    };
+    const uint32_t joy = 0xFF9200u;
+    uint32_t v;
+
+    CHECK(!switch_on(1u << 20, ROM, "pad"));
+    CHECK(!switch_on(1u << 20, ROM, "model=st,pad"));
+
+    /* Nothing plugged in: every line is high, and the high byte with them,
+     * where TOS looks for a Mega STE's switches. */
+    fresh("model=ste");
+    CHECK_EQ(rd(joy, 2u), 0xFFFFu);
+    CHECK_EQ(rd(joy + 2u, 2u), 0xFFFFu);
+    for (uint32_t a = 0x10u; a < 0x24u; a += 2u) {
+        CHECK_EQ(load(joy + a, 2u, &v), EMU_FAULT_NONE);
+    }
+    CHECK_EQ(load(joy + 0x24u, 2u, &v), EMU_FAULT_LOAD);
+    CHECK_EQ(emu_bus_write_slow(&g_bus, joy + 0x24u, 2u, 0u), EMU_FAULT_STORE);
+    emu_input_post(&g_keys, 97u, 1u); /* which is then a key as any other */
+    st_ikbd_poll(s);
+    CHECK_EQ(s->ikbd.count, 1u);
+
+    fresh("model=ste,pad,joystick");
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        for (uint32_t host = 0u; host < 2u; host++) {
+            const uint32_t code = (host == 0u) ? k[i].key : k[i].pad;
+
+            if (code == 0u) {
+                continue;
+            }
+            emu_input_post(&g_keys, code, 1u);
+            st_ikbd_poll(s);
+            for (uint32_t rows = 0u; rows < 16u; rows++) {
+                const bool seen = (rows >> k[i].row & 1u) == 0u;
+
+                if ((rows & 1u) != 0u) {
+                    wr(joy + 2u, 2u, 0xFFF0u | rows);
+                } else {
+                    wb(joy + 3u, 0xF0u | rows);
+                }
+                wb(joy + 2u, 0x00u); /* the high half drives nothing */
+                v = 0xFFFFu & ~(seen ? k[i].fires : 0u);
+                CHECK_EQ(rd(joy, 2u), v);
+                CHECK_EQ(rb(joy + 1u), v & 0xFFu);
+                v = (0xFFF0u | rows) & ~(uint32_t)(seen ? k[i].lines : 0u);
+                CHECK_EQ(rd(joy + 2u, 2u), v);
+                CHECK_EQ(rb(joy + 2u), v >> 8);
+                CHECK_EQ(rb(joy + 3u), v & 0xFFu);
+            }
+            emu_input_post(&g_keys, code, 0u);
+            st_ikbd_poll(s);
+            wb(joy + 3u, 0xF0u);
+            CHECK_EQ(rd(joy, 2u), 0xFFFFu);
+            CHECK_EQ(rd(joy + 2u, 2u), 0xFFF0u);
+        }
+    }
+    /* two of a row at once, and one let go */
+    wb(joy + 3u, 0xFEu);
+    emu_input_post(&g_keys, 0x220u, 1u);
+    emu_input_post(&g_keys, 0x222u, 1u);
+    st_ikbd_poll(s);
+    CHECK_EQ(rb(joy + 2u), 0xFAu);
+    emu_input_post(&g_keys, 0x220u, 0u);
+    st_ikbd_poll(s);
+    CHECK_EQ(rb(joy + 2u), 0xFBu);
+    CHECK_EQ(s->ikbd.count, 0u); /* and the keyboard heard none of it */
+    CHECK_EQ(s->ikbd.joy[1], 0u);
+    c->reset_out(c->reset_ctx);
+    CHECK_EQ(rd(joy + 2u, 2u), 0xFFFFu);
+}
+
 void test_atarist(void)
 {
     test_start();
@@ -4395,6 +5197,7 @@ void test_atarist(void)
     test_protection();
     test_low_code();
     test_sizing();
+    test_report();
     test_io_map();
 
     test_frame();
@@ -4452,6 +5255,16 @@ void test_atarist(void)
     test_samples();
     test_envelopes();
     test_noise();
+
+    test_sound_registers();
+    test_sound_frames();
+    test_sound_repeats();
+    test_sound_volumes();
+    test_sound_tones();
+    test_microwire();
+    test_sound_mixed();
+    test_sound_changed();
+    test_pads();
 
     test_psg();
     test_lines();

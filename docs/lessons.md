@@ -6537,3 +6537,44 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   when there is none. One session with each, and the two pictures are the
   same to the pixel: 133,644 words over which its author's reading of the
   manual and this one's agree.
+
+## 2026-12-24: the STE's sound, and what Atari's ROM says of its machine
+
+- **The ROM is a document.** The article the DMA sound was written from has
+  the Microwire's data register shift out and come back as it was. EmuTOS
+  hung at its first volume: it waits for that register to read zero. TOS
+  2.06 does the same, and its data has a one below the last bit its mask
+  sends, put there to be the last to leave. The mask does come back, which
+  is what Atari's own handbook waits for. Nobody's description had both.
+- **What it does without a guard works.** TOS 2.06 asks for a Mega STE's
+  parts one at a time, each with a handler for the bus error in place, then
+  writes the density register at `FF860E` before every disk command with
+  none. Plain STEs were sold that ROM, so the address answers on them. Two
+  bombs under the logo were the whole symptom.
+- **A wrong model can be what makes a program work.** The memory controller
+  repeated a small bank where an ST's does, on an STE too. TOS 2.06 knows
+  one from the other and looks at 256 and 512 KB, found no repeat, took 1 MB
+  for 4 and put its stack where there was nothing. Corrected, TOS 1.02 and
+  1.04, which had reached their desktops on the STE, show a black screen
+  there with less than 4 MB: they look 512 and 1,024 bytes on, as on an ST,
+  and an STE answers "4 MB" whatever it has. Atari sold it with TOS 1.06.
+  The machine's report now says what a ROM took the memory for.
+- **A test from the data sheet, not from the formula.** The tone controls
+  were a filter added to the sound, under a comment that had them "near
+  their full 12 dB" at the frequencies the sheet gives. The first test held
+  them to what the formula should give at 0 Hz and at 25 kHz and argued
+  about tolerances. Held to the sheet, with a sine at 100 Hz and one at 10
+  kHz, 12 dB up was 11.4 and 12 dB down was 7.2: a cut is a boost's curve
+  turned over, and its filter turns at another frequency.
+- **A driver that builds a tree for each mutant tests few.** 55 mutants
+  were going to take over an hour, each a build from nothing: the variable
+  meant to let ccache find them, written before `cmake ... && cmake --build
+  ...`, was the first command's alone. Trees that stay built, one file
+  compiled again for each and no link-time optimisation: eight in 12 s. The
+  driver checks that the program was linked again, or a mutant that was
+  never built reads as one that survived.
+- **Five survived that the test could have seen**, each a moment nobody had
+  looked at: a mono sound stopped between the two samples of a word and
+  started again, the wire between two bits, RESET while a sound plays, a
+  write to the counter while it counts, one button of two let go. A device
+  is tested where it is idle first, and that is where it is simplest.

@@ -77,6 +77,9 @@ static void happen(st_t *s, uint32_t event, uint64_t when)
     case ST_EV_BLIT:
         st_blit_event(s);
         break;
+    case ST_EV_SOUND:
+        st_sound_event(s);
+        break;
     default:
         break;
     }
@@ -305,6 +308,11 @@ static emu_fault_t cartridge_write(void *ctx, uint32_t off, uint32_t size,
  * used twice: the low half of a word's address, then the high. Told of
  * more pins than there are, it puts out bits no pin takes, and addresses
  * that differ in them alone are one place.
+ *
+ * An STE's controller gives each pin the same two bits whatever it was told,
+ * so a bank comes back at every multiple of its size. TOS 2.06 looks for
+ * that where it finds an STE, and older ones, which do not know of it, find
+ * 4 MB on any.
  */
 static uint8_t *aliased(const st_t *s, uint32_t addr)
 {
@@ -323,7 +331,8 @@ static uint8_t *aliased(const st_t *s, uint32_t addr)
     }
     lo = (in >> 1) & ((1u << said) - 1u) & ((1u << pins) - 1u);
     hi = (in >> (1u + said)) & ((1u << said) - 1u) & ((1u << pins) - 1u);
-    at = (((hi << pins) | lo) << 1) | (in & 1u);
+    at = s->ste ? in & ((1u << (2u * pins + 1u)) - 1u)
+                : (((hi << pins) | lo) << 1) | (in & 1u);
     if (bank == 1u) {
         at += 0x20000u << (2u * (s->bank[0] - 1u));
     }
@@ -460,8 +469,12 @@ static bool io_read_at(st_t *s, uint32_t off, uint32_t size, uint32_t *out)
     case 0x08u:
         *out = ((reg & 1u) == 0u) ? st_psg_read(s, reg) : 0xFFu;
         break;
+    case 0x09u:
+        return st_sound_read(s, reg, size, out);
     case 0x0Au:
         return st_blit_read(s, reg, size, out);
+    case 0x12u:
+        return st_pads_read(s, reg, size, out);
     case 0x7Au:
         if (reg >= 0x40u || (size == 1u && (reg & 1u) == 0u)) {
             return false; /* the MFP is not there on an even address */
@@ -510,8 +523,12 @@ static bool io_write_at(st_t *s, uint32_t off, uint32_t size, uint32_t v)
             st_psg_write(s, reg, high);
         }
         return true;
+    case 0x09u:
+        return st_sound_write(s, reg, size, v);
     case 0x0Au:
         return st_blit_write(s, reg, size, v);
+    case 0x12u:
+        return st_pads_write(s, reg, size, v);
     case 0x7Au:
         if (reg >= 0x40u || (size == 1u && (reg & 1u) == 0u)) {
             return false;
@@ -623,6 +640,8 @@ static void reset_devices(void *ctx)
     st_psg_reset(s);
     st_fdc_reset(s);
     st_blit_reset(s);
+    st_sound_reset(s);
+    st_pads_reset(s);
 }
 
 static void power_on(st_t *s)
@@ -644,6 +663,8 @@ static void power_on(st_t *s)
     st_video_init(s);
     st_ikbd_init(s);
     st_fdc_init(s);
+    s->sound.set_up = false;
+    memset(s->pads.held, 0, sizeof(s->pads.held));
     reset_devices(s);
 
     /* Clear to send and carrier present; no printer, no ring; and the
@@ -680,6 +701,10 @@ static const char *st_attach(const emu_machine_io_t *io)
     }
     if (emu_machine_option(io->options, "joystick", v, sizeof(v))) {
         g_st.ikbd.joy_keys = true;
+    }
+    g_st.pads.plugged = emu_machine_option(io->options, "pad", v, sizeof(v));
+    if (g_st.pads.plugged && !g_st.ste) {
+        return "pad is for model=ste";
     }
     return NULL;
 }
@@ -880,7 +905,17 @@ static void st_report(emu_print_fn out, void *ctx)
     }
     out(ctx, s->ste ? "-- atari ste --\n  ram " : "-- atari st --\n  ram ");
     m68k_out_dec(out, ctx, s->ram_size / 1024u);
-    out(ctx, " KB, frames ");
+    out(ctx, " KB, ");
+    if (s->aliased) {
+        /* A ROM that got it wrong, which ends in a black screen: one for an
+         * ST finds 4 MB on every STE. */
+        out(ctx, "taken for ");
+        m68k_out_dec(out, ctx, 128u << (2u * (s->memory >> 2 & 3u)));
+        out(ctx, " + ");
+        m68k_out_dec(out, ctx, 128u << (2u * (s->memory & 3u)));
+        out(ctx, ", ");
+    }
+    out(ctx, "frames ");
     m68k_out_dec(out, ctx, s->video.frames);
     out(ctx, ", ms ");
     m68k_out_dec(out, ctx, scale(st_now(s), 1000u, ST_HZ));
@@ -893,6 +928,10 @@ static void st_report(emu_print_fn out, void *ctx)
     if (s->blitter) {
         out(ctx, "\n  words blitted ");
         m68k_out_dec(out, ctx, s->blit.words);
+    }
+    if (s->ste) {
+        out(ctx, "\n  frames of sound ");
+        m68k_out_dec(out, ctx, s->sound.frames);
     }
     out(ctx, "\n");
 }

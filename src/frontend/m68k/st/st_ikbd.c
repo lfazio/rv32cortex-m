@@ -763,7 +763,7 @@ static bool joystick_key(st_t *s, uint32_t ev, bool down)
         uint8_t bit;
     } k[] = {{0x220u, 103u, 0x01u},  {0x221u, 108u, 0x02u},
              {0x222u, 105u, 0x04u},  {0x223u, 106u, 0x08u},
-             {0x130u, 97u, TRIGGER}, {0x130u, 100u, TRIGGER}};
+             {0x130u, 97u, TRIGGER}, {0x131u, 100u, TRIGGER}};
 
     for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
         if (ev == k[i].pad || (s->ikbd.joy_keys && ev == k[i].key)) {
@@ -798,7 +798,7 @@ void st_ikbd_poll(st_t *s)
     bool down;
 
     while (take_event(s->io.keyboard, &code, &down)) {
-        if (joystick_key(s, code, down)) {
+        if (st_pads_key(s, code, down) || joystick_key(s, code, down)) {
             continue;
         }
         code = scan_code(code);

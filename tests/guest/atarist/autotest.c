@@ -151,7 +151,8 @@ static void test_tracks(void)
     for (uint32_t i = 0u; i < 512u; i++) {
         wrong += g_buf[i] != 0xE5u;
         wrong += g_buf[512u + i] != (uint8_t)(i * 7u + (i >> 8));
-        wrong += g_buf[1024u + i] != (uint8_t)((512u + i) * 7u + ((512u + i) >> 8));
+        wrong +=
+            g_buf[1024u + i] != (uint8_t)((512u + i) * 7u + ((512u + i) >> 8));
         wrong += g_buf[1536u + i] != 0xE5u;
     }
     check("between two that were not", wrong == 0u, wrong);
@@ -173,7 +174,7 @@ static void __attribute__((interrupt_handler)) on_timer_a(void)
  * of 8.021247 MHz, 313 of 512 or 263 of 508. */
 static void test_time(void)
 {
-    const uint32_t due = (Getrez() == 2) ? 168u
+    const uint32_t due = (Getrez() == 2)                                 ? 168u
                          : (*(volatile uint8_t *)0xFFFF820Au & 2u) != 0u ? 240u
                                                                          : 200u;
     uint32_t hz;
@@ -194,11 +195,84 @@ static void test_time(void)
           2u * ticks + 2u >= hz && 2u * ticks <= hz + 2u, ticks);
 }
 
+/* The machine as the ROM found it, in the jar of cookies it leaves. */
+static int on_ste(void)
+{
+    const uint32_t *p = *(const uint32_t *const volatile *)0x5A0u;
+
+    for (; p != 0 && p[0] != 0u; p += 2) {
+        if (p[0] == 0x5F4D4348u) { /* _MCH */
+            return p[1] >> 16 == 1u;
+        }
+    }
+    return 0;
+}
+
+#define SOUND(r) (*(volatile uint8_t *)(0xFFFF8900u + (r)))
+#define WIRE_DATA (*(volatile uint16_t *)0xFFFF8922u)
+#define WIRE_MASK (*(volatile uint16_t *)0xFFFF8924u)
+
+static uint32_t sound_at(void)
+{
+    return (uint32_t)SOUND(0x9) << 16 | (uint32_t)SOUND(0xB) << 8 | SOUND(0xD);
+}
+
+/* An STE's sampled sound, whose rate is the processor's crystal's: 2503
+ * words at 50066 Hz are 50 ms, and timer A counts the times it has been
+ * played, against the system's clock, which is the other crystal's. */
+static void test_sound(void)
+{
+    const uint32_t base = (uint32_t)g_buf;
+    const uint32_t end = base + 2u * 2503u;
+    uint32_t outside = 0u;
+    uint32_t moved = 0u;
+    uint32_t last = base;
+    uint32_t turns = 0u;
+    uint32_t hz;
+
+    for (uint32_t i = 0u; i < 2u * 2503u; i++) {
+        g_buf[i] = (uint8_t)((i / 2u % 100u) - 50u); /* 500 Hz */
+    }
+    for (uint32_t i = 0u; i < 3u; i++) {
+        SOUND(0x3 + 2u * i) = (uint8_t)(base >> (16u - 8u * i));
+        SOUND(0xF + 2u * i) = (uint8_t)(end >> (16u - 8u * i));
+    }
+    SOUND(0x21) = 3u;
+    g_ticks = 0u;
+    Xbtimer(0, 8, 10, on_timer_a);
+    hz = HZ_200;
+    SOUND(1) = 3u;
+    while (g_ticks < 2u && HZ_200 - hz < 400u) {
+        const uint32_t at = sound_at();
+
+        /* read a byte at a time, it can move from one to the next */
+        outside += at < base - 256u || at > end + 256u;
+        moved += at != last;
+        last = at;
+    }
+    hz = HZ_200 - hz;
+    SOUND(1) = 0u;
+    Xbtimer(0, 0, 0, on_timer_a);
+    check("200 Hz ticks in 20 sounds of 50 ms", hz >= 198u && hz <= 201u, hz);
+    check("its address seen elsewhere", outside == 0u && moved > 1000u,
+          outside);
+    check("and stopped, at the start", SOUND(1) == 0u && sound_at() == base,
+          sound_at() - base);
+
+    WIRE_MASK = 0x07FFu;
+    WIRE_DATA = 0x04E8u; /* the volume, at its most */
+    while (WIRE_DATA != 0u && turns < 1000u) {
+        turns++;
+    }
+    check("the volume sent", turns < 100u && WIRE_MASK == 0x07FFu, turns);
+}
+
 /* The date goes to the keyboard and comes back: seven bytes each way. */
 static void test_keyboard(void)
 {
     /* 23 December 2026, 21:43:10 */
-    const uint32_t t = ((46u << 9 | 12u << 5 | 23u) << 16) | 21u << 11 | 43u << 5 | 5u;
+    const uint32_t t =
+        ((46u << 9 | 12u << 5 | 23u) << 16) | 21u << 11 | 43u << 5 | 5u;
     uint32_t got;
 
     Settime(t);
@@ -213,7 +287,8 @@ static void test_screen(void)
     Setcolor(3, 0x0123);
     check("a colour kept", (Setcolor(3, -1) & 0x0777) == 0x0123,
           (uint32_t)Setcolor(3, -1));
-    check("the screen on a page", (base & 0xFF) == 0 && base > 0x8000, (uint32_t)Getrez());
+    check("the screen on a page", (base & 0xFF) == 0 && base > 0x8000,
+          (uint32_t)Getrez());
 }
 
 int main(void)
@@ -234,6 +309,9 @@ int main(void)
 
     Super(0);
     test_time();
+    if (on_ste()) {
+        test_sound();
+    }
     out_dec(g_fails);
     out(" failures\nATARI-ST-AUTOTEST-END\n");
     /* The serial port is an interrupt's, behind a buffer: a STOP that

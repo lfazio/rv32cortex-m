@@ -467,8 +467,19 @@ static void pad_event(const SDL_Event *e)
         code = 0x223u;
         break;
     case SDL_GAMEPAD_BUTTON_SOUTH:
-    case SDL_GAMEPAD_BUTTON_EAST:
         code = 0x130u;
+        break;
+    case SDL_GAMEPAD_BUTTON_EAST:
+        code = 0x131u;
+        break;
+    case SDL_GAMEPAD_BUTTON_WEST:
+        code = 0x134u;
+        break;
+    case SDL_GAMEPAD_BUTTON_BACK:
+        code = 0x13Au;
+        break;
+    case SDL_GAMEPAD_BUTTON_START:
+        code = 0x13Bu;
         break;
     default:
         return;
