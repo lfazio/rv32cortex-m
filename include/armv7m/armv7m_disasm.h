@@ -56,6 +56,11 @@ size_t armv7m_disasm_it(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
 size_t armv7m_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
                      unsigned len);
 
+/* The same for an ARMv8-M core, whose own encodings the first prints as
+ * `.inst`. Where a build has that frontend. */
+size_t armv8m_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
+                     unsigned len);
+
 #ifdef __cplusplus
 }
 #endif

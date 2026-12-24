@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * armv7m_exc.c - the ARMv7-M exception model, the two stacks, and the
- * memory path every access takes: MPU, then bus.
+ * memory path every access takes: MPU, then bus. What ARMv8-M does
+ * otherwise -- entry, return, the lazy FP save, the MPU -- is in
+ * armv8m_exc.c, called from here.
  *
  * Written from the ARM ARM's own pseudocode (B1.5) rather than from a
  * description of it -- ExecutionPriority, PushStack, ExceptionTaken,
@@ -12,85 +14,23 @@
  * a synchronous fault discovering it cannot preempt.
  */
 
-#include "armv7m/armv7m_cpu.h"
-
-#include "emu/emu_bus.h"
+#include "armv7m_exc.h"
 
 #include <string.h>
 
 typedef armv7m_exc_t X;
 #define OK ARMV7M_X_NONE
 
-/* CFSR: MMFSR in byte 0, BFSR in byte 1, UFSR in the top half. */
-#define MMFSR_IACCVIOL (1u << 0)
-#define MMFSR_DACCVIOL (1u << 1)
-#define MMFSR_MUNSTKERR (1u << 3)
-#define MMFSR_MSTKERR (1u << 4)
-#define MMFSR_MLSPERR (1u << 5)
-#define MMFSR_MMARVALID (1u << 7)
-#define BFSR_IBUSERR (1u << 8)
-#define BFSR_PRECISERR (1u << 9)
-#define BFSR_IMPRECISERR (1u << 10)
-#define BFSR_UNSTKERR (1u << 11)
-#define BFSR_STKERR (1u << 12)
-#define BFSR_LSPERR (1u << 13)
-#define BFSR_BFARVALID (1u << 15)
-#define UFSR_UNDEFINSTR (1u << 16)
-#define UFSR_INVSTATE (1u << 17)
-#define UFSR_INVPC (1u << 18)
-#define UFSR_NOCP (1u << 19)
-#define UFSR_UNALIGNED (1u << 24)
-#define UFSR_DIVBYZERO (1u << 25)
-
-#define HFSR_VECTTBL (1u << 1)
-#define HFSR_FORCED (1u << 30)
-
-#define SHCSR_MEMFAULTENA (1u << 16)
-#define SHCSR_BUSFAULTENA (1u << 17)
-#define SHCSR_USGFAULTENA (1u << 18)
-
-#define CCR_NONBASETHRDENA (1u << 0)
-#define CCR_STKALIGN (1u << 9)
-#define CCR_BP (1u << 18)
-
-#define FPCCR_ASPEN (1u << 31)
-#define FPCCR_LSPEN (1u << 30)
-#define FPCCR_LSPACT (1u << 0)
-#define FPCCR_USER (1u << 1)
-#define FPCCR_THREAD (1u << 3)
-#define FPCCR_HFRDY (1u << 4)
-#define FPCCR_MMRDY (1u << 5)
-#define FPCCR_BFRDY (1u << 6)
-#define FPCCR_MONRDY (1u << 8)
-
-#define MPU_CTRL_ENABLE ARMV7M_MPU_CTRL_ENABLE
-#define MPU_CTRL_HFNMIENA 2u
-#define MPU_CTRL_PRIVDEFENA 4u
-
 /* ------------------------------------------------------------------ */
 /* Bitmaps                                                             */
 /* ------------------------------------------------------------------ */
-
-static inline bool bit_get(const uint32_t *m, uint32_t n)
-{
-    return ((m[n >> 5] >> (n & 31u)) & 1u) != 0u;
-}
-
-static inline void bit_put(uint32_t *m, uint32_t n, bool on)
-{
-    if (on) {
-        m[n >> 5] |= 1u << (n & 31u);
-    } else {
-        m[n >> 5] &= ~(1u << (n & 31u));
-    }
-}
 
 /*
  * Every write of `pending` comes through here, so that `pending_any`
  * follows it: recomputed from all the words rather than adjusted, so
  * that it cannot drift from them however the bits change.
  */
-static void pending_put(armv7m_cpu_t *c, uint32_t exc, bool on)
+A7_SHARED void pending_put(armv7m_cpu_t *c, uint32_t exc, bool on)
 {
     uint32_t any = 0u;
 
@@ -149,7 +89,7 @@ void armv7m_reset_state(armv7m_cpu_t *c)
     c->prigroup = 0u;
     c->scr = 0u;
     /* STKALIGN and BP read as one and ignore writes on the M7: 0x00040200. */
-    c->ccr = CCR_STKALIGN | CCR_BP;
+    c->ccr = CCR_STKALIGN | (armv7m_is_v8(c) ? CCR_NONBASETHRDENA : CCR_BP);
     c->shcsr = 0u;
     c->cfsr = 0u;
     c->hfsr = 0u;
@@ -177,22 +117,22 @@ void armv7m_reset_state(armv7m_cpu_t *c)
     c->reset_by = NULL;
     c->fault_pc = 0u;
     c->fault_insn = 0u;
+#if EMU_GUEST_ARCH_ARMV8M
+    c->msplim = 0u;
+    c->psplim = 0u;
+    memset(c->mpu_mair, 0, sizeof(c->mpu_mair));
+    if (armv7m_is_v8(c)) {
+        c->r[ARMV7M_LR] = 0xFFFFFFFFu; /* "an illegal exception return" */
+    }
+#endif
 }
 
 /* ------------------------------------------------------------------ */
 /* The two stack pointers                                              */
 /* ------------------------------------------------------------------ */
 
-/* Which bank r[13] currently is: 1 for the process stack. */
-static inline uint32_t active_bank(const armv7m_cpu_t *c)
-{
-    return (!armv7m_handler_mode(c) && (c->control & ARMV7M_CONTROL_SPSEL))
-               ? 1u
-               : 0u;
-}
-
 /* Put r[13] back into its bank before anything changes which bank it is. */
-static void sp_save(armv7m_cpu_t *c)
+A7_SHARED void sp_save(armv7m_cpu_t *c)
 {
     if (active_bank(c) != 0u) {
         c->psp = c->r[ARMV7M_SP];
@@ -201,7 +141,7 @@ static void sp_save(armv7m_cpu_t *c)
     }
 }
 
-static void sp_load(armv7m_cpu_t *c)
+A7_SHARED void sp_load(armv7m_cpu_t *c)
 {
     c->r[ARMV7M_SP] = (active_bank(c) != 0u) ? c->psp : c->msp;
 }
@@ -238,7 +178,10 @@ void armv7m_write_control(armv7m_cpu_t *c, uint32_t v)
 {
     sp_save(c);
     c->control = (c->control & ~ARMV7M_CONTROL_NPRIV) | (v & ARMV7M_CONTROL_NPRIV);
-    if (!armv7m_handler_mode(c)) {
+    /* In Handler mode ARMv8-M takes SPSEL too, and shows it: the main stack
+     * stays the one in use, and a nested exception's EXC_RETURN has the bit
+     * (sys8.h `v8-core-regs`). */
+    if (!armv7m_handler_mode(c) || armv7m_is_v8(c)) {
         c->control =
             (c->control & ~ARMV7M_CONTROL_SPSEL) | (v & ARMV7M_CONTROL_SPSEL);
     }
@@ -250,7 +193,7 @@ void armv7m_write_control(armv7m_cpu_t *c, uint32_t v)
 /* Priorities                                                          */
 /* ------------------------------------------------------------------ */
 
-static int32_t exc_prio(const armv7m_cpu_t *c, uint32_t exc)
+A7_SHARED int32_t exc_prio(const armv7m_cpu_t *c, uint32_t exc)
 {
     switch (exc) {
     case ARMV7M_EXC_RESET:
@@ -265,7 +208,7 @@ static int32_t exc_prio(const armv7m_cpu_t *c, uint32_t exc)
 }
 
 /* The group priority: the subpriority bits PRIGROUP selects, cleared. */
-static int32_t group(const armv7m_cpu_t *c, int32_t p)
+A7_SHARED int32_t group(const armv7m_cpu_t *c, int32_t p)
 {
     const int32_t groupvalue = 2 << c->prigroup;
 
@@ -403,6 +346,11 @@ uint32_t armv7m_rettobase(const armv7m_cpu_t *c)
 static bool mpu_permits(const armv7m_cpu_t *c, uint32_t addr, bool priv,
                         uint32_t acc)
 {
+#if EMU_GUEST_ARCH_ARMV8M
+    if (armv7m_is_v8(c)) {
+        return armv8m_mpu_permits(c, addr, priv, acc);
+    }
+#endif
     if ((c->mpu_ctrl & MPU_CTRL_ENABLE) == 0u ||
         (addr >= 0xE0000000u && addr < 0xE0100000u) ||
         (armv7m_exec_priority(c) < 0 &&
@@ -458,6 +406,17 @@ static bool mpu_permits(const armv7m_cpu_t *c, uint32_t addr, bool priv,
 /* The memory path                                                     */
 /* ------------------------------------------------------------------ */
 
+/*
+ * CCR.BFHFNMIGN: an access's precise bus error, at a priority below zero,
+ * is recorded and otherwise ignored -- how code asks whether something is
+ * there, FAULTMASK set around a load. Asked of the M33 (sys.c
+ * `bus-str-faultmask`); ARMv7-M has the bit too, and this frontend's
+ * locks up on the load until the M7 has been asked (docs/frontend).
+ */
+#define bus_error_ignored(c)                                 \
+    (armv7m_is_v8(c) && ((c)->ccr & CCR_BFHFNMIGN) != 0u && \
+     armv7m_exec_priority(c) < 0)
+
 armv7m_exc_t armv7m_mem_read_checked(armv7m_cpu_t *c, uint32_t addr,
                                      uint32_t size, bool unpriv, uint32_t *out)
 {
@@ -473,6 +432,10 @@ armv7m_exc_t armv7m_mem_read_checked(armv7m_cpu_t *c, uint32_t addr,
         c->access_priv = true;
         c->cfsr |= BFSR_PRECISERR | BFSR_BFARVALID;
         c->bfar = addr;
+        if (bus_error_ignored(c)) {
+            *out = 0u;
+            return OK;
+        }
         return ARMV7M_X_BUSFAULT;
     }
     c->access_priv = true;
@@ -527,6 +490,12 @@ armv7m_exc_t armv7m_mem_write_checked(armv7m_cpu_t *c, uint32_t addr,
     c->access_priv = priv;
     if (emu_bus_write(c->bus, addr, size, v) != EMU_FAULT_NONE) {
         c->access_priv = true;
+        if (armv7m_is_v8(c)) {
+            /* Precise on the M33, as a load's: sys.c `bus-*`. */
+            c->cfsr |= BFSR_PRECISERR | BFSR_BFARVALID;
+            c->bfar = addr;
+            return bus_error_ignored(c) ? OK : ARMV7M_X_BUSFAULT;
+        }
         bus_error_imprecise(c);
         return OK;
     }
@@ -569,7 +538,7 @@ armv7m_exc_t armv7m_mem_fetch16_checked(armv7m_cpu_t *c, uint32_t addr,
  * stops the emulator and keeps the address of what caused it, because a
  * run that ends here needs to say where.
  */
-static void lockup(armv7m_cpu_t *c, uint32_t pc)
+A7_SHARED void lockup(armv7m_cpu_t *c, uint32_t pc)
 {
     c->lockup = true;
     c->faulted = true;
@@ -637,6 +606,11 @@ static bool push_word(armv7m_cpu_t *c, uint32_t addr, uint32_t v, bool priv)
  */
 EMU_NOINLINE armv7m_exc_t armv7m_fp_lazy_save(armv7m_cpu_t *c)
 {
+#if EMU_GUEST_ARCH_ARMV8M
+    if (armv7m_is_v8(c)) {
+        return armv8m_fp_lazy_save(c);
+    }
+#endif
     const bool priv = (c->fpccr & FPCCR_USER) == 0u;
     const bool hfrdy = (c->fpccr & FPCCR_HFRDY) != 0u;
     const bool mpu = hfrdy || (c->mpu_ctrl & MPU_CTRL_HFNMIENA) != 0u;
@@ -792,9 +766,18 @@ static bool exception_taken(armv7m_cpu_t *c, uint32_t exc)
     c->xpsr = armv7m_it_put(c->xpsr, 0u);
     c->control &= ~(ARMV7M_CONTROL_FPCA | ARMV7M_CONTROL_SPSEL);
     sp_load(c);
+#if EMU_GUEST_ARCH_ARMV8M
+    if (armv7m_is_v8(c)) {
+        /* What the frame holds is cleared, a tail-chain's too: the M33's
+         * Security Extension at work, and UNKNOWN on a core without one
+         * (sys8.h `v8-entry-regs`). */
+        c->r[0] = c->r[1] = c->r[2] = c->r[3] = c->r[12] = 0u;
+        c->xpsr &= ~ARMV7M_APSR_MASK;
+    }
+#endif
     c->r[ARMV7M_PC] = vec & ~1u;
-    c->pc_not_exc_return = (c->r[ARMV7M_PC] & ARMV7M_EXC_RETURN_MASK) ==
-                           ARMV7M_EXC_RETURN_MASK; /* a branch: see the flag */
+    /* a branch: see the flag */
+    c->pc_not_exc_return = armv7m_is_exc_return(c, c->r[ARMV7M_PC]);
     bit_put(c->active, exc, true);
     pending_put(c, exc, false);
     c->excl_open = false;
@@ -813,7 +796,7 @@ static bool exception_taken(armv7m_cpu_t *c, uint32_t exc)
  */
 /* ExceptionTaken on a frame already in place; a vector that cannot be
  * read is a HardFault (VECTTBL), or a lockup from one. */
-static bool vector_to(armv7m_cpu_t *c, uint32_t exc, uint32_t pc)
+A7_SHARED bool vector_to(armv7m_cpu_t *c, uint32_t exc, uint32_t pc)
 {
     if (!exception_taken(c, exc)) {
         if (exc == ARMV7M_EXC_HARDFAULT || armv7m_exec_priority(c) <= -1) {
@@ -829,6 +812,11 @@ static bool vector_to(armv7m_cpu_t *c, uint32_t exc, uint32_t pc)
 
 bool armv7m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
 {
+#if EMU_GUEST_ARCH_ARMV8M
+    if (armv7m_is_v8(c)) {
+        return armv8m_take(c, exc, return_pc);
+    }
+#endif
     if (!push_stack(c, return_pc)) {
         uint32_t d = ARMV7M_EXC_MEMMANAGE;
 
@@ -888,6 +876,12 @@ void armv7m_raise(armv7m_cpu_t *c, armv7m_exc_t x, uint32_t pc)
         c->cfsr |= UFSR_DIVBYZERO;
         exc = ARMV7M_EXC_USAGEFAULT;
         break;
+#if EMU_GUEST_ARCH_ARMV8M
+    case ARMV7M_X_STKOF:
+        c->cfsr |= UFSR_STKOF;
+        exc = ARMV7M_EXC_USAGEFAULT;
+        break;
+#endif
     case ARMV7M_X_MEMMANAGE:
         exc = ARMV7M_EXC_MEMMANAGE;
         break;
@@ -958,8 +952,8 @@ static void deactivate(armv7m_cpu_t *c, uint32_t exc)
  * fault is escalated as any other, against the priority left once the
  * returning exception is no longer active.
  */
-static EMU_NOINLINE void return_chain(armv7m_cpu_t *c, uint32_t f,
-                                      uint32_t ena, uint32_t excret)
+A7_SHARED EMU_NOINLINE void return_chain(armv7m_cpu_t *c, uint32_t f,
+                                         uint32_t ena, uint32_t excret)
 {
     c->r[ARMV7M_LR] = excret;
     if ((c->shcsr & ena) != 0u &&
@@ -993,7 +987,7 @@ static EMU_NOINLINE void return_fault(armv7m_cpu_t *c, uint32_t ret_exc,
  * MUNSTKERR (sys.c `unstk-mm-unpriv`). Reads are precise, so a bus
  * error is UNSTKERR (`unstk-bus`).
  */
-static bool pop_word(armv7m_cpu_t *c, uint32_t addr, uint32_t *v, bool priv)
+A7_SHARED bool pop_word(armv7m_cpu_t *c, uint32_t addr, uint32_t *v, bool priv)
 {
     if (!mpu_permits(c, addr, priv, ARMV7M_ACC_READ)) {
         c->cfsr |= MMFSR_MUNSTKERR;
@@ -1017,7 +1011,7 @@ static bool pop_word(armv7m_cpu_t *c, uint32_t addr, uint32_t *v, bool priv)
  * tail-chains (`unstk-*`). Out of line, behind `pending_any`: the
  * return is inlined into the run loop.
  */
-static EMU_NOINLINE bool tail_chain(armv7m_cpu_t *c, uint32_t excret)
+A7_SHARED EMU_NOINLINE bool tail_chain(armv7m_cpu_t *c, uint32_t excret)
 {
     bool preempts = false;
     const uint32_t exc = armv7m_pending_exc(c, &preempts);
@@ -1066,6 +1060,11 @@ armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
         }
         return armv7m_mem_fetch16_checked(c, excret, &hw);
     }
+#if EMU_GUEST_ARCH_ARMV8M
+    if (armv7m_is_v8(c)) {
+        return armv8m_exc_return(c, excret);
+    }
+#endif
 
     const uint32_t ret_exc = c->xpsr & ARMV7M_IPSR_MASK;
     uint32_t nested = 0u;

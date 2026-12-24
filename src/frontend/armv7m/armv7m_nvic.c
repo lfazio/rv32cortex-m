@@ -53,6 +53,8 @@
 #define MPU_RBAR 0xD9Cu
 #define MPU_RASR 0xDA0u
 #define NVIC_STIR 0xF00u
+#define MPU_MAIR0 0xDC0u /* ARMv8-M */
+#define MPU_MAIR1 0xDC4u
 #define FP_FPCCR 0xF34u
 #define FP_FPCAR 0xF38u
 #define FP_FPDSCR 0xF3Cu
@@ -73,22 +75,89 @@
 #define MVFR1_FPV5_SP 0x11000011u
 #define MVFR2_FPV5_SP 0x00000040u
 
+/* And as a Cortex-M33 r1p0 does, with the same FPU: the RP2350's, read
+ * from the Non-secure state (sys8.h). */
+#define CPUID_M33_R1P0 0x411FD210u
+
 /* CFSR, HFSR and the rest are write-one-to-clear. */
 #define CCR_WRITABLE 0x0003031Bu
+/* USERSETMPEND, the two traps, BFHFNMIGN and STKOFHFNMIGN; no caches. */
+#define CCR_WRITABLE_V8 0x0000051Au
+
+/* The interrupts there are, and the system priorities that read as zero
+ * and ignore writes: DebugMon's is one on the M33 asked, where it is the
+ * Secure state's. Macros, as armv7m_is_v8 is and for the same reason. */
+#define NIRQ(c) (armv7m_is_v8(c) ? ARMV8M_NIRQ_IMPL : ARMV7M_NIRQ_IMPL)
+#define PRIO_RESERVED(c, exc)                                       \
+    (((exc) >= 7u && (exc) <= 10u) || (exc) == 13u ||               \
+     (armv7m_is_v8(c) && (exc) == ARMV7M_EXC_DEBUGMON))
 
 /* The lines that exist, per 32-bit bank; the rest are RAZ/WI. */
-static uint32_t impl_mask(uint32_t bank)
+static uint32_t impl_mask(const armv7m_cpu_t *c, uint32_t bank)
 {
     const uint32_t first = 32u * bank;
 
-    if (first >= ARMV7M_NIRQ_IMPL) {
+    (void)c;
+    if (first >= NIRQ(c)) {
         return 0u;
     }
-    if (ARMV7M_NIRQ_IMPL - first >= 32u) {
+    if (NIRQ(c) - first >= 32u) {
         return 0xFFFFFFFFu;
     }
-    return (1u << (ARMV7M_NIRQ_IMPL - first)) - 1u;
+    return (1u << (NIRQ(c) - first)) - 1u;
 }
+
+#if EMU_GUEST_ARCH_ARMV8M
+/*
+ * What the M33 says it is, 0xE000ED40 to 0xE000ED84: the CPUID scheme
+ * ARMv8-M defines for every core, where the M7 answers zeroes here. Two
+ * fields are what this frontend is rather than what the RP2350 is: no
+ * Security Extension (ID_PFR1 bits 7:4) and no coprocessor but the FPU
+ * (ID_ISAR0 bits 19:16).
+ */
+static uint32_t id_reg_v8(uint32_t off)
+{
+    static const uint32_t id[18] = {
+        0x00000030u, 0x00000200u, 0x00200000u, 0x00000000u, /* PFR DFR AFR */
+        0x00101F40u, 0x00000000u, 0x01000000u, 0x00000000u, /* MMFR0-3     */
+        0x01101110u, 0x02212000u, 0x20232232u, 0x01111131u, /* ISAR0-3     */
+        0x01310132u, 0x00000000u, 0x00000000u,              /* ISAR4-5 CLIDR */
+        0x8000C000u, 0x00000000u, 0x00000000u,              /* CTR CCSIDR CSSELR */
+    };
+    static const uint32_t cs[17] = {
+        0x47702A04u,                                        /* DDEVARCH    */
+        0u,          0u,          0u,          0u,          /* DEVTYPE     */
+        0x00000004u, 0u,          0u,          0u,          /* PIDR4-7     */
+        0x00000021u, 0x000000BDu, 0x0000000Bu, 0u,          /* PIDR0-3     */
+        0x0000000Du, 0x00000090u, 0x00000005u, 0x000000B1u, /* CIDR0-3     */
+    };
+
+    if (off >= 0xD40u && off < 0xD88u) {
+        return id[(off - 0xD40u) >> 2];
+    }
+    return (off >= 0xFBCu) ? cs[(off - 0xFBCu) >> 2] : 0u;
+}
+
+/*
+ * RBAR and RLAR, and their three aliases: the first pair is RNR's region
+ * and each alias one of the group of four RNR is in, whatever its low two
+ * bits are. False for anything else.
+ */
+static bool mpu_reg_v8(armv7m_cpu_t *c, uint32_t r, uint32_t **reg)
+{
+    if (r < MPU_RBAR || r >= MPU_RBAR + 32u) {
+        return false;
+    }
+    {
+        const uint32_t k = (r - MPU_RBAR) >> 3;
+        const uint32_t n = (k == 0u) ? c->mpu_rnr : (c->mpu_rnr & ~3u) + k;
+
+        *reg = ((r & 4u) == (MPU_RBAR & 4u)) ? &c->mpu_rbar[n]
+                                             : &c->mpu_rasr[n];
+    }
+    return true;
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Pending and active, as the SHCSR and ICSR show them                 */
@@ -109,6 +178,11 @@ static uint32_t shcsr_read(const armv7m_cpu_t *c)
     v |= armv7m_is_pending(c, ARMV7M_EXC_MEMMANAGE) ? (1u << 13) : 0u;
     v |= armv7m_is_pending(c, ARMV7M_EXC_BUSFAULT) ? (1u << 14) : 0u;
     v |= armv7m_is_pending(c, ARMV7M_EXC_SVCALL) ? (1u << 15) : 0u;
+    if (armv7m_is_v8(c)) {
+        v |= armv7m_is_active(c, ARMV7M_EXC_HARDFAULT) ? (1u << 2) : 0u;
+        v |= armv7m_is_active(c, ARMV7M_EXC_NMI) ? (1u << 5) : 0u;
+        v |= armv7m_is_pending(c, ARMV7M_EXC_HARDFAULT) ? (1u << 21) : 0u;
+    }
     return v;
 }
 
@@ -166,6 +240,8 @@ static void icsr_write(armv7m_cpu_t *c, uint32_t v)
 {
     if ((v & (1u << 31)) != 0u) {
         armv7m_set_pending(c, ARMV7M_EXC_NMI, true);
+    } else if ((v & (1u << 30)) != 0u && armv7m_is_v8(c)) {
+        armv7m_set_pending(c, ARMV7M_EXC_NMI, false); /* PENDNMICLR */
     }
     if ((v & (1u << 28)) != 0u) {
         armv7m_set_pending(c, ARMV7M_EXC_PENDSV, true);
@@ -186,9 +262,10 @@ static void icsr_write(armv7m_cpu_t *c, uint32_t v)
 /* ------------------------------------------------------------------ */
 
 /* Is this offset one of the byte-addressable ones, and which prio byte. */
-static bool prio_byte(uint32_t off, uint32_t *exc)
+static bool prio_byte(const armv7m_cpu_t *c, uint32_t off, uint32_t *exc)
 {
-    if (off >= NVIC_IPR && off < NVIC_IPR + ARMV7M_NIRQ_IMPL) {
+    (void)c;
+    if (off >= NVIC_IPR && off < NVIC_IPR + NIRQ(c)) {
         *exc = ARMV7M_EXC_EXTERNAL + (off - NVIC_IPR);
         return true;
     }
@@ -203,9 +280,9 @@ static bool byte_read(armv7m_cpu_t *c, uint32_t off, uint8_t *out)
 {
     uint32_t exc;
 
-    if (prio_byte(off, &exc)) {
+    if (prio_byte(c, off, &exc)) {
         /* Reserved system slots read as zero. */
-        const bool reserved = (exc >= 7u && exc <= 10u) || exc == 13u;
+        const bool reserved = PRIO_RESERVED(c, exc);
 
         *out = reserved ? 0u : c->prio[exc];
         return true;
@@ -221,8 +298,8 @@ static bool byte_write(armv7m_cpu_t *c, uint32_t off, uint8_t v)
 {
     uint32_t exc;
 
-    if (prio_byte(off, &exc)) {
-        const bool reserved = (exc >= 7u && exc <= 10u) || exc == 13u;
+    if (prio_byte(c, off, &exc)) {
+        const bool reserved = PRIO_RESERVED(c, exc);
 
         if (!reserved) {
             c->prio[exc] = v & ARMV7M_PRIO_MASK;
@@ -273,7 +350,7 @@ static void irq_bank_write(armv7m_cpu_t *c, uint32_t bank, uint32_t v, bool set)
     if (bank >= ARMV7M_NIRQ / 32u) {
         return;
     }
-    v &= impl_mask(bank);
+    v &= impl_mask(c, bank);
     for (uint32_t i = 0u; i < 32u; i++) {
         if ((v >> i) & 1u) {
             armv7m_set_pending(c, ARMV7M_EXC_EXTERNAL + 32u * bank + i, set);
@@ -285,9 +362,27 @@ static bool word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
 {
     const uint32_t r = off & ~3u;
 
+#if EMU_GUEST_ARCH_ARMV8M
+    if (armv7m_is_v8(c)) {
+        uint32_t *reg;
+
+        if (mpu_reg_v8(c, r, &reg)) {
+            *out = *reg;
+            return true;
+        }
+        if (r == MPU_MAIR0 || r == MPU_MAIR1) {
+            *out = c->mpu_mair[(r - MPU_MAIR0) >> 2];
+            return true;
+        }
+        if ((r >= 0xD40u && r < 0xD88u) || r >= 0xFBCu) {
+            *out = id_reg_v8(r);
+            return true;
+        }
+    }
+#endif
     switch (r) {
     case SCS_ICTR:
-        *out = ARMV7M_NIRQ / 32u - 1u;
+        *out = (armv7m_is_v8(c) ? 64u : ARMV7M_NIRQ) / 32u - 1u;
         return true;
     case SCS_ACTLR:
         *out = 0u;
@@ -309,11 +404,11 @@ static bool word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
     case SYST_CVR:
         *out = c->systick_value & ARMV7M_SYSTICK_COUNT;
         return true;
-    case SYST_CALIB:
-        *out = 0u;
+    case SYST_CALIB: /* the RP2350's: 10 ms of a 1 MHz reference */
+        *out = armv7m_is_v8(c) ? 10000u : 0u;
         return true;
     case SCB_CPUID:
-        *out = CPUID_M7_R0P1;
+        *out = armv7m_is_v8(c) ? CPUID_M33_R1P0 : CPUID_M7_R0P1;
         return true;
     case SCB_ICSR:
         *out = icsr_read(c);
@@ -322,7 +417,9 @@ static bool word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
         *out = c->vtor;
         return true;
     case SCB_AIRCR:
-        *out = 0xFA050000u | (c->prigroup << 8);
+        /* BFHFNMINS reads as one on the M33, whose faults are its own. */
+        *out = 0xFA050000u | (c->prigroup << 8) |
+               (armv7m_is_v8(c) ? 1u << 13 : 0u);
         return true;
     case SCB_SCR:
         *out = c->scr;
@@ -442,6 +539,24 @@ static bool word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
 {
     const uint32_t r = off & ~3u;
 
+#if EMU_GUEST_ARCH_ARMV8M
+    if (armv7m_is_v8(c)) {
+        uint32_t *reg;
+
+        if (mpu_reg_v8(c, r, &reg)) {
+            /* RLAR bit 4 is PXN from ARMv8.1-M on, and reads as zero. */
+            *reg = (reg >= c->mpu_rasr && reg < c->mpu_rasr + ARMV7M_MPU_REGIONS)
+                       ? v & ~0x10u
+                       : v;
+            c->jit_gen++; /* as every other write of the MPU, below */
+            return true;
+        }
+        if (r == MPU_MAIR0 || r == MPU_MAIR1) {
+            c->mpu_mair[(r - MPU_MAIR0) >> 2] = v;
+            return true;
+        }
+    }
+#endif
     switch (r) {
     /*
      * Each of the three moves SysTick's next deadline, which a chain in
@@ -485,8 +600,10 @@ static bool word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
     case SCB_CCR: {
         const uint32_t was = c->ccr;
 
-        c->ccr = (c->ccr & ~CCR_WRITABLE) | (v & CCR_WRITABLE) | (1u << 9) |
-                 (1u << 18);
+        c->ccr = armv7m_is_v8(c)
+                     ? (v & CCR_WRITABLE_V8) | 0x201u
+                     : ((c->ccr & ~CCR_WRITABLE) | (v & CCR_WRITABLE) |
+                        (1u << 9) | (1u << 18));
         /*
          * UNALIGN_TRP decides whether a translated load may be inlined,
          * and DIV_0_TRP whether a translated divide may be a divide.
@@ -540,14 +657,14 @@ static bool word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
         c->jit_gen++;
         return true;
     case NVIC_STIR:
-        if ((v & 0x1FFu) < ARMV7M_NIRQ_IMPL) {
+        if ((v & 0x1FFu) < NIRQ(c)) {
             armv7m_set_pending(c, ARMV7M_EXC_EXTERNAL + (v & 0x1FFu), true);
         }
         return true;
     case FP_FPCCR:
         /* Every bit the register defines: a handler clears LSPACT to
          * drop a deferred save (sys.c `fpccr-writable`). */
-        c->fpccr = v & 0xC000017Bu;
+        c->fpccr = v & (armv7m_is_v8(c) ? 0xD000067Bu : 0xC000017Bu);
         return true;
     case FP_FPCAR:
         c->fpcar = v & ~7u;
@@ -562,7 +679,7 @@ static bool word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
         const uint32_t bank = (r - NVIC_ISER) >> 2;
 
         if (bank < ARMV7M_NIRQ / 32u) {
-            c->enabled[bank] |= v & impl_mask(bank);
+            c->enabled[bank] |= v & impl_mask(c, bank);
         }
         return true;
     }
@@ -694,7 +811,7 @@ void armv7m_systick_tick(armv7m_cpu_t *c, uint32_t insns)
  */
 void armv7m_set_irq(armv7m_cpu_t *c, uint32_t source, bool level)
 {
-    if (source >= ARMV7M_NIRQ_IMPL) {
+    if (source >= NIRQ(c)) {
         return;
     }
     if (level) {

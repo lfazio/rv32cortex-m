@@ -222,8 +222,7 @@ static EMU_NOINLINE void branch_not_exc_return(armv7m_cpu_t *c)
 
 static inline bool handler_branch_to_exc_return(const armv7m_cpu_t *c)
 {
-    return armv7m_handler_mode(c) && (c->r[ARMV7M_PC] & ARMV7M_EXC_RETURN_MASK) ==
-                                         ARMV7M_EXC_RETURN_MASK;
+    return armv7m_handler_mode(c) && armv7m_is_exc_return(c, c->r[ARMV7M_PC]);
 }
 
 /*
@@ -276,8 +275,7 @@ static inline void blx_write_pc(armv7m_cpu_t *c, uint32_t addr)
  */
 static void bx_write_pc(armv7m_cpu_t *c, uint32_t addr)
 {
-    if (armv7m_handler_mode(c) &&
-        (addr & ARMV7M_EXC_RETURN_MASK) == ARMV7M_EXC_RETURN_MASK) {
+    if (armv7m_handler_mode(c) && armv7m_is_exc_return(c, addr)) {
         c->r[ARMV7M_PC] = addr;
         return;
     }
@@ -439,6 +437,13 @@ static EMU_INTERP_HELPER X ldm_stm(armv7m_cpu_t *c, uint32_t rn,
     const uint32_t final = before ? base - 4u * count : base + 4u * count;
     uint32_t addr = start;
 
+    /* The M33 asks the limit of where sp ends -- and of where a load
+     * starts, though a store that ends above it goes ahead (sys8.h
+     * `v8-lim-insn`). */
+    if (rn == ARMV7M_SP && wback &&
+        (armv8m_sp_refused(c, final) || (load && armv8m_sp_refused(c, start)))) {
+        return ARMV7M_X_STKOF;
+    }
     for (uint32_t i = 0u; i < 16u; i++) {
         if ((list & (1u << i)) == 0u) {
             continue;
@@ -497,6 +502,11 @@ static uint32_t mrs(armv7m_cpu_t *c, uint32_t sysm)
         if (!priv) {
             return 0u;
         }
+#if EMU_GUEST_ARCH_ARMV8M
+        if (armv7m_is_v8(c) && (sysm == 10u || sysm == 11u)) {
+            return (sysm == 10u) ? c->msplim : c->psplim;
+        }
+#endif
         return armv7m_get_sp(c, sysm & 7u);
     case 2u:
         switch (sysm & 7u) {
@@ -520,6 +530,9 @@ static uint32_t mrs(armv7m_cpu_t *c, uint32_t sysm)
 static void msr(armv7m_cpu_t *c, uint32_t sysm, uint32_t mask, uint32_t v)
 {
     const bool priv = armv7m_privileged(c);
+    /* The M7 keeps BASEPRI's low four bits, which no priority has; the
+     * M33 does not (sys.c `basepri`). */
+    const uint32_t prio = armv7m_is_v8(c) ? 0xF0u : 0xFFu;
 
     switch (sysm >> 3) {
     case 0u:
@@ -533,6 +546,13 @@ static void msr(armv7m_cpu_t *c, uint32_t sysm, uint32_t mask, uint32_t v)
         }
         return;
     case 1u:
+#if EMU_GUEST_ARCH_ARMV8M
+        if (armv7m_is_v8(c) && priv && (sysm == 10u || sysm == 11u)) {
+            /* Doubleword granules, as a frame's alignment. */
+            *((sysm == 10u) ? &c->msplim : &c->psplim) = v & ~7u;
+            return;
+        }
+#endif
         if (priv) {
             armv7m_set_sp(c, sysm & 7u, v);
         }
@@ -546,10 +566,10 @@ static void msr(armv7m_cpu_t *c, uint32_t sysm, uint32_t mask, uint32_t v)
             c->primask = v & 1u;
             return;
         case 1u:
-            c->basepri = v & 0xFFu;
+            c->basepri = v & prio;
             return;
         case 2u: { /* BASEPRI_MAX: only ever raises the priority */
-            const uint32_t nv = v & 0xFFu;
+            const uint32_t nv = v & prio;
 
             if (nv != 0u && (nv < c->basepri || c->basepri == 0u)) {
                 c->basepri = nv;
@@ -720,6 +740,11 @@ static EMU_ALWAYS_INLINE X t16_special(armv7m_cpu_t *c, uint16_t insn,
         const uint32_t v = reg_pc(c, rd, pc) + reg_pc(c, rm, pc);
 
         if (EMU_UNLIKELY(armv7m_sp_or_pc(rd))) {
+#if EMU_GUEST_ARCH_ARMV8M
+            if (armv8m_sp_refused(c, v) && rd == ARMV7M_SP) {
+                return ARMV7M_X_STKOF;
+            }
+#endif
             alu_write_sp_pc(c, rd, v);
         } else {
             c->r[rd] = v;
@@ -736,6 +761,11 @@ static EMU_ALWAYS_INLINE X t16_special(armv7m_cpu_t *c, uint16_t insn,
         const uint32_t v = reg_pc(c, rm, pc);
 
         if (EMU_UNLIKELY(armv7m_sp_or_pc(rd))) {
+#if EMU_GUEST_ARCH_ARMV8M
+            if (armv8m_sp_refused(c, v) && rd == ARMV7M_SP) {
+                return ARMV7M_X_STKOF;
+            }
+#endif
             alu_write_sp_pc(c, rd, v);
         } else {
             c->r[rd] = v;
@@ -750,7 +780,10 @@ static EMU_ALWAYS_INLINE X t16_special(armv7m_cpu_t *c, uint16_t insn,
          */
         const uint32_t target = reg_pc(c, rm, pc);
 
-        if ((insn & 7u) != 0u || ((op & 2u) != 0u && rm == ARMV7M_PC)) {
+        /* On ARMv8-M bit 2 makes it BXNS or BLXNS, which only the Secure
+         * state has, and the M33 lets the other two be anything. */
+        if ((insn & (armv7m_is_v8(c) ? 4u : 7u)) != 0u ||
+            ((op & 2u) != 0u && rm == ARMV7M_PC)) {
             return ARMV7M_X_UNDEF; /* ...and BLX pc, which the M7 refuses */
         }
         if ((op & 2u) != 0u) { /* BLX */
@@ -850,6 +883,11 @@ static X t16_misc(armv7m_cpu_t *c, uint16_t insn, uint32_t pc)
     if ((op >> 3) == 0u) {
         const uint32_t imm = (insn & 0x7Fu) * 4u;
 
+        if (armv8m_sp_refused(c, (insn & 0x80u) != 0u
+                                     ? c->r[ARMV7M_SP] - imm
+                                     : c->r[ARMV7M_SP] + imm)) {
+            return ARMV7M_X_STKOF;
+        }
         if ((insn & 0x80u) != 0u) {
             c->r[ARMV7M_SP] -= imm;
         } else {
@@ -1145,9 +1183,19 @@ static EMU_COLD_NOINLINE X dp_sp_pc(armv7m_cpu_t *c, uint32_t op, uint32_t rd,
         return ARMV7M_X_UNDEF; /* sp or pc where the M7 refuses them */
     }
 
+    const uint32_t sp = c->r[ARMV7M_SP];
+    const uint32_t xpsr = c->xpsr;
     const X x = dp_op(c, op, rd, rn, b, cy, s);
 
     if (rd == ARMV7M_SP) {
+        const uint32_t to = c->r[ARMV7M_SP];
+
+        c->r[ARMV7M_SP] = sp;
+        if (armv8m_sp_refused(c, to)) {
+            c->xpsr = xpsr;
+            return ARMV7M_X_STKOF;
+        }
+        c->r[ARMV7M_SP] = to;
         sp_write(c, c->r[ARMV7M_SP]); /* flags were the whole result's */
     }
     return x;
@@ -1200,6 +1248,10 @@ static EMU_ALWAYS_INLINE X t32_dp_plain(armv7m_cpu_t *c, uint16_t w0,
     }
     switch (op) {
     case 0x00u: /* ADDW, and ADR when rn is pc */
+        if (EMU_UNLIKELY(rd == ARMV7M_SP) &&
+            armv8m_sp_refused(c, c->r[rn] + imm12)) {
+            return ARMV7M_X_STKOF;
+        }
         c->r[rd] = (rn == ARMV7M_PC) ? ((pc + 4u) & ~3u) + imm12 : c->r[rn] + imm12;
         if (EMU_UNLIKELY(rd == ARMV7M_SP)) {
             sp_write(c, c->r[ARMV7M_SP]);
@@ -1209,6 +1261,10 @@ static EMU_ALWAYS_INLINE X t32_dp_plain(armv7m_cpu_t *c, uint16_t w0,
         c->r[rd] = imm16;
         return OK;
     case 0x0Au: /* SUBW, and ADR (subtract) */
+        if (EMU_UNLIKELY(rd == ARMV7M_SP) &&
+            armv8m_sp_refused(c, c->r[rn] - imm12)) {
+            return ARMV7M_X_STKOF;
+        }
         c->r[rd] = (rn == ARMV7M_PC) ? ((pc + 4u) & ~3u) - imm12 : c->r[rn] - imm12;
         if (EMU_UNLIKELY(rd == ARMV7M_SP)) {
             sp_write(c, c->r[ARMV7M_SP]);
@@ -1233,11 +1289,12 @@ static EMU_ALWAYS_INLINE X t32_dp_plain(armv7m_cpu_t *c, uint16_t w0,
             return ARMV7M_X_UNDEF;
         }
         if (sat16) {
-            const uint32_t n = field + 1u;
+            const uint32_t n = (armv7m_is_v8(c) ? field & 15u : field) + 1u;
             const int64_t lo = ssat((int16_t)(c->r[rn] & 0xFFFFu), n, &sat);
             const int64_t hi = ssat((int16_t)(c->r[rn] >> 16), n, &sat);
 
-            if ((w1 & 0x0030u) != 0u) {
+            /* Bit 4, a should-be zero, is one the M33 does not look at. */
+            if ((w1 & (armv7m_is_v8(c) ? 0x0020u : 0x0030u)) != 0u) {
                 return ARMV7M_X_UNDEF;
             }
             c->r[rd] = ((uint32_t)lo & 0xFFFFu) | ((uint32_t)hi << 16);
@@ -1915,6 +1972,9 @@ static X t32_ldst(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
     if (load && rt == ARMV7M_PC && size < 4u) {
         return OK; /* PLD, PLI, and the unallocated hints */
     }
+    if (wback && rn == ARMV7M_SP && armv8m_sp_refused(c, offaddr)) {
+        return ARMV7M_X_STKOF;
+    }
     if (load) {
         uint32_t v = 0u;
         const X x = rd_u(c, addr, size, unpriv, &v);
@@ -1960,6 +2020,9 @@ static X t32_dual(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
     if (!armv7m_dual_regs_ok(load, rt, rt2, rn, wback)) {
         return ARMV7M_X_UNDEF; /* sp or pc where the M7 refuses them */
     }
+    if (wback && rn == ARMV7M_SP && armv8m_sp_refused(c, offaddr)) {
+        return ARMV7M_X_STKOF;
+    }
     if (load) {
         uint32_t v1 = 0u;
         uint32_t v2 = 0u;
@@ -1995,6 +2058,82 @@ static X t32_dual(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
     }
 }
 
+#if EMU_GUEST_ARCH_ARMV8M
+/*
+ * What ARMv8-M puts in the holes of that table: TT and TTT where a STREX
+ * would store the pc, and the load-acquires and store-releases, exclusive
+ * and not, where LDREXB's `op3` was reserved. False for the encodings
+ * both have, and for what neither does. Order means nothing here, one
+ * core running one instruction at a time, so an LDA is a load that must
+ * be aligned.
+ *
+ * TTA and TTAT, bit 7, are the Secure state's and UNDEFINED outside it.
+ */
+static EMU_COLD_NOINLINE bool dual_excl_v8(armv7m_cpu_t *c, uint16_t w0,
+                                           uint16_t w1, X *x)
+{
+    const uint32_t op1 = (w0 >> 7) & 3u;
+    const uint32_t op2 = (w0 >> 4) & 3u;
+    const uint32_t op3 = (w1 >> 4) & 15u;
+    const uint32_t rn = w0 & 15u;
+    const uint32_t rt = (w1 >> 12) & 15u;
+    const uint32_t rd = w1 & 15u;
+    const uint32_t size = 1u << (op3 & 3u);
+    const bool excl = (op3 & 4u) != 0u;
+    uint32_t v = 0u;
+
+    if (op1 == 0u && op2 == 0u && rt == 15u) {
+        const uint32_t to = (w1 >> 8) & 15u;
+
+        if ((w1 & 0x80u) != 0u || armv7m_sp_or_pc(to) || rn == 15u) {
+            *x = ARMV7M_X_UNDEF;
+        } else {
+            c->r[to] = armv8m_tt(c, c->r[rn], (w1 & 0x40u) != 0u);
+            *x = OK;
+        }
+        return true;
+    }
+    if (op1 != 1u || op2 > 1u || op3 < 8u || (op3 & 3u) == 3u) {
+        return false;
+    }
+    *x = ARMV7M_X_UNDEF;
+    if (op2 == 1u) { /* LDA, LDAEX and their bytes and halfwords */
+        if (!armv7m_ldrex_regs_ok(rt, rn)) {
+            return true;
+        }
+        *x = rd_a(c, c->r[rn], size, &v);
+        if (*x == OK) {
+            if (excl) {
+                c->excl_open = true;
+                c->excl_addr = c->r[rn];
+            }
+            c->r[rt] = v;
+        }
+        return true;
+    }
+    if (excl ? !armv7m_strex_regs_ok(rd, rt, rn)
+             : !armv7m_ldrex_regs_ok(rt, rn)) {
+        return true;
+    }
+    if ((c->r[rn] & (size - 1u)) != 0u) {
+        *x = ARMV7M_X_UNALIGNED;
+        return true;
+    }
+    if (!excl || c->excl_open) {
+        *x = wr_a(c, c->r[rn], size, c->r[rt]);
+        if (*x != OK) {
+            return true;
+        }
+    }
+    if (excl) {
+        c->r[rd] = c->excl_open ? 0u : 1u;
+        c->excl_open = false;
+    }
+    *x = OK;
+    return true;
+}
+#endif
+
 /* Load/store dual or exclusive, table branch: 1110100xx1 */
 static X t32_dual_excl(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
 {
@@ -2014,8 +2153,20 @@ static X t32_dual_excl(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
      * STREXB -- the first case of the board harness to stop.
      */
     if ((op1 & 2u) != 0u || (op2 & 2u) != 0u) {
+        if (armv7m_is_v8(c) && w0 == 0xE97Fu && w1 == 0xE97Fu) {
+            return OK; /* SG: a NOP anywhere but at a gate into Secure code */
+        }
         return t32_dual(c, w0, w1, pc);
     }
+#if EMU_GUEST_ARCH_ARMV8M
+    if (armv7m_is_v8(c)) {
+        X x;
+
+        if (dual_excl_v8(c, w0, w1, &x)) {
+            return x;
+        }
+    }
+#endif
     if (op1 == 0u) { /* STREX / LDREX */
         const uint32_t addr = c->r[rn] + imm8 * 4u;
 
@@ -2147,7 +2298,8 @@ static X t32_branch_misc(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
             const uint32_t mask = (w1 >> 10) & 3u;
 
             if (op != 0x38u || (w1 & 0x2300u) != 0u || mask == 0u ||
-                !armv7m_sysm_valid(w1 & 0xFFu) || armv7m_sp_or_pc(w0 & 15u)) {
+                !(armv7m_is_v8(c) || armv7m_sysm_valid(w1 & 0xFFu)) ||
+                armv7m_sp_or_pc(w0 & 15u)) {
                 return ARMV7M_X_UNDEF;
             }
             msr(c, w1 & 0xFFu, mask, c->r[w0 & 15u]);
@@ -2187,7 +2339,7 @@ static X t32_branch_misc(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
 
             if (rd == ARMV7M_SP || rd == ARMV7M_PC || op != 0x3Eu ||
                 (w0 & 15u) != 15u || (w1 & 0x2000u) != 0u ||
-                !armv7m_sysm_valid(w1 & 0xFFu)) {
+                !(armv7m_is_v8(c) || armv7m_sysm_valid(w1 & 0xFFu))) {
                 return ARMV7M_X_UNDEF;
             }
             c->r[rd] = mrs(c, w1 & 0xFFu);
@@ -2469,8 +2621,7 @@ EMU_INTERP_TEXT emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget,
          */
         /* The pc first: it is almost never 0xFxxxxxxx, and the mode is
          * then not read at all (2% of the loop on the F746). */
-        if ((c->r[ARMV7M_PC] & ARMV7M_EXC_RETURN_MASK) ==
-                ARMV7M_EXC_RETURN_MASK &&
+        if (armv7m_is_exc_return(c, c->r[ARMV7M_PC]) &&
             armv7m_handler_mode(c)) {
             const X x = armv7m_exc_return(c, c->r[ARMV7M_PC]);
 

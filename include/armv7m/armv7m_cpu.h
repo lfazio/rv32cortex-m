@@ -22,6 +22,15 @@
  * -- because tests/armv7m-diff runs the same programs on that board and
  * compares. A choice made differently would be a mismatch the comparison
  * could not tell from a bug.
+ *
+ * **And the same sources are an ARMv8-M Mainline core**, the frontend
+ * `armv8m`: a Cortex-M33 without its Security Extension, its reference
+ * the RP2350's in the Non-secure state. The two share the instruction
+ * set but for a few encodings, the register file, the NVIC and SysTick;
+ * they differ in the MPU, in how an exception is entered and left
+ * (armv8m_exc.c), in the stack limits, and in what each part's core
+ * chose. armv7m_is_v8 says which one a core is, and costs nothing in a
+ * build of one of them.
  */
 #ifndef ARMV7M_CPU_H
 #define ARMV7M_CPU_H
@@ -33,6 +42,14 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+
+/* A tool or a test compiled apart from the library names one of them. */
+#ifndef EMU_GUEST_ARCH_ARMV7M
+#define EMU_GUEST_ARCH_ARMV7M 1
+#endif
+#ifndef EMU_GUEST_ARCH_ARMV8M
+#define EMU_GUEST_ARCH_ARMV8M 0
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -132,6 +149,8 @@ static inline bool armv7m_in_it(uint32_t xpsr)
  * banks, because that is the register's granularity.
  */
 #define ARMV7M_NIRQ_IMPL 98u
+/* ...and the RP2350 52 of 64, which is what its ICTR says. */
+#define ARMV8M_NIRQ_IMPL 52u
 #define ARMV7M_NEXC (ARMV7M_EXC_EXTERNAL + ARMV7M_NIRQ)
 #define ARMV7M_NEXC_WORDS ((ARMV7M_NEXC + 31u) / 32u)
 
@@ -163,6 +182,7 @@ typedef enum {
     ARMV7M_X_BKPT,       /* BKPT: the emulator's "stop here"       */
     ARMV7M_X_HARDFAULT,  /* escalated already, HFSR.FORCED set     */
     ARMV7M_X_LOCKUP,     /* a fault nothing can take               */
+    ARMV7M_X_STKOF,      /* UsageFault, UFSR.STKOF: ARMv8-M alone  */
 } armv7m_exc_t;
 
 typedef struct armv7m_cpu {
@@ -417,7 +437,40 @@ typedef struct armv7m_cpu {
      * the budget as the interpreter does (emu_jit_hot_t::charged).
      */
     uint32_t ir_charged;
+
+#if EMU_GUEST_ARCH_ARMV8M
+    /*
+     * ---- ARMv8-M alone ----
+     *
+     * Which model this is, where a build has both (armv7m_is_v8); set by
+     * init and kept by a reset. The stack limits, one a stack, zero for
+     * none; and the attributes an MPU region names by index, which the
+     * emulator holds and has no use for, having no caches. Its regions
+     * are in mpu_rbar and mpu_rasr, the second being RLAR.
+     */
+    bool v8;
+    uint32_t msplim;
+    uint32_t psplim;
+    uint32_t mpu_mair[2];
+#endif
 } armv7m_cpu_t;
+
+/*
+ * ARMv8-M Mainline rather than ARMv7E-M? A constant in a build with one
+ * of the two, which is every firmware -- **and one the preprocessor
+ * sees**: through an inline function returning false, GCC laid the same
+ * live code out differently, the F746's `step` 136 bytes larger with
+ * nothing in it changed. Compiled without ARMv8-M, the frontend is the
+ * code it was before there was one.
+ */
+#if EMU_GUEST_ARCH_ARMV8M && EMU_GUEST_ARCH_ARMV7M
+static inline bool armv7m_is_v8(const armv7m_cpu_t *c)
+{
+    return c->v8;
+}
+#else
+#define armv7m_is_v8(c) (EMU_GUEST_ARCH_ARMV8M != 0)
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Decoding                                                            */
@@ -432,6 +485,13 @@ typedef struct armv7m_cpu {
 #define ARMV7M_SCS_SIZE 0x1000u
 
 #define ARMV7M_EXC_RETURN_MASK 0xF0000000u
+#define ARMV8M_EXC_RETURN_MASK 0xFF000000u
+
+/* Is `pc`, reached in Handler mode, an exception return? */
+#define ARMV7M_EXC_MASK(c) \
+    (armv7m_is_v8(c) ? ARMV8M_EXC_RETURN_MASK : ARMV7M_EXC_RETURN_MASK)
+#define armv7m_is_exc_return(c, pc) \
+    (((pc) & ARMV7M_EXC_MASK(c)) == ARMV7M_EXC_MASK(c))
 
 /* armv7m_cpu_t::systick_value: the counter, and ENABLE's mirror. */
 #define ARMV7M_SYSTICK_COUNT 0x00FFFFFFu
@@ -507,6 +567,39 @@ armv7m_exc_t armv7m_fp_lazy_save(armv7m_cpu_t *c);
 
 emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget,
                             uint32_t *retired);
+
+#if EMU_GUEST_ARCH_ARMV8M
+/* ---- ARMv8-M alone: armv8m_exc.c ---- */
+
+/* The MPU as PMSAv8 has it, and what TT (`unpriv` for TTT) says of an
+ * address. */
+bool armv8m_mpu_permits(const armv7m_cpu_t *c, uint32_t addr, bool priv,
+                        uint32_t acc);
+uint32_t armv8m_tt(const armv7m_cpu_t *c, uint32_t addr, bool unpriv);
+
+bool armv8m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc);
+armv7m_exc_t armv8m_exc_return(armv7m_cpu_t *c, uint32_t exc_return);
+armv7m_exc_t armv8m_fp_lazy_save(armv7m_cpu_t *c);
+
+/* Would `v` in sp break the limit of the stack in use? Asked behind
+ * armv8m_sp_refused, which is false in one test where no limit is set. */
+bool armv8m_below_limit(const armv7m_cpu_t *c, uint32_t v);
+#endif
+
+/*
+ * An instruction about to write `v` to sp: is it refused by the stack
+ * limit? UsageFault STKOF then, with nothing written and nothing stored.
+ * Never on ARMv7-M, which has no limits.
+ */
+#if EMU_GUEST_ARCH_ARMV8M
+static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
+{
+    return armv7m_is_v8(c) && EMU_UNLIKELY((c->msplim | c->psplim) != 0u) &&
+           armv8m_below_limit(c, v);
+}
+#else
+#define armv8m_sp_refused(c, v) false
+#endif
 
 /* ------------------------------------------------------------------ */
 /* For a translating backend                                           */

@@ -24,6 +24,9 @@ extern const emu_cpu_ops_t ppc_frontend;
 #if EMU_GUEST_ARCH_ARMV7M
 extern const emu_cpu_ops_t armv7m_frontend;
 #endif
+#if EMU_GUEST_ARCH_ARMV8M
+extern const emu_cpu_ops_t armv8m_frontend;
+#endif
 #if EMU_GUEST_ARCH_M68K
 extern const emu_cpu_ops_t m68k_frontend;
 #if M68K_ATARI_ST
@@ -48,6 +51,9 @@ const emu_cpu_ops_t *const emu_frontends[] = {
 #endif
 #if EMU_GUEST_ARCH_ARMV7M
     &armv7m_frontend,
+#endif
+#if EMU_GUEST_ARCH_ARMV8M
+    &armv8m_frontend, /* after it: the same ELF machine number */
 #endif
 #if EMU_GUEST_ARCH_M68K
     &m68k_frontend,

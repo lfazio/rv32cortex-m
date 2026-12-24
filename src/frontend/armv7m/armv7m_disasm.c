@@ -190,6 +190,12 @@ static const char *sysm_name(uint32_t sysm)
         return "MSP";
     case 9u:
         return "PSP";
+#if EMU_GUEST_ARCH_ARMV8M
+    case 10u:
+        return "MSPLIM";
+    case 11u:
+        return "PSPLIM";
+#endif
     case 16u:
         return "PRIMASK";
     case 17u:
@@ -228,6 +234,19 @@ static void undefined(out_t *o, uint32_t w0, uint32_t w1, unsigned len)
     }
 }
 
+/* Which core's encodings the text is of. Set by armv8m_disasm around its
+ * call: the state armv7m_disasm keeps is one stream's already. */
+#if EMU_GUEST_ARCH_ARMV8M
+static bool s_v8;
+
+static void decode(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
+{
+    (s_v8 ? armv8m_decode : armv7m_decode)(w0, w1, d);
+}
+#else
+#define decode armv7m_decode
+#endif
+
 size_t armv7m_disasm_it(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
                         unsigned len, uint32_t itstate)
 {
@@ -252,7 +271,7 @@ size_t armv7m_disasm_it(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
         return out.len;
     }
 
-    armv7m_decode((uint16_t)w0, (uint16_t)w1, &d);
+    decode((uint16_t)w0, (uint16_t)w1, &d);
     name = armv7m_op_name(d.op);
     w = (d.wide && len == 4u) ? ".w" : "";
     s = (d.setflags == ARMV7M_SF_YES) ||
@@ -542,6 +561,17 @@ size_t armv7m_disasm_it(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
     case ARMV7M_OP_LDREX:
     case ARMV7M_OP_LDREXB:
     case ARMV7M_OP_LDREXH:
+#if EMU_GUEST_ARCH_ARMV8M
+    case ARMV7M_OP_LDA:
+    case ARMV7M_OP_LDAB:
+    case ARMV7M_OP_LDAH:
+    case ARMV7M_OP_LDAEX:
+    case ARMV7M_OP_LDAEXB:
+    case ARMV7M_OP_LDAEXH:
+    case ARMV7M_OP_STL:
+    case ARMV7M_OP_STLB:
+    case ARMV7M_OP_STLH:
+#endif
         head(o, name, false, cc, "");
         put(o, " %s, [%s", reg(d.rd), reg(d.rn));
         if (d.imm != 0u) {
@@ -553,6 +583,11 @@ size_t armv7m_disasm_it(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
     case ARMV7M_OP_STREX:
     case ARMV7M_OP_STREXB:
     case ARMV7M_OP_STREXH:
+#if EMU_GUEST_ARCH_ARMV8M
+    case ARMV7M_OP_STLEX:
+    case ARMV7M_OP_STLEXB:
+    case ARMV7M_OP_STLEXH:
+#endif
         head(o, name, false, cc, "");
         put(o, " %s, %s, [%s", reg(d.rd), reg(d.rm), reg(d.rn));
         if (d.imm != 0u) {
@@ -562,8 +597,19 @@ size_t armv7m_disasm_it(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
         break;
 
     case ARMV7M_OP_CLREX:
+#if EMU_GUEST_ARCH_ARMV8M
+    case ARMV7M_OP_SG:
+#endif
         head(o, name, false, cc, "");
         break;
+
+#if EMU_GUEST_ARCH_ARMV8M
+    case ARMV7M_OP_TT:
+    case ARMV7M_OP_TTT:
+        head(o, name, false, cc, "");
+        put(o, " %s, %s", reg(d.rd), reg(d.rn));
+        break;
+#endif
 
     case ARMV7M_OP_LDM:
     case ARMV7M_OP_LDMDB:
@@ -911,5 +957,18 @@ size_t armv7m_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
     s_next_pc = pc + len;
     return n;
 }
+
+#if EMU_GUEST_ARCH_ARMV8M
+size_t armv8m_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
+                     unsigned len)
+{
+    size_t n;
+
+    s_v8 = true;
+    n = armv7m_disasm(buf, buflen, pc, insn, len);
+    s_v8 = false;
+    return n;
+}
+#endif
 
 #endif /* ARMV7M_ENABLE_DISASM */

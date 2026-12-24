@@ -80,7 +80,8 @@ BOARDS = {
     "f746": Board("cortex-m7", "armv7m", 0x54000,
                   ["board_start.S", "board_con.c"], "board.ld"),
     # An RP2350's Cortex-M33 in its Non-secure state (rp2350_start.S).
-    "rp2350": Board("cortex-m33", "armv7m", 0x86000,
+    # The emulator's RAM ends where emu.ld's does, and has no TCM below it.
+    "rp2350": Board("cortex-m33", "armv8m", 0x50000,
                     ["rp2350_start.S", "rp2350_con.c"], "rp2350.ld"),
 }
 BOARD = BOARDS["f746"]

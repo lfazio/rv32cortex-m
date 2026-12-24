@@ -1525,3 +1525,78 @@ void armv7m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *out)
         d16(w0, out);
     }
 }
+
+#if EMU_GUEST_ARCH_ARMV8M
+/*
+ * ARMv8-M gives nothing of ARMv7-M's another meaning; what it adds sits
+ * where ARMv7-M has nothing. So a word is ARMv7-M's first, and this
+ * looks only at what came back UNDEFINED -- which keeps the decoder the
+ * F746 answered for word by word the one it was. The interpreter's
+ * reading of the same encodings is dual_excl_v8's, and the unit test
+ * holds the two equal over all of them.
+ */
+void armv8m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
+{
+    const uint32_t op3 = (w1 >> 4) & 15u;
+    const uint32_t rt = (w1 >> 12) & 15u;
+    const uint32_t rn = w0 & 15u;
+    const uint32_t rd = w1 & 15u;
+
+    armv7m_decode(w0, w1, d);
+    if (d->op != ARMV7M_OP_UNDEF) {
+        return;
+    }
+    if ((w0 & 0xFF07u) == 0x4700u + (w0 & 3u) || w0 == 0xE97Fu) {
+        if (d->len == 2u) { /* BX and BLX whose should-be bits are not */
+            armv7m_decode((uint16_t)(w0 & ~3u), 0u, d);
+        } else if (w1 == 0xE97Fu) {
+            set(d, ARMV7M_OP_SG);
+        }
+        return;
+    }
+    if ((w0 & 0xFFE0u) == 0xF3E0u || (w0 & 0xFFE0u) == 0xF380u) {
+        /* MRS and MSR of a register that is not there: a zero, and
+         * nothing. Decoded as one that is, and named after. */
+        armv7m_decode(w0, (uint16_t)(w1 & 0xFF00u), d);
+        d->imm2 = w1 & 0xFFu;
+        return;
+    }
+    if ((w0 & 0xFFF0u) == 0xF320u && (w1 & 0xF0F0u) == 0x0010u) {
+        armv7m_decode(w0, (uint16_t)(w1 & ~0x10u), d); /* SSAT16's bit 4 */
+        return;
+    }
+    if ((w0 & 0xFFF0u) == 0xE840u && rt == 15u) {
+        const uint32_t to = (w1 >> 8) & 15u;
+
+        if ((w1 & 0x80u) == 0u && !armv7m_sp_or_pc(to) && rn != 15u) {
+            set(d, (w1 & 0x40u) != 0u ? ARMV7M_OP_TTT : ARMV7M_OP_TT);
+            d->rd = to;
+            d->rn = rn;
+        }
+        return;
+    }
+    if ((w0 & 0xFFE0u) == 0xE8C0u && op3 >= 8u && (op3 & 3u) != 3u) {
+        static const uint16_t load[8] = {
+            ARMV7M_OP_LDAB,   ARMV7M_OP_LDAH,   ARMV7M_OP_LDA,   0u,
+            ARMV7M_OP_LDAEXB, ARMV7M_OP_LDAEXH, ARMV7M_OP_LDAEX, 0u};
+        static const uint16_t store[8] = {
+            ARMV7M_OP_STLB,   ARMV7M_OP_STLH,   ARMV7M_OP_STL,   0u,
+            ARMV7M_OP_STLEXB, ARMV7M_OP_STLEXH, ARMV7M_OP_STLEX, 0u};
+        const bool excl = (op3 & 4u) != 0u;
+        const bool ld = (w0 & 0x10u) != 0u;
+
+        if ((!ld && excl) ? !armv7m_strex_regs_ok(rd, rt, rn)
+                          : !armv7m_ldrex_regs_ok(rt, rn)) {
+            return;
+        }
+        set(d, ld ? load[op3 & 7u] : store[op3 & 7u]);
+        d->size = (uint8_t)(1u << (op3 & 3u));
+        d->rn = rn;
+        d->rd = rt;
+        if (!ld && excl) {
+            d->rm = rt;
+            d->rd = rd;
+        }
+    }
+}
+#endif

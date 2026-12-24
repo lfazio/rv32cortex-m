@@ -110,7 +110,13 @@ endif()
 # not. Both go through the same link script and start-up, so a guest
 # installs its own .data rather than depending on the loader.
 #
-if(EMU_GUEST_ARCH_ARMV7M)
+# **And each is built twice where there is an ARMv8-M frontend too**, as
+# armv7m-NAME for a Cortex-M4 and armv8m-NAME for a Cortex-M33: the same
+# source, by a compiler that then uses what the core adds. V7_ONLY is for
+# a guest that asks what only the Cortex-M7 answers, V8_ONLY for one
+# that asks what only ARMv8-M has.
+#
+if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M)
     find_program(ARM_GCC arm-none-eabi-gcc)
     find_program(ARM_OBJCOPY arm-none-eabi-objcopy)
     if(ARM_GCC AND ARM_OBJCOPY)
@@ -126,7 +132,7 @@ if(EMU_GUEST_ARCH_ARMV7M)
         # benchmark wants what a product would ship.
         #
         function(add_armv7m_guest name)
-            cmake_parse_arguments(A "" "OPT"
+            cmake_parse_arguments(A "V7_ONLY;V8_ONLY" "OPT"
                                   "SOURCES;EXTRA_SOURCES;FLAGS;LIBS" ${ARGN})
             set(srcs "")
             foreach(f IN LISTS A_SOURCES)
@@ -136,21 +142,33 @@ if(EMU_GUEST_ARCH_ARMV7M)
             if(NOT A_OPT)
                 set(A_OPT "-O1")
             endif()
-            add_custom_command(
-                OUTPUT "${_m7_dir}/armv7m-${name}.bin"
-                COMMAND ${ARM_GCC} -mthumb -mcpu=cortex-m4 ${A_OPT} -g
-                        -ffreestanding -nostdlib -fno-builtin -fno-common
-                        -Wall -Wextra -I "${_m7_src}" ${A_FLAGS}
-                        -T "${_m7_src}/guest.ld" ${srcs} ${A_LIBS}
-                        -o "${_m7_dir}/armv7m-${name}.elf"
-                COMMAND ${ARM_OBJCOPY} -O binary
-                        "${_m7_dir}/armv7m-${name}.elf"
-                        "${_m7_dir}/armv7m-${name}.bin"
-                DEPENDS ${srcs} "${_m7_src}/guest.ld"
-                COMMENT "Building ARMv7-M guest armv7m-${name}.bin"
-                VERBATIM)
-            add_custom_target(guest-armv7m-${name} ALL
-                              DEPENDS "${_m7_dir}/armv7m-${name}.bin")
+            foreach(_arch armv7m armv8m)
+                string(TOUPPER "${_arch}" _on)
+                if(NOT EMU_GUEST_ARCH_${_on} OR
+                   (A_V7_ONLY AND _arch STREQUAL "armv8m") OR
+                   (A_V8_ONLY AND _arch STREQUAL "armv7m"))
+                    continue()
+                endif()
+                set(_cpu cortex-m4)
+                if(_arch STREQUAL "armv8m")
+                    set(_cpu cortex-m33)
+                endif()
+                add_custom_command(
+                    OUTPUT "${_m7_dir}/${_arch}-${name}.bin"
+                    COMMAND ${ARM_GCC} -mthumb -mcpu=${_cpu} ${A_OPT} -g
+                            -ffreestanding -nostdlib -fno-builtin -fno-common
+                            -Wall -Wextra -I "${_m7_src}" ${A_FLAGS}
+                            -T "${_m7_src}/guest.ld" ${srcs} ${A_LIBS}
+                            -o "${_m7_dir}/${_arch}-${name}.elf"
+                    COMMAND ${ARM_OBJCOPY} -O binary
+                            "${_m7_dir}/${_arch}-${name}.elf"
+                            "${_m7_dir}/${_arch}-${name}.bin"
+                    DEPENDS ${srcs} "${_m7_src}/guest.ld"
+                    COMMENT "Building guest ${_arch}-${name}.bin"
+                    VERBATIM)
+                add_custom_target(guest-${_arch}-${name} ALL
+                                  DEPENDS "${_m7_dir}/${_arch}-${name}.bin")
+            endforeach()
         endfunction()
 
         add_armv7m_guest(hello SOURCES hello.S)
@@ -160,13 +178,13 @@ if(EMU_GUEST_ARCH_ARMV7M)
         # The driver-shaped workload: the peripheral window, against RAM.
         add_armv7m_guest(mmiobench SOURCES start.S mmiobench.c)
         # An imprecise store's BusFault, 100 times: same-on-both-backends.py.
-        add_armv7m_guest(stepover SOURCES stepover.S)
+        add_armv7m_guest(stepover V7_ONLY SOURCES stepover.S)
         # A fault at a block's first instruction, then a lockup.
         add_armv7m_guest(faulthead SOURCES faulthead.S)
         # The M7's map: code in the ITCM, the DTCM and the SRAM above it.
-        add_armv7m_guest(tcm SOURCES tcm.S)
+        add_armv7m_guest(tcm V7_ONLY SOURCES tcm.S)
         # Every way an instruction writes sp, as the M7 answered.
-        add_armv7m_guest(spwrite SOURCES spwrite.S)
+        add_armv7m_guest(spwrite V7_ONLY SOURCES spwrite.S)
         # PendSV taken after an ISB, before what follows, every round.
         add_armv7m_guest(isbpend SOURCES isbpend.S)
 
@@ -183,27 +201,10 @@ if(EMU_GUEST_ARCH_ARMV7M)
         # deliberate: a copy would be a second encoder and would agree
         # with itself.
         #
-        add_custom_command(
-            OUTPUT "${_m7_dir}/armv7m-t2exec.bin"
-            COMMAND ${ARM_GCC} -mthumb -mcpu=cortex-m4 -O1 -g
-                    -ffreestanding -nostdlib -fno-builtin -fno-common
-                    -Wall -Wextra
-                    -I "${CMAKE_SOURCE_DIR}/include"
-                    -DEMU_HOST_JIT_THUMB2=1
-                    -T "${_m7_src}/guest.ld"
-                    "${_m7_src}/start.S" "${_m7_src}/t2exec.c"
-                    "${CMAKE_SOURCE_DIR}/src/backend/thumb2/encode.c"
-                    -o "${_m7_dir}/armv7m-t2exec.elf"
-            COMMAND ${ARM_OBJCOPY} -O binary
-                    "${_m7_dir}/armv7m-t2exec.elf"
-                    "${_m7_dir}/armv7m-t2exec.bin"
-            DEPENDS "${_m7_src}/t2exec.c" "${_m7_src}/start.S"
-                    "${_m7_src}/guest.ld"
-                    "${CMAKE_SOURCE_DIR}/src/backend/thumb2/encode.c"
-            COMMENT "Building ARMv7-M guest armv7m-t2exec.bin"
-            VERBATIM)
-        add_custom_target(guest-armv7m-t2exec ALL
-                          DEPENDS "${_m7_dir}/armv7m-t2exec.bin")
+        add_armv7m_guest(t2exec
+            SOURCES start.S t2exec.c
+            EXTRA_SOURCES "${CMAKE_SOURCE_DIR}/src/backend/thumb2/encode.c"
+            FLAGS -I "${CMAKE_SOURCE_DIR}/include" -DEMU_HOST_JIT_THUMB2=1)
     endif()
 endif()
 
@@ -759,7 +760,7 @@ if(EXISTS "${COREMARK_DIR}/core_main.c")
     #
     set(ARMV7M_COREMARK_ITERATIONS "40" CACHE STRING
         "CoreMark iterations in the ARMv7-M guest")
-    if(EMU_GUEST_ARCH_ARMV7M AND ARM_GCC AND ARM_OBJCOPY)
+    if(COMMAND add_armv7m_guest)
         add_armv7m_guest(coremark
             OPT -O2
             SOURCES start.S
@@ -884,7 +885,7 @@ if(EXISTS "${TINYCRYPT_DIR}/lib/source/aes_encrypt.c")
     # bit in a rotation or a carry changes every byte downstream, and it
     # checks itself against FIPS-197 and FIPS-180-2 before it reports.
     #
-    if(EMU_GUEST_ARCH_ARMV7M AND ARM_GCC AND ARM_OBJCOPY)
+    if(COMMAND add_armv7m_guest)
         add_armv7m_guest(crypto
             OPT -O2
             SOURCES start.S
@@ -989,7 +990,7 @@ if(EXISTS "${guest_dir}/dhrystone/dhry_1.c")
         LIBS -lgcc)
 
     # And as an ARMv7-M guest, with SysTick for a clock.
-    if(EMU_GUEST_ARCH_ARMV7M AND ARM_GCC AND ARM_OBJCOPY)
+    if(COMMAND add_armv7m_guest)
         add_armv7m_guest(dhrystone
             OPT -O2
             SOURCES start.S

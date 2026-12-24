@@ -29,6 +29,10 @@
 
 #include "emu/emu_types.h"
 
+#ifndef EMU_GUEST_ARCH_ARMV8M
+#define EMU_GUEST_ARCH_ARMV8M 0
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -381,6 +385,15 @@ static EMU_ALWAYS_INLINE bool armv7m_tb_regs_ok(uint32_t n, uint32_t m)
  * list as its number. Most are the mnemonic; the ones that are not --
  * VCVT_TOS, VMOV_CORE2 -- name one of several things a mnemonic means.
  */
+#if EMU_GUEST_ARCH_ARMV8M
+/* What ARMv8-M Mainline adds, in the holes of LDREX's table. */
+#define ARMV8M_OPS(X)                                                          \
+    X(LDA) X(LDAB) X(LDAH) X(LDAEX) X(LDAEXB) X(LDAEXH)                        \
+    X(STL) X(STLB) X(STLH) X(STLEX) X(STLEXB) X(STLEXH) X(TT) X(TTT) X(SG)
+#else
+#define ARMV8M_OPS(X)
+#endif
+
 #define ARMV7M_OPS(X)                                                          \
     X(UNDEF) X(UNPRED) X(NOCP)                                                 \
     /* data processing */                                                      \
@@ -428,7 +441,8 @@ static EMU_ALWAYS_INLINE bool armv7m_tb_regs_ok(uint32_t n, uint32_t m)
     X(VRINTA) X(VRINTN) X(VRINTP) X(VRINTM) X(VRINTR) X(VRINTZ) X(VRINTX)      \
     X(VMAXNM) X(VMINNM) X(VSEL)                                                \
     X(VMOV_CORE) X(VMOV_CORE2) X(VMOV_SCALAR) X(VMRS) X(VMSR)                  \
-    X(VLDR) X(VSTR) X(VLDM) X(VSTM) X(VLDMDB) X(VSTMDB) X(VPUSH) X(VPOP)
+    X(VLDR) X(VSTR) X(VLDM) X(VSTM) X(VLDMDB) X(VSTMDB) X(VPUSH) X(VPOP)       \
+    ARMV8M_OPS(X)
 
 typedef enum {
 #define X(n) ARMV7M_OP_##n,
@@ -491,6 +505,12 @@ typedef struct armv7m_insn {
  * fails: an encoding with no meaning comes back as ARMV7M_OP_UNDEF.
  */
 void armv7m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *out);
+
+#if EMU_GUEST_ARCH_ARMV8M
+/* The same for an ARMv8-M Mainline core: ARMv7-M's encodings, and the
+ * ones that are UNDEFINED there and not here. */
+void armv8m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *out);
+#endif
 
 /* An operation's name as spelled in ARMV7M_OPS; "?" out of range. */
 const char *armv7m_op_name(uint32_t op);

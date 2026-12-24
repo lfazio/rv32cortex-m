@@ -75,6 +75,7 @@ loop:
 
     .thumb_func
 pendsv:
+    ldr     r3, [sp, #12]       /* the frame's: ARMv8-M may clear it here */
     cmp     r3, r6
     bne     5f
     adds    r5, #1

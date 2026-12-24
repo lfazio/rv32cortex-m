@@ -579,6 +579,20 @@ if(EMU_JIT AND Python3_EXECUTABLE)
             endforeach()
         endforeach()
     endif()
+    # And what a Cortex-M33 did (an RP2350's, Non-secure): the same system
+    # suite with what ARMv8-M changes and adds (sys8.h).
+    if(EMU_GUEST_ARCH_ARMV8M)
+        set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
+        add_test(NAME armv8m-board-sys
+                 COMMAND ${Python3_EXECUTABLE} "${_m7}/run.py"
+                         --suite sys --board rp2350
+                         --emu $<TARGET_FILE:emu-host>
+                         --answers "${_m7}/answers/m33-sys.tar.xz"
+                         --out "${CMAKE_BINARY_DIR}/m33-answers-sys")
+        set_tests_properties(armv8m-board-sys PROPERTIES
+            LABELS "fast;oracle"
+            PASS_REGULAR_EXPRESSION "tests 228, differ 0, board ran 228")
+    endif()
     if(EMU_GUEST_ARCH_G4MH)
         add_test(NAME guest-g4mh-mmiobench-both
                  COMMAND ${Python3_EXECUTABLE} "${_both}" $<TARGET_FILE:emu-host>
@@ -588,6 +602,30 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         set_tests_properties(guest-g4mh-mmiobench-both PROPERTIES
             LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
     endif()
+endif()
+
+# The same guests as a Cortex-M33 runs them, built for one.
+if(EMU_GUEST_ARCH_ARMV8M)
+    foreach(_g alu:ARMV7M-ALU-OK:200000 itblock:ARMV7M-IT-OK:200000
+               nvic:ARMV7M-NVIC-OK:5000000 t2exec:T2EXEC-OK:2000000
+               hello:OKAAA:1000 isbpend:ISBPEND-OK:100000
+               faulthead:FAULTHEAD-OK:100000
+               coremark:Correct\ operation\ validated:400000000
+               dhrystone:Dhrystones\ per\ Second:400000000
+               crypto:failures\ 0x00000000:400000000)
+        string(REPLACE ":" ";" _p "${_g}")
+        list(GET _p 0 _name)
+        list(GET _p 1 _want)
+        list(GET _p 2 _cap)
+        if(TARGET guest-armv8m-${_name})
+            add_test(NAME guest-armv8m-${_name}
+                     COMMAND emu-host --frontend armv8m --max-insn ${_cap}
+                             "${CMAKE_BINARY_DIR}/guest/armv8m-${_name}.bin")
+            set_tests_properties(guest-armv8m-${_name} PROPERTIES
+                LABELS fast
+                PASS_REGULAR_EXPRESSION "${_want}")
+        endif()
+    endforeach()
 endif()
 
 if(TARGET guest-armv7m-hello)
@@ -886,7 +924,7 @@ target_link_libraries(emu-unit PRIVATE emucore)
 target_compile_definitions(emu-unit PRIVATE
     EMU_REGIONS_RV32=${_regions_rv32} EMU_REGIONS_G4MH=${_regions_g4mh}
     EMU_REGIONS_PPC=${_regions_ppc} EMU_REGIONS_ARMV7M=${_regions_armv7m}
-    EMU_REGIONS_M68K=${_regions_m68k})
+    EMU_REGIONS_M68K=${_regions_m68k} EMU_REGIONS_ARMV8M=${_regions_armv8m})
 target_include_directories(emu-unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # -Wundef with the rest, and it earns its place here rather than being
 # tidiness: it is the warning that catches a capability macro read

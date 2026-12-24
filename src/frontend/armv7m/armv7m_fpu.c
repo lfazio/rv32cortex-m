@@ -968,9 +968,15 @@ static X fp_ldst(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
         uint32_t addr = (p && !u) ? base - imm8 * 4u : base;
         uint32_t vals[32];
 
-        if ((p == u && w) || nwords == 0u || first + nwords > 32u ||
-            rn == ARMV7M_PC) {
+        /* No registers at all is nothing to do, to the M33. */
+        if ((p == u && w) || (nwords == 0u && !armv7m_is_v8(c)) ||
+            first + nwords > 32u || rn == ARMV7M_PC) {
             return ARMV7M_X_UNDEF;
+        }
+        if (rn == ARMV7M_SP && w &&
+            (armv8m_sp_refused(c, u ? base + imm8 * 4u : base - imm8 * 4u) ||
+             (load && armv8m_sp_refused(c, addr)))) {
+            return ARMV7M_X_STKOF; /* as LDM and STM, armv7m_interp.c */
         }
         if ((addr & 3u) != 0u) {
             return ARMV7M_X_UNALIGNED;

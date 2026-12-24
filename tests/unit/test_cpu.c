@@ -77,6 +77,7 @@ static unsigned region_share(const char *name)
         {"g4mh", EMU_REGIONS_G4MH},
         {"ppc", EMU_REGIONS_PPC},
         {"armv7m", EMU_REGIONS_ARMV7M},
+        {"armv8m", EMU_REGIONS_ARMV8M},
         {"m68k", EMU_REGIONS_M68K},
         {"atari-st", EMU_REGIONS_M68K},
     };

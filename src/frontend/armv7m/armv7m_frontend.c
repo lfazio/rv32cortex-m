@@ -97,6 +97,16 @@ static void armv7m_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
     c->state = EMU_STATE_RUNNING;
 }
 
+#if EMU_GUEST_ARCH_ARMV8M
+static void armv8m_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
+{
+    armv7m_ops_init(cpu, bus, coreid);
+    /* Then the reset again: its values are the model's. */
+    cpu_of(cpu)->v8 = true;
+    armv7m_reset_state(cpu_of(cpu));
+}
+#endif
+
 static void armv7m_ops_reset(emu_cpu_t *cpu, uint32_t reset_pc)
 {
     armv7m_cpu_t *const c = cpu_of(cpu);
@@ -559,6 +569,43 @@ static void armv7m_report(emu_print_fn out, void *ctx)
 }
 #endif
 
+/*
+ * What the two models share, which is every hook but init: one core, one
+ * register file, one pair of backends. A_* are where they differ.
+ */
+#if ARMV7M_ENABLE_DISASM
+#define A_DISASM(fn) fn
+#else
+#define A_DISASM(fn) NULL
+#endif
+#if EMU_HAVE_JIT
+#define A_REPORT .report = armv7m_report,
+#else
+#define A_REPORT
+#endif
+
+/* EM_ARM. A Thumb-2 image is an ARM ELF; the instruction set is recorded
+ * in the entry point's low bit and in attributes, not in e_machine --
+ * and nor is the architecture's version, so an ELF for an M33 is given
+ * to the first of the two and `--frontend armv8m` says otherwise. */
+#define ARMVXM_FRONTEND(a_name, a_desc, a_map, a_init, a_disasm)              \
+    {                                                                         \
+        .name = a_name, .desc = a_desc, .nregs = ARMV7M_NREGS, .ncores = 1u,  \
+        .elf_machine = 40u, .guest_map = a_map, .instance = armv7m_instance,  \
+        .init = a_init, .reset = armv7m_ops_reset, .boot = armv7m_ops_boot,   \
+        .run = armv7m_ops_run, .step = armv7m_ops_step,                       \
+        .halt = armv7m_ops_halt, .set_trace = armv7m_ops_set_trace,           \
+        .select_backend = armv7m_select_backend,                              \
+        .invalidate = armv7m_ops_invalidate, .status = armv7m_ops_status,     \
+        .add_core_devices = armv7m_add_core_devices,                          \
+        .set_irq = armv7m_ops_set_irq, .set_nmi = armv7m_ops_set_nmi,         \
+        .dump = armv7m_dump, .reg_name = armv7m_reg_name,                     \
+        .reg_read = armv7m_reg_read, .reg_write = armv7m_reg_write,           \
+        .gdb_target = armv7m_gdb_target, .disasm = A_DISASM(a_disasm),        \
+        A_REPORT                                                              \
+    }
+
+#if EMU_GUEST_ARCH_ARMV7M
 /* The M7's map, as the F746 has it: armv7m_memmap.h. */
 static const emu_guest_map_t k_armv7m_map = {
     .rom_base = ARMV7M_GUEST_FLASH_BASE,
@@ -567,44 +614,19 @@ static const emu_guest_map_t k_armv7m_map = {
     .tcm_size = ARMV7M_GUEST_ITCM_SIZE,
 };
 
-const emu_cpu_ops_t armv7m_frontend = {
-    .name = "armv7m",
-    .desc = "ARM Cortex-M (ARMv7E-M, Thumb-2)",
-    .nregs = ARMV7M_NREGS,
-    .ncores = 1u,
-    /* EM_ARM. A Thumb-2 image is an ARM ELF; the instruction set is
-     * recorded in the entry point's low bit and in attributes, not in
-     * e_machine. */
-    .elf_machine = 40u,
-    .guest_map = &k_armv7m_map,
-
-    .instance = armv7m_instance,
-    .init = armv7m_ops_init,
-    .reset = armv7m_ops_reset,
-    .boot = armv7m_ops_boot,
-    .run = armv7m_ops_run,
-    .step = armv7m_ops_step,
-    .halt = armv7m_ops_halt,
-    .set_trace = armv7m_ops_set_trace,
-    .select_backend = armv7m_select_backend,
-    .invalidate = armv7m_ops_invalidate,
-    .status = armv7m_ops_status,
-
-    .add_core_devices = armv7m_add_core_devices,
-    .set_irq = armv7m_ops_set_irq,
-    .set_nmi = armv7m_ops_set_nmi,
-
-    .dump = armv7m_dump,
-    .reg_name = armv7m_reg_name,
-    .reg_read = armv7m_reg_read,
-    .reg_write = armv7m_reg_write,
-    .gdb_target = armv7m_gdb_target,
-#if ARMV7M_ENABLE_DISASM
-    .disasm = armv7m_disasm,
-#else
-    .disasm = NULL,
+const emu_cpu_ops_t armv7m_frontend =
+    ARMVXM_FRONTEND("armv7m", "ARM Cortex-M (ARMv7E-M, Thumb-2)",
+                    &k_armv7m_map, armv7m_ops_init, armv7m_disasm);
 #endif
-#if EMU_HAVE_JIT
-    .report = armv7m_report,
-#endif
+
+#if EMU_GUEST_ARCH_ARMV8M
+/* An STM32 M33's: the same flash and RAM, and no TCM (armv7m_memmap.h). */
+static const emu_guest_map_t k_armv8m_map = {
+    .rom_base = ARMV7M_GUEST_FLASH_BASE,
+    .ram_base = ARMV7M_GUEST_RAM_BASE,
 };
+
+const emu_cpu_ops_t armv8m_frontend =
+    ARMVXM_FRONTEND("armv8m", "ARM Cortex-M33 (ARMv8-M Mainline)",
+                    &k_armv8m_map, armv8m_ops_init, armv8m_disasm);
+#endif

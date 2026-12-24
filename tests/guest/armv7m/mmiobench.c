@@ -28,7 +28,9 @@
  * escalated to HardFault, is taken after it with IMPRECISERR and no
  * BFAR. So each check asks for one fault and that cause, and the handler
  * steps over an instruction only for a precise fault -- after an
- * imprecise one the stacked pc is already past the store.
+ * imprecise one the stacked pc is already past the store. A Cortex-M33's
+ * is precise, BFAR the store's address, and as the ARMv8-M guest that is
+ * what is asked for.
  *
  * It asked for a precise fault with BFAR the address until 2026-11-08:
  * right when written (7223b08), and wrong from the next commit that
@@ -231,9 +233,15 @@ static void check(const char *name, uint32_t got, uint32_t want)
 }
 
 /*
- * A store that must fault: once, imprecisely -- which says nothing of
- * the address, so BFAR is not asked; `addr` names the store in a failure.
+ * A store that must fault: once, imprecisely on the M7 -- which says
+ * nothing of the address, so BFAR is not asked; `addr` names the store in
+ * a failure -- and precisely on the M33, at that address.
  */
+#ifdef __ARM_ARCH_8M_MAIN__
+#define CFSR_STORE (CFSR_PRECISERR | CFSR_BFARVALID)
+#else
+#define CFSR_STORE CFSR_IMPRECISERR
+#endif
 static void check_refused(const char *name, uint32_t before, uint32_t addr)
 {
     check(name, g_traps - before, 1u);
@@ -244,7 +252,10 @@ static void check_refused(const char *name, uint32_t before, uint32_t addr)
     }
     check(name,
           g_last_cfsr & (CFSR_PRECISERR | CFSR_IMPRECISERR | CFSR_BFARVALID),
-          CFSR_IMPRECISERR);
+          CFSR_STORE);
+#ifdef __ARM_ARCH_8M_MAIN__
+    check(name, g_last_bfar, addr);
+#endif
 }
 
 static void verify(void)
