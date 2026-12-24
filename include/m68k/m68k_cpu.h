@@ -152,6 +152,8 @@ typedef struct m68k_cpu {
     /* A bus or address error is being taken: another one halts the core
      * (UM 6.3.9.1). */
     bool in_group0;
+    /* Of a long word the bus refused, how far in the word was: 0 or 2. */
+    uint8_t refused_at;
     /* The group of the exception last taken, which is what says whether
      * a trace exception follows it (UM 6.3.8). */
     uint8_t exc_group;
@@ -239,7 +241,8 @@ void m68k_exception(m68k_cpu_t *c, uint32_t vector, uint32_t ret_pc);
 /*
  * Group 0: a bus error or an address error at `addr`. `access` is the
  * frame's first word -- M68K_G0_READ, M68K_G0_NOT_INSN and the function
- * code. Taken while one is being taken, the core halts.
+ * code; the bits above them are the instruction's, `raw`. Taken while one
+ * is being taken, the core halts.
  */
 void m68k_group0(m68k_cpu_t *c, uint32_t vector, uint32_t addr, uint32_t access,
                  uint32_t raw, uint32_t ret_pc);
@@ -278,10 +281,14 @@ m68k_look_t m68k_look(m68k_cpu_t *c);
  * One access, of 1, 2 or 4 bytes; false when the bus refused it. The
  * address is any 32 bits and the low 24 are used. Alignment is the
  * caller's. A long word is two word cycles, the high one first, wherever
- * it is not plain memory: that is how a device sees it.
+ * it is not plain memory: that is how a device sees it. The _down forms
+ * are a long word whose low half goes first, which is how the 68000
+ * writes back what it has read and does what is under a stack pointer.
  */
 bool m68k_bus_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t *out);
 bool m68k_bus_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t val);
+bool m68k_bus_read_down(m68k_cpu_t *c, uint32_t addr, uint32_t *out);
+bool m68k_bus_write_down(m68k_cpu_t *c, uint32_t addr, uint32_t val);
 
 /* ------------------------------------------------------------------ */
 /* Execution                                                           */

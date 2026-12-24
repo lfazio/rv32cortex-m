@@ -75,8 +75,8 @@
 #endif
 
 /* Room for the widest lowering: MOVEM, sixteen registers. */
-#define IR_HEADROOM 110u
-#define TEMP_HEADROOM 90u
+#define IR_HEADROOM 112u
+#define TEMP_HEADROOM 92u
 
 /* Guest "registers" beyond D0-D7 and A0-A7. */
 #define R_X 16u
@@ -882,18 +882,31 @@ static V rmw(T *t, uint32_t ea, uint32_t size, M *m)
     return v_raw(size, load_at(t, m, size, 0u));
 }
 
+/* What was read goes back; a long's low word first, which is the
+ * interpreter's if a device is to see it. */
+static void store_back(T *t, const M *m, uint32_t size, uint16_t raw)
+{
+    const uint8_t was = t->others;
+
+    if (size == 4u) {
+        t->others = MEM_OTHERS;
+    }
+    store_at(t, m, size, 0u, raw);
+    t->others = was;
+    m_done(t, m);
+}
+
 static void put_back(T *t, uint32_t ea, const M *m, V *v)
 {
     if (M68K_EA_MODE(ea) == 0u) {
         set_dn(t, ea, v);
         return;
     }
-    store_at(t, m, v->size, 0u, raw_of(t->b, v));
-    m_done(t, m);
+    store_back(t, m, v->size, raw_of(t->b, v));
 }
 
 /* One that is only written -- or, with `others`, that the 68000 reads and
- * does not use. */
+ * does not use. A long's high word is first, but for -(An). */
 static void put(T *t, uint32_t ea, V *v)
 {
     M m = {.an = M68K_NREGS};
@@ -901,7 +914,12 @@ static void put(T *t, uint32_t ea, V *v)
     if (M68K_EA_MODE(ea) != 0u) {
         m = ea_mem(t, ea, v->size);
     }
-    put_back(t, ea, &m, v);
+    if (M68K_EA_MODE(ea) == 0u || M68K_EA_MODE(ea) == 4u) {
+        put_back(t, ea, &m, v);
+        return;
+    }
+    store_at(t, &m, v->size, 0u, raw_of(t->b, v));
+    m_done(t, &m);
 }
 
 /* ------------------------------------------------------------------ */
@@ -982,8 +1000,15 @@ static void lower_addx(T *t, bool sub, bool neg)
     const uint32_t size = t->d->size;
     const uint32_t sh = 32u - 8u * size;
     M m = {.an = M68K_NREGS};
-    V s = neg ? v_of(size) : src(t, t->d->src, size);
-    V v = rmw(t, t->d->dst, size, &m);
+    V s;
+    V v;
+
+    if (!neg && size == 4u) {
+        t->others = MEM_OTHERS; /* these read the low word first too */
+    }
+    s = neg ? v_of(size) : src(t, t->d->src, size);
+    v = rmw(t, t->d->dst, size, &m);
+
     const uint16_t x = neg ? K(b, 0u) : top_of(b, &v);
     const uint16_t y = neg ? top_of(b, &v) : top_of(b, &s);
     const uint16_t in = SHL(b, emu_ir_get(b, R_X), sh);
@@ -1061,8 +1086,7 @@ static void lower_logic(T *t)
                : (op == (uint32_t)M68K_OP_OR) ? EMU_IR_OR
                                               : EMU_IR_XOR,
                v.raw, raw_of(b, &s));
-        store_at(t, &m, size, 0u, r);
-        m_done(t, &m);
+        store_back(t, &m, size, r);
         /* a word's could have had something above it */
         v = v_raw(size, (size == 2u)   ? U(b, EMU_IR_ZEXT16, r)
                         : (size == 1u) ? U(b, EMU_IR_ZEXT8, r)
@@ -1376,9 +1400,20 @@ static void lower_bit(T *t)
     V v;
 
     if (t->d->src == M68K_EA_IMM) {
-        bit = K(b, 1u << (ext16(t) & m));
+        const uint32_t n = ext16(t) & m;
+
+        bit = K(b, 1u << n);
+        if (op != (uint32_t)M68K_OP_BTST) {
+            t->more = (n >> 3) & 2u; /* the high half of a register */
+        }
     } else {
-        bit = OP(b, EMU_IR_SHL, K(b, 1u), ANDK(b, R(t, t->d->src), m));
+        const uint16_t n = ANDK(b, R(t, t->d->src), m);
+
+        bit = OP(b, EMU_IR_SHL, K(b, 1u), n);
+        if (op != (uint32_t)M68K_OP_BTST && size == 4u) {
+            t->dyn = ANDK(b, SHR(b, n, 3u), 2u);
+            t->most = 2u;
+        }
     }
     if (op == (uint32_t)M68K_OP_BTST) {
         v = src(t, t->d->dst, size);
@@ -1445,6 +1480,8 @@ static void lower_movem(T *t, bool to_mem)
         if (to_mem) {
             return;
         }
+        /* and one word more, which it has no use for: it has to be there */
+        (void)load_at(t, &m, 2u, n * size);
         for (uint32_t i = 0u; i < M68K_NREGS; i++) {
             if (((list >> i) & 1u) != 0u) {
                 W(t, i, got[i]);
@@ -1555,7 +1592,7 @@ static bool lower_native(T *t)
     case M68K_OP_LINK: {
         const uint16_t sp = ADDK(b, R(t, M68K_SP), 0u - 4u);
 
-        push32(t, (d->src == M68K_EA_AN(7u)) ? sp : R(t, d->src));
+        push32(t, R(t, d->src));
         W(t, d->src, sp);
         W(t, M68K_SP, ADDK(b, sp, (uint32_t)emu_sext(ext16(t), 16u)));
         return true;
@@ -1933,9 +1970,8 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
                 emu_ir_put(b, t.set[i], t.val[i]);
             }
         } else {
-            /* The most any takes past its table is a shift's 126 and a
-             * MOVEM's 128 (a divide's is in the table). */
-            const uint32_t fours = (d.cycles + 128u + 3u) / 4u;
+            /* The most any takes past its table is a DIVS's 156. */
+            const uint32_t fours = (d.cycles + 156u + 3u) / 4u;
 
             /* Whatever the attempt emitted, discard: a half-lowered
              * instruction does not fail, it computes something else. */

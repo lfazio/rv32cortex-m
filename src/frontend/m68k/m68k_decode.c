@@ -488,10 +488,9 @@ static uint32_t two_operand(const m68k_insn_t *d)
         return ea + m68k_ea_cycles(d->dst, d->size) + (l ? 12u : 8u);
     }
     if (l) {
-        /* ANDI.L alone is not lengthened (table 8-5) */
-        const bool wait = (in_reg(d->src) || d->src == M68K_EA_IMM ||
-                           d->src == M68K_EA_QUICK) &&
-                          (d->raw & 0xFF00u) != 0x0200u;
+        /* table 8-5 has 14 for ANDI.L and 16 for the others: it is 16 */
+        const bool wait = in_reg(d->src) || d->src == M68K_EA_IMM ||
+                          d->src == M68K_EA_QUICK;
 
         return ea + (wait ? 8u : 6u);
     }
@@ -547,10 +546,9 @@ static uint32_t cycles_of(const m68k_insn_t *d)
     case M68K_OP_MULU:
     case M68K_OP_MULS:
         return src + 38u; /* and 2 a one, or a change of bit */
-    case M68K_OP_DIVU:
-        return src + 140u;
-    case M68K_OP_DIVS:
-        return src + 158u;
+    case M68K_OP_DIVU: /* and 10 to 136 */
+    case M68K_OP_DIVS: /* and 16 to 156 */
+        return src;
 
     case M68K_OP_NEG:
     case M68K_OP_NEGX:
@@ -593,10 +591,14 @@ static uint32_t cycles_of(const m68k_insn_t *d)
         const uint32_t number = (d->src == M68K_EA_IMM) ? 4u : 0u;
         const bool test = d->op == (uint8_t)M68K_OP_BTST;
 
+        if (d->dst == M68K_EA_IMM) {
+            return 10u; /* where table 8-8 would have 8 */
+        }
         if (!reg) {
             return number + dst + (test ? 4u : 8u);
         }
-        return number + (test ? 6u : (d->op == (uint8_t)M68K_OP_BCLR) ? 10u : 8u);
+        /* and 2 where the bit is one of the high sixteen */
+        return number + (test ? 6u : (d->op == (uint8_t)M68K_OP_BCLR) ? 8u : 6u);
     }
 
     case M68K_OP_BCC: /* and 2 taken, or 4 to step over a word */

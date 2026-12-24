@@ -712,6 +712,19 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                          "${CMAKE_CURRENT_SOURCE_DIR}/test_m68k.c" --as ${M68K_AS})
         set_tests_properties(m68k-unit-words PROPERTIES LABELS fast)
     endif()
+    # SingleStepTests' cases: skipped, and said to be, until
+    # scripts/fetch-m68000-tests.sh has fetched them.
+    if(Python3_FOUND)
+        set(_sst_jit "")
+        if(EMU_JIT)
+            set(_sst_jit --jit)
+        endif()
+        add_test(NAME m68k-single-step
+                 COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/sst.py"
+                         $<TARGET_FILE:m68k-sst> ${_sst_jit})
+        set_tests_properties(m68k-single-step PROPERTIES
+            LABELS "fast;oracle" SKIP_RETURN_CODE 77)
+    endif()
     if(Python3_FOUND AND M68K_GCC AND TARGET emu-host)
         add_test(NAME m68k-compiled-c
                  COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/cdiff.py"

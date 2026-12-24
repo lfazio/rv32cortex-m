@@ -228,28 +228,45 @@ static EMU_ALWAYS_INLINE bool write_to(m68k_cpu_t *c, uint32_t addr, uint32_t si
            write_part(c, addr, size, val);
 }
 
-static EMU_NOINLINE bool read_words(m68k_cpu_t *c, uint32_t addr, uint32_t *out)
+/* A long word's two halves; `first` is which, 0 or 2 bytes in. */
+static EMU_NOINLINE bool read_words(m68k_cpu_t *c, uint32_t addr, uint32_t *out,
+                                    uint32_t first)
 {
-    uint32_t hi;
-    uint32_t lo;
+    uint32_t v = 0u;
 
-    if (!read_to(c, addr, 2u, &hi) || !read_to(c, addr + 2u, 2u, &lo)) {
-        return false;
+    for (uint32_t i = 0u; i < 2u; i++) {
+        const uint32_t at = first ^ (2u * i);
+        uint32_t w;
+
+        if (!read_to(c, addr + at, 2u, &w)) {
+            c->refused_at = (uint8_t)at;
+            return false;
+        }
+        v |= w << (16u - 8u * at);
     }
-    *out = (hi << 16) | lo;
+    *out = v;
     return true;
 }
 
-static EMU_NOINLINE bool write_words(m68k_cpu_t *c, uint32_t addr, uint32_t val)
+static EMU_NOINLINE bool write_words(m68k_cpu_t *c, uint32_t addr, uint32_t val,
+                                     uint32_t first)
 {
-    return write_to(c, addr, 2u, val >> 16) && write_to(c, addr + 2u, 2u, val & 0xFFFFu);
+    for (uint32_t i = 0u; i < 2u; i++) {
+        const uint32_t at = first ^ (2u * i);
+
+        if (!write_to(c, addr + at, 2u, (val >> (16u - 8u * at)) & 0xFFFFu)) {
+            c->refused_at = (uint8_t)at;
+            return false;
+        }
+    }
+    return true;
 }
 
 bool m68k_bus_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t *out)
 {
     if (size == 4u) {
         return emu_bus_read_be_hit(c->bus, addr & M68K_ADDR_MASK, 4u, out) ||
-               read_words(c, addr, out);
+               read_words(c, addr, out, 0u);
     }
     return read_to(c, addr, size, out);
 }
@@ -258,9 +275,21 @@ bool m68k_bus_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t val)
 {
     if (size == 4u) {
         return emu_bus_write_be_hit(c->bus, addr & M68K_ADDR_MASK, 4u, val) ||
-               write_words(c, addr, val);
+               write_words(c, addr, val, 0u);
     }
     return write_to(c, addr, size, val);
+}
+
+bool m68k_bus_read_down(m68k_cpu_t *c, uint32_t addr, uint32_t *out)
+{
+    return emu_bus_read_be_hit(c->bus, addr & M68K_ADDR_MASK, 4u, out) ||
+           read_words(c, addr, out, 2u);
+}
+
+bool m68k_bus_write_down(m68k_cpu_t *c, uint32_t addr, uint32_t val)
+{
+    return emu_bus_write_be_hit(c->bus, addr & M68K_ADDR_MASK, 4u, val) ||
+           write_words(c, addr, val, 2u);
 }
 
 /* ------------------------------------------------------------------ */
@@ -295,15 +324,21 @@ static bool exc_access(m68k_cpu_t *c, bool write, uint32_t addr, uint32_t size,
     return false;
 }
 
-static bool push(m68k_cpu_t *c, uint32_t size, uint32_t v, uint32_t ret_pc)
+/*
+ * A frame, a word at a time and in the 68000's order, which only a stack in
+ * a device could tell: the pc's low half, SR, the pc's high half. The pointer
+ * moves when all of it is there.
+ */
+static bool stack_word(m68k_cpu_t *c, uint32_t at, uint32_t v, uint32_t ret_pc)
 {
-    const uint32_t sp = c->r[M68K_SP] - size;
+    v &= 0xFFFFu;
+    return exc_access(c, true, c->r[M68K_SP] - at, 2u, &v, ret_pc);
+}
 
-    if (!exc_access(c, true, sp, size, &v, ret_pc)) {
-        return false;
-    }
-    c->r[M68K_SP] = sp;
-    return true;
+static bool stack_frame(m68k_cpu_t *c, uint32_t ret_pc, uint32_t sr)
+{
+    return stack_word(c, 2u, ret_pc, ret_pc) && stack_word(c, 6u, sr, ret_pc) &&
+           stack_word(c, 4u, ret_pc >> 16, ret_pc);
 }
 
 /* The vector, and the jump through it. */
@@ -328,10 +363,11 @@ static void vector_to(m68k_cpu_t *c, uint32_t vector)
 
 /* Table 8-14. A divide's and CHK's have their operand's time to add, which
  * the instruction does; the interrupt's and group 0's are where they are
- * taken. */
+ * taken. CHK's is 40 there, which is what the lower bound takes; it adds
+ * the two. */
 static uint32_t exception_cycles(uint32_t vector)
 {
-    return (vector == M68K_VEC_ZERO_DIVIDE) ? 38u : (vector == M68K_VEC_CHK) ? 40u : 34u;
+    return (vector == M68K_VEC_ZERO_DIVIDE || vector == M68K_VEC_CHK) ? 38u : 34u;
 }
 
 void m68k_exception(m68k_cpu_t *c, uint32_t vector, uint32_t ret_pc)
@@ -345,7 +381,8 @@ void m68k_exception(m68k_cpu_t *c, uint32_t vector, uint32_t ret_pc)
                        ? 2u
                        : 1u;
     set_sys(c, (c->sr_sys | M68K_SR_S) & ~M68K_SR_T);
-    if (push(c, 4u, ret_pc, ret_pc) && push(c, 2u, sr, ret_pc)) {
+    if (stack_frame(c, ret_pc, sr)) {
+        c->r[M68K_SP] -= 6u;
         vector_to(c, vector);
     }
 }
@@ -363,9 +400,13 @@ void m68k_group0(m68k_cpu_t *c, uint32_t vector, uint32_t addr, uint32_t access,
     c->in_group0 = true;
     set_sys(c, (c->sr_sys | M68K_SR_S) & ~M68K_SR_T);
     c->exc_group = 0u;
-    if (push(c, 4u, ret_pc, ret_pc) && push(c, 2u, sr, ret_pc) &&
-        push(c, 2u, raw, ret_pc) && push(c, 4u, addr, ret_pc) &&
-        push(c, 2u, access, ret_pc)) {
+    /* the word that says what was refused is made in the register that has
+     * the instruction, over its low five bits */
+    if (stack_frame(c, ret_pc, sr) && stack_word(c, 8u, raw, ret_pc) &&
+        stack_word(c, 10u, addr, ret_pc) &&
+        stack_word(c, 14u, (raw & ~0x1Fu) | access, ret_pc) &&
+        stack_word(c, 12u, addr >> 16, ret_pc)) {
+        c->r[M68K_SP] -= 14u;
         vector_to(c, vector);
     }
     c->in_group0 = false;
@@ -426,7 +467,8 @@ static void take(m68k_cpu_t *c, uint32_t level)
     /* The mask goes up before anything is stacked and the frame holds the
      * old one, so this is m68k_exception with one more thing in it. */
     set_sys(c, M68K_SR_S | (level << M68K_SR_I_SHIFT));
-    if (push(c, 4u, pc, pc) && push(c, 2u, sr, pc)) {
+    if (stack_frame(c, pc, sr)) {
+        c->r[M68K_SP] -= 6u;
         vector_to(c, vector);
     }
 }

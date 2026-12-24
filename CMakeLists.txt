@@ -1506,6 +1506,11 @@ if(EMU_PLATFORM STREQUAL "host" AND EMU_GUEST_ARCH_M68K)
                    src/frontend/m68k/m68k_disasm.c
                    src/frontend/m68k/m68k_decode.c)
     target_include_directories(m68k-dis PRIVATE include)
+
+    # m68k-sst: the core against SingleStepTests' cases, for
+    # tests/m68k-check/sst.py.
+    add_executable(m68k-sst tests/tools/m68k_sst.c)
+    target_link_libraries(m68k-sst PRIVATE emucore)
 endif()
 
 #

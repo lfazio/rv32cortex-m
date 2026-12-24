@@ -6,14 +6,16 @@
  *
  * What is expected is the user's manual's, section 6: table 6-2 for the
  * vectors, 6.2.3 and 6.3.8 for what comes before what, and figure 6-7 for
- * a bus error's frame. Every vector this does not claim names itself and
+ * a bus error's frame -- but for the pc in that one, which it calls
+ * unpredictable: those are what a model of the microcode has
+ * (tests/m68k-check/sst.py). Every vector this does not claim names itself and
  * ends the run (start.S).
  */
 
 #include "m68k_guest.h"
 
 extern volatile uint16_t g_frame[8];
-extern volatile uint32_t g_sp, g_which, g_count, g_skip, g_pcs[32];
+extern volatile uint32_t g_sp, g_which, g_count, g_skip, g_next, g_pcs[32];
 extern volatile uint32_t g_user_sp, g_traces;
 extern volatile uint16_t g_user_sr;
 extern volatile uint8_t g_iir;
@@ -125,6 +127,27 @@ static void traps(void)
 #define G0_READ 0x10u
 #define G0_WORD (0x1Fu)
 
+/* One that is refused an access, and where to go on. */
+#define REFUSED(insn, at)                                                      \
+    __asm__ volatile("lea 1f(%%pc),%%a1\n\t"                                   \
+                     "move.l %%a1,%0\n\t"                                      \
+                     "lea 2f(%%pc),%%a1\n\t"                                   \
+                     "move.l %%a1,g_next\n"                                    \
+                     "1:\t" insn "\n"                                          \
+                     "2:"                                                      \
+                     : "=m"(g_at)                                              \
+                     : "a"(at)                                                 \
+                     : "d0", "a1", "cc", "memory")
+
+/* The frame's pc, `past` the instruction, and the word it has of it, which
+ * is under the low five bits of the other. */
+static void is_group0(uint32_t past, uint32_t word, uint32_t mask)
+{
+    want("  its pc", frame32(5u), g_at + past);
+    want("  the instruction", g_frame[3] & mask, word);
+    want("  and over the access", g_frame[0] & 0xFFE0u, g_frame[3] & 0xFFE0u);
+}
+
 static void group0(void)
 {
     static uint32_t s_long[2];
@@ -134,29 +157,31 @@ static void group0(void)
     g_count = 0u;
     g_vec[2] = g_vec[3] = h_long;
 
-    __asm__ volatile("move.w (%0),%%d0" : : "a"(odd) : "d0", "cc", "memory");
+    REFUSED("move.w (%1),%%d0", odd);
     want("a word at an odd address", g_which, 3u);
     want("  the access", g_frame[0] & G0_WORD, G0_READ | 5u);
     want("  the address", frame32(1u), odd);
-    want("  the instruction", g_frame[3] & 0xFFF8u, 0x3010u);
+    is_group0(2u, 0x3010u, 0xFFF8u);
 
     s_long[0] = 0x11223344u;
     s_long[1] = 0x55667788u;
-    __asm__ volatile("move.l #0,(%0)" : : "a"(odd) : "cc", "memory");
+    REFUSED("move.l #0,(%1)", odd);
     want("a long word stored at one", g_which, 3u);
     want("  the access", g_frame[0] & G0_WORD, 5u);
+    is_group0(8u, 0x20BCu, 0xF1FFu);
     want("  nothing stored", s_long[0], 0x11223344u);
     want("  nothing stored after", s_long[1], 0x55667788u);
 
-    __asm__ volatile("move.b (%0),%%d0" : : "a"(nowhere) : "d0", "cc", "memory");
+    REFUSED("move.b (%1),%%d0", nowhere);
     want("a byte where nothing is", g_which, 2u);
     want("  the access", g_frame[0] & G0_WORD, G0_READ | 5u);
     want("  the address", frame32(1u), nowhere);
 
-    __asm__ volatile("move.b #0,0x100.w" : : : "cc", "memory");
+    REFUSED("move.b #0,0x100.w", 0u);
     want("a store into ROM", g_which, 2u);
     want("  the access", g_frame[0] & G0_WORD, 5u);
     want("  the address", frame32(1u), 0x100u);
+    is_group0(6u, 0x11FCu, 0xFFFFu);
 
     want("exceptions", g_count, 4u);
 }

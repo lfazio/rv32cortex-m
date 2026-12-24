@@ -344,21 +344,32 @@ def run(cmd, **kw):
 
 
 def compilers_own(a, elf, out):
-    """Whether the guest ended at an address error GCC wrote into it: the
-    instruction before the frame's pc, of words or long words, with an odd
-    absolute address or an odd displacement from a register."""
-    m = re.search(r"UNEXPECTED TRAP vector 03 at \w+ sr \w+ pc (\w+)", out)
+    """Whether the guest ended at an address error GCC wrote into it: an
+    instruction of words or long words with that odd absolute address, or an
+    odd displacement from a register. The frame's pc is as far as the 68000
+    had fetched: inside the instruction, at its end, or a word past it."""
+    m = re.search(r"UNEXPECTED TRAP vector 03 at (\w+) sr \w+ pc (\w+)", out)
     if not m:
         return False
-    dis = run([a.cc.replace("gcc", "objdump"), "-d", "--stop-address=0x" + m[1], elf])
-    last = [l for l in dis.stdout.splitlines() if re.match(r" *[0-9a-f]+:\t", l)][-1]
-    text = last.split("\t", 2)[2] if last.count("\t") > 1 else ""
-    if re.match(r"\w*b\w? ", text) and not text.startswith("sub"):
-        return False
-    at = [int(x, 16) for x in re.findall(r"\b([0-9a-f]{5,}) <", text)]
-    at += [int(x) for x in re.findall(r"@\((-?\d+)\)", text)]
-    at += [int(x, 16) for x in re.findall(r"@\((-?[0-9a-f]+),", text)]
-    return any(x % 2 for x in at)
+    refused, pc = int(m[1], 16), int(m[2], 16)
+    dis = run([a.cc.replace("gcc", "objdump"), "-d", "-w",
+               "--stop-address=0x%x" % (pc + 2), elf])
+    for line in dis.stdout.splitlines()[-8:]:
+        part = line.split("\t", 2)
+        if len(part) < 3 or not re.match(r" *[0-9a-f]+:$", part[0]):
+            continue
+        start, text = int(part[0].strip(" :"), 16), part[2]
+        if not start + 2 <= pc <= start + 2 * len(part[1].split()) + 2:
+            continue
+        if re.match(r"\w*b\w? ", text) and not text.startswith("sub"):
+            continue
+        at = [int(x, 16) for x in re.findall(r"\b([0-9a-f]{5,}) <", text)]
+        off = [int(x) for x in re.findall(r"@\((-?\d+)\)", text)]
+        off += [int(x, 16) for x in re.findall(r"@\((-?[0-9a-f]+),", text)]
+        # a long word's low half may be what was refused
+        if any(x % 2 for x in off) or any(refused in (x, x + 2) for x in at):
+            return True
+    return False
 
 
 def one(a, seed):

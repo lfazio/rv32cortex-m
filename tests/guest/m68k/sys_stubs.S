@@ -5,7 +5,9 @@
  * A handler here writes down the frame it was given, word for word, and
  * the stack pointer it was given it at, then returns past what raised:
  * g_skip bytes further for the exceptions whose pc is the instruction
- * itself, and as it stands for those whose pc is the next.
+ * itself, and as it stands for those whose pc is the next. A bus or address
+ * error's is neither, but how far the 68000 had fetched: after one of those
+ * it is g_next, which the program sets.
  */
 
         .text
@@ -37,6 +39,7 @@ h_long:
         record  7
         movem.l (%sp)+, %d0-%d1/%a0-%a1
         addq.l  #8, %sp
+        move.l  g_next, 2(%sp)
         rte
 
 /* The trace: the pc of each, in a list, and where the program was. */
@@ -133,13 +136,14 @@ k_traced:
 
         .bss
         .even
-        .global g_frame, g_sp, g_which, g_count, g_skip, g_iir, g_pcs
+        .global g_frame, g_sp, g_which, g_count, g_skip, g_next, g_iir, g_pcs
         .global g_user_sr, g_user_sp, g_traces
 g_frame: .space 16
 g_sp:   .space  4
 g_which: .space 4
 g_count: .space 4
 g_skip: .space  4
+g_next: .space  4
 g_traces: .space 4
 g_pcs:  .space  128
 g_user_sp: .space 4

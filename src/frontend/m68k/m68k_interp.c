@@ -10,8 +10,10 @@
  * handler here -- and each address register an access moves is written
  * once that access has succeeded.
  *
- * The condition codes the PRM calls undefined are given a value and not
- * left to chance; which, and why, is at each of them and in
+ * The condition codes the PRM calls undefined, the order of the two halves
+ * of a long word and what a refused access leaves are a 68000's as a model
+ * of its microcode has them (tests/m68k-check/sst.py), or are given a value
+ * and not left to chance; which is at each of them and in
  * docs/frontend/m68k.md.
  */
 
@@ -64,48 +66,166 @@ static EMU_ALWAYS_INLINE uint32_t ext32(ex_t *x)
 /* Memory                                                              */
 /* ------------------------------------------------------------------ */
 
+/* What an access is to its instruction: a long's low word goes first; the
+ * second of two operands in memory. */
+#define A_DOWN 1u
+#define A_SECOND 2u
+
 /*
  * A refused access. The manual leaves the stacked pc "unpredictable",
- * within 2 to 10 bytes of the instruction; here it is the next
- * instruction's address, which is in that range and is the one a handler
- * that skips the instruction wants.
+ * within 2 to 10 bytes of the instruction. It is how far the 68000 had
+ * fetched, a rule for each addressing mode, and so are the address
+ * registers already moved and the time gone by. The rules below are
+ * SingleStepTests' 55,606 address errors, every one of them; a bus error is
+ * the same microcode, and none of theirs.
+ *
+ * `past` is the stacked pc, from the instruction; `spent` the periods
+ * before the access that was refused.
  */
-static EMU_COLD_NOINLINE bool fault(ex_t *x, uint32_t addr, uint32_t size, bool read,
-                                    uint32_t space)
+static bool raise0(ex_t *x, uint32_t addr, uint32_t size, uint32_t how,
+                   uint32_t access, uint32_t past, uint32_t spent, uint32_t raw)
 {
     const bool odd = size != 1u && (addr & 1u) != 0u;
 
+    if (size == 4u) {
+        addr += !odd ? x->c->refused_at : ((how & A_DOWN) != 0u) ? 2u : 0u;
+    }
+    x->c->cycles += spent + 8u; /* the access itself, and its refusal */
     m68k_group0(x->c, odd ? M68K_VEC_ADDRESS_ERROR : M68K_VEC_BUS_ERROR, addr,
-                (read ? M68K_G0_READ : 0u) | m68k_fc(x->c, space), x->d->raw,
-                next_pc(x));
+                access, raw, x->pc + past);
     return false;
 }
 
+/* What working out an address takes beside fetching its words. */
+static uint32_t ea_idle(uint32_t ea)
+{
+    const uint32_t mode = M68K_EA_MODE(ea);
+
+    return (mode == 4u || mode == 6u || ea == M68K_EA_PC_INDEX) ? 2u : 0u;
+}
+
+/* The step of (An)+ and -(An): a byte through the stack pointer moves it
+ * by two, so that it stays even (PRM 2.2.4). */
+static EMU_ALWAYS_INLINE uint32_t step_of(uint32_t reg, uint32_t size)
+{
+    return (size == 1u && reg == 7u) ? 2u : size;
+}
+
+static EMU_COLD_NOINLINE bool rd_refused(ex_t *x, uint32_t addr, uint32_t size,
+                                         uint32_t space, uint32_t ea, uint32_t how)
+{
+    const m68k_insn_t *const d = x->d;
+    const m68k_op_t op = (m68k_op_t)d->op;
+    const uint32_t mode = M68K_EA_MODE(ea);
+    const uint32_t access = M68K_G0_READ | m68k_fc(x->c, space);
+    uint32_t *const an = &x->c->r[M68K_A0 + M68K_EA_REG(ea)];
+    uint32_t spent = 4u * (x->at - 1u) + ea_idle(ea);
+    uint32_t past = 2u * x->at;
+
+    if (op == M68K_OP_MOVEM_TO_REG || op == M68K_OP_UNLK) {
+        past += 2u;
+    } else if (M68K_EA_MODE(d->src) == mode && M68K_EA_MODE(d->dst) == mode &&
+               (mode == 3u || mode == 4u) && op != M68K_OP_MOVE) {
+        /* CMPM, and the extended and decimal forms' -(An),-(An) */
+        const bool second = (how & A_SECOND) != 0u;
+
+        past = 4u;
+        spent += second ? ((size == 4u) ? 8u : 4u) : 0u;
+        if (mode == 3u && !second) {
+            *an += (size == 4u) ? 2u : step_of(M68K_EA_REG(ea), size);
+        } else if (mode == 4u && size != 4u) {
+            *an -= step_of(M68K_EA_REG(ea), size);
+        }
+    } else if (mode == 3u) {
+        *an += (size == 4u) ? 0u : step_of(M68K_EA_REG(ea), size);
+    } else if (mode == 4u) {
+        *an -= step_of(M68K_EA_REG(ea), size);
+        past += (size == 4u) ? 0u : 2u;
+    } else if (mode == 5u || mode == 6u || ea == M68K_EA_PC_DISP ||
+               ea == M68K_EA_PC_INDEX) {
+        past -= 2u; /* the word in its place is on its way */
+    }
+    return raise0(x, addr, size, how, access, past, spent, d->raw);
+}
+
+/* N and Z of what a MOVE.L was storing: the low half's, then all of it, and
+ * how far it had come is the addressing modes'. */
+static void half_moved(m68k_cpu_t *c, uint32_t v, uint32_t to, bool from_mem);
+
+static EMU_COLD_NOINLINE bool wr_refused(ex_t *x, uint32_t addr, uint32_t size,
+                                         uint32_t v, uint32_t ea, uint32_t how)
+{
+    m68k_cpu_t *const c = x->c;
+    const m68k_insn_t *const d = x->d;
+    const uint32_t mode = M68K_EA_MODE(ea);
+    const uint32_t access = m68k_fc(c, M68K_FC_DATA);
+    uint32_t spent = 4u * (x->at - 1u) + ea_idle(ea);
+    uint32_t past = 2u * x->at + 2u;
+    uint32_t raw = d->raw;
+
+    if (d->op == (uint8_t)M68K_OP_MOVE) {
+        const bool from_mem = M68K_EA_MODE(d->src) >= 2u && d->src != M68K_EA_IMM;
+        const bool far = ea == M68K_EA_ABS_L;
+
+        spent += ea_idle(d->src) + (from_mem ? ((size == 4u) ? 8u : 4u) : 0u);
+        if (mode == 4u) {
+            spent += 2u;
+            if (size != 4u) { /* stored behind the fetch of the next one */
+                uint16_t w;
+
+                if (emu_bus_fetch16_be(c->bus, next_pc(x) & M68K_ADDR_MASK, &w) ==
+                    EMU_FAULT_NONE) {
+                    raw = w;
+                }
+                c->r[M68K_A0 + M68K_EA_REG(ea)] -= step_of(M68K_EA_REG(ea), size);
+            }
+        } else if (mode >= 5u) {
+            past -= 2u;
+            if (far && from_mem) { /* its second word is fetched after */
+                past -= 2u;
+                spent -= 4u;
+            }
+        }
+        if (size == 4u) {
+            half_moved(c, v, ea, from_mem);
+        } else {
+            half_moved(c, (uint32_t)emu_sext(v, 8u * size), M68K_EA_ABS_W, true);
+        }
+    } else if (d->op != (uint8_t)M68K_OP_MOVEM_TO_MEM) {
+        /* Not asked: a store after a load, whose address is even by then,
+         * and a push. The next instruction's, as after a trap. */
+        past = 2u * d->words;
+    } else if (mode == 4u) {
+        spent -= 2u;
+    }
+    return raise0(x, addr, size, how, access, past, spent, raw);
+}
+
 static EMU_ALWAYS_INLINE bool rd_in(ex_t *x, uint32_t addr, uint32_t size,
-                                    uint32_t space, uint32_t *v)
+                                    uint32_t space, uint32_t ea, uint32_t how,
+                                    uint32_t *v)
 {
     if (EMU_UNLIKELY(size != 1u && (addr & 1u) != 0u)) {
-        return fault(x, addr, size, true, space);
+        return rd_refused(x, addr, size, space, ea, how);
     }
     if (EMU_LIKELY(emu_bus_read_be_hit(x->c->bus, addr & M68K_ADDR_MASK, size, v)) ||
-        m68k_bus_read(x->c, addr, size, v)) {
+        ((size == 4u && (how & A_DOWN) != 0u) ? m68k_bus_read_down(x->c, addr, v)
+                                              : m68k_bus_read(x->c, addr, size, v))) {
         return true;
     }
-    return fault(x, addr, size, true, space);
+    return rd_refused(x, addr, size, space, ea, how);
 }
 
-static EMU_ALWAYS_INLINE bool rd(ex_t *x, uint32_t addr, uint32_t size, uint32_t *v)
-{
-    return rd_in(x, addr, size, M68K_FC_DATA, v);
-}
-
-static EMU_ALWAYS_INLINE bool wr(ex_t *x, uint32_t addr, uint32_t size, uint32_t v)
+static EMU_ALWAYS_INLINE bool wr(ex_t *x, uint32_t addr, uint32_t size, uint32_t v,
+                                 uint32_t ea, uint32_t how)
 {
     if (EMU_UNLIKELY(size != 1u && (addr & 1u) != 0u)) {
-        return fault(x, addr, size, false, M68K_FC_DATA);
+        return wr_refused(x, addr, size, v, ea, how);
     }
     if (EMU_LIKELY(emu_bus_write_be_hit(x->c->bus, addr & M68K_ADDR_MASK, size, v)) ||
-        m68k_bus_write(x->c, addr, size, v)) {
+        ((size == 4u && (how & A_DOWN) != 0u)
+             ? m68k_bus_write_down(x->c, addr, v)
+             : m68k_bus_write(x->c, addr, size, v))) {
 #if EMU_HAVE_JIT
         if (EMU_UNLIKELY(x->c->code.on)) {
             m68k_code_wrote(x->c, addr, size);
@@ -113,14 +233,14 @@ static EMU_ALWAYS_INLINE bool wr(ex_t *x, uint32_t addr, uint32_t size, uint32_t
 #endif
         return true;
     }
-    return fault(x, addr, size, false, M68K_FC_DATA);
+    return wr_refused(x, addr, size, v, ea, how);
 }
 
 static bool push32(ex_t *x, uint32_t v)
 {
     const uint32_t sp = x->c->r[M68K_SP] - 4u;
 
-    if (!wr(x, sp, 4u, v)) {
+    if (!wr(x, sp, 4u, v, M68K_EA_NONE, 0u)) {
         return false;
     }
     x->c->r[M68K_SP] = sp;
@@ -129,7 +249,7 @@ static bool push32(ex_t *x, uint32_t v)
 
 static bool pop(ex_t *x, uint32_t size, uint32_t *v)
 {
-    if (!rd(x, x->c->r[M68K_SP], size, v)) {
+    if (!rd_in(x, x->c->r[M68K_SP], size, M68K_FC_DATA, M68K_EA_NONE, 0u, v)) {
         return false;
     }
     x->c->r[M68K_SP] += size;
@@ -139,12 +259,54 @@ static bool pop(ex_t *x, uint32_t size, uint32_t *v)
 /*
  * Go on at `to`. The 68000 fetches the target before the instruction is
  * over, so an odd one is this instruction's address error and not the
- * next one's: its frame names the jump.
+ * next one's: its frame names the jump, and only BSR has pushed anything.
  */
+static EMU_COLD_NOINLINE bool jump_refused(ex_t *x, uint32_t to)
+{
+    /* (An), d16(An), d8(An,Xn), xxx.W, xxx.L, d16(PC), d8(PC,Xn) */
+    static const uint8_t k_spent[7] = {0u, 2u, 6u, 2u, 4u, 2u, 6u};
+    const uint32_t ea = x->d->src;
+    const uint32_t mode = M68K_EA_MODE(ea);
+    uint32_t past = 2u;
+    uint32_t spent = 0u;
+
+    switch ((m68k_op_t)x->d->op) {
+    case M68K_OP_JSR:
+        past = 2u * x->at;
+        /* fall through */
+    case M68K_OP_JMP:
+        spent = k_spent[(mode == 2u) ? 0u : (mode == 7u) ? 3u + M68K_EA_REG(ea)
+                                                         : mode - 4u];
+        break;
+    case M68K_OP_BSR:
+        past = to - x->pc;
+        spent = 10u;
+        break;
+    case M68K_OP_BRA:
+        spent = 2u; /* a Bcc has them already */
+        break;
+    case M68K_OP_DBCC:
+        past = 4u;
+        spent = 2u;
+        break;
+    case M68K_OP_RTS:
+        spent = 8u;
+        break;
+    case M68K_OP_RTR:
+    case M68K_OP_RTE:
+        spent = 12u;
+        break;
+    default:
+        break;
+    }
+    return raise0(x, to, 2u, 0u, M68K_G0_READ | m68k_fc(x->c, M68K_FC_PROGRAM), past,
+                  spent, x->d->raw);
+}
+
 static EMU_ALWAYS_INLINE bool jump(ex_t *x, uint32_t to)
 {
     if (EMU_UNLIKELY((to & 1u) != 0u)) {
-        return fault(x, to, 2u, true, M68K_FC_PROGRAM);
+        return jump_refused(x, to);
     }
     x->c->pc = to;
     return true;
@@ -162,13 +324,6 @@ typedef struct {
     uint32_t an; /* index in r[], or M68K_NREGS for none */
     uint32_t an_new;
 } mem_t;
-
-/* The step of (An)+ and -(An): a byte through the stack pointer moves it
- * by two, so that it stays even (PRM 2.2.4). */
-static EMU_ALWAYS_INLINE uint32_t step_of(uint32_t reg, uint32_t size)
-{
-    return (size == 1u && reg == 7u) ? 2u : size;
-}
 
 /* d8(base,Xn): the brief extension word. Bits 10 to 8 are not looked at
  * (PRM 2.4): a scale is the 68020's. */
@@ -232,7 +387,8 @@ static EMU_ALWAYS_INLINE void commit(ex_t *x, const mem_t *m)
 }
 
 /* A source operand, zero-extended to 32 bits. */
-static EMU_ALWAYS_INLINE bool src(ex_t *x, uint32_t ea, uint32_t size, uint32_t *v)
+static EMU_ALWAYS_INLINE bool src_as(ex_t *x, uint32_t ea, uint32_t size, uint32_t how,
+                                     uint32_t *v)
 {
     if (M68K_EA_MODE(ea) < 2u) {
         *v = x->c->r[ea] & mask_of(size); /* Dn is 0 to 7, An 8 to 15 */
@@ -249,12 +405,17 @@ static EMU_ALWAYS_INLINE bool src(ex_t *x, uint32_t ea, uint32_t size, uint32_t 
     {
         const mem_t m = ea_mem(x, ea, size);
 
-        if (!rd_in(x, m.addr, size, m.space, v)) {
+        if (!rd_in(x, m.addr, size, m.space, ea, how, v)) {
             return false;
         }
         commit(x, &m);
         return true;
     }
+}
+
+static EMU_ALWAYS_INLINE bool src(ex_t *x, uint32_t ea, uint32_t size, uint32_t *v)
+{
+    return src_as(x, ea, size, 0u, v);
 }
 
 static EMU_ALWAYS_INLINE void set_dn(m68k_cpu_t *c, uint32_t n, uint32_t size, uint32_t v)
@@ -266,29 +427,42 @@ static EMU_ALWAYS_INLINE void set_dn(m68k_cpu_t *c, uint32_t n, uint32_t size, u
 
 /* A destination that is read, computed on and written: its value, and
  * where it goes. */
-static EMU_ALWAYS_INLINE bool rmw_read(ex_t *x, uint32_t ea, uint32_t size, mem_t *m,
-                                       uint32_t *v)
+static EMU_ALWAYS_INLINE bool rmw_read_as(ex_t *x, uint32_t ea, uint32_t size, mem_t *m,
+                                          uint32_t how, uint32_t *v)
 {
     if (M68K_EA_MODE(ea) == 0u) {
         *v = x->c->r[ea] & mask_of(size);
         return true;
     }
     *m = ea_mem(x, ea, size);
-    return rd(x, m->addr, size, v);
+    return rd_in(x, m->addr, size, M68K_FC_DATA, ea, how, v);
 }
 
-static EMU_ALWAYS_INLINE bool rmw_write(ex_t *x, uint32_t ea, uint32_t size,
-                                        const mem_t *m, uint32_t v)
+static EMU_ALWAYS_INLINE bool rmw_read(ex_t *x, uint32_t ea, uint32_t size, mem_t *m,
+                                       uint32_t *v)
+{
+    return rmw_read_as(x, ea, size, m, A_SECOND, v);
+}
+
+static EMU_ALWAYS_INLINE bool write_as(ex_t *x, uint32_t ea, uint32_t size,
+                                       const mem_t *m, uint32_t how, uint32_t v)
 {
     if (M68K_EA_MODE(ea) == 0u) {
         set_dn(x->c, ea, size, v);
         return true;
     }
-    if (!wr(x, m->addr, size, v)) {
+    if (!wr(x, m->addr, size, v, ea, how)) {
         return false;
     }
     commit(x, m);
     return true;
+}
+
+/* A long goes back with its low half first. */
+static EMU_ALWAYS_INLINE bool rmw_write(ex_t *x, uint32_t ea, uint32_t size,
+                                        const mem_t *m, uint32_t v)
+{
+    return write_as(x, ea, size, m, A_DOWN, v);
 }
 
 /* The two halves of the condition codes (m68k_cpu_t). */
@@ -318,7 +492,8 @@ static bool rmw_write_flags(ex_t *x, uint32_t ea, uint32_t size, const mem_t *m,
     return true;
 }
 
-/* A destination that is only written. */
+/* A destination that is only written, which is MOVE's: the high half first
+ * but for -(An). */
 static EMU_ALWAYS_INLINE bool put(ex_t *x, uint32_t ea, uint32_t size, uint32_t v)
 {
     mem_t m = {0};
@@ -326,7 +501,7 @@ static EMU_ALWAYS_INLINE bool put(ex_t *x, uint32_t ea, uint32_t size, uint32_t 
     if (M68K_EA_MODE(ea) != 0u) {
         m = ea_mem(x, ea, size);
     }
-    return rmw_write(x, ea, size, &m, v);
+    return write_as(x, ea, size, &m, (M68K_EA_MODE(ea) == 4u) ? A_DOWN : 0u, v);
 }
 
 /* ------------------------------------------------------------------ */
@@ -344,6 +519,25 @@ static EMU_ALWAYS_INLINE uint32_t flags_nz(uint32_t v, uint32_t size)
     const uint32_t top = to_top(v, size);
 
     return (top & M68K_F_N) | ((top == 0u) ? M68K_F_Z : 0u);
+}
+
+static void half_moved(m68k_cpu_t *c, uint32_t v, uint32_t to, bool from_mem)
+{
+    const uint32_t mode = M68K_EA_MODE(to);
+
+    if (mode == 2u || mode == 3u || to == M68K_EA_ABS_L) {
+        if (from_mem) {
+            c->ccr = flags_nz(v & 0xFFFFu, 2u);
+            return;
+        }
+        if (mode != 7u) {
+            return; /* nothing yet */
+        }
+    }
+    /* V and C are cleared after N and Z */
+    c->ccr = flags_nz(v, 4u) | ((!from_mem && (mode == 5u || mode == 6u))
+                                    ? (c->ccr & (M68K_F_V | M68K_F_C))
+                                    : 0u);
 }
 
 /* d + s (+ carry in) = r: the carry and the overflow out of the top bit. */
@@ -555,10 +749,38 @@ static uint32_t shift(m68k_cpu_t *c, uint32_t op, uint32_t v, uint32_t n, uint32
 /* Divides                                                             */
 /* ------------------------------------------------------------------ */
 
+/* What the loop of a DIVU that fits adds: nothing for a bit carried out of
+ * the top, which is a 1 at once, else 2 for a 1 and 4 for a 0. */
+static uint32_t divu_steps(uint32_t n, uint32_t by)
+{
+    uint32_t spent = 0u;
+
+    by <<= 16;
+    for (uint32_t i = 0u; i < 15u; i++) {
+        const bool out = (n >> 31) != 0u;
+
+        n <<= 1;
+        if (out) {
+            n -= by;
+        } else if (n >= by) {
+            n -= by;
+            spent += 2u;
+        } else {
+            spent += 4u;
+        }
+    }
+    return spent;
+}
+
 /*
  * A 32-bit dividend by a word: the quotient below and the remainder above.
  * An overflow leaves the register and sets V; the PRM leaves N and Z
- * undefined then, and here they are as they were. False when it raised.
+ * undefined then, and N is set and Z clear. False when it raised.
+ *
+ * It is a loop in the 68000 that shifts and subtracts, and its time is how
+ * often it did: for DIVU 2 more a bit of the quotient that is 0, and 2
+ * where the subtraction had to be tried; for DIVS 2 a bit that is 0, and
+ * the signs. An overflow the high halves show is found before the loop.
  */
 static bool divide(ex_t *x, bool sgn, uint32_t s)
 {
@@ -580,16 +802,29 @@ static bool divide(ex_t *x, bool sgn, uint32_t s)
         const int64_t by = emu_sext(s, 16u);
         const int64_t qq = n / by;
 
+        const uint32_t un = (n < 0) ? 0u - *dn : *dn;
+        const uint32_t uby = (by < 0) ? 0u - (uint32_t)by : (uint32_t)by;
+
         fits = qq >= -32768 && qq <= 32767;
         q = (uint32_t)(uint64_t)qq;
         rem = (uint32_t)(uint64_t)(n % by); /* the dividend's sign */
+        c->cycles += (n < 0) ? 18u : 16u;
+        if ((un >> 16) < uby) {
+            /* of the quotient's low sixteen, all but the last */
+            const uint32_t ones =
+                (uint32_t)__builtin_popcount((un / uby) & 0xFFFEu);
+
+            c->cycles += 104u + 2u * (15u - ones);
+            c->cycles += (by < 0) ? 2u : (n < 0) ? 4u : 0u;
+        }
     } else {
         q = *dn / s;
         rem = *dn % s;
         fits = q <= 0xFFFFu;
+        c->cycles += fits ? 76u + divu_steps(*dn, s) : 10u;
     }
     if (!fits) {
-        c->ccr = (c->ccr & (M68K_F_N | M68K_F_Z)) | M68K_F_V;
+        c->ccr = M68K_F_N | M68K_F_V;
         return true;
     }
     *dn = (rem << 16) | (q & 0xFFFFu);
@@ -618,7 +853,7 @@ static bool movem_to_mem(ex_t *x)
         for (uint32_t i = 0u; i < M68K_NREGS; i++) {
             if (((list >> i) & 1u) != 0u) {
                 addr -= size;
-                if (!wr(x, addr, size, c->r[15u - i] & mask_of(size))) {
+                if (!wr(x, addr, size, c->r[15u - i] & mask_of(size), ea, A_DOWN)) {
                     return false;
                 }
             }
@@ -631,7 +866,7 @@ static bool movem_to_mem(ex_t *x)
 
         for (uint32_t i = 0u; i < M68K_NREGS; i++) {
             if (((list >> i) & 1u) != 0u) {
-                if (!wr(x, addr, size, c->r[i] & mask_of(size))) {
+                if (!wr(x, addr, size, c->r[i] & mask_of(size), ea, 0u)) {
                     return false;
                 }
                 addr += size;
@@ -649,18 +884,21 @@ static bool movem_to_reg(ex_t *x)
     const uint32_t list = ext16(x);
     const mem_t m = ea_mem(x, ea, size);
     uint32_t addr = m.addr;
+    uint32_t v;
 
     for (uint32_t i = 0u; i < M68K_NREGS; i++) {
-        uint32_t v;
-
         if (((list >> i) & 1u) == 0u) {
             continue;
         }
-        if (!rd_in(x, addr, size, m.space, &v)) {
+        if (!rd_in(x, addr, size, m.space, ea, 0u, &v)) {
             return false;
         }
         c->r[i] = sext_of(v, size); /* a word fills a data register too */
         addr += size;
+    }
+    /* and one word more, which it has no use for */
+    if (!rd_in(x, addr, 2u, m.space, ea, 0u, &v)) {
+        return false;
     }
     if (M68K_EA_MODE(ea) == 3u) {
         c->r[M68K_A0 + M68K_EA_REG(ea)] = addr; /* over what was loaded */
@@ -682,11 +920,11 @@ static bool movep(ex_t *x, bool store)
         uint32_t b;
 
         if (store) {
-            if (!wr(x, addr + 2u * i, 1u, (c->r[dn] >> sh) & 0xFFu)) {
+            if (!wr(x, addr + 2u * i, 1u, (c->r[dn] >> sh) & 0xFFu, x->d->dst, 0u)) {
                 return false;
             }
         } else {
-            if (!rd(x, addr + 2u * i, 1u, &b)) {
+            if (!rd_in(x, addr + 2u * i, 1u, M68K_FC_DATA, x->d->src, 0u, &b)) {
                 return false;
             }
             v |= b << sh;
@@ -868,11 +1106,11 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
         }
         break;
     case M68K_OP_LINK: {
-        /* LINK A7 stores the stack pointer already moved (PRM: SP - 4 to
-         * SP, then An to (SP)). */
+        /* LINK A7 stores the stack pointer as it was, though the PRM has
+         * SP - 4 to SP before An to (SP): An is read first. */
         const uint32_t sp = r[M68K_SP] - 4u;
 
-        if (!push32(x, (d->src == M68K_EA_AN(7u)) ? sp : r[d->src])) {
+        if (!push32(x, r[d->src])) {
             return false;
         }
         r[d->src] = sp;
@@ -880,7 +1118,7 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
         break;
     }
     case M68K_OP_UNLK:
-        if (!rd(x, r[d->src], 4u, &v)) {
+        if (!rd_in(x, r[d->src], 4u, M68K_FC_DATA, M68K_EA_NONE, 0u, &v)) {
             return false;
         }
         r[M68K_SP] = r[d->src] + 4u;
@@ -920,7 +1158,7 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
         set_with_x(c, flags_sub(s, v, res, size));
         break;
     case M68K_OP_CMP:
-        if (!src(x, d->src, size, &s) || !src(x, d->dst, size, &v)) {
+        if (!src(x, d->src, size, &s) || !src_as(x, d->dst, size, A_SECOND, &v)) {
             return false;
         }
         c->ccr = flags_sub(s, v, (v - s) & mask_of(size), size);
@@ -943,7 +1181,8 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
         break;
     case M68K_OP_ADDX:
     case M68K_OP_SUBX:
-        if (!src(x, d->src, size, &s) || !rmw_read(x, d->dst, size, &m, &v)) {
+        if (!src_as(x, d->src, size, A_DOWN, &s) ||
+            !rmw_read_as(x, d->dst, size, &m, A_DOWN | A_SECOND, &v)) {
             return false;
         }
         res = (d->op == (uint8_t)M68K_OP_ADDX) ? v + s + c->x : v - s - c->x;
@@ -1132,7 +1371,9 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
         if (!rmw_read(x, d->dst, size, &m, &v)) {
             return false;
         }
-        bit = 1u << (s & (8u * size - 1u));
+        s &= 8u * size - 1u;
+        c->cycles += (s >> 3) & 2u; /* a register's high half */
+        bit = 1u << s;
         res = (d->op == (uint8_t)M68K_OP_BCHG)   ? (v ^ bit)
               : (d->op == (uint8_t)M68K_OP_BCLR) ? (v & ~bit)
                                                  : (v | bit);
@@ -1164,10 +1405,15 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
     case M68K_OP_DBCC:
         if (!m68k_cond(c, d->cond)) {
             v = (r[d->src] - 1u) & 0xFFFFu;
-            set_dn(c, d->src, 2u, v);
             if (v != 0xFFFFu) {
-                return jump(x, pc + 2u + (uint32_t)emu_sext(w[1], 16u));
+                /* counted once it has gone back */
+                if (!jump(x, pc + 2u + (uint32_t)emu_sext(w[1], 16u))) {
+                    return false;
+                }
+                set_dn(c, d->src, 2u, v);
+                return true;
             }
+            set_dn(c, d->src, 2u, v);
             c->cycles += 2u;
         }
         c->cycles += 2u;
@@ -1199,15 +1445,16 @@ bool m68k_exec(m68k_cpu_t *c, const m68k_insn_t *d, const uint16_t *w, uint32_t 
             return false;
         }
         v = r[d->dst] & 0xFFFFu;
-        /* N says which bound; Z, V and C are undefined, and left. */
-        if (emu_sext(v, 16u) < 0) {
-            c->ccr |= M68K_F_N;
-            c->cycles += m68k_ea_cycles(d->src, 2u);
-            return trap(x, M68K_VEC_CHK);
-        }
-        if (emu_sext(v, 16u) > emu_sext(s, 16u)) {
-            c->ccr &= ~M68K_F_N;
-            c->cycles += m68k_ea_cycles(d->src, 2u);
+        /* The PRM defines N, when it traps: the register's sign. It is a
+         * test of the register in full, trap or none. */
+        c->ccr = flags_nz(v, 2u);
+        if (emu_sext(v, 16u) < 0 || emu_sext(v, 16u) > emu_sext(s, 16u)) {
+            /* The upper bound is a subtraction and a look at N and V, so a
+             * difference that is out of range passes for past it. */
+            const int32_t left = emu_sext(s, 16u) - emu_sext(v, 16u);
+
+            c->cycles += m68k_ea_cycles(d->src, 2u) +
+                         ((left >= 0 && left <= 32767) ? 2u : 0u);
             return trap(x, M68K_VEC_CHK);
         }
         break;

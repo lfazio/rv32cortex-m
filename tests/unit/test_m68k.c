@@ -241,18 +241,26 @@ static void test_alu_table(void)
 
         /* remainder above, quotient below; an overflow writes nothing */
         {{"divu.w %d1,%d0", 1u, {0x80C1u}}, 0x1F, 2, 0x00010005, 0x00018002, X | N},
-        {{"divu.w %d1,%d0", 1u, {0x80C1u}}, 0, 2, 0x00020000, 0x00020000, V},
+        {{"divu.w %d1,%d0", 1u, {0x80C1u}}, 0, 2, 0x00020000, 0x00020000, N | V},
         {{"divu.w %d1,%d0", 1u, {0x80C1u}}, C, 0xFFFF, 0xFFFE0001, 0x0000FFFF, N},
         {{"divs.w %d1,%d0", 1u, {0x81C1u}}, 0, 2, 0xFFFFFFF9, 0xFFFFFFFD, N},
         {{"divs.w %d1,%d0", 1u, {0x81C1u}}, 0, 0xFFFE, 7, 0x0001FFFD, N},
-        {{"divs.w %d1,%d0", 1u, {0x81C1u}}, X, 0xFFFF, 0x80000000, 0x80000000, X | V},
+        {{"divs.w %d1,%d0", 1u, {0x81C1u}}, X, 0xFFFF, 0x80000000, 0x80000000, X | N | V},
         {{"divs.w %d1,%d0", 1u, {0x81C1u}}, 0, 1, 0xFFFF8000, 0x00008000, N},
-        {{"divs.w %d1,%d0", 1u, {0x81C1u}}, 0, 1, 0x00008000, 0x00008000, V},
+        {{"divs.w %d1,%d0", 1u, {0x81C1u}}, 0, 1, 0x00008000, 0x00008000, N | V},
         {{"divs.w %d1,%d0", 1u, {0x81C1u}}, 0, 0xFFFF, 0x00008000, 0x00008000, N},
         {{"divs.w %d1,%d0", 1u, {0x81C1u}}, 0, 3, 2, 0x00020000, Z},
         {{"divs.w %d1,%d0", 1u, {0x81C1u}}, 0, 1, 0x00007FFF, 0x00007FFF, 0},
-        /* and N and Z are what they were, which is this core's choice */
-        {{"divs.w %d1,%d0", 1u, {0x81C1u}}, 0x1F, 1, 0x00008000, 0x00008000, X | N | Z | V},
+        /* and N is set and Z clear, which the PRM leaves undefined */
+        {{"divs.w %d1,%d0", 1u, {0x81C1u}}, 0x1F, 1, 0x00008000, 0x00008000, X | N | V},
+        /* of SingleStepTests: one that fits, one that does not, a side */
+        {{"divu.w %d1,%d0", 1u, {0x80C1u}}, 0x1D, 0x5F9464B2, 0x52C8434E, 0x39F4D275, X | N},
+        {{"divu.w %d1,%d0", 1u, {0x80C1u}}, 0x1C, 0x2C85451D, 0x6BE81EC0, 0x6BE81EC0, X | N | V},
+        {{"divs.w %d1,%d0", 1u, {0x81C1u}}, 0x1D, 0xFC1D869F, 0x06470657, 0x2D3AF2C3, X | N},
+        {{"divs.w %d1,%d0", 1u, {0x81C1u}}, 0x05, 0x708BEE80, 0x7C8259CF, 0x7C8259CF, N | V},
+        {{"divs.w %d1,%d0", 1u, {0x81C1u}}, 0x0D, 0x7F675925, 0x462A588A, 0x462A588A, N | V},
+        /* CHK is a test of its register even where it does not trap */
+        {{"chk %d1,%d0", 1u, {0x4181u}}, 0x12, 0x1CDC6F78, 0x2524573B, 0x2524573B, X},
 
         /* a count of zero clears C and leaves X; ROXd's C is X */
         {{"asl.l %d1,%d0", 1u, {0xE3A0u}}, X | V | C, 0, 0x80000000, 0x80000000, X | N},
@@ -843,6 +851,67 @@ static void test_bus_cycles(void)
     CHECK_EQ(c->r[0], 0x005A005Au);
 }
 
+/* Which half of a long word goes first, and what is read or stacked in what
+ * order: only a device can tell, and the PRM does not. The offsets are the
+ * tests/m68k-check model's. */
+static void test_bus_order(void)
+{
+    static const struct {
+        insn_t i;
+        uint8_t a0; /* where in the device; A1 is 10H further */
+        uint8_t n;
+        uint8_t writes; /* of them, the last ones */
+        uint8_t off[7];
+    } k[] = {
+        /* what was read goes back low half first */
+        {{"add.l %d0,(%a0)", 1u, {0xD190u}}, 4u, 4u, 2u, {4u, 6u, 6u, 4u}},
+        {{"addq.l #1,(%a0)", 1u, {0x5290u}}, 4u, 4u, 2u, {4u, 6u, 6u, 4u}},
+        {{"clr.l (%a0)", 1u, {0x4290u}}, 4u, 4u, 2u, {4u, 6u, 6u, 4u}},
+        /* and all that is under a stack pointer */
+        {{"move.l %d0,-(%a0)", 1u, {0x2100u}}, 8u, 2u, 2u, {6u, 4u}},
+        {{"move.l %d0,(%a0)+", 1u, {0x20C0u}}, 4u, 2u, 2u, {4u, 6u}},
+        {{"move.l -(%a0),%d0", 1u, {0x2020u}}, 8u, 2u, 0u, {4u, 6u}},
+        {{"movem.l %d0-%d1,-(%a0)", 2u, {0x48E0u, 0xC000u}}, 12u, 4u, 4u, {10u, 8u, 6u, 4u}},
+        {{"movem.l %d0-%d1,(%a0)", 2u, {0x48D0u, 0x0003u}}, 4u, 4u, 4u, {4u, 6u, 8u, 10u}},
+        {{"addx.l -(%a0),-(%a1)", 1u, {0xD388u}}, 8u, 6u, 2u, {6u, 4u, 22u, 20u, 22u, 20u}},
+        {{"subx.l -(%a0),-(%a1)", 1u, {0x9388u}}, 8u, 6u, 2u, {6u, 4u, 22u, 20u, 22u, 20u}},
+        /* but for a push that is not MOVE's */
+        {{"pea (%a0)", 1u, {0x4850u}}, 0u, 2u, 2u, {28u, 30u}},
+        {{"link %a0,#0", 2u, {0x4E50u, 0u}}, 0u, 2u, 2u, {28u, 30u}},
+        /* one word more than it was asked for */
+        {{"movem.w (%a0),%d0-%d1", 2u, {0x4C90u, 0x0003u}}, 4u, 3u, 0u, {4u, 6u, 8u}},
+        {{"movem.l (%a0)+,%d0", 2u, {0x4CD8u, 0x0001u}}, 4u, 3u, 0u, {4u, 6u, 8u}},
+        /* the frames: the pc's low half, SR, its high half */
+        {{"trap #0", 1u, {0x4E40u}}, 0u, 3u, 3u, {30u, 26u, 28u}},
+        {{"tst.w (%a0)", 1u, {0x4A50u}}, 1u, 7u, 7u, {30u, 26u, 28u, 24u, 22u, 18u, 20u}},
+    };
+
+    for (unsigned i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        const int was = g_failures;
+        m68k_cpu_t *const c = fresh();
+
+        code(CODE, &k[i].i);
+        c->r[0] = 0x12345678u;
+        c->r[8] = DEV + k[i].a0;
+        c->r[9] = DEV + k[i].a0 + 16u;
+        c->r[15] = DEV + 32u;
+        CHECK_EQ(go(1u), 1u);
+        CHECK_EQ(g_dev.n, k[i].n);
+        for (uint32_t j = 0u; j < k[i].n; j++) {
+            CHECK_EQ(g_dev.log[j].off, k[i].off[j]);
+            CHECK_EQ(g_dev.log[j].size, 2u);
+            CHECK_EQ(g_dev.log[j].write, j >= (uint32_t)k[i].n - k[i].writes);
+        }
+        if (i == 0u) { /* and each half where it belongs */
+            CHECK_EQ(g_dev.log[2].val, 0x56D2u);
+            CHECK_EQ(g_dev.log[3].val, 0x128Eu);
+        }
+        if (g_failures != was) {
+            fail_at(k[i].i.what);
+        }
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Control flow                                                        */
 /* ------------------------------------------------------------------ */
@@ -923,11 +992,11 @@ static void test_flow(void)
     go(1u);
     CHECK_EQ(c->r[14], 0x12345678u);
     CHECK_EQ(c->r[15], SSP);
-    /* LINK of the stack pointer stores it already moved */
+    /* LINK of the stack pointer stores it as it was, not as the PRM has it */
     c = fresh();
     code(CODE, &(insn_t){"link %a7,#0", 2u, {0x4E57u, 0x0000u}});
     go(1u);
-    CHECK_EQ(get(SSP - 4u, 4u), SSP - 4u);
+    CHECK_EQ(get(SSP - 4u, 4u), SSP);
     CHECK_EQ(c->r[15], SSP - 4u);
 
     c = fresh();
@@ -1114,6 +1183,8 @@ static void test_exceptions(void)
         {{"chk %d6,%d0", 1u, {0x4186u}}, 6u, true, N, 0u},
         {{"chk %d0,%d6", 1u, {0x4D80u}}, 6u, true, 0u, N},
         {{"chk %d0,%d7", 1u, {0x4F80u}}, 6u, true, N, 0u},
+        /* and the other three are cleared, which the PRM leaves undefined */
+        {{"chk %d0,%d6", 1u, {0x4D80u}}, 6u, true, 0x17u, X | N},
         {{"illegal", 1u, {0x4AFCu}}, 4u, false, 0u, 0u},
         {{"a 68020's `extb.l %d0`", 1u, {0x49C0u}}, 4u, false, 0u, 0u},
         {{"a 68010's `move.w %ccr,%d0`", 1u, {0x42C0u}}, 4u, false, 0u, 0u},
@@ -1172,22 +1243,29 @@ static void test_exceptions(void)
     }
 }
 
-/* The fourteen bytes of a bus or address error (UM figure 6-7). */
-static void check_group0(uint32_t vector, uint32_t access, uint32_t addr, uint32_t raw,
-                         uint32_t sr)
+/* The fourteen bytes of a bus or address error (UM figure 6-7), under `sp`.
+ * The word that says what was refused is made over the instruction's. */
+static void check_group0(uint32_t vector, uint32_t sp, uint32_t access, uint32_t addr,
+                         uint32_t raw, uint32_t sr, uint32_t pc)
 {
     const m68k_cpu_t *const c = core();
 
     CHECK_EQ(c->pc, HANDLER(vector));
-    CHECK_EQ(c->r[15], SSP - 14u);
-    CHECK_EQ(get(SSP - 14u, 2u) & 0x1Fu, access);
-    CHECK_EQ(get(SSP - 12u, 4u), addr);
-    CHECK_EQ(get(SSP - 8u, 2u), raw);
-    CHECK_EQ(get(SSP - 6u, 2u), sr);
-    /* "2 to 10 bytes beyond" the instruction, says the manual */
-    CHECK(get(SSP - 4u, 4u) >= CODE + 2u && get(SSP - 4u, 4u) <= CODE + 10u);
+    CHECK_EQ(c->r[15], sp - 14u);
+    CHECK_EQ(get(sp - 14u, 2u), (raw & 0xFFE0u) | access);
+    CHECK_EQ(get(sp - 12u, 4u), addr);
+    CHECK_EQ(get(sp - 8u, 2u), raw);
+    CHECK_EQ(get(sp - 6u, 2u), sr);
+    CHECK_EQ(get(sp - 4u, 4u), pc);
 }
 
+/*
+ * `past` is how far beyond the instruction the pc in the frame is, which the
+ * manual has as "unpredictable", 2 to 10 bytes; `periods` what the whole of
+ * it took; `ccr` the condition codes stacked. For an address error they are
+ * what SingleStepTests has for that addressing mode; it has no bus error,
+ * and those are the same rules, which is a guess.
+ */
 static void test_group0(void)
 {
     static const struct {
@@ -1197,47 +1275,107 @@ static void test_group0(void)
         uint32_t vector;
         uint32_t access;
         uint32_t addr;
-        uint32_t a0_after;
+        int32_t moved; /* A0, by this much */
+        uint32_t past;
+        uint32_t ccr;
+        uint32_t periods;
     } k[] = {
         /* a word or a long word at an odd address, and a byte is neither */
-        {{"move.w (%a0)+,%d0", 1u, {0x3018u}}, DATA + 1u, false, 3u, 0x15u, DATA + 1u, DATA + 1u},
-        {{"move.l %d0,-(%a0)", 1u, {0x2100u}}, DATA + 1u, false, 3u, 0x05u, DATA - 3u, DATA + 1u},
-        {{"move.w %d0,(%a0)", 1u, {0x3080u}}, DATA + 1u, true, 3u, 0x01u, DATA + 1u, DATA + 1u},
-        {{"clr.w (%a0)", 1u, {0x4250u}}, DATA + 1u, false, 3u, 0x15u, DATA + 1u, DATA + 1u},
+        {{"move.w (%a0)+,%d0", 1u, {0x3018u}}, DATA + 1u, false, 3u, 0x15u, DATA + 1u, 2, 2u, 0x15u, 58u},
+        {{"move.l (%a0)+,%d0", 1u, {0x2018u}}, DATA + 1u, false, 3u, 0x15u, DATA + 1u, 0, 2u, 0x15u, 58u},
+        {{"tst.w -(%a0)", 1u, {0x4A60u}}, DATA + 1u, false, 3u, 0x15u, DATA - 1u, -2, 4u, 0x15u, 60u},
+        {{"tst.l -(%a0)", 1u, {0x4AA0u}}, DATA + 1u, false, 3u, 0x15u, DATA - 3u, -4, 2u, 0x15u, 60u},
+        {{"tst.w (4,%a0)", 2u, {0x4A68u, 0x0004u}}, DATA + 1u, false, 3u, 0x15u, DATA + 5u, 0, 2u, 0x15u, 62u},
+        {{"tst.w 0x3001.l", 3u, {0x4A79u, 0x0000u, 0x3001u}}, 0u, false, 3u, 0x15u, 0x3001u, 0, 6u, 0x15u, 66u},
+        {{"clr.w (%a0)", 1u, {0x4250u}}, DATA + 1u, false, 3u, 0x15u, DATA + 1u, 0, 2u, 0x15u, 58u},
+        {{"unlk %a0", 1u, {0x4E58u}}, DATA + 1u, false, 3u, 0x15u, DATA + 1u, 0, 4u, 0x15u, 58u},
+        /* MOVE's store: its flags first, and of a long as far as it was */
+        {{"move.w %d0,(%a0)", 1u, {0x3080u}}, DATA + 1u, true, 3u, 0x01u, DATA + 1u, 0, 4u, X, 58u},
+        {{"move.l %d0,(%a0)", 1u, {0x2080u}}, DATA + 1u, false, 3u, 0x05u, DATA + 1u, 0, 4u, 0x15u, 58u},
+        {{"move.l %d0,(4,%a0)", 2u, {0x2140u, 0x0004u}}, DATA + 1u, false, 3u, 0x05u, DATA + 5u, 0, 4u, X | C, 62u},
+        {{"move.l %d0,0x3001.l", 3u, {0x23C0u, 0x0000u, 0x3001u}}, 0u, false, 3u, 0x05u, 0x3001u, 0, 6u, X, 66u},
+        {{"move.l %d0,-(%a0)", 1u, {0x2100u}}, DATA + 1u, false, 3u, 0x05u, DATA - 1u, 0, 4u, X, 62u},
+        /* both of two operands, and of a long word the low half first */
+        {{"addx.w -(%a1),-(%a0)", 1u, {0xD149u}}, DATA + 1u, false, 3u, 0x15u, DATA - 1u, -2, 4u, 0x15u, 64u},
+        {{"addx.l -(%a0),-(%a1)", 1u, {0xD388u}}, DATA + 1u, false, 3u, 0x15u, DATA - 1u, 0, 4u, 0x15u, 60u},
+        {{"cmpm.l (%a0)+,(%a1)+", 1u, {0xB388u}}, DATA + 1u, false, 3u, 0x15u, DATA + 1u, 2, 4u, 0x15u, 58u},
+        {{"movem.w (%a0),%d0-%d1", 2u, {0x4C90u, 0x0003u}}, DATA + 1u, false, 3u, 0x15u, DATA + 1u, 0, 6u, 0x15u, 62u},
+        {{"movem.l %d0-%d1,-(%a0)", 2u, {0x48E0u, 0xC000u}}, DATA + 1u, false, 3u, 0x05u, DATA - 1u, 0, 6u, 0x15u, 62u},
         /* nothing there */
-        {{"move.b (%a0)+,%d0", 1u, {0x1018u}}, HOLE + 1u, false, 2u, 0x15u, HOLE + 1u, HOLE + 1u},
-        {{"move.b %d0,(%a0)", 1u, {0x1080u}}, HOLE, true, 2u, 0x01u, HOLE, HOLE},
-        {{"tst.w (%a0)", 1u, {0x4A50u}}, HOLE, true, 2u, 0x11u, HOLE, HOLE},
+        {{"move.b (%a0)+,%d0", 1u, {0x1018u}}, HOLE + 1u, false, 2u, 0x15u, HOLE + 1u, 1, 2u, 0x15u, 58u},
+        {{"move.b %d0,(%a0)", 1u, {0x1080u}}, HOLE, true, 2u, 0x01u, HOLE, 0, 4u, X, 58u},
+        {{"tst.w (%a0)", 1u, {0x4A50u}}, HOLE, true, 2u, 0x11u, HOLE, 0, 2u, 0x1Fu, 58u},
         /* a program-space read: PC-relative data */
-        {{"move.w (1,%pc,%d2.w),%d0", 2u, {0x303Bu, 0x2001u}}, 0u, false, 3u, 0x16u, CODE + 3u, 0u},
+        {{"move.w (1,%pc,%d2.w),%d0", 2u, {0x303Bu, 0x2001u}}, 0u, false, 3u, 0x16u, CODE + 3u, 0, 2u, 0x15u, 64u},
         /* a jump to an odd address, from the instruction that jumps, with
-         * nothing pushed */
-        {{"jmp (%a0)", 1u, {0x4ED0u}}, DATA + 1u, true, 3u, 0x12u, DATA + 1u, DATA + 1u},
-        {{"jsr (%a0)", 1u, {0x4E90u}}, DATA + 1u, false, 3u, 0x16u, DATA + 1u, DATA + 1u},
-        {{"bra.s .+3", 1u, {0x6001u}}, 0u, false, 3u, 0x16u, CODE + 3u, 0u},
+         * nothing pushed or counted */
+        {{"jmp (%a0)", 1u, {0x4ED0u}}, DATA + 1u, true, 3u, 0x12u, DATA + 1u, 0, 2u, 0x1Fu, 58u},
+        {{"jsr (%a0)", 1u, {0x4E90u}}, DATA + 1u, false, 3u, 0x16u, DATA + 1u, 0, 2u, 0x15u, 58u},
+        {{"jsr (4,%a0)", 2u, {0x4EA8u, 0x0004u}}, DATA + 1u, false, 3u, 0x16u, DATA + 5u, 0, 4u, 0x15u, 60u},
+        {{"bra.s .+3", 1u, {0x6001u}}, 0u, false, 3u, 0x16u, CODE + 3u, 0, 2u, 0x15u, 60u},
+        {{"beq.s .+3", 1u, {0x6701u}}, 0u, false, 3u, 0x16u, CODE + 3u, 0, 2u, 0x15u, 60u},
+        {{"dbf %d0,.+3", 2u, {0x51C8u, 0x0001u}}, 0u, false, 3u, 0x16u, CODE + 3u, 0, 4u, 0x15u, 60u},
     };
 
     for (unsigned i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
         const int was = g_failures;
         m68k_cpu_t *const c = fresh();
+        const uint32_t sys = k[i].user ? 0u : 0x2700u;
 
         code(CODE, &k[i].i);
         c->r[8] = k[i].a0;
+        c->r[9] = DATA + 0x100u;
         c->r[0] = 0x55u;
-        if (k[i].user) {
-            m68k_set_sr(c, 0x001Fu);
-        } else {
-            m68k_set_sr(c, 0x2715u);
-        }
+        m68k_set_sr(c, k[i].user ? 0x001Fu : 0x2715u);
         CHECK_EQ(go(1u), 1u);
-        check_group0(k[i].vector, k[i].access, k[i].addr, k[i].i.w[0],
-                     k[i].user ? 0x001Fu : 0x2715u);
-        CHECK_EQ(c->r[8], k[i].a0_after);
+        check_group0(k[i].vector, SSP, k[i].access, k[i].addr, k[i].i.w[0],
+                     sys | k[i].ccr, CODE + k[i].past);
+        CHECK_EQ(c->r[8], k[i].a0 + (uint32_t)k[i].moved);
+        CHECK_EQ(c->r[9], DATA + 0x100u - ((k[i].i.w[0] == 0xD149u) ? 2u : 0u));
         CHECK_EQ(c->r[0], 0x55u);
         CHECK_EQ(c->retired, 0u);
+        CHECK_EQ64(c->cycles, k[i].periods);
         if (g_failures != was) {
             fail_at(k[i].i.what);
         }
+    }
+
+    /* MOVE.W to -(An) stores behind the fetch of the instruction after it,
+     * and that is the one its frame has */
+    {
+        m68k_cpu_t *const c = fresh();
+
+        code(CODE, &(insn_t){"move.w %d0,-(%a0); nop", 2u, {0x3100u, 0x4E71u}});
+        c->r[8] = DATA + 1u;
+        CHECK_EQ(go(1u), 1u);
+        check_group0(3u, SSP, 0x05u, DATA - 1u, 0x4E71u, 0x2704u, CODE + 4u);
+        CHECK_EQ(c->r[8], DATA - 1u);
+        CHECK_EQ64(c->cycles, 62u);
+    }
+    /* What has pushed or popped before it goes to an odd address */
+    {
+        m68k_cpu_t *c = fresh();
+
+        code(CODE, &(insn_t){"bsr.s .+3", 1u, {0x6101u}});
+        CHECK_EQ(go(1u), 1u);
+        check_group0(3u, SSP - 4u, 0x16u, CODE + 3u, 0x6101u, 0x2700u, CODE + 3u);
+        CHECK_EQ(get(SSP - 4u, 4u), CODE + 2u);
+        CHECK_EQ64(c->cycles, 68u);
+
+        c = fresh();
+        code(CODE, &(insn_t){"rts", 1u, {0x4E75u}});
+        put(SSP, 4u, DATA + 1u);
+        CHECK_EQ(go(1u), 1u);
+        check_group0(3u, SSP + 4u, 0x16u, DATA + 1u, 0x4E75u, 0x2700u, CODE + 2u);
+        CHECK_EQ64(c->cycles, 66u);
+
+        c = fresh();
+        code(CODE, &(insn_t){"rtr", 1u, {0x4E77u}});
+        put(SSP, 2u, 0x1Fu);
+        put(SSP + 2u, 4u, DATA + 1u);
+        CHECK_EQ(go(1u), 1u);
+        check_group0(3u, SSP + 6u, 0x16u, DATA + 1u, 0x4E77u, 0x271Fu, CODE + 2u);
+        CHECK_EQ64(c->cycles, 70u);
     }
 
     /* A long word whose second half is in the hole: the first is stored */
@@ -1250,6 +1388,32 @@ static void test_group0(void)
         go(1u);
         CHECK_EQ(c->pc, HANDLER(2));
         CHECK_EQ(get(RAM_SIZE - 2u, 2u), 0x1234u);
+        CHECK_EQ(get(SSP - 12u, 4u), RAM_SIZE);
+    }
+    /* and is not where the second half goes first */
+    {
+        m68k_cpu_t *const c = fresh();
+
+        code(CODE, &(insn_t){"move.l %d0,-(%a0)", 1u, {0x2100u}});
+        c->r[0] = 0x12345678u;
+        c->r[8] = RAM_SIZE + 2u;
+        go(1u);
+        CHECK_EQ(c->pc, HANDLER(2));
+        CHECK_EQ(get(RAM_SIZE - 2u, 2u), 0u);
+        CHECK_EQ(get(SSP - 12u, 4u), RAM_SIZE);
+    }
+    /* MOVEM's word too many, where there is none: loaded, and refused */
+    {
+        m68k_cpu_t *const c = fresh();
+
+        code(CODE, &(insn_t){"movem.w (%a0)+,%d0", 2u, {0x4C98u, 0x0001u}});
+        c->r[8] = RAM_SIZE - 2u;
+        put(RAM_SIZE - 2u, 2u, 0x1234u);
+        go(1u);
+        CHECK_EQ(c->pc, HANDLER(2));
+        CHECK_EQ(c->r[0], 0x1234u);
+        CHECK_EQ(c->r[8], RAM_SIZE - 2u);
+        CHECK_EQ(get(SSP - 12u, 4u), RAM_SIZE);
     }
     /* A fetch from the hole: a program read, and the pc is there */
     {
@@ -1266,7 +1430,8 @@ static void test_group0(void)
 /*
  * An access refused in every instruction that makes one: the vector, no
  * instruction retired, and what the instruction had not reached untouched
- * -- registers, memory and flags. From user state, so that the frame has a
+ * -- registers, memory and flags. What it had is the address registers of
+ * two -(An), and MOVE's flags. From user state, so that the frame has a
  * stack where the instruction's own is the hole.
  *
  * `store`: again with the operand in ROM, where the load is let through
@@ -1350,13 +1515,16 @@ static void test_every_access_refused(void)
         CHECK_EQ(c->retired, 0u);
         CHECK_EQ(c->r[15], SSP - 14u);
         CHECK_EQ(get(SSP - 14u, 2u) & 0x18u, rom ? 0u : (get(SSP - 14u, 2u) & 0x10u));
-        CHECK_EQ(get(SSP - 6u, 2u), X | V);
+        CHECK_EQ(get(SSP - 6u, 2u), (k[i].i.w[0] == 0x3081u) ? X : (X | V));
         CHECK_EQ(c->other_sp, HOLE + 0x80u);
         for (uint32_t j = 0u; j < 15u; j++) {
-            /* -(A1) was read, and has moved, before (A0) refused */
+            /* A0 has moved for the read refused; A1 for the one before */
+            const bool two = strstr(k[i].i.what, "),-(%a") != NULL;
             const bool read = strstr(k[i].i.what, " -(%a1),") != NULL;
+            const uint32_t by = (k[i].i.what[4] == '.') ? 2u : 1u;
 
-            CHECK_EQ(c->r[j], r[j] - ((j == 9u && read) ? k[i].i.what[4] == '.' ? 2u : 1u : 0u));
+            CHECK_EQ(c->r[j],
+                     r[j] - (((j == 9u && read) || (j == 8u && two && !rom)) ? by : 0u));
         }
         for (uint32_t j = 0u; j < sizeof(g_rom); j++) {
             CHECK(g_rom[j] == (uint8_t)(0x91u + j));
@@ -2184,8 +2352,8 @@ static void test_cycles_address(void)
         {0xB080u, 6, true, false},    /* cmp.l <ea>,d0 */
         {0xB0C0u, 6, false, false},   /* cmpa.w <ea>,a0 */
         {0xB1C0u, 6, true, false},    /* cmpa.l <ea>,a0 */
-        {0x80C0u, 140, false, false}, /* divu */
-        {0x81C0u, 158, false, false}, /* divs */
+        {0x80C0u, 0, false, false},   /* divu, and what the data takes */
+        {0x81C0u, 0, false, false},   /* divs */
         {0xC0C0u, 38, false, false},  /* mulu, and 2n */
         {0xC1C0u, 38, false, false},  /* muls */
         {0x0640u, 12, false, true},   /* addi.w */
@@ -2275,13 +2443,28 @@ static void test_cycles_run(void)
         {{"muls %d1,%d0", 1u, {0xC1C1u}}, 0, 0xFFFF, 0, 40},
         {{"muls %d1,%d0", 1u, {0xC1C1u}}, 0, 0x8000, 0, 40},
         {{"muls %d1,%d0", 1u, {0xC1C1u}}, 0, 0x7FFF, 0, 42},
-        {{"divu %d1,%d0", 1u, {0x80C1u}}, 9, 3, 0, 140},
-        {{"divs %d1,%d0", 1u, {0x81C1u}}, 9, 3, 0, 158},
+        /* the table's 140 and 158 are the most; these are SingleStepTests' */
+        {{"divu %d1,%d0", 1u, {0x80C1u}}, 0x52C8434E, 0x64B2, 0, 120},
+        {{"divu %d1,%d0", 1u, {0x80C1u}}, 0x660BE3BB, 0xD1EB, 0, 104},
+        {{"divu %d1,%d0", 1u, {0x80C1u}}, 0x6C2186D9, 0x9030, 0, 90},
+        {{"divu %d1,%d0", 1u, {0x80C1u}}, 0x6BE81EC0, 0x451D, 0, 10},
+        {{"divs %d1,%d0", 1u, {0x81C1u}}, 0x06470657, 0x869F, 0, 138},
+        {{"divs %d1,%d0", 1u, {0x81C1u}}, 0x012A692C, 0x0281, 0, 132},
+        {{"divs %d1,%d0", 1u, {0x81C1u}}, 0xE8854A82, 0x425A, 0, 140},
+        {{"divs %d1,%d0", 1u, {0x81C1u}}, 0xE9F123BA, 0xBEA8, 0, 138},
+        {{"divs %d1,%d0", 1u, {0x81C1u}}, 0xA0D3273D, 0x7902, 0, 142},
+        {{"divs %d1,%d0", 1u, {0x81C1u}}, 0x7C8259CF, 0xEE80, 0, 16},
+        {{"divs %d1,%d0", 1u, {0x81C1u}}, 0x906FD3AB, 0x4078, 0, 18},
+        /* and the ends of the range: all zeros, all ones */
+        {{"divu %d1,%d0", 1u, {0x80C1u}}, 0, 1, 0, 136},
+        {{"divu %d1,%d0", 1u, {0x80C1u}}, 0xFFFEFFFF, 0xFFFF, 0, 76},
+        {{"divs %d1,%d0", 1u, {0x81C1u}}, 0, 1, 0, 150},
+        {{"divs %d1,%d0", 1u, {0x81C1u}}, 0xFFFFFFFF, 0x7FFF, 0, 156},
         /* table 8-5 */
         {{"addi.w #1,%d0", 2u, {0x0640u, 0x0001u}}, 0, 0, 0, 8},
         {{"addi.l #1,%d0", 3u, {0x0680u, 0x0000u, 0x0001u}}, 0, 0, 0, 16},
         {{"andi.b #1,%d0", 2u, {0x0200u, 0x0001u}}, 0, 0, 0, 8},
-        {{"andi.l #1,%d0", 3u, {0x0280u, 0x0000u, 0x0001u}}, 0, 0, 0, 14},
+        {{"andi.l #1,%d0", 3u, {0x0280u, 0x0000u, 0x0001u}}, 0, 0, 0, 16}, /* not 14 */
         {{"cmpi.w #1,%d0", 2u, {0x0C40u, 0x0001u}}, 0, 0, 0, 8},
         {{"cmpi.l #1,%d0", 3u, {0x0C80u, 0x0000u, 0x0001u}}, 0, 0, 0, 14},
         {{"eori.l #1,%d0", 3u, {0x0A80u, 0x0000u, 0x0001u}}, 0, 0, 0, 16},
@@ -2321,6 +2504,16 @@ static void test_cycles_run(void)
         {{"bclr #31,%d0", 2u, {0x0880u, 0x001Fu}}, 0, 0, 0, 14},
         {{"bset #31,%d0", 2u, {0x08C0u, 0x001Fu}}, 0, 0, 0, 12},
         {{"btst #31,%d0", 2u, {0x0800u, 0x001Fu}}, 0, 0, 0, 10},
+        /* which has the most: a bit of the low half takes 2 fewer */
+        {{"bchg %d1,%d0", 1u, {0x0340u}}, 0, 15, 0, 6},
+        {{"bchg %d1,%d0", 1u, {0x0340u}}, 0, 48, 0, 8},
+        {{"bclr %d1,%d0", 1u, {0x0380u}}, 0, 32, 0, 8},
+        {{"bset %d1,%d0", 1u, {0x03C0u}}, 0, 15, 0, 6},
+        {{"btst %d1,%d0", 1u, {0x0300u}}, 0, 15, 0, 6},
+        {{"bchg #15,%d0", 2u, {0x0840u, 0x000Fu}}, 0, 0, 0, 10},
+        {{"bclr #47,%d0", 2u, {0x0880u, 0x002Fu}}, 0, 0, 0, 12},
+        {{"bset #16,%d0", 2u, {0x08C0u, 0x0010u}}, 0, 0, 0, 12},
+        {{"btst %d1,#85", 2u, {0x033Cu, 0x0055u}}, 0, 0, 0, 10}, /* not 8 */
         /* table 8-9 */
         {{"beq.s .+0x10", 1u, {0x670Eu}}, 0, 0, Z, 10},
         {{"beq.s .+0x10", 1u, {0x670Eu}}, 0, 0, 0, 8},
@@ -2409,16 +2602,20 @@ static void test_cycles_run(void)
         {{"movep.w %d0,(4,%a0)", 2u, {0x0188u, 0x0004u}}, 0, 0, 0, 16},
         {{"movep.l (4,%a0),%d0", 2u, {0x0148u, 0x0004u}}, 0, 0, 0, 24},
         /* table 8-14: the exceptions an instruction makes */
-        {{"chk %d1,%d0", 1u, {0x4181u}}, 3, 2, 0, 40},
-        {{"chk 0x3000.w,%d0", 2u, {0x41B8u, 0x3000u}}, 0x8000, 0, 0, 48},
+        {{"chk %d1,%d0", 1u, {0x4181u}}, 3, 2, 0, 38}, /* not 40 */
+        {{"chk %d1,%d0", 1u, {0x4181u}}, 0x8DC1, 0xDEBA, 0, 40},
+        {{"chk %d1,%d0", 1u, {0x4181u}}, 0xCDBF, 0xBCD8, 0, 38},
+        {{"chk 0x3000.w,%d0", 2u, {0x41B8u, 0x3000u}}, 0x8000, 0, 0, 46},
+        {{"chk 0x3000.w,%d0", 2u, {0x41B8u, 0x3000u}}, 0xFFFF, 0, 0, 48},
         {{"divu %d1,%d0", 1u, {0x80C1u}}, 3, 0, 0, 38},
         {{"divs 0x3000.w,%d0", 2u, {0x81F8u, 0x3000u}}, 3, 0, 0, 46},
         {{"illegal", 1u, {0x4AFCu}}, 0, 0, 0, 34},
         {{"0xA000", 1u, {0xA000u}}, 0, 0, 0, 34},
         {{"trap #3", 1u, {0x4E43u}}, 0, 0, 0, 34},
         {{"trapv", 1u, {0x4E76u}}, 0, 0, V, 34},
-        {{"tst.w 0x3001.w", 2u, {0x4A78u, 0x3001u}}, 0, 0, 0, 50},
-        {{"tst.w 0x20000.l", 3u, {0x4A79u, 0x0002u, 0x0000u}}, 0, 0, 0, 50},
+        /* 50, the access refused, and what was before it */
+        {{"tst.w 0x3001.w", 2u, {0x4A78u, 0x3001u}}, 0, 0, 0, 62},
+        {{"tst.w 0x20000.l", 3u, {0x4A79u, 0x0002u, 0x0000u}}, 0, 0, 0, 66},
     };
 
     for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
@@ -2599,6 +2796,7 @@ void test_m68k(void)
     test_movem_lists();
     test_word_operands();
     test_bus_cycles();
+    test_bus_order();
     test_flow();
     test_memory_forms();
     test_bits();
