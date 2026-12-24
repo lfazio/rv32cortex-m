@@ -84,9 +84,10 @@ bool armv8m_mpu_permits(const armv7m_cpu_t *c, uint32_t addr, bool priv,
     if (r < 0) {
         return false;
     }
-    /* A region says XN for itself, but nothing makes the system space
-     * executable. */
-    if (fetch && ((c->mpu_rbar[r] & 1u) != 0u || addr >= 0xE0000000u)) {
+    /* A region says XN for itself, or on ARMv8.1-M for privileged code
+     * alone (RLAR.PXN), but nothing makes the system space executable. */
+    if (fetch && ((c->mpu_rbar[r] & 1u) != 0u || addr >= 0xE0000000u ||
+                  (priv && (c->mpu_rasr[r] & 0x10u) != 0u))) {
         return false;
     }
     return ap_permits(c->mpu_rbar[r], priv, acc == ARMV7M_ACC_WRITE);
@@ -183,7 +184,9 @@ static bool outranks(const armv7m_cpu_t *c, uint32_t a, uint32_t b)
 /*
  * One word of a frame. The first one refused, by the limit, the MPU or
  * the bus, is the last one sent (sys.c `stk-bus-straddle`: the pc is
- * past the end of RAM, and r0-r3 inside it are never written).
+ * past the end of RAM, and r0-r3 inside it are never written). On the M55
+ * a bus error is any store's, imprecise: the frame goes on, the exception
+ * is entered and the BusFault waits behind it (`stk-bus-*`).
  */
 static bool stack_word(armv7m_cpu_t *c, uint32_t addr, uint32_t v, bool priv,
                        uint32_t *faults)
@@ -196,6 +199,10 @@ static bool stack_word(armv7m_cpu_t *c, uint32_t addr, uint32_t v, bool priv,
         return false;
     }
     if (emu_bus_write(c->bus, addr, 4u, v) != EMU_FAULT_NONE) {
+        if (armv7m_is_v81(c)) {
+            pend_imprecise(c);
+            return true;
+        }
         *faults |= BFSR_STKERR;
         return false;
     }
@@ -255,8 +262,9 @@ static void reserve_fp(armv7m_cpu_t *c, uint32_t at)
  * the pc and xPSR, then r0-r3, r12 and lr, then the FP half -- so a frame
  * across the limit leaves its top two words above it and nothing else
  * (sys8.h `v8-ent-straddle`), and one whose r0-r3 the MPU refuses the
- * same two (`v8-stk-mm-reverse`). sp goes to the limit when the frame is
- * below it.
+ * same two (`v8-stk-mm-reverse`). The M55 sends them in their order, and
+ * leaves nothing of either. sp goes to the limit when the frame is below
+ * it.
  */
 static uint32_t push_stack(armv7m_cpu_t *c, uint32_t return_pc)
 {
@@ -272,8 +280,9 @@ static uint32_t push_stack(armv7m_cpu_t *c, uint32_t return_pc)
     bool ok = true;
 
     for (uint32_t i = 0u; i < 8u && ok; i++) {
-        ok = stack_word(c, frame + 4u * order[i], words[order[i]], priv,
-                        &faults);
+        const uint32_t w = armv7m_is_v81(c) ? i : order[i];
+
+        ok = stack_word(c, frame + 4u * w, words[w], priv, &faults);
     }
     if (fp && (c->fpccr & FPCCR_LSPEN) != 0u) {
         reserve_fp(c, frame + 0x20u);
@@ -356,7 +365,8 @@ bool armv8m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
  * with LSPACT still set for a retry; if not, it pends and the instruction
  * goes on, the save given up. Reserved at a priority where no HardFault
  * could be taken, it is a lockup. A frame that broke the stack's limit is
- * not saved at all.
+ * not saved at all. The M55's bus errors are imprecise here too, the save
+ * carried on past them (`lazy-bus*`).
  */
 EMU_NOINLINE armv7m_exc_t armv8m_fp_lazy_save(armv7m_cpu_t *c)
 {
@@ -375,6 +385,11 @@ EMU_NOINLINE armv7m_exc_t armv8m_fp_lazy_save(armv7m_cpu_t *c)
             break;
         }
         if (emu_bus_write(c->bus, addr, 4u, fp_word(c, i)) != EMU_FAULT_NONE) {
+            if (armv7m_is_v81(c)) {
+                pend_imprecise(c);
+                c->imprecise = true;
+                continue;
+            }
             faults |= BFSR_LSPERR;
             break;
         }

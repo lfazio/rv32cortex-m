@@ -895,6 +895,22 @@ static X fp_ldst(armv7m_cpu_t *c, uint32_t w0, uint32_t w1, uint32_t pc)
 /* Dispatch                                                            */
 /* ------------------------------------------------------------------ */
 
+/*
+ * The encodings only the Secure state has: VLLDM and VLSTM, VSCCLRM, and
+ * FPCXT_S and FPCXT_NS in VMRS, VMSR, VLDR and VSTR. UNDEFINED here with
+ * the unit off too, where their neighbours are NOCP -- the bits that do
+ * not matter are the M55's, each asked alone (sys81.h `v81-near-fp-off`).
+ */
+static EMU_NOINLINE bool secure_only(uint32_t w0, uint32_t w1)
+{
+    return ((w0 & 0xFFA0u) == 0xEC20u && (w1 & 0x0F00u) == 0x0A00u) ||
+           ((w0 & 0xFFBFu) == 0xEC9Fu && (w1 & 0x0E00u) == 0x0A00u &&
+            (w1 & 0x0101u) != 0x0101u) ||
+           ((w0 & 0xFFEEu) == 0xEEEEu && (w1 & 0x0F10u) == 0x0A10u) ||
+           ((w0 & 0xFE40u) == 0xEC40u && (w0 & 0x0120u) != 0u &&
+            (w1 & 0xDF80u) == 0xCF80u);
+}
+
 static X coprocessor(armv7m_cpu_t *c, uint32_t w0, uint32_t w1, uint32_t pc)
 {
     const uint32_t w = (w0 << 16) | w1;
@@ -908,7 +924,7 @@ static X coprocessor(armv7m_cpu_t *c, uint32_t w0, uint32_t w1, uint32_t pc)
         cp = 10u;
     }
     if (cp != 10u || !armv7m_fpu_enabled(c)) {
-        return ARMV7M_X_NOCP;
+        return secure_only(w0, w1) ? ARMV7M_X_UNDEF : ARMV7M_X_NOCP;
     }
 
     d = armv81m_mve_decode(w);

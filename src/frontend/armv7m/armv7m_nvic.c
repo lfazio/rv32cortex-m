@@ -89,11 +89,16 @@
 #define CCR_WRITABLE 0x0003031Bu
 /* USERSETMPEND, the two traps, BFHFNMIGN and STKOFHFNMIGN; no caches. */
 #define CCR_WRITABLE_V8 0x0000051Au
+/* ...and LOB, ARMv8.1-M's leave to keep a loop's end: no behaviour here. */
+#define CCR_WRITABLE_V81 0x0008051Au
 
 /* The interrupts there are, and the system priorities that read as zero
  * and ignore writes: DebugMon's is one on the M33 asked, where it is the
  * Secure state's. Macros, as armv7m_is_v8 is and for the same reason. */
-#define NIRQ(c) (armv7m_is_v8(c) ? ARMV8M_NIRQ_IMPL : ARMV7M_NIRQ_IMPL)
+#define NIRQ(c)                                \
+    (armv7m_is_v81(c)  ? ARMV81M_NIRQ_IMPL     \
+     : armv7m_is_v8(c) ? ARMV8M_NIRQ_IMPL      \
+                       : ARMV7M_NIRQ_IMPL)
 #define PRIO_RESERVED(c, exc)                                       \
     (((exc) >= 7u && (exc) <= 10u) || (exc) == 13u ||               \
      (armv7m_is_v8(c) && (exc) == ARMV7M_EXC_DEBUGMON))
@@ -409,7 +414,7 @@ static bool word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
 #endif
     switch (r) {
     case SCS_ICTR:
-        *out = (armv7m_is_v8(c) ? 64u : ARMV7M_NIRQ) / 32u - 1u;
+        *out = armv7m_is_v81(c) ? 6u : armv7m_is_v8(c) ? 1u : 3u;
         return true;
     case SCS_ACTLR:
         *out = 0u;
@@ -431,8 +436,9 @@ static bool word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
     case SYST_CVR:
         *out = c->systick_value & ARMV7M_SYSTICK_COUNT;
         return true;
-    case SYST_CALIB: /* the RP2350's: 10 ms of a 1 MHz reference */
-        *out = armv7m_is_v8(c) ? 10000u : 0u;
+    case SYST_CALIB: /* the RP2350's, 10 ms of a 1 MHz reference; the N6's
+                      * says only that 10 ms would not be exact */
+        *out = armv7m_is_v81(c) ? 1u << 30 : armv7m_is_v8(c) ? 10000u : 0u;
         return true;
     case SCB_CPUID:
         *out = armv7m_is_v81(c) ? CPUID_M55_R1P1
@@ -476,7 +482,7 @@ static bool word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
         *out = c->cpacr;
         return true;
     case MPU_TYPE:
-        *out = ARMV7M_MPU_REGIONS << 8;
+        *out = ARMV7M_MPU_REGIONS_OF(c) << 8;
         return true;
     case MPU_CTRL:
         *out = c->mpu_ctrl;
@@ -558,7 +564,7 @@ static bool word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
 static void mpu_region_write(armv7m_cpu_t *c, uint32_t rbar)
 {
     if ((rbar & 0x10u) != 0u) { /* VALID: the region field selects */
-        c->mpu_rnr = rbar & (ARMV7M_MPU_REGIONS - 1u);
+        c->mpu_rnr = rbar & (ARMV7M_MPU_REGIONS_OF(c) - 1u);
     }
     c->mpu_rbar[c->mpu_rnr] = rbar & ~0x1Fu;
     c->jit_gen++;
@@ -573,8 +579,9 @@ static bool word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
         uint32_t *reg;
 
         if (mpu_reg_v8(c, r, &reg)) {
-            /* RLAR bit 4 is PXN from ARMv8.1-M on, and reads as zero. */
-            *reg = (reg >= c->mpu_rasr && reg < c->mpu_rasr + ARMV7M_MPU_REGIONS)
+            /* RLAR bit 4 is PXN from ARMv8.1-M on; before it, zero. */
+            *reg = (reg >= c->mpu_rasr &&
+                    reg < c->mpu_rasr + ARMV7M_MPU_REGIONS && !armv7m_is_v81(c))
                        ? v & ~0x10u
                        : v;
             c->jit_gen++; /* as every other write of the MPU, below */
@@ -630,7 +637,9 @@ static bool word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
         const uint32_t was = c->ccr;
 
         c->ccr = armv7m_is_v8(c)
-                     ? (v & CCR_WRITABLE_V8) | 0x201u
+                     ? (v & (armv7m_is_v81(c) ? CCR_WRITABLE_V81
+                                              : CCR_WRITABLE_V8)) |
+                           0x201u
                      : ((c->ccr & ~CCR_WRITABLE) | (v & CCR_WRITABLE) |
                         (1u << 9) | (1u << 18));
         /*
@@ -671,7 +680,7 @@ static bool word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
         c->jit_gen++;
         return true;
     case MPU_RNR:
-        c->mpu_rnr = v & (ARMV7M_MPU_REGIONS - 1u);
+        c->mpu_rnr = v & (ARMV7M_MPU_REGIONS_OF(c) - 1u);
         return true;
     case MPU_RBAR:
     case MPU_RBAR + 8u:

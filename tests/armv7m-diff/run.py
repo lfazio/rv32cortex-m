@@ -97,7 +97,8 @@ BOARDS = {
     # and which a case leaves FPSCR.LTPSIZE unfit for.
     "n6": Board("cortex-m33", "armv81m", 0x20000,
                 ["n6_start.S", "n6_con.c"], "n6.ld", "n6_emu.ld",
-                ["-fdata-sections", "-DDIFF_LTPSIZE", "-DDIFF_MPU"],
+                ["-fdata-sections", "-DDIFF_LTPSIZE", "-DDIFF_MPU",
+                 "-DDIFF_V81M"],
                 "cortex-m55"),
 }
 BOARD = BOARDS["f746"]
@@ -323,7 +324,7 @@ def run_n6(out, port, probe, timeout, lockup=False):
     load.wait()
     ser.close()
     # What came before the harness is the last program's.
-    at = buf.rfind(b"DIFF-BEGIN" if b"DIFF-BEGIN" in buf else b"")
+    at = max(buf.rfind(b"DIFF-BEGIN"), buf.rfind(b"SYS-BEGIN"))
     text = buf[max(at, 0):].decode("latin1").replace("\r", "")
     with open(os.path.join(out, "board.out"), "w") as f:
         f.write(text)
@@ -425,13 +426,15 @@ def parse(text):
 
 
 def compare_sys(emu_text, board_text):
-    """The system suite: one line per test, compared by name."""
+    """The system suite: one line per test, compared by name -- and by
+    which of that name it is: a table asked in a loop prints one each."""
     def lines(t):
-        d = {}
+        d, seen = {}, {}
         for l in t.splitlines():
             if l.startswith("t "):
                 f = l.split()
-                d[f[1]] = f[2:]
+                n = seen[f[1]] = seen.get(f[1], 0) + 1
+                d[f[1] if n == 1 else "%s#%d" % (f[1], n)] = f[2:]
         return d
     emu, brd = lines(emu_text), lines(board_text)
     for l in board_text.splitlines():

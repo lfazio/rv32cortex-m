@@ -146,7 +146,11 @@ static inline bool armv7m_in_it(uint32_t xpsr)
  * 3: four banks of 32). The part wires 98 of them; the rest pend and
  * enable like any other, which is also what the board does.
  */
+#if EMU_GUEST_ARCH_ARMV81M
+#define ARMV7M_NIRQ 224u /* the STM32N6's Cortex-M55: INTLINESNUM 6 */
+#else
 #define ARMV7M_NIRQ 128u
+#endif
 
 /*
  * ...of which the F746 wires 98, and the rest are RAZ/WI: writing all
@@ -156,6 +160,8 @@ static inline bool armv7m_in_it(uint32_t xpsr)
 #define ARMV7M_NIRQ_IMPL 98u
 /* ...and the RP2350 52 of 64, which is what its ICTR says. */
 #define ARMV8M_NIRQ_IMPL 52u
+/* ...and the STM32N6's Cortex-M55 208, of which 195 are wired. */
+#define ARMV81M_NIRQ_IMPL 208u
 #define ARMV7M_NEXC (ARMV7M_EXC_EXTERNAL + ARMV7M_NIRQ)
 #define ARMV7M_NEXC_WORDS ((ARMV7M_NEXC + 31u) / 32u)
 
@@ -163,8 +169,14 @@ static inline bool armv7m_in_it(uint32_t xpsr)
 #define ARMV7M_PRIO_BITS 4u
 #define ARMV7M_PRIO_MASK 0xF0u
 
-/* Eight MPU regions. */
+/* Eight MPU regions, and sixteen on the N6's Cortex-M55: the arrays' size
+ * in this build, and what the core in hand has. */
+#if EMU_GUEST_ARCH_ARMV81M
+#define ARMV7M_MPU_REGIONS 16u
+#else
 #define ARMV7M_MPU_REGIONS 8u
+#endif
+#define ARMV7M_MPU_REGIONS_OF(c) (armv7m_is_v81(c) ? 16u : 8u)
 
 /*
  * What an instruction tells the run loop when it cannot complete.

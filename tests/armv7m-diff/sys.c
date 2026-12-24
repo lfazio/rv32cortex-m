@@ -562,18 +562,22 @@ static void t_usage(void)
     emit("udf");
 
     CCR |= 1u << 4; /* DIV_0_TRP */
+    barrier();      /* the Cortex-M55 divides under the old value without */
     g_phase = (uint32_t)sys_sdiv_insn;
     g_resume = (uint32_t)sys_after_sdiv;
     (void)sys_do_sdiv(7, 0);
     CCR &= ~(1u << 4);
+    barrier();
     logv((uint32_t)sys_do_sdiv(7, 0)); /* and without the trap: zero */
     emit("div0");
 
     CCR |= 1u << 3; /* UNALIGN_TRP */
+    barrier();
     g_phase = (uint32_t)sys_load_insn;
     g_resume = (uint32_t)sys_after_load;
     (void)sys_do_load((uint32_t)g_words + 1u);
     CCR &= ~(1u << 3);
+    barrier();
     emit("unalign-trap");
 
     g_phase = (uint32_t)sys_ldrd_insn;
@@ -598,6 +602,13 @@ static void t_usage(void)
 
 /* ------------------------------------------------------------------ */
 
+/* Where nothing answers; on the N6 that address is a Secure one. */
+#if defined(DIFF_V81M)
+#define SYS_HOLE 0x4FFFFFF0u
+#else
+#define SYS_HOLE 0x5FFFFFF0u
+#endif
+
 static void hook_bus(uint32_t *frame, uint32_t excret, uint32_t exc)
 {
     (void)excret;
@@ -620,9 +631,9 @@ static void t_bus(void)
     SHCSR |= (1u << 17) | (1u << 16);
 
     /* Reserved peripheral space: a precise BusFault on a load. */
-    g_phase = 0x5FFFFFF0u;
+    g_phase = SYS_HOLE;
     g_resume = (uint32_t)sys_after_load;
-    (void)sys_do_load(0x5FFFFFF0u);
+    (void)sys_do_load(SYS_HOLE);
     emit("busfault");
 
     /* The default map's execute-never: a fetch from the peripherals. */

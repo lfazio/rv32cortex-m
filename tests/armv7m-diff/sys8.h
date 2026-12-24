@@ -708,6 +708,14 @@ static void hook_ids8(uint32_t *frame, uint32_t excret, uint32_t exc)
     }
 }
 
+#if defined(DIFF_V81M)
+#define V8_PFR0 0x0FFFFFFFu
+#define V8_CACHES 0u
+#else
+#define V8_PFR0 0xFFFFFFFFu
+#define V8_CACHES 0xFFFFFFFFu
+#endif
+
 static void t_ids8(void)
 {
     uint32_t save;
@@ -715,7 +723,8 @@ static void t_ids8(void)
     /*
      * But for the fields that say what this part has beside its core: the
      * Security Extension (ID_PFR1, bits 7:4) and the coprocessors
-     * (ID_ISAR0, bits 19:16; ID_AFR0 is the implementer's).
+     * (ID_ISAR0, bits 19:16; ID_AFR0 is the implementer's). And of the
+     * N6's Cortex-M55, RAS (ID_PFR0, bits 31:28), the caches and AFSR.
      */
     for (uint32_t a = 0xE000ED40u; a < 0xE000ED88u; a += 4u) {
         const uint32_t v = REG(a);
@@ -723,7 +732,9 @@ static void t_ids8(void)
         logv(a == 0xE000ED44u   ? v & ~0xF0u
              : a == 0xE000ED4Cu ? 0u
              : a == 0xE000ED60u ? v & ~0xF0000u
-                                : v);
+             : a == 0xE000ED40u ? v & V8_PFR0
+             : a == 0xE000ED78u || a == 0xE000ED80u ? v & V8_CACHES
+                                                    : v);
     }
     emit("v8-id-regs");
     logv(SYST_CALIB);
@@ -732,7 +743,7 @@ static void t_ids8(void)
     SYST_RVR = 0u;
     logv(REG(0xE000E008u)); /* ACTLR   */
     logv(REG(0xE000E00Cu)); /* CPPWR   */
-    logv(REG(0xE000ED3Cu)); /* AFSR    */
+    logv(REG(0xE000ED3Cu) & V8_CACHES); /* AFSR */
     logv(REG(0xE000ECFCu)); /* REVIDR  */
     logv(REG(0xE000ED8Cu)); /* NSACR   */
     logv(REG(0xE000EDD0u)); /* SAU_CTRL, _TYPE */
@@ -852,6 +863,10 @@ static void t_probe8(void)
     g_hook = 0;
 }
 
+#if defined(DIFF_V81M)
+#include "sys81.h"
+#endif
+
 static void t_v8(void)
 {
     t_ids8();
@@ -864,4 +879,7 @@ static void t_v8(void)
     t_splim_entry();
     t_invpc();
     t_lazy_splim();
+#if defined(DIFF_V81M)
+    t_v81();
+#endif
 }

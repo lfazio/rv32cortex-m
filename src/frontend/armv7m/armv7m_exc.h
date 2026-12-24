@@ -11,6 +11,11 @@
 #ifndef ARMV7M_EXC_H
 #define ARMV7M_EXC_H
 
+/*
+ * The third is the Cortex-M55's, and is the M33's but for its memory's
+ * errors, which are the M7's: imprecise, a frame's included.
+ */
+
 #include "armv7m/armv7m_cpu.h"
 
 #include "emu/emu_bus.h"
@@ -102,6 +107,7 @@ bool vector_to(armv7m_cpu_t *c, uint32_t exc, uint32_t pc);
 void return_chain(armv7m_cpu_t *c, uint32_t f, uint32_t ena, uint32_t excret);
 bool pop_word(armv7m_cpu_t *c, uint32_t addr, uint32_t *v, bool priv);
 bool tail_chain(armv7m_cpu_t *c, uint32_t excret);
+void pend_imprecise(armv7m_cpu_t *c);
 #else
 #define A7_SHARED static
 #endif

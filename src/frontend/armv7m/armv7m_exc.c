@@ -462,7 +462,7 @@ armv7m_exc_t armv7m_mem_read_checked(armv7m_cpu_t *c, uint32_t addr,
  * `imprecise` to do the same. Exception entry's stores are made the same
  * way (pend_imprecise, from push_word).
  */
-static void pend_imprecise(armv7m_cpu_t *c)
+A7_SHARED void pend_imprecise(armv7m_cpu_t *c)
 {
     c->cfsr |= BFSR_IMPRECISERR;
     if ((c->shcsr & SHCSR_BUSFAULTENA) != 0u) {
@@ -497,8 +497,9 @@ armv7m_exc_t armv7m_mem_write_checked(armv7m_cpu_t *c, uint32_t addr,
     c->access_priv = priv;
     if (emu_bus_write(c->bus, addr, size, v) != EMU_FAULT_NONE) {
         c->access_priv = true;
-        if (armv7m_is_v8(c)) {
-            /* Precise on the M33, as a load's: sys.c `bus-*`. */
+        if (armv7m_is_v8(c) && !armv7m_is_v81(c)) {
+            /* Precise on the M33, as a load's: sys.c `bus-*`. The M55 is
+             * the M7 again. */
             c->cfsr |= BFSR_PRECISERR | BFSR_BFARVALID;
             c->bfar = addr;
             return bus_error_ignored(c) ? OK : ARMV7M_X_BUSFAULT;

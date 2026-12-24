@@ -606,7 +606,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # every form the manual leaves to the core (forms.py).
     if(EMU_GUEST_ARCH_ARMV8M)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        foreach(_ans sys:228 cases:1000 raw:1000 forms:2107)
+        foreach(_ans sys:237 cases:1000 raw:1000 forms:2107)
             string(REPLACE ":" ";" _ans "${_ans}")
             list(GET _ans 1 _count)
             list(GET _ans 0 _ans)
@@ -633,18 +633,23 @@ if(EMU_JIT AND Python3_EXECUTABLE)
             endforeach()
         endforeach()
     endif()
-    # And what a Cortex-M55 did (an STM32N6's, Secure): ARMv7-M's cases and
-    # ARMv8-M's forms on it, every form ARMv8.1-M adds (f81), and MVE's --
+    # And what a Cortex-M55 did (an STM32N6's, Non-secure): the system suite
+    # with what ARMv8.1-M adds (sys81.h), ARMv7-M's cases and ARMv8-M's
+    # forms on it, every form ARMv8.1-M adds (f81), and MVE's --
     # each row of the table many times over (mve), with one bit wrong that
     # should tell it from another (near), its accesses faulting partway
     # (mem), and the scalar floating point the M33 has not (scalar).
     if(EMU_GUEST_ARCH_ARMV81M)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        foreach(_ans cases:2500 forms:2113 f81:2761 mve:2300 near:2173
-                     mem:2300 scalar:2300)
+        foreach(_ans sys:362 cases:2500 forms:2113 f81:2761 mve:2300
+                     near:2173 mem:2300 scalar:2300)
             string(REPLACE ":" ";" _ans "${_ans}")
             list(GET _ans 1 _count)
             list(GET _ans 0 _ans)
+            set(_suite mve)
+            if(_ans STREQUAL sys)
+                set(_suite sys)
+            endif()
             foreach(_be "" -jit)
                 set(_jit "")
                 if(_be)
@@ -652,7 +657,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
                 endif()
                 add_test(NAME armv81m-board-${_ans}${_be}
                          COMMAND ${Python3_EXECUTABLE} "${_m7}/run.py"
-                                 --suite mve --board n6
+                                 --suite ${_suite} --board n6
                                  --emu $<TARGET_FILE:emu-host>
                                  --answers "${_m7}/answers/m55-${_ans}.tar.xz"
                                  --out "${CMAKE_BINARY_DIR}/m55-answers${_be}-${_ans}"

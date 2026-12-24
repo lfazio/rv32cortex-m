@@ -44,6 +44,10 @@
  * RP2350). No number overrides another there, so what the input writes is
  * cut short of the harness's two.
  *
+ * **fuzz_armv81m_mpu.c is that again for a Cortex-M55** (FUZZ_ARMV81M):
+ * sixteen regions, RLAR.PXN, and stores whose bus error is imprecise once
+ * more (sys.c on an STM32N6).
+ *
  * Built only with -DEMU_FUZZ=ON; see docs/fuzzing.md.
  */
 
@@ -75,9 +79,8 @@
 #define NAME "fuzz-armv7m-mpu"
 #endif
 
-#if ARMV7M_MPU_REGIONS != 8
-#error "fuzz-armv7m-mpu expects eight MPU regions"
-#endif
+/* The core's regions, the harness's two the last of them. */
+#define NREG (FUZZ_ARMV81M ? 16u : 8u)
 
 /* ------------------------------------------------------------------ */
 /* The machine                                                         */
@@ -146,9 +149,10 @@ static struct {
     uint32_t cfsr, hfsr, mmfar, bfar;
     bool unknown_regs; /* an abandoned LDM or LDRD: UNKNOWN registers */
     uint32_t pend; /* what an imprecise BusFault left pending, or 0 */
+    bool nested;   /* ...and took over the handler of a precise one */
     uint8_t ram[RAM_SIZE];
     /* What software reads back. */
-    uint32_t rbar[8], rasr[8], ctrl;
+    uint32_t rbar[16], rasr[16], ctrl;
     /* What the harness sets. */
     bool npriv;
     uint32_t shcsr;
@@ -211,7 +215,7 @@ static int ref_region(uint32_t addr)
     if ((addr >> 20) == 0xE00u || (R.ctrl & 1u) == 0u) {
         return -3;
     }
-    for (unsigned r = 0; r < 8u; r++) {
+    for (unsigned r = 0; r < NREG; r++) {
         if ((R.rasr[r] & 1u) != 0u && (addr >> 5) >= (R.rbar[r] >> 5) &&
             (addr >> 5) <= (R.rasr[r] >> 5)) {
             hit = (hit == -1) ? (int)r : -2;
@@ -244,7 +248,10 @@ static bool ref_permits(uint32_t addr, acc_t acc, bool priv, bool neg_prio)
     if (r < 0 && !bg) {
         return false;
     }
-    xn = (r < 0) ? ref_default_xn(addr) : (R.rbar[r] & 1u) != 0u;
+    /* RLAR.PXN is ARMv8.1-M's: execute-never to privileged code. */
+    xn = (r < 0) ? ref_default_xn(addr)
+                 : (R.rbar[r] & 1u) != 0u ||
+                       (FUZZ_ARMV81M && priv && (R.rasr[r] & 0x10u) != 0u);
     xn |= (addr >> 29) == 7u;
     return !(acc == A_FETCH && xn) &&
            (r < 0 || ref_ap((unsigned)r, priv, acc == A_WRITE));
@@ -415,9 +422,9 @@ static bool ref_mema(uint32_t pc, uint32_t addr, uint32_t size, acc_t acc,
     }
     if (ref_byte(addr, acc == A_WRITE) == NULL ||
         ref_byte(addr + size - 1u, acc == A_WRITE) == NULL) {
-        if (acc == A_WRITE && !FUZZ_ARMV8M) {
+        if (acc == A_WRITE && (!FUZZ_ARMV8M || FUZZ_ARMV81M)) {
             /*
-             * Imprecise, as the F746 has it: the store retires, BFAR is
+             * Imprecise, as the F746 and the N6's M55 have it: the store retires, BFAR is
              * not written, and the BusFault is pending -- escalated to a
              * pending HardFault, FORCED, when BusFault is disabled, which
              * is "treated as HardFault ... when disabled" (B1.5.4) read
@@ -807,7 +814,7 @@ static uint32_t scs_read(unsigned s, uint32_t addr)
 
 static void read_back(void)
 {
-    for (unsigned r = 0; r < 8u; r++) {
+    for (unsigned r = 0; r < NREG; r++) {
         scs_write(MPU_RNR, r);
         for (unsigned s = 0; s < 2u; s++) {
             const uint32_t rbar = scs_read(s, MPU_RBAR);
@@ -924,7 +931,7 @@ static void dump(void)
             R.npriv ? "unprivileged" : "privileged", R.shcsr);
     fprintf(stderr, "  r0 0x%08x r1 0x%08x  MPU_CTRL %u\n", R.r[0], R.r[1],
             R.ctrl);
-    for (unsigned r = 0; r < 8u; r++) {
+    for (unsigned r = 0; r < NREG; r++) {
         if ((R.rasr[r] & 1u) != 0u) {
             fprintf(stderr, "  region %u  rbar 0x%08x rasr 0x%08x\n", r,
                     R.rbar[r], R.rasr[r]);
@@ -1029,7 +1036,7 @@ static void compare(const side_t *sd)
         if (FUZZ_ARMV8M && R.exc != 0u && (i < 4u || i == 12u)) {
             /* The M33 enters a handler with these cleared
              * (armv7m_take): what they were is in the frame. */
-            const uint32_t sp = c->r[ARMV7M_SP];
+            const uint32_t sp = c->r[ARMV7M_SP] + (R.nested ? 32u : 0u);
             uint32_t was = 0u;
 
             if (sp - STACK_BASE < STACK_SIZE - 32u) {
@@ -1123,6 +1130,7 @@ static void do_insn(in_t *in, unsigned k, const uint32_t *at)
     R.cfsr = R.hfsr = 0u;
     R.unknown_regs = false;
     R.pend = 0u;
+    R.nested = false;
     {
         const bool priv = !R.npriv;
         bool ok = true;
@@ -1151,6 +1159,7 @@ static void do_insn(in_t *in, unsigned k, const uint32_t *at)
              * handler before the handler's first instruction.
              */
             ref_take(3u, VEC_BASE + VEC_STUB);
+            R.nested = true;
             g_st.imprecise++;
         } else if (ok) {
             if (!ref_permits(pc + len, A_FETCH, priv, false)) {
@@ -1184,14 +1193,16 @@ static void do_step(in_t *in)
     case 0:
     case 1:
     case 2: { /* a region */
-        const unsigned r = byte(in) % 6u;
+        const unsigned r = byte(in) % (NREG - 2u);
         const uint32_t sel = byte(in);
 #if FUZZ_ARMV8M
         /* 32 bytes to 4 KB and a few more, or the rest of memory. */
         const uint32_t attr = byte(in);
         /* One in four over the end of another, whose addresses are then in
          * two: met by chance too seldom to notice either rule for it. */
-        const unsigned o = (r + 1u + ((attr >> 5) & 1u)) % 6u;
+        const unsigned o = (r + 1u + ((attr >> 5) & 1u)) % (NREG - 2u);
+        const uint32_t pxn =
+            (FUZZ_ARMV81M && (byte(in) & 3u) == 0u) ? 0x10u : 0u;
         const uint32_t base =
             ((attr & 0x40u) != 0u && (sel & 0x40u) != 0u &&
              (R.rasr[o] & 1u) != 0u)
@@ -1204,7 +1215,7 @@ static void do_step(in_t *in)
                     ((sel & 0x80u) || last > UINT32_MAX) ? UINT32_MAX
                                                          : (uint32_t)last,
                     attr & 0x1Fu, /* SH, AP, XN */
-                    (attr & 0x80u) ? 0u : 1u);
+                    pxn | ((attr & 0x80u) ? 0u : 1u));
 #else
         /* 32 bytes to 4 KB, mostly; sometimes everything. */
         const uint32_t sz = (sel & 0x80u) ? 31u : 4u + (sel & 7u);
@@ -1245,7 +1256,7 @@ static void do_step(in_t *in)
                * of one, and of two at once, wants all of that together. */
         static const uint8_t k_kinds[] = {K_TT, K_TTT, K_LDRB, K_STRB};
         const uint32_t sel = byte(in);
-        const unsigned r = byte(in) % 6u;
+        const unsigned r = byte(in) % (NREG - 2u);
         const uint32_t base = region_base(r);
         const uint32_t end = base + region_size(r);
         const uint32_t at = ((sel & 4u) ? end : base) - ((sel >> 3) & 1u);
@@ -1312,8 +1323,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
      */
 #if FUZZ_ARMV8M
     scs_write(0xE000EDC0u, 0x44444444u); /* MAIR0: Normal, uncached */
-    write_region(6u, VEC_BASE | (2u << 1), (VEC_BASE + VEC_SIZE - 32u) | 1u);
-    write_region(7u, STACK_BASE | (1u << 1) | 1u,
+    write_region(NREG - 2u, VEC_BASE | (2u << 1),
+                 (VEC_BASE + VEC_SIZE - 32u) | 1u);
+    write_region(NREG - 1u, STACK_BASE | (1u << 1) | 1u,
                  (STACK_BASE + STACK_SIZE - 32u) | 1u);
 #else
     write_region(6u, VEC_BASE, (5u << 24) | RASR_NORMAL | (10u << 1) | 1u);
