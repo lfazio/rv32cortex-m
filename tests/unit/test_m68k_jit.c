@@ -493,7 +493,7 @@ static void test_every_word(void)
         const m68k_ir_stats_t before = *m68k_ir_get_stats();
         const seen_t n = every_word(&k_rounds[i]);
 
-        /* there are 41,000 instructions, and most have a lowering */
+        /* there are 46,083 instructions, and most have a lowering */
         CHECK(n.tried > 40000u);
         CHECK(n.stopped > n.tried - 600u);
         CHECK(m68k_ir_get_stats()->native - before.native > 40000u);

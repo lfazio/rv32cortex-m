@@ -268,8 +268,8 @@ option(RV32_LAZY_IRQ "Lazy interrupt-delivery evaluation" ON)
 # set() there is a no-op that reads exactly like a setting. Same trap as
 # STM32CUBE_FAMILY having to precede the include.
 #
-# **The F746 takes 64 KB for RV32**, and 96 KB with PowerPC or ARMv7-M
-# compiled in. It took 96 KB for everything first, when that was the
+# **The F746 takes 64 KB for RV32**, and 96 KB with PowerPC, ARMv7-M or
+# the 68000 compiled in. It took 96 KB for everything first, when that was the
 # smallest size RV32 CoreMark fitted: at 32 KB
 # the run was translation-bound -- 63,733 translations, 70% of the time
 # in the translator by a PC profile, and slower than the interpreter
@@ -283,7 +283,9 @@ option(RV32_LAZY_IRQ "Lazy interrupt-delivery evaluation" ON)
 # PowerPC's is 148.35 host cycles an instruction at 64 KB against 53.63
 # at 96, ARMv7-M's 106.41 against 34.7. Both cryptos fit either size
 # (29.57 and 29.14, 32.39 and 31.3), so the choice is made for the
-# CoreMarks: 32 KiB of guest RAM against a 2.8x and a 3.1x.
+# CoreMarks: 32 KiB of guest RAM against a 2.8x and a 3.1x. The 68000's
+# is 92.02 at 64, 40.40 at 80 and 16.92 at 96 (3,703, 862 and 354
+# translations), 17.29 at 128, and its crypto 57.10 and 30.85: 96 too.
 #
 # **With G4MH compiled in, 64 KB on the F746 too and still 128 KB on the
 # N6**, now that a board's G4MH cluster and local RAM default to 32 and
@@ -308,7 +310,7 @@ option(RV32_LAZY_IRQ "Lazy interrupt-delivery evaluation" ON)
 if(EMU_PLATFORM STREQUAL "stm32f746" AND EMU_GUEST_ARCH_G4MH)
     set(_jit_bytes_default "65536")
 elseif(EMU_PLATFORM STREQUAL "stm32f746" AND
-       (EMU_GUEST_ARCH_PPC OR EMU_GUEST_ARCH_ARMV7M))
+       (EMU_GUEST_ARCH_PPC OR EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_M68K))
     set(_jit_bytes_default "98304")
 elseif(EMU_PLATFORM STREQUAL "stm32f746")
     set(_jit_bytes_default "65536")

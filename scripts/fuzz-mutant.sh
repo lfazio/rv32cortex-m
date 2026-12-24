@@ -23,6 +23,7 @@
 #                                     restored build fails on it too
 #   not found in SECS s
 #   the build failed / not rebuilt    nothing was measured
+#   the run failed                    nor here: the fuzzer did not start
 #
 # **Every find is replayed on the unmutated build before it is believed.**
 # The first session's "found by fuzzing" on RV32 was a difference the
@@ -118,8 +119,14 @@ if grep -q "disagree\|runtime error\|deadly signal\|ERROR: AddressSanitizer" "$L
 elif grep -q "ERROR: libFuzzer: timeout" "$LOG"; then
     found=hung
 fi
+if [ -z "$found" ] && [ "$status" -ne 0 ]; then
+    # A run that ends by its clock ends with 0. Six mutants were once "not
+    # found (exit 127)" by a fuzzer the shell had not been able to start.
+    echo "the run failed (exit $status); nothing was measured; $LOG"
+    exit 1
+fi
 if [ -z "$found" ]; then
-    echo "not found in $SECS s (exit $status); $LOG"
+    echo "not found in $SECS s; $LOG"
     exit 0
 fi
 

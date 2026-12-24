@@ -1,6 +1,6 @@
 # Fuzzing
 
-Fourteen targets: one per frontend, each the interpreter against the
+Sixteen targets: one per frontend, each the interpreter against the
 x86-64 JIT on whatever bytes libFuzzer produces; one for the IR itself,
 with no frontend ([below](#the-ir-with-no-frontend)); RV32's
 translation and protection against a walk written from the spec, from
@@ -9,14 +9,15 @@ M-mode ([below](#translation-and-protection-rv32)) and in running code
 and ARMv7-M's MPUs and PowerPC's TLB, against references written from
 their manuals ([G4MH](#protection-g4mh),
 [ARMv7-M](#protection-armv7-m), [PowerPC](#translation-powerpc)); and
-four for what arrives from outside the guest -- an image, a debugger's
-packets, an upload, a guest's virtio rings
+five for what arrives from outside the guest -- an image, a debugger's
+packets, an upload, a guest's virtio rings, a telnet client's bytes
 ([below](#what-arrives-from-outside-the-guest)), which found sixteen
 defects of their own, ten by running and six by being written. The
 first ten found
 eighteen defects in code that every suite passed -- twenty since
 fuzz-armv7m-jit was given its program in writable RAM, twenty-one since
-fuzz-ppc-jit met `e_lmvsprw` before a compare, and seventeen
+fuzz-ppc-jit met `e_lmvsprw` before a compare, twenty-two since the
+seeds of fuzz-m68k-jit, and seventeen
 outside the guest since fuzz-telnet --
 eight of them in an interpreter, which is the reference -- and one of
 those turned out to be a whole class, which a board then answered
@@ -31,6 +32,7 @@ both backends shared it.
 | `fuzz-armv7m-jit` | the interpreter; the Nucleo-F746ZG for what it might have wrong (`tests/armv7m-diff/`) |
 | `fuzz-g4mh-jit` | the interpreter and the manual, and nothing else: no RH850 is attached |
 | `fuzz-ppc-jit` | the interpreter and the manual, and nothing else: no e200 is attached |
+| `fuzz-m68k-jit` | the interpreter and the manual, and nothing else: no 68000 is attached |
 | `fuzz-ir` | the IR interpreter on the block as built, before any pass; the rules both lowerings state in `emu_ir.h` for what it might have wrong |
 | `fuzz-rv32-mmu` | a Sv32 walk and PMP written from the privileged spec, sharing nothing with `rv_mmu.c`; Sail and Spike, through a probe, for what it might have wrong |
 | `fuzz-g4mh-mpu` | the MPU's check, the cause codes and the instructions' pages, written from the U2B and G4MH manuals; the manual and nothing else |
@@ -47,7 +49,7 @@ No GPL emulator is consulted, by any of them.
 
 ```sh
 scripts/fuzz.sh 600 armv7m   # build build/fuzz, seed it, fuzz ten minutes
-scripts/fuzz.sh 600 all      # the fourteen in turn, and G4MH on three PEs
+scripts/fuzz.sh 600 all      # the sixteen in turn, and G4MH on three PEs
 FUZZ_STATS=1 build/fuzz/tests/fuzz/fuzz-armv7m-jit crash-...   # replay one
 cd build/fuzz && ctest -L fuzz   # each target's smoke run and saved regressions
 ```
@@ -254,6 +256,17 @@ keeps, and all of data RAM. Then, per target:
   much. Every handler stops the core one instruction in, so where it
   stopped says which interrupt it was (`fz_asynchronous`; the stats
   line counts them).
+
+- **68000. Nothing is set aside**, and nothing may differ: not a clock
+  period, not when a device is read, not which instruction an interrupt
+  comes before, and not what a program that writes over itself then runs.
+  With deadlines on, the core's state at each is compared too, so a
+  program that never ends is as good as one that does. SR is stored after
+  the program, because what ends it, `STOP #$2700`, writes the flags.
+  `-DM68K_BOARD_CODE=1` in `CMAKE_C_FLAGS` is the same against the way a
+  board tracks rewritten code. 2026-12-23: 216,827 inputs, then 143,000
+  with SR stored, about half of them the board's way, none different after
+  the one below.
 
 The smoke tests (`fuzz-<isa>-jit-smoke`) require the stats line to show
 runs compared *and* blocks translated: a harness whose runs never
@@ -1387,6 +1400,7 @@ Each fix was confirmed by reverting it with its regression in place.
 
 | defect | where | held by |
 |---|---|---|
+| **a device asked twice**: a long word half in RAM and half in a device, then a store that is refused. The block gives the instruction to the interpreter with the answers it had, in order; RAM's half, which had gone the bus's long way and was noted, was in the bus's cache the second time and asked for nothing, so its note stood in front of the device's. Found by the seeds in 45 s, before the translator was merged | `m68k_cpu.c`, `done_before` | `test_device_half`, `m68k-jit/device-half-asked-again-after-a-refused-store` |
 | a trapping instruction -- ECALL and EBREAK too -- counted in minstret and mcycle, and so did interrupt entry | the RV32 **interpreter**, `rv_interp.c` | `probes/instret.S` (Sail and Spike: it does not retire), `rv32-jit/trapped-load-minstret` |
 | LOAD funct3 3, 6 and 7, STORE funct3 3-7 and JALR funct3 != 0 translated as real instructions | `rv_ir.c`, both hosts | `isatest` `rv32-ld` ... `rv32-jalr-f3-7`, `rv32-jit/lwu-translated` |
 | a misaligned RAM or ROM access a cast to `uint16_t *` at an odd address, under a comment saying callers guaranteed alignment | `emu_bus.c`, `emu_bus.h` | `rv32-jit/flh-misaligned-host-load` (UBSan) |
@@ -1534,6 +1548,13 @@ by fuzzing that started without them. The interrupt has to be raised
 while masked and then enabled by an instruction the translator
 declines, with translated code after it; a mutation of guest code does
 not stumble on that in five minutes.
+
+**The 68000's, 2026-12-24, 60 s allowed each**, every one found by a
+seed in 5 to 10 s with the build: a store into code discards nothing; the
+deadline is looked for as if a block took no time; a deadline that a device
+moved is not looked at, nor an interrupt it raised; ADDX leaves X out; MULU
+leaves its flags out -- which the fuzzer passed before SR was stored ahead
+of the STOP.
 
 **B cannot be found by this design, and that is the result.** An
 interrupt the dispatcher takes right after an enable finds the flags

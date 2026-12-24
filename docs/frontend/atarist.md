@@ -33,6 +33,7 @@ build/play/emu-host --frontend atari-st --ram 1048576 \
 | `--floppy-b FILE` | drive B's |
 | `--floppy-ro` | no disk is written |
 | `--machine LIST` | `model=st` or `ste`, `monitor=colour` or `mono`, `joystick` |
+| `--jit` | [the 68000's translator](m68k.md#the-translator): the same machine to the clock period, for half the host's work |
 | `--warp` | as fast as it goes, without the window's keys or its sound |
 | `--keys LIST`, `--fb-dump`, `--audio-dump FILE.wav` | for a run with nobody at it: what is typed and when, the last picture, the sound |
 
@@ -47,6 +48,7 @@ In the window:
 | Page Down, Page Up | the next disk of drive A's list, the one before |
 | a click | gives the mouse to the machine; the middle button takes it back |
 | Alt + Enter | full screen |
+| the close button; Ctrl-C in the terminal | the end. A disk is written as the machine writes it, so nothing is lost but what the program had not saved |
 | arrows, right Ctrl or right Alt | with `--machine joystick`, the stick in port 1 and its trigger; the arrows are keys without it |
 | a gamepad | the same stick, with or without the option |
 
@@ -57,8 +59,8 @@ decides what they type.
 
 - **Time** is the processor's count of clock periods, rounded up to four
   an instruction for the memory shared with the display. The next event of
-  any chip is a deadline the interpreter runs up to. STOP goes straight to
-  it.
+  any chip is a deadline the processor runs up to, interpreted or
+  translated. STOP goes straight to it.
 - **MMU and GLUE**: the two banks as they are configured, which is how a
   ROM finds how much there is; bus errors where nothing answers; the
   supervisor's first 2 KB; interrupts at levels 2, 4 and 6.

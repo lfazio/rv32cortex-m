@@ -6336,3 +6336,72 @@ mistakes get made rather than what the mistakes were:
   early, and the pacing took the call's return for the time having passed.
   Without a window it had been run `--warp`. `clock_nanosleep` to an
   absolute time, in a loop, does not care how often it is woken.
+- **Every test of the 68000's translator ended by writing the flags.** One
+  test runs each of its 46,083 instructions on both backends in five kinds
+  of memory and compares registers, memory, clock periods and accesses. It
+  found nothing, and then mutation took the flags out of MULU and of MOVEQ
+  and it still found nothing: each program ended at `STOP #$2700`, whose
+  operand is SR. The fuzzer's ended the same way. SR is stored first now.
+  The other half came from the same kind of run: the flags each
+  instruction *started* with were the low bits of its own operation word,
+  a convenient number that is different for each. Bit 4 is X, and bit 4 of
+  every ADDX and SUBX is 0. The registers were small, because they are
+  indices and shift counts too, and with small registers EXT.L from a byte
+  is EXT.L from a word. A test of values now takes 700 words through every
+  pair of ten awkward ones. None of this found a defect in the translator,
+  which is not something the first test could have said.
+- **The interpreter was compared with itself, twice.** Once in the unit
+  tests: they share one code buffer, a test before had made it 64 KB, and
+  a buffer that has compacted has new code wait until it is hot. 59
+  instructions of the first round were translated. And once in ctest: the
+  script that compares a guest's output on two backends dropped every line
+  that starts with a space, to be rid of the emulator's own report, and
+  the guests print their results indented.
+- **An instruction made twice.** A block that finds in the middle of an
+  instruction that it has to stop gives the whole of it to the
+  interpreter. A device must not be asked again, so the interpreter gets
+  the answers in the order they came. A long word half in RAM and half in
+  a device, then a store to nowhere: the RAM's half went the bus's slow
+  way and was noted, and the second time was in the bus's cache, which
+  notes and asks nothing. Its note was still first in the queue when the
+  device's half came, did not match, and the device was asked again. The
+  seeds found it in 45 seconds. The queue is searched forward now: an
+  answer nobody came for is one memory gave.
+- **The table of pages was tested before there was one.** A block of the
+  68000's stores to RAM by itself through a table, once some code in RAM
+  has been translated; until then there is nothing to protect and it uses
+  a window. The test for "a page written, then run, then written" had its
+  loop in ROM and its routine in the page, so the first store, the one
+  that mattered, went by the window. Taking the protection out altogether
+  passed. It calls a routine elsewhere in RAM first now.
+- **+2% that was -6%.** The cost of the translator to the interpreter was
+  noted as two per cent, from two runners as they happened to have been
+  built. Both sides built alike from named commits said six per cent the
+  other way on the same two games.
+- **Six mutants "not found" by a fuzzer that had not started.** The
+  verdict was printed with its reason beside it, `(exit 127)`: the shell's
+  for a program it cannot find. `FUZZ_BUILD` had been given as a relative
+  path, and `fuzz.sh` changes directory before it runs. A clean run ends
+  with 0, so any other status without a finding is now "the run failed;
+  nothing was measured", and the path is made absolute. Run again, all six
+  were found, in 5 to 10 seconds each.
+- **Ctrl-C did not stop a guest with a window, under a comment saying it
+  always does.** `board.c` leaves ISIG on for that and says why. SDL takes
+  SIGINT and SIGTERM when it starts and turns them into the window's close
+  button, which stops the display and lets the guest go on. Nothing built
+  `EMU_SDL` in the matrix, and every trial run had been ended by
+  `--max-insn`. It was found by telling somebody how to quit, and then
+  trying it. `window-ends` asks at a terminal, on SDL's dummy drivers.
+- **What was left of a game was not what I was about to write.** The
+  sentence said the chips' own work, video and sound. The profile, asked
+  before it was committed, gave them a quarter, and as much or more to a
+  program reading a chip's register: a call from the block, the bus's
+  check, its search and its slow path, near 400 host instructions for one
+  byte, 140 of them the chip's. And that was not the game either. Those
+  20 M instructions are EmuTOS waiting for a disk: Frontier asks a chip 155
+  times in a thousand instructions there and once in a thousand when it
+  flies. The 40 M after them, one profile less the other, are the picture,
+  the timers, and in *Gods* ten thousand interrupts a second. (Which was
+  "1.5 M MOVEP" for ten minutes, from a counter of everything a block hands
+  over; the histogram said half of them were RTE.) Ask what the program is
+  doing in the stretch that is measured.

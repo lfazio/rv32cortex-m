@@ -39,6 +39,7 @@
 #include <SDL3/SDL.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <string.h>
 
 /*
@@ -53,11 +54,21 @@
  * So each entry into SDL holds them off and lets them in after: a tick
  * waits for one present at most. Threads SDL and Mesa start inherit the
  * mask and never take one.
+ *
+ * **And SDL leaves the emulator's own signals alone.** It takes SIGINT and
+ * SIGTERM for itself unless told not to, and makes them the window's close
+ * button: a guest under a window could not be stopped by Ctrl-C, which
+ * board.c says it always can.
  */
 void host_sdl_enter(sigset_t *old)
 {
+    static bool told;
     sigset_t s;
 
+    if (!told) {
+        told = true;
+        (void)SDL_SetHint(SDL_HINT_NO_SIGNAL_HANDLERS, "1");
+    }
     sigemptyset(&s);
     sigaddset(&s, SIGALRM);
     sigaddset(&s, SIGUSR1);
@@ -472,7 +483,8 @@ static void pad_event(const SDL_Event *e)
  * unresponsive, and it cannot be closed. Closing it stops the *display*
  * and leaves the guest running, which is the same decision as the
  * failure path above -- the emulator's job is not over because a window
- * went away.
+ * went away. **A machine's is**: an Atari ST has no other way to be
+ * reached, and one that went on without its window had to be killed.
  *
  * **The window is closed by the close button alone, not by Escape.**
  * Escape is a key a game wants -- it is Doom's menu -- and swallowing it
@@ -488,6 +500,10 @@ static void pump_events(void)
     while (SDL_PollEvent(&e)) {
         switch (e.type) {
         case SDL_EVENT_QUIT:
+            if (host_machine_running()) {
+                emu_console_printf("emu: window closed\n");
+                exit(EXIT_SUCCESS);
+            }
             emu_console_printf("emu: display closed; the guest continues\n");
             g_disp.failed = true;
             return;

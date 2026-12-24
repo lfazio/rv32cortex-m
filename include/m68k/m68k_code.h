@@ -37,7 +37,10 @@ extern "C" {
  * that RAM, every store there is the helper's. -DM68K_BOARD_CODE=1 is
  * that on a host, for the tests (build-matrix.sh, host-m68k-board).
  */
-#if defined(EMU_HOST_JIT_X86_64) && !defined(M68K_BOARD_CODE)
+#ifndef M68K_BOARD_CODE
+#define M68K_BOARD_CODE 0
+#endif
+#if defined(EMU_HOST_JIT_X86_64) && !M68K_BOARD_CODE
 #define M68K_DTLB 1
 #else
 #define M68K_DTLB 0

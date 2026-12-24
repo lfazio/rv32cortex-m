@@ -640,7 +640,8 @@ src/frontend/
                   the embedded FP unit, the MMU
   armv7m/         core, decoder, disassembler, interpreter, translator,
                   exceptions, NVIC
-  m68k/           core, decoder, disassembler, interpreter, MC68901
+  m68k/           core, decoder, disassembler, interpreter, translator,
+                  MC68901
     st/           the Atari ST round it, a frontend of its own
 src/platform/
   common/         the session and run loop every platform shares

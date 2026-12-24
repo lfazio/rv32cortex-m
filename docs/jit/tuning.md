@@ -37,7 +37,7 @@ the F746 at ce02bd0, and how many translations the run needed:
 | 32 KB (the F746 default until 96 KB) | 107.00 (41,989) | 15.01 (62) | 263.95 (35,487) | 336.76 (10,559) | 225 KiB |
 | 48 KB | 49.49 (17,103) | | | | 209 KiB |
 | 64 KB (RV32's default) | **14.55** (333) | | 148.35 (18,688) | 29.57 (362) | 193 KiB |
-| 96 KB (PowerPC's and ARMv7-M's default) | 14.59 (297) | **14.50** (61) | **53.63** (5,077) | **29.14** (347) | 161 KiB |
+| 96 KB (PowerPC's, ARMv7-M's and the 68000's default) | 14.59 (297) | **14.50** (61) | **53.63** (5,077) | **29.14** (347) | 161 KiB |
 
 RV32 CoreMark is 120 iterations, 30,027,635 instructions; PowerPC's is
 40 iterations, 12,170,464. Guest RAM is RV32's; PowerPC's is eleven KiB
@@ -86,7 +86,8 @@ to 29.85, and came down once the emitted code had shrunk enough for
 64 KB to serve RV32 CoreMark as well (14.55 against 14.59), giving the
 guest 32 KiB back. PowerPC and ARMv7-M take 96 KB, because neither
 CoreMark fits 64: they run at 148.35 and 106.41 there, against 53.63
-and 34.7 at 96. G4MH takes 64, which is all its RAM leaves, and decides
+and 34.7 at 96; and so does the 68000, 92.02 at 64 and 16.92 at 96
+([../frontend/m68k.md](../frontend/m68k.md#the-translator)). G4MH takes 64, which is all its RAM leaves, and decides
 when it is compiled in beside the others. The N6 takes 128 KB and the
 F446 32 KB; `CMakeLists.txt` has the measurements behind each.
 

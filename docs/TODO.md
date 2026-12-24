@@ -364,19 +364,23 @@ machines asked for:
 [Amiga 3000](https://fr.wikipedia.org/wiki/Amiga_3000), with the
 [68881](https://fr.wikipedia.org/wiki/Motorola_68881).
 
-- [ ] **The 68000 frontend**: the core is in, interpreted
-      ([frontend/m68k.md](frontend/m68k.md)). What is left, the translator
-      first:
-  - [ ] The translator to the IR, and its fuzz target. It has two callers
-        with different needs: the bare board, and the ST, whose time is the
-        clock periods and whose chips interrupt at a deadline, so a block
-        has to charge its periods and stop where the interpreter would.
+- [ ] **The 68000 frontend**: the core is in, interpreted and translated
+      ([frontend/m68k.md](frontend/m68k.md)). What is left:
+  - [ ] What costs *Gods* its speed under the JIT, being played: ten
+        thousand interrupts a second, each with a MOVEP and an RTE, both
+        stepped, and the end of a block's time before each, up to 96
+        periods interpreted.
+  - [ ] Loading a disk, two fifths of it a block asking a chip for a
+        register: near 400 host instructions, 260 of them the way there
+        through the bus. And the ST's first 2 KB, which a block asks a
+        helper for each time (3.1 M loads of the 200 Hz clock in
+        Frontier's first 20 M instructions).
   - [ ] Dhrystone as a guest: its report is in doubles, and the
         toolchain's libgcc is a 68020's. CoreMark runs.
   - [ ] Something to hold it to. binutils answers for the encodings and
         nothing here for the semantics: no 68000 is attached, and a
         reference model waits for a decision on which one, by its licence.
-  - [ ] The boards it fits on.
+  - [ ] The F446 and the N6: the F746 runs its guests, on both backends.
 - [ ] **An Atari 1040STE**: the ST is in, with a disk, sound and the STE's
       video ([frontend/atarist.md](frontend/atarist.md)); EmuTOS, *Gods* and
       *Frontier* run. What is left:

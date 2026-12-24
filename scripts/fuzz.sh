@@ -105,6 +105,7 @@ if [ "$T" = rv32-vec ]; then
 fi
 
 mkdir -p "$B"
+B=$(CDPATH='' cd -- "$B" && pwd) # the run is not started from here
 # shellcheck disable=SC2086 # EXTRA is a list of words
 if ! CC=${CC:-clang} cmake -S "$ROOT" -B "$B" -DEMU_FUZZ=ON $EXTRA \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo >"$B.cfg.log" 2>&1; then

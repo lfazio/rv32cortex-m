@@ -48,7 +48,7 @@ emu_ir_lower()             IR  ->  host code, per backend
 `src/backend/common/interp.c` is an IR *interpreter*, used as the
 reference by `-DEMU_JIT_DIFF=ON`.
 
-All four frontends — RV32, G4MH, ARMv7-M and PowerPC — have a translator,
+All five frontends — RV32, G4MH, ARMv7-M, PowerPC and the 68000 — have a translator,
 and one macro in `emu_ir_jit.c` defines each one's backend for whichever
 host is being built. **That macro is where a hook gets dropped**: it has
 lost three at one time or another, `sync` and `after_interp` among them,

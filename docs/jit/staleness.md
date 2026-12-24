@@ -177,6 +177,18 @@ Linux boot executed `rdtime` 335 million times.
 | G4MH | PSW.UM, and the PE | any MPU register write, SPID, a reset, on any PE (`g4mh_jit_gen`, one for all of them since each PE's own flushed at every switch once they differed) — both added when the answer to "can a cached block outlive the MPU's execute permission" turned out to be yes: the translator checked nothing, so code the MPU refuses to user mode ran from a block built in supervisor mode, or before the area lost its execute bit. The fetch is now checked per instruction at translation, in the mode the block is keyed on |
 | ARMv7-M | Thumb, inside IT, Handler mode, privileged | any MPU register write; CCR's UNALIGN_TRP and DIV_0_TRP |
 | PowerPC | the encoding (VLE or Book E); XER[SO] set or clear, a block built clear taking a compare's SO as 0 and ending before an OE=1 instruction or mtxer, the only writers of it (2026-11-22); under a programmed TLB, MSR[IS], MSR[PR], MSR[DS], PID0 and the core (`ppc_cpu_ctx`) | `ppc_jit_gen`, when a TLB write touches a page a block uses as its RAM window; a write retires the blocks whose code the entry mapped ([../frontend/ppc.md](../frontend/ppc.md#per-entry-invalidation)). Whatever else changes MSR or an SPR is declined |
+| 68000 | nothing: a block is for the user and the supervisor alike, and asks S where it matters (`super_host`, MOVE USP) | the bus's map (`emu_bus_t::epoch`), which an ST's program changes by a register; the first code in RAM, since the blocks from before store there without asking |
+
+**The 68000 has no instruction that says code changed**, so its bytes are
+the one thing here a block does not get to keep: `m68k_code.c` marks the
+words that translated code came from, and a store to one discards the
+blocks of its page and stops the one that is running, if that is what made
+it. An operand that is written over again and again is not baked in at all
+([../frontend/m68k.md](../frontend/m68k.md#the-translator)). What makes it
+sound is that no block may store by itself to a page that has a mark: the
+page's entry in the table is taken back when a mark is made there, and in
+the page before it when the mark is in the first bytes, since a long word
+can start two bytes before a page's end.
 
 ## `mstatus.FS` and cached blocks
 

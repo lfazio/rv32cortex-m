@@ -47,13 +47,13 @@ include/ppc/   src/frontend/ppc/   NXP e200z7: core, decoder, disassembler,
 include/armv7m/ src/frontend/armv7m/  ARMv7E-M: core, decoder, interpreter,
                                  IR translator, NVIC
 include/m68k/  src/frontend/m68k/  MC68000: core, decoder, disassembler,
-                                 interpreter; no translator yet; and st/,
+                                 interpreter, IR translator; and st/,
                                  the Atari ST, a frontend of its own
                src/platform/     host runner; common/, stm32/ and one
                                  directory per board
 ```
 
-Every frontend but the 68000 has an interpreter and a translator to the shared IR;
+Every frontend has an interpreter and a translator to the shared IR;
 there is no per-host translator anywhere.
 
 **`include/emu/emu_cpu.h` is the contract**, and the note at the top of it is
@@ -126,7 +126,8 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # tests: a fix reverted, the failures named
 ./scripts/mutate-file.py BUILD FILE --guest G.elf  # every line of a
                                 # file broken in turn; what nothing noticed;
-                                # --test test_NAME: that unit test alone
+                                # --test test_NAME: that unit test alone;
+                                # --again LOG: what survived before
 ./scripts/probe-mutant.sh BUILD FILE OLD NEW PROBE.S...  # and for the
                                 # probes, both backends: the registers named
 ./scripts/fuzz-dict.py [--check] # the device dictionaries' tokens, from
@@ -217,7 +218,8 @@ Each has cost more than one session, and every one recurred.
   called 0 inputs "clean" after a `cp *` too long to run -- and so are
   two empty files compared, "the same as Spike". Print how much was
   compared, and the status of the run itself: `fuzz.sh; tail` exits as
-  `tail` does, over an AddressSanitizer report.
+  `tail` does, over an AddressSanitizer report -- and six mutants were
+  "not found (exit 127)", the shell's word for a fuzzer it never started.
 - **A harness narrower than the value passes against the bug.**
   `CHECK_EQ` casts to `uint32_t`; doubles compared their low halves.
   `CHECK_EQ64` exists. A checksum of rotate-and-XOR is linear: a uniform
@@ -249,6 +251,11 @@ Each has cost more than one session, and every one recurred.
   an instruction into an invalid one only declines it, and the
   interpreter gets it right: test with code whose wrong reading is
   another valid instruction (`cases.py`'s little-endian routine).
+- **What ends a test must not write what it compares, nor what numbers it
+  set it**: 230,000 runs of the 68000's words ended at `STOP #$2700`,
+  which writes SR, and passed with MULU's flags left out; and their CCR
+  was the word's low bits, whose X is 0 in every ADDX
+  (`test_m68k_jit.c`, SR stored first, `test_values`).
 - **A test of "re-decide when X changes" needs X to be the only change**
   (PowerPC's TLB write followed straight by a branch), and a JIT's keys
   are tested only by running an address twice under different state --
@@ -318,7 +325,11 @@ Each has cost more than one session, and every one recurred.
   test needing root is a test nobody runs (`unshare -rn`).
 - **A contract met only by the interpreter is untested under the JIT**:
   `step` ran a whole block, and `gdb-check` never passed `--jit`. When a
-  test compares two backends, print which two it used. And a guest
+  test compares two backends, print which two it used -- and count what
+  was translated: after a unit test whose small buffer had compacted, new
+  code waited to be hot, and 59 of 46,083 words were. And the comparison
+  is code: `same-on-both-backends.py` skipped every indented line, which
+  is how the guests print their results. And a guest
   written for a lowering must be shown to reach it: `fpedge-v`'s vector
   cases ran in the helper twice -- cold after a compaction, then behind
   a declined CSR write whose batch took the `vsetivli` -- and printed
@@ -347,7 +358,11 @@ Each has cost more than one session, and every one recurred.
   fuzz-armv7m-mpu's stack in a region open to all meant no frame ever
   faulted, and three stacking behaviours were wrong. A status bit no
   test reads (STKERR) is the same blind spot: grep for its readers.
-- **The fuzzers find what the suites share a blind spot for**: twenty-one
+- **What only a board compiles can often be compiled for the host**: the
+  68000's board tracks rewritten code by lines and one window, a host by
+  words and pages; `-DM68K_BOARD_CODE=1` gives the board's to every host
+  test and to the fuzzer (`host-m68k-board`).
+- **The fuzzers find what the suites share a blind spot for**: twenty-two
   defects, eight in an interpreter, and seventeen in what arrives from
   outside the guest (docs/fuzzing.md). Exclude a behaviour from a
   fuzzer and nothing tests it: code in ROM kept self-modifying code out,
@@ -395,6 +410,9 @@ Each has cost more than one session, and every one recurred.
 
 ### Measuring
 
+- **An A/B has two sides built alike, at two named commits**: "+2%" for
+  the 68000's interpreter, read off two builds at hand, was -6% against
+  its base with both `-DEMU_LTO_PARTITION=one`.
 - **On the board, the counter is exact and layout is worth up to 21%.**
   Rerun the same binary before calling a difference noise; move the
   layout (`EMU_LAYOUT_PAD`, `-falign-functions`) and see whether the
@@ -448,7 +466,9 @@ Each has cost more than one session, and every one recurred.
 - **Profile before choosing what to optimise, and ask which instruction,
   not which class** -- at the size the figure was taken at: vector
   CoreMark's helper read idle at 2 iterations and was its whole 4.3% gap
-  at 60. `rdtime` was 99.2% of a Linux boot's CSR accesses;
+  at 60, and an Atari game's first 20 M instructions were its disk being
+  waited for, 155 device reads in a thousand against 1 in play.
+  `rdtime` was 99.2% of a Linux boot's CSR accesses;
   a SysTick loop was 16% of ARMv7-M's host instructions; reads of the
   image walking the region table were 38.9% of Dhrystone's under the
   JIT. Split by function before estimating how a total divides. A
@@ -653,6 +673,14 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   went on with the old instructions; stopped there, the rerun must use
   the encoding from before the store, or a store that rewrote itself
   runs as what it wrote (`smc_stop`, `armv7m-jit/smc-*`).
+- **Where nothing says that code changed, the store has to** (the
+  68000): mark the words a block came from, take back the inline store to
+  their page -- and to the page before, whose last long word reaches them
+  -- and leave out of the block an operand written over each turn.
+- **An instruction made twice asks its devices once**: a block that must
+  stop halfway hands the interpreter the answers it had; matched in order
+  they are wrong, since memory may answer from a cache the second time and
+  leave its note unread (`done_before`, `test_device_half`).
 - **A value read once for a span is stale for every write inside it**:
   a translated IT block put back xPSR as the IT found it around each
   access, losing Q a member had set (`armv7m-jit/q-set-in-it-lost-at-access`).
@@ -762,7 +790,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   45%, so all four ask. Never stop before a pc given up on: it is
   interpreted and cannot be chained to.
 - **The code cache dominates JIT performance**: below the working set the
-  JIT loses to the interpreter. A cyclic hot set larger than the buffer
+  JIT loses to the interpreter (68000 CoreMark on the F746, host cycles an
+  instruction: 92 at 64 KB, 16.9 at 96, 225 interpreted: ask each new
+  frontend its size). A cyclic hot set larger than the buffer
   is no retention problem -- no order holds it -- and cost Whetstone 20x
   until the framework gave up on pcs that keep being evicted
   (`EMU_JIT_THRASH_EVICTIONS`), a few per compaction, interpreting each
@@ -1165,6 +1195,10 @@ sixteen defects the first time anything fuzzed them.
   failed alike. SDL runs with the port's signals blocked (`sdl_enter`).
   And it ends a `nanosleep`: the Atari ST ran twice too fast until its
   wait went to an absolute time, asked for again (`machine_sleep`).
+- **A library may take what was the process's**: SDL makes SIGINT and
+  SIGTERM the window's close button, and Ctrl-C stopped no guest that had
+  a window, under a comment in `board.c` that it always does
+  (`host_sdl_enter`, `window-ends`, `host-sdl`).
 - **gdb's protocol fails by hanging, and its register layout is not
   ours to choose** ([docs/gdb.md](docs/gdb.md)): a bad checksum is retried
   silently, `c`/`s` are answered only when the guest stops, ^C is a bare

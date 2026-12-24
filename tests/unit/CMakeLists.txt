@@ -757,6 +757,14 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
             endif()
         endforeach()
     endif()
+    # A window that can be left: Ctrl-C, SIGTERM and its close button.
+    if(EMU_SDL AND M68K_ATARI_ST AND TARGET emu-host AND Python3_FOUND)
+        add_test(NAME window-ends
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/guest/atarist/window-ends.py"
+                         $<TARGET_FILE:emu-host>)
+        set_tests_properties(window-ends PROPERTIES LABELS fast)
+    endif()
 endif()
 
 # --timer-hz divides the guest's clock. It was parsed and read by nothing
