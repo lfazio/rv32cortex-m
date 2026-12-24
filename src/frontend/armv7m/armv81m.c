@@ -58,6 +58,20 @@ static X fp_context(armv7m_cpu_t *c)
     return OK;
 }
 
+/* What a translated block is for beyond ARMv8-M's, ARMV81M_CTX_*. */
+uint32_t armv81m_jit_ctx(const armv7m_cpu_t *c)
+{
+    const bool live =
+        armv7m_fpu_enabled(c) && (c->fpccr & FPCCR_LSPACT) == 0u &&
+        ((c->control & ARMV7M_CONTROL_FPCA) != 0u ||
+         (c->fpccr & FPCCR_ASPEN) == 0u);
+
+    return (armv81m_ltpsize(c) << ARMV81M_CTX_LTP_SHIFT) |
+           ((c->vpr & VPR_MASK) != 0u ? ARMV81M_CTX_VPT : 0u) |
+           (live ? ARMV81M_CTX_FP : 0u) |
+           ((c->xpsr & ECI_MASK) != 0u ? ARMV7M_CTX_IT : 0u);
+}
+
 /* ------------------------------------------------------------------ */
 /* Loops                                                               */
 /* ------------------------------------------------------------------ */

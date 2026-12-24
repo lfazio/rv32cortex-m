@@ -1095,6 +1095,13 @@ def emit(cases, seed, out):
         s.append("    ldr r1, [r0, #52]")
         s.append("    msr APSR_nzcvqg, r1")
         s.append("    ldm r0, {r0-r12}")
+        if c.raw:
+            # An encoding nobody here decodes may still read lr, which holds
+            # the harness's return address: a different one in each image.
+            # From the case's number, so that no other draw moves.
+            lr = (i + 1) * 0x9E3779B1 & 0xFFFFFFFF
+            s.append("    movw lr, #0x%x" % (lr & 0xFFFF))
+            s.append("    movt lr, #0x%x" % (lr >> 16))
         for line in c.setup:
             s.append("    " + line)
         if c.raw:

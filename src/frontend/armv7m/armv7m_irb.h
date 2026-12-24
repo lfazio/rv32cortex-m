@@ -1,0 +1,224 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * armv7m_irb.h - what the Cortex-M translators are written with.
+ *
+ * armv7m_ir.c lowers the instructions every Cortex-M here has, and
+ * armv81m_ir.c those only ARMv8.1-M does; this is the instruction being
+ * lowered, the guest's registers as the IR names them, and the few
+ * shapes both build. Included by the two and by nobody else.
+ */
+#ifndef ARMV7M_IRB_H
+#define ARMV7M_IRB_H
+
+#include "armv7m/armv7m_cpu.h"
+#include "armv7m/armv7m_decode.h"
+
+#include "emu/emu_ir.h"
+
+/* Guest "registers" beyond r0-r15. */
+#define R_SP 13u
+#define R_PC 15u
+#define R_XPSR 16u
+#define R_CTX 17u /* the low word of jit_ctx */
+#define R_FLAGS 18u /* jit_nzcv: N, Z, C and V where the APSR has them */
+#define R_VPR 19u /* ARMv8.1-M's, and FPSCR, whose LTPSIZE a loop moves */
+#define R_FPSCR 20u
+
+#define NOT EMU_IR_NO_TEMP
+
+typedef emu_ir_block_t B;
+typedef armv7m_insn_t I;
+
+typedef struct {
+    B *b;
+    armv7m_cpu_t *c;
+    uint32_t pc;   /* of the instruction being lowered            */
+    uint32_t len;
+    uint32_t insn; /* w0 | w1 << 16                               */
+    uint32_t ctx;  /* what the block is being built for           */
+    /*
+     * Inside an IT block: `cond` is this instruction's condition as a
+     * 0/1 value, and every register and flag write becomes a choice
+     * between the new value and the old. `last` says a branch is legal.
+     */
+    bool in_it;
+    bool it_last;
+    uint16_t cond;
+    uint16_t cmask; /* 0 or ~0 from `cond`, made on first use      */
+    /*
+     * ITSTATE for this member, and xPSR as it was just before its
+     * access -- with ITSTATE zero, since no block begins inside one and
+     * every access puts it back. What a member that accesses memory
+     * needs to make a fault stack the right state; see it_access.
+     */
+    uint32_t itstate;
+    uint16_t it_xpsr;
+    bool ends;      /* the instruction left the block              */
+    bool counted;   /* ...or emitted its own RETIRE                */
+} T;
+
+static inline uint16_t K(B *b, uint32_t v)
+{
+    return emu_ir_const(b, v);
+}
+
+static inline uint16_t G(B *b, uint32_t r)
+{
+    return emu_ir_get(b, r);
+}
+
+static inline uint16_t OP(B *b, emu_ir_op_t op, uint16_t x, uint16_t y)
+{
+    return emu_ir_alu(b, op, x, y);
+}
+
+static inline uint16_t OPI(B *b, emu_ir_op_t op, uint16_t x, uint32_t imm)
+{
+    return emu_ir_emit(b, op, 0u, x, NOT, imm, 0u);
+}
+
+static inline uint16_t CC(B *b, emu_ir_cond_t cond, uint16_t x, uint16_t y)
+{
+    return emu_ir_emit(b, EMU_IR_SETCC, (uint8_t)cond, x, y, 0u, 0u);
+}
+
+/* Constants as operands: the fusion pass makes immediates of them where
+ * the host has the form, which is not this file's business to know. */
+static inline uint16_t ANDK(B *b, uint16_t x, uint32_t k)
+{
+    return OP(b, EMU_IR_AND, x, K(b, k));
+}
+
+static inline uint16_t XORK(B *b, uint16_t x, uint32_t k)
+{
+    return OP(b, EMU_IR_XOR, x, K(b, k));
+}
+
+static inline uint16_t ADDK(B *b, uint16_t x, uint32_t k)
+{
+    return (k == 0u) ? x : OP(b, EMU_IR_ADD, x, K(b, k));
+}
+
+/* Shifts by a constant 0..31; the IR masks the count, so 32 is not this. */
+static inline uint16_t SHL(B *b, uint16_t x, uint32_t n)
+{
+    return (n == 0u) ? x : OPI(b, EMU_IR_SHLI, x, n);
+}
+
+static inline uint16_t SHR(B *b, uint16_t x, uint32_t n)
+{
+    return (n == 0u) ? x : OPI(b, EMU_IR_SHRI, x, n);
+}
+
+static inline uint16_t SAR(B *b, uint16_t x, uint32_t n)
+{
+    return (n == 0u) ? x : OPI(b, EMU_IR_SARI, x, n);
+}
+
+static inline void retire(T *t)
+{
+    (void)emu_ir_emit(t->b, EMU_IR_RETIRE, 0u, NOT, NOT, 0u, 0u);
+    t->counted = true;
+}
+
+/* pc as an operand is this instruction's address plus four. */
+static inline uint16_t rreg(T *t, uint32_t n)
+{
+    return (n == R_PC) ? K(t->b, t->pc + 4u) : G(t->b, n);
+}
+
+/* cond ? nv : ov, without a branch: the IR has none inside a block. */
+static inline uint16_t sel(T *t, uint16_t nv, uint16_t ov)
+{
+    B *const b = t->b;
+
+    if (t->cmask == NOT) {
+        t->cmask = OP(b, EMU_IR_SUB, K(b, 0u), t->cond);
+    }
+    return OP(b, EMU_IR_XOR, ov,
+              OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, nv, ov), t->cmask));
+}
+
+/* A register write that cannot be sp, or is sp plus a multiple of four. */
+static inline void wreg_aligned(T *t, uint32_t n, uint16_t v)
+{
+    if (t->in_it) {
+        v = sel(t, v, G(t->b, n));
+    }
+    emu_ir_put(t->b, n, v);
+}
+
+/*
+ * **sp's bits [1:0] are always zero on the M7**, whatever instruction
+ * writes it (the interpreter's sp_write): masked here, at translation,
+ * so a block pays one AND where it writes sp and nothing elsewhere.
+ * Push, pop, LDM/STM and LDRD/STRD writebacks, and sp plus or minus a
+ * multiple of four, go through wreg_aligned instead.
+ */
+static inline void wreg(T *t, uint32_t n, uint16_t v)
+{
+    if (n == R_SP) {
+        v = OP(t->b, EMU_IR_AND, v, K(t->b, ~3u));
+    }
+    wreg_aligned(t, n, v);
+}
+
+/* ARM's condition as the IR's, under flags_arm_carry: CS is GEU. */
+static inline emu_ir_cond_t ir_cond(uint32_t cond)
+{
+    static const uint8_t k[14] = {
+        EMU_IR_C_EQ,  EMU_IR_C_NE,  EMU_IR_C_GEU, EMU_IR_C_LTU, EMU_IR_C_MI,
+        EMU_IR_C_PL,  EMU_IR_C_VS,  EMU_IR_C_VC,  EMU_IR_C_GTU, EMU_IR_C_LEU,
+        EMU_IR_C_GE,  EMU_IR_C_LT,  EMU_IR_C_GT,  EMU_IR_C_LE,
+    };
+
+    return (cond < 14u) ? (emu_ir_cond_t)k[cond] : EMU_IR_C_ALWAYS;
+}
+
+/*
+ * A condition as a 0/1 value.
+ *
+ * The eight base conditions; an odd condition number is the inverse of
+ * the even one below it, which is how the architecture numbers them. So
+ * each case spells both senses and nothing is inverted afterwards.
+ */
+static inline uint16_t cond01(B *b, uint32_t cond)
+{
+    const emu_ir_cond_t c = ir_cond(cond);
+
+    if (c == EMU_IR_C_ALWAYS) {
+        return K(b, 1u);
+    }
+    /*
+     * From the flag word. After a compare in the same block,
+     * pass_cond_forward makes it the compare of its operands, and after a
+     * logical operation EQ, NE, MI and PL the result against zero.
+     */
+    return emu_ir_emit(b, EMU_IR_GETCOND, (uint8_t)c, NOT, NOT, 0u, 0u);
+}
+
+static inline void exit_const(T *t, uint32_t target)
+{
+    retire(t);
+    (void)emu_ir_emit(t->b, EMU_IR_EXIT, 0u, NOT, NOT, target, 0u);
+    t->ends = true;
+}
+
+/* Leave if a 0/1 value is set; fall through otherwise. */
+static inline void exit_if(T *t, uint16_t c01, uint32_t target)
+{
+    retire(t);
+    (void)emu_ir_emit(t->b, EMU_IR_EXIT_IF, EMU_IR_C_NE, c01, K(t->b, 0u),
+                      target, 0u);
+}
+
+#if EMU_GUEST_ARCH_ARMV81M
+/*
+ * One instruction armv81m_claims, not inside an IT block (armv81m_ir.c).
+ * False where the interpreter is to run it, with whatever was emitted for
+ * the caller to discard.
+ */
+bool armv81m_ir_lower(T *t);
+#endif
+
+#endif /* ARMV7M_IRB_H */

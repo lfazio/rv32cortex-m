@@ -1190,7 +1190,10 @@ if(_any_cortex_m)
 
     # JIT-only, as for RV32 and G4MH.
     if(EMU_JIT)
-        target_sources(emucore PRIVATE src/frontend/armv7m/armv7m_ir.c)
+        target_sources(emucore PRIVATE
+            src/frontend/armv7m/armv7m_ir.c
+            $<$<BOOL:${EMU_GUEST_ARCH_ARMV81M}>:src/frontend/armv7m/armv81m_ir.c>
+        )
     endif()
 
     target_compile_definitions(emucore PUBLIC

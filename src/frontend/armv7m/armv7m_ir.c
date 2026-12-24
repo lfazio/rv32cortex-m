@@ -79,6 +79,11 @@
 #include "armv7m/armv7m_decode.h"
 #include "armv7m/armv7m_memmap.h"
 
+#include "armv7m_irb.h"
+#if EMU_GUEST_ARCH_ARMV81M
+#include "armv81m.h"
+#endif
+
 #include "emu/emu_bus.h"
 #include "emu/emu_ir.h"
 #include "emu/emu_jit.h" /* EMU_JIT_HAS_ROM_WINDOW */
@@ -107,13 +112,6 @@
 #define A7_IR_HEADROOM 120u
 #define A7_TEMP_HEADROOM 120u
 
-/* Guest "registers" beyond r0-r15. */
-#define R_SP 13u
-#define R_PC 15u
-#define R_XPSR 16u
-#define R_CTX 17u /* the low word of jit_ctx */
-#define R_FLAGS 18u /* jit_nzcv: N, Z, C and V where the APSR has them */
-
 #define NZCV_N 0x80000000u
 #define NZCV_Z 0x40000000u
 #define NZCV_C 0x20000000u
@@ -122,10 +120,6 @@
 /* A frontend-private bit in a LOAD or STORE's spec: MemA, not MemU. */
 #define A7_MEM_ALIGNED (1u << 4)
 
-#define NOT EMU_IR_NO_TEMP
-
-typedef emu_ir_block_t B;
-typedef armv7m_insn_t I;
 typedef armv7m_exc_t X;
 
 static armv7m_ir_stats_t g_stats;
@@ -345,10 +339,39 @@ static uint32_t a7_ir_step(emu_cpu_t *cpu, uint32_t insn, uint32_t pc)
     return ok ? 0u : 1u;
 }
 
+#if EMU_GUEST_ARCH_ARMV81M
+/*
+ * The same for what only ARMv8.1-M has, where one instruction in three
+ * may branch or change what a block is for -- a loop's start and end, a
+ * VPT, a write of FPSCR, the first floating-point instruction of a
+ * context. **Asked afterwards rather than listed**: where the pc is not
+ * the next instruction's, or the context not the one before, the
+ * instruction is counted here and the block stops, as after an imprecise
+ * store, and the dispatcher looks again.
+ */
+static uint32_t a7_ir_step81(emu_cpu_t *cpu, uint32_t insn, uint32_t pc)
+{
+    armv7m_cpu_t *const c = (armv7m_cpu_t *)cpu;
+    const uint64_t ctx = c->jit_ctx;
+    const uint32_t r = a7_ir_step(cpu, insn, pc);
+
+    if (r == 0u && (c->r[R_PC] != pc + 4u || c->jit_ctx != ctx)) {
+        a7_count(cpu, 1u);
+        c->ir_charged++;
+        return 1u;
+    }
+    return r;
+}
+#endif
+
 static const void *const a7_ir_helpers[] = {
     (const void *)a7_ir_step,
+#if EMU_GUEST_ARCH_ARMV81M
+    (const void *)a7_ir_step81,
+#endif
 };
 #define A7_HELPER_STEP 0u
+#define A7_HELPER_STEP81 1u
 
 static uint32_t a7_reg_offset(uint32_t n)
 {
@@ -360,6 +383,12 @@ static uint32_t a7_reg_offset(uint32_t n)
         return (uint32_t)offsetof(armv7m_cpu_t, xpsr);
     case R_FLAGS:
         return (uint32_t)offsetof(armv7m_cpu_t, jit_nzcv);
+#if EMU_GUEST_ARCH_ARMV81M
+    case R_VPR:
+        return (uint32_t)offsetof(armv7m_cpu_t, vpr);
+    case R_FPSCR:
+        return (uint32_t)offsetof(armv7m_cpu_t, fpscr);
+#endif
     default:
         /* R_CTX: the low word of a little-endian 64-bit key. Both hosts
          * are. */
@@ -464,140 +493,6 @@ static void decode(const armv7m_cpu_t *c, uint16_t w0, uint16_t w1, I *d)
     armv7m_decode(w0, w1, d);
 }
 
-typedef struct {
-    B *b;
-    armv7m_cpu_t *c;
-    uint32_t pc;   /* of the instruction being lowered            */
-    uint32_t len;
-    uint32_t insn; /* w0 | w1 << 16                               */
-    uint32_t ctx;  /* what the block is being built for           */
-    /*
-     * Inside an IT block: `cond` is this instruction's condition as a
-     * 0/1 value, and every register and flag write becomes a choice
-     * between the new value and the old. `last` says a branch is legal.
-     */
-    bool in_it;
-    bool it_last;
-    uint16_t cond;
-    uint16_t cmask; /* 0 or ~0 from `cond`, made on first use      */
-    /*
-     * ITSTATE for this member, and xPSR as it was just before its
-     * access -- with ITSTATE zero, since no block begins inside one and
-     * every access puts it back. What a member that accesses memory
-     * needs to make a fault stack the right state; see it_access.
-     */
-    uint32_t itstate;
-    uint16_t it_xpsr;
-    bool ends;      /* the instruction left the block              */
-    bool counted;   /* ...or emitted its own RETIRE                */
-} T;
-
-static uint16_t K(B *b, uint32_t v)
-{
-    return emu_ir_const(b, v);
-}
-
-static uint16_t G(B *b, uint32_t r)
-{
-    return emu_ir_get(b, r);
-}
-
-static uint16_t OP(B *b, emu_ir_op_t op, uint16_t x, uint16_t y)
-{
-    return emu_ir_alu(b, op, x, y);
-}
-
-static uint16_t OPI(B *b, emu_ir_op_t op, uint16_t x, uint32_t imm)
-{
-    return emu_ir_emit(b, op, 0u, x, NOT, imm, 0u);
-}
-
-static uint16_t CC(B *b, emu_ir_cond_t cond, uint16_t x, uint16_t y)
-{
-    return emu_ir_emit(b, EMU_IR_SETCC, (uint8_t)cond, x, y, 0u, 0u);
-}
-
-/* Constants as operands: the fusion pass makes immediates of them where
- * the host has the form, which is not this file's business to know. */
-static uint16_t ANDK(B *b, uint16_t x, uint32_t k)
-{
-    return OP(b, EMU_IR_AND, x, K(b, k));
-}
-
-static uint16_t XORK(B *b, uint16_t x, uint32_t k)
-{
-    return OP(b, EMU_IR_XOR, x, K(b, k));
-}
-
-static uint16_t ADDK(B *b, uint16_t x, uint32_t k)
-{
-    return (k == 0u) ? x : OP(b, EMU_IR_ADD, x, K(b, k));
-}
-
-/* Shifts by a constant 0..31; the IR masks the count, so 32 is not this. */
-static uint16_t SHL(B *b, uint16_t x, uint32_t n)
-{
-    return (n == 0u) ? x : OPI(b, EMU_IR_SHLI, x, n);
-}
-
-static uint16_t SHR(B *b, uint16_t x, uint32_t n)
-{
-    return (n == 0u) ? x : OPI(b, EMU_IR_SHRI, x, n);
-}
-
-static uint16_t SAR(B *b, uint16_t x, uint32_t n)
-{
-    return (n == 0u) ? x : OPI(b, EMU_IR_SARI, x, n);
-}
-
-static void retire(T *t)
-{
-    (void)emu_ir_emit(t->b, EMU_IR_RETIRE, 0u, NOT, NOT, 0u, 0u);
-    t->counted = true;
-}
-
-/* pc as an operand is this instruction's address plus four. */
-static uint16_t rreg(T *t, uint32_t n)
-{
-    return (n == R_PC) ? K(t->b, t->pc + 4u) : G(t->b, n);
-}
-
-/* cond ? nv : ov, without a branch: the IR has none inside a block. */
-static uint16_t sel(T *t, uint16_t nv, uint16_t ov)
-{
-    B *const b = t->b;
-
-    if (t->cmask == NOT) {
-        t->cmask = OP(b, EMU_IR_SUB, K(b, 0u), t->cond);
-    }
-    return OP(b, EMU_IR_XOR, ov,
-              OP(b, EMU_IR_AND, OP(b, EMU_IR_XOR, nv, ov), t->cmask));
-}
-
-/* A register write that cannot be sp, or is sp plus a multiple of four. */
-static void wreg_aligned(T *t, uint32_t n, uint16_t v)
-{
-    if (t->in_it) {
-        v = sel(t, v, G(t->b, n));
-    }
-    emu_ir_put(t->b, n, v);
-}
-
-/*
- * **sp's bits [1:0] are always zero on the M7**, whatever instruction
- * writes it (the interpreter's sp_write): masked here, at translation,
- * so a block pays one AND where it writes sp and nothing elsewhere.
- * Push, pop, LDM/STM and LDRD/STRD writebacks, and sp plus or minus a
- * multiple of four, go through wreg_aligned instead.
- */
-static void wreg(T *t, uint32_t n, uint16_t v)
-{
-    if (n == R_SP) {
-        v = OP(t->b, EMU_IR_AND, v, K(t->b, ~3u));
-    }
-    wreg_aligned(t, n, v);
-}
-
 /* rd = rn +/- operand: sp plus a multiple of four needs no mask. */
 static void wreg_addsub(T *t, const I *d, uint16_t res)
 {
@@ -686,44 +581,10 @@ static void flags_nz(T *t, uint16_t res)
                       EMU_IR_F_Z | EMU_IR_F_S);
 }
 
-/* ARM's condition as the IR's, under flags_arm_carry: CS is GEU. */
-static emu_ir_cond_t ir_cond(uint32_t cond)
-{
-    static const uint8_t k[14] = {
-        EMU_IR_C_EQ,  EMU_IR_C_NE,  EMU_IR_C_GEU, EMU_IR_C_LTU, EMU_IR_C_MI,
-        EMU_IR_C_PL,  EMU_IR_C_VS,  EMU_IR_C_VC,  EMU_IR_C_GTU, EMU_IR_C_LEU,
-        EMU_IR_C_GE,  EMU_IR_C_LT,  EMU_IR_C_GT,  EMU_IR_C_LE,
-    };
-
-    return (cond < 14u) ? (emu_ir_cond_t)k[cond] : EMU_IR_C_ALWAYS;
-}
-
 /* The carry flag as it stands, 0 or 1. */
 static uint16_t carry01(B *b)
 {
     return emu_ir_emit(b, EMU_IR_GETCOND, (uint8_t)EMU_IR_C_GEU, NOT, NOT, 0u, 0u);
-}
-
-/*
- * A condition as a 0/1 value.
- *
- * The eight base conditions; an odd condition number is the inverse of
- * the even one below it, which is how the architecture numbers them. So
- * each case spells both senses and nothing is inverted afterwards.
- */
-static uint16_t cond01(B *b, uint32_t cond)
-{
-    const emu_ir_cond_t c = ir_cond(cond);
-
-    if (c == EMU_IR_C_ALWAYS) {
-        return K(b, 1u);
-    }
-    /*
-     * From the flag word. After a compare in the same block,
-     * pass_cond_forward makes it the compare of its operands, and after a
-     * logical operation EQ, NE, MI and PL the result against zero.
-     */
-    return emu_ir_emit(b, EMU_IR_GETCOND, (uint8_t)c, NOT, NOT, 0u, 0u);
 }
 
 /*
@@ -889,13 +750,6 @@ static uint16_t adder(T *t, uint16_t a, uint16_t m, bool sub, uint16_t cin,
 /* Leaving a block                                                     */
 /* ------------------------------------------------------------------ */
 
-static void exit_const(T *t, uint32_t target)
-{
-    retire(t);
-    (void)emu_ir_emit(t->b, EMU_IR_EXIT, 0u, NOT, NOT, target, 0u);
-    t->ends = true;
-}
-
 /*
  * An address for a MemA access -- LDRD, LDM, PUSH and the rest -- that
  * an inlined access cannot be allowed to perform if it is misaligned.
@@ -921,14 +775,6 @@ static uint16_t aligned_base(T *t, uint16_t base)
     return OP(b, EMU_IR_OR, base,
               ANDK(b, OP(b, EMU_IR_SUB, K(b, 0u), ANDK(b, base, 3u)),
                    0xF0000000u));
-}
-
-/* Leave if a 0/1 value is set; fall through otherwise. */
-static void exit_if(T *t, uint16_t c01, uint32_t target)
-{
-    retire(t);
-    (void)emu_ir_emit(t->b, EMU_IR_EXIT_IF, EMU_IR_C_NE, c01, K(t->b, 0u),
-                      target, 0u);
 }
 
 /*
@@ -1362,6 +1208,13 @@ static bool lower_mul(T *t, const I *d)
     }
 }
 
+/* REV, REV16, REVSH and CLZ hold their operand twice. A Cortex-M55 refuses
+ * sp and pc in the copy the others do not look at: the interpreter's. */
+static bool copy_refused(const T *t)
+{
+    return t->len == 4u && armv7m_sp_or_pc(t->insn & 15u) && armv7m_is_v81(t->c);
+}
+
 static bool lower_misc(T *t, const I *d)
 {
     B *const b = t->b;
@@ -1419,7 +1272,7 @@ static bool lower_misc(T *t, const I *d)
     case ARMV7M_OP_REVSH: {
         uint16_t v;
 
-        if (d->rm == R_PC) {
+        if (d->rm == R_PC || copy_refused(t)) {
             return false;
         }
         v = G(b, d->rm);
@@ -1440,7 +1293,7 @@ static bool lower_misc(T *t, const I *d)
         return true;
     }
     case ARMV7M_OP_CLZ:
-        if (d->rm >= 15u || !emu_ir_can_lower(EMU_IR_CLZ, 0u)) {
+        if (d->rm >= 15u || copy_refused(t) || !emu_ir_can_lower(EMU_IR_CLZ, 0u)) {
             return false;
         }
         wreg(t, d->rd, emu_ir_emit(b, EMU_IR_CLZ, 0u, G(b, d->rm), NOT, 0u, 0u));
@@ -2233,6 +2086,11 @@ static uint32_t lower_it(T *t, const I *it, uint32_t room, uint32_t *next_pc,
         if (!fetch(t->c, cur, &w0, &w1, &len)) {
             goto give_back;
         }
+#if EMU_GUEST_ARCH_ARMV81M
+        if (len == 4u && armv7m_is_v81(t->c) && armv81m_claims(w0, w1)) {
+            goto give_back;
+        }
+#endif
         decode(t->c, w0, w1, &d);
         m.pc = cur;
         m.len = len;
@@ -2356,7 +2214,6 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
         if (!fetch(c, cur, &w0, &w1, &len)) {
             break;
         }
-        decode(c, w0, w1, &d);
 
         memset(&t, 0, sizeof(t));
         t.b = b;
@@ -2368,6 +2225,27 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
         t.cond = NOT;
         t.cmask = NOT;
 
+#if EMU_GUEST_ARCH_ARMV81M
+        if (len == 4u && armv7m_is_v81(c) && armv81m_claims(w0, w1)) {
+            const uint32_t mark = b->count;
+            const uint32_t mark_temp = b->next_temp;
+
+            if (armv81m_ir_lower(&t)) {
+                g_stats.native++;
+            } else {
+                b->count = mark;
+                b->next_temp = mark_temp;
+                t.ends = false;
+                t.counted = false;
+                (void)emu_ir_emit(b, EMU_IR_HELPER_TRAP, 0u, K(b, t.insn),
+                                  K(b, t.pc), A7_HELPER_STEP81, 0u);
+                g_stats.helper++;
+                g_stats.helper_by_op[0]++;
+            }
+            goto lowered;
+        }
+#endif
+        decode(c, w0, w1, &d);
         if (d.op == ARMV7M_OP_IT) {
             bool ends = false;
             uint32_t next = cur;
@@ -2408,6 +2286,9 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
             }
         }
 
+#if EMU_GUEST_ARCH_ARMV81M
+lowered:
+#endif
         cur += len;
         count++;
         if (!t.counted) {

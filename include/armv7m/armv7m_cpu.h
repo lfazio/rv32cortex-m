@@ -432,7 +432,9 @@ typedef struct armv7m_cpu {
      * (armv7m_smc_hit), for the JIT's store helpers: the block making it
      * may hold the instructions it rewrote, so it stops after the store,
      * as for an imprecise bus error, and the next instruction is fetched
-     * again. Cleared by the helper before each store. Cold.
+     * again. And by a write of a register the context is made of (CPACR
+     * and FPCCR on ARMv8.1-M). Cleared by the helper before each store.
+     * Cold.
      */
     bool smc_stop;
     /*
@@ -656,6 +658,24 @@ static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
 #define ARMV7M_CTX_HANDLER 4u
 #define ARMV7M_CTX_PRIV 8u
 #define ARMV8M_CTX_LIMIT 16u
+/*
+ * ARMv8.1-M's, which say what a vector instruction may write and whether
+ * it runs at all:
+ *
+ *   LTP      LTPSIZE, 4 outside a tail-predicated loop: a LE under any
+ *            other faults, and every vector instruction asks lr
+ *   VPT      a VPT block is open, and each instruction advances it
+ *   FP       a floating-point instruction would find its unit on, its
+ *            context made and no save deferred: ExecuteFPCheck does
+ *            nothing. Without it such an instruction is the interpreter's
+ *
+ * A resumed instruction (EPSR.ECI) counts as an IT block: no block of
+ * translated code starts there.
+ */
+#define ARMV81M_CTX_LTP_SHIFT 5
+#define ARMV81M_CTX_LTP (7u << ARMV81M_CTX_LTP_SHIFT)
+#define ARMV81M_CTX_VPT 0x100u
+#define ARMV81M_CTX_FP 0x200u
 
 #if ARMV8M_ANY
 #define ARMV8M_CTX_LIMIT_OF(c)                                                 \
@@ -665,13 +685,20 @@ static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
 #define ARMV8M_CTX_LIMIT_OF(c) 0u
 #endif
 
+#if EMU_GUEST_ARCH_ARMV81M
+uint32_t armv81m_jit_ctx(const armv7m_cpu_t *c); /* armv81m.c */
+#define ARMV81M_CTX_OF(c) (armv7m_is_v81(c) ? armv81m_jit_ctx(c) : 0u)
+#else
+#define ARMV81M_CTX_OF(c) 0u
+#endif
+
 static inline uint64_t armv7m_jit_ctx(const armv7m_cpu_t *c)
 {
     return ((c->xpsr & ARMV7M_T) ? ARMV7M_CTX_T : 0u) |
            (armv7m_in_it(c->xpsr) ? ARMV7M_CTX_IT : 0u) |
            (armv7m_handler_mode(c) ? ARMV7M_CTX_HANDLER : 0u) |
            (armv7m_privileged(c) ? ARMV7M_CTX_PRIV : 0u) |
-           ARMV8M_CTX_LIMIT_OF(c);
+           ARMV8M_CTX_LIMIT_OF(c) | ARMV81M_CTX_OF(c);
 }
 
 /*

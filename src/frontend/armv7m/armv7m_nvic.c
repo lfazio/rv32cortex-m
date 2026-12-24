@@ -657,6 +657,7 @@ static bool word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
     case SCB_CPACR:
         /* CP10 and CP11 only; the rest of the field is RAZ/WI. */
         c->cpacr = v & 0x00F00000u;
+        c->smc_stop = armv7m_is_v81(c); /* ARMV81M_CTX_FP */
         return true;
     /*
      * A translated block records that its instructions could be fetched,
@@ -694,6 +695,7 @@ static bool word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
         /* Every bit the register defines: a handler clears LSPACT to
          * drop a deferred save (sys.c `fpccr-writable`). */
         c->fpccr = v & (armv7m_is_v8(c) ? 0xD000067Bu : 0xC000017Bu);
+        c->smc_stop = armv7m_is_v81(c); /* ARMV81M_CTX_FP */
         return true;
     case FP_FPCAR:
         c->fpcar = v & ~7u;
