@@ -2350,8 +2350,12 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux);
  * hands those over in the scratch register for nothing, and spending one
  * of four registers on a value that lives for one instruction is exactly
  * the wrong trade.
+ *
+ * `consts` says whether a constant is worth a register: it is where making
+ * one is two instructions (Thumb-2), and is not where it is an immediate
+ * of whatever reads it (x86-64).
  */
-uint32_t emu_ir_regalloc(const emu_ir_block_t *b, uint32_t nregs,
+uint32_t emu_ir_regalloc(const emu_ir_block_t *b, uint32_t nregs, bool consts,
                          uint8_t *assign);
 
 /* ------------------------------------------------------------------ */

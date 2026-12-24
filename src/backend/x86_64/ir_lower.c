@@ -125,6 +125,14 @@ static bool reads_a_in_t0(uint8_t op)
     }
 }
 
+/* Emits nothing that reads a temp or writes T0. */
+static bool leaves_t0(const emu_ir_insn_t *in)
+{
+    return in->dead || in->op == (uint8_t)EMU_IR_CONST ||
+           in->op == (uint8_t)EMU_IR_RETIRE ||
+           (in->op == (uint8_t)EMU_IR_SETPC && in->a == EMU_IR_NO_TEMP);
+}
+
 #define SCRATCH_ADDR ((uint16_t)(g_ntemps))
 #define SCRATCH_VAL ((uint16_t)(g_ntemps + 1u))
 /* Two more for MXCSR: the caller's, and the one this block runs under. */
@@ -236,6 +244,18 @@ static int phys(uint16_t n)
         return -1;
     }
     return (g_reg[n] == EMU_IR_NO_REG) ? -1 : x86_alloc_regs[g_reg[n]];
+}
+
+/*
+ * What a temp that is a constant is, or NULL. A constant has no home: it
+ * is an immediate wherever it is read, which is one instruction there and
+ * none where it was made.
+ */
+static EMU_PER_CORE const uint32_t *g_const[EMU_IR_MAX_TEMPS];
+
+static const uint32_t *known(uint16_t n)
+{
+    return (n < g_ntemps && n < EMU_IR_MAX_TEMPS) ? g_const[n] : NULL;
 }
 
 static void ld_slot(int reg, uint16_t n)
@@ -365,12 +385,181 @@ static void ld_operand(int reg, uint16_t n)
         x86_mov_imm32(reg, 0u);
         return;
     }
+    if (known(n) != NULL) {
+        x86_mov_imm32(reg, *known(n));
+        return;
+    }
     ld_slot(reg, n);
+}
+
+/*
+ * The register an operand is already in, or T0 with it loaded: for an
+ * instruction that only reads it. Only for an instruction's first operand
+ * -- a second might load T0 over the first.
+ */
+static int src_reg(uint16_t n)
+{
+    const int p = phys(n);
+
+    if (p >= 0 && !(g_t0_first && n == g_t0_avail)) {
+        g_t0_first = false;
+        return p;
+    }
+    ld_operand(T0, n);
+    return T0;
+}
+
+/*
+ * dst <op>= b, from wherever b is: an immediate, its register, its slot.
+ * `ext` is the operation's number in the immediate group. CMP sets the
+ * flags and leaves dst.
+ */
+static void alu_operand(uint8_t op, unsigned ext, int dst, uint16_t b)
+{
+    const int p = phys(b);
+
+    g_t0_first = false;
+    if (p >= 0) {
+        x86_alu_rr(op, dst, p);
+    } else if (b == EMU_IR_NO_TEMP) {
+        x86_alu_imm32(ext, dst, 0u);
+    } else if (known(b) != NULL) {
+        x86_alu_imm32(ext, dst, *known(b));
+    } else {
+        x86_alu_slot(op, dst, slot(b));
+    }
+}
+
+/* cmp a, b. */
+static void cmp_operands(uint16_t a, uint16_t b)
+{
+    alu_operand(X86_CMP, X86_X_CMP, src_reg(a), b);
 }
 
 /* ------------------------------------------------------------------ */
 /* Flags                                                               */
 /* ------------------------------------------------------------------ */
+
+/* Where SETO and LAHF leave each of the IR's four flags in eax. */
+static const uint8_t k_src_bit[4] = {
+    14u, /* Z <- ZF, AH's bit 6 */
+    15u, /* S <- SF, AH's bit 7 */
+    0u, /* V <- OF, from the SETO */
+    8u /* C <- CF, AH's bit 0 */
+};
+
+/*
+ * The same flags moved to the guest's places in one multiplication. Each
+ * bit of the snapshot has to go up by a distance of its own, and adding
+ * the snapshot to itself at each of those distances is a multiplication
+ * by a constant: the wanted bits land where they are wanted, the others
+ * beside them, and an AND keeps the four. It is right only where no two
+ * land in one place, since they would carry; that is worked out here, and
+ * false sends an odd layout to emit_setf's way.
+ *
+ * After a logical operation V and C are 0, Z and S go up by one distance
+ * where they are neighbours, and it is a shift.
+ *
+ * What it replaced took each flag out and put it back by itself: 26
+ * instructions, of the 66 that a MOVE of a long word was on the 68000.
+ */
+static bool emit_setf_gathered(const emu_ir_insn_t *in,
+                               const emu_ir_target_t *t)
+{
+    const bool sub = in->aux == (uint8_t)EMU_IR_FS_SUB;
+    const bool arith = sub || in->aux == (uint8_t)EMU_IR_FS_ADD;
+    uint32_t from = 0u;
+    uint32_t to = 0u;
+    uint32_t mul = 0u;
+    uint32_t defined = 0u;
+    uint32_t every = 0u;
+    uint32_t lands = 0u;
+    uint32_t carry = 0u;
+
+    for (unsigned f = 0; f < 4u; f++) {
+        const uint32_t bit = t->flag_bit[f];
+
+        every |= bit;
+        if ((in->live & (1u << f)) == 0u || bit == 0u) {
+            continue;
+        }
+        defined |= bit;
+        if (f == 3u && in->aux == (uint8_t)EMU_IR_FS_SHIFT) {
+            carry = bit; /* `b`'s */
+            continue;
+        }
+        if (f >= 2u && !arith) {
+            continue; /* 0, and the word below has it so */
+        }
+        if (bit < (1u << k_src_bit[f])) {
+            return false;
+        }
+        from |= 1u << k_src_bit[f];
+        to |= bit;
+        mul |= bit >> k_src_bit[f];
+    }
+    for (uint32_t s = from; s != 0u; s &= s - 1u) {
+        for (uint32_t m = mul; m != 0u; m &= m - 1u) {
+            const uint32_t at =
+                (uint32_t)__builtin_ctz(s) + (uint32_t)__builtin_ctz(m);
+
+            if (at < 32u && (lands & (1u << at)) != 0u) {
+                return false;
+            }
+            lands |= (at < 32u) ? (1u << at) : 0u;
+        }
+    }
+
+    if (from == 0u) {
+        x86_mov_imm32(T0, 0u);
+    } else {
+        if (sub) {
+            cmp_operands(in->a, in->b);
+        } else if (arith) {
+            ld_operand(T0, in->a);
+            alu_operand(X86_ADD, X86_X_ADD, T0, in->b);
+        } else {
+            const int r = src_reg(in->a);
+
+            x86_alu_rr(X86_TEST, r, r);
+        }
+        if ((from & 1u) != 0u) {
+            x86_seto_al(); /* first: it leaves the flags LAHF reads */
+        }
+        x86_lahf();
+        x86_alu_imm32(X86_X_AND, T0, from);
+        if (sub && t->flags_arm_carry && (from & (1u << k_src_bit[3])) != 0u) {
+            /* CF is a borrow; ARM's C is not */
+            x86_alu_imm32(X86_X_XOR, T0, 1u << k_src_bit[3]);
+        }
+        if ((mul & (mul - 1u)) == 0u) {
+            x86_shift_imm(T0, X86_SHL, (uint32_t)__builtin_ctz(mul));
+        } else {
+            x86_imul_imm32(T0, mul);
+        }
+        if (lands != to) {
+            x86_alu_imm32(X86_X_AND, T0, to);
+        }
+    }
+    if (carry != 0u) {
+        g_t0_first = false;
+        ld_operand(T1, in->b);
+        x86_and_imm8(T1, 1);
+        x86_shift_imm(T1, X86_SHL, (uint32_t)__builtin_ctz(carry));
+        x86_alu_rr(X86_OR, T0, T1);
+    }
+    /*
+     * A flag word that is the flags alone is written whole, as Thumb-2
+     * does; any other is read first, for what it has beside them.
+     */
+    if (!t->flags_alone || defined != every) {
+        x86_ld_cpu(T1, t->flags_offset);
+        x86_alu_imm32(X86_X_AND, T1, ~defined);
+        x86_alu_rr(X86_OR, T0, T1);
+    }
+    x86_st_cpu(T0, t->flags_offset);
+    return true;
+}
 
 /*
  * Materialise the guest's flag word from an x86 result.
@@ -390,6 +579,10 @@ static void emit_setf(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     const uint8_t live = in->live;
 
     if (live == 0u) {
+        return;
+    }
+
+    if (emit_setf_gathered(in, t)) {
         return;
     }
 
@@ -447,10 +640,8 @@ static void emit_setf(const emu_ir_insn_t *in, const emu_ir_target_t *t)
      * every guest flag is a shift and a mask away and nothing downstream
      * needs the real flags again.
      */
-    emu_jit_emit8(0x0F); /* seto %al             */
-    emu_jit_emit8(0x90);
-    emu_jit_emit8(0xC0);
-    emu_jit_emit8(0x9F); /* lahf                 */
+    x86_seto_al();
+    x86_lahf();
     x86_mov_rr(T1, T0); /* keep the snapshot    */
 
     /*
@@ -461,13 +652,6 @@ static void emit_setf(const emu_ir_insn_t *in, const emu_ir_target_t *t)
      * SF != OF and so disagrees on exactly the overflowing cases. The IR
      * interpreter computes `d & 0x80000000`, and it is the reference.
      */
-    static const uint8_t k_src_bit[4] = {
-        14u, /* Z <- ZF */
-        15u, /* S <- SF */
-        0u, /* V <- OF, from the seto above */
-        8u /* C <- CF */
-    };
-
     uint32_t clear = 0u;
     for (unsigned f = 0; f < 4u; f++) {
         if ((live & (1u << f)) != 0u) {
@@ -1154,10 +1338,14 @@ static int span_base(uint16_t n)
 /* Address of a memory operation: operand `a` plus the displacement. */
 static void emit_addr(const emu_ir_insn_t *in, int dst)
 {
+    if (known(in->a) != NULL) {
+        g_t0_first = false;
+        x86_mov_imm32(dst, *known(in->a) + in->imm);
+        return;
+    }
     ld_operand(dst, in->a);
     if (in->imm != 0u) {
-        x86_mov_imm32(X86_EDX, in->imm);
-        x86_alu_rr(X86_ADD, dst, X86_EDX);
+        x86_alu_imm32(X86_X_ADD, dst, in->imm);
     }
 }
 
@@ -1290,9 +1478,10 @@ static uint8_t *mem_stub(const void *fn, uint32_t spec)
  *     jmp [rcx + 16]
  *   miss: mov dword [rsi + 12], 1 ; the epilogue every block ends with
  *
- * -- written once a core. The table and the state are that core's: the
- * page is too. The epilogue is any block's, because every block pushes
- * the same registers (x86_prologue's uniform save set).
+ * -- written once a core, and entered with the pc in eax. The table and
+ * the state are that core's: the page is too. The epilogue is any block's,
+ * because every block pushes the same registers (x86_prologue's uniform
+ * save set).
  */
 #define IBTC_STUB_AT 2048u
 
@@ -3717,17 +3906,20 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         if (t->reg_is_zero != NULL && t->reg_is_zero(in->imm)) {
             break; /* writes discarded */
         }
-        ld_operand(T0, in->a);
-        x86_st_cpu(T0, t->reg_offset(in->imm));
+        if (known(in->a) != NULL) {
+            x86_st_cpu_imm32(t->reg_offset(in->imm), *known(in->a));
+            g_t0_holds = g_t0_avail; /* untouched */
+        } else {
+            const int r = src_reg(in->a);
+
+            x86_st_cpu(r, t->reg_offset(in->imm));
+            g_t0_holds = (r == T0) ? in->a : g_t0_avail;
+        }
         break;
 
-    case EMU_IR_CONST: {
-        const int rd = dst_reg(in->dst);
-
-        x86_mov_imm32(rd, in->imm);
-        st_slot(rd, in->dst);
+    case EMU_IR_CONST: /* where it is read */
+        g_t0_holds = g_t0_avail;
         break;
-    }
 
     case EMU_IR_MOV: {
         const int rd = dst_reg(in->dst);
@@ -3750,7 +3942,13 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             [EMU_IR_XOR - EMU_IR_ADD] = X86_XOR,
         };
         const uint8_t alu = k_alu[in->op - (uint8_t)EMU_IR_ADD];
-        const int pb = phys(in->b);
+        static const uint8_t k_x[] = {
+            [EMU_IR_ADD - EMU_IR_ADD] = X86_X_ADD,
+            [EMU_IR_SUB - EMU_IR_ADD] = X86_X_SUB,
+            [EMU_IR_AND - EMU_IR_ADD] = X86_X_AND,
+            [EMU_IR_OR - EMU_IR_ADD] = X86_X_OR,
+            [EMU_IR_XOR - EMU_IR_ADD] = X86_X_XOR,
+        };
         const int rd = dst_reg(in->dst);
 
         /*
@@ -3759,26 +3957,17 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
          * one mov rather than the three instructions it saves on the
          * three-address host.
          *
-         * `rd` cannot collide with `pb`: b is read here, so the
+         * `rd` cannot collide with b's register: b is read here, so the
          * allocator's strictly-before expiry cannot have handed its
          * register to this instruction's destination.
          */
         ld_operand(rd, in->a);
         /*
-         * The right operand is taken where it already is -- its register
-         * if it has one, otherwise straight out of its frame slot rather
-         * than loaded first. Either way one instruction instead of two.
-         * TEST is not in this table, so the direction-bit form the slot
-         * encoding relies on always applies.
+         * The right operand is taken where it already is: one instruction
+         * instead of two. TEST is not in this table, so the direction-bit
+         * form the slot encoding relies on always applies.
          */
-        if (pb >= 0) {
-            x86_alu_rr(alu, rd, pb);
-        } else if (in->b != EMU_IR_NO_TEMP) {
-            x86_alu_slot(alu, rd, slot(in->b));
-        } else {
-            ld_operand(T1, in->b);
-            x86_alu_rr(alu, rd, T1);
-        }
+        alu_operand(alu, k_x[in->op - (uint8_t)EMU_IR_ADD], rd, in->b);
         st_slot(rd, in->dst);
         break;
     }
@@ -3873,23 +4062,17 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         break;
     }
 
-    case EMU_IR_BSWAP16:
-        /* Swap bytes within each halfword: rotate each 16-bit half by 8. */
-        ld_operand(T0, in->a);
-        emu_jit_emit8(0x66);
-        emu_jit_emit8(0xC1);
-        emu_jit_emit8(0xC0);
-        emu_jit_emit8(0x08);
-        emu_jit_emit8(0x0F);
-        emu_jit_emit8(0xC8); /* bswap eax   */
-        emu_jit_emit8(0x66);
-        emu_jit_emit8(0xC1);
-        emu_jit_emit8(0xC0);
-        emu_jit_emit8(0x08);
-        emu_jit_emit8(0x0F);
-        emu_jit_emit8(0xC8);
-        st_slot(T0, in->dst);
+    case EMU_IR_BSWAP16: {
+        /* The bytes of each halfword: all four turned round, and then the
+         * halves put back. */
+        const int rd = dst_reg(in->dst);
+
+        ld_operand(rd, in->a);
+        x86_bswap(rd);
+        x86_shift_imm(rd, X86_ROR, 16u);
+        st_slot(rd, in->dst);
         break;
+    }
 
     case EMU_IR_HSWAP: {
         const int rd = dst_reg(in->dst);
@@ -4222,9 +4405,7 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         if (in->aux == (uint8_t)EMU_IR_C_ALWAYS) {
             x86_mov_imm32(T0, 1u);
         } else {
-            ld_operand(T0, in->a);
-            ld_operand(T1, in->b);
-            x86_alu_rr(X86_CMP, T0, T1);
+            cmp_operands(in->a, in->b);
             x86_setcc_eax(k_cc[in->aux]);
         }
         st_slot(T0, in->dst);
@@ -4302,12 +4483,9 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
          * consult, and one on a flag machine can use EMU_IR_GETCOND into
          * a temp first.
          */
-        ld_operand(T0, in->a);
-        ld_operand(T1, in->b);
-        x86_alu_rr(X86_CMP, T0, T1);
+        cmp_operands(in->a, in->b);
         uint8_t *const not_taken = x86_jcc32((uint8_t)(k_cc[in->aux] ^ 1u));
-        x86_mov_imm32(T0, in->imm);
-        x86_st_cpu(T0, t->pc_offset);
+        x86_st_cpu_imm32(t->pc_offset, in->imm);
         if (!loop_back(in->imm) && !chain_exit(in->imm)) {
             note_exit(x86_jmp32());
         }
@@ -4323,15 +4501,19 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         } else {
             x86_alu_imm32(0u, X86_CNT, in->imm); /* add */
         }
+        g_t0_holds = g_t0_avail;
         break;
 
     case EMU_IR_SETPC:
         if (in->a != EMU_IR_NO_TEMP) {
-            ld_operand(T0, in->a);
+            const int r = src_reg(in->a);
+
+            x86_st_cpu(r, t->pc_offset);
+            g_t0_holds = (r == T0) ? in->a : g_t0_avail;
         } else {
-            x86_mov_imm32(T0, in->imm);
+            x86_st_cpu_imm32(t->pc_offset, in->imm);
+            g_t0_holds = g_t0_avail;
         }
-        x86_st_cpu(T0, t->pc_offset);
         break;
 
     case EMU_IR_EXIT:
@@ -4343,11 +4525,11 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
          * The guest ran, retired instructions and printed nothing.
          */
         if (in->a != EMU_IR_NO_TEMP) {
-            ld_operand(T0, in->a);
+            ld_operand(T0, in->a); /* and stays there: ibtc_stub's pc */
+            x86_st_cpu(T0, t->pc_offset);
         } else {
-            x86_mov_imm32(T0, in->imm);
+            x86_st_cpu_imm32(t->pc_offset, in->imm);
         }
-        x86_st_cpu(T0, t->pc_offset);
         /*
          * A computed target cannot be matched against the block's start
          * at translation time, so only the constant form chains.
@@ -5045,7 +5227,18 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
      * inside whatever libc routine a helper reaches that uses an
      * aligned SSE store.
      */
-    (void)emu_ir_regalloc(b, X86_ALLOC_REGS, g_reg);
+    (void)emu_ir_regalloc(b, X86_ALLOC_REGS, false, g_reg);
+    for (uint32_t n = 0; n < g_ntemps && n < EMU_IR_MAX_TEMPS; n++) {
+        g_const[n] = NULL;
+    }
+    for (uint32_t i = 0; i < b->count; i++) {
+        const emu_ir_insn_t *const in = &b->insn[i];
+
+        if (!in->dead && in->op == (uint8_t)EMU_IR_CONST &&
+            in->dst < EMU_IR_MAX_TEMPS) {
+            g_const[in->dst] = &in->imm;
+        }
+    }
     g_nsaved = X86_ALLOC_REGS;
 
     /*
@@ -5218,7 +5411,7 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
         if (b->insn[i].dst != EMU_IR_NO_TEMP && b->insn[i].uses == 1u) {
             uint32_t j = i + 1u;
 
-            while (j < b->count && b->insn[j].dead) {
+            while (j < b->count && leaves_t0(&b->insn[j])) {
                 j++;
             }
             if (j < b->count && b->insn[j].a == b->insn[i].dst &&

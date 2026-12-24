@@ -6959,7 +6959,7 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
      * helper call, which AAPCS requires and nothing here would fault on
      * until something used LDRD or a double.
      */
-    (void)emu_ir_regalloc(b, T2_ALLOC_REGS, g_reg);
+    (void)emu_ir_regalloc(b, T2_ALLOC_REGS, true, g_reg);
     g_nsaved = T2_ALLOC_REGS;
     kcmp_scan(b);
 

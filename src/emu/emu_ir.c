@@ -2265,7 +2265,7 @@ static EMU_PER_CORE uint16_t g_last[EMU_IR_MAX_TEMPS];
 
 #define IR_NO_POS 0xFFFFu
 
-uint32_t emu_ir_regalloc(const emu_ir_block_t *b, uint32_t nregs,
+uint32_t emu_ir_regalloc(const emu_ir_block_t *b, uint32_t nregs, bool consts,
                          uint8_t *assign)
 {
     uint16_t inreg[EMU_IR_MAX_HOST_REGS];
@@ -2326,6 +2326,9 @@ uint32_t emu_ir_regalloc(const emu_ir_block_t *b, uint32_t nregs,
 
         if (d == IR_NO_POS || (uint32_t)g_last[tmp] <= d) {
             continue; /* never defined, or never read */
+        }
+        if (!consts && b->insn[d].op == (uint8_t)EMU_IR_CONST) {
+            continue; /* made again where it is read */
         }
 
         /*

@@ -270,6 +270,8 @@ void x86_shift_imm(int dst, unsigned ext, uint32_t amount);
  * setcc al; movzx eax, al -- a flag turned back into a 0 or 1 in eax.
  * The shortest way to do it that does not branch.
  */
+void x86_seto_al(void);
+void x86_lahf(void);
 void x86_setcc_eax(uint8_t cc);
 
 /* Sign- and zero-extend the low byte or halfword of a register. */

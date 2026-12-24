@@ -36,15 +36,34 @@ static void emit_rex(unsigned w, unsigned reg, unsigned rm)
     }
 }
 
-/* ModRM for [rbx + disp32].
- *
- * disp32 uniformly rather than the shorter disp8 form: a guest register
- * file fits in disp8, but pc and everything past it does not, and one
- * encoding for both is worth three bytes a reference. */
+/* ModRM for [rbx + disp]: a byte of it for the guest's registers, four past
+ * them. */
 static void modrm_cpu(int reg, uint32_t disp)
 {
-    emu_jit_emit8(
-        (uint8_t)(0x80u | (((unsigned)reg & 7u) << 3) | (X86_CPU & 7u)));
+    const uint8_t m = (uint8_t)((((unsigned)reg & 7u) << 3) | (X86_CPU & 7u));
+
+    if (disp < 128u) {
+        emu_jit_emit8((uint8_t)(0x40u | m));
+        emu_jit_emit8((uint8_t)disp);
+        return;
+    }
+    emu_jit_emit8((uint8_t)(0x80u | m));
+    emu_jit_emit32(disp);
+}
+
+/* [rsp + disp], a frame slot: rsp as a base needs the SIB byte. */
+static void modrm_rsp(int reg, uint32_t disp)
+{
+    const uint8_t m = (uint8_t)((((unsigned)reg & 7u) << 3) | 4u);
+
+    if (disp < 128u) {
+        emu_jit_emit8((uint8_t)(0x40u | m));
+        emu_jit_emit8(0x24);
+        emu_jit_emit8((uint8_t)disp);
+        return;
+    }
+    emu_jit_emit8((uint8_t)(0x80u | m));
+    emu_jit_emit8(0x24);
     emu_jit_emit32(disp);
 }
 
@@ -110,13 +129,11 @@ void x86_alu_slot(uint8_t op, int dst, uint32_t disp)
 {
     emit_rex(0u, (unsigned)dst, 0u);
     emu_jit_emit8((uint8_t)(op | 0x02u));
-    emu_jit_emit8((uint8_t)(0x84u | (((unsigned)dst & 7u) << 3)));
-    emu_jit_emit8(0x24); /* SIB: [rsp] */
-    emu_jit_emit32(disp);
+    modrm_rsp(dst, disp);
 }
 
 /*
- * mov reg, [rsp + disp32] and its inverse -- the temp frame.
+ * mov reg, [rsp + disp] and its inverse -- the temp frame.
  *
  * rsp as a base needs the SIB byte, and a register above r7 needs REX.B,
  * which is why these are here rather than open-coded at the call site:
@@ -129,18 +146,14 @@ void x86_ld_rsp(int reg, uint32_t disp)
 {
     emit_rex(0u, (unsigned)reg, 0u);
     emu_jit_emit8(0x8B);
-    emu_jit_emit8((uint8_t)(0x84u | (((unsigned)reg & 7u) << 3)));
-    emu_jit_emit8(0x24);
-    emu_jit_emit32(disp);
+    modrm_rsp(reg, disp);
 }
 
 void x86_st_rsp(int reg, uint32_t disp)
 {
     emit_rex(0u, (unsigned)reg, 0u);
     emu_jit_emit8(0x89);
-    emu_jit_emit8((uint8_t)(0x84u | (((unsigned)reg & 7u) << 3)));
-    emu_jit_emit8(0x24);
-    emu_jit_emit32(disp);
+    modrm_rsp(reg, disp);
 }
 
 void x86_alu_rr(uint8_t op, int dst, int src)
@@ -210,6 +223,19 @@ void x86_shift_imm(int dst, unsigned ext, uint32_t amount)
     emu_jit_emit8(0xC1);
     emu_jit_emit8((uint8_t)(0xC0u | (ext << 3) | ((unsigned)dst & 7u)));
     emu_jit_emit8((uint8_t)(amount & 31u));
+}
+
+/* seto al, and LAHF: ah = SF ZF 0 AF 0 PF 1 CF. */
+void x86_seto_al(void)
+{
+    emu_jit_emit8(0x0F);
+    emu_jit_emit8(0x90);
+    emu_jit_emit8(0xC0);
+}
+
+void x86_lahf(void)
+{
+    emu_jit_emit8(0x9F);
 }
 
 void x86_setcc_eax(uint8_t cc)
@@ -537,7 +563,7 @@ void x86_pmovmskb(int gpr, int xmm)
     sse_rr(0x66u, 0xD7u, (unsigned)gpr, (unsigned)xmm);
 }
 
-/* mov dword [rbx + disp32], imm32: C7 /0 id. */
+/* mov dword [rbx + disp], imm32: C7 /0 id. */
 void x86_st_cpu_imm32(uint32_t disp, uint32_t imm)
 {
     emu_jit_emit8(0xC7);
@@ -545,7 +571,7 @@ void x86_st_cpu_imm32(uint32_t disp, uint32_t imm)
     emu_jit_emit32(imm);
 }
 
-/* movzx r32, byte or word [rbx + disp32]: 0F B6 / 0F B7 /r. */
+/* movzx r32, byte or word [rbx + disp]: 0F B6 / 0F B7 /r. */
 void x86_movzx_cpu(int dst, uint32_t disp, bool word)
 {
     emit_rex(0u, (unsigned)dst, X86_CPU);
