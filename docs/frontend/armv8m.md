@@ -52,7 +52,7 @@ in it.
 
 The decoder and the interpreter, which read the encodings apart, are held
 equal over all 402,712,576 of them, for this core as for the M7
-(`test_undef_decode`; `ARMV7M_UNDEF_FULL=1`, or `K/N` for one part of N).
+(`test_decode_agrees_on_undefined`; `ARMV7M_UNDEF_FULL=1`, or `K/N` for one part of N).
 **That found five mistakes in the decoder which no board suite could**,
 since a board run is interpreted.
 

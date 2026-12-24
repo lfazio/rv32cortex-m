@@ -31,7 +31,7 @@ Three axes, independent of each other:
 | axis | what it decides | selected by |
 |---|---|---|
 | platform | where it runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6\|rp2350` |
-| frontend | what it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,M68K}` |
+| frontend | what it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,ARMV81M,M68K}` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`; `--jit` on the host runner |
 
 ```
@@ -47,8 +47,9 @@ include/g4mh/  src/frontend/g4mh/  Renesas RH850 G4MH: core, decoder,
 include/ppc/   src/frontend/ppc/   NXP e200z7: core, decoder, disassembler,
                                  interpreter, IR translator, EFPU2
 include/armv7m/ src/frontend/armv7m/  ARMv7E-M: core, decoder, interpreter,
-                                 IR translator, NVIC; and ARMv8-M, a
-                                 frontend of its own over them
+                                 IR translator, NVIC; and ARMv8-M and
+                                 ARMv8.1-M (MVE), each a frontend of its
+                                 own over them
 include/m68k/  src/frontend/m68k/  MC68000: core, decoder, disassembler,
                                  interpreter, IR translator; and st/,
                                  the Atari ST, a frontend of its own
@@ -111,7 +112,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv7m-mpu|armv8m-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
+./scripts/fuzz.sh SECS [ISA|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv7m-mpu|armv8m-mpu|armv81m-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -144,7 +145,8 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # replay notices; run it from a worktree
 tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7,
                                 # ARMv8-M's against an M33 (--board rp2350,
-                                # its SRAM alone);
+                                # its SRAM alone), ARMv8.1-M's against an
+                                # M55 (--board n6);
                                 # --answers FILE replays what it answered
                                 # (ctest armv7m-board-*), --pack makes one
 tests/m68k-check/sst.py BUILD/m68k-sst --jit  # the 68000 against 317,500
@@ -238,6 +240,17 @@ Each has cost more than one session, and every one recurred.
   says so now). Print how much was compared, and the status of the run itself: `fuzz.sh; tail` exits as
   `tail` does, over an AddressSanitizer report -- and six mutants were
   "not found (exit 127)", the shell's word for a fuzzer it never started.
+- **A comparison keyed by name keeps one line a name**: `run.py` read the
+  system suite into a dictionary, and 127 of the M55's 362 lines, rows of a
+  table under one name, had never been compared, nor the M33's; "tests 235"
+  beside "362 lines" said so. And a control that reads zero too was reading
+  the last run's output: delete it before the run.
+- **An even draw is not a fair one**: a row in 198 at random found 26 of 44
+  faults in the M55's translator, weighted to loads, stores and lr all but
+  one. One build with each fault behind an environment variable asks them
+  all in parallel -- and what survives may break a line nothing reaches.
+- **A harness must not be compiled into what it tests**: its copy loops had
+  become DLS and LE, whose meaning LTPSIZE changes.
 - **A harness narrower than the value passes against the bug.**
   `CHECK_EQ` casts to `uint32_t`; doubles compared their low halves.
   `CHECK_EQ64` exists. A checksum of rotate-and-XOR is linear: a uniform
@@ -574,6 +587,9 @@ Each has cost more than one session, and every one recurred.
   map (`callgrind-ab.sh` refuses a stopped guest). And a clock that has not
   started measures nothing: FENCE.I is 47% of a Linux boot by the wall, 10%
   by the kernel's.
+- **A short run is a run of the translator**: 39 vector loops at 4 rounds
+  read 88 host cycles an instruction, at 100 rounds 152, nine tenths of it
+  scalar floating point stepped by the interpreter (`VLOOPS_ROUNDS`).
 - **A benchmark that declares its own result invalid is evidence of
   nothing** (CoreMark under 10 s prints "Errors detected").
 - **The host's guest clock is the wall clock**; use `retired` for a
@@ -966,6 +982,11 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
 - **The disassembler is not a decoder.** `.short` cannot tell a gap from
   a correct decode; read a trace's pc deltas, and confirm a tool's
   "unsupported" was said, not omitted (CC-RH's listing parser).
+- **A decode table typed from a manual goes to the vendor's assembler
+  first**, and each bit that tells a row from another is asked wrong alone:
+  six of MVE's the M55 does not look at (`mvegen.py`, `near`). And a table
+  read through costs most for what is not in it: 15% of the N6's vector
+  loops, scalar FP against 198 rows (`MVE_KEY`).
 - **An oracle is code too, and has a reference table**: the EFPU model's
   square roots, `test_disasm`'s 71 words against binutils, `check.py`'s
   stale exception list.
@@ -1133,6 +1154,11 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   probe in the loop (`-DEMU_WFI_CHECK=ON`, `check-wfi-attach.sh`). And to act on a board mid-run,
   time it from the console as it arrives (`board-run.py` `BOARD_AT`) --
   its capture is printed only once the run is over.
+- **The part answers before the core does**: on the N6 an access to unset
+  external memory never ends, one to a Secure alias is a SecureFault, and
+  unwritten DTCM an ECC error; the harness maps its own ranges and nothing
+  else. And **an imprecise error's moment is no answer**: linked another way
+  the same test had it before the SVC and not after (`stk-bus-*`).
 - **Read a control register back after a barrier**: straight after
   the write, the F746 returned LSPACT's old value beside every other
   bit's new one, which read as "LSPACT cannot be cleared"
@@ -1363,6 +1389,11 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   out and one back every traced instruction -- made the interpreter
   0.6% slower; with the entry beside it, 5.3% faster
   (`EMU_IN_HOT_TEXT_LATE`).
+- **A function GCC inlined for one core it may call for the next**: ARMv7-M's
+  and ARMv8-M's `step` sat in the ITCM loop unasked, ARMv8.1-M's was in
+  flash, 229 host cycles an instruction against 163 forced in
+  (`STEP_INLINE`) -- and forced for all three, ARMv8-M's at -O3 was 536
+  bytes past ITCM. Look at `nm` for each core and each build type.
 - **A variable whose address a rare case takes is in memory for the common
   one**, and moving that case out can push a whole half of the interpreter
   into flash: ARMv8-M's retry off the hot path read 160 -> 179 cycles on the

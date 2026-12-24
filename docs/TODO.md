@@ -92,14 +92,7 @@ neither.
 ## armvX-m
 
 - [ ] **ARMv6-M in the ARMv7-M frontend**, which becomes armvX-m.
-- [ ] **ARMv8.1-M: the Cortex-M55**, after the Cortex-M33, which is in
-      ([frontend/armv8m.md](frontend/armv8m.md)): Helium (MVE), which the
-      IR's vector operations and their Helium lowering, built for RV32's V,
-      are there to receive; the low-overhead loops; the half precision its
-      FPU adds; and the N657's own map, as ARMv7-M has the F746's
-      (`emu_cpu_ops_t::guest_map`, [memory.md](memory.md#armv7-m)). The N6
-      answers for it as the F746 and the RP2350 do for theirs.
-- [ ] **The Security Extension (TrustZone) of ARMv8-M**, after Helium: the two
+- [ ] **The Security Extension (TrustZone) of ARMv8-M**, next: the two
       states and their banked registers, the SAU, the gates (SG, BXNS,
       BLXNS), the secure exception frames and TT's secure answers. The RP2350's
       Cortex-M33 has it, and its harness starts in the Secure state already

@@ -29,7 +29,9 @@ the same test programs run as guests and as native Nucleo-F746ZG
 firmware, and every difference is the emulator's. See
 [docs/frontend/armv7m.md](docs/frontend/armv7m.md). A Cortex-M33
 (ARMv8-M Mainline) runs from the same sources, held to an RP2350's in the
-same way: [docs/frontend/armv8m.md](docs/frontend/armv8m.md).
+same way: [docs/frontend/armv8m.md](docs/frontend/armv8m.md). So does a
+Cortex-M55 (ARMv8.1-M with Helium), held to an STM32N6's:
+[docs/frontend/armv81m.md](docs/frontend/armv81m.md).
 
 ---
 
@@ -67,7 +69,7 @@ Three axes, independent of each other:
 | axis | what it decides | selected by |
 |---|---|---|
 | platform | where it runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6\|rp2350` |
-| frontend | what it emulates | `EMU_GUEST_ARCH_RV32`, `EMU_GUEST_ARCH_G4MH`, `EMU_GUEST_ARCH_PPC`, `EMU_GUEST_ARCH_ARMV7M`, `EMU_GUEST_ARCH_ARMV8M`, `EMU_GUEST_ARCH_M68K` |
+| frontend | what it emulates | `EMU_GUEST_ARCH_RV32`, `EMU_GUEST_ARCH_G4MH`, `EMU_GUEST_ARCH_PPC`, `EMU_GUEST_ARCH_ARMV7M`, `EMU_GUEST_ARCH_ARMV8M`, `EMU_GUEST_ARCH_ARMV81M`, `EMU_GUEST_ARCH_M68K` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`, `--jit` on the host runner |
 
 ---
@@ -656,7 +658,8 @@ src/frontend/
   ppc/            core, decoder, disassembler, interpreter, translator,
                   the embedded FP unit, the MMU
   armv7m/         core, decoder, disassembler, interpreter, translator,
-                  exceptions, NVIC; and ARMv8-M's (armv8m_exc.c)
+                  exceptions, NVIC; and ARMv8-M's (armv8m_exc.c) and
+                  ARMv8.1-M's, with MVE (armv81m*.c)
   m68k/           core, decoder, disassembler, interpreter, translator,
                   MC68901
     st/           the Atari ST round it, a frontend of its own
@@ -717,7 +720,8 @@ built with the ARM toolchain rather than the RISC-V one and run on the
 | `stklim` | ARMv8-M's stack limits: twelve instructions that move sp, under none, one they meet and one they break |
 
 The same sources are built for a Cortex-M33 as `armv8m-*`, for
-`--frontend armv8m`.
+`--frontend armv8m`, and for a Cortex-M55 as `armv81m-*`, for `--frontend
+armv81m`, with `vloops` besides: RV32's vectorised loops, for Helium.
 
 Instruction-level conformance is not a guest: it is
 `tests/armv7m-diff/run.py`, which runs generated instructions, raw
@@ -754,6 +758,7 @@ VLE or Book E:
 | [docs/frontend/ppc.md](docs/frontend/ppc.md) | e200z7 scope, the decoder, FP unit, MMU and JIT, and how each is checked without an e200 |
 | [docs/frontend/armv7m.md](docs/frontend/armv7m.md) | ARMv7-M scope, the board-differential suites, the JIT |
 | [docs/frontend/armv8m.md](docs/frontend/armv8m.md) | ARMv8-M: what a Cortex-M33 does that a Cortex-M7 does not, and how it was asked |
+| [docs/frontend/armv81m.md](docs/frontend/armv81m.md) | ARMv8.1-M: the Cortex-M55 with Helium, what an STM32N6's answered, its JIT |
 | [docs/frontend/m68k.md](docs/frontend/m68k.md) | the 68000: scope, choices where the manuals are silent, what holds it |
 | [docs/frontend/atarist.md](docs/frontend/atarist.md) | the Atari ST: running it, its keys and disks, what it has, the games played |
 | [docs/backend/thumb2.md](docs/backend/thumb2.md) | the ARMv7E-M emitter, and what it measures on the board |

@@ -6820,3 +6820,75 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   compositor in that test alone; closing one, or typing, is input. Whether that was it cannot be said: the matrix had thrown the
   output away. Tests get SDL's dummy drivers now, and failures are printed
   into the log.
+
+## 2026-12-24: Helium, asked of an STM32N6
+
+- **The part answers before the core does.** Before a single instruction
+  could be compared, the N6 had to be kept from answering for itself. A read
+  of an external memory nobody has set up never ends, and a software reset
+  does not clear the bus it hangs; a stray access to a Secure alias is a
+  SecureFault and not the bus error the test was for; DTCM nobody has
+  written is an ECC error. The harness maps its own three ranges and leaves
+  the rest unmapped, and its Secure half turns the alias's fault back into
+  the one it stands for.
+- **A harness must not run on what it tests.** Its copy loops had been
+  compiled into DLS and LE, which mean something else while a case leaves
+  LTPSIZE set. It is built for a core without them.
+- **A control that reads zero as well proves nothing.** Two suites with no
+  difference were taken for agreement until a deliberately wrong answer was
+  put in, and that read zero too: the run had failed and the comparison was
+  with the outputs of the last one. Delete the outputs first.
+- **A table written from prose goes to an assembler before it goes to a
+  board.** 198 rows were typed in from the manual's encoding diagrams.
+  binutils refused or renamed a few of them, the sign bit of a lane's move
+  among them, in a second; the board would have said "undefined" and left the
+  reason to be found.
+- **One bit wrong is a question of its own.** Random words that fit a row ask
+  what the row does. Flipping each bit that tells the row from its neighbours
+  asks whether the core looks at it, and six of them it does not.
+- **A fault is put partway through.** A vector access that fails at its first
+  lane says nothing of how many lanes are done together. Off the end of memory
+  at each of its lanes in turn, it says two beats, and one where each beat has
+  addresses of its own.
+- **An even draw is not a fair one.** The translator's fuzzer picked evenly
+  among 198 rows and found 26 of 44 faults put in on purpose: the loads, the
+  stores and the writes to lr that a loop depends on are a few rows. Weighted,
+  it found all but one. **And one build asked all 44**, each fault switched on
+  by an environment variable, in parallel, where a build for each would
+  have taken an evening.
+- **A fault nothing finds may be in a line nothing reaches.** Three of the
+  last four were in checks the decoder had already made. The lines went.
+- **Which compiler is part of what a compiled test asks.** The same 39 loops:
+  GCC 15 vectorises about fifteen, clang nearly all and with tail predication.
+- **A comparison keyed by name keeps one line a name.** The system suite asks
+  tables in a loop, each row printed under one name, and `run.py` read them
+  into a dictionary: 127 of 362 lines had never been compared, on the M33
+  either, whose fixture was a passing test. What gave it away was two
+  counts printed side by side, "tests 235" and "362 lines". Print how many
+  were compared and how many there were.
+- **The time of an asynchronous error is not an answer.** One image had the
+  BusFault of a frame's store taken before the SVC whose frame it was, another
+  after. The first was written down as the core's rule, and the next change
+  to the test broke it by moving the code. It is documented as open.
+- **A barrier the elders did not need.** Straight after CCR.DIV_0_TRP was set,
+  a divide by zero did not trap on the M55. It does on the M7 and the M33,
+  where the test had been written without the barrier the manual asks for.
+- **The profile said the decoder.** 198 rows looked through once for each word
+  "and then remembered" is right about the instructions that are there, and
+  wrong about a cache of 64 and about scalar floating point, which matches
+  none and reads them all. It was 15% of the N6's time in the vector loops.
+  Five bits of the word choose the rows now.
+- **A short run is a run of the translator.** 39 loops at 4 rounds read 88
+  host cycles an instruction, at 100 rounds 152: the first is mostly blocks
+  being made, and the second showed what the vectors had hidden, that nine
+  tenths of the time goes to scalar floating point, stepped. And the report
+  had counted a vector operation done by a call as lowered.
+- **The compiler's silence is not a promise.** The run loop of the three
+  Cortex-M cores is one source, and `step` was in it, in ITCM, for the first
+  two because GCC chose to. For the third GCC chose otherwise, and nobody had
+  asked: 229 host cycles an instruction on the F746 where its elder has 150
+  is what asked. Forced in, 163. Forced in for all three, ARMv8-M's went 536
+  bytes past ITCM in a Release build, and in RelWithDebInfo, which is what is
+  measured, it fitted. And the macro first written round it, `EMU_ENABLE_JIT`, does not
+  exist: undefined is 0, and the rule would have held everywhere without a
+  word. Grep for a macro's definition before testing it.

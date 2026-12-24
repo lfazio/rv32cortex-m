@@ -31,6 +31,7 @@ both backends shared it.
 | `fuzz-rv32-jit` | the interpreter; Sail and Spike for what it might have wrong (`scripts/run-probe.py`) |
 | `fuzz-armv7m-jit` | the interpreter; the Nucleo-F746ZG for what it might have wrong (`tests/armv7m-diff/`) |
 | `fuzz-armv8m-jit` | the interpreter; an RP2350's Cortex-M33 for what it might have wrong (`run.py --board rp2350`) |
+| `fuzz-armv81m-jit` | the interpreter; an STM32N6's Cortex-M55 for what it might have wrong (`run.py --board n6`) |
 | `fuzz-g4mh-jit` | the interpreter and the manual, and nothing else: no RH850 is attached |
 | `fuzz-ppc-jit` | the interpreter and the manual, and nothing else: no e200 is attached |
 | `fuzz-m68k-jit` | the interpreter; SingleStepTests, an instruction at a time, for what it might have wrong (`tests/m68k-check/sst.py`); no 68000 is attached |
@@ -39,6 +40,7 @@ both backends shared it.
 | `fuzz-g4mh-mpu` | the MPU's check, the cause codes and the instructions' pages, written from the U2B and G4MH manuals; the manual and nothing else |
 | `fuzz-armv7m-mpu` | the architecture's MPU pseudocode, with the F746's answers where it leaves room (`tests/armv7m-diff/sys.c`) |
 | `fuzz-armv8m-mpu` | the same for PMSAv8 and for TT, from `MPUCheck()` and `TTResp()` |
+| `fuzz-armv81m-mpu` | the same, with sixteen regions, PXN, and a store's bus error imprecise, as the STM32N6 answered (`sys81.h`) |
 | `fuzz-ppc-tlb` | chapter 10 and the interrupt tables of the e200z7 manual; the manual and nothing else |
 | `fuzz-rv32-vm` | `rv32_ref.h`, the same walk as `fuzz-rv32-mmu`'s, with fetch; Sail and Spike, through a probe, for what it might have wrong |
 | `fuzz-elf` | an ELF32 loader written from the specification, sharing nothing with `emu_elf.c`, applied to a shadow of every buffer the bus has |
@@ -52,7 +54,7 @@ No GPL emulator is consulted, by any of them.
 
 ```sh
 scripts/fuzz.sh 600 armv7m   # build build/fuzz, seed it, fuzz ten minutes
-scripts/fuzz.sh 600 all      # the seventeen in turn, and G4MH on three PEs
+scripts/fuzz.sh 600 all      # each in turn, and G4MH on three PEs
 FUZZ_STATS=1 build/fuzz/tests/fuzz/fuzz-armv7m-jit crash-...   # replay one
 cd build/fuzz && ctest -L fuzz   # each target's smoke run and saved regressions
 ```
@@ -1164,6 +1166,29 @@ not at first, a limit taken as exclusive and TT's answer for an address in
 two regions: each wants the MPU on, code still allowed to run and one
 address in 32, which bytes drawn apart do not spell. A step draws the whole
 relation now, and a region is laid over another's end on purpose.
+
+**`fuzz-armv81m-mpu` is that again for a Cortex-M55** (`FUZZ_ARMV81M`):
+sixteen regions, RLAR's PXN, and stores whose bus error comes after them.
+What it found was in its own reference: a load refused after an imprecise
+store of the same instruction takes two exceptions, one inside the other,
+and the first one's frame is 32 bytes above the sp the second leaves.
+
+## Vector programs: ARMv8.1-M
+
+A random word is a vector instruction of the Cortex-M55 so seldom that
+`fuzz-armv81m-jit`, fuzz-armv7m-jit built for that core (`FUZZ_ARMV81M`),
+writes its own: a row of the decoder's table and random bits where the row
+leaves them, in programs that start in a loop's last turn, inside a VPT
+block, or with some beats already done.
+
+**Drawing the rows evenly was not enough.** 44 faults were put into the
+translator, all in one build, each switched on by an environment variable,
+so that one build asked them all, in parallel. The first version found 26:
+a plain load or store, a VCMP, or a write to lr inside a loop is a few rows
+of 198. Weighted towards those, it finds 40 of the 41 there are now -- the
+last needs an array at address 0. Three more had survived because nothing
+reaches them, the core refusing sp or the pc for such a base, and the lines
+they broke are gone.
 
 
 ## Translation: PowerPC

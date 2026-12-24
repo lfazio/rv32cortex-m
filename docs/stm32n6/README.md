@@ -3,7 +3,7 @@
 The third platform, and the first that is neither ARMv7E-M nor
 flash-based: a Cortex-M55 with no internal user flash, booted by its
 ROM as an FSBL in AXISRAM2. `EMU_PLATFORM=stm32n6`; the firmware rows
-`n6-rv32` and `n6-g4` are in the build matrix, FreeRTOS runs on it
+`n6-rv32`, `n6-g4` and `n6-armv81m` are in the build matrix, FreeRTOS runs on it
 ([os.md](../os.md#on-a-board)), and `scripts/n6-load.sh` starts the core
 through ST-LINK_gdbserver on access port 1, which the vendor's
 programmer CLI does not reach. The JIT's code buffer and dispatch path
@@ -75,9 +75,9 @@ kept because every part of it was carried out: the shared runner
   The boot ROM loads the image into AXISRAM2 at `0x34180400`, 511 KiB at
   most, which the firmware's code and its RAM share: the line is
   `EMU_N6_ROM_KIB` (passed to the linker script as `__emu_rom_k`), by
-  what the build holds -- 280 KiB for RV32, 352 with the vector unit, 260
-  without RV32, and 64 more with the network (44 with both, where ROM and
-  RAM together leave 10 KiB of the 511). **The JIT's 128 KB buffer
+  what the build holds -- 280 KiB for RV32, 352 with the vector unit or for
+  ARMv8.1-M, 260 for the others, and 64 more with the network (44 where it is
+  352, ROM and RAM together leaving 10 KiB of the 511). **The JIT's 128 KB buffer
   is not in that RAM** (2026-11-28): it is at the top of what was the
   guest's AXISRAM, just below the image (`.jitram`, `__emu_jit_k`), and
   the guest has 1,407 KiB where it had 1,535. With the buffer in
