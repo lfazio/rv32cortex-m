@@ -671,25 +671,33 @@ void emu_jit_invalidate_page(uint32_t vaddr, const emu_jit_ops_t *ops)
  * would be a new cost proportional to the old one; bumping a counter is
  * not.
  */
-#define JIT_NEG_SIZE 1024u /* power of two */
+/*
+ * A power of two, and not one to take RAM back from: on the F446, whose
+ * 32 KB buffer evicts, 512 entries made RV32 CoreMark 13% slower and 256
+ * 50% (2026-12-24) -- the counts below are what keeps cold and thrashing
+ * code out of the buffer, and a collision forgets one.
+ */
+#define JIT_NEG_SIZE 1024u
 
 /*
- * `context` is the 32-bit fold of the block key, not the key itself, and
- * that is a choice rather than an oversight: a false hit here costs one
- * pc being interpreted until the next flush -- never a wrong answer,
- * because the interpreter is always right -- while storing the whole key
- * costs a microcontroller 4 KiB of the guest's RAM. The block table is
- * the opposite case and compares all 64 bits.
+ * The context is sixteen bits of a hash of the block key, not the key,
+ * and that is a choice rather than an oversight: a false hit here costs
+ * one pc being interpreted until the next flush -- never a wrong answer,
+ * because the interpreter is always right -- while storing the 32-bit
+ * fold cost a microcontroller 4 KiB of the guest's RAM, and the whole key
+ * would cost 8. The block table is the opposite case and compares all 64
+ * bits.
  */
 /*
  * **Two answers in one table**, because on a microcontroller every entry
  * is the guest's RAM: whether this pc declined, and how often it has
  * missed the block table while not yet hot (emu_jit_set_hot_threshold).
- * `tag` is the epoch in its top 24 bits and that count in the low 8,
- * with JIT_SEEN_DECLINED meaning the translator refused it.
+ * `tag` is the context's hash in its top half, the epoch in the next
+ * byte and that count in the last, with JIT_SEEN_DECLINED meaning the
+ * translator refused it.
  */
 #define JIT_SEEN_DECLINED 0xFFu
-#define JIT_SEEN_EPOCH_MAX 0x00FFFFFFu
+#define JIT_SEEN_EPOCH_MAX 0xFFu
 /*
  * And a third: how often compaction has evicted this pc's block, as
  * JIT_SEEN_EVICTED | count, until the count reaches the thrash limit and
@@ -703,7 +711,6 @@ void emu_jit_invalidate_page(uint32_t vaddr, const emu_jit_ops_t *ops)
 
 static EMU_PER_CORE struct {
     uint32_t pc;
-    uint32_t context;
     uint32_t tag;
 } g_neg[JIT_NEG_SIZE];
 
@@ -787,27 +794,31 @@ static uint32_t neg_slot(uint32_t pc, uint32_t context)
     return (h >> 16) & (JIT_NEG_SIZE - 1u);
 }
 
+/* A tag of this epoch and context, its count 0. High bits of a product,
+ * for neg_slot's reason: contexts differ in a few bits anywhere. */
+static uint32_t seen_tag(uint32_t context)
+{
+    return ((context * 2654435761u) & 0xFFFF0000u) | (g_neg_epoch << 8);
+}
+
 /* This epoch's answer for (pc, context): 0 if none, else the count or
  * JIT_SEEN_DECLINED. */
 static uint32_t seen_get(uint32_t s, uint32_t pc, uint32_t context)
 {
-    const uint32_t tag = g_neg[s].tag;
+    const uint32_t count = g_neg[s].tag ^ seen_tag(context);
 
-    if ((tag >> 8) != g_neg_epoch || g_neg[s].pc != pc ||
-        g_neg[s].context != context) {
-        return 0u;
-    }
-    return tag & 0xFFu;
+    return (count <= 0xFFu && g_neg[s].pc == pc) ? count : 0u;
 }
 
 static void seen_set(uint32_t s, uint32_t pc, uint32_t context, uint32_t v)
 {
-    if (g_neg[s].pc != pc || g_neg[s].context != context) {
+    const uint32_t tag = seen_tag(context) | v;
+
+    if (g_neg[s].pc != pc || ((g_neg[s].tag ^ tag) >> 16) != 0u) {
         g_neg_run[s] = 0u; /* another pc's stretch */
     }
     g_neg[s].pc = pc;
-    g_neg[s].context = context;
-    g_neg[s].tag = (g_neg_epoch << 8) | v;
+    g_neg[s].tag = tag;
 }
 
 /* This epoch's entry for the pc: JIT_SEEN_DECLINED and JIT_SEEN_THRASH
@@ -892,9 +903,8 @@ static void neg_invalidate(void)
     g_neg_epoch++;
     if (g_neg_epoch > JIT_SEEN_EPOCH_MAX) {
         /*
-         * Wrapped, so stale entries would read as current. 2^24 flushes
-         * is about 130 Linux boots in one process -- reachable, and cheap
-         * enough to handle rather than document as a limit.
+         * Wrapped, so stale entries would read as current. Once in 255
+         * flushes: a Linux boot's 129,000 clear 9 KB 507 times.
          */
         memset(g_neg, 0, sizeof(g_neg));
         memset(g_neg_run, 0, sizeof(g_neg_run));

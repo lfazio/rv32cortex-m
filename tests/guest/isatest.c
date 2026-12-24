@@ -708,6 +708,93 @@ static void test_timer_interrupt(void)
     check("timer-cause", g_last_cause, 0x80000007u);
 }
 
+/*
+ * How late an interrupt raised inside a loop is taken.
+ *
+ * The architecture gives no bound, but the JIT's design does: a chain of
+ * translated blocks looks at the interrupt flag every 128 instructions
+ * (EMU_JIT_LOOP_CAP) and goes on past that only while it is clear
+ * (emu_jit_cap_state). So the loop below raises its own software
+ * interrupt at turn n, and the handler, which is the instruction after
+ * the loop, sees how many turns came after. Without the flag's test that
+ * is up to 512 instructions, and nothing else here would notice.
+ *
+ * Twice, for the two places translated code makes the test: a block that
+ * loops on itself, and one that comes round through a computed jump. Over
+ * several n, because where the count stands at turn n is chance.
+ */
+#define LATE_STEP 5u /* instructions a turn, both loops */
+
+static uint32_t irq_turns_late(uint32_t n, bool computed)
+{
+    uint32_t turns;
+
+    if (!computed) {
+        __asm__ volatile(
+            "   la    t0, 2f\n"
+            "   csrw  mtvec, t0\n"
+            "   li    %0, 0\n"
+            "   .balign 4\n"
+            "1: addi  %0, %0, 1\n"
+            "   sltu  t1, %0, %1\n"
+            "   xori  t1, t1, 1\n"
+            "   sw    t1, 0(%2)\n"
+            "   j     1b\n"
+            "   .balign 4\n"
+            "2: sw    zero, 0(%2)\n"
+            : "=&r"(turns)
+            : "r"(n), "r"(CLINT_BASE)
+            : "t0", "t1", "memory");
+    } else {
+        __asm__ volatile(
+            "   la    t0, 2f\n"
+            "   csrw  mtvec, t0\n"
+            "   la    t0, 1f\n"
+            "   li    %0, 0\n"
+            "   .balign 4\n"
+            "1: addi  %0, %0, 1\n"
+            "   sltu  t1, %0, %1\n"
+            "   xori  t1, t1, 1\n"
+            "   sw    t1, 0(%2)\n"
+            "   jr    t0\n"
+            "   .balign 4\n"
+            "2: sw    zero, 0(%2)\n"
+            : "=&r"(turns)
+            : "r"(n), "r"(CLINT_BASE)
+            : "t0", "t1", "memory");
+    }
+    return turns - n;
+}
+
+static void test_interrupt_latency(void)
+{
+    for (uint32_t c = 0u; c < 2u; c++) {
+        uint32_t worst = 0u;
+
+        for (uint32_t n = 200u; n < 600u; n += 37u) {
+            csr_write("mie", 1u << 3); /* MSIE */
+            csr_set("mstatus", 1u << 3); /* MIE */
+            const uint32_t late = irq_turns_late(n, c != 0u);
+
+            csr_write("mie", 0u);
+            csr_write("mstatus", 0u);
+            if (csr_read("mcause") != 0x80000003u) {
+                worst = 0xFFFFFFFFu;
+            }
+            worst = (late > worst) ? late : worst;
+        }
+        /* A cap's worth, and the block that reaches it. */
+        check(c ? "irq-latency-computed" : "irq-latency-loop",
+              worst <= 128u / LATE_STEP + 2u, 1u);
+        if (worst > 128u / LATE_STEP + 2u) {
+            puts_("  turns late ");
+            puthex(worst);
+            putc_('\n');
+        }
+    }
+    install_trap_handler();
+}
+
 /* ------------------------------------------------------------------ */
 /* Cache block operations (Zicbom / Zicboz)                            */
 /* ------------------------------------------------------------------ */
@@ -5632,6 +5719,7 @@ int main(void)
     test_mega_sfence();
     test_fetch_table();
     test_timer_interrupt();
+    test_interrupt_latency();
     test_stack_depth(); /* last: everything above has run on the stack */
 
     puts_("checks   ");

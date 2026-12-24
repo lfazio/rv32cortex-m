@@ -203,6 +203,29 @@ static void test_flush_reopens_a_declined_pc(void)
 }
 
 /*
+ * ...and still after as many flushes as an epoch has numbers. The epoch
+ * is a byte, 0 never current: 255 flushes on, the number is the one the
+ * refusal was written with, and only the table cleared at the wrap says
+ * that it is another epoch.
+ */
+static void test_epoch_wrap_reopens_a_declined_pc(void)
+{
+    static const uint32_t k_flushes[] = {254u, 255u, 256u, 510u};
+
+    for (uint32_t i = 0; i < sizeof(k_flushes) / sizeof(k_flushes[0]); i++) {
+        emu_jit_flush();
+        g_translate_calls = 0u;
+        (void)run_budget(64u);
+        CHECK_EQ(g_translate_calls, 1u);
+        for (uint32_t n = 0; n < k_flushes[i]; n++) {
+            emu_jit_flush();
+        }
+        (void)run_budget(64u);
+        CHECK_EQ(g_translate_calls, 2u);
+    }
+}
+
+/*
  * Translate only what is hot -- once the buffer has had to compact.
  * Before that, a threshold of 5 still translates on the first miss: a
  * buffer that holds its working set never compacts, and the wait was a
@@ -511,6 +534,87 @@ static void test_block_charged_its_helpers(void)
 
     emu_jit_set_hot_threshold(1u); /* this file's: see test_jit */
     g_bind_spent = false;
+}
+
+/*
+ * How far a chain may carry on past the loop cap (emu_jit_cap_state), as
+ * a block sees it: the outer cap, what is left of the call's budget or
+ * the frontend's next timer, the nearest -- and nowhere at all in a small
+ * buffer, or where a count hook fires a timer and cannot say when. The
+ * block copies the limit out and retires the whole budget, so each run is
+ * one entry and one limit.
+ */
+static uint32_t g_cap_seen;
+static uint32_t g_horizon;
+
+static uint32_t stub_horizon(emu_cpu_t *cpu)
+{
+    (void)cpu;
+    return g_horizon;
+}
+
+static uint32_t stub_translate_cap(emu_cpu_t *cpu, uint32_t pc)
+{
+    (void)cpu;
+    (void)pc;
+    emu_jit_emit8(0x48u); /* mov rax, &limit */
+    emu_jit_emit8(0xB8u);
+    emu_jit_emit64((uint64_t)(uintptr_t)&emu_jit_cap_state.limit);
+    emu_jit_emit8(0x8Bu); /* mov ecx, [rax] */
+    emu_jit_emit8(0x08u);
+    emu_jit_emit8(0x48u); /* mov rax, &g_cap_seen */
+    emu_jit_emit8(0xB8u);
+    emu_jit_emit64((uint64_t)(uintptr_t)&g_cap_seen);
+    emu_jit_emit8(0x89u); /* mov [rax], ecx */
+    emu_jit_emit8(0x08u);
+    emu_jit_emit8(0xB8u); /* mov eax, imm32 */
+    emu_jit_emit32(g_ret);
+    emu_jit_emit8(0xC3u);
+    return 1u;
+}
+
+static void test_cap_limit(void)
+{
+    static const struct {
+        uint32_t budget;
+        uint32_t horizon; /* ~0: the frontend has none to give */
+        bool events;      /* its count hook fires a timer */
+        bool small;       /* a buffer below emu_jit_cap_min */
+        uint32_t want;
+    } k_case[] = {
+        {4096u, UINT32_MAX, false, false, EMU_JIT_CAP_OUTER},
+        {EMU_JIT_CAP_OUTER + 1u, UINT32_MAX, false, false, EMU_JIT_CAP_OUTER},
+        {EMU_JIT_CAP_OUTER - 1u, UINT32_MAX, false, false, EMU_JIT_CAP_OUTER - 1u},
+        {130u, UINT32_MAX, false, false, 130u},
+        {4096u, 200u, true, false, 200u},
+        {150u, 200u, true, false, 150u},
+        {4096u, 9000u, true, false, EMU_JIT_CAP_OUTER},
+        {4096u, UINT32_MAX, true, false, 0u},
+        {4096u, UINT32_MAX, false, true, 0u},
+    };
+    const uint32_t min = emu_jit_cap_min;
+
+    for (uint32_t i = 0; i < sizeof(k_case) / sizeof(k_case[0]); i++) {
+        const emu_jit_ops_t ops = {
+            .name = "stub-cap",
+            .bind = stub_bind_ctx,
+            .translate = stub_translate_cap,
+            .interp = &k_stub_interp,
+            .count_events = k_case[i].events,
+            .count_horizon = (k_case[i].horizon != UINT32_MAX) ? stub_horizon : NULL,
+            .relocatable = false,
+        };
+
+        emu_jit_flush();
+        emu_jit_cap_min = k_case[i].small ? UINT32_MAX : 0u;
+        g_horizon = k_case[i].horizon;
+        g_ret = k_case[i].budget;
+        g_cap_seen = 0xDEADu;
+        CHECK_EQ(run_ctx(k_case[i].budget, &ops), k_case[i].budget);
+        CHECK_EQ(g_cap_seen, k_case[i].want);
+    }
+    emu_jit_cap_min = min;
+    emu_jit_flush();
 }
 
 #if defined(EMU_JIT_DIFF)
@@ -1698,12 +1802,14 @@ void test_jit(void)
     test_declined_pc_is_not_retried();
     test_hot_threshold_waits_for_compaction();
     test_flush_reopens_a_declined_pc();
+    test_epoch_wrap_reopens_a_declined_pc();
     test_generation_change_reopens_a_declined_pc();
     test_cache_is_per_pc();
     test_declines_are_per_context();
 #if defined(EMU_HOST_JIT_X86_64)
     test_blocks_are_per_context();
     test_block_charged_its_helpers();
+    test_cap_limit();
 #if defined(EMU_JIT_DIFF)
     test_diff_compares_retired();
 #endif
