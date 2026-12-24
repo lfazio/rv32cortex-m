@@ -89,7 +89,7 @@ typedef struct {
     uint64_t frames;
 
     uint32_t rgb[16];
-    uint32_t spread[256]; /* a byte's bits, a nibble each            */
+    uint64_t spread[256]; /* a byte's bits, a byte each, in memory's order */
 } st_video_t;
 
 /* A 6850, and what is on the other end of its two wires. */

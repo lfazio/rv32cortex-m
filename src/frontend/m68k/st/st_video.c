@@ -112,11 +112,12 @@ static void draw(st_t *s, uint32_t row)
         const uint32_t wide = (d->mode == 0u) ? 2u : 1u;
         const uint32_t pixels = PICTURE_WIDTH / wide;
         uint8_t line[PICTURE_WIDTH + 16u];
+        const uint8_t *const from = line + d->hscroll;
 
         /* one group of words more than a line has, for the scroll */
         for (uint32_t x = 0u; x < pixels + 16u; x += 16u) {
-            uint32_t hi = 0u;
-            uint32_t lo = 0u;
+            uint64_t hi = 0u;
+            uint64_t lo = 0u;
 
             for (uint32_t p = 0u; p < planes; p++, at += 2u) {
                 const uint32_t w = st_ram16(s, at & 0x3FFFFEu);
@@ -124,19 +125,24 @@ static void draw(st_t *s, uint32_t row)
                 hi |= d->spread[w >> 8] << p;
                 lo |= d->spread[w & 0xFFu] << p;
             }
-            for (uint32_t i = 0u; i < 8u; i++) {
-                line[x + i] = (uint8_t)((hi >> (28u - 4u * i)) & 15u);
-                line[x + 8u + i] = (uint8_t)((lo >> (28u - 4u * i)) & 15u);
-            }
+            memcpy(&line[x], &hi, 8u);
+            memcpy(&line[x + 8u], &lo, 8u);
         }
-        for (uint32_t x = 0u; x < pixels; x++) {
-            const uint32_t rgb = d->rgb[line[x + d->hscroll]];
+        if (wide == 2u) {
+            uint64_t two[16]; /* a colour twice, in one store */
 
-            for (uint32_t i = 0u; i < wide; i++) {
-                *to++ = rgb;
+            for (uint32_t i = 0u; i < 16u; i++) {
+                two[i] = (uint64_t)d->rgb[i] << 32 | d->rgb[i];
+            }
+            for (uint32_t x = 0u; x < pixels; x++) {
+                memcpy(to + 2u * x, &two[from[x]], 8u);
+            }
+        } else {
+            for (uint32_t x = 0u; x < pixels; x++) {
+                to[x] = d->rgb[from[x]];
             }
         }
-        memcpy(to, to - PICTURE_WIDTH, PICTURE_WIDTH * 4u);
+        memcpy(to + PICTURE_WIDTH, to, PICTURE_WIDTH * 4u);
     }
 }
 
@@ -346,12 +352,12 @@ void st_video_init(st_t *s)
 
     memset(d, 0, sizeof(*d));
     for (uint32_t b = 0u; b < 256u; b++) {
-        uint32_t v = 0u;
+        uint8_t bit[8]; /* the left one first; a plane's shift stays inside */
 
         for (uint32_t i = 0u; i < 8u; i++) {
-            v |= ((b >> i) & 1u) << (4u * i);
+            bit[i] = (uint8_t)((b >> (7u - i)) & 1u);
         }
-        d->spread[b] = v;
+        memcpy(&d->spread[b], bit, 8u);
     }
     for (uint32_t i = 0u; i < 16u; i++) {
         set_colour(s, i, 0u);
