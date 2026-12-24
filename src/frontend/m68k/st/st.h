@@ -256,6 +256,7 @@ typedef struct {
     bool mono;
 
     uint64_t at[ST_EV_COUNT];
+    bool others_known; /* st_events' soonest but the video's is still it */
     bool leave; /* a frame is over: back to the platform */
 
     /* The wall's clock, from set_time, in microseconds. */

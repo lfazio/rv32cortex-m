@@ -657,6 +657,26 @@ void mc68901_set_tbi(mc68901_t *m, bool high)
         m->tbi = high;
         return;
     }
+    if (m->t[TB].mode == 8u) {
+        /*
+         * A line of the picture, counted: twice a line, all day. No time is
+         * asked for: the timers that have one are made up where a register
+         * is touched or an interrupt is due, and give the same then. What
+         * may move is a level, at a count's end or by input 3's edge.
+         */
+        const uint8_t was = detectors(m);
+        const uint16_t pending = m->ipr;
+
+        m->tbi = high;
+        edges(m, was, true);
+        if (m->ipr != pending) {
+            settle(m);
+            if (m->moved != NULL) {
+                m->moved(m->ctx);
+            }
+        }
+        return;
+    }
     set_timer_input(m, TB, &m->tbi, high);
 }
 

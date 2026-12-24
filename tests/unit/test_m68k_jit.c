@@ -44,6 +44,7 @@
 #define DEV_REGS 0x100u
 #define DEV_LINE 0x80u /* a write here raises a level */
 #define DEV_SOON 0x90u /* ... or brings the deadline this much nearer */
+#define DEV_ZERO 0x98u /* a read here is 0, until the first of RAM is not */
 #define DEV_COPY 0xA0u /* ... or writes itself into RAM, at COPY_AT */
 #define DEV_MAP 0xB0u /* ... or puts other memory at address 0 */
 #define COPY_AT (RAM + 0x1802u)
@@ -107,6 +108,9 @@ static emu_fault_t dev_read(void *ctx, uint32_t off, uint32_t size,
     const emu_fault_t f = dev(s, off, size, 0u);
 
     *out = s->hash & (0xFFFFFFFFu >> (32u - 8u * size));
+    if (off == DEV_ZERO) {
+        *out = s->ram[0];
+    }
     return f;
 }
 
@@ -1298,6 +1302,87 @@ static void test_every_deadline(void)
 }
 
 /*
+ * A loop that waits is made at once as far as the deadline (wait_turns),
+ * and where that leaves the machine is where the interpreter's turns do:
+ * at every deadline from the first instruction's, and then at some far
+ * enough for hundreds of turns, until the word it waits for changes. And
+ * the ones that do more than wait -- a device asked, whose every answer
+ * and the time it was given are in the hash; a register moved on; a flag
+ * read that the turn before left -- are made turn by turn.
+ */
+static void test_waiting(void)
+{
+    static const struct {
+        const char *what;
+        uint16_t w[8];
+        uint32_t n;
+        bool at_once;
+    } k[] = {
+        {"tstw %a0@, beq", {0x4A50u, 0x67FCu}, 2u, true},
+        {"cmpl abs, beq", {0xB0B9u, RAM >> 16, RAM & 0xFFFFu, 0x67F8u}, 4u, true},
+        {"btst #3,%a0@, beq", {0x0810u, 3u, 0x67FAu}, 3u, true},
+        {"movel %a0@,%d1, beq", {0x2210u, 0x67FCu}, 2u, true},
+        {"two words", {0x4A50u, 0x6606u, 0x4A68u, 2u, 0x67F6u}, 5u, true},
+        {"bra .", {0x60FEu}, 1u, true},
+        {"tstw %a0@, bne out, bra", {0x4A50u, 0x6602u, 0x60FAu}, 3u, true},
+        {"tstb a device, beq", {0x4A11u, 0x67FCu}, 2u, false},
+        {"one of the two a device", {0x4A50u, 0x6604u, 0x4A11u, 0x67F8u}, 4u, false},
+        {"bclr %d3, its time in a register", {0x2410u, 0x0782u, 0x67FAu}, 3u, false},
+        {"tstw %a0@+, beq", {0x4A58u, 0x67FCu}, 2u, false},
+        {"addql, tstw, beq", {0x5282u, 0x4A50u, 0x67FAu}, 3u, false},
+        {"bmi out, tstw, beq", {0x6B04u, 0x4A50u, 0x67FAu}, 3u, false},
+        {"movew %d1,%a0@(8), tstw", {0x3141u, 8u, 0x4A50u, 0x67F8u}, 4u, false},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        for (uint32_t round = 0u; round < 2u; round++) {
+            const uint64_t before = m68k_ir_get_stats()->waited;
+            uint64_t d = 0u;
+
+            machines(); /* the rounding is in the translated code */
+            rom_code(CODE, k[i].w, k[i].n);
+            start(CODE);
+            for (uint32_t s = 0u; s < 2u; s++) {
+                side_t *const m = (s == 0u) ? &g_i : &g_j;
+
+                m->cpu.timed = true;
+                m->cpu.bus_round = 3u * round;
+                m->cpu.r[0] = 0u;
+                m->cpu.r[1] = 0x00010000u;
+                m->cpu.r[3] = 21u; /* two periods more than under 16 */
+                m->cpu.r[8] = RAM;
+                m->cpu.r[9] = DEV + DEV_ZERO;
+                m->hash = 0u;
+                memset(m->ram, 0, 0x4000u);
+            }
+            for (uint32_t step = 0u; step < 400u; step++) {
+                uint32_t did;
+
+                d += (step < 300u) ? 1u : 1u + 37u * (step - 300u);
+                if (step == 390u) { /* what it waited for */
+                    g_i.ram[1] = g_j.ram[1] = 8u;
+                    g_i.ram[0] = g_j.ram[0] = 8u;
+                }
+                g_i.cpu.deadline = g_j.cpu.deadline = d;
+                (void)m68k_run_until(&g_i.cpu, 100000u, &did);
+                (void)m68k_backend_jit.run((emu_cpu_t *)(void *)&g_j.cpu,
+                                           100000u, &did);
+                CHECK(same());
+                if (!same()) {
+                    show(k[i].what, (uint32_t)d);
+                    return;
+                }
+            }
+            if ((m68k_ir_get_stats()->waited != before) != k[i].at_once) {
+                printf("  %s: %u instructions at once\n", k[i].what,
+                       (unsigned)(m68k_ir_get_stats()->waited - before));
+            }
+            CHECK((m68k_ir_get_stats()->waited != before) == k[i].at_once);
+        }
+    }
+}
+
+/*
  * What a block allows for an instruction whose time its data decides is
  * the most it can take: given data that takes it, every deadline from the
  * first to past the end is kept by the three instructions after it.
@@ -1490,6 +1575,7 @@ void test_m68k_jit(void)
     test_page_before_code();
     test_movem_partly();
     test_every_deadline();
+    test_waiting();
     test_longest();
     test_deadline_moved();
     test_trace();

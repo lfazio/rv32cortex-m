@@ -1078,6 +1078,93 @@ static void test_keyboard_interrupt(void)
     CHECK_EQ(rb(KBD_DATA), 0x39u);
 }
 
+/*
+ * The processor is stopped at the times that matter and no others
+ * (st_events), so each has to be one of them. A machine asked at every
+ * cycle what has happened is the reference: the MFP's interrupts, each
+ * with its cycle and its vector, are the same from one asked only at its
+ * deadlines. Timer B counting lines by either end and measuring a pulse,
+ * with input 3's own edge and without, in frames that are drawn and that
+ * are not, with level 2 let in and masked; timer A on its own clock beside
+ * it, and a key pressed that the machine finds at a frame's start.
+ */
+#define SEEN_MAX 4096u
+typedef struct {
+    uint32_t n;
+    uint32_t at[SEEN_MAX];
+    uint8_t vector[SEEN_MAX];
+} seen_t;
+
+static void look_out(uint32_t how, bool every_cycle, seen_t *out)
+{
+    uint64_t start;
+
+    out->n = 0u;
+    g_io.show_every = ((how & 1u) != 0u) ? 1000u : 0u;
+    keyboard(NULL);
+    g_io.show_every = 0u;
+    wb(0xFF820Au, 2u);
+    (void)frame_start(); /* the one frame in a thousand is over */
+    wb(0xFFFA03u, ((how & 2u) != 0u) ? 0x08u : 0u); /* line 3: which edge */
+    /* timer B: 1, 3, 5 or 7 lines, or 800 clocks of pulse */
+    wb(0xFFFA21u, ((how & 64u) != 0u) ? 200u : 1u + ((how >> 2) & 3u) * 2u);
+    wb(0xFFFA1Fu, 200u);
+    wb(0xFFFA19u, 3u); /* timer A: 3,200 clocks, 1.3 ms */
+    wb(0xFFFA07u, 0x21u);
+    wb(0xFFFA13u, 0x21u);
+    wb(0xFFFA09u, ((how & 32u) != 0u) ? 0x48u : 0x40u); /* the keyboard's */
+    wb(0xFFFA15u, ((how & 32u) != 0u) ? 0x48u : 0x40u); /* and input 3's */
+    wb(0xFFFA17u, 0x40u);
+    c->sr_sys = M68K_SR_S | (((how & 16u) != 0u) ? 1u : 5u) << M68K_SR_I_SHIFT;
+    wb(0xFFFA1Bu, ((how & 64u) != 0u) ? 9u : 8u); /* a pulse, by 4 */
+    start = c->cycles;
+    emu_input_post(&g_keys, 57u, 1u);
+    while (c->cycles - start < 2u * PAL_FRAME) {
+        /* first what the registers' own writes have raised */
+        while (s->mfp.irq_on && out->n < SEEN_MAX) {
+            const uint32_t v = mc68901_iack(&s->mfp);
+
+            if (v == 0x46u) {
+                (void)rb(KBD_DATA);
+            }
+            out->at[out->n] = (uint32_t)(c->cycles - start);
+            out->vector[out->n++] = (uint8_t)v;
+        }
+        c->cycles = every_cycle ? c->cycles + 1u : c->deadline;
+        st_events(s);
+    }
+}
+
+static void test_deadlines(void)
+{
+    static seen_t want;
+    static seen_t got;
+    uint32_t vectors = 0u;
+
+    for (uint32_t how = 0u; how < 128u; how++) {
+        if ((how & 64u) != 0u && (how & 12u) != 0u) {
+            continue; /* a pulse, measured from one count */
+        }
+        look_out(how, true, &want);
+        look_out(how, false, &got);
+        CHECK(want.n > 20u && want.n < SEEN_MAX);
+        CHECK_EQ(got.n, want.n);
+        for (uint32_t i = 0u; i < want.n && i < got.n; i++) {
+            vectors |= 1u << (want.vector[i] & 15u);
+            if (got.at[i] != want.at[i] || got.vector[i] != want.vector[i]) {
+                printf("  how %02x: interrupt %u is %02x at %u, for %02x at"
+                       " %u\n",
+                       (unsigned)how, (unsigned)i, got.vector[i],
+                       (unsigned)got.at[i], want.vector[i],
+                       (unsigned)want.at[i]);
+                CHECK(false);
+                break;
+            }
+        }
+    }
+    CHECK_EQ(vectors, 0x2148u); /* timers A and B, the keyboard and input 3 */
+}
+
 /* Codes are positions: what a PC has under one, where they differ. */
 static void test_keys(void)
 {
@@ -3738,6 +3825,7 @@ void test_atarist(void)
 
     test_acia();
     test_keyboard_interrupt();
+    test_deadlines();
     test_keys();
     test_mouse();
     test_mouse_absolute();

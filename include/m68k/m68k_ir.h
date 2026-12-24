@@ -49,6 +49,8 @@ typedef struct m68k_ir_stats {
     uint64_t steps;
     uint64_t short_blocks;
     uint64_t short_insns;
+    /* Instructions of loops that wait, whose turns were made at once. */
+    uint64_t waited;
 } m68k_ir_stats_t;
 
 const m68k_ir_stats_t *m68k_ir_get_stats(void);

@@ -89,6 +89,7 @@
 #define MEM_DUE (1u << 4) /* the block does not fit before the deadline */
 #define MEM_WHOLE (1u << 5) /* this instruction is the interpreter's      */
 #define MEM_OTHERS (1u << 6) /* ... if a device is what it asks            */
+#define MEM_IDLE (1u << 7) /* no access: the block has only waited       */
 
 #define NOT EMU_IR_NO_TEMP
 
@@ -247,6 +248,38 @@ static EMU_NOINLINE uint32_t ask(m68k_cpu_t *c, uint32_t addr, uint32_t spec,
     return 0u;
 }
 
+/*
+ * Round and round a loop that waits: for an interrupt to change a word of
+ * memory, most of what a game does with the time it has left. `what` says
+ * which loop (wait_out). The block has been round it once and is about to
+ * go again, which can only do the same (waits) until something else runs,
+ * and nothing will before the deadline: so the turns there is time for are
+ * made here, all of them. But one that asked a device, whose answer may be
+ * another with the time alone, is made as it is written.
+ */
+#define WAIT_MOST 1024u /* turns at once: a budget is only so far exceeded */
+
+static uint32_t wait_turns(m68k_cpu_t *c, uint32_t what)
+{
+    const uint32_t insns = ((what >> 24) & 3u) + 1u;
+    const uint32_t period = (what >> 26) * 2u;
+    uint32_t n;
+
+    clock_out(c);
+    if ((int32_t)c->left < (int32_t)period || c->cycles - c->done.at <= period) {
+        return 0u;
+    }
+    n = c->left / period;
+    n = (n < WAIT_MOST) ? n : WAIT_MOST;
+    c->left -= n * period;
+    clock_out(c);
+    c->retired += n * insns;
+    c->ir_charged += n * insns;
+    c->pc = what & M68K_ADDR_MASK & ~1u;
+    g_stats.waited += n * insns;
+    return 1u; /* from the start of the loop */
+}
+
 /* ------------------------------------------------------------------ */
 /* What the lowered code calls                                         */
 /* ------------------------------------------------------------------ */
@@ -268,6 +301,9 @@ static uint32_t m68k_ir_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
         g_stats.short_blocks++;
         g_stats.short_insns += c->ir_charged - before;
         return 1u;
+    }
+    if ((spec & MEM_IDLE) != 0u) {
+        return wait_turns(c, addr);
     }
     if ((spec & MEM_WHOLE) != 0u || (size != 1u && (addr & 1u) != 0u)) {
         return whole(c, 1u);
@@ -1939,6 +1975,121 @@ static void tick(B *b, clk_t *k, const T *t, uint32_t more, uint16_t dyn,
 }
 
 /* ------------------------------------------------------------------ */
+/* A loop that waits                                                   */
+/* ------------------------------------------------------------------ */
+
+/* The flags a condition is made of. */
+static uint8_t flags_of(uint8_t cond)
+{
+    switch ((emu_ir_cond_t)cond) {
+    case EMU_IR_C_EQ:
+    case EMU_IR_C_NE:
+        return EMU_IR_F_Z;
+    case EMU_IR_C_MI:
+    case EMU_IR_C_PL:
+        return EMU_IR_F_S;
+    default:
+        return EMU_IR_F_ALL;
+    }
+}
+
+/*
+ * Whether another turn of the IR from `from` on can only do what the last
+ * did: it stores nothing, calls nothing, and reads no register or flag as
+ * the turn before may have left it. **An operation not named here is
+ * something else**, and the loop is made turn by turn.
+ */
+static bool waits(const B *b, uint32_t from)
+{
+    uint32_t reads = 0u;
+    uint32_t puts = 0u;
+    uint8_t set = 0u; /* the flags this turn has set */
+
+    for (uint32_t i = from; i < b->count; i++) {
+        const emu_ir_insn_t *const in = &b->insn[i];
+
+        switch ((emu_ir_op_t)in->op) {
+        case EMU_IR_GET:
+            if (in->imm == R_LEFT || (in->imm == R_FLAGS && set == EMU_IR_F_ALL)) {
+                break; /* time passes, and that is all */
+            }
+            reads |= (in->imm == R_FLAGS || ((puts >> in->imm) & 1u) == 0u)
+                         ? 1u << in->imm
+                         : 0u;
+            break;
+        case EMU_IR_PUT:
+            if (in->imm != R_LEFT) {
+                puts |= 1u << in->imm;
+            }
+            set = (in->imm == R_FLAGS) ? EMU_IR_F_ALL : set;
+            break;
+        case EMU_IR_SETF:
+            puts |= 1u << R_FLAGS;
+            set |= in->live;
+            break;
+        case EMU_IR_GETCOND:
+            reads |= ((flags_of(in->aux) & ~set) != 0u) ? 1u << R_FLAGS : 0u;
+            break;
+        case EMU_IR_LOAD: /* a device's is asked about when it runs */
+        case EMU_IR_CONST:
+        case EMU_IR_SETPC:
+        case EMU_IR_RETIRE:
+        case EMU_IR_EXIT_IF:
+        case EMU_IR_SETCC:
+        case EMU_IR_MOV:
+        case EMU_IR_ADD:
+        case EMU_IR_SUB:
+        case EMU_IR_AND:
+        case EMU_IR_OR:
+        case EMU_IR_XOR:
+        case EMU_IR_SHL:
+        case EMU_IR_SHR:
+        case EMU_IR_SAR:
+        case EMU_IR_ADDI:
+        case EMU_IR_ANDI:
+        case EMU_IR_ORI:
+        case EMU_IR_XORI:
+        case EMU_IR_SHLI:
+        case EMU_IR_SHRI:
+        case EMU_IR_SARI:
+        case EMU_IR_ROTLI:
+        case EMU_IR_NEG:
+        case EMU_IR_NOT:
+        case EMU_IR_BSWAP32:
+        case EMU_IR_BSWAP16:
+        case EMU_IR_HSWAP:
+        case EMU_IR_SEXT8:
+        case EMU_IR_SEXT16:
+        case EMU_IR_ZEXT8:
+        case EMU_IR_ZEXT16:
+            break;
+        default:
+            return false;
+        }
+    }
+    return (reads & puts) == 0u;
+}
+
+/*
+ * Before a branch back to the start of the block, taken where `back` is not
+ * 0, if a turn only waits and always takes the same time: the turns after
+ * it, at once. The loop is in the address of an access that is none
+ * (whole_if): where it starts, how many instructions it has, less one, and
+ * half its periods.
+ */
+static void wait_out(B *b, bool same_time, uint32_t pc, uint32_t from,
+                     uint32_t insns, uint32_t period, uint16_t back)
+{
+    if (same_time && insns <= 4u && period < 128u && (period & 1u) == 0u &&
+        waits(b, from)) {
+        (void)emu_ir_mem_if(b, EMU_IR_LOAD,
+                            (uint8_t)(EMU_IR_MEM_AUX(2u, 0u) | MEM_IDLE),
+                            K(b, (period / 2u) << 26 | (insns - 1u) << 24 | pc | 1u),
+                            NOT, 0u, back);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* A block                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -1971,6 +2122,7 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
     uint32_t count = 0u;
     uint32_t last = 0u; /* where the last instruction starts, in time */
     uint32_t due_at = 0u; /* the constant that says so, in the IR       */
+    uint32_t body;
     bool in_ram = false;
     uint16_t w[5];
     clk_t k;
@@ -1999,6 +2151,7 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
         whole_if(b, MEM_DUE, CC(b, EMU_IR_C_LE, k.base, need));
     }
 
+    body = b->count;
     while (count < MAX_BLOCK_INSNS && !b->overflow &&
            b->count + IR_HEADROOM <= EMU_IR_MAX_INSNS &&
            b->next_temp + TEMP_HEADROOM <= EMU_IR_MAX_TEMPS) {
@@ -2077,6 +2230,11 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
         if (t.go == GO_IF) {
             tick(b, &k, &t, t.more_taken, NOT, false);
             (void)emu_ir_emit(b, EMU_IR_RETIRE, 0u, NOT, NOT, 0u, 0u);
+            if (c->timed && t.to == pc) {
+                wait_out(b, k.most == k.since, pc, body, count,
+                         k.since + ((d.cycles + t.more_taken + k.round) & ~k.round),
+                         t.where);
+            }
             (void)emu_ir_emit(b, EMU_IR_EXIT_IF, EMU_IR_C_NE, t.where, K(b, 0u),
                               t.to, 0u);
             tick(b, &k, &t, t.more, t.dyn, true);
@@ -2087,6 +2245,10 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
             (void)emu_ir_emit(b, EMU_IR_RETIRE, 0u, NOT, NOT, 0u, 0u);
         }
         if (t.go == GO_CONST) {
+            if (c->timed && t.to == pc) {
+                wait_out(b, k.most == k.since, pc, body, count, k.since,
+                         K(b, 1u));
+            }
             (void)emu_ir_emit(b, EMU_IR_EXIT, 0u, NOT, NOT, t.to, 0u);
             break;
         }

@@ -51,6 +51,7 @@ static uint64_t scale(uint64_t v, uint32_t num, uint32_t den)
 void st_at(st_t *s, uint32_t event, uint64_t when)
 {
     s->at[event] = when;
+    s->others_known = s->others_known && event == ST_EV_VIDEO;
     if (when < s->cpu->deadline) {
         s->cpu->deadline = when;
     }
@@ -59,9 +60,6 @@ void st_at(st_t *s, uint32_t event, uint64_t when)
 static void happen(st_t *s, uint32_t event, uint64_t when)
 {
     switch (event) {
-    case ST_EV_VIDEO:
-        st_video_event(s, when);
-        break;
     case ST_EV_MFP:
         mc68901_run(&s->mfp);
         s->mfp.moved(s);
@@ -85,29 +83,40 @@ static void video_wait(st_t *s);
 
 void st_events(st_t *s)
 {
+    const uint64_t now = st_now(s);
+    uint64_t other = ST_NEVER;
+    uint32_t event = 0u;
+
+    /* Three in four are the video's, which seldom moves another: the
+     * soonest of those is looked for again only when one has moved. */
+    s->others_known = false;
     for (;;) {
-        uint64_t when = ST_NEVER;
-        uint32_t event = 0u;
-
-        for (uint32_t i = 0u; i < ST_EV_COUNT; i++) {
-            if (s->at[i] < when) {
-                when = s->at[i];
-                event = i;
+        if (!s->others_known) {
+            other = ST_NEVER;
+            for (uint32_t i = ST_EV_VIDEO + 1u; i < ST_EV_COUNT; i++) {
+                if (s->at[i] < other) {
+                    other = s->at[i];
+                    event = i;
+                }
             }
+            s->others_known = true;
         }
-        if (when > st_now(s)) {
-            break;
+        if (s->at[ST_EV_VIDEO] <= other) { /* and first, at one time */
+            if (s->at[ST_EV_VIDEO] > now) {
+                break;
+            }
+            st_video_event(s, s->at[ST_EV_VIDEO]);
+        } else {
+            if (other > now) {
+                break;
+            }
+            s->at[event] = ST_NEVER;
+            s->others_known = false;
+            happen(s, event, other);
         }
-        s->at[event] = ST_NEVER;
-        happen(s, event, when);
     }
 
-    s->cpu->deadline = ST_NEVER;
-    for (uint32_t i = 0u; i < ST_EV_COUNT; i++) {
-        if (i != ST_EV_VIDEO && s->at[i] < s->cpu->deadline) {
-            s->cpu->deadline = s->at[i];
-        }
-    }
+    s->cpu->deadline = other;
     video_wait(s);
 }
 

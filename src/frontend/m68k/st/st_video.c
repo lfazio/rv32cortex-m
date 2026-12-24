@@ -309,6 +309,10 @@ uint64_t st_video_due(const st_t *s)
     if ((s->cpu->sr_sys & M68K_SR_I) < (2u << M68K_SR_I_SHIFT)) {
         due = d->line_at + d->cycles; /* level 2, at the next line's start */
     }
+    if (d->shown && d->rows && d->phase != LINE_START &&
+        (edge == MC68901_EDGE_NONE || edge == MC68901_EDGE_FALL)) {
+        return d->line_at + d->de_off; /* nothing is before this line's end */
+    }
     if (d->shown || edge == MC68901_EDGE_FALL || edge == MC68901_EDGE_EITHER) {
         const uint64_t at =
             nth_edge(d, t, d->shown ? 1u : nth, true, frame);

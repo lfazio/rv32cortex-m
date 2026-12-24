@@ -351,6 +351,8 @@ static void report_translator(emu_print_fn out, void *ctx)
     m68k_out_dec(out, ctx, s->short_insns);
     out(ctx, " in ");
     m68k_out_dec(out, ctx, s->short_blocks);
+    out(ctx, "\n  waited out ");
+    m68k_out_dec(out, ctx, s->waited);
     out(ctx, "\n");
 }
 #endif
