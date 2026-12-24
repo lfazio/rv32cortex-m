@@ -551,6 +551,34 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         set_tests_properties(guest-armv7m-faulthead-both PROPERTIES
             LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
     endif()
+    # What a real Cortex-M7 answered (tests/armv7m-diff/, 2026-12-24): its
+    # system suite, 1,000 generated instructions and 1,000 raw encodings,
+    # with every register, flag and fault, replayed with no board attached.
+    if(EMU_GUEST_ARCH_ARMV7M)
+        set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
+        foreach(_ans sys cases raw)
+            set(_suite cases)
+            if(_ans STREQUAL sys)
+                set(_suite sys)
+            endif()
+            foreach(_be "" -jit)
+                set(_jit "")
+                if(_be)
+                    set(_jit --emu-args=--jit)
+                endif()
+                add_test(NAME armv7m-board-${_ans}${_be}
+                         COMMAND ${Python3_EXECUTABLE} "${_m7}/run.py"
+                                 --suite ${_suite} --emu $<TARGET_FILE:emu-host>
+                                 --answers "${_m7}/answers/${_ans}.tar.xz"
+                                 --out "${CMAKE_BINARY_DIR}/m7-answers${_be}-${_ans}"
+                                 ${_jit})
+                set_tests_properties(armv7m-board-${_ans}${_be} PROPERTIES
+                    LABELS "fast;oracle"
+                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran (115|1000)"
+                    FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
+            endforeach()
+        endforeach()
+    endif()
     if(EMU_GUEST_ARCH_G4MH)
         add_test(NAME guest-g4mh-mmiobench-both
                  COMMAND ${Python3_EXECUTABLE} "${_both}" $<TARGET_FILE:emu-host>

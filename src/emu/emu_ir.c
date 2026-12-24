@@ -1976,7 +1976,7 @@ static void pass_fuse(emu_ir_block_t *b, emu_ir_opt_stats_t *st)
 {
     static EMU_PER_CORE uint8_t uses[EMU_IR_MAX_TEMPS];
     static EMU_PER_CORE uint16_t def[EMU_IR_MAX_TEMPS];
-    bool moved = false; /* a MOV made here, whose readers may skip it */
+    bool moved = false; /* a swap undone, whose readers may skip its MOV */
 
     memset(uses, 0, sizeof(uses));
     for (uint32_t i = 0; i < EMU_IR_MAX_TEMPS; i++) {
@@ -2141,7 +2141,6 @@ static void pass_fuse(emu_ir_block_t *b, emu_ir_opt_stats_t *st)
             if (in->imm == 0u && in->a != EMU_IR_NO_TEMP) {
                 in->op = (uint8_t)EMU_IR_MOV;
                 st->identities++;
-                moved = true;
             }
             break;
         /*
@@ -2183,7 +2182,6 @@ static void pass_fuse(emu_ir_block_t *b, emu_ir_opt_stats_t *st)
             if (in->imm == 0xFFFFFFFFu && in->a != EMU_IR_NO_TEMP) {
                 in->op = (uint8_t)EMU_IR_MOV;
                 st->identities++;
-                moved = true;
             } else if (in->imm == 0u) {
                 in->op = (uint8_t)EMU_IR_CONST;
                 in->a = (uint16_t)EMU_IR_NO_TEMP;

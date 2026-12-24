@@ -26,6 +26,15 @@ directory holds `emu.bin` and `board.out`, any later emulator -- or the
 same one under `--emu-args=--jit` -- is checked against the silicon
 without the silicon being attached.
 
+`--pack` keeps such a directory in one file, and `--answers` unpacks one
+and does `--rerun` with it. The committed ones are in answers/, asked by
+ctest `armv7m-board-*` on both backends:
+
+    tests/armv7m-diff/run.py --suite sys --out DIR --port ... --probe ...
+    tests/armv7m-diff/run.py --suite sys --out DIR --pack answers/sys.tar.xz
+    tests/armv7m-diff/run.py --suite sys --answers answers/sys.tar.xz \
+        --emu EMU --emu-args=--jit
+
 The system suite's last test locks the core up, after DIFF-END: run.py
 waits for LOCKUP-BEGIN and reads DHCSR, CFSR, HFSR and FPCCR through
 the probe, with no reset, into a `t lazy-lockup` line -- the emulator's
@@ -38,9 +47,11 @@ board's ST-LINK virtual COM port (USART3, 460800 baud).
 """
 
 import argparse
+import io
 import os
 import subprocess
 import sys
+import tarfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -95,8 +106,10 @@ def run_emu(out, emu, extra=()):
     # than one frontend would run it as its default -- RV32 -- and every
     # case would "differ". Name the frontend.
     # --dump: the state a lockup leaves is read from it (emu_lockup).
+    # --ram: the board's 320 KiB behind the ITCM's 16. The runner's default
+    # is 1 MiB, where the accesses past the end that sys.c makes are RAM.
     r = subprocess.run([emu, "--frontend", "armv7m", "--max-insn", "400000000",
-                        "--dump"] + list(extra) +
+                        "--ram", "0x54000", "--dump"] + list(extra) +
                        [os.path.join(out, "emu.bin")],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     text = r.stdout.decode("latin1")
@@ -192,6 +205,41 @@ def run_board(out, port, baud, probe, timeout, lockup=False):
     with open(os.path.join(out, "board.out"), "w") as f:
         f.write(text)
     return text
+
+
+# What --rerun needs, and what a fixture holds: the image the board ran as
+# the emulator loads it, what the board answered, and the cases' text.
+PACKED = ("emu.bin", "board.out", "cases.txt")
+
+
+def pack(out, path):
+    """The answers in `out`, as one file that is the same for the same
+    answers: no dates and no owner."""
+    with tarfile.open(path, "w:xz", preset=9) as tar:
+        for name in PACKED:
+            src = os.path.join(out, name)
+            if not os.path.exists(src):
+                if name == "cases.txt":
+                    continue    # the system suite has none
+                sys.exit("--pack: no %s in %s" % (name, out))
+            data = open(src, "rb").read()
+            if name == "board.out" and b"DIFF-END" not in data:
+                sys.exit("--pack: the board did not finish")
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    print("%s: %d bytes" % (path, os.path.getsize(path)))
+
+
+def unpack(path, out):
+    with tarfile.open(path, "r:xz") as tar:
+        for name in PACKED:
+            try:
+                data = tar.extractfile(name).read()
+            except KeyError:
+                continue
+            with open(os.path.join(out, name), "wb") as f:
+                f.write(data)
 
 
 def parse(text):
@@ -396,6 +444,11 @@ def main():
     ap.add_argument("--rerun", action="store_true",
                     help="run the emulator on the emu.bin already in --out "
                          "and compare with the board.out stored beside it")
+    ap.add_argument("--pack", metavar="FILE",
+                    help="keep the answers already in --out as FILE")
+    ap.add_argument("--answers", metavar="FILE",
+                    help="unpack FILE, made by --pack, into --out, then as "
+                         "--rerun")
     ap.add_argument("--emu-args", default="",
                     help="extra arguments for the emulator, e.g. --jit")
     ap.add_argument("--define", action="append", default=[],
@@ -412,6 +465,13 @@ def main():
         (lambda e, b: compare(a.out, e, b, a.limit))
 
     extra = a.emu_args.split()
+
+    if a.pack:
+        pack(a.out, a.pack)
+        return
+    if a.answers:
+        unpack(a.answers, a.out)
+        a.rerun = True
 
     if a.rerun:
         # The answers are only the board's if the image is the one the

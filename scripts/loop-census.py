@@ -5,6 +5,8 @@ often they run: P0 of docs/jit/autovectorisation.md.
 
     scripts/loop-census.py RUNNER GUEST.elf [GUEST.elf ...] [--top N]
                            [--runner-args "..."]
+    scripts/loop-census.py RUNNER g4mh-coremark.bin
+                           --runner-args "--frontend g4mh --load 0x80000000"
 
 RUNNER is an emu-host built with -DEMU_JIT_LOOP_CENSUS=ON, which counts,
 for every translated block that branches back to its own start, its
@@ -37,6 +39,7 @@ counts are known from its construction (docs/frontend/ppc.md).
 import argparse
 import collections
 import re
+import shutil
 import subprocess
 import sys
 
@@ -44,24 +47,28 @@ OBJDUMP = {
     "RISC-V": "riscv64-unknown-elf-objdump",
     "ARM": "arm-none-eabi-objdump",
     "PowerPC": "powerpc64-linux-gnu-objdump",
+    "MC68000": "m68k-linux-gnu-objdump",
 }
 
 
 def machine(elf):
     out = subprocess.run(["readelf", "-h", elf], stdout=subprocess.PIPE,
+                         stderr=subprocess.DEVNULL,
                          universal_newlines=True).stdout
     m = re.search(r"Machine:\s+(.*)", out)
     text = m.group(1) if m else ""
     for k in OBJDUMP:
         if k in text:
-            return k
+            return k if shutil.which(OBJDUMP[k]) else None
     return None
 
 
 def guest_code(elf, pc, n):
     arch = machine(elf)
     if arch is None:
-        return []
+        # CC-RH's flat images, and an ELF no objdump here reads: the loop is
+        # still counted and its shape is the IR's.
+        return "?", ["(no disassembler for this image)"]
     out = subprocess.run(
         [OBJDUMP[arch], "-d", "--start-address=0x%x" % pc,
          "--stop-address=0x%x" % (pc + 4 * n + 4), elf],
