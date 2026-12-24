@@ -14,11 +14,11 @@
  * than USART2 is exactly the kind of detail that hides there and produces
  * a board that runs and says nothing.
  *
- * **One copy, for all three STM32 platforms.** There were two, character
+ * **One copy, for every microcontroller.** There were two, character
  * for character the same apart from where a blank line fell, and the N6
  * port was about to make a third. A header describing what a board owes
  * the runner is not per-board by nature -- board_api.h already says so
- * for the part every platform shares, and this is the STM32 half of the
+ * for the part every platform shares, and this is the MCUs' half of the
  * same idea: the flash arena, and bring-up in the order these parts want
  * it. What is genuinely per-part is the *implementation*, which is what
  * each platform's board.c is.
@@ -38,8 +38,8 @@
  */
 /*
  * Bring the silicon up: caches, clock tree, console. The part-specific
- * half of board_init(), which stm32/board.c implements for all three
- * STM32s -- everything it does around this call is the same on each.
+ * half of board_init(), which mcu/board.c implements for every one of
+ * them -- everything it does around this call is the same on each.
  */
 void board_hw_init(void);
 
@@ -57,7 +57,7 @@ void board_hw_init(void);
  * else.
  *
  * **Not board_idle**, which is the contract emu_main parks with and which
- * stm32/board.c implements in terms of this. The difference is one hard-won
+ * mcu/board.c implements in terms of this. The difference is one hard-won
  * rule: __WFI gates the processor clock, and CYCCNT counts *processor*
  * cycles -- so sleeping while the IP stack is up nearly stops lwIP's clock.
  * Measured at about 6% of real time over 29 seconds parked, which froze
@@ -87,7 +87,7 @@ void board_wfi_check(void);
  * Set board_ram / board_ram_size from the link script's symbols, before
  * anything uses the guest's memory.
  *
- * STM32-only, so it is here and not in board_api.h: on these parts guest
+ * The MCUs' alone, so it is here and not in board_api.h: on these parts guest
  * RAM is whatever the link left between .bss and the stack, which is a
  * *difference of two linker symbols* -- something C will not accept in a
  * static initialiser however constant it is at run time. A host mallocs

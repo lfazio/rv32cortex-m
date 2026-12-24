@@ -262,7 +262,7 @@ void board_hw_init(void)
     /*
      * No caches to enable: this part has only the ART flash accelerator,
      * which is transparent. board_sync_icache is defined for every STM32
-     * in src/platform/stm32/cache.c and compiles to an empty function
+     * in src/platform/mcu/cache.c and compiles to an empty function
      * here, because CMSIS's __DCACHE_PRESENT says so -- not because this
      * board declines to define it. The difference matters: a platform
      * that leaves the symbol out is a link error, which is what the M55

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * cache.c - guest cache maintenance onto this part's, for the STM32s.
+ * cache.c - guest cache maintenance onto this part's, for the Cortex-Ms.
  *
  * This is what makes a guest's cache-block operations mean something:
  * RISC-V's `cbo.clean`/`inval`/`flush` and their equivalents are handed
@@ -106,7 +106,7 @@ const emu_cache_ops_t board_cache_ops = {
  * lines: the data has to reach a level the I-side can see before the
  * stale I-lines are dropped, or the invalidate races the clean.
  *
- * **One copy for all three STM32s, and it is the device header that
+ * **One copy for every Cortex-M here, and it is the device header that
  * decides.** __DCACHE_PRESENT and __ICACHE_PRESENT come from CMSIS, which
  * knows the part -- so a Cortex-M4 compiles this to an empty function and
  * a Cortex-M7 or Cortex-M55 gets the real maintenance, with no #if on a

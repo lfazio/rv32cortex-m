@@ -4,7 +4,7 @@
  *
  * The third platform, and the first that is neither ARMv7E-M nor
  * flash-based. What it shares with the F446 and F746 is in
- * src/platform/stm32/board.c -- the image store, the two ends of a run,
+ * src/platform/mcu/board.c -- the image store, the two ends of a run,
  * the gdb transport; this is the part-specific half that board_api.h
  * asks for.
  *
@@ -644,7 +644,7 @@ void board_hw_init(void)
      * __ARM_ARCH is 8 with __thumb2__ on a Cortex-M55 -- so this part
      * selects the Thumb-2 backend exactly as the M7 does, and needs the
      * same clean-to-PoU and I-cache invalidate. It gets it from
-     * src/platform/stm32/cache.c, which every STM32 links and which reads
+     * src/platform/mcu/cache.c, which every STM32 links and which reads
      * CMSIS's own __DCACHE_PRESENT rather than a platform name.
      */
     SCB_EnableICache();

@@ -3,7 +3,7 @@
  * board_cmsis.h - this part's CMSIS device header, under a fixed name.
  *
  * One line, and it exists because the shared STM32 sources cannot spell
- * the family: src/platform/stm32/cache.c is compiled for all three parts
+ * the family: src/platform/mcu/cache.c is compiled for every Cortex-M
  * and needs SCB_* and __DCACHE_PRESENT, which live behind a header whose
  * name changes with the family. Each platform directory is first on the
  * include path, so this resolves to the right one.

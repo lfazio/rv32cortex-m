@@ -215,7 +215,7 @@ const char *board_name(void)
  *
  * This is where a real implementation would go if the runner were ever
  * built for an ARM host, and it would look like
- * src/platform/stm32/cache.c's. Defined rather than left out because the
+ * src/platform/mcu/cache.c's. Defined rather than left out because the
  * contract asks every board for it -- see board_api.h.
  */
 void board_sync_icache(const void *addr, uint32_t len)

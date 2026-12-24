@@ -67,7 +67,7 @@ add_executable(emu-stm32f446
     platform.c
     board.c
     stm32f4xx_it.c
-    guest_image.S
+    "${CMAKE_SOURCE_DIR}/src/platform/mcu/guest_image.S"
 )
 
 # The shared runner pieces -- see src/platform/common/emu_console.h.
@@ -77,8 +77,9 @@ target_sources(emu-stm32f446 PRIVATE
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_os.c"
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_debug.c"
     "${CMAKE_SOURCE_DIR}/src/platform/stm32/board.c"
+    "${CMAKE_SOURCE_DIR}/src/platform/mcu/board.c"
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_console.c"
-    "${CMAKE_SOURCE_DIR}/src/platform/stm32/cache.c"
+    "${CMAKE_SOURCE_DIR}/src/platform/mcu/cache.c"
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_syscall.c"
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_stats.c"
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_diag.c"
@@ -89,16 +90,16 @@ target_sources(emu-stm32f446 PRIVATE
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_run.c")
 target_include_directories(emu-stm32f446 PRIVATE
     # This directory too: the part's own hal_conf.h lives here. board.h
-    # is one directory up, shared by all three STM32 platforms -- the
+    # is src/platform/mcu's, shared by every microcontroller here -- the
     # shared console reaches the wire through it.
     "${CMAKE_CURRENT_SOURCE_DIR}"
-    "${CMAKE_SOURCE_DIR}/src/platform/stm32"
+    "${CMAKE_SOURCE_DIR}/src/platform/mcu"
     "${CMAKE_SOURCE_DIR}/src/platform/common")
 
 target_link_libraries(emu-stm32f446 PRIVATE emucore emu_freertos stm32cube)
 
 # guest_image.S pulls the binary in with .incbin.
-set_source_files_properties(guest_image.S PROPERTIES
+set_source_files_properties("${CMAKE_SOURCE_DIR}/src/platform/mcu/guest_image.S" PROPERTIES
     COMPILE_DEFINITIONS "EMU_GUEST_IMAGE=${guest_bin}"
     OBJECT_DEPENDS "${guest_bin}")
 
