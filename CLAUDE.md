@@ -17,6 +17,7 @@ measured, and **to do / investigate / discarded** for each:
 [`docs/host/`](docs/host/README.md),
 [`docs/stm32f446/`](docs/stm32f446/README.md),
 [`docs/stm32n6/`](docs/stm32n6/README.md),
+[`docs/rp2350/`](docs/rp2350/README.md),
 [`docs/linux.md`](docs/linux.md), [`docs/games.md`](docs/games.md),
 [`docs/trace.md`](docs/trace.md), and
 `docs/<platform>/<frontend>/README.md`. [`docs/TODO.md`](docs/TODO.md)
@@ -28,7 +29,7 @@ Three axes, independent of each other:
 
 | axis | what it decides | selected by |
 |---|---|---|
-| platform | where it runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6` |
+| platform | where it runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6\|rp2350` |
 | frontend | what it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,M68K}` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`; `--jit` on the host runner |
 
@@ -49,8 +50,9 @@ include/armv7m/ src/frontend/armv7m/  ARMv7E-M: core, decoder, interpreter,
 include/m68k/  src/frontend/m68k/  MC68000: core, decoder, disassembler,
                                  interpreter, IR translator; and st/,
                                  the Atari ST, a frontend of its own
-               src/platform/     host runner; common/, stm32/ and one
-                                 directory per board
+               src/platform/     host runner; common/, mcu/ (every
+                                 microcontroller), stm32/ and one directory
+                                 per board
 ```
 
 Every frontend has an interpreter and a translator to the shared IR;
@@ -217,7 +219,8 @@ Each has cost more than one session, and every one recurred.
 - **"Nothing failed" also passes when nothing ran.** Assert something only
   a completed run produces (`PPC-ISATEST-END`); a capped run is a verdict
   of its own (riscv-tests reported 77/77 while 64 of them looped in their
-  own handler) -- and so is a capped reference: run-probe.py stopped Sail
+  own handler) -- and match the words of success, not the absence of a
+  failure's: "No control block found" passed for a console -- and so is a capped reference: run-probe.py stopped Sail
   at 5,000 instructions of a 10,000 loop, and the sums read as a
   three-way disagreement; a probe ends by parking, so it is run 1,000
   instructions longer and must have the same registers. An empty corpus is the same: `ir-board.sh`
@@ -1098,6 +1101,11 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   capped run's "emu: instruction cap reached" was taken for a second
   banner, and every capped capture was refused. It matches a banner's
   whole shape now (`BANNER`, "emu: ... on ... @ N MHz").
+- **A memory's timing is tested out of order**: the RP2350's faster flash
+  format passed 32 words read in a row, one transaction on the wires, and
+  locked up at the first jump (`FLASH_CHECK_WORDS`). What named it was the
+  flash dumped through the cache and around it, against the image: four
+  lines wrong.
 - **Read the peripheral before suspecting the code**: a UART configured,
   enabled and muxed with nothing arriving is a wire.
 - **Diff the code memory against the image** when code misbehaves on
@@ -1184,6 +1192,10 @@ image of no bytes, a division by zero (`stx-track-image-of-no-bytes`).
   `.data`/`.bss`. The host cannot prove the copy; the board can.
 - **Memory a test reaches through a translation is `volatile`**: the MMU
   makes the alias, which no compiler sees.
+- **An alarm that fires on equality is checked after it is set**: under the
+  JIT the RP2350's next alarm was past before it was written, the handler
+  still being translated, and 2 interrupts of 100 came (`rp2350drv`, `arm`).
+  And time the second pass: the first is the translator's (4.8 ms for 2.3).
 - **`&&label` is not a resume address** -- emit it inside the asm -- and
   entering S-mode by `mret` and leaving by `ecall` loses the frame.
 - **A program with no C runtime has no `gp`**; print a line before each

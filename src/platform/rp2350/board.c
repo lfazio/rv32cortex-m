@@ -498,10 +498,10 @@ uint32_t board_console_rx_overruns(void)
  * checks on, and not as the boot ROM does -- raw samples into SHA-256 --
  * since `seed` promises entropy and not a hash of unknown input.
  *
- * **Never blocks.** A block of 192 bits takes the generator milliseconds
- * and now and then a hundred times that, so a poll that finds none ready
- * says WAIT, which the guest's loop expects. Each block is twelve
- * answers, and no half-word is handed out twice.
+ * **Never blocks.** A block of 192 bits takes the generator about a
+ * millisecond, so a poll that finds none ready says WAIT, which the
+ * guest's loop expects. Each block is twelve answers, and no half-word is
+ * handed out twice.
  *
  * The guest's window reaches the TRNG too (platform.c), on the terms the
  * STM32s' has: a guest that reads its registers takes bits this source

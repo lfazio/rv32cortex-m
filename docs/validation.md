@@ -57,6 +57,7 @@ Current state:
 | the ARMv7-M guests, both backends | all eight pass, each with the host's retired count to the instruction | Nucleo-F746ZG |
 | `isatest`, JIT | **937 checks**, 96,995 retired -- the count the x86-64 host gives, which interprets 2,710 of them (2026-10-25) | Nucleo-F746ZG and Nucleo-F446RE, Thumb-2 |
 | `isatest`, interpreter | **937 checks**, 96,883 retired, as on the host | Nucleo-F446RE |
+| the RP2350 ([rp2350/README.md](rp2350/README.md)) | `isatest` passes on both backends; `rp2350drv`, 82 checks of the part's own peripherals and 120 of its interrupts, on both; CoreMark on every frontend and both backends, each with the CRC its iterations have elsewhere; RV32's x1600 at 32 KB, 99.2 s across the counter's wrap and 556 compactions, valid (2026-12-24) | RP2350-Zero, Thumb-2 |
 | `fuzz-rv32-jit`, ten minutes ([fuzzing.md](fuzzing.md)) | 157,768 inputs, 150,680 compared between the interpreter and the JIT, no divergence once four defects were fixed; 7.8M translations and 9.8M block entries, so the JIT ran | host, x86-64, clang 21 under ASan and UBSan |
 | `fuzz-armv7m-jit`, twenty minutes | 666,479 inputs, 622,915 compared, no divergence once three defects were fixed; 827,853 translations, 12.1M block entries (2026-10-26) | host, x86-64, ASan and UBSan |
 | `fuzz-g4mh-jit`, twenty minutes | 134,211 inputs, 119,843 compared, no divergence once one defect was fixed; 12.5M translations, 32.8M block entries | host, x86-64, ASan and UBSan |

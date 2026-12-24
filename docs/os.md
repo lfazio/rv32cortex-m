@@ -16,6 +16,7 @@ and the kernel is fetched by [`cmake/freertos.cmake`](../cmake/freertos.cmake).
 | `stm32f746` | `GCC/ARM_CM7/r0p1` | no: one core |
 | `stm32f446` | `GCC/ARM_CM4F` | no: one core |
 | `stm32n6` | `GCC/ARM_CM55_NTZ/non_secure`, secure-only | no: one core |
+| `rp2350` | `GCC/ARM_CM33_NTZ/non_secure`, secure-only | no: the second core stays in the boot ROM |
 
 In a build with the network (`EMU_NET`) the IP stack has a task too,
 `net`, which runs only while the run loop waits for it -- see
@@ -445,6 +446,7 @@ is what a contention test wants.
   STC.W is not seen, when another core's store did not land in the
   window where it breaks the reservation directly. That is the usual
   price of emulating LL/SC with compare-and-swap.
-- **Boards.** Every board here is single-core, and the port is the
+- **Boards.** Three of the four have one core, and the port is the
   host's. `EMU_SMP` is never set there, so the locks and `EMU_PER_CORE`
-  compile to nothing and a board binary is unchanged.
+  compile to nothing and a board binary is unchanged. The RP2350 has two
+  Cortex-M33 and runs on one; the other waits in the boot ROM.

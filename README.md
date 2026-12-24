@@ -64,7 +64,7 @@ Three axes, independent of each other:
 
 | axis | what it decides | selected by |
 |---|---|---|
-| platform | where it runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6` |
+| platform | where it runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6\|rp2350` |
 | frontend | what it emulates | `EMU_GUEST_ARCH_RV32`, `EMU_GUEST_ARCH_G4MH`, `EMU_GUEST_ARCH_PPC`, `EMU_GUEST_ARCH_ARMV7M`, `EMU_GUEST_ARCH_M68K` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`, `--jit` on the host runner |
 
@@ -89,6 +89,7 @@ the tool is missing.
 | the 68000's single-step tests | `scripts/fetch-m68000-tests.sh`, which wants `curl`; 132 MB, unpacked |
 | the Atari ST's colours by the pixel | `scripts/fetch-mpp.sh`, which wants `curl`, and the 68000's assembler |
 | flashing a Nucleo board | `probe-rs` (`cargo install probe-rs-tools`); the N6 also needs STM32CubeIDE |
+| flashing the RP2350 | a CMSIS-DAP probe, and Raspberry Pi's OpenOCD, which gdbtrace's `tools/build_openocd_rp.sh` builds |
 | DOOM's host stage | `gcc-multilib` (it runs `gcc -m32`) |
 | a window for DOOM, Quake and the Atari ST | `libsdl3-dev`; without it a run has no window, and `--fb-dump` writes the last frame |
 | Linux | `gcc-riscv64-linux-gnu`, `dtc`, `cpio` |
@@ -117,7 +118,7 @@ keeps what its cache says, so start one fresh. Firmware builds RV32
 alone unless told otherwise. Each frontend has its own page under
 [docs/frontend/](docs/frontend/).
 
-### Firmware — Nucleo-F746ZG, Nucleo-F446RE, Nucleo-N657X0-Q
+### Firmware — Nucleo-F746ZG, Nucleo-F446RE, Nucleo-N657X0-Q, RP2350-Zero
 
 ```sh
 cmake -B build/f746 -DEMU_PLATFORM=stm32f746 \
@@ -127,7 +128,8 @@ cmake --build build/f746 --target flash        # probe-rs over ST-LINK
 ```
 
 `EMU_PLATFORM` picks the CPU, the FPU and the vendor pack:
-`stm32f746`, `stm32f446` or `stm32n6`, each with the same two commands.
+`stm32f746`, `stm32f446`, `stm32n6` or `rp2350`, each with the same two
+commands.
 The build type is left at its default, RelWithDebInfo (`-O2`), which is
 what every board figure was measured with. **The N6 refuses Release**:
 at `-O3` GCC 15's MVE vectoriser emits loads the assembler rejects, and
@@ -140,8 +142,14 @@ the image would not fit the 207 KB its boot ROM loads anyway.
   through ST-LINK_gdbserver from STM32CubeIDE, found at configure time,
   and starts it on the core. Jumper JP2 (BOOT1) at 2-3, development boot
   -- see [docs/stm32n6/](docs/stm32n6/README.md).
+- **The RP2350** (Waveshare's RP2350-Zero) has no debugger and no serial
+  port of its own: a CMSIS-DAP probe is wired to its SWD pads, `flash`
+  goes through Raspberry Pi's OpenOCD, which
+  [GdbTrace](https://github.com/lfazio/gdbtrace) builds, and the console
+  is memory the probe reads. `scripts/board-run.py BUILD SECONDS` flashes
+  it and prints what it says -- see [docs/rp2350/](docs/rp2350/README.md).
 
-Console: the ST-LINK virtual COM port at **921600 8N1** -- USART3 on the
+Console of the Nucleos: the ST-LINK virtual COM port at **921600 8N1** -- USART3 on the
 F746ZG (a Nucleo-144 wires the VCP to PD8/PD9), USART2 on the F446RE,
 USART1 on the N6. Open it by id, not by number: with two boards
 attached the `ttyACM` numbers swap when a probe re-enumerates.
@@ -602,6 +610,9 @@ scripts/gdbtrace-f746.sh --no-load        # attach to what is running
 scripts/gdbtrace-f746.sh --batch --go     # a flasher: program, verify, run, quit
 ```
 
+`scripts/gdbtrace-rp2350.sh` is the same for the RP2350, its console in
+GdbTrace's Terminal view.
+
 Its MCP server, for an agent debugging the firmware: `scripts/gdbtrace-mcp.sh`
 runs it from the submodule, rooted at this tree, so the paths its tools
 take are this tree's (`claude mcp add gdbtrace -e STLINK_SERIAL=<serial> --
@@ -648,8 +659,10 @@ src/frontend/
 src/platform/
   common/         the session and run loop every platform shares
   host/           native runner (frontend-neutral)
-  stm32/          what the boards share
-  stm32f446/ stm32f746/ stm32n6/   firmware: clocks, linker scripts, vendor glue
+  mcu/            what every microcontroller shares
+  stm32/          and what the STM32s do
+  stm32f446/ stm32f746/ stm32n6/ rp2350/   firmware: clocks, linker scripts,
+                  vendor glue
 src/net/          lwIP over SLIP or PPP: telnet, gdb, TFTP
 tests/
   unit/           host unit tests, per layer and per frontend
@@ -670,6 +683,7 @@ Guest images (`tests/guest/`):
 | `hello`   | smallest useful guest; confirms the console path |
 | `bench`   | compute-bound workload for throughput measurement |
 | `stm32drv`| GPIO and USART2 drivers written as guest code |
+| `rp2350drv`| the RP2350's timer, GPIO, SHA-256, PIO, UART and I2C driven by guest code, and a hundred of its interrupts through the APLIC |
 | `irqtest` | a real peripheral interrupt taken by guest code |
 | `cmsistest`| the same interrupt through the CMSIS-Core shim |
 | `fptest`  | floating point, and deliberately no PMP |
@@ -749,7 +763,7 @@ VLE or Book E:
 | [docs/games.md](docs/games.md) | DOOM and Quake as guests: the framebuffer and input, and which frontends run them |
 | [docs/porting.md](docs/porting.md) | porting to another target |
 | [docs/TODO.md](docs/TODO.md) | open work |
-| [docs/host/](docs/host/README.md), [docs/stm32f446/](docs/stm32f446/README.md), [docs/stm32n6/](docs/stm32n6/README.md) | per-platform and per-platform/frontend notes |
+| [docs/host/](docs/host/README.md), [docs/stm32f446/](docs/stm32f446/README.md), [docs/stm32n6/](docs/stm32n6/README.md), [docs/rp2350/](docs/rp2350/README.md) | per-platform and per-platform/frontend notes |
 | [BUILD.md](BUILD.md) | every build gate, and which combinations are checked |
 
 Working notes — what has bitten, and will again — are in
@@ -761,4 +775,4 @@ Working notes — what has bitten, and will again — are in
 ## Licence
 
 Apache-2.0. Vendor code fetched at build time keeps its own licences
-(ST: BSD-3-Clause; ARM CMSIS: Apache-2.0).
+(ST and Raspberry Pi: BSD-3-Clause; ARM CMSIS: Apache-2.0).

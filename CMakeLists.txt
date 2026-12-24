@@ -4,8 +4,9 @@
 #
 # Three axes, independent of each other:
 #
-#   platform    where it runs        EMU_PLATFORM=host|stm32f446|stm32f746|stm32n6
-#   frontend    what it emulates     EMU_GUEST_ARCH_RV32, EMU_GUEST_ARCH_G4MH
+#   platform    where it runs        EMU_PLATFORM=host|stm32f446|stm32f746|stm32n6|
+#                                    rp2350
+#   frontend    what it emulates     EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,M68K}
 #   backend     how it executes      EMU_JIT=ON|OFF, per frontend
 #
 # The ISA-agnostic runtime (src/emu) owns the bus, the passthrough window,

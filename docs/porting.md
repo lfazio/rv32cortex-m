@@ -9,6 +9,14 @@ Because drivers live in the guest, the port surface is small:
 4. **Region table** — the peripheral windows and their permissions.
 5. **Cache ops** — `NULL` if the part has no cache.
 
+[`src/platform/rp2350/`](../src/platform/rp2350/) is the example with
+nothing given: no vendor HAL, its own start-up code and link script, a
+console that is not a UART ([rp2350/](rp2350/README.md)). What every
+microcontroller shares is in [`src/platform/mcu/`](../src/platform/mcu/),
+and a new board also needs its row in `scripts/build-matrix.sh`, its case
+in `cmake/arm-none-eabi.cmake` and `cmake/freertos.cmake`, and its class in
+`scripts/board-run.py` where its console is not a serial port.
+
 The guest is told how much RAM it has at reset (`sp`, `a0` = hartid, `a1` = RAM
 size), so guest images do not hardcode a size.
 

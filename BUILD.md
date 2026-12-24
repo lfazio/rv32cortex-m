@@ -39,7 +39,7 @@ no platform *and no ISA* in it, so a frontend and a platform meet only at
 
 | axis | question | option |
 |---|---|---|
-| platform | where the emulator runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6` |
+| platform | where the emulator runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6\|rp2350` |
 | guest | which ISA it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,M68K}` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`, and `--jit` on the host runner |
 
@@ -201,6 +201,7 @@ It has not been built into firmware and flashed.
 | `stm32f446` | `-DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake` | Cortex-M4: **no caches**, no DWT software lock |
 | `stm32f746` | the same | Cortex-M7: caches and a DWT lock, both of which the JIT depends on |
 | `stm32n6` | the same | Cortex-M55, Armv8.1-M: no internal flash, and megabytes of guest RAM |
+| `rp2350` | the same | Cortex-M33: no vendor HAL -- the Pico SDK's headers are fetched, or `-DPICO_SDK_DIR=` a checkout -- and no network |
 
 The toolchain file is not optional for any firmware platform, and
 CMake's error for its absence names the option rather than the cause — so

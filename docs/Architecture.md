@@ -5,7 +5,7 @@ independent of each other:
 
 | axis | what it decides | selected by | values |
 |---|---|---|---|
-| **platform** | where the emulator runs | `EMU_PLATFORM` | `host`, `stm32f446`, `stm32f746`, `stm32n6` |
+| **platform** | where the emulator runs | `EMU_PLATFORM` | `host`, `stm32f446`, `stm32f746`, `stm32n6`, `rp2350` |
 | **frontend** | what it emulates | `EMU_GUEST_ARCH_*` | `RV32`, `G4MH`, `PPC`, `ARMV7M`, `M68K` |
 | **backend** | how it executes | `EMU_JIT`, and `--jit` on the host | interpreter; JIT through the shared IR |
 
@@ -17,7 +17,7 @@ about which instruction set the guest runs.
 
 ```
 ┌──────────────────────────────────────────────────────────────────────┐
-│  platform    host runner | STM32F446 | STM32F746 | STM32N6           │
+│  platform    host runner | STM32F446 | F746 | N6 | RP2350            │
 ├──────────────────────────────────────────────────────────────────────┤
 │  frontend    emu_cpu_ops_t ──▶ rv32 | g4mh | ppc | armv7m            │
 ├──────────────────────────────────────────────────────────────────────┤
@@ -55,8 +55,11 @@ src/frontend/
 src/platform/
   common/         the session: argv, images, the run loop, reporting
   host/           native runner, SDL display, perf counters
-  stm32/          what the three boards share
-  stm32f446/ stm32f746/ stm32n6/   clocks, linker scripts, vendor glue
+  mcu/            what every microcontroller shares: the runner's argv, the
+                  cycle counter, the caches, the guest image
+  stm32/          what the three STM32s share: ST's HAL, the UART, the RNG
+  stm32f446/ stm32f746/ stm32n6/ rp2350/   clocks, linker scripts, vendor
+                  glue
 src/net/          lwIP over SLIP or PPP: telnet, gdb, TFTP
 tests/
   unit/           host unit tests, per layer and per frontend
@@ -225,9 +228,9 @@ its architecture, so it gets the default.
   ([frontend/ppc.md](frontend/ppc.md#two-cores)), each on its own
   FreeRTOS task ([os.md](os.md)). RV32 and ARMv7-M answer one.
 - **Parallel cores on a board.** A host runs a round's quanta in
-  parallel ([os.md](os.md#smp-on-the-host)); every board here is
-  single-core, and a dual-core part would need FreeRTOS's SMP port for
-  it plus the same `EMU_SMP` the host build sets.
+  parallel ([os.md](os.md#smp-on-the-host)); the RP2350 is the one board
+  here with a second core, and using it needs FreeRTOS's SMP port for it
+  plus the same `EMU_SMP` the host build sets.
 
 ## Investigate
 

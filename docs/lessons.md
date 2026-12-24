@@ -6642,3 +6642,52 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   blit was going on and that no event was late. Both mutants survived, since
   a frame that starts within the blit's 256 cycles has 34 lines before its
   first pixel. Fewer conditions, and the loading phase 0.5% faster.
+
+## 2026-12-24: a board that is not an STM32
+
+- **A memory's timing is tested out of order, or it is not tested.** The
+  RP2350 reads its flash through a controller, and the start-up code changed
+  that controller to a faster format, read 32 words and compared them with
+  what the slow format had given. All 32 were right, and the firmware locked
+  up on the first jump. Reads that follow on are one transaction on the
+  wires: the check had asked for one address and 128 bytes, where code asks
+  for a new address at each jump, and the time the chip wants between two
+  transactions had been left at none. The vectors' cache lines held
+  `000000088ccccccc`. The words are compared in an order now in which none
+  follows the last, and the boot ROM's deselect time is kept.
+- **Look at the state where it goes wrong before fixing what would explain
+  it**, again. Two rounds went to waits and barriers around the register
+  writes, which were sound arguments about a different fault. What settled it
+  was reading 160 KB of the flash through the probe twice, through the cache
+  and around it, against the image: around it, all of it right; through it,
+  four lines wrong, and which four said that single reads failed.
+- **A deadline compared for equality is checked after it is set.** The
+  RP2350's alarm fires when the timer *equals* it. The guest's handler set
+  the next one 500 us on from the last, and under the JIT the first time
+  through took longer than that, since it was being translated: the moment
+  had passed, and the next match was 71 minutes away. Interpreted, 100
+  interrupts of 100; under the JIT, 2. The driver is what was wrong, and
+  would be on the real part behind a long enough interrupt: it reads the
+  timer after writing the alarm and sets it again if it is late.
+- **A first time through is not the time of the thing.** 25 characters at
+  115200 baud took 4.7 ms under the JIT where they last 2.2, most of it the
+  translating of the loop that sent them. The guest does it twice and
+  measures the second; it says both.
+- **A test written for the source it had.** `isatest` took any answer of
+  Zkr's `seed` but WAIT for its sixteen bits. The specification has a third,
+  BIST: a self-test said no, once, and the caller asks again. No STM32 had
+  ever given it, and the RP2350's generator checks its own output and does.
+- **A datasheet's setting is measured on the part.** The generator samples a
+  ring oscillator every N clocks, and the datasheet suggests 20 to 25 for
+  the chain used here. Its own checks refuse 40 blocks of 40 at 25, 2 of 300
+  at 100, and none of 1,200 at 200, over the four chains.
+- **"No control block found" contains "control block found".** The runner
+  looked for the words of a failure, found none it knew, and went on to read
+  a console that was not there. It looks for the words of success now, in the
+  case OpenOCD writes them.
+- **What runs from a flash behind a cache pays for its breadth.** Translated
+  code and the interpreter's loop fit the RP2350's 16 KB cache, and the
+  translator does not: a 624-instruction guest of 22 blocks missed 25,000
+  times. Reading the flash twice as wide and half as fast again took that run
+  from 4.6 M cycles to 2.6 M, and CoreMark in a buffer that holds it from
+  11.75 cycles an instruction to 11.45.
