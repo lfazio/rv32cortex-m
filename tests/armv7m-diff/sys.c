@@ -277,7 +277,8 @@ static void t_ids(void)
     logv(FPCCR);
     FPCCR = save;
     CPACR = 0xFFFFFFFFu;
-    logv(CPACR);
+    /* But for CP0 to CP7: the RP2350's coprocessors, and nothing here. */
+    logv(CPACR & 0xFFFF0000u);
     CPACR = 0x00F00000u;
     barrier();
     emit("writable");
@@ -2254,6 +2255,10 @@ static void t_lazy_lockup(void)
 
 /* ------------------------------------------------------------------ */
 
+#if V8M
+#include "sys8.h"
+#endif
+
 int main(void)
 {
     for (uint32_t i = 0u; i < sizeof(g_vtab) / sizeof(g_vtab[0]); i++) {
@@ -2286,6 +2291,9 @@ int main(void)
     t_pend_disabled();
     t_lazy();
     t_stacking(); /* last: the one most likely to stop the board */
+#if V8M
+    t_v8();
+#endif
     puts_("SYS-END\nDIFF-END\n");
     t_lazy_lockup(); /* after the end: it does not return */
     return 0;

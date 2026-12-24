@@ -391,3 +391,184 @@ sys_lazy_insn:
     dsb
     isb
     bx      lr
+
+#if defined(__ARM_ARCH_8M_MAIN__)
+/*
+ * ARMv8-M alone (sys8.h). sys8_run executes the one instruction in
+ * sys8_stub on a process stack and under a limit the test chose, with
+ * every register but r11 loaded from sys8_in, and stores what it left in
+ * sys8_out: r0-r10, r12, lr, then the PSP. A fault handler resumes at
+ * sys8_after, as the stub's own last instruction does.
+ *
+ * r0 = the PSP, r1 = PSPLIM, r2 = 1 to run it with FAULTMASK set.
+ */
+    .thumb_func
+    .global sys8_run
+sys8_run:
+    push    {r4-r11, lr}
+    mrs     r4, control
+    ldr     r5, =sys8_control
+    str     r4, [r5]
+    msr     psplim, r1
+    msr     psp, r0
+    bic     r4, r4, #5          /* FPCA off */
+    orr     r4, r4, #2          /* SPSEL: the PSP */
+    msr     control, r4
+    isb
+    cbz     r2, 1f
+    cpsid   f
+1:  ldr     r11, =sys8_in
+    ldmia   r11!, {r0-r10, r12, lr}
+    ldr     r11, =sys8_stub + 1
+    bx      r11
+    .thumb_func
+    .global sys8_after
+sys8_after:
+    ldr     r11, =sys8_out
+    stmia   r11!, {r0-r10, r12, lr}
+    mrs     r0, psp
+    str     r0, [r11]
+    movs    r0, #0
+    msr     psplim, r0
+    cpsie   f
+    ldr     r0, =sys8_control
+    ldr     r0, [r0]
+    msr     control, r0
+    isb
+    pop     {r4-r11, pc}
+    .ltorg
+
+/*
+ * The fault handlers' entry while a test has a limit on the main stack:
+ * the limit goes first, or sys_exc_entry's own push is the next to break
+ * it. What it was is in sys8_msplim.
+ */
+    .thumb_func
+    .global sys8_exc_entry
+sys8_exc_entry:
+    mrs     r0, msplim
+    ldr     r1, =sys8_msplim
+    str     r0, [r1]
+    movs    r0, #0
+    msr     msplim, r0
+    b       sys_exc_entry
+
+/* In a handler: a limit r0 bytes below the main stack, and sp r1 bytes
+ * down from where it was. Returns how far it went. */
+    .thumb_func
+    .global sys8_msp_down
+sys8_msp_down:
+    push    {r4, r5, r6, lr}
+    mov     r4, sp
+    sub     r0, r4, r0
+    msr     msplim, r0
+    .global sys8_msp_insn
+sys8_msp_insn:
+    sub     sp, sp, r1
+    .global sys8_msp_after
+sys8_msp_after:
+    mov     r0, sp
+    sub     r0, r4, r0
+    movs    r1, #0
+    msr     msplim, r1
+    mov     sp, r4
+    pop     {r4, r5, r6, pc}
+
+/*
+ * What a handler finds in the registers its entry stacked: markers and
+ * every flag set, SVC, and sys8_regs_entry stores r0-r3, r12 and xPSR as
+ * the core left them, before a single instruction has used them. It can
+ * only do that through registers nothing stacks: r7 is sys8_out, r6
+ * ICSR's address (r0). The SVC's puts markers of its own in them and
+ * returns with PendSV pending, whose entry is the same: a tail-chain's.
+ */
+    .thumb_func
+    .global sys8_regs
+sys8_regs:
+    push    {r4-r7, lr}
+    mov     r6, r0
+    ldr     r7, =sys8_out
+    ldr     r0, =0xF80F0000     /* N Z C V Q, GE */
+    msr     apsr_nzcvqg, r0
+    ldr     r0, =0xA0A0A0A0
+    ldr     r1, =0xA1A1A1A1
+    ldr     r2, =0xA2A2A2A2
+    ldr     r3, =0xA3A3A3A3
+    ldr     r12, =0xACACACAC
+    svc     #0x48
+    pop     {r4-r7, pc}
+
+    .thumb_func
+    .global sys8_regs_entry
+sys8_regs_entry:
+    stmia   r7!, {r0-r3}
+    str     r12, [r7], #4
+    mrs     r0, xpsr
+    str     r0, [r7], #4
+    uxtb    r0, r0
+    cmp     r0, #11
+    it      ne
+    bxne    lr
+    mov     r0, #(1 << 28)      /* PENDSVSET: it tail-chains */
+    str     r0, [r6]
+    ldr     r0, =0xF80F0000
+    msr     apsr_nzcvqg, r0
+    ldr     r0, =0xB0B0B0B0
+    mov     r1, r0
+    mov     r2, r0
+    mov     r3, r0
+    mov     r12, r0
+    bx      lr
+    .ltorg
+
+/* Thread mode with the FPU unused: r0 = ICSR's address, PendSV pended;
+ * then s0, s15, s16 and FPSCR as the handler and the return left them. */
+    .thumb_func
+    .global sys8_clronret
+sys8_clronret:
+    push    {r4, lr}
+    mrs     r4, control
+    bic     r3, r4, #4
+    msr     control, r3
+    isb
+    mov     r3, #(1 << 28)
+    str     r3, [r0]
+    dsb
+    isb
+    ldr     r1, =sys8_out
+    mrs     r2, control
+    str     r2, [r1, #16]
+    ldr     r0, =0xE000EF34     /* FPCCR.ASPEN off, or the read below */
+    ldr     r3, [r0]            /* starts a new context with FPDSCR */
+    bic     r2, r3, #(1 << 31)
+    str     r2, [r0]
+    dsb
+    isb
+    vstr    s0, [r1]
+    vstr    s15, [r1, #4]
+    vstr    s16, [r1, #8]
+    vmrs    r2, fpscr
+    str     r2, [r1, #12]
+    str     r3, [r0]
+    dsb
+    isb
+    msr     control, r4
+    isb
+    pop     {r4, pc}
+    .ltorg
+
+    .bss
+    .align  3
+    .global sys8_in, sys8_out, sys8_stub, sys8_control, sys8_msplim
+sys8_in:
+    .space  64
+sys8_out:
+    .space  64
+sys8_stub:
+    .space  16
+sys8_control:
+    .space  4
+sys8_msplim:
+    .space  4
+    .text
+#endif
