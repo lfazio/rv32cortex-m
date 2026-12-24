@@ -381,9 +381,6 @@ machines asked for:
       EmuTOS, TOS 1.02 to 2.06 and nine games run. What is left:
   - [ ] Colours changed inside a line, and the left, right and upper
         borders: a picture drawn as the beam goes and not a line at a time.
-  - [ ] `.MSA` images, and a `.STX`'s changes kept beside it.
-  - [ ] A fuzz target for the `.STX` reader, which takes a file from
-        outside; its unit test cuts and damages one.
   - [ ] An optional 68881.
   - [ ] The machine on a board: a display, a disk and the RAM.
 - [ ] **The 68020 to 68040**, the Amiga 3000's 68030 among them: their

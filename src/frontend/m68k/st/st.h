@@ -170,6 +170,7 @@ typedef struct {
 
     uint32_t head;
     bool present; /* the drive, not the disk */
+    bool told; /* the platform, that this disk is written on */
 
     emu_media_t next; /* the disk being put in, and when it will be */
     uint64_t in_at;

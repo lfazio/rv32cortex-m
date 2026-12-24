@@ -55,6 +55,9 @@ typedef struct emu_machine_io {
      * the platform's turn, on a run with no clock but the machine's own.
      */
     bool (*new_disk)(void *ctx, uint64_t frame, unsigned *drive, emu_media_t *disk);
+    /* The machine is about to write on this disk, for the first time since
+     * it was put in: the platform may have a place to make for it. */
+    void (*disk_written)(void *ctx, const emu_media_t *disk);
     void *disk_ctx;
 
     /* Sound as it is made: `n` pairs of samples, left and right, at

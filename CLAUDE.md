@@ -107,7 +107,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv7m-mpu|ppc-tlb|elf|upload|gdb|virtio|telnet|all]
+./scripts/fuzz.sh SECS [ISA|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv7m-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -118,8 +118,8 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # the vector unit; `*-mpu`, `ppc-tlb`: an
                                 # MPU or TLB against its manual, one
                                 # instruction a step; `elf`, `upload`,
-                                # `gdb`, `virtio`: what arrives from outside
-                                # the guest; docs/fuzzing.md
+                                # `floppy`, `gdb`, `virtio`: what arrives
+                                # from outside the guest; docs/fuzzing.md
 ./scripts/fuzz-mutant.sh SECS ISA FILE OLD NEW  # break a line on purpose
                                 # and see whether that fuzzer notices
 ./scripts/unit-mutant.sh BUILD FILE OLD NEW  # the same, for the unit
@@ -279,7 +279,9 @@ Each has cost more than one session, and every one recurred.
   8,000 mixed `spe.py` cases, and six of 4,000 of its class alone.
   A relation of several draws is drawn by one byte: a `vfirst` that
   counts each word from 0 needs 128 elements, all active, the first word
-  clear, and 504 replayed inputs had it nowhere (fuzz-ir's kind 25).
+  clear, and 504 replayed inputs had it nowhere (fuzz-ir's kind 25). And
+  what a generator repeats hides an offset: masks of period 8, in sectors of
+  multiples of 8, read right from the wrong sector (`fuzz-floppy`).
 - **State a harness keeps and does not compare is a question it never
   asks**: fuzz-ir accumulated the FP flags and left them out of
   `same()`, with a comment; `VCMPE` made `VCMP` passed 14 inputs made to
@@ -373,7 +375,7 @@ Each has cost more than one session, and every one recurred.
   words and pages; `-DM68K_BOARD_CODE=1` gives the board's to every host
   test and to the fuzzer (`host-m68k-board`).
 - **The fuzzers find what the suites share a blind spot for**: twenty-two
-  defects, eight in an interpreter, and seventeen in what arrives from
+  defects, eight in an interpreter, and nineteen in what arrives from
   outside the guest (docs/fuzzing.md). Exclude a behaviour from a
   fuzzer and nothing tests it: code in ROM kept self-modifying code out,
   and ARMv7-M's JIT, given its program in RAM, ran a block's own
@@ -1134,9 +1136,10 @@ The design is in [docs/network.md](docs/network.md).
 
 ### What arrives from outside the guest
 
-An image, a debugger's packets, an upload, a guest's virtio rings
+An image, a disk, a debugger's packets, an upload, a guest's virtio rings
 ([fuzzing.md](docs/fuzzing.md#what-arrives-from-outside-the-guest)):
-sixteen defects the first time anything fuzzed them.
+sixteen defects the first time anything fuzzed them, and a `.STX`'s track
+image of no bytes, a division by zero (`stx-track-image-of-no-bytes`).
 
 - **A count from the wire is compared halved, never doubled**: `2u * n`
   wrapped in gdb's `m` and `M` -- a stack overflow from one packet, and

@@ -30,6 +30,8 @@ add_executable(emu-host
     sdl_audio.c
     # What a whole emulated machine is lent: its disks, keys and sound.
     host_machine.c
+    host_disk.c
+    host_msa.c
 
     # The command line and the file it names: 188 of main()'s 477 lines,
     # and the half emu_session.h calls acquisition -- the one thing a

@@ -4,7 +4,7 @@
 # fuzz.sh - build the fuzz tree and run an interpreter-against-JIT
 # fuzzer.
 #
-#   scripts/fuzz.sh [SECONDS] [rv32|armv7m|g4mh|g4mh-smp|ppc|m68k|ir|rv32-mmu|g4mh-mpu|armv7m-mpu|ppc-tlb|rv32-vm|elf|upload|gdb|virtio|all] [libFuzzer options...]
+#   scripts/fuzz.sh [SECONDS] [rv32|armv7m|g4mh|g4mh-smp|ppc|m68k|ir|rv32-mmu|g4mh-mpu|armv7m-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|all] [libFuzzer options...]
 #
 # Configures build/fuzz (FUZZ_BUILD overrides) with clang and
 # -DEMU_FUZZ=ON, which builds the whole tree under ASan and UBSan with
@@ -24,9 +24,10 @@
 # `elf` is fuzz-elf: the ELF loader, both ways in, against a reference,
 # seeded with the build's own guest images. `upload` is fuzz-upload:
 # TFTP's callbacks and gdb's vFlash* into the flash arena, and what then
-# runs. `gdb` is fuzz-gdb: the gdb stub's packets, as a board serves
-# them. `virtio` is fuzz-virtio: the virtio devices, following rings a
-# guest wrote.
+# runs. `floppy` is fuzz-floppy: disk images, .MSA, .ST and .STX, read as
+# the host runner and the Atari's controller do. `gdb` is fuzz-gdb: the
+# gdb stub's packets, as a board serves them. `virtio` is fuzz-virtio:
+# the virtio devices, following rings a guest wrote.
 # g4mh-smp is fuzz-g4mh-jit built with three PEs,
 # in build/fuzz-smp (FUZZ_SMP_BUILD overrides): G4MH's translated stores
 # are built differently for one PE and for several, so a second PE is
@@ -55,14 +56,14 @@ T=${1:-rv32}
 [ $# -gt 0 ] && shift
 
 case $T in
-rv32 | rv32-vec | armv7m | g4mh | g4mh-smp | ppc | m68k | ir | rv32-mmu | g4mh-mpu | armv7m-mpu | ppc-tlb | rv32-vm | elf | upload | gdb | virtio | telnet | all) ;;
+rv32 | rv32-vec | armv7m | g4mh | g4mh-smp | ppc | m68k | ir | rv32-mmu | g4mh-mpu | armv7m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | all) ;;
 *)
-    echo "fuzz: no target '$T' (rv32, rv32-vec, armv7m, g4mh, g4mh-smp, ppc, m68k, ir, rv32-mmu, g4mh-mpu, armv7m-mpu, ppc-tlb, rv32-vm, elf, upload, gdb, virtio, telnet or all)"
+    echo "fuzz: no target '$T' (rv32, rv32-vec, armv7m, g4mh, g4mh-smp, ppc, m68k, ir, rv32-mmu, g4mh-mpu, armv7m-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet or all)"
     exit 2
     ;;
 esac
 if [ "$T" = all ]; then
-    for t in rv32 armv7m g4mh ppc m68k g4mh-smp ir rv32-mmu g4mh-mpu armv7m-mpu ppc-tlb rv32-vm elf upload gdb virtio telnet; do
+    for t in rv32 armv7m g4mh ppc m68k g4mh-smp ir rv32-mmu g4mh-mpu armv7m-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet; do
         "$0" "$SECS" "$t" "$@" || exit 1
     done
     exit 0
@@ -81,7 +82,7 @@ SEEDS=$T-jit
 # instruction stream: the guests that seed fuzz-elf are tens of KB.
 MAXLEN=1024
 case $T in
-ir | rv32-mmu | g4mh-mpu | armv7m-mpu | ppc-tlb | rv32-vm | elf | upload | gdb | virtio | telnet)
+ir | rv32-mmu | g4mh-mpu | armv7m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet)
     BIN=fuzz-$T
     SET=$T
     ;;
@@ -289,6 +290,10 @@ m68k)
 virtio)
     # A driver's whole request, which random bytes seldom make.
     cp "$ROOT"/tests/fuzz/seeds/virtio/* "$C"/ 2>/dev/null || true
+    ;;
+floppy)
+    # One for each line of the two readers that was broken on purpose.
+    cp "$ROOT"/tests/fuzz/seeds/floppy/* "$C"/
     ;;
 elf)
     # Whole images, raw (the leading 1), from the build and the tree:

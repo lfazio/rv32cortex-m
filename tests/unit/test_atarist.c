@@ -3015,6 +3015,13 @@ static void test_stx(void)
     }
     CHECK_EQ(moved, 0u);
 
+    /* Which says it is of no bytes: a turn is laid out like any other. */
+    le(16u + 16u + 9u * 16u + 2u * 512u + 2u, 0u, 2u);
+    dma(0x10000u, 13u, false);
+    (void)command_dma(0xE0u, false);
+    CHECK_EQ(dma_address(), 0x10000u + 6240u);
+    CHECK_EQ(g_ram[0x10000u + 6000u], 0x4Eu);
+
     /* A track that has no more than its sectors. */
     set(3u, 1u);
     (void)command(0x13u);
@@ -3382,6 +3389,108 @@ static void test_change_disk(void)
     later(1000u);
     CHECK_EQ(done(), true);
     CHECK_EQ(rd(FDC, 2u) & 0x7Fu, 0x14u);
+    g_io.new_disk = NULL;
+    memset(g_io.floppy, 0, sizeof(g_io.floppy));
+}
+
+/* That a disk is written on is said once, of that disk, and before the
+ * first of its bytes is. */
+static struct {
+    uint32_t times[2];
+    uint32_t others;
+    uint32_t late; /* a byte that had already changed */
+    uint8_t was[2][16];
+} g_told;
+
+#define TOLD_AT 512u /* track 0, side 0, sector 2 */
+
+static void disk_written(void *ctx, const emu_media_t *disk)
+{
+    CHECK(ctx == &g_change_at);
+    for (uint32_t d = 0u; d < 2u; d++) {
+        if (disk->data == g_disk[d]) {
+            CHECK_EQ(disk->size, sizeof(g_disk[d]));
+            g_told.times[d]++;
+            g_told.late +=
+                memcmp(&disk->data[TOLD_AT], g_told.was[d], 16u) != 0;
+            return;
+        }
+    }
+    g_told.others++;
+}
+
+static void write_two(uint32_t v)
+{
+    memset(&g_ram[0x11000u], (int)v, 512u);
+    dma(0x11000u, 1u, true);
+    wr(DMA, 2u, 0x184u);
+    wr(FDC, 2u, 2u);
+    (void)command_dma(0xA0u, true);
+}
+
+static void test_told_of_writing(void)
+{
+    g_io.new_disk = new_disk;
+    g_io.disk_written = disk_written;
+    g_io.disk_ctx = &g_change_at;
+    g_change_at = ~(uint64_t)0u;
+    drive(false);
+    memset(&g_told, 0, sizeof(g_told));
+    memcpy(g_told.was[0], &g_disk[0][TOLD_AT], 16u);
+    memcpy(g_told.was[1], &g_disk[1][TOLD_AT], 16u);
+    (void)command(0x03u);
+    CHECK_EQ(read_one(2u), 0u);
+    dma(0x10000u, 13u, false);
+    (void)command_dma(0xE0u, false); /* reading is not writing */
+    CHECK_EQ(g_told.times[0], 0u);
+    dma(0x11000u, 1u, true);
+    wr(DMA, 2u, 0x184u);
+    wr(FDC, 2u, 10u);
+    (void)command_dma(0xA0u, true); /* nor is what found no sector */
+    CHECK_EQ(reg(0u) & 0x10u, 0x10u);
+    CHECK_EQ(g_told.times[0], 0u);
+
+    write_two(0x5Au);
+    CHECK_EQ(g_disk[0][TOLD_AT], 0x5Au);
+    CHECK_EQ(g_told.times[0], 1u);
+    write_two(0x5Bu);
+    CHECK_EQ(g_disk[0][TOLD_AT], 0x5Bu);
+    CHECK_EQ(g_told.times[0], 1u); /* once is enough */
+
+    wb(0xFF8800u, 14u);
+    wb(0xFF8802u, 0x03u); /* the other drive has another disk */
+    (void)command(0x03u);
+    write_two(0x5Cu);
+    CHECK_EQ(g_disk[1][TOLD_AT], 0x5Cu);
+    CHECK_EQ(g_told.times[1], 1u);
+    CHECK_EQ(g_told.times[0], 1u);
+    wb(0xFF8802u, 0x05u);
+
+    /* A disk put in is another, were it the same; and a format writes. */
+    memcpy(g_told.was[1], &g_disk[1][TOLD_AT], 16u);
+    g_change_at = s->video.frames + 2u;
+    while (s->video.frames < g_change_at + 80u) {
+        later(1000u);
+    }
+    memset(&g_ram[0x10000u], 0x4E, 0x3000u);
+    (void)send_sector(60u, 0u, 0u, 2u, 0xA2u);
+    dma(0x10000u, 13u, true);
+    (void)command_dma(0xF0u, true);
+    CHECK_EQ(g_disk[1][TOLD_AT], 0xA2u);
+    CHECK_EQ(g_told.times[1], 2u);
+    CHECK_EQ(g_told.times[0], 1u);
+
+    drive(true); /* and one that cannot be written is not */
+    write_two(0x5Du);
+    CHECK_EQ(g_told.times[0], 1u);
+    CHECK_EQ(g_told.others, 0u);
+    CHECK_EQ(g_told.late, 0u);
+
+    g_io.disk_written = NULL; /* and nobody need be asking */
+    drive(false);
+    (void)command(0x03u);
+    write_two(0x5Eu);
+    CHECK_EQ(g_disk[0][TOLD_AT], 0x5Eu);
     g_io.new_disk = NULL;
     memset(g_io.floppy, 0, sizeof(g_io.floppy));
 }
@@ -5250,6 +5359,7 @@ void test_atarist(void)
     test_stx_mixed();
     test_stx_damaged();
     test_change_disk();
+    test_told_of_writing();
 
     test_tones();
     test_samples();

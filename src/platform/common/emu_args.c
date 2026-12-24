@@ -114,7 +114,7 @@ void emu_args_usage(void)
         "                       exit either way.",
         "  --disk FILE          a disk image on virtio-blk, read-write.",
         "  --disk-ro FILE       the same, but the file is never written.",
-        "  --floppy FILE|DIR    a disk image, .ST or .STX, in an Atari ST's",
+        "  --floppy FILE|DIR    a disk, .ST, .STX or .MSA, in an Atari ST's",
         "                       drive A. Given again, a disk to change it",
         "                       for: Page Down in the window is the next,",
         "                       Page Up the one before. A directory is all",

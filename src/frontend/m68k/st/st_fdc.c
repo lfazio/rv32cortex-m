@@ -23,6 +23,7 @@
 #define SECTOR 512u
 #define TURN (ST_HZ / 5u) /* 300 a minute */
 #define TRACK_BYTES 6250u /* of a turn, at 250 kbit/s */
+#define MOST_IDS (TRACK_BYTES / 16u) /* and no data: more is a broken file */
 #define BLOCK 16u /* the DMA chip's */
 
 /* A .STX's flags: of a track, and of a sector -- which are the status the
@@ -220,6 +221,7 @@ static void index_tracks(st_drive_t *d)
 static void insert(st_drive_t *d, const emu_media_t *disk)
 {
     d->disk = *disk;
+    d->told = false;
     d->pasti = false;
     d->tracks = 0u;
     d->sides = 0u;
@@ -287,7 +289,7 @@ static bool track_of(const st_drive_t *d, uint32_t side, track_t *t)
     if (at == 0u || r == NULL) {
         return false;
     }
-    t->count = le16(r + 8);
+    t->count = (le16(r + 8) < MOST_IDS) ? le16(r + 8) : MOST_IDS;
     t->bytes = (le16(r + 12) >= 4000u) ? le16(r + 12) : TRACK_BYTES;
     t->data = (uint64_t)at + 16u;
     if ((r[10] & T_DESCRIBED) != 0u) {
@@ -303,8 +305,11 @@ static bool track_of(const st_drive_t *d, uint32_t side, track_t *t)
             if (h != NULL) {
                 t->image_bytes = le16(sync ? h + 2 : h);
                 end = (sync ? 4u : 2u) + (uint64_t)t->image_bytes;
-                t->image =
-                    bytes_at(d, t->data + (sync ? 4u : 2u), t->image_bytes);
+                /* a turn of nothing is no turn */
+                t->image = (t->image_bytes != 0u)
+                               ? bytes_at(d, t->data + (sync ? 4u : 2u),
+                                          t->image_bytes)
+                               : NULL;
             }
         }
         /* The speeds, where there are any, follow the last of the data. */
@@ -538,6 +543,16 @@ static bool type_one(const st_fdc_t *f)
     return (f->command & 0x80u) == 0u || (f->command & 0xF0u) == 0xD0u;
 }
 
+/* Before the first of its bytes changes: it is the platform's to find them
+ * a place (emu_machine.h). */
+static void will_write(st_t *s, st_drive_t *d)
+{
+    if (!d->told && s->io.disk_written != NULL) {
+        s->io.disk_written(s->io.disk_ctx, &d->disk);
+    }
+    d->told = true;
+}
+
 /* The next sector of a read or a write. */
 static void seek_sector(st_t *s, uint64_t when)
 {
@@ -547,6 +562,11 @@ static void seek_sector(st_t *s, uint64_t when)
     if (!find(s, TRACK_AND_SECTOR, when, &f->now, &when, &status)) {
         give_up(s, status, when);
         return;
+    }
+    if ((f->command & 0x20u) != 0u) {
+        uint32_t side;
+
+        will_write(s, st_psg_drive(s, &side));
     }
     f->done = 0u;
     then(s, SECTOR_IN, when + f->now.start + block_time(&f->now, 0u));
@@ -698,7 +718,7 @@ static void keep_track(st_t *s)
     enum { GAP, MARK, ID, DATA } in = GAP;
     st_fdc_t *const f = &s->fdc;
     uint32_t side;
-    const st_drive_t *const d = st_psg_drive(s, &side);
+    st_drive_t *const d = st_psg_drive(s, &side);
     uint32_t n = 0u;
     uint8_t id[4] = {0u};
     st_sector_t to;
@@ -708,6 +728,7 @@ static void keep_track(st_t *s)
     if (!track_of(d, side, &t)) {
         return; /* a track the file has no room for */
     }
+    will_write(s, d);
     for (uint32_t i = 0u; i < f->turn; i++) {
         const uint8_t v = f->raw[i];
 

@@ -43,8 +43,8 @@ build/play/emu-host --frontend atari-st --ram 1048576 \
 | option | |
 |---|---|
 | `--ram N` | bytes; the largest size a machine was sold with that fits: 128, 256 or 512 KB, 1, 2, 2.5 or 4 MB |
-| `--floppy FILE` | drive A's disk, a `.ST` or a `.STX`. Given again, a disk to change it for |
-| `--floppy DIR` | every `.ST` and `.STX` in a directory, in the order of their names as a person counts ("Disk 2" before "Disk 10"); the first is in the drive. The list is printed as it starts |
+| `--floppy FILE` | drive A's disk, a `.ST`, a `.STX` or a `.MSA`. Given again, a disk to change it for |
+| `--floppy DIR` | every one of those in a directory, in the order of their names as a person counts ("Disk 2" before "Disk 10"); the first is in the drive. The list is printed as it starts |
 | `--floppy-b FILE` | drive B's |
 | `--floppy-ro` | no disk is written |
 | `--machine LIST` | `model=st` or `ste`, `monitor=colour` or `mono`, `blitter` for an ST with one (an STE always has it), `joystick`, and `pad`, a controller in an STE's first port |
@@ -53,8 +53,17 @@ build/play/emu-host --frontend atari-st --ram 1048576 \
 | `--keys LIST`, `--fb-dump`, `--audio-dump FILE.wav` | for a run with nobody at it: what is typed and when, the last picture, the sound |
 
 **A `.ST` is written as the machine writes it**: keep a copy, or use
-`--floppy-ro`. **A `.STX` never is**, since it records how somebody's disk
-was read: what a program saves on one lasts until the emulator stops.
+`--floppy-ro`. **A `.STX` and a `.MSA` never are**: one records how
+somebody's disk was read, the other is packed. The first time a program
+writes on one, the whole disk is copied to `NAME.changed` beside it, and
+that file is written as a `.ST` is, and used in its place from the next run
+on. Remove it to have the disk as it was. For a `.MSA` it is a `.ST` under
+another name. If it cannot be made, the runner says so and what is written
+lasts until it stops.
+
+A `.MSA` that starts at a later track is the second half of a disk that was
+cut in two to fit on others, and is refused; the first half is taken for a
+disk of so many tracks.
 
 In the window:
 
@@ -121,7 +130,7 @@ On an STE also:
 - **The controller ports** at `FF9200`: one pad, in the first, without its
   keypad; the paddles' and the light pen's registers read as nothing.
 
-**Not there**: `.MSA` images, a colour changed inside a line, the left, right
+**Not there**: a colour changed inside a line, the left, right
 and upper borders, and wait states inside an instruction.
 
 ## Games
@@ -201,5 +210,6 @@ Two things games showed that no test had asked:
   machine around it has not been held to anything.
 
 The sources, none of them code: Motorola's and Yamaha's data sheets, the
-WD1772's, Atari's keyboard protocol, and for `.STX`, whose author
-published no description, J. Louis-Guerin's and P. Putnik's.
+WD1772's, Atari's keyboard protocol, for `.STX`, whose author published no
+description, J. Louis-Guerin's and P. Putnik's, and for `.MSA`, whose author
+published none either, Damien Burke's of 1997.

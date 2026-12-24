@@ -769,6 +769,19 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                     LABELS fast SKIP_RETURN_CODE 77)
             endif()
         endforeach()
+        # And with that disk in the files that are not written on.
+        foreach(_d msa stx "msa,left" "stx,left" "stx,nowhere")
+            string(REPLACE "," "-" _n "${_d}")
+            add_test(NAME atari-st-disk-${_n}
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${CMAKE_SOURCE_DIR}/tests/guest/atarist/boot-emutos.py"
+                             $<TARGET_FILE:emu-host>
+                             "${CMAKE_SOURCE_DIR}/build/emutos/emutos-256k-1.4/etos256us.img"
+                             "${CMAKE_BINARY_DIR}/guest/atarist-autotest.prg"
+                             --disk=${_d})
+            set_tests_properties(atari-st-disk-${_n} PROPERTIES
+                LABELS fast SKIP_RETURN_CODE 77)
+        endforeach()
     endif()
     # What --floppy makes of a directory.
     if(M68K_ATARI_ST AND TARGET emu-host AND Python3_FOUND)

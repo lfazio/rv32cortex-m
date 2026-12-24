@@ -2,21 +2,29 @@
 # SPDX-License-Identifier: Apache-2.0
 """Boot EmuTOS on the emulated Atari ST and run a program from its disk.
 
-usage: boot-emutos.py RUNNER ROM.img PROGRAM.PRG [RUNNER OPTION...]
+usage: boot-emutos.py RUNNER ROM.img PROGRAM.PRG [--disk=msa|stx[,left|,nowhere]]
+                      [RUNNER OPTION...]
 
 The disk is made here, with the program in its AUTO folder and a file for
 it to read. What the program printed on the serial port is checked, then
 the file it left on the disk: that one never went through the program's own
 reading of it. EmuTOS is fetched by scripts/fetch-emutos.sh.
+
+--disk= gives the machine that disk as a .MSA or a .STX, which the runner
+does not write on: what the program left is in NAME.changed, beside it. With
+",left" it starts from such a file, and the .MSA or .STX is an empty disk;
+with ",nowhere" the directory cannot be written in, the program sees no
+difference, and the runner says that nothing is kept.
 """
 
+import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from disk import Disk  # noqa: E402
+from disk import Disk, from_stx, to_msa, to_stx  # noqa: E402
 
 BEGIN, END = "ATARI-ST-AUTOTEST\n", "ATARI-ST-AUTOTEST-END\n"
 CHECKS = 16
@@ -38,6 +46,13 @@ def main():
     if len(sys.argv) < 4:
         sys.exit(__doc__)
     runner, rom, program, *options = sys.argv[1:]
+    kind, how = "st", ""
+    if options and options[0].startswith("--disk="):
+        kind, _, how = options.pop(0)[len("--disk="):].partition(",")
+    # what the file of each kind is, and the one it leaves
+    pack, keep, unkeep = {
+        "st": (bytes, bytes, bytes), "msa": (to_msa, bytes, bytes),
+        "stx": (to_stx, to_stx, from_stx)}[kind]
     checks = CHECKS + (ON_STE if "model=ste" in options else 0)
     if not Path(rom).exists():
         print(f"boot-emutos: no {rom}: scripts/fetch-emutos.sh gets it")
@@ -48,13 +63,24 @@ def main():
     disk.write("DATA.BIN", stream(2463534242, 100003))
 
     with tempfile.TemporaryDirectory() as tmp:
-        image = Path(tmp) / "disk.st"
-        image.write_bytes(disk.image)
+        image = Path(tmp) / f"disk.{kind}"
+        changed = image if kind == "st" else Path(f"{image}.changed")
+        given = pack(Disk().image if how == "left" else disk.image)
+        image.write_bytes(given)
+        if how == "left":
+            changed.write_bytes(keep(disk.image))
+        if how == "nowhere":
+            os.chmod(tmp, 0o555)
+            if os.access(tmp, os.W_OK):
+                print("boot-emutos: this user writes where nobody may")
+                sys.exit(77)
         run = subprocess.run(
             [runner, "--frontend", "atari-st", "--warp", "--floppy", str(image),
              "--max-insn", "400000000", *options, rom],
             stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
-        after = image.read_bytes()
+        os.chmod(tmp, 0o755)
+        after = unkeep(changed.read_bytes()) if changed.exists() else b""
+        same = kind == "st" or image.read_bytes() == given
 
     text = run.stdout.decode("latin-1").replace("\r\n", "\n").replace("\r", "\n")
     report = run.stderr.decode("latin-1") + text
@@ -70,17 +96,24 @@ def main():
         ok = sum(line.startswith("  ok ") for line in lines)
         if ok != checks or any("FAIL" in line for line in lines):
             bad.append(f"{ok} checks passed of {checks}")
+    if not same:
+        bad.append(f"the .{kind} itself was written on")
+    if how != "nowhere" and "emu: cannot" in report:
+        bad.append("the runner could not do something")
     if "capped=1" in report:
         bad.append("the run was stopped by its cap")
 
     try:
-        if Disk(after).read("OUT.BIN") != stream(88172645, 37768):
+        if how == "nowhere":
+            if after or "cannot keep what is written in" not in report:
+                bad.append("that nothing is kept was not said")
+        elif Disk(after).read("OUT.BIN") != stream(88172645, 37768):
             bad.append("OUT.BIN on the disk is not what the program wrote")
-    except (KeyError, ValueError) as e:
+    except (IndexError, KeyError, ValueError) as e:
         bad.append(f"the disk afterwards: {e!r}")
     if bad:
         sys.exit("boot-emutos: " + "; ".join(bad))
-    print(f"boot-emutos: {checks} checks, and the file on the disk")
+    print(f"boot-emutos: {checks} checks, and the file on the .{kind} disk")
 
 
 if __name__ == "__main__":

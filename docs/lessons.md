@@ -6578,3 +6578,26 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   started again, the wire between two bits, RESET while a sound plays, a
   write to the counter while it counts, one button of two let go. A device
   is tested where it is idle first, and that is where it is simplest.
+
+## 2026-12-24: disks that are somebody's files
+
+- **What a generator cannot spell, by its mutants.** Once the one defect it
+  found was out, `fuzz-floppy` agreed with the controller over 128,000
+  inputs, and 12 of 54 mutants survived it. One was a line whose loss
+  reaches nothing worse. The others were questions nobody had asked. A
+  damaged byte was any value, where an end off by one needs one more or one
+  less. The masks of the bits that change repeated every eight bytes, and
+  every sector's size is a multiple of eight, so a mask read from the wrong
+  sector was the right one. The sectors' data always followed the track's
+  image, where real files have it inside. How long a sector took was not
+  asked. A record for track 86, one past the last, was left to chance, and
+  chance had not made it in 35,000 inputs.
+- **The input is the program's, but the reference is the file's.** The first
+  damaged disks crashed the harness and not the reader: the reference went
+  on writing where the undamaged description had said.
+- **A file mapped where the memory was.** A disk whose file must not be
+  written starts as a private copy; at the first write the copy goes to a
+  file beside it, which is mapped at the same address. The machine keeps its
+  pointer, nothing has to be saved at the end, and a run that is killed has
+  lost nothing. It needs to be told before the first byte changes, not
+  after: that is the only thing the contract gained (`disk_written`).

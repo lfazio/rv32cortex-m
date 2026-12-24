@@ -6,6 +6,7 @@ clusters of 1 KB. For the tests that boot EmuTOS and look at what a program
 left behind.
 """
 
+import re
 import struct
 
 SECTOR = 512
@@ -125,3 +126,43 @@ class Disk:
                 first, size = struct.unpack_from("<HI", e, 26)
                 return self._chain(first)[:size]
         raise KeyError(path)
+
+
+# --- the same disk in the two formats that are not its sectors in order ---
+
+TRACK = 9 * SECTOR
+
+
+def _pack(track):
+    """As the archiver does: runs of four, and every E5."""
+    out = bytearray()
+    for run in re.finditer(rb"\xe5{1,65535}|([^\xe5])\1{3,65534}|.", track, re.S):
+        n = len(run[0])
+        out += (struct.pack(">BBH", 0xE5, run[0][0], n)
+                if n >= 4 or run[0][0] == 0xE5 else run[0])
+    return bytes(out) if len(out) < len(track) else track
+
+
+def to_msa(image):
+    """A .MSA: each track packed by itself, if that makes it any shorter."""
+    out = [struct.pack(">5H", 0x0E0F, 9, 1, 0, 79)]
+    for at in range(0, len(image), TRACK):
+        packed = _pack(bytes(image[at:at + TRACK]))
+        out += [struct.pack(">H", len(packed)), packed]
+    return b"".join(out)
+
+
+def to_stx(image):
+    """A .STX that says of each track no more than its sectors."""
+    out = [b"RSY\0" + struct.pack("<HHHBBI", 3, 0xCC, 0, 160, 2, 0)]
+    for n in range(160):
+        out += [struct.pack("<IIHHHBB", 16 + TRACK, 0, 9, 0, 6250,
+                            n // 2 | n % 2 << 7, 0),
+                bytes(image[n * TRACK:(n + 1) * TRACK])]
+    return b"".join(out)
+
+
+def from_stx(stx):
+    """The sectors in what to_stx made."""
+    return b"".join(stx[at + 16:at + 16 + TRACK]
+                    for at in range(16, len(stx), 16 + TRACK))

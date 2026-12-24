@@ -9,22 +9,16 @@
 #include "board.h"
 #include "emu_board.h"
 #include "emu_console.h"
+#include "host_disk.h"
 
 #include "emu/emu_dev.h"
 #include "emu/emu_virtio.h"
 
-#include <ctype.h>
-#include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <time.h>
-#include <unistd.h>
 
 #define AUDIO_HZ 48000u
 #define KEY_PAGE_UP 104u
@@ -40,65 +34,16 @@ static const emu_args_t *g_args;
  * are options for. */
 #define DISKS 32u
 
-static emu_media_t g_disk[DISKS];
-static char *g_name[DISKS];
+static host_disk_t g_disk[DISKS];
 static unsigned g_disks;
 static unsigned g_in; /* the one in the drive */
 static bool g_change;
-
-/* Pages of a file, so that what the machine writes on a disk is in the
- * file without anything having to put it there. Or of a copy of it, for a
- * disk that is not to be written -- and for a .STX, which is a record of
- * how a disk somebody owns was read, and is kept as it is. */
-static bool map_disk(const char *path, bool read_only, emu_media_t *m)
-{
-    static const char k_pasti[4] = {'R', 'S', 'Y', '\0'};
-    struct stat st;
-    char magic[4] = {0};
-    void *p;
-    bool copy = read_only;
-    int fd = open(path, O_RDONLY);
-
-    if (fd < 0 || fstat(fd, &st) != 0 || st.st_size <= 0 ||
-        st.st_size > 0x7FFFFFFF || read(fd, magic, sizeof(magic)) < 0) {
-        fprintf(stderr, "emu: cannot use %s as a disk: %s\n", path,
-                (fd < 0) ? strerror(errno) : "not a size a disk has");
-        if (fd >= 0) {
-            (void)close(fd);
-        }
-        return false;
-    }
-    if (memcmp(magic, k_pasti, sizeof(magic)) == 0) {
-        copy = true;
-    }
-    if (!copy) {
-        (void)close(fd);
-        fd = open(path, O_RDWR);
-        if (fd < 0) {
-            fprintf(stderr, "emu: cannot write %s: %s (--floppy-ro reads it)\n",
-                    path, strerror(errno));
-            return false;
-        }
-    }
-    p = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_WRITE,
-             copy ? MAP_PRIVATE : MAP_SHARED, fd, 0);
-    (void)close(fd);
-    if (p == MAP_FAILED) {
-        fprintf(stderr, "emu: cannot map %s: %s\n", path, strerror(errno));
-        return false;
-    }
-    m->data = p;
-    m->size = (uint32_t)st.st_size;
-    m->read_only = read_only;
-    return true;
-}
+static host_disk_t g_disk_b;
 
 static void say_disk(unsigned i)
 {
-    const char *const name = strrchr(g_name[i], '/');
-
     emu_console_printf("emu: drive A: disk %u of %u, ", i + 1u, g_disks);
-    emu_console_puts((name != NULL) ? name + 1 : g_name[i]);
+    emu_console_puts(host_disk_name(&g_disk[i]));
     emu_console_puts("\n");
 }
 
@@ -112,88 +57,29 @@ static void change_disk(int by)
     say_disk(g_in);
 }
 
-static bool add_disk(const char *path, bool read_only)
+static bool add_disk(const char *path)
 {
     if (g_disks == DISKS) {
         fprintf(stderr, "emu: %u disks are the most; %s is one more\n", DISKS,
                 path);
         return false;
     }
-    if (!map_disk(path, read_only, &g_disk[g_disks])) {
-        return false;
-    }
-    g_name[g_disks] = strdup(path);
-    return g_name[g_disks] != NULL && ++g_disks != 0u;
+    return host_disk_open(path, g_args->floppy_ro, &g_disk[g_disks]) &&
+           ++g_disks != 0u;
 }
 
-/* As a person counts: "Disk 2" is before "Disk 10", whatever the case. */
-static int by_number(const struct dirent **a, const struct dirent **b)
+/* Of the disk itself and not of the drive: another may be on its way in. */
+static void disk_written(void *ctx, const emu_media_t *disk)
 {
-    const unsigned char *p = (const unsigned char *)(*a)->d_name;
-    const unsigned char *q = (const unsigned char *)(*b)->d_name;
-
-    while (*p != 0u && *q != 0u) {
-        if (isdigit(*p) && isdigit(*q)) {
-            char *pe;
-            char *qe;
-            const unsigned long long x = strtoull((const char *)p, &pe, 10);
-            const unsigned long long y = strtoull((const char *)q, &qe, 10);
-
-            if (x != y) {
-                return (x < y) ? -1 : 1;
-            }
-            p = (const unsigned char *)pe;
-            q = (const unsigned char *)qe;
-        } else if (tolower(*p) != tolower(*q)) {
-            return tolower(*p) - tolower(*q);
-        } else {
-            p++;
-            q++;
+    (void)ctx;
+    if (disk->data == g_disk_b.media.data) {
+        host_disk_written(&g_disk_b);
+    }
+    for (unsigned i = 0u; i < g_disks; i++) {
+        if (disk->data == g_disk[i].media.data) {
+            host_disk_written(&g_disk[i]);
         }
     }
-    return (*p != *q) ? (int)*p - (int)*q
-                      : strcmp((*a)->d_name, (*b)->d_name);
-}
-
-static int is_disk(const struct dirent *d)
-{
-    const char *const dot = strrchr(d->d_name, '.');
-
-    return d->d_name[0] != '.' && dot != NULL &&
-           (strcasecmp(dot, ".st") == 0 || strcasecmp(dot, ".stx") == 0);
-}
-
-/* A disk, or a directory: every disk in it, in the order of their names. */
-static bool add_disks(const char *path, bool read_only)
-{
-    struct dirent **list = NULL;
-    struct stat st;
-    bool ok = true;
-    int n;
-
-    if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) {
-        return add_disk(path, read_only);
-    }
-    n = scandir(path, &list, is_disk, by_number);
-    if (n <= 0) {
-        fprintf(stderr, "emu: no .st or .stx in %s\n", path);
-        free(list);
-        return false;
-    }
-    for (int i = 0; i < n; i++) {
-        const size_t len = strlen(path) + strlen(list[i]->d_name) + 2u;
-        char *const file = ok ? malloc(len) : NULL;
-
-        ok = file != NULL;
-        if (ok) {
-            (void)snprintf(file, len, "%s/%s", path, list[i]->d_name);
-            ok = add_disk(file, read_only);
-        }
-        free(file);
-        free(list[i]);
-    }
-    free(list);
-    return ok;
 }
 
 /* ------------------------------------------------------------------ */
@@ -390,7 +276,7 @@ static bool new_disk(void *ctx, uint64_t frame, unsigned *drive,
     }
     g_change = false;
     *drive = 0u;
-    *disk = g_disk[g_in];
+    *disk = g_disk[g_in].media;
     return true;
 }
 
@@ -482,19 +368,21 @@ bool host_machine_io(const emu_args_t *args, emu_machine_io_t *io)
     const time_t now = time(NULL);
     struct tm tm;
 
+    g_args = args;
     for (unsigned i = 0u; i < args->floppies; i++) {
-        if (!add_disks(args->floppy[i], args->floppy_ro)) {
+        if (!host_disk_each(args->floppy[i], add_disk)) {
             return false;
         }
     }
     for (unsigned i = 0u; g_disks > 1u && i < g_disks; i++) {
         say_disk(i);
     }
-    io->floppy[0] = g_disk[0];
     if (args->floppy_b != NULL &&
-        !map_disk(args->floppy_b, args->floppy_ro, &io->floppy[1])) {
+        !host_disk_open(args->floppy_b, args->floppy_ro, &g_disk_b)) {
         return false;
     }
+    io->floppy[0] = g_disk[0].media;
+    io->floppy[1] = g_disk_b.media;
     if (args->keys != NULL && !keys_ok(args->keys)) {
         fprintf(stderr, "emu: --keys is FRAME:WHAT,... where WHAT is KEY, "
                         "KEY+, KEY-, click, "
@@ -502,8 +390,8 @@ bool host_machine_io(const emu_args_t *args, emu_machine_io_t *io)
         return false;
     }
     g_keys = args->keys;
-    g_args = args;
     io->new_disk = new_disk;
+    io->disk_written = disk_written;
 
     if (args->audio_dump != NULL) {
         g_wav = fopen(args->audio_dump, "wb");

@@ -352,6 +352,36 @@ set_tests_properties(fuzz-upload-smoke PROPERTIES
         "[1-9][0-9]* completed, [1-9][0-9]* failed, [1-9][0-9]* abandoned.*gdb [1-9][0-9]* erases, [1-9][0-9]* writes.*[1-9][0-9]* done; [1-9][0-9]* reloads, [1-9][0-9]* checked byte for byte"
     LABELS fuzz)
 #
+# fuzz-floppy: a disk's image -- the host runner's .MSA unpacker, and the
+# Atari ST's controller reading and writing a .ST or a .STX -- against what
+# the format says of one made here (fuzz_floppy.c). Both #included.
+#
+if(EMU_GUEST_ARCH_M68K AND M68K_ATARI_ST)
+    add_executable(fuzz-floppy fuzz_floppy.c)
+    target_link_libraries(fuzz-floppy PRIVATE emucore)
+    target_link_options(fuzz-floppy PRIVATE -fsanitize=fuzzer)
+    target_compile_options(fuzz-floppy PRIVATE -Wall -Wextra -Wundef)
+    target_include_directories(fuzz-floppy PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/frontend/m68k
+        ${PROJECT_SOURCE_DIR}/src/frontend/m68k/st)
+    add_test(NAME fuzz-floppy-smoke
+             COMMAND ${CMAKE_COMMAND} -E env FUZZ_STATS=1
+                     $<TARGET_FILE:fuzz-floppy> -runs=20000 -seed=1
+                     -max_len=512 -timeout=10)
+    set_tests_properties(fuzz-floppy-smoke PROPERTIES
+        PASS_REGULAR_EXPRESSION
+            "[1-9][0-9]* of them disks; [1-9][0-9]* .ST, [1-9][0-9]* .STX, [1-9][0-9]* damaged, [1-9][0-9]* raw; .* [1-9][0-9]* sectors read, [1-9][0-9]* written, [1-9][0-9]* IDs, [1-9][0-9]* tracks; [1-9][0-9]* lost, [1-9][0-9]* bad CRCs, [1-9][0-9]* not found, [1-9][0-9]* fuzzy, [1-9][0-9]* uneven, [1-9][0-9]* cut"
+        LABELS fuzz)
+    # And the seeds, each the smallest input that shows one mutant.
+    add_test(NAME fuzz-floppy-regressions
+             COMMAND $<TARGET_FILE:fuzz-floppy> -runs=0 -timeout=10
+                     ${CMAKE_CURRENT_SOURCE_DIR}/regressions/floppy
+                     ${CMAKE_CURRENT_SOURCE_DIR}/seeds/floppy)
+    set_tests_properties(fuzz-floppy-regressions PROPERTIES
+        PASS_REGULAR_EXPRESSION "Done 5[0-9] runs"
+        LABELS fuzz)
+endif()
+#
 # fuzz-telnet: the console's byte stream through net_telnet.c's
 # callbacks, against RFC 854 (fuzz_telnet.c); lwIP stood in for as for
 # fuzz-upload.

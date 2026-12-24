@@ -1,6 +1,6 @@
 # Fuzzing
 
-Sixteen targets: one per frontend, each the interpreter against the
+Seventeen targets: one per frontend, each the interpreter against the
 x86-64 JIT on whatever bytes libFuzzer produces; one for the IR itself,
 with no frontend ([below](#the-ir-with-no-frontend)); RV32's
 translation and protection against a walk written from the spec, from
@@ -9,16 +9,16 @@ M-mode ([below](#translation-and-protection-rv32)) and in running code
 and ARMv7-M's MPUs and PowerPC's TLB, against references written from
 their manuals ([G4MH](#protection-g4mh),
 [ARMv7-M](#protection-armv7-m), [PowerPC](#translation-powerpc)); and
-five for what arrives from outside the guest -- an image, a debugger's
-packets, an upload, a guest's virtio rings, a telnet client's bytes
-([below](#what-arrives-from-outside-the-guest)), which found sixteen
-defects of their own, ten by running and six by being written. The
-first ten found
+six for what arrives from outside the guest -- an image, a disk, a
+debugger's packets, an upload, a guest's virtio rings, a telnet client's
+bytes ([below](#what-arrives-from-outside-the-guest)). The first four of
+those found sixteen defects, ten by running and six by being written. The
+first ten targets found
 eighteen defects in code that every suite passed -- twenty since
 fuzz-armv7m-jit was given its program in writable RAM, twenty-one since
 fuzz-ppc-jit met `e_lmvsprw` before a compare, twenty-two since the
-seeds of fuzz-m68k-jit, and seventeen
-outside the guest since fuzz-telnet --
+seeds of fuzz-m68k-jit, and nineteen
+outside the guest since fuzz-telnet and fuzz-floppy --
 eight of them in an interpreter, which is the reference -- and one of
 those turned out to be a whole class, which a board then answered
 encoding by encoding. Writing fuzz-g4mh-mpu's reference found seven
@@ -41,6 +41,7 @@ both backends shared it.
 | `fuzz-rv32-vm` | `rv32_ref.h`, the same walk as `fuzz-rv32-mmu`'s, with fetch; Sail and Spike, through a probe, for what it might have wrong |
 | `fuzz-elf` | an ELF32 loader written from the specification, sharing nothing with `emu_elf.c`, applied to a shadow of every buffer the bus has |
 | `fuzz-upload` | what a completed TFTP transfer or gdb `load` should run, byte for byte, in an arena that behaves as the F746's |
+| `fuzz-floppy` | what the `.MSA`, `.ST` and `.STX` formats say of a disk made here: which sector a command finds, when it is over, its status, every byte of memory and of the file |
 | `fuzz-gdb` | the protocol's framing, and that a packet writes no more memory than it carries; the sanitizers for the rest |
 | `fuzz-virtio` | the sanitizers and the timeout: a device must neither reach past guest RAM nor follow a chain for ever |
 | `fuzz-telnet` | RFC 854 for what the guest reads from the console's byte stream; for what reaches the client, the bytes the guest wrote, in order, within the window |
@@ -49,7 +50,7 @@ No GPL emulator is consulted, by any of them.
 
 ```sh
 scripts/fuzz.sh 600 armv7m   # build build/fuzz, seed it, fuzz ten minutes
-scripts/fuzz.sh 600 all      # the sixteen in turn, and G4MH on three PEs
+scripts/fuzz.sh 600 all      # the seventeen in turn, and G4MH on three PEs
 FUZZ_STATS=1 build/fuzz/tests/fuzz/fuzz-armv7m-jit crash-...   # replay one
 cd build/fuzz && ctest -L fuzz   # each target's smoke run and saved regressions
 ```
@@ -1255,10 +1256,10 @@ make them matter.
 
 ## What arrives from outside the guest
 
-Everything above takes a guest's instructions. These four take what a
-person or a program hands the emulator: an image to run, a debugger's
-packets, an upload over the network, and the descriptor rings a guest's
-virtio driver writes -- the inputs nothing in the tree had fuzzed, and
+Everything above takes a guest's instructions. These five take what a
+person or a program hands the emulator: an image to run, a disk, a
+debugger's packets, an upload over the network, and the descriptor rings a
+guest's virtio driver writes -- the inputs nothing in the tree had fuzzed, and
 on a board the network ones arrive from whoever is on the link.
 
 **`fuzz-elf`** (`tests/fuzz/fuzz_elf.c`) runs `emu_elf_load` (the host:
@@ -1290,6 +1291,29 @@ with erased bytes between. Both sources are `#include`d so their statics
 can be reset per input, and lwIP's headers are stood in for
 (`tests/fuzz/lwip-stub/`, whose README says what they must match).
 
+**`fuzz-floppy`** (`fuzz_floppy.c`, 2026-12-24) takes a disk's image, which
+is always somebody else's file. The host runner's `.MSA` unpacker is held
+to a second one written from the format's text, and a disk packed here must
+come back. The Atari ST's controller, `st_fdc.c`, reads a `.ST` or a `.STX`
+in place at each command, and writes in it: the input describes a disk --
+tracks with or without an image of them, IDs anywhere on the turn, two of
+one number, sizes that differ, bad CRCs, bits that change, speeds inside a
+sector -- and up to 24 commands. The reference knows what it put where, and
+says which sector comes round first, when the command is over to 200 clock
+periods, its status, and every byte of the machine's memory and of the file
+afterwards. A file that is only bytes, or was damaged after it was made, is
+held to the sanitizers, to the command ending, and to reads leaving it as
+it was. Both sources are `#include`d; time goes from one of the
+controller's events to the next.
+
+Of 54 mutants of the two readers it finds 53, in 20 to 50 s; the last,
+going on past a record too short to be one, reaches nothing worse. The
+first run found 42, and each of the others was a relation the generator
+could not spell: a byte off by one and not any other byte, a sector's
+length measured, masks that differ by where they are, a data field inside
+its track's image, a track just past the last. `seeds/floppy` has the
+smallest input for each but that one, run by `fuzz-floppy-regressions`.
+
 **`fuzz-gdb`** (`fuzz_gdb.c`) feeds the stub what a TCP peer can send:
 packets from a table of the stub's and gdb's commands with input
 appended, framed with the right checksum or the wrong one, escaped or
@@ -1311,7 +1335,7 @@ out a guest's file operations on a host directory: fuzzing it is
 fuzzing the host's filesystem. Seeded with one complete console write.
 
 ```sh
-scripts/fuzz.sh 300 elf      # and upload, gdb, virtio
+scripts/fuzz.sh 300 elf      # and upload, floppy, gdb, virtio
 ```
 
 | defect | found | where | held by |
@@ -1330,6 +1354,8 @@ scripts/fuzz.sh 300 elf      # and upload, gdb, virtio
 | a descriptor table at the last bytes of a RAM ending mid-page was copied from past the end of the host's buffer: the glue checked one byte, and TinyEMU copies to the page's end | running | `phys_mem_get_ram_ptr`, `virtio_glue.c` | `virtio/descriptor-read-past-ram-end` |
 | a block read with nothing writable allocated nothing and wrote its status at `buf[-1]`; a write asserted -- heap corruption or an abort, from one descriptor | running | TinyEMU's block device, refused in `virtio_tinyemu.c` | `virtio/block-read-with-no-status-byte` |
 | **a descriptor linked to itself hung the emulator**: TinyEMU follows `next` with no bound | running (the mutant that removes the bound is the original code: found in 22 s) | `virtio.c`'s two walkers, patched (`third_party/tinyemu/bounded-chains.patch`) | `virtio/descriptor-chain-cycle` |
+| a `.STX` whose track has an image of no bytes ended the emulator at a Read Track: a turn is that long, and a division by it | running (15 s) | `st_fdc.c` | `floppy/stx-track-image-of-no-bytes`, `test_stx` |
+| a `.STX` track that says it has 65,535 fuzzy sectors is looked through as many times as their square at each command | writing | `st_fdc.c`, `MOST_IDS` | -- |
 | a network frame shorter than its header had a negative length, which was allocated; a queue address above 4 GB was truncated onto guest RAM | writing | `virtio_tinyemu.c`, `virtio_glue.c` | -- |
 
 Mutants, each a fix reverted (`scripts/fuzz-mutant.sh`):
