@@ -49,18 +49,23 @@ probe-rs cannot reach -- and that target *starts* the firmware, so
 there is no reset after it: the console is drained before the flash
 instead, and the run is whatever follows. Its console is the ST-LINK
 V3's first interface. Needs pyserial, and probe-rs for the others.
+
+The RP2350 has no serial port on its probe: its console is a ring in
+SRAM (RTT), which one OpenOCD -- scripts/rp2350-openocd.sh finds it --
+programs the board, restarts it and reads every 5 ms while the guest
+runs. EMU_PROBE is that probe's serial, or empty for the only one. The
+probe is that OpenOCD's until the capture ends, so a BOARD_AT command
+cannot use it.
 """
 
 import re
 import os
+import socket
 import subprocess
 import sys
 import time
 
-try:
-    import serial
-except ImportError:
-    sys.exit("board-run: needs pyserial (python3 -m pip install pyserial)")
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 CHIPS = {
     "stm32f746": "STM32F746ZGTx",
@@ -92,6 +97,124 @@ def cache_var(build, name):
     return ""
 
 
+class Rp2350:
+    """The RP2350 behind one OpenOCD: flash, restart, and a console with
+    pyserial's read()."""
+
+    def __init__(self, build, probe):
+        self.elf = os.path.join(build, "src/platform/rp2350/emu-rp2350.elf")
+        self.probe = probe
+        self.log = ""
+        self.proc = self.tcl = self.rtt = None
+
+    @staticmethod
+    def free_ports(n):
+        # Any two nobody has: another OpenOCD may be serving 6666.
+        socks = [socket.socket() for _ in range(n)]
+        for k in socks:
+            k.bind(("127.0.0.1", 0))
+        ports = [k.getsockname()[1] for k in socks]
+        for k in socks:
+            k.close()
+        return ports
+
+    def block(self):
+        """The control block's address, from this ELF and no other: SRAM
+        keeps the last firmware's through a reset, wherever that one had
+        it, and a search by its identifier would find it."""
+        nm = subprocess.run(["arm-none-eabi-nm", self.elf],
+                            stdout=subprocess.PIPE, universal_newlines=True)
+        for line in nm.stdout.splitlines():
+            f = line.split()
+            if f[-1:] == ["_SEGGER_RTT"]:
+                return int(f[0], 16)
+        sys.exit("board-run: no _SEGGER_RTT in %s" % self.elf)
+
+    def cmd(self, text, timeout=60.0):
+        """One command over the Tcl port: (its error, its output)."""
+        self.tcl.settimeout(timeout)
+        self.tcl.sendall(b"catch {capture {%s}} out; set out\x1a" %
+                         text.encode())
+        r = b""
+        while not r.endswith(b"\x1a"):
+            d = self.tcl.recv(4096)
+            if not d:
+                raise OSError("OpenOCD went away in: " + text)
+            r += d
+        out = r[:-1].decode("latin-1")
+        self.log += "> %s\n%s\n" % (text, out)
+        return out
+
+    def connect(self, port, deadline):
+        while True:
+            try:
+                return socket.create_connection(("127.0.0.1", port), 1.0)
+            except OSError:
+                if (self.proc.poll() is not None or
+                        time.time() > deadline):
+                    raise
+                time.sleep(0.05)
+
+    def start(self):
+        """Program, verify, restart. False, with the log, if it did not."""
+        addr = self.block()
+        tcl, rtt = self.free_ports(2)
+        self.ocd_log = open(self.elf + ".openocd.log", "w+")
+        self.proc = subprocess.Popen(
+            [os.path.join(HERE, "rp2350-openocd.sh"), "--probe", self.probe,
+             "exec", "-c", "gdb_port disabled", "-c", "telnet_port disabled",
+             "-c", "tcl_port %d" % tcl, "-c", "init"],
+            stdout=self.ocd_log, stderr=subprocess.STDOUT)
+        try:
+            self.tcl = self.connect(tcl, time.time() + 15.0)
+            out = self.cmd("program {%s} verify" %
+                           os.path.abspath(self.elf), 120.0)
+            if "Verified OK" not in out:
+                return False
+            self.cmd("reset halt")
+            for off in range(0, 16, 4):  # the last run's identifier
+                self.cmd("mww 0x%x 0" % (addr + off))
+            self.cmd('rtt setup 0x%x 256 "SEGGER RTT"' % addr)
+            self.cmd("rtt polling_interval 5")
+            self.cmd("rtt server start %d 0" % rtt)
+            self.rtt = self.connect(rtt, time.time() + 5.0)
+            self.rtt.settimeout(0.01)
+            self.cmd("targets rp2350.cm0")
+            self.cmd("resume")
+            # The block is there once the firmware has written it, some
+            # milliseconds in; what it prints before that waits in the ring.
+            for _ in range(100):
+                if "Control block found" in self.cmd("rtt start"):
+                    return True
+                time.sleep(0.01)
+        except OSError as e:
+            self.log += "%s\n" % e
+        return False
+
+    def read(self, _n):
+        try:
+            return self.rtt.recv(4096)
+        except (socket.timeout, OSError):
+            return b""
+
+    def reset_input_buffer(self):
+        while self.read(4096):
+            pass
+
+    def close(self):
+        if self.proc is None or self.proc.poll() is not None:
+            return
+        try:
+            self.tcl.sendall(b"shutdown\x1a")
+            self.proc.wait(5.0)
+        except (OSError, AttributeError, subprocess.TimeoutExpired):
+            self.proc.terminate()
+
+    def why(self):
+        self.ocd_log.seek(0)
+        return (self.log + self.ocd_log.read())[-1500:]
+
+
 def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__.strip().splitlines()[2])
@@ -101,8 +224,9 @@ def main():
     probe = os.environ.get("BOARD_PROBE") or cache_var(build, "EMU_PROBE")
     platform = cache_var(build, "EMU_PLATFORM")
     n6 = platform == "stm32n6"
+    rp = platform == "rp2350"
     chip = os.environ.get("BOARD_CHIP") or CHIPS.get(platform, "")
-    if not probe or (not chip and not n6):
+    if not rp and (not probe or (not chip and not n6)):
         sys.exit("board-run: %s names no probe (EMU_PROBE) or no known "
                  "platform (%r); set BOARD_PROBE / BOARD_CHIP" %
                  (build, platform))
@@ -112,7 +236,15 @@ def main():
          else "/dev/serial/by-id/usb-STMicroelectronics_STM32_STLink_%s-if02")
         % serialno)
 
-    ser = serial.Serial(console, BAUD, timeout=0.01)
+    if rp:
+        ser = Rp2350(build, probe)
+    else:
+        try:
+            import serial
+        except ImportError:
+            sys.exit("board-run: needs pyserial (python3 -m pip install "
+                     "pyserial)")
+        ser = serial.Serial(console, BAUD, timeout=0.01)
     if n6:
         ser.reset_input_buffer()  # the flash target starts the run
 
@@ -125,8 +257,19 @@ def main():
                                    "flash"], stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT,
                                   universal_newlines=True)
+    if rp:
+        # Built first, as the other boards' flash target does.
+        r = subprocess.run(["cmake", "--build", build], text=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if r.returncode != 0 or not ser.start():
+            print("FLASH FAILED rc=%d -- the board does not run this image" %
+                  r.returncode)
+            print(r.stdout[-400:] if r.returncode else ser.why())
+            ser.close()
+            sys.exit(3)
+        print("flash rc=0 (and reset)")
     r = None
-    for _ in range(0 if n6 else 3):
+    for _ in range(0 if n6 or rp else 3):
         r = subprocess.run(["cmake", "--build", build, "--target", "flash"],
                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                            universal_newlines=True)
@@ -139,8 +282,8 @@ def main():
         print(r.stdout[-400:])
         sys.exit(3)
 
-    if n6:
-        pass  # the load's result is read after the capture
+    if n6 or rp:
+        pass  # the N6's result is read after the capture
     else:
         time.sleep(0.5)
         ser.reset_input_buffer()
@@ -187,6 +330,8 @@ def main():
                     time.time() + 1.0 < end):
                 end = time.time() + 1.0
 
+    if rp:
+        ser.close()
     if loader is not None:
         out, _ = loader.communicate()
         if loader.returncode != 0:

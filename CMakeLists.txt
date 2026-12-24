@@ -35,9 +35,9 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 set(EMU_PLATFORM "host" CACHE STRING
-    "Target platform (host|stm32f446|stm32f746|stm32n6)")
+    "Target platform (host|stm32f446|stm32f746|stm32n6|rp2350)")
 set_property(CACHE EMU_PLATFORM PROPERTY STRINGS
-    host stm32f446 stm32f746 stm32n6)
+    host stm32f446 stm32f746 stm32n6 rp2350)
 
 # ---------------------------------------------------------------------
 # Frontends
@@ -314,7 +314,9 @@ elseif(EMU_PLATFORM STREQUAL "stm32f746" AND
     set(_jit_bytes_default "98304")
 elseif(EMU_PLATFORM STREQUAL "stm32f746")
     set(_jit_bytes_default "65536")
-elseif(EMU_PLATFORM STREQUAL "stm32n6")
+elseif(EMU_PLATFORM STREQUAL "stm32n6" OR EMU_PLATFORM STREQUAL "rp2350")
+    # The RP2350 has 512 KB for the firmware and the guest: the size that
+    # holds every working set measured, and most of the memory left over.
     set(_jit_bytes_default "131072")
 else()
     set(_jit_bytes_default "32768")
@@ -721,7 +723,8 @@ set(G4MH_PE_COUNT "1" CACHE STRING "G4MH processing elements (1..3)")
 #
 # The platform's term is its board_regions() table plus the three that
 # emu_build_address_space adds before it (RAM, the image, the console):
-# 7 + 3 on the F746 and the F446, 15 + 3 on the N6. The N6's was 16, and
+# 7 + 3 on the F746 and the F446, 15 + 3 on the N6, 14 + 3 on the
+# RP2350. The N6's was 16, and
 # RV32's spare two hid it until E-Trace took them: from 1ed5be1 no RV32
 # guest started there -- a fourth time, and a build row the matrix only
 # built. Each board's platform.c now asserts the sum at compile time
@@ -729,6 +732,8 @@ set(G4MH_PE_COUNT "1" CACHE STRING "G4MH processing elements (1..3)")
 #
 if(EMU_PLATFORM STREQUAL "stm32n6")
     set(_regions_platform 18)
+elseif(EMU_PLATFORM STREQUAL "rp2350")
+    set(_regions_platform 17) # 14 + 3
 else()
     set(_regions_platform 10)
 endif()
@@ -1390,7 +1395,7 @@ include(cmake/freertos.cmake)
 
 if(EMU_PLATFORM STREQUAL "host")
     add_subdirectory(src/platform/host)
-elseif(EMU_PLATFORM MATCHES "^stm32(f446|f746|n6)$")
+elseif(EMU_PLATFORM MATCHES "^(stm32(f446|f746|n6)|rp2350)$")
     if(NOT CMAKE_CROSSCOMPILING)
         message(FATAL_ERROR
             "EMU_PLATFORM=${EMU_PLATFORM} needs the cross toolchain:\n"

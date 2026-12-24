@@ -520,6 +520,10 @@ add_guest_image(stm32drv SOURCES start.S stm32drv.c)
 # meaningful on the board; on the host the peripheral window is plain
 # memory, so it detects the absent timer and reports rather than hanging.
 add_guest_image(irqtest SOURCES start.S irqtest.c)
+
+# The same two things on the RP2350: its drivers (a pin, a timer,
+# SHA-256, the PIO, a UART looped back) and its timer's interrupt.
+add_guest_image(rp2350drv SOURCES start.S rp2350drv.c)
 #
 # Drives a virtio queue to completion and waits for the interrupt. Needs
 # the emulator started with --virtio-console; without one it reports

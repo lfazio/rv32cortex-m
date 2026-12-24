@@ -2800,7 +2800,7 @@ static void test_zicond(void)
 /*
  * Zkr's seed from M-mode, whatever the platform's source is -- on the
  * board its RNG through the HAL, on the host RDSEED or getrandom
- * (emu_entropy.h): 32 polls, each past WAIT, all ES16 with bits [29:16]
+ * (emu_entropy.h): 32 polls, each past WAIT and BIST, all ES16 with bits [29:16]
  * zero and not all the same sixteen bits; and the read-only form
  * raising illegal instruction. The privilege rules are
  * tests/arch-test/probes/zkr.S's, against Sail and Spike.
@@ -2811,7 +2811,13 @@ static uint32_t seed_poll(void)
 
     for (unsigned i = 0; i < 100000u; i++) {
         __asm__ volatile("csrrw %0, 0x015, x0" : "=r"(v));
-        if ((v >> 30) != 1u) { /* not WAIT */
+        /*
+         * Not WAIT, and not BIST: a source whose own checks refuse what
+         * it has says so once and goes on ("a non-fatal self-test alarm,
+         * which is non-actionable"). The RP2350's does; the STM32s' HAL
+         * has not been seen to.
+         */
+        if ((v >> 30) >= 2u) {
             break;
         }
     }

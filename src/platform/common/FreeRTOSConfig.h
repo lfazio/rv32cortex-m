@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * FreeRTOSConfig.h - one configuration for the four ports this tree uses.
+ * FreeRTOSConfig.h - one configuration for every port this tree uses.
  *
  * FreeRTOS runs the emulator as one task per emulated core (emu_os.c).
  * What that asks of the kernel is small, and the settings below are
@@ -156,7 +156,8 @@ extern uint32_t SystemCoreClock;
 #define configTICK_RATE_HZ 1000u
 #define configMINIMAL_STACK_SIZE 128u
 
-/* STM32: four priority bits. The kernel's own interrupts at the lowest. */
+/* The STM32s and the RP2350: four priority bits. The kernel's own
+ * interrupts at the lowest. */
 #define configPRIO_BITS 4
 #define configLIBRARY_LOWEST_INTERRUPT_PRIORITY 15
 #define configLIBRARY_MAX_SYSCALL_INTERRUPT_PRIORITY 5
@@ -178,14 +179,18 @@ extern uint32_t SystemCoreClock;
 
 #if defined(EMU_OS_PORT_ARMV8M)
 /*
- * The N6 firmware is one secure image; there is no non-secure side to
- * hand tasks to. The M55's FPU and MVE registers are saved per task --
- * -mcpu=cortex-m55 lets the compiler use Helium anywhere.
+ * The N6's firmware and the RP2350's are one secure image each; there is
+ * no non-secure side to hand tasks to. The FPU registers are saved per
+ * task, and the M55's MVE state with them -- -mcpu=cortex-m55 lets the
+ * compiler use Helium anywhere. The M33 has none, and its port refuses
+ * the setting.
  */
 #define configENABLE_TRUSTZONE 0
 #define configRUN_FREERTOS_SECURE_ONLY 1
 #define configENABLE_FPU 1
+#if defined(__ARM_FEATURE_MVE)
 #define configENABLE_MVE 1
+#endif
 #define configENABLE_MPU 0
 #endif
 

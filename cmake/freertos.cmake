@@ -17,9 +17,12 @@
 #   stm32f446   portable/GCC/ARM_CM4F
 #   stm32n6     portable/GCC/ARM_CM55_NTZ/non_secure, run secure-only:
 #               this firmware is a secure image built with -mcmse.
+#   rp2350      portable/GCC/ARM_CM33_NTZ/non_secure, secure-only too:
+#               the boot ROM starts a secure image in secure state and
+#               nothing here leaves it.
 #
 # FreeRTOSConfig.h is src/platform/common/FreeRTOSConfig.h, one file for
-# all four, keyed on EMU_OS_PORT_* defined here.
+# all of them, keyed on EMU_OS_PORT_* defined here.
 
 set(FREERTOS_KERNEL_TAG "V11.1.0" CACHE STRING "FreeRTOS-Kernel release")
 set(FREERTOS_KERNEL_DIR "${CMAKE_BINARY_DIR}/freertos-kernel"
@@ -123,17 +126,22 @@ elseif(EMU_PLATFORM STREQUAL "stm32f446")
     list(APPEND _frt_port_srcs "${_frt_port}/port.c")
     list(APPEND _frt_port_inc "${_frt_port}")
     list(APPEND _frt_defs EMU_OS_PORT_ARMV7M=1)
-elseif(EMU_PLATFORM STREQUAL "stm32n6")
-    set(_frt_port "${_frt}/portable/GCC/ARM_CM55_NTZ/non_secure")
+elseif(EMU_PLATFORM STREQUAL "stm32n6" OR EMU_PLATFORM STREQUAL "rp2350")
+    if(EMU_PLATFORM STREQUAL "stm32n6")
+        set(_frt_port "${_frt}/portable/GCC/ARM_CM55_NTZ/non_secure")
+    else()
+        set(_frt_port "${_frt}/portable/GCC/ARM_CM33_NTZ/non_secure")
+    endif()
     list(APPEND _frt_port_srcs "${_frt_port}/port.c" "${_frt_port}/portasm.c")
     list(APPEND _frt_port_inc "${_frt_port}")
     list(APPEND _frt_defs EMU_OS_PORT_ARMV8M=1)
     #
     # The ARMv8-M port *defines* SysTick_Handler, where the v7-M ports
     # export xPortSysTickHandler for the application's handler to call.
-    # This board's handler has to advance the HAL's tick as well, so the
+    # The N6's handler has to advance the HAL's tick as well, so the
     # port's is renamed to the v7-M name in that one file and called
-    # from stm32n6xx_it.c like the others.
+    # from stm32n6xx_it.c like the others -- and from rp2350/startup.c,
+    # so that one rule holds for every board.
     #
     set_source_files_properties("${_frt_port}/port.c" PROPERTIES
         COMPILE_DEFINITIONS "SysTick_Handler=xPortSysTickHandler")

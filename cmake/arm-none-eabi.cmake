@@ -41,6 +41,11 @@ elseif(EMU_PLATFORM STREQUAL "stm32f746")
     # The F7 FPU is single precision only, like the M4's -- fpv5-d16 would
     # emit double-precision instructions this part does not have.
     set(_def_fpu "fpv5-sp-d16")
+elseif(EMU_PLATFORM STREQUAL "rp2350")
+    # Armv8-M Mainline with the DSP extension; its FPU is single precision
+    # (MVFR0 reads 0x10110021), and so is GCC's multilib for it.
+    set(_def_cpu "cortex-m33")
+    set(_def_fpu "fpv5-sp-d16")
 else()
     set(_def_cpu "cortex-m4")
     set(_def_fpu "fpv4-sp-d16")

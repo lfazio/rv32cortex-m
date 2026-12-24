@@ -133,6 +133,10 @@ n6-rv32|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF|the Armv8.1-M
 n6-g4|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON|the contract check on the newest platform: a frontend swap must need nothing from src/platform/
 n6-zve32x|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DRV32_EXT_ZVE32X=ON|**the vector unit on the M55**: the Helium (MVE) lowerings, and the ROM/RAM line moved to hold them (EMU_N6_ROM_KIB)
 n6-zve32f-net|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON -DEMU_NET=ON|**the tightest link there is**: every vector lowering and the network in AXISRAM2, 10 KiB of its 511 to spare
+rp2350-rv32|rp2350|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF|**the first part that is not an STM32**: a Cortex-M33, no vendor HAL, its own start-up code and link script, and a console in SRAM a probe reads
+rp2350-rv32-nojit|rp2350|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_JIT=OFF|**the other value** on the RP2350
+rp2350-g4|rp2350|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON|the contract check there: a frontend swap must need nothing from src/platform/
+rp2350-m68k|rp2350|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_M68K=ON|the 68000 on a Cortex-M33, whose 128 KB code buffer holds what the F746 has no room for
 host-coremark|host|-DEMU_NATIVE_COREMARK=ON|**the native baseline**, which called a console symbol renamed away years ago and so had not linked since; nothing built it, so nothing said so
 f746-coremark|stm32f746|-DEMU_NATIVE_COREMARK=ON -DEMU_NET=OFF|the same option on the board it was written for
 f746-zve32f|stm32f746|-DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON -DEMU_NET=OFF|**the vector unit on the board**, with single precision: the Thumb-2 vector lowerings (EMU_IR_VECTOR), which no other firmware row compiles
@@ -169,6 +173,7 @@ echo "$matrix" | while IFS='|' read -r name plat opts why; do
         f746) case "$plat" in stm32f7*) ;; *) continue ;; esac ;;
         f446) case "$plat" in stm32f4*) ;; *) continue ;; esac ;;
         n6)   case "$plat" in stm32n6*) ;; *) continue ;; esac ;;
+        rp2350) [ "$plat" = rp2350 ] || continue ;;
         *)    [ "$name" = "$filter" ] || continue ;;
     esac
 
@@ -180,7 +185,7 @@ echo "$matrix" | while IFS='|' read -r name plat opts why; do
     # than the cause.
     tc=
     case "$plat" in
-        stm32*) tc=-DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake ;;
+        stm32*|rp2350) tc=-DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake ;;
     esac
 
     # **A fresh cache for every row, every time.** The directories are
