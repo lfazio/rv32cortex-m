@@ -284,15 +284,11 @@ static uint32_t wait_turns(m68k_cpu_t *c, uint32_t what)
 /* What the lowered code calls                                         */
 /* ------------------------------------------------------------------ */
 
-/* The value as the host has it: the block turns it round. */
-static uint32_t m68k_ir_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
-                             uint32_t *out)
+/* A LOAD that is not one, but a block's other way to call. Out of line: it
+ * was twice the size of the load, and in front of it. */
+static EMU_NOINLINE uint32_t not_a_load(m68k_cpu_t *c, uint32_t addr,
+                                        uint32_t spec)
 {
-    m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
-    const uint32_t size = EMU_IR_MEM_SIZE(spec);
-    const emu_region_t *r = NULL;
-    const uint8_t *p;
-
     if ((spec & MEM_DUE) != 0u) { /* the interpreter stops at the deadline */
         const uint32_t before = c->ir_charged;
 
@@ -302,11 +298,21 @@ static uint32_t m68k_ir_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
         g_stats.short_insns += c->ir_charged - before;
         return 1u;
     }
-    if ((spec & MEM_IDLE) != 0u) {
-        return wait_turns(c, addr);
-    }
-    if ((spec & MEM_WHOLE) != 0u || (size != 1u && (addr & 1u) != 0u)) {
-        return whole(c, 1u);
+    return ((spec & MEM_IDLE) != 0u) ? wait_turns(c, addr) : whole(c, 1u);
+}
+
+/* The value as the host has it: the block turns it round. */
+static uint32_t m68k_ir_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
+                             uint32_t *out)
+{
+    m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
+    const uint32_t size = EMU_IR_MEM_SIZE(spec);
+    const emu_region_t *r = NULL;
+    const uint8_t *p;
+
+    if ((spec & (MEM_DUE | MEM_IDLE | MEM_WHOLE)) != 0u ||
+        (size != 1u && (addr & 1u) != 0u)) {
+        return not_a_load(c, addr, spec);
     }
     p = m68k_code_plain(c, addr & M68K_ADDR_MASK, size, false, &r);
     if (p == NULL) {
