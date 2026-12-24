@@ -44,11 +44,14 @@ typedef struct armv7m_ir_stats {
     uint64_t native;
     uint64_t helper;
     uint64_t declined;
-    uint32_t helper_by_op[512]; /* indexed by armv7m_op_t */
+    uint32_t helper_by_op[512]; /* by armv7m_op_t, then ARMv8.1-M's own */
     uint32_t declined_by_op[512];
 } armv7m_ir_stats_t;
 
 const armv7m_ir_stats_t *armv7m_ir_get_stats(void);
+
+/* What the counts of helper_by_op past armv7m_op_t are of, or NULL. */
+const char *armv81m_ir_stat_name(uint32_t i);
 
 #ifdef __cplusplus
 }

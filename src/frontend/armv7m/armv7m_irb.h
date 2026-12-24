@@ -69,6 +69,7 @@ typedef struct {
     uint16_t *tail;
     bool ends;      /* the instruction left the block              */
     bool counted;   /* ...or emitted its own RETIRE                */
+    bool called;    /* lowered to a call of the interpreter's own  */
 } T;
 
 static inline uint16_t K(B *b, uint32_t v)
@@ -233,6 +234,12 @@ static inline void exit_if(T *t, uint16_t c01, uint32_t target)
  * the caller to discard.
  */
 bool armv81m_ir_lower(T *t);
+
+/* Where the statistics count one that came to a call: armv7m_op_t where
+ * ARMv8-M has it, after those a MVE operation's, and the last for a scalar
+ * one of ARMv8.1-M's. */
+#define A7_STAT_V81(op) ((uint32_t)ARMV7M_OP_COUNT + (op))
+uint32_t armv81m_ir_stat(uint32_t insn);
 #endif
 
 #endif /* ARMV7M_IRB_H */

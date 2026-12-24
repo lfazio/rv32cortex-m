@@ -319,14 +319,17 @@ endif()
 # and 111, 10 to spare in the whole 511: hence 44 more and not 64
 # (build-matrix's n6-zve32f-net).
 #
-if(RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32)
+# ARMv8.1-M's frontend has the vector lowerings as well, and MVE's own
+# decoder and helpers: 317 KiB of code and 80 of RAM, so the same line.
+#
+if((RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32) OR EMU_GUEST_ARCH_ARMV81M)
     set(_n6_rom_kib 352)
 elseif(EMU_GUEST_ARCH_RV32)
     set(_n6_rom_kib 280)
 else()
     set(_n6_rom_kib 260)
 endif()
-if(EMU_NET AND RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32)
+if(EMU_NET AND _n6_rom_kib EQUAL 352)
     math(EXPR _n6_rom_kib "${_n6_rom_kib} + 44")
 elseif(EMU_NET)
     math(EXPR _n6_rom_kib "${_n6_rom_kib} + 64")

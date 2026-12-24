@@ -129,6 +129,13 @@ function(emu_stage_guest_image out_bin)
         set(_src "${CMAKE_BINARY_DIR}/guest/armv8m-${ARMV8M_GUEST}.bin")
         set(_dep "${_src}" "guest-armv8m-${ARMV8M_GUEST}")
         set(_name "armv8m-${ARMV8M_GUEST}.bin")
+    elseif(EMU_GUEST_ARCH_ARMV81M)
+        # And again -mcpu=cortex-m55, with the loops GCC makes for one.
+        set(ARMV81M_GUEST "alu"
+            CACHE STRING "ARMv8.1-M guest to embed in the firmware (alu, itblock, nvic, hello, coremark, dhrystone, crypto, vloops, ...: any guest-armv81m-NAME)")
+        set(_src "${CMAKE_BINARY_DIR}/guest/armv81m-${ARMV81M_GUEST}.bin")
+        set(_dep "${_src}" "guest-armv81m-${ARMV81M_GUEST}")
+        set(_name "armv81m-${ARMV81M_GUEST}.bin")
     elseif(EMU_GUEST_ARCH_M68K)
         # A flat binary with its vectors first; the RAM's top is its stack.
         set(M68K_GUEST "sys"

@@ -2284,7 +2284,12 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
             const uint32_t mark_temp = b->next_temp;
 
             if (armv81m_ir_lower(&t)) {
-                g_stats.native++;
+                if (t.called) {
+                    g_stats.helper++;
+                    g_stats.helper_by_op[armv81m_ir_stat(t.insn)]++;
+                } else {
+                    g_stats.native++;
+                }
             } else {
                 b->count = mark;
                 b->next_temp = mark_temp;
@@ -2294,7 +2299,7 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
                 (void)emu_ir_emit(b, EMU_IR_HELPER_TRAP, 0u, K(b, t.insn),
                                   K(b, t.pc), A7_HELPER_STEP81, 0u);
                 g_stats.helper++;
-                g_stats.helper_by_op[0]++;
+                g_stats.helper_by_op[armv81m_ir_stat(t.insn)]++;
             }
             goto lowered;
         }

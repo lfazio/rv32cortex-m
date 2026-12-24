@@ -13,6 +13,8 @@
  * leaves by a jump, which finds the next block by both.
  */
 
+#include "armv7m/armv7m_ir.h"
+
 #include "armv7m_irb.h"
 
 #include "armv81m.h"
@@ -752,7 +754,37 @@ static bool lower_mve(T *t, uint32_t w)
     (void)emu_ir_emit(t->b, EMU_IR_HELPER_TRAP, 0u, K(t->b, w),
                       K(t->b, armv81m_mve_index(i.row) | (i.lane << 8)),
                       A7_HELPER_MVE, 0u);
+    t->called = true;
     return true;
+}
+
+static const char *const k_mve_names[] = {
+#define MVE_OP(o) #o,
+#include "armv81m_mve.inc"
+#undef MVE_OP
+    "v8.1",
+};
+
+_Static_assert(A7_STAT_V81(MVE_NOPS) <
+                   sizeof(((armv7m_ir_stats_t *)0)->helper_by_op) / 4u,
+               "a count for every operation");
+
+uint32_t armv81m_ir_stat(uint32_t insn)
+{
+    const mve_insn_t i = armv81m_mve_decode((insn << 16) | (insn >> 16));
+    armv7m_insn_t d;
+
+    if (i.row != NULL) {
+        return A7_STAT_V81(i.row->op);
+    }
+    armv8m_decode((uint16_t)insn, (uint16_t)(insn >> 16), &d);
+    return d.op != ARMV7M_OP_UNDEF ? d.op : A7_STAT_V81(MVE_NOPS);
+}
+
+const char *armv81m_ir_stat_name(uint32_t i)
+{
+    i -= A7_STAT_V81(0u);
+    return i <= MVE_NOPS ? k_mve_names[i] : NULL;
 }
 
 /* ------------------------------------------------------------------ */

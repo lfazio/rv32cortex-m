@@ -534,14 +534,19 @@ static void put_dec(emu_print_fn out, void *ctx, uint64_t v)
 static void put_top(emu_print_fn out, void *ctx, const char *title,
                     const uint32_t *by_op)
 {
-    bool used[ARMV7M_OP_COUNT] = {false};
+#if EMU_GUEST_ARCH_ARMV81M
+    static const uint32_t nops = 512u;
+#else
+    static const uint32_t nops = (uint32_t)ARMV7M_OP_COUNT;
+#endif
+    bool used[512] = {false};
 
     out(ctx, title);
     for (unsigned k = 0u; k < 12u; k++) {
         uint32_t best = 0u;
         uint32_t at = 0u;
 
-        for (uint32_t op = 0u; op < (uint32_t)ARMV7M_OP_COUNT; op++) {
+        for (uint32_t op = 0u; op < nops; op++) {
             if (!used[op] && by_op[op] > best) {
                 best = by_op[op];
                 at = op;
@@ -552,7 +557,12 @@ static void put_top(emu_print_fn out, void *ctx, const char *title,
         }
         used[at] = true;
         out(ctx, " ");
+#if EMU_GUEST_ARCH_ARMV81M
+        out(ctx, at >= (uint32_t)ARMV7M_OP_COUNT ? armv81m_ir_stat_name(at)
+                                                 : armv7m_op_name(at));
+#else
         out(ctx, armv7m_op_name(at));
+#endif
         out(ctx, ":");
         put_dec(out, ctx, best);
     }

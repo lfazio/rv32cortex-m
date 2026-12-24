@@ -183,10 +183,10 @@ void emu_args_usage(void)
     emu_console_printf("  --load ADDR          load address for a flat "
                        "binary (default: the flash window,\n"
                        "                       0x%08x, or 0x08000000 for "
-                       "armv7m, armv8m); one linked\n",
+                       "a Cortex-M); one linked\n",
                        (unsigned)EMU_GUEST_ROM_BASE);
     emu_console_printf("                       for RAM wants 0x%08x "
-                       "(0x20000000 for those two)\n",
+                       "(0x20000000 for a Cortex-M)\n",
                        (unsigned)EMU_GUEST_RAM_BASE);
     emu_console_printf("  --ram BYTES          guest RAM size (default %u)\n",
                        (unsigned)DEFAULT_RAM_SIZE);

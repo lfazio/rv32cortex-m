@@ -25,6 +25,9 @@
 #if EMU_HAVE_JIT
 #include "armv7m/armv7m_ir.h"
 #endif
+#if EMU_GUEST_ARCH_ARMV81M
+#include "../../src/frontend/armv7m/armv81m.h"
+#endif
 
 #include "emu/emu_bus.h"
 #include "emu/emu_gdb.h"
@@ -131,14 +134,33 @@ static void test_insn_len_boundary(void)
 static uint8_t g_ua_ram[UA_RAM_SIZE];
 static emu_bus_t g_ua_bus;
 static armv7m_cpu_t g_ua_cpu;
-/* ARMv7-M's pair, or ARMv8-M's: the same functions asked for its table. */
-static bool g_ua_v8;
+/* Whose pair: ARMv7-M's, or the same functions asked for the table of
+ * ARMv8-M or of ARMv8.1-M. */
+enum { UA_V7M, UA_V8M, UA_V81M };
+static unsigned g_ua_core;
 
 static void ua_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
 {
-#if EMU_GUEST_ARCH_ARMV8M
-    if (g_ua_v8) {
+#if EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV81M
+    if (g_ua_core != UA_V7M) {
         armv8m_decode(w0, w1, d);
+#if EMU_GUEST_ARCH_ARMV81M
+        /* The bits the M55 ignores and the M33 does not are left to the
+         * interpreter: the translator steps what this calls UNDEFINED. */
+        if (g_ua_core == UA_V81M && d->op == ARMV7M_OP_UNDEF && d->len == 4u &&
+            armv81m_canonical(&w0, &w1)) {
+            armv8m_decode(w0, w1, d);
+        }
+        /* And it refuses sp and pc in the copy of Rm that is not looked at
+         * otherwise, which the translator asks itself (copy_refused). */
+        if (g_ua_core == UA_V81M && d->len == 4u &&
+            (d->op == ARMV7M_OP_REV || d->op == ARMV7M_OP_REV16 ||
+             d->op == ARMV7M_OP_REVSH || d->op == ARMV7M_OP_RBIT ||
+             d->op == ARMV7M_OP_CLZ) &&
+            ((w0 & 15u) == ARMV7M_SP || (w0 & 15u) == ARMV7M_PC)) {
+            d->op = ARMV7M_OP_UNDEF;
+        }
+#endif
         return;
     }
 #endif
@@ -153,8 +175,11 @@ static uint32_t interp_outcome(uint16_t w0, uint16_t w1)
     armv7m_cpu_t *const c = &g_ua_cpu;
     uint32_t n = 0u;
 
-#if EMU_GUEST_ARCH_ARMV8M
-    c->v8 = g_ua_v8;
+#if EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV81M
+    c->v8 = g_ua_core != UA_V7M;
+#endif
+#if EMU_GUEST_ARCH_ARMV81M
+    c->v81 = g_ua_core == UA_V81M;
 #endif
     armv7m_reset_state(c);
     c->bus = &g_ua_bus;
@@ -244,8 +269,9 @@ static void undef_report(void)
     }
 }
 
-static void decode_agrees(bool v8)
+static void decode_agrees(unsigned core)
 {
+    static const char *const k_core[3] = {"7", "8", "8.1"};
     /*
      * Every 16-bit encoding, and for each of the 6144 first halfwords of
      * a 32-bit one a spread of second halfwords -- or all 65536 of them
@@ -266,7 +292,7 @@ static void decode_agrees(bool v8)
         part = 0u;
         parts = 1u;
     }
-    g_ua_v8 = v8;
+    g_ua_core = core;
     memset(g_ua_ram, 0, sizeof(g_ua_ram));
     emu_bus_init(&g_ua_bus);
     CHECK(emu_bus_add_ram(&g_ua_bus, "ram", UA_RAM_BASE, g_ua_ram, UA_RAM_SIZE));
@@ -299,6 +325,13 @@ static void decode_agrees(bool v8)
             const uint16_t w1 = (uint16_t)(k * 0x9E37u + i * 0x0101u);
             armv7m_insn_t d;
 
+#if EMU_GUEST_ARCH_ARMV81M
+            /* What ARMv8.1-M adds has one decoder, the interpreter's and
+             * the translator's both (armv81m_mve_decode). */
+            if (core == UA_V81M && armv81m_claims(w0, w1)) {
+                continue;
+            }
+#endif
             total++;
             ua_decode(w0, w1, &d);
             undef += (d.op == ARMV7M_OP_UNDEF) ? 1u : 0u;
@@ -316,19 +349,24 @@ static void decode_agrees(bool v8)
     CHECK(undef > total / 20u);
     CHECK(undef < total - total / 4u);
     if (full != NULL || differ != 0u) {
-        printf("    undefined-agreement (ARMv%u-M): %u encodings, %u undefined, "
-               "%u differ\n", v8 ? 8u : 7u,
+        printf("    undefined-agreement (ARMv%s-M): %u encodings, %u undefined, "
+               "%u differ\n", k_core[core],
                (unsigned)total, (unsigned)undef, (unsigned)differ);
     }
 }
 
 static void test_decode_agrees_on_undefined(void)
 {
-    decode_agrees(false);
-#if EMU_GUEST_ARCH_ARMV8M
-    decode_agrees(true);
-    g_ua_v8 = false;
+#if EMU_GUEST_ARCH_ARMV7M
+    decode_agrees(UA_V7M);
 #endif
+#if EMU_GUEST_ARCH_ARMV8M
+    decode_agrees(UA_V8M);
+#endif
+#if EMU_GUEST_ARCH_ARMV81M
+    decode_agrees(UA_V81M);
+#endif
+    g_ua_core = UA_V7M;
 }
 
 /*

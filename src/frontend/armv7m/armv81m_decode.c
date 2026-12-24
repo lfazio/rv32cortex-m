@@ -2,9 +2,10 @@
 /*
  * armv81m_decode.c - which MVE instruction a word is.
  *
- * The table scripts/mve-table.py writes, looked through in order, and what
- * of an encoding a mask and a value cannot say. On its own, for the
- * disassembler's sake: it needs no core.
+ * The table scripts/mve-table.py writes, those of its rows that five bits
+ * of the word leave looked through in order, and what of an encoding a mask
+ * and a value cannot say. On its own, for the disassembler's sake: it needs
+ * no core.
  */
 
 #include "armv81m.h"
@@ -44,6 +45,10 @@ static const mve_row_t k_rows[] = {
 #include "armv81m_mve.inc"
 #undef MVE_ROW
 };
+
+#define MVE_KEYS
+#include "armv81m_mve.inc"
+#undef MVE_KEYS
 
 #define NROWS (sizeof k_rows / sizeof k_rows[0])
 #define RESERVED 4u
@@ -240,8 +245,10 @@ static mve_insn_t decode_slow(uint32_t w)
 {
     mve_insn_t d = {NULL, 0u, false};
 
-    for (size_t i = 0u; i < NROWS; i++) {
-        const mve_row_t *const r = &k_rows[i];
+    const uint32_t key = MVE_KEY(w);
+
+    for (uint32_t i = k_first[key]; i < k_first[key + 1u]; i++) {
+        const mve_row_t *const r = &k_rows[k_order[i]];
 
         if ((w & r->mask) == r->value) {
             const uint32_t lane = lane_of(r, w);
@@ -274,9 +281,9 @@ uint32_t armv81m_mve_count(void)
 }
 
 /*
- * Two hundred rows are looked at once an instruction word, and then it is
- * remembered: what a word is depends on nothing else. The word is the
- * key, so one table serves every core -- but not from two threads.
+ * Rows are looked at once an instruction word, and then it is remembered:
+ * what a word is depends on nothing else. The word is the key, so one
+ * table serves every core -- but not from two threads.
  */
 #ifndef ARMV81M_DECODE_CACHE
 #if defined(__arm__)

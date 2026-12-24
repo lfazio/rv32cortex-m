@@ -464,6 +464,34 @@ def decode(w):
     return None
 
 
+# Which rows a word can be, by five of its bits: those that split the table
+# best, asked of 1,600 words of its own and 1,600 of the scalar unit's, which
+# none of it is -- 8 rows to look at and 3, for 71 and 198.
+KEY = (4, 6, 8, 10, 23)
+
+
+def buckets():
+    """For each value of KEY's bits, the rows that allow it, in order."""
+    care = sum(1 << b for b in KEY)
+    out = []
+    for k in range(1 << len(KEY)):
+        want = sum((k >> i & 1) << b for i, b in enumerate(KEY))
+        out.append([i for i, r in enumerate(TABLE)
+                    if not (r.value ^ want) & r.mask & care])
+    return out
+
+
+def numbers(vals):
+    """Rows of C initialisers, within 79 columns."""
+    out, line = [], '   '
+    for v in vals:
+        if len(line) + len(f' {v},') > 79:
+            out.append(line)
+            line = '   '
+        line += f' {v},'
+    return out + [line]
+
+
 def generate():
     ops = []
     for r in TABLE:
@@ -478,6 +506,20 @@ def generate():
         fl = ' | '.join('F_' + f for f in r.flags) or '0'
         out.append(f'MVE_ROW(0x{r.mask:08X}u, 0x{r.value:08X}u, {r.op}, '
                    f'SZ_{r.size}, CORE_{r.core}, {fl},\n        "{r.fmt}")')
+    out += ['#endif', '', '#ifdef MVE_KEYS',
+            '/* The rows a word may be are k_rows[k_order[i]] for i from',
+            ' * k_first[MVE_KEY(w)] up to the next one\'s. */',
+            '#define MVE_KEY(w) \\',
+            '    (' + ' | \\\n     '.join(
+                f'((w) >> {b - i} & {1 << i}u)' for i, b in enumerate(KEY))
+            + ')']
+    b = buckets()
+    first = [sum(len(x) for x in b[:i]) for i in range(len(b) + 1)]
+    out += [f'static const uint16_t k_first[{len(first)}] = {{'] + \
+        numbers(first) + ['};']
+    order = [i for x in b for i in x]
+    out += [f'static const uint8_t k_order[{len(order)}] = {{'] + \
+        numbers(order) + ['};']
     out += ['#endif', '']
     return '\n'.join(out)
 
@@ -506,6 +548,17 @@ def main():
         with open(path, encoding='ascii') as f:
             if f.read() != text:
                 print('armv81m_mve.inc is not what mve-table.py writes')
+                return 1
+        # A word's bucket finds the row the whole table would.
+        rnd = random.Random(a.seed)
+        b = buckets()
+        words = [r.random(rnd) for r in TABLE for _ in range(50)]
+        words += [0xEC000000 | rnd.getrandbits(28) for _ in range(20000)]
+        for w in words:
+            k = sum((w >> bit & 1) << i for i, bit in enumerate(KEY))
+            got = next((TABLE[i] for i in b[k] if TABLE[i].matches(w)), None)
+            if got is not decode(w):
+                print(f'{w:08x}: the bucket finds another row')
                 return 1
         print(f'mve-table: {len(TABLE)} encodings, '
               f'{len({r.op for r in TABLE})} operations')
