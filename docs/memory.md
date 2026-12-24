@@ -212,6 +212,28 @@ first 2 KB for the supervisor, the rest as plain RAM, and what its memory
 controller has been told is there laid over both
 ([frontend/atarist.md](frontend/atarist.md)). It owns no memory either.
 
+## The room left on each board
+
+As `build-matrix.sh` links them on 2026-12-24, each with its default guest.
+The guest's RAM is what the firmware does not use; under 8 KiB of it nothing
+links.
+
+| row | the image | the guest's RAM | what is nearly full |
+|---|---|---|---|
+| `f446-rv32` | 214,444 of 512 KB | 33,840 bytes | the RAM: 32 KB of code buffer |
+| `f446-g4`, interpreted | 102,620 | 54,904 | |
+| `f446-net`, interpreted | 228,244 | 85,768 | |
+| `f746-rv32`, with the network | 298,848 of 1 MB | 163,552 | **ITCM: 14,992 of 16,384** |
+| `f746-g4`, with the network | 233,020 | 103,728 | **ITCM: 14,784** |
+| `n6-rv32` | 254,272 of 280 KB | 1,440,768 | ROM: 89% |
+| `n6-zve32f-net` | 403,168 of 396 KB (405,504) | 1,440,768 | **ROM: 99.4%**, the emulator's RAM 93% |
+| `rp2350-rv32` | 229,140 of 4 MB | 326,264 | |
+
+Two are walls: the next thing placed in the F746's ITCM may not fit, and a
+build with the network off, some 1 KB lighter there, does not show it; and
+the N6 with the vector unit and the network has 2,336 bytes of ROM left. The
+line between its ROM and RAM is the build's to move (`EMU_N6_ROM_KIB`).
+
 ## The rule
 
 When adding a frontend, ask what its regions are *backed by* before

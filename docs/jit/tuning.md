@@ -284,7 +284,10 @@ alone shifted the old build 2.3%. Inlined into the dispatcher, which
 runs from ITCM, the fallback and the eviction count had grown it by 304
 bytes; both are out of line now. Below 32 KB the JIT is still slower
 than the interpreter -- 1.3 times at 16 KB, 2.8 at 8 -- where it was more
-than 19 times slower; see [TODO.md](../TODO.md).
+than 19 times slower. **Below 32 KB is where it stays**: at 8 KB, 8.67 s
+against 6.23 with the hint and the threshold above, 8.6M of its 10.7M
+instructions interpreted. No board's default is under 32 KB, and the one
+that would need less, the F446 with G4MH, is built without the JIT.
 
 With the stop before a known entry in RV32's translator too
 ([backend/thumb2.md](../backend/thumb2.md#what-a-block-shares-with-the-blocks-already-there))
@@ -555,6 +558,27 @@ full table; with 1024 blocks and buckets the translation and compaction
 counts were *identical to the digit*, for that run and two others. It
 is the working set that does not fit, and the retention rule that keeps
 the buffer three quarters full.
+
+**The declined-pc table is one that a board pays for by the entry, and
+1,024 entries are right all the same** (2026-12-24). It took 12 KB of the
+F446's 128, which was the difference between `isatest` starting there and
+not. Cut down on the F446 at 32 KB, host cycles an instruction:
+
+| entries | RV32 CoreMark x300 | RV32 Whetstone |
+|---|---|---|
+| 1,024 | **33.79** | **72.53** |
+| 512 | 38.17 | 72.98 |
+| 256 | 50.54 | 99.96 |
+
+It is where the counts of misses and of evictions live as well as the
+refusals, one entry a slot and no chain, so a smaller one forgets what is
+cold and what is thrashing, and translates both again. An entry was made
+smaller instead, 12 bytes to 8: the pc whole, then 16 bits of the
+context's hash, 8 of the epoch and 8 of the count. The epoch wraps once in
+255 flushes, and the table is cleared then
+(`test_epoch_wrap_reopens_a_declined_pc`); a slot answers for another
+context one time in 65,536, which costs an interpreted stretch and no
+wrong answer (`test_declines_are_per_context`, 4,096 contexts on one pc).
 
 The reserve is the one with a consequence: a block larger than it can
 overrun the buffer, which is translated twice and — until it was fixed —

@@ -483,7 +483,7 @@ check as well: `a7_count_horizon`, SysTick's next tick, is its outer
 limit, and its CoreMark is 3.74% faster than with the check unused,
 2.6% faster than before the check existed.
 
-How it is checked, and what is not: the host suite, arch-test and
+How it was checked, and what was not: the host suite, arch-test and
 riscv-tests under the JIT, gdb-check and the four JIT fuzzers, clean;
 on the F746 isatest and the four CoreMarks with their retired counts
 and CRCs. The dispatcher forgetting `carried` fails
@@ -492,6 +492,22 @@ interrupt flag -- nothing sets it mid-slice on one thread -- nor the
 limit ignore the budget, which a correct chain overshoots by up to a
 block past the 128 anyway; and on the board an interrupt waits for the
 run loop's slice whatever the chain does (`irqtest`'s latency).
+
+**Both are held since 2026-12-24.** A guest can raise an interrupt for
+itself in the middle of a chain, with a store to the CLINT's `msip`:
+`isatest` does, in a loop that chains and in one of computed jumps, and
+wants the handler within the cap's 128 instructions and a block. The chained
+exits' stub ignoring the flag is 98 turns late there and the computed
+jumps' 97. The limit is asked directly, by `test_cap_limit`: the budget,
+the horizon, a device's events with no horizon and the small buffer each
+decide it in turn, and leaving any one of them out fails it.
+
+**RV32 x2000 at 32 KB still pays 1.2% for a check that is off there.** It
+is the compiler's allocation of the dispatcher's loop, spread over its
+loads of `hot`. A per-core flag with the set-up out of line made ARMv7-M
+1.8% slower and RV32 and PowerPC two points worse; marking the two tests
+unlikely gained ARMv7-M 0.6% and lost RV32 0.95%
+(`wip/jit-cap-unlikely`). Left as it is.
 
 ## The passes
 

@@ -1749,14 +1749,53 @@ reference might be wrong, ask whatever can answer: Sail and Spike for
 RV32, the F746 for ARMv7-M, and for G4MH and PowerPC say in the fix that
 the manual is the only authority it had.
 
-What none of them reaches yet: timers (time does not pass, SysTick
-cannot be enabled, and PowerPC's core timers are set aside); whether a
-JIT takes an interrupt by the point the architecture requires -- an
-interrupt made deliverable by a store, and ARMv7-M's CCR and MPU before
-the ISB, are set aside rather than compared, so ISB's synchronisation
-is untested here; a third core, and PowerPC's cores waking each
-other, which its INTCs cannot do; runs longer than 20,000
-instructions; and code one core rewrites and another runs while both
-run at once, since the harness has one thread (`ppc-smp`'s
-`rewritten-by-core0` is the test of that). RV32 does not yet
-have Spike as a third side. The other targets are in [TODO.md](TODO.md).
+## What none of them reaches
+
+Known limits, kept as they are: each says what holds the behaviour instead,
+where something does. One is still wanted, and is in [TODO.md](TODO.md):
+Spike as a third side for RV32's instruction streams.
+
+**Instruction streams.** Time does not pass: SysTick cannot be enabled, and
+PowerPC's core timers are set aside. Whether a JIT takes an interrupt by the
+point the architecture requires -- one made deliverable by a store, and
+ARMv7-M's CCR and MPU before the ISB -- is set aside rather than compared;
+`guest-armv7m-isbpend-both` asks the ISB, `isatest`'s `irq-latency-*` the
+store. Runs end at 20,000 instructions. There is no third core, PowerPC's
+two cannot wake each other, and the harness has one thread, so code that one
+core rewrites while another runs it is `ppc-smp`'s `rewritten-by-core0`
+alone.
+
+**The IR.**
+
+- What the board does not lower: 102 of the 31,266 inputs replayed on
+  2026-12-23, past the 64 exits a block may have, the constant pool's reach
+  or the board's buffer. A real block could get there only as 64 RV32
+  instructions of nearly nothing but accesses and branches, and it would be
+  interpreted, right and slow.
+- An operation a target declines is not drawn there; the report's "left out"
+  line names each. x86-64's multiply-accumulate was one, so that `pass_mac`
+  ran on the boards alone, until 2026-12-24: the host can lower it, gains
+  nothing by it (G4MH CoreMark 1.1% more host instructions) and says so to
+  every block but this fuzzer's and the unit tests' (`emu_ir_x86_mac`). Its
+  first mutant to survive, a product *less* a value taken for an accumulate,
+  was a form nothing drew; it is drawn now, and found at #5,165.
+- No fuzzer is guided by the Thumb-2 lowering's own branches: the board
+  replays what the x86-64's found.
+- The FP flags of arithmetic are not compared; those of the compares,
+  minimum, maximum, sign operations and conversions are (`fe_exact`), and
+  the arithmetic's are the architecture tests' and `fpedge`'s.
+
+**Translation and protection.** PowerPC: VLE pages, `lwarx` and `stwcx.`,
+`dcbz` and the cache instructions under the MMU, and a TLB change on one core
+retiring another's blocks. RV32: compressed code, and anything but loads and
+stores, in `fuzz-rv32-vm`. G4MH: the MPU on a second core. ARMv7-M: an
+exception's frame, whose stack `fuzz-armv7m-mpu` keeps open to all;
+`test_stacking_board_answers` holds what the board does.
+
+**What arrives from outside the guest.** TFTP's packets and SLIP's framing
+are lwIP's code, and nobody's fuzzing reaches them that we know of: lwIP's
+own (`test/fuzz`) names neither. virtio-9p serves
+a host directory, and fuzzing it would be fuzzing the host's files.
+
+**ARMv7-M's corpus on the board** asks each encoding alone, in the harness's
+state and not in that of the program that reached it.

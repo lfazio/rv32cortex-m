@@ -446,7 +446,14 @@ something lowered plain.
 
 What is left is 1,580 calls: `vfncvt.rtz.x.f.w` (532), segment loads and
 stores (508), `vluxei16` (276), an instruction first in its block (116),
-`vlm.v` (96), a `vmv.v.i` (48). On the boards, 40 rounds, 4,104,354
+`vlm.v` (96), a `vmv.v.i` (48). **Also the helper's, on every backend, and
+in none of these loops**: `vdiv` and `vrem`, `vadc` and `vmadc`, the
+saturating adds, `vsmul`, `vfwcvt`, `vfclass` and the estimates, `vsm.v`, the
+fault-only-first loads. On the N6 the masked widening and narrowing forms
+keep the DSP path. Nor is a group of m4 or m8 walked by a loop on Thumb-2,
+which matters only under a 32 KB buffer (vecbench 15.25 host cycles an
+instruction at 64 KB, 39.41 at 16), and no firmware with the vector unit has
+one. On the boards, 40 rounds, 4,104,354
 instructions, every loop's checksum the scalar image's:
 
 | | F746 | | N6 | |
@@ -464,7 +471,7 @@ the first time, by 17% and 25%, and not everywhere: on the F746 `deint`,
 scalar loop -- permutations and widening through a call, against a
 scalar loop of a few translated instructions -- where `itof`, `ftoi`,
 `pcmtof`, `maxf` and `fminmax` are 3 to 4.6 times faster than it. The permutations and
-byte widening inline are what is next ([TODO](../TODO.md)).
+byte widening inline are what is next ([TODO](../TODO.md#rv32)).
 
 ### On the N6, by kernel
 

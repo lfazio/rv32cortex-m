@@ -139,8 +139,8 @@ of the prompt is 1.29x.
 
 ### FENCE.I: what it costs, and where it comes from
 
-FENCE.I has no address, so it flushes every translation, and docs/TODO.md
-had proposed tracking writes to code pages to make it local. Measured
+FENCE.I has no address, so it flushes every translation, and the first
+idea was to track writes to code pages to make it local. Measured
 first, on the initramfs boot, against a scratch runner whose FENCE.I
 discards nothing -- unsafe, and a ceiling rather than a design:
 
@@ -161,9 +161,36 @@ and seeing every write to RAM, including inlined M-mode stores, which
 OpenSBI makes on every SBI call, and virtio's DMA. At about 0.1 ms a
 flush, the distribution boot's ~3,770 would be some 0.4 s of 109 (an
 extrapolation, not a measurement). The memory path below M-mode was
-the 6.4x above. **Both figures predate the data TLB**, which halved the
-initramfs boot, so FENCE.I's share of what is left is larger than 10%
-and has not been measured again.
+the 6.4x above. Both figures predate the data TLB.
+
+**Measured again on 2026-12-24, and it is half the boot.** Five boots of
+each, by turns, the median:
+
+| | flushes | translations | the kernel's clock at `Power down` | the runner's wall clock |
+|---|---|---|---|---|
+| FENCE.I flushes | 3,062 | 150,753 | 1.40 s | 2.65 s |
+| FENCE.I does nothing | 76 | 47,242 | 1.07 s | 1.41 s |
+
+The kernel's clock does not show it, which is why the first measurement said
+10%. Cut off at 20 and at 30 million instructions, the boot has flushed 75
+times and 3,042: nearly every one is in there, 1.2 s by the wall and less
+than 0.23 s by the clock the kernel prints. By the wall FENCE.I is 1.24 s of
+2.65, and it is the same code translated again, 100,000 blocks at 12 us.
+
+**What would recover it is asking whether the code changed**, not where it
+was written: FENCE.I leaves the blocks, unreachable, and the next lookup of
+one compares the guest's bytes with a sum taken when it was translated and
+takes it back if they agree. No write has to be seen and no alias followed.
+**Not built**: it is a second or so of a boot, and a distribution's 3,770
+flushes come to about 1.6 s of its minute and a half; against that, every
+frontend would have a second way for a block to come back to life, which is
+the kind of defect this JIT has had most of ([jit/staleness.md](jit/staleness.md)).
+
+**Nor is a copy of libc shared between processes.** A block's key has satp in
+it, so two address spaces that map one physical page translate it twice.
+Keyed on the physical page they would share it, at the price of a
+translation on every lookup, which every guest pays and only one with many
+processes gains by.
 
 The compilers differ -- the Linux binary is GCC 16.2, the bare-metal
 guest GCC 15.3 -- and the 2.5% above is the most the instruction count

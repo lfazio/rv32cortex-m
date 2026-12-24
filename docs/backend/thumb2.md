@@ -810,7 +810,7 @@ the N6 at 4,000 rounds 14.85 to 14.75, on the F746 15.24 to 15.25.
 Not yet in MVE: the vector FP -- which MVE computes flushing subnormals
 to zero whatever FPSCR says (`vfmul` of 0x3F7FFFFF and 0x00800000 gave
 0 and UF), and which was at most 5.6% of vfbench even without the
-guard that would need ([TODO](../TODO.md)) -- and the masked widening
+guard that would need -- and the masked widening
 and narrowing forms, which keep the DSP path.
 
 ## The guest pc, stored lazily
@@ -1329,9 +1329,18 @@ the F746, the retired count and CRC the same across each row:
 than no stop on any row measured, at the price of RV32's and G4MH's
 4% on a CoreMark that fits. Why the linking alone costs RV32 and G4MH
 under pressure -- more links (894 against 548 in Whetstone at 32 KB),
-twice the evictions, twice the pcs given up on -- is open
-([TODO.md](../TODO.md)); with the stop, compactions fall instead
+twice the evictions, twice the pcs given up on -- was not run down; with
+the stop, compactions fall instead
 (1,335 to 606 on RV32 CoreMark x650, 253 to 178 on G4MH's).
+
+In the state that ships, with the stop (2026-11-21, F746 at 32 KB), the
+search limited to the called block against the whole chain: CoreMark x120
+22.65 against 15.75, so the search is 30% better; x2000 21.49 against 24.46,
+12% worse; Whetstone 42.02 against 41.31. On the host with the board's
+tables 70% of CoreMark's evictions, and 86% of Whetstone's, are translated
+again within two compactions, linking or not: the working set goes round a
+buffer too small for it, and the long run is where that costs
+([../jit/tuning.md](../jit/tuning.md#a-long-run-at-32-kb-two-equilibria)).
 
 The scan adds a field to each block entry, which the 72-byte assertion
 allows in a stats build only: the build measures bytes, not time.
@@ -1559,7 +1568,11 @@ faster** at both layouts, ARMv7-M's 1.48% / 1.38%
 The borrow's EOR is left, and stays: holding CY inverted would put it
 in every add's SETF instead, and G4MH CoreMark runs as many of each on
 that path (2,586,876 adds and 2,628,151 subtracts, counted on the host
-by an increment in x86-64's SETF, a measurement not kept).
+by an increment in x86-64's SETF, a measurement not kept). **What is left
+is another design**, not built: the flags kept in the APSR from one
+instruction to the next, and the MRS and the store paid only where something
+else needs the word -- which makes every lowering that sets the host's flags
+for its own use a place to save the guest's.
 
 What the dump did show was two `mov`s before each `adds`: the SETF
 lowering copied its operands into r0 and r1 whether or not they were

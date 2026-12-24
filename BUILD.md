@@ -221,7 +221,7 @@ for the readers of a flag, not for the flag.
 
 | gate | default | notes |
 |---|---|---|
-| `EMU_JIT` | ON, except the F446 with G4MH | that pair has room for a 12 KB cache at most, which loses to the interpreter: G4MH CoreMark 204.4 against 143.6 host cycles an instruction |
+| `EMU_JIT` | ON, except the F446 with G4MH or with the network | G4MH there has room for a 12 KB cache at most, which loses to the interpreter: CoreMark 204.4 against 143.6 host cycles an instruction. With the network the JIT leaves its guest 760 bytes of RAM, and without it 84 KiB |
 | `EMU_ENABLE_TRACE` | OFF | per-instruction hook. **Read pc deltas, not the disassembly** |
 | `EMU_ENABLE_STATS` | ON | `xlat`/`interp` — read the ratio before believing a pass |
 | `EMU_JIT_CODE_BYTES` | on the F746 65536, or 98304 with PowerPC or ARMv7-M compiled in (65536 again with G4MH); 131072 on the N6; 32768 elsewhere | the code cache on a microcontroller. A threshold, not a dial: below a guest's translated working set the JIT is **slower** than the interpreter -- RV32 CoreMark on the F746 is 107.0 host cycles an instruction at 32 KB and 14.55 at 64 KB against 102.3 interpreted, and PowerPC CoreMark, which does not fit 64 KB, is 148.4 there and 53.6 at 96 KB — [docs/jit/tuning.md](docs/jit/tuning.md) |

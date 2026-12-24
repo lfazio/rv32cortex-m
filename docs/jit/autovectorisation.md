@@ -414,13 +414,29 @@ old tree's translations, compactions and interpreted count exactly.
 
 **P4 -- the other frontends.** ARMv7-M's matrix loops are the same
 kernels with the guest's own `smlabb` (one product an instruction, where
-the kernel does two); PowerPC's after its flags work
-([../TODO.md](../TODO.md)); G4MH's only once a CC-RH loop is a single
-block. The last iteration left to the scalar body is what makes their
-flags right; a census per frontend first.
+the kernel does two); PowerPC's after its flags work. The last iteration
+left to the scalar body is what makes their flags right.
 
-**P5 -- general vectorisation**, only if P0's census or a later one
-shows loop shapes that no handful of kernels covers.
+**P5 -- general vectorisation**, only if a census shows loop shapes that no
+handful of kernels covers. **The last four censuses do not** (2026-12-24;
+`loop-census.py` takes a flat image now, and names the 68000's code):
+
+| guest, under the JIT | in self-loops | of 8 iterations and more | what they are |
+|---|---|---|---|
+| G4MH CoreMark (CC-RH) | 0.3% | 0.0% | nothing: its loops are more than one block |
+| DOOM, RV32, 600 M instructions | 32.6% | 32.4% | `I_FinishUpdate` 25.2%, `R_DrawSpan` 5.6%, `R_DrawColumn` 1.3%: each pixel looked up in a table by the last, a gather, which no host here does cheaply |
+| Linux's boot, RV32, 120 M | 20.0% | | a loop of 16 instructions with 8 loads and 4 stores 6.3%, two copies or fills by the register 3.6% and 2.1%, already a word at a time |
+| 68000 CoreMark, 2 iterations | 74.4% | 68.4% | the two matrix products 22.4% and 15.2%, at 81 iterations an entry for the others' 9 |
+
+G4MH has no kernel for want of a loop in one block, and DOOM and Linux have
+none to give. The 68000's products are the one shape left with a kernel
+already written, and are refused twice over: its blocks go on past a
+conditional branch, so the loop's is an exit in the middle (`no-side`), and
+its clock is counted in periods, of which a `muls` takes 38 and two for
+every change of bit in its operand -- a kernel would have to count them for
+each product. **So the plan ends here**: the element-wise maps, which have
+the products' trip counts, and the general vectoriser are not built, and the
+counted copy and fill stay off.
 
 ## What a run says
 

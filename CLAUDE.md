@@ -21,7 +21,8 @@ measured, and **to do / investigate / discarded** for each:
 [`docs/linux.md`](docs/linux.md), [`docs/games.md`](docs/games.md),
 [`docs/trace.md`](docs/trace.md), and
 `docs/<platform>/<frontend>/README.md`. [`docs/TODO.md`](docs/TODO.md)
-holds open work only: what is done is described where it was done.
+holds what someone wants done, and nothing else: what is done, and every
+limit measured and left, is described where it belongs.
 [`docs/lessons.md`](docs/lessons.md) is the full account of every rule at
 the end of this file.
 
@@ -140,7 +141,9 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/ir-board-mutant.sh FILE OLD NEW [CORPUS]  # break a line of
                                 # that lowering and see whether the
                                 # replay notices; run it from a worktree
-tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7
+tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7;
+                                # --answers FILE replays what it answered
+                                # (ctest armv7m-board-*), --pack makes one
 tests/m68k-check/sst.py BUILD/m68k-sst --jit  # the 68000 against 317,500
                                 # cases of a microcode model, both backends;
                                 # scripts/fetch-m68000-tests.sh first
@@ -333,6 +336,10 @@ Each has cost more than one session, and every one recurred.
   same output and retired count across slicings.
 - **A property no output can show is asserted where it is made** (the
   FreeRTOS round order, which two mutants left output byte-identical).
+- **A harness's defaults are part of its question**: 25 of the M7's 115
+  system answers "differed" because the runner gave 1 MiB of RAM where the
+  board has 320 KiB (`run.py`, `--ram 0x54000`). And a test of a collision
+  needs more keys than slots: 4,096 contexts on one pc, not two.
 - **A guest's figure is about the commit that ran it**: ARMv7-M's
   mmiobench read 0 failures at 7223b08 and 96 from the next commit, which
   made stores' bus errors imprecise, until a sibling guest was run
@@ -381,6 +388,10 @@ Each has cost more than one session, and every one recurred.
   fuzz-armv7m-mpu's stack in a region open to all meant no frame ever
   faulted, and three stacking behaviours were wrong. A status bit no
   test reads (STKERR) is the same blind spot: grep for its readers.
+- **What a backend declines, its host's tests never ask**: `pass_mac` never
+  fired in 5.6 M fuzzed blocks, x86-64 having no accumulate; it lowers one
+  for the tests now (`emu_ir_x86_mac`). And draw the form a pass must refuse:
+  `a*b - c` was the mutant that lived.
 - **What only a board compiles can often be compiled for the host**: the
   68000's board tracks rewritten code by lines and one window, a host by
   words and pages; `-DM68K_BOARD_CODE=1` gives the board's to every host
@@ -542,6 +553,11 @@ Each has cost more than one session, and every one recurred.
 - **Two bottlenecks the same size hide each other**: each fix alone
   measured 202 s, both 109 s. Executing at 4.8 M/s and idle at 0.1 M/s
   are different stalls. Quote a median, not one line.
+- **Rows identical to the instruction may be timing one crash**: two runners'
+  ARMv7-M rows agreed, hash and all, on a lockup of images linked for an old
+  map (`callgrind-ab.sh` refuses a stopped guest). And a clock that has not
+  started measures nothing: FENCE.I is 47% of a Linux boot by the wall, 10%
+  by the kernel's.
 - **A benchmark that declares its own result invalid is evidence of
   nothing** (CoreMark under 10 s prints "Errors detected").
 - **The host's guest clock is the wall clock**; use `retired` for a
@@ -1118,7 +1134,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   a frontend that allocates its own memory map works on a host and
   cannot be ported (docs/memory.md); 10 KB of loop-kernel tables were a
   third of the F446's guest RAM -- read `__guest_ram_start` after adding
-  `.bss`.
+  `.bss`; under 8 KiB for the guest no firmware links now. And measure the
+  smaller table before shipping it: the declined pcs' at 256 entries for
+  1,024 was CoreMark 50% slower; 8 bytes an entry for 12 cost nothing.
 - **A lesson learned in one frontend is not applied in the next**: profile
   a new interpreter on the board (ARMv7-M's MPU fetch was a third of it).
 

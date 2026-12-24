@@ -1705,8 +1705,26 @@ compare writes the whole CR field, LT and GT from an ordered compare.
 **Dhrystone is the exception**: its record copies are 26.7% of its
 swaps as `const` and `pair`, which a fold would take -- about 0.7% of
 its run if a swap costs there what it does in CoreMark, an estimate
-and not a measurement -- and `put` another 34.5%. Not built
-([TODO.md](../TODO.md)).
+and not a measurement -- and `put` another 34.5%.
+
+**The fold is built since 2026-12-24** (`pass_fuse`): a swap of the same
+swap is the value, a swap of a constant is the constant, and who read the
+swap reads what it stands for. `test_swap_undone_folded` holds which pairs
+cancel -- a halfword's swap clears the top half, so two of them are not a
+move of a value that had one -- and fuzz-ir found the mutant that folds any
+two swaps. On the host Dhrystone takes 0.8% fewer instructions and `spedsp`
+1.2%; on the F746 Dhrystone is 10.77 for 10.82 cycles an instruction, 10.77
+for 10.80 with the layout moved by 64 bytes, and CoreMark 9.84 for 9.80,
+RV32's 8.01 for 8.01. So the estimate of 0.7% was 0.3 to 0.5, and it is kept
+for being less code.
+
+**What is left is not worth its price**: the two other ideas costed above --
+RAM in the host's order, some 2% at best -- and in
+[thumb2.md](../backend/thumb2.md#by-mnemonic-powerpc-and-g4mh), a guard
+shared by the accesses on one base, 1.3% at most. The interpreter's 0.6 to
+1.0% for the CR as fields stays too: it is the M7's alone, callgrind counting
+fewer instructions, and decoding the field's offset and shift once made it
+slower (`wip/ppc-bc-decoded-field`).
 
 ### What it is worth
 
@@ -2061,6 +2079,13 @@ existing rather than on the frontend being compiled in.
 
 ## Not done
 
+- **Of the SPE under the JIT**, the `evfs*` are called and not lowered,
+  and so is every load and store under a TLB, whose page may be of either
+  byte order ([above](#the-spe-under-the-jit)); the halfword lanes'
+  unsigned saturating forms keep their sequences.
+- **The peripheral window is not inlined.** The other three's are
+  little-endian, as the window is; here every access would be swapped, and
+  no guest drives a board's peripherals.
 - **Nothing has been compared with an e200.** Where the manual leaves a
   choice — a negative value converted to unsigned, for one — the code
   documents the choice it made, and the checker agreeing there is two

@@ -6691,3 +6691,52 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   times. Reading the flash twice as wide and half as fast again took that run
   from 4.6 M cycles to 2.6 M, and CoreMark in a buffer that holds it from
   11.75 cycles an instruction to 11.45.
+
+## 2026-12-24: closing what was open
+
+- **A table made smaller to save RAM is measured before it is shipped.** The
+  F446's guest was 132 bytes short of `isatest`, and the declined pcs' table
+  took 12 KB of the part's 128. A quarter of its entries looked like the
+  answer. CoreMark went from 33.79 to 50.54
+  cycles an instruction, Whetstone from 72.53 to 99.96, since the counts of
+  misses and evictions live in the same slots and a slot has one tenant. The
+  entry was cut from 12 bytes to 8 instead, and nothing moved.
+- **A test of a collision needs more keys than slots.** An entry holds 16
+  bits of its context's hash now, and a mutant that dropped them passed the
+  test of "declines are per context", which used two contexts: two of them
+  land in two of 1,024 slots. With 4,096 contexts on one pc it fails at once.
+- **Two rows that agree to the instruction may be timing the same crash.**
+  callgrind's ARMv7-M rows read identical on two runners, 1,032,089 retired
+  each, because the images were linked for an older memory map and both
+  sides ran into a lockup. The output's hash agreed as well: both said so.
+  The script refuses a guest that stopped now.
+- **A harness's defaults are part of what it asks.** The system suite passed
+  114 of 114 against the F746 when it was last recorded; asked again, 25 differed, and not
+  one was the emulator's. The runner's RAM is 1 MiB unless told, the board's
+  is 320 KiB, and the tests that read past the end of memory were reading
+  memory. A comparison states the machine it is about.
+- **Answers that cost a board are kept where the test is.** They had lived in
+  a build directory, one `rm -rf` from gone, and the page that
+  said so gave the reason as 3 MB. Compressed, a thousand of each suite is
+  296 KB, and ctest asks them in a second.
+- **What the host declines, no host test sees**, a second time: `pass_mac`
+  makes the Cortex-M's MLA, x86-64 declined it, and the fuzzer ran 5.6 M
+  blocks without the pass once firing. The host lowers it now for the tests
+  alone. Offered to every guest it cost G4MH CoreMark 1.1%, which is why the
+  switch is there and why it says why. And its generator had two of the three
+  forms: the third, a product less a value, is the one the pass must refuse,
+  and a mutant that took it lived 60 s; drawn, it was found at input 5,165.
+- **A clock that has not started measures nothing.** FENCE.I was "about 10%
+  of a boot" by the time the kernel prints. By the wall it is 47%: nearly
+  every one of the 3,042 flushes falls in ten million instructions during
+  which the kernel's clock moves less than 0.23 s. Cutting the run at eight
+  lengths said where they were.
+- **An estimate in a list is a debt with interest.** "0.7% of Dhrystone" for a
+  fold of byte swaps had been carried since 2026-11-29. Built, it gave 0.3 to
+  0.5. The list went from 64 boxes to 27 in this round, and most of the 37
+  were not work that got done: they were limits, estimates and facts, written
+  down where they belong. A list of open work holds what someone wants done,
+  or it only grows.
+- **"Somebody else tests that" is a claim to check.** A sentence saying lwIP's
+  own project fuzzes TFTP and SLIP was written from its having a `test/fuzz`;
+  a grep of that directory finds neither word.

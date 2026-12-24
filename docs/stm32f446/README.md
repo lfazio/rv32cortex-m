@@ -145,7 +145,8 @@ stm32f446` asks it: a quarter of a second of WFI is 44,999,958 cycles at
 with CYCCNT at 181.5 MHz. What it does not show: the clear at boot does
 not take on this part -- DBGMCU_CR reads back 0x27, the probe's value,
 after the write of 0 and a DSB -- so the run cannot tell the firmware's
-line from the probe's ([TODO](../TODO.md)).
+line from the probe's. Only a power-on with no probe attached would, and
+nothing here depends on the answer: the bit is set either way.
 
 ## Cache maintenance
 
@@ -157,36 +158,44 @@ real operations on the lines backing the guest block.
 
 ## Measured on the IR backends
 
-Re-run at 919caab, under FreeRTOS -- the first time this part ran the
-scheduler -- with the IR backends, the wrap-correct cycle counter and
-`RelWithDebInfo`. RV32 CoreMark, 40 iterations, `crcfinal 0x65c5` in
-every row. The interpreter's row stands; **the JIT's have halved and
-more since**: at the default 32 KB, x120 is 40.52 and x2000 45.21
-(2026-11-28, [../jit/tuning.md](../jit/tuning.md#a-long-run-at-32-kb-two-equilibria)):
+RV32 CoreMark, `RelWithDebInfo`, the network off, taken 2026-12-24 at
+a102dc3, the wall clock from the host's end. Every CRC is the host's, and
+the runs past 10 s say "Correct operation validated":
 
-| | guest RAM | host cycles / guest insn | translations | evicted |
-|---|---|---|---|---|
-| interpreter (`-DEMU_JIT=OFF`) | 114 KiB | 177.0 | | |
-| JIT, 16 KB | 51 KiB | 221.4 | 23,930 | 23,901 |
-| JIT, **32 KB** (the default) | 35 KiB | **140.9** | 13,966 | 13,900 |
-| JIT, 48 KB | 19 KiB | 72.4 | 5,968 | 5,860 |
+| | guest RAM | iterations | host cycles / guest insn | seconds | translations | compactions |
+|---|---|---|---|---|---|---|
+| interpreter (`-DEMU_JIT=OFF`) | 112 KiB | 120 | 178.96 | 29.32 | | |
+| JIT, 16 KB | 45 KiB | 120 | 140.98 | 23.11 | 15,523 | 517 |
+| JIT, **32 KB** (the default) | 29 KiB | 120 | **30.16** | 4.93 | 2,043 | 20 |
+| | | 300 | **33.79** | 13.84 | | |
+| JIT, 48 KB | 13 KiB | 300 | 18.59 | 7.60 | 382 | 2 |
 
-**At the default the JIT now wins**, 1.26x, where under the old
-translator it lost at its 12 KB default. It is still a queue at 32 KB
--- CoreMark's working set does not fit -- and 48 KB halves the time
-again for 16 KiB of guest RAM, which on this part is most of what the
-guest has. The default stays: 35 KiB is already the smallest guest RAM
-of any board, and the interpreter's 114 KiB is the alternative for a
-guest that needs room more than speed.
+**At the default the JIT is six times the interpreter**, where it was
+1.26 times it at 919caab and lost under the old translator. It is still
+a queue at 32 KB -- CoreMark's working set does not fit -- and 48 KB
+would nearly halve the time again for more than half of what RAM the
+guest has left. The default stays.
+
+**4 KiB came back to the guest the same day** (90bab46): the framework's
+table of declined pcs holds an entry in 8 bytes where it took 12, so a
+JIT build's guest has 33 KiB, 33,840 bytes, and not 29. Nothing else
+moved: x300 33.85 in 13.86 s, Whetstone 72.70 for 72.53. The table is
+its 1,024 entries still, because fewer cost far more than their room
+([../jit/tuning.md](../jit/tuning.md#framework-table-sizes)).
+
+The 68000 runs here too (2026-12-24): `m68k-sys` passes on both backends,
+and CoreMark of 2 iterations is 289.0 cycles an instruction interpreted,
+196.5 translated -- a run of 0.7 s that is mostly the translating, in a
+buffer a third of what it needs ([../frontend/m68k.md](../frontend/m68k.md#the-translator)).
 
 The JIT's loop kernels ([../jit/autovectorisation.md](../jit/autovectorisation.md))
 are off here (`EMU_IR_LOOP_SHAPE`): their table and the recogniser's
-arrays are 4 KB of `.bss`, and the guest's RAM would go from 30,640
-bytes to 26,648 for a gain measured on the F746 and the N6 only.
+arrays are 4 KB of `.bss`, a gain measured on the F746 and the N6 only.
 
-Correctness at the default: `isatest` **937 checks, 0 failures**, under
-the JIT and the interpreter, with the host's retired counts to the
-instruction (96,995 and 96,883; 2026-10-25). It had stopped fitting:
+Correctness at the default: `isatest` **955 checks, 0 failures** under
+the JIT (2026-12-24; 960 on the parts with a random number generator). It had stopped fitting twice. By then it ended 132
+bytes past the 29 KiB there were, and exited 224, which the declined
+pcs' 4 KiB put right; and in October
 its Sv32, data-TLB and fetch-table tests took its `.bss` to 44 KiB,
 11 of them alignment holes around seven pages of tables, while the
 firmware left 33.7. Packed into one `.bss.pages` object, with the
@@ -195,20 +204,17 @@ at 28.9 KiB, and its own `stack-depth` check says it uses 116 bytes of
 stack. The guests here are linked for 32 KiB now (`EMU_GUEST_RAM_KIB`),
 so one too big for this board fails to link, and `start.S` checks a
 guest fits the RAM it is handed before it writes any, printing a line
-and exiting 224 if not -- which is what an uploaded guest, or this board
-with its IP stack, needs. That left 5.4 KiB then and leaves 760 bytes
-now (2026-12-23, `f446-net`), too few for any guest here
-([TODO](../TODO.md#platforms)).
+and exiting 224 if not, which is what an uploaded guest needs.
 
-From 3c80a96, before the tables grew: CoreMark
-x150 "Correct operation validated" across 51,610 evictions, 28.6 s by
-the host's clock against 29.2 s by the firmware's -- the counter wraps
-at 23.9 s here, so the run crosses it. `hello` reports the main task's
-stack at 1,336 of 4,096 bytes.
+**With the network the default is the interpreter** (2026-12-24): the IP
+stack and the JIT's buffer and tables left the guest 760 bytes, too few
+for any guest here, and `-DEMU_NET=ON` without `-DEMU_JIT` now builds
+without it, as G4MH does. The guest has 84 KiB. And a firmware of any
+board that leaves its guest under 8 KiB does not link (`ASSERT` in the
+four link scripts), so that a configuration nothing could start on says
+so at the link and not on the wire.
 
-The 40-iteration runs are under CoreMark's 10 seconds and it prints
-"Errors detected" with a correct CRC, as it does anywhere for a run
-that short; x150 is the valid one.
+`hello` reports the main task's stack at 1,336 of 4,096 bytes.
 
 The flash target took no `EMU_PROBE` until this run, which needed one
 with three ST-LINKs attached. G4MH ran here for the first time the same
@@ -228,7 +234,8 @@ current figures — current ones, from the F746, are in
   compactions, 94240 evictions); 24 KB: 9,329,706; 32 KB: 8,525,192;
   48 KB: 6,463,217 (904); 64 KB: 5,148,168 (231). The interpreter was
   10,691,637 — so at 12 KB the JIT *lost*. Guest RAM pays one for one.
-  The same is true today at 32 KB, with a working set nearer 83 KB.
+  The same is true today, at 16 KB: 140.98 cycles an instruction, for
+  30.16 at 32.
 - **`-Os` is 33% smaller and 8.8% slower.** The ART accelerator is not the
   binding constraint, so the code-density argument does not pay. Use
   `MinSizeRel` only when flash is actually scarce.
