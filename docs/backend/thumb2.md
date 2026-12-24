@@ -641,6 +641,23 @@ different, every one a VMEM block. With the vector unit off the RV32
 CoreMark firmware is unchanged (10.75 both sides, two layouts), and the
 code is not built (`EMU_IR_VECTOR`).
 
+### A span: many accesses, checked once
+
+`EMU_IR_SPAN` asks once for up to 255 bytes, `EMU_IR_SPAN_LD` and
+`_ST` then ask nothing and cannot fail (`emu_ir.h` has the contract; the
+68000's MOVEM is its one user, [../frontend/m68k.md](../frontend/m68k.md)).
+Here the check is the window's compare for one access with the span's size
+in place of the access's: the offset rotated right by the alignment, so that
+a misaligned one is out of reach, `HI` against `(size - bytes) >> k`, and for
+a store the guard byte. The host address is r11 plus the offset, in whatever
+register the temp has; each access is one load or store at a constant offset
+from it. Wherever not, the target's `span` is called, which gives an address
+or stops the block. A block with a data TLB asks it every time: no frontend
+that has one emits a span.
+
+MOVEM on the F746, 2026-12-24: CoreMark at 96 KB from 18.91 to 16.95 host
+cycles an instruction, its translations from 553 to 340.
+
 ### Helium (MVE) on the N6
 
 The N6's Cortex-M55 has MVE: Q0-Q7, 128 bits, which are S0-S31 -- so a

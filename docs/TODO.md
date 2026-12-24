@@ -381,10 +381,6 @@ machines asked for:
         ([frontend/m68k.md](frontend/m68k.md#what-holds-it)): bus errors,
         whose frames are the address errors' by analogy, a divide by zero's
         flags, interrupts and traces. No 68000 is attached.
-  - [ ] MOVEM translated with one check for the whole list. Each register's
-        load or store asks for itself whether it is in RAM, about 22 bytes
-        of Thumb-2 a time, and CoreMark on the F746 is at the edge of its
-        96 KB: 0.7% more code was 12% more time.
   - [ ] The F446 and the N6: the F746 runs its guests, on both backends.
 - [ ] **An Atari 1040STE**: the ST is in, with a disk, sound and the STE's
       video ([frontend/atarist.md](frontend/atarist.md)); EmuTOS, *Gods* and

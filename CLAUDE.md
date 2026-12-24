@@ -219,8 +219,9 @@ Each has cost more than one session, and every one recurred.
   three-way disagreement; a probe ends by parking, so it is run 1,000
   instructions longer and must have the same registers. An empty corpus is the same: `ir-board.sh`
   called 0 inputs "clean" after a `cp *` too long to run -- and so are
-  two empty files compared, "the same as Spike". Print how much was
-  compared, and the status of the run itself: `fuzz.sh; tail` exits as
+  two empty files compared, "the same as Spike" -- and a corpus that holds
+  none of what it is for: of 3,419 inputs replayed for `EMU_IR_SPAN`, 45
+  had one. Print how much was compared, and the status of the run itself: `fuzz.sh; tail` exits as
   `tail` does, over an AddressSanitizer report -- and six mutants were
   "not found (exit 127)", the shell's word for a fuzzer it never started.
 - **A harness narrower than the value passes against the bug.**
@@ -802,7 +803,8 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
 - **The code cache dominates JIT performance**: below the working set the
   JIT loses to the interpreter (68000 CoreMark on the F746, host cycles an
   instruction: 92 at 64 KB, 16.9 at 96, 225 interpreted: ask each new
-  frontend its size -- and how near the edge: 0.7% more code made it 18.9). A cyclic hot set larger than the buffer
+  frontend its size -- and how near the edge: 0.7% more code made it 18.9,
+  and MOVEM checked once for its whole list 16.95). A cyclic hot set larger than the buffer
   is no retention problem -- no order holds it -- and cost Whetstone 20x
   until the framework gave up on pcs that keep being evicted
   (`EMU_JIT_THRASH_EVICTIONS`), a few per compaction, interpreting each

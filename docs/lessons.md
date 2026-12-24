@@ -6440,5 +6440,29 @@ mistakes get made rather than what the mistakes were:
   bytes were the word MOVEM reads too many, in the epilogue of every
   function. Reading a byte of it, to save the test for an odd address and the
   swap, saved 8: the Thumb-2 check has the alignment in its mask, for
-  nothing. It was put back. What would pay is one check for the whole list,
-  which is in TODO.md.
+  nothing. It was put back. What paid was one check for the whole list
+  (`EMU_IR_SPAN`, the same day): 5,180 bytes less at 128 KB, 340
+  translations at 96 KB, and 16.95 host cycles an instruction against 18.91.
+- **A corpus chosen for spans that held almost none.** The replay of the
+  fuzzer's corpus on the F746 was clean, 3,419 inputs, and seven mutants of
+  the new Thumb-2 lowering were to be asked of the inputs that build a span.
+  Two in a row changed nothing. The script that picked the inputs had copied
+  none -- a listing filtered on its way through a hook -- and the next line,
+  meant to show one, ran `fuzz-ir ""/directory`: libFuzzer took the empty
+  directory for a corpus and filled it with 773 inputs of its own. Counted
+  properly, 45 of the 3,419 had a span, so the clean replay had said little
+  either. 720 written to the generator's layout, each with a span, found five
+  of the seven; the two others only choose the slow path where the fast one
+  would do. Count what an input set holds of the thing it is for, in the
+  program that reads it, before believing what it does not find.
+- **A guard that guards nothing in the model.** fuzz-ir had a store guard
+  that sends an inlined store to the target's function, whose store was the
+  same write: a lowering that forgot to ask was right. It had been written
+  down, as "invisible to its model", for a month. Two lines made it lower the
+  guard, as a store drops a reservation: 14 inputs of 720.
+- **A report that had been promised.** The plan for the loop kernels said a
+  run prints the loops it saw, by kernel and by refusal; the counters were
+  there from the first day, read by a unit test and a fuzzer. Asked for by
+  the user, it took an hour, and the first thing it said was that 13 of RV32
+  CoreMark's 25 loops, and 24 of the 68000's 33, are refused for an exit
+  before their back edge.

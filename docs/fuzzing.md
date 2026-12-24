@@ -840,7 +840,7 @@ span, and run on both hosts:
 | no bound but the page's size | 12 | -- |
 | the alignment not asked, or only for a halfword | 15, 6 | 32 |
 | a store looking up the TLB's load tag | 10 | -- |
-| the store guard not asked | 14 | none, before the guard was made visible |
+| the store guard not asked | 14 | 6; none of either before the guard was made visible |
 | the target's NULL not stopping the block | over 40 | 494 |
 | the address not kept in its slot | over 40 | 56 |
 
