@@ -471,8 +471,9 @@ SECTIONS
     . = ALIGN(8);
   } >RAM
 
-  ASSERT(__guest_ram_end > __guest_ram_start,
-         "no AXISRAM left for the guest: the firmware filled it")
+  /* A guest that starts, not one byte of room: the F446 linked with 760. */
+  ASSERT(__guest_ram_end >= __guest_ram_start + 8K,
+         "less than 8 KiB of AXISRAM left for the guest: the firmware filled it")
 
   /* Remove information from the compiler libraries */
   /DISCARD/ :

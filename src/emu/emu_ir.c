@@ -1947,10 +1947,36 @@ static void pass_mac(emu_ir_block_t *b, emu_ir_opt_stats_t *st)
     }
 }
 
+/*
+ * Temp t, or what it is a copy of: pass_reg_traffic has already sent the
+ * readers of its MOVs to the original, and this does it for the ones
+ * pass_fuse makes. Asked in order, a MOV's own operand has been through
+ * here already, so one step is the whole way.
+ */
+static uint16_t past_mov(const emu_ir_block_t *b, const uint16_t *def, uint8_t *uses, uint16_t t)
+{
+    if (t >= EMU_IR_MAX_TEMPS || def[t] == (uint16_t)EMU_IR_NO_TEMP) {
+        return t;
+    }
+    const emu_ir_insn_t *const src = &b->insn[def[t]];
+
+    if (src->op != (uint8_t)EMU_IR_MOV || src->a >= EMU_IR_MAX_TEMPS) {
+        return t;
+    }
+    if (uses[t] != 255u && uses[t] != 0u) {
+        uses[t]--; /* at 0 the MOV is pass_dead_values' */
+    }
+    if (uses[src->a] != 255u) {
+        uses[src->a]++;
+    }
+    return src->a;
+}
+
 static void pass_fuse(emu_ir_block_t *b, emu_ir_opt_stats_t *st)
 {
     static EMU_PER_CORE uint8_t uses[EMU_IR_MAX_TEMPS];
     static EMU_PER_CORE uint16_t def[EMU_IR_MAX_TEMPS];
+    bool moved = false; /* a MOV made here, whose readers may skip it */
 
     memset(uses, 0, sizeof(uses));
     for (uint32_t i = 0; i < EMU_IR_MAX_TEMPS; i++) {
@@ -1990,6 +2016,11 @@ static void pass_fuse(emu_ir_block_t *b, emu_ir_opt_stats_t *st)
 
         if (in->dead) {
             continue;
+        }
+        if (moved) {
+            in->a = past_mov(b, def, uses, in->a);
+            in->b = past_mov(b, def, uses, in->b);
+            in->c = past_mov(b, def, uses, in->c);
         }
 
         /* --- a constant operand becomes an immediate ---------------- */
@@ -2110,12 +2141,49 @@ static void pass_fuse(emu_ir_block_t *b, emu_ir_opt_stats_t *st)
             if (in->imm == 0u && in->a != EMU_IR_NO_TEMP) {
                 in->op = (uint8_t)EMU_IR_MOV;
                 st->identities++;
+                moved = true;
+            }
+            break;
+        /*
+         * A swap undone, or of a constant: what a big-endian guest's copy
+         * is, its load swapped and its store swapped back. Both swaps are
+         * their own inverse over all 32 bits, the halfword one too.
+         */
+        case EMU_IR_BSWAP32:
+        case EMU_IR_BSWAP16:
+            if (in->a < EMU_IR_MAX_TEMPS && def[in->a] != (uint16_t)EMU_IR_NO_TEMP) {
+                const emu_ir_insn_t *const src = &b->insn[def[in->a]];
+                const uint16_t was = in->a;
+
+                if (src->op == in->op && src->a < EMU_IR_MAX_TEMPS) {
+                    in->op = (uint8_t)EMU_IR_MOV;
+                    in->a = src->a;
+                    if (uses[src->a] != 255u) {
+                        uses[src->a]++;
+                    }
+                    st->identities++;
+                    moved = true;
+                } else if (src->op == (uint8_t)EMU_IR_CONST) {
+                    const uint32_t k = src->imm;
+                    const uint32_t h = ((k & 0x00FF00FFu) << 8) | ((k >> 8) & 0x00FF00FFu);
+
+                    in->imm = (in->op == (uint8_t)EMU_IR_BSWAP32) ? (h << 16) | (h >> 16) : h;
+                    in->op = (uint8_t)EMU_IR_CONST;
+                    in->a = (uint16_t)EMU_IR_NO_TEMP;
+                    st->folded++;
+                } else {
+                    break;
+                }
+                if (uses[was] != 255u && uses[was] != 0u) {
+                    uses[was]--;
+                }
             }
             break;
         case EMU_IR_ANDI:
             if (in->imm == 0xFFFFFFFFu && in->a != EMU_IR_NO_TEMP) {
                 in->op = (uint8_t)EMU_IR_MOV;
                 st->identities++;
+                moved = true;
             } else if (in->imm == 0u) {
                 in->op = (uint8_t)EMU_IR_CONST;
                 in->a = (uint16_t)EMU_IR_NO_TEMP;

@@ -121,8 +121,9 @@ option(EMU_ENABLE_STATS "Collect run statistics" ON)
 # see tests/guest/guest.ld.in. It is a ceiling, not a guest's need: the
 # boards give the guest whatever their firmware leaves, and start.S
 # checks at run time that this guest fits what it was given. The F446
-# leaves 33.7 KiB beside a 32 KB code cache, so its guests are linked
-# for 32 and one that would not fit there fails to link.
+# leaves 33.0 KiB beside a 32 KB code cache (2026-12-24), so its guests
+# are linked for 32 and one that would not fit there fails to link. The
+# firmware fails to link when it leaves less than 8 (each link script).
 if(EMU_PLATFORM STREQUAL "stm32f446")
     set(_guest_ram_kib_default "32")
 else()
@@ -485,7 +486,10 @@ option(EMU_JIT_DIFF
 # 65,142 evictions and 28 KiB for the guest, against 143.6 and 62 KiB
 # interpreted. With the JIT on, a default build did not link at all.
 #
-if(EMU_PLATFORM STREQUAL "stm32f446" AND EMU_GUEST_ARCH_G4MH)
+# And with the network, whose stack and buffers are 33 KiB there: a JIT
+# build linked with 760 bytes for the guest, and no guest could start.
+#
+if(EMU_PLATFORM STREQUAL "stm32f446" AND (EMU_GUEST_ARCH_G4MH OR EMU_NET))
     set(_jit_default OFF)
 else()
     set(_jit_default ON)

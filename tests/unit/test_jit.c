@@ -367,6 +367,20 @@ static void test_declines_are_per_context(void)
     g_ctx = CTX_LO | (1ull << 32);
     (void)run_ctx(64u, &k_stub_ctx_ops);
     CHECK_EQ(g_translate_calls, 2u);
+
+    /*
+     * More contexts than the table has slots, so that most meet another's
+     * entry for this very pc: each must still be asked about. Two alone
+     * land in slots of their own, and passed with the context left out of
+     * the comparison.
+     */
+    emu_jit_flush();
+    g_translate_calls = 0u;
+    for (uint64_t k = 0u; k < 4096u; k++) {
+        g_ctx = CTX_LO | (k << 32);
+        (void)run_ctx(1u, &k_stub_ctx_ops);
+    }
+    CHECK_EQ(g_translate_calls, 4096u);
 }
 
 #if defined(EMU_HOST_JIT_X86_64)

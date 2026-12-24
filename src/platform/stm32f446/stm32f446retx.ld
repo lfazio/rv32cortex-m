@@ -233,8 +233,9 @@ SECTIONS
         . = ALIGN(8);
     } > RAM
 
-    ASSERT(__guest_ram_end > __guest_ram_start,
-           "no RAM left for the guest: reduce _stack_size or the firmware's static data")
+    /* A guest that starts, not one byte of room: the F446 linked with 760. */
+    ASSERT(__guest_ram_end >= __guest_ram_start + 8K,
+           "less than 8 KiB of RAM left for the guest: reduce _stack_size or the firmware's static data")
 
     .ARM.attributes 0 : { *(.ARM.attributes) }
 }

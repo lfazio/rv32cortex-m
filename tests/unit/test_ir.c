@@ -1560,6 +1560,47 @@ static void test_branch_on_setcc_folded(void)
     }
 }
 
+/*
+ * pass_fuse: a swap undone is the value it began with, and its reader
+ * takes that value and not a copy -- a big-endian guest's `lwz; stw`
+ * becomes the load and the store. A halfword swap of a word swap is
+ * neither's inverse and stays.
+ */
+static void test_swap_undone_folded(void)
+{
+    static const struct {
+        emu_ir_op_t in, out;
+        uint32_t left; /* swaps that must survive */
+    } k_case[] = {
+        {EMU_IR_BSWAP32, EMU_IR_BSWAP32, 0u},
+        {EMU_IR_BSWAP16, EMU_IR_BSWAP16, 0u},
+        {EMU_IR_BSWAP32, EMU_IR_BSWAP16, 2u},
+        {EMU_IR_BSWAP16, EMU_IR_BSWAP32, 2u},
+    };
+
+    for (uint32_t k = 0; k < sizeof(k_case) / sizeof(k_case[0]); k++) {
+        emu_ir_reset(&g_b);
+
+        const uint16_t from = emu_ir_get(&g_b, 1u);
+        const uint16_t to = emu_ir_get(&g_b, 2u);
+        const uint16_t w = emu_ir_emit(&g_b, EMU_IR_LOAD, EMU_IR_MEM_AUX(4u, false), from,
+                                       EMU_IR_NO_TEMP, 0u, 0u);
+        const uint16_t x = emu_ir_emit(&g_b, k_case[k].in, 0u, w, EMU_IR_NO_TEMP, 0u, 0u);
+        const uint16_t y = emu_ir_emit(&g_b, k_case[k].out, 0u, x, EMU_IR_NO_TEMP, 0u, 0u);
+
+        (void)emu_ir_emit(&g_b, EMU_IR_STORE, EMU_IR_MEM_AUX(4u, false), to, y, 0u, 0u);
+        emu_ir_optimise(&g_b, &g_fake_target, EMU_IR_F_ALL, NULL);
+        CHECK_EQ(count_op(EMU_IR_BSWAP32) + count_op(EMU_IR_BSWAP16), k_case[k].left);
+        CHECK_EQ(count_op(EMU_IR_MOV), 0u);
+        for (uint32_t i = 0; i < g_b.count; i++) {
+            const emu_ir_insn_t *const in = &g_b.insn[i];
+
+            if (!in->dead && in->op == (uint8_t)EMU_IR_STORE) {
+                CHECK_EQ(in->b, k_case[k].left == 0u ? w : y);
+            }
+        }
+    }
+}
 
 #if defined(EMU_HOST_JIT_X86_64)
 #include "emu/emu_x86_64.h"
@@ -4560,6 +4601,101 @@ static void test_lower_bit_ops(void)
 }
 
 /*
+ * A multiply and the one add or subtract that reads it become a MAC
+ * (pass_mac), on this host since 2026-12-24 and not on the board alone.
+ * MLS is c - a * b, so `a * b - c` is not one and stays two, as does a
+ * product read twice; each value is one the wrong sign, the wrong order
+ * or a lost carry out of the low half would change.
+ */
+static void test_lower_mac(void)
+{
+    const uint32_t a = 0x12345679u, b = 0xFFFFFF85u, c = 0x80000001u;
+
+    emu_ir_reset(&g_b);
+    const uint16_t ta = emu_ir_get(&g_b, 1u);
+    const uint16_t tb = emu_ir_get(&g_b, 2u);
+    const uint16_t tc = emu_ir_get(&g_b, 3u);
+    const uint16_t twice = emu_ir_alu(&g_b, EMU_IR_MUL, ta, tb);
+
+    emu_ir_put(&g_b, 4u, emu_ir_alu(&g_b, EMU_IR_ADD, tc, emu_ir_alu(&g_b, EMU_IR_MUL, ta, tb)));
+    emu_ir_put(&g_b, 5u, emu_ir_alu(&g_b, EMU_IR_ADD, emu_ir_alu(&g_b, EMU_IR_MUL, ta, tb), tc));
+    emu_ir_put(&g_b, 6u, emu_ir_alu(&g_b, EMU_IR_SUB, tc, emu_ir_alu(&g_b, EMU_IR_MUL, ta, tb)));
+    emu_ir_put(&g_b, 7u, emu_ir_alu(&g_b, EMU_IR_SUB, emu_ir_alu(&g_b, EMU_IR_MUL, ta, tb), tc));
+    emu_ir_put(&g_b, 8u, emu_ir_alu(&g_b, EMU_IR_ADD, twice, tc));
+    emu_ir_put(&g_b, 9u, emu_ir_alu(&g_b, EMU_IR_SUB, tc, twice));
+
+    fake_cpu_t cpu;
+    memset(&cpu, 0, sizeof(cpu));
+    cpu.r[1] = a;
+    cpu.r[2] = b;
+    cpu.r[3] = c;
+
+    if (!lower_and_run(&cpu)) {
+        CHECK(false);
+        return;
+    }
+    CHECK_EQ(count_op(EMU_IR_MAC), 3u);
+    CHECK_EQ(count_op(EMU_IR_MUL), 2u);
+    /* a * b is 0x40DA73DD mod 2^32, by Python */
+    CHECK_EQ(cpu.r[4], 0xC0DA73DEu);
+    CHECK_EQ(cpu.r[5], 0xC0DA73DEu);
+    CHECK_EQ(cpu.r[6], 0x3F258C24u);
+    CHECK_EQ(cpu.r[7], 0xC0DA73DCu);
+    CHECK_EQ(cpu.r[8], 0xC0DA73DEu);
+    CHECK_EQ(cpu.r[9], 0x3F258C24u);
+}
+
+/*
+ * Swaps of swaps and of constants, by value: what the fold leaves must
+ * compute what the chain did, with the inner swap read twice, the chain
+ * of three, the mixed ones and a constant under each. Every byte of the
+ * operands differs, so any order but the right one shows.
+ */
+static void test_lower_swap_chains(void)
+{
+    const emu_ir_op_t w = EMU_IR_BSWAP32, h = EMU_IR_BSWAP16;
+#define SW(op, x) emu_ir_emit(&g_b, (op), 0u, (x), EMU_IR_NO_TEMP, 0u, 0u)
+    emu_ir_reset(&g_b);
+    const uint16_t v = emu_ir_get(&g_b, 1u);
+    const uint16_t w1 = SW(w, v);
+    const uint16_t w2 = SW(w, w1);
+    const uint16_t h1 = SW(h, v);
+
+    emu_ir_put(&g_b, 2u, w2);
+    emu_ir_put(&g_b, 3u, w1);
+    emu_ir_put(&g_b, 4u, SW(w, w2));
+    emu_ir_put(&g_b, 5u, SW(h, h1));
+    emu_ir_put(&g_b, 6u, SW(h, SW(h, h1)));
+    emu_ir_put(&g_b, 7u, SW(h, w1));
+    emu_ir_put(&g_b, 8u, SW(w, h1));
+    emu_ir_put(&g_b, 9u, SW(w, emu_ir_const(&g_b, 0xA1B2C3D4u)));
+    emu_ir_put(&g_b, 10u, SW(h, emu_ir_const(&g_b, 0xA1B2C3D4u)));
+    emu_ir_put(&g_b, 11u, SW(h, SW(w, emu_ir_const(&g_b, 0xA1B2C3D4u))));
+    emu_ir_put(&g_b, 12u, emu_ir_alu(&g_b, EMU_IR_SUB, w2, SW(h, h1)));
+#undef SW
+
+    fake_cpu_t cpu;
+    memset(&cpu, 0, sizeof(cpu));
+    cpu.r[1] = 0x11223344u;
+
+    if (!lower_and_run(&cpu)) {
+        CHECK(false);
+        return;
+    }
+    CHECK_EQ(cpu.r[2], 0x11223344u);
+    CHECK_EQ(cpu.r[3], 0x44332211u);
+    CHECK_EQ(cpu.r[4], 0x44332211u);
+    CHECK_EQ(cpu.r[5], 0x11223344u);
+    CHECK_EQ(cpu.r[6], 0x22114433u);
+    CHECK_EQ(cpu.r[7], 0x33441122u);
+    CHECK_EQ(cpu.r[8], 0x33441122u);
+    CHECK_EQ(cpu.r[9], 0xD4C3B2A1u);
+    CHECK_EQ(cpu.r[10], 0xB2A1D4C3u);
+    CHECK_EQ(cpu.r[11], 0xC3D4A1B2u);
+    CHECK_EQ(cpu.r[12], 0u);
+}
+
+/*
  * CLZ and CTZ, on zero as well as on a normal input. Zero is the case a
  * lowering built on bsr/bsf gets wrong -- those leave the destination
  * untouched -- and it is exactly the input a bit search is most often
@@ -6367,6 +6503,7 @@ void test_ir(void)
     test_cond_forwarded();
     test_cond_not_forwarded();
     test_branch_on_setcc_folded();
+    test_swap_undone_folded();
     test_loop_shape();
     test_loop_shape_bytes();
 #if defined(EMU_IR_LOOP_SHAPE) && EMU_IR_LOOP_SHAPE
@@ -6425,6 +6562,8 @@ void test_ir(void)
     test_zero_register_write_then_read();
     test_zero_register_not_forwarded();
     test_lower_bit_ops();
+    test_lower_swap_chains();
+    test_lower_mac();
     test_lower_bit_counts();
     test_lower_dsp_ops();
     test_lower_flags();

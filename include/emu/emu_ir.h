@@ -680,9 +680,9 @@ typedef enum emu_ir_op {
      * rounding question here, unlike EMU_IR_FMA -- integer arithmetic
      * wraps identically whether it is fused or not -- so this is purely
      * an instruction-count saving, and a host without a multiply-
-     * accumulate can decline it and lose nothing but size.
+     * accumulate may decline it.
      *
-     * **The frontend does not emit this; pass_fuse creates it.** RISC-V
+     * **The frontend does not emit this; pass_mac creates it.** RISC-V
      * has no multiply-accumulate instruction, so the pattern only exists
      * as a MUL whose single consumer is an ADD or SUB. That it fires at
      * all was measured before it was written: CoreMark retires 6,156

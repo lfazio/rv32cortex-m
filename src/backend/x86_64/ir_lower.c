@@ -2157,13 +2157,13 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
         return false;
 
     /*
-     * No integer multiply-accumulate on x86-64: IMUL writes one
-     * destination and the add would be a second instruction, which is
-     * exactly what the fusion was trying to avoid. Declining leaves
-     * pass_fuse's MUL and ADD in place, which is the right code here.
+     * An IMUL and an ADD: no instruction of its own here, but the product
+     * never leaves its register, where a MUL and an ADD store it and load
+     * it back. And what this backend declines no host test sees: until
+     * 2026-12-24 it did, and pass_mac was the F746's alone.
      */
     case EMU_IR_MAC:
-        return false;
+        return true;
 
     case EMU_IR_FCVT_FROM_I:
         return (aux & EMU_IR_F_UNSIGNED) == 0u &&
@@ -4885,6 +4885,15 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         emu_jit_emit8(0xAF);
         emu_jit_emit8(0xC1); /* imul eax, ecx */
         st_slot(T0, in->dst);
+        break;
+
+    case EMU_IR_MAC:
+        ld_operand(T0, in->a);
+        ld_operand(T1, in->b);
+        x86_imul_rr(T0, T1);
+        ld_operand(T1, in->c);
+        x86_alu_rr((in->aux & EMU_IR_MAC_SUB) != 0u ? X86_SUB : X86_ADD, T1, T0);
+        st_slot(T1, in->dst);
         break;
 
     case EMU_IR_QADD:
