@@ -343,6 +343,8 @@ static void report_translator(emu_print_fn out, void *ctx)
     }
     out(ctx, "\n  devices asked ");
     m68k_out_dec(out, ctx, s->asked);
+    out(ctx, "  memory by a call ");
+    m68k_out_dec(out, ctx, s->called);
     out(ctx, "  run by the interpreter: stopped at an access ");
     m68k_out_dec(out, ctx, s->whole);
     out(ctx, "  called for ");

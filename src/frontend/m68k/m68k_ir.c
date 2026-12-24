@@ -313,6 +313,7 @@ static uint32_t m68k_ir_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
         return ask(c, addr, spec, out, false);
     }
     m68k_code_reach(c, addr, r);
+    g_stats.called++;
     *out = (size == 1u)   ? *p
            : (size == 2u) ? emu_host_ld16(p)
                           : emu_host_ld32(p);
@@ -339,6 +340,7 @@ static uint32_t m68k_ir_store(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
         return whole(c, 1u); /* whose store says so to m68k_code_wrote */
     }
     m68k_code_reach(c, addr, r);
+    g_stats.called++;
     if (size == 1u) {
         *p = (uint8_t)val;
     } else if (size == 2u) {

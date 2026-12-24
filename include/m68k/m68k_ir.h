@@ -42,6 +42,9 @@ typedef struct m68k_ir_stats {
     uint32_t helper_by_op[M68K_OP_COUNT];
     /* Accesses to devices, from blocks that went on. */
     uint64_t asked;
+    /* Accesses to plain memory that no block made by itself: few, or what a
+     * block may reach is not what the program uses. */
+    uint64_t called;
     /* And what blocks then had the interpreter run: an instruction an
      * access of which was a reason to stop, one of `helper`'s, and the
      * instructions left before a deadline a block did not fit in front of. */

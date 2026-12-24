@@ -129,7 +129,12 @@ uint8_t *m68k_code_plain(m68k_cpu_t *c, uint32_t a, uint32_t size, bool store,
 /* What a block may reach                                              */
 /* ------------------------------------------------------------------ */
 
-/* The largest RAM there is, as one window. */
+/*
+ * The largest RAM a 68000 can address, as one window. What is past its 24
+ * bits is some other core's, and there may be more of that than of the
+ * guest's own: the host runner's picture is 3 MB, and for a while it was
+ * the window, with every access to RAM a call.
+ */
 static bool ram_window(const m68k_cpu_t *c, emu_ir_fastmem_t *out)
 {
     const emu_region_t *best = NULL;
@@ -138,7 +143,8 @@ static bool ram_window(const m68k_cpu_t *c, emu_ir_fastmem_t *out)
         const emu_region_t *const r = &c->bus->regions[i];
 
         if (r->kind == (uint8_t)EMU_MEM_RAM && r->host != NULL &&
-            r->widths == EMU_WANY &&
+            r->widths == EMU_WANY && r->base <= M68K_ADDR_MASK &&
+            r->size - 1u <= M68K_ADDR_MASK - r->base &&
             (r->perm & (EMU_PERM_R | EMU_PERM_W)) ==
                 (EMU_PERM_R | EMU_PERM_W) &&
             r->size >= 4u && (best == NULL || r->size > best->size)) {

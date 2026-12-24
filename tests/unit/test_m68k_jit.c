@@ -1544,6 +1544,38 @@ static void test_usp(void)
     }
 }
 
+/*
+ * The bus has more RAM than the guest's, where no 68000 can ask for it: the
+ * host's picture. What a block reaches by itself is still the guest's.
+ */
+static void test_memory_past_the_bus(void)
+{
+    static uint8_t picture[2u * RAM_SIZE];
+    static const uint16_t k[] = {
+        0x20D9u, /* k: movel %a1@+,%a0@+ */
+        0x51C8u,
+        0xFFFCu, /* dbf %d0,k            */
+        STOP,
+        0x2700u,
+    };
+    uint64_t before;
+
+    machines();
+    CHECK(emu_bus_add_ram(&g_i.bus, "past", 0x30000000u, picture,
+                          sizeof(picture)));
+    CHECK(emu_bus_add_ram(&g_j.bus, "past", 0x30000000u, picture,
+                          sizeof(picture)));
+    rom_code(CODE, k, 5u);
+    start(CODE);
+    g_i.cpu.r[0] = g_j.cpu.r[0] = 49u;
+    g_i.cpu.r[8] = g_j.cpu.r[8] = RAM + 0x400u;
+    g_i.cpu.r[9] = g_j.cpu.r[9] = RAM + 0x800u;
+    before = m68k_ir_get_stats()->called;
+    both("RAM past 24 bits", 1000u);
+    CHECK_EQ(g_j.cpu.r[8], RAM + 0x400u + 200u);
+    CHECK_EQ64(m68k_ir_get_stats()->called - before, 0u);
+}
+
 void test_m68k_jit(void)
 {
     const emu_backend_t *const was = m68k_backend;
@@ -1568,6 +1600,7 @@ void test_m68k_jit(void)
     test_device_writes_code();
     test_device_maps();
     test_supervisors_memory();
+    test_memory_past_the_bus();
     test_operand_rewritten();
     test_writes_ahead();
     test_step_writes_ahead();
