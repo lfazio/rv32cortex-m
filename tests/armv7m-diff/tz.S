@@ -159,6 +159,10 @@ s_fp_read:
     vstmia  r0!, {s0-s31}
     vmrs    r1, fpscr
     str     r1, [r0]
+#ifdef TZ_V81M
+    .inst.w 0xEEFC1A10                  /* vmrs r1, vpr */
+    str     r1, [r0, #4]
+#endif
     bx      lr
 
     .global s_fp_word
@@ -184,6 +188,11 @@ s_fp_load:
     movw    r1, #0x0010                 /* IXC, and N of the flags */
     movt    r1, #0x8000
     vmsr    fpscr, r1
+#ifdef TZ_V81M
+    lsrs    r1, r0, #16
+    orr     r1, r1, #0x3C
+    .inst.w 0xEEEC1A10                  /* vmsr vpr, r1: no block, P0 */
+#endif
     bx      lr
     .endm
     fp_load fp_load_s
@@ -311,6 +320,10 @@ ns_fp_read:
     vstmia  r0!, {s0-s31}
     vmrs    r1, fpscr
     str     r1, [r0]
+#ifdef TZ_V81M
+    .inst.w 0xEEFC1A10                  /* vmrs r1, vpr */
+    str     r1, [r0, #4]
+#endif
     bx      lr
 
 #ifdef TZ_V81M                          /* a bus error that comes when it does */

@@ -125,6 +125,7 @@ enum {
     ACT_FP_WORD,  /* one FP register written                      */
     ACT_SP_NS,    /* a Secure one: what SP_NS is                  */
     ACT_BAIL,     /* out of all of them, to the context's end     */
+    ACT_S_SPSEL,  /* a Secure one: Thread mode's other stack      */
 };
 
 /* What ACT_MSR writes: a Non-secure handler has the first five. */
@@ -249,6 +250,9 @@ static inline void log_fp(const volatile uint32_t *f)
     logv(s);
     logv(ns);
     logv(f[32]); /* FPSCR */
+#ifdef TZ_V81M
+    logv(f[33]); /* VPR */
+#endif
 }
 
 /* The frame at `at`, basic or with what it has on top, that goes to `pc`. */

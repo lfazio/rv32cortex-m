@@ -1197,8 +1197,10 @@ static void t_negative(void)
             }
             if ((i & 1u) != 0u) {
                 CODE(bg, STR_R2_R3);
+#ifdef TZ_V81M
             } else if (i == 0u) {
                 CODE(bg, LDR_R2_R3 FORGET_R2);
+#endif
             } else {
                 CODE(bg, LDR_R2_R3);
             }

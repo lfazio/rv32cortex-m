@@ -329,6 +329,11 @@ void s_hook(uint32_t *saved, uint32_t apsr)
             s_bail(0u);
             saved[13] = 0xFFFFFFFDu;
             return;
+#ifdef TZ_V81M
+        case ACT_S_SPSEL:
+            saved[13] ^= 4u;
+            break;
+#endif
         default:
             break;
         }
@@ -724,6 +729,9 @@ int main(void)
     ask_state();
     ask_exceptions();
     ask_corners();
+#ifdef TZ_V81M
+    ask_v81();
+#endif
     puts_("DIFF-END\n");
     diff_stop();
 }

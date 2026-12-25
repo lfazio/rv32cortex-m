@@ -23,6 +23,9 @@ __secure_stack = ORIGIN(SECURE) + LENGTH(SECURE);
 
 SECTIONS {
     .part    : { KEEP(*(.part)) } > PART
+    .v81     : AT(ADDR(.v81) + TZ_LOAD) {
+        *tz_v81_c.o(.text* .rodata* .data* .bss*)
+    } > CONSOLE
     .console : AT(ADDR(.console) + TZ_LOAD) {
         *con_c.o(.text* .rodata* .data* .bss* .con_bss* COMMON)
     } > CONSOLE

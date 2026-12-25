@@ -86,9 +86,11 @@ class Tz:
     answers it, where its RAM is and where the probe writes that, and what
     is the board's own of the image."""
 
-    def __init__(self, frontend, srcs, ram=0x20000000, load=0, defines=()):
+    def __init__(self, frontend, srcs, ram=0x20000000, load=0, defines=(),
+                 more=()):
         self.frontend = frontend
         self.srcs = srcs
+        self.more = list(more)      # questions only it is asked
         self.ram = ram
         self.load = load            # from an address to where it is loaded
         self.defines = ["TZ_RAM=0x%xu" % ram] + list(defines)
@@ -117,7 +119,8 @@ BOARDS = {
                 "cortex-m55",
                 # In AXISRAM2 and not in the DTCM: n6_tz.S.
                 tz=Tz("armv81m-tz", ["n6_tz.S", "n6_con.c"], 0x24100000,
-                      0x10000000, ["TZ_V81M", "HOLE=0x24500000u"])),
+                      0x10000000, ["TZ_V81M", "HOLE=0x24500000u"],
+                      ["tz_v81.c"])),
 }
 BOARD = BOARDS["f746"]
 
@@ -144,7 +147,7 @@ def build_tz(out, target):
     tz = BOARD.tz
     objs = []
     for src in (["tz.S", "tz.c", "tz_state.c", "tz_exc.c", "tz_corners.c",
-                 "tz_ns.c"] +
+                 "tz_ns.c"] + tz.more +
                 (["emu_con.c"] if target == "emu" else tz.srcs)):
         objs.append(os.path.join(out, src.replace(".", "_") + ".o"))
         sh(["arm-none-eabi-gcc", "-mcpu=" + BOARD.cpu] + CFLAGS +

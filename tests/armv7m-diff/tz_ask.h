@@ -13,6 +13,7 @@
 extern void ask_state(void);
 extern void ask_exceptions(void);
 extern void ask_corners(void);
+extern void ask_v81(void); /* where TZ_V81M is */
 
 /* tz.S */
 extern void s_vectors(void);
