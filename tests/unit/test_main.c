@@ -88,6 +88,8 @@ int main(int argc, char **argv)
     RUN(test_m68020);
 #endif
     RUN(test_mc68901);
+    RUN(test_z85c30);
+    RUN(test_scsi);
 #if M68K_ATARI_ST
     RUN(test_atarist);
 #endif

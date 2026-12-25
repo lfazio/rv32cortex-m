@@ -121,7 +121,7 @@ static void settle(ncr5380_t *n)
     bool asked;
 
     if (sel(n) && !bsy(n)) {
-        (void)scsi_bus_select(n->bus, lines(n));
+        scsi_bus_select(n->bus, lines(n));
     } else if (!sel(n) && n->bus->selecting) {
         scsi_bus_selected(n->bus, atn(n));
     }

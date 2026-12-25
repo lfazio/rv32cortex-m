@@ -43,7 +43,6 @@ enum {
 /* Read register 0; the pins are z85c30.h's. */
 enum {
     RR0_RX = 0x01,
-    RR0_ZERO = 0x02,
     RR0_TX_EMPTY = 0x04,
     RR0_EOM = 0x40,
     RR0_BREAK = 0x80,
@@ -359,12 +358,13 @@ static uint8_t read_data(z85c30_channel_t *c)
 /* In those modes a character that was not read is lost with its error. */
 static void error_reset(z85c30_channel_t *c)
 {
-    const bool lost = c->count != 0u && may_lock(c) && is_special(c, c->error[0]);
+    const bool goes = c->locked || (c->count != 0u && may_lock(c) &&
+                                    is_special(c, c->error[0]));
 
-    if (c->locked || lost) {
+    if (goes) {
         pop(c);
     }
-    if (c->count == 0u || !(c->locked || lost)) {
+    if (!goes || c->count == 0u) {
         c->error[0] = 0u;
     }
     c->locked = false;
@@ -566,7 +566,6 @@ static void reset_channel(z85c30_t *z, uint32_t ch)
     c->wr[3] &= 0xFEu;
     c->wr[4] |= 0x04u;
     c->wr[5] &= 0x61u;
-    c->wr[10] &= 0x60u;
     c->wr[14] &= WR14_BRG | WR14_BRG_PCLK;
     c->wr[15] = 0xF8u;
     c->tx_full = false;
@@ -578,7 +577,6 @@ static void reset_channel(z85c30_t *z, uint32_t ch)
     c->error[0] = 0u;
     c->latched = 0u;
     c->locked = false;
-    c->first = false;
     c->breaking = false;
     c->changed = false;
     c->closed = false;
@@ -590,7 +588,6 @@ static void reset_all(z85c30_t *z)
 {
     for (uint32_t i = 0u; i < 2u; i++) {
         reset_channel(z, i);
-        z->ch[i].wr[10] = 0u;
         z->ch[i].wr[11] = 0x08u;
         z->ch[i].wr[14] = 0u;
     }
@@ -868,22 +865,20 @@ void z85c30_rx(z85c30_t *z, uint32_t ch, uint8_t byte)
     z->moved(z->ctx);
 }
 
-void z85c30_init(z85c30_t *z)
-{
-    memset(z->ch, 0, sizeof(z->ch));
-    z->pointer = 0u;
-    z->vector = 0u;
-    z->service = 0u;
-    z->wr9 = 0u;
-    reset_all(z);
-}
-
 void z85c30_reset(z85c30_t *z)
 {
     z->pointer = 0u;
-    z->wr9 &= WR9_NO_VECTOR | WR9_VIS;
+    z->wr9 = 0u;
     reset_all(z);
     for (uint32_t i = 0u; i < 2u; i++) {
         z->ch[i].rx_next = 0u;
     }
+}
+
+void z85c30_init(z85c30_t *z)
+{
+    memset(z->ch, 0, sizeof(z->ch));
+    z->vector = 0u;
+    z->service = 0u;
+    z85c30_reset(z);
 }

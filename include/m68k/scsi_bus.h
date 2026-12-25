@@ -91,9 +91,9 @@ typedef struct {
 void scsi_bus_init(scsi_bus_t *b);
 /* RST. */
 void scsi_bus_reset(scsi_bus_t *b);
-/* SEL is on and BSY off, with these addresses on the data lines: whether
- * one of them answers. */
-bool scsi_bus_select(scsi_bus_t *b, uint8_t ids);
+/* SEL is on and BSY off, with these addresses on the data lines: one of
+ * them may answer, with BSY. */
+void scsi_bus_select(scsi_bus_t *b, uint8_t ids);
 /* SEL has gone: the target goes on. */
 void scsi_bus_selected(scsi_bus_t *b, bool atn);
 /* ACK rises, answering REQ, with this on the data lines; and falls. */

@@ -70,6 +70,12 @@ static void let_go(scsi_bus_t *b)
     b->selecting = false;
 }
 
+static void was_reset(scsi_disk_t *d)
+{
+    d->attention = true;
+    d->key = KEY_NONE;
+}
+
 /* The target asks for the first byte of a phase, or offers it. */
 static void enter(scsi_bus_t *b, uint8_t phase)
 {
@@ -257,7 +263,6 @@ static uint32_t page(scsi_bus_t *b, uint32_t which, uint8_t *p)
         p[15] = 1u;
         p[20] = 0x40u; /* hard sectors */
     } else {
-        p[2] = (uint8_t)(cylinders >> 16);
         p[3] = (uint8_t)(cylinders >> 8);
         p[4] = (uint8_t)cylinders;
         p[5] = HEADS;
@@ -282,10 +287,8 @@ static void mode_sense(scsi_bus_t *b)
     memset(p, 0, 12u);
     p[2] = disk(b)->media.read_only ? 0x80u : 0u;
     if ((b->command[1] & 8u) == 0u) {
-        const uint32_t all = blocks(b);
-
         p[3] = 8u;
-        put32(p + 4, (all < 0x1000000u) ? all : 0u);
+        put32(p + 4, blocks(b)); /* which three bytes always hold */
         put32(p + 8, SCSI_BLOCK);
         n = 12u;
     }
@@ -324,7 +327,6 @@ static void obey(scsi_bus_t *b)
     const uint8_t op = c[0];
     const uint32_t lba6 = be32(c) & 0x1FFFFFu;
 
-    b->have = 0u;
     b->sectors = 0u;
     if (op == 0x03u) {
         request_sense(b);
@@ -452,7 +454,7 @@ static void message(scsi_bus_t *b, bool atn)
     if (first == MSG_ABORT) {
         let_go(b);
     } else if (first == MSG_RESET) {
-        disk(b)->attention = true;
+        was_reset(disk(b));
         let_go(b);
     } else if (first == MSG_EXTENDED) {
         b->message = MSG_REJECT;
@@ -559,7 +561,7 @@ void scsi_bus_go(scsi_bus_t *b)
 /* Selection                                                           */
 /* ------------------------------------------------------------------ */
 
-bool scsi_bus_select(scsi_bus_t *b, uint8_t ids)
+void scsi_bus_select(scsi_bus_t *b, uint8_t ids)
 {
     uint32_t on = 0u;
 
@@ -567,21 +569,19 @@ bool scsi_bus_select(scsi_bus_t *b, uint8_t ids)
         on += (ids >> i) & 1u;
     }
     if (b->bsy || on > 2u) { /* its own address and one other */
-        return false;
+        return;
     }
     for (uint32_t i = 0u; i < SCSI_IDS; i++) {
         if (((ids >> i) & 1u) != 0u && b->disk[i].media.data != NULL &&
             b->disk[i].media.size >= SCSI_BLOCK) {
             b->id = (uint8_t)i;
-            b->lun = 0u;
             b->identified = false;
             b->have = 0u;
             b->bsy = true;
             b->selecting = true;
-            return true;
+            return;
         }
     }
-    return false;
 }
 
 void scsi_bus_selected(scsi_bus_t *b, bool atn)
@@ -596,10 +596,7 @@ void scsi_bus_reset(scsi_bus_t *b)
 {
     let_go(b);
     for (uint32_t i = 0u; i < SCSI_IDS; i++) {
-        b->disk[i].attention = true;
-        b->disk[i].key = KEY_NONE;
-        b->disk[i].code = 0u;
-        b->disk[i].located = false;
+        was_reset(&b->disk[i]);
     }
 }
 

@@ -66,6 +66,8 @@ void test_m68k_fpu(void);
 void test_m68020(void);
 void test_m68k_jit(void);
 void test_mc68901(void);
+void test_z85c30(void);
+void test_scsi(void);
 #if M68K_ATARI_ST
 void test_atarist(void);
 #endif
