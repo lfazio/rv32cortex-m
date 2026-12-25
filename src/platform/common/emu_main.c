@@ -553,6 +553,13 @@ static int emu_main_body(int argc, char **argv)
         return 2;
     }
     emu_guest_map_select(g_cfg.ops->guest_map);
+    if (args.ram_base != 0u) {
+        static emu_guest_map_t moved;
+
+        moved = *emu_guest_map();
+        moved.ram_base = args.ram_base;
+        emu_guest_map_select(&moved);
+    }
     if (!attach_machine(g_cfg.ops, &args)) {
         return 2;
     }

@@ -145,7 +145,7 @@ static uint32_t id_reg_v8(const armv7m_cpu_t *c, uint32_t off)
         0x0000000Du, 0x00000090u, 0x00000005u, 0x000000B1u, /* CIDR0-3     */
     };
 
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
     /* The M55's: the N6's but for what this core is without -- the
      * Security Extension, RAS, the performance counters and the caches. */
     static const uint32_t id81[18] = {
@@ -353,7 +353,7 @@ static bool byte_write(armv7m_cpu_t *c, uint32_t off, uint8_t v)
 /* ------------------------------------------------------------------ */
 
 /* armv8m_tz_scs.c calls these two for what each state has of its own. */
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
 #define SCS_WORD
 #else
 #define SCS_WORD static

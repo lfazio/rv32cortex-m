@@ -7,7 +7,7 @@
 #   platform    where it runs        EMU_PLATFORM=host|stm32f446|stm32f746|stm32n6|
 #                                    rp2350
 #   frontend    what it emulates     EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,
-#                                    ARMV8M_TZ,ARMV81M,M68K}
+#                                    ARMV8M_TZ,ARMV81M,ARMV81M_TZ,M68K}
 #   backend     how it executes      EMU_JIT=ON|OFF, per frontend
 #
 # The ISA-agnostic runtime (src/emu) owns the bus, the passthrough window,
@@ -96,6 +96,11 @@ option(EMU_GUEST_ARCH_ARMV8M_TZ
 # same sources, and three of its own (docs/frontend/armv81m.md).
 option(EMU_GUEST_ARCH_ARMV81M "ARM Cortex-M55 frontend (ARMv8.1-M, MVE)"
        ${_fe_default})
+# And that core with its Security Extension, as the M33 with its own
+# (docs/frontend/armv81m-tz.md).
+option(EMU_GUEST_ARCH_ARMV81M_TZ
+       "ARM Cortex-M55 frontend with TrustZone (ARMv8.1-M, MVE)"
+       ${_fe_default})
 # The MC68000, the plain one: a 24-bit bus and no part of what the 68010
 # and the 68020 added. Big-endian. See docs/frontend/m68k.md.
 option(EMU_GUEST_ARCH_M68K "Motorola MC68000 frontend (big-endian)"
@@ -109,7 +114,7 @@ option(EMU_GUEST_ARCH_M68K "Motorola MC68000 frontend (big-endian)"
 # `default:` cases that silently decline.
 #
 set(_frontend_count 0)
-foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M M68K)
+foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M ARMV81M_TZ M68K)
     if(EMU_GUEST_ARCH_${_fe})
         math(EXPR _frontend_count "${_frontend_count} + 1")
     endif()
@@ -117,10 +122,22 @@ endforeach()
 if(_frontend_count EQUAL 0)
     message(FATAL_ERROR "at least one EMU_GUEST_ARCH_* must be enabled")
 endif()
-# The Cortex-M models, which share their sources: any of the four.
+# The Cortex-M models, which share their sources: any of the five, and
+# what some of them have that others do not.
+set(_any_armv81m OFF)
+if(EMU_GUEST_ARCH_ARMV81M OR EMU_GUEST_ARCH_ARMV81M_TZ)
+    set(_any_armv81m ON)
+endif()
+set(_any_armv8m_tz OFF)
+if(EMU_GUEST_ARCH_ARMV8M_TZ OR EMU_GUEST_ARCH_ARMV81M_TZ)
+    set(_any_armv8m_tz ON)
+endif()
+set(_any_armv8m OFF)
+if(EMU_GUEST_ARCH_ARMV8M OR _any_armv81m OR _any_armv8m_tz)
+    set(_any_armv8m ON)
+endif()
 set(_any_cortex_m OFF)
-if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
-   EMU_GUEST_ARCH_ARMV8M_TZ OR EMU_GUEST_ARCH_ARMV81M)
+if(EMU_GUEST_ARCH_ARMV7M OR _any_armv8m)
     set(_any_cortex_m ON)
 endif()
 
@@ -783,9 +800,10 @@ set(_regions_armv7m 6)
 set(_regions_armv8m 6)
 set(_regions_armv8m_tz 7)
 set(_regions_armv81m 6)
+set(_regions_armv81m_tz 7)
 set(_regions_m68k 7)
 set(_regions_frontend 0)
-foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M M68K)
+foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M ARMV81M_TZ M68K)
     string(TOLOWER "${_fe}" _fe_l)
     if(EMU_GUEST_ARCH_${_fe} AND _regions_${_fe_l} GREATER _regions_frontend)
         set(_regions_frontend ${_regions_${_fe_l}})
@@ -959,7 +977,7 @@ target_compile_definitions(emucore PUBLIC
 # them, and on a board only with a frontend that emits them -- the N6's
 # image had 384 bytes too few for the Thumb-2 code with no vector unit
 # to use it.
-if(EMU_PLATFORM STREQUAL "host" OR RV32_EXT_ZVE32X OR EMU_GUEST_ARCH_ARMV81M)
+if(EMU_PLATFORM STREQUAL "host" OR RV32_EXT_ZVE32X OR _any_armv81m)
     set(_emu_ir_vector 1)
 else()
     set(_emu_ir_vector 0)
@@ -977,6 +995,7 @@ target_compile_definitions(emucore PUBLIC
     EMU_GUEST_ARCH_ARMV8M=$<BOOL:${EMU_GUEST_ARCH_ARMV8M}>
     EMU_GUEST_ARCH_ARMV8M_TZ=$<BOOL:${EMU_GUEST_ARCH_ARMV8M_TZ}>
     EMU_GUEST_ARCH_ARMV81M=$<BOOL:${EMU_GUEST_ARCH_ARMV81M}>
+    EMU_GUEST_ARCH_ARMV81M_TZ=$<BOOL:${EMU_GUEST_ARCH_ARMV81M_TZ}>
     EMU_GUEST_ARCH_M68K=$<BOOL:${EMU_GUEST_ARCH_M68K}>
     EMU_MAX_REGIONS=${EMU_MAX_REGIONS}
     EMU_REGIONS_FRONTEND=${_regions_frontend}
@@ -1176,11 +1195,6 @@ endif()
 # ---------------------------------------------------------------------
 
 if(_any_cortex_m)
-    set(_armv8m_any OFF)
-    if(EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV8M_TZ OR
-       EMU_GUEST_ARCH_ARMV81M)
-        set(_armv8m_any ON)
-    endif()
     target_sources(emucore PRIVATE
         $<$<BOOL:${EMU_PAIR_STATS}>:src/frontend/armv7m/armv7m_pairstats.c>
         src/frontend/armv7m/armv7m_frontend.c
@@ -1191,12 +1205,12 @@ if(_any_cortex_m)
         src/frontend/armv7m/armv7m_exc.c
         src/frontend/armv7m/armv7m_fpu.c
         src/frontend/armv7m/armv7m_nvic.c
-        $<$<BOOL:${_armv8m_any}>:src/frontend/armv7m/armv8m_exc.c>
-        $<$<BOOL:${EMU_GUEST_ARCH_ARMV8M_TZ}>:src/frontend/armv7m/armv8m_tz.c>
-        $<$<BOOL:${EMU_GUEST_ARCH_ARMV8M_TZ}>:src/frontend/armv7m/armv8m_tz_mem.c>
-        $<$<BOOL:${EMU_GUEST_ARCH_ARMV8M_TZ}>:src/frontend/armv7m/armv8m_tz_scs.c>
+        $<$<BOOL:${_any_armv8m}>:src/frontend/armv7m/armv8m_exc.c>
+        $<$<BOOL:${_any_armv8m_tz}>:src/frontend/armv7m/armv8m_tz.c>
+        $<$<BOOL:${_any_armv8m_tz}>:src/frontend/armv7m/armv8m_tz_mem.c>
+        $<$<BOOL:${_any_armv8m_tz}>:src/frontend/armv7m/armv8m_tz_scs.c>
     )
-    if(EMU_GUEST_ARCH_ARMV81M)
+    if(_any_armv81m)
         target_sources(emucore PRIVATE
             src/frontend/armv7m/armv81m.c
             src/frontend/armv7m/armv81m_decode.c
@@ -1210,7 +1224,7 @@ if(_any_cortex_m)
     if(EMU_JIT)
         target_sources(emucore PRIVATE
             src/frontend/armv7m/armv7m_ir.c
-            $<$<BOOL:${EMU_GUEST_ARCH_ARMV81M}>:src/frontend/armv7m/armv81m_ir.c>
+            $<$<BOOL:${_any_armv81m}>:src/frontend/armv7m/armv81m_ir.c>
         )
     endif()
 
@@ -1353,7 +1367,7 @@ if((EMU_GUEST_ARCH_RV32 AND RV32_EXT_F) OR (EMU_GUEST_ARCH_G4MH AND G4MH_EXT_FPU
         set(_need_f64 ON)
     endif()
     # The Cortex-M55 has all three precisions, and computes in half.
-    if(EMU_GUEST_ARCH_ARMV81M)
+    if(_any_armv81m)
         set(_need_f64 ON)
         list(APPEND _sf_names
             f16_add f16_sub f16_mul f16_div f16_sqrt f16_mulAdd
@@ -1598,13 +1612,14 @@ if(EMU_PLATFORM STREQUAL "host" AND _any_cortex_m)
     add_executable(armv7m-dis tests/tools/armv7m_dis.c
                    src/frontend/armv7m/armv7m_disasm.c
                    src/frontend/armv7m/armv7m_decode.c
-                   $<$<BOOL:${EMU_GUEST_ARCH_ARMV81M}>:src/frontend/armv7m/armv81m_disasm.c>
-                   $<$<BOOL:${EMU_GUEST_ARCH_ARMV81M}>:src/frontend/armv7m/armv81m_decode.c>)
+                   $<$<BOOL:${_any_armv81m}>:src/frontend/armv7m/armv81m_disasm.c>
+                   $<$<BOOL:${_any_armv81m}>:src/frontend/armv7m/armv81m_decode.c>)
     target_include_directories(armv7m-dis PRIVATE include)
     target_compile_definitions(armv7m-dis PRIVATE
         EMU_GUEST_ARCH_ARMV8M=$<BOOL:${EMU_GUEST_ARCH_ARMV8M}>
         EMU_GUEST_ARCH_ARMV8M_TZ=$<BOOL:${EMU_GUEST_ARCH_ARMV8M_TZ}>
-        EMU_GUEST_ARCH_ARMV81M=$<BOOL:${EMU_GUEST_ARCH_ARMV81M}>)
+        EMU_GUEST_ARCH_ARMV81M=$<BOOL:${EMU_GUEST_ARCH_ARMV81M}>
+        EMU_GUEST_ARCH_ARMV81M_TZ=$<BOOL:${EMU_GUEST_ARCH_ARMV81M_TZ}>)
 endif()
 
 # ---------------------------------------------------------------------
@@ -1727,6 +1742,9 @@ if(EMU_GUEST_ARCH_ARMV8M_TZ)
 endif()
 if(EMU_GUEST_ARCH_ARMV81M)
     list(APPEND _frontends "armv81m (Cortex-M55, ARMv8.1-M with MVE)")
+endif()
+if(EMU_GUEST_ARCH_ARMV81M_TZ)
+    list(APPEND _frontends "armv81m-tz (Cortex-M55 with TrustZone)")
 endif()
 if(EMU_GUEST_ARCH_M68K)
     list(APPEND _frontends "m68k (MC68000, big-endian)")

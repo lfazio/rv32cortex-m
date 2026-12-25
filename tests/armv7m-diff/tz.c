@@ -697,10 +697,10 @@ void fp_in_use(uint32_t bg)
 int main(void)
 {
     /* Nobody's memory, and what is after the last of the gates. */
-    for (uint32_t a = 0x2000C400u; a < 0x20010000u; a += 4u) {
+    for (uint32_t a = AT(0x0C400u); a < AT(0x10000u); a += 4u) {
         REG(a) = 0u;
     }
-    REG(0x2000C400u) = 0xDE00DE00u;
+    REG(AT(0x0C400u)) = 0xDE00DE00u;
     VTOR = (uint32_t)s_vectors;
     NSV(VTOR) = (uint32_t)ns_vectors;
     SAU_CTRL = 0u;
@@ -710,13 +710,13 @@ int main(void)
         SAU_RLAR = 0u;
     }
     SAU_RNR = 1u;
-    SAU_RBAR = 0x20010000u;
-    SAU_RLAR = 0x20017FE1u;
+    SAU_RBAR = AT(0x10000u);
+    SAU_RLAR = AT(0x17FE1u);
     SAU_RNR = 2u;
-    SAU_RBAR = 0x2000C000u;
-    SAU_RLAR = 0x2000C3E3u;
+    SAU_RBAR = AT(0x0C000u);
+    SAU_RLAR = AT(0x0C3E3u);
     SAU_RNR = 3u;
-    SAU_RBAR = 0x20080000u;
+    SAU_RBAR = HOLE - 0x2000u;
     SAU_RLAR = 0x2FFFFFE1u;
     SAU_CTRL = 1u;
     barrier();

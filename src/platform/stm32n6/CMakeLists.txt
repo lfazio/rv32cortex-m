@@ -322,7 +322,7 @@ endif()
 # ARMv8.1-M's frontend has the vector lowerings as well, and MVE's own
 # decoder and helpers: 317 KiB of code and 80 of RAM, so the same line.
 #
-if((RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32) OR EMU_GUEST_ARCH_ARMV81M)
+if((RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32) OR _any_armv81m)
     set(_n6_rom_kib 352)
 elseif(EMU_GUEST_ARCH_RV32)
     set(_n6_rom_kib 280)

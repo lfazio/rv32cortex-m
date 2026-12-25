@@ -69,7 +69,7 @@ class Board:
     """Which processor is asked, and which of the emulator's answers."""
 
     def __init__(self, cpu, frontend, ram, srcs, ld, emu_ld="emu.ld",
-                 cflags=(), asm_cpu=None):
+                 cflags=(), asm_cpu=None, tz=None):
         self.cpu = cpu              # -mcpu= for both builds
         self.asm_cpu = asm_cpu      # ...and the cases', where it is another
         self.frontend = frontend    # the emulator's --frontend
@@ -78,6 +78,20 @@ class Board:
         self.ld = ld
         self.emu_ld = emu_ld        # and the emulator's image's
         self.cflags = list(cflags)
+        self.tz = tz                # --suite tz's part of it
+
+
+class Tz:
+    """What the Security Extension's suite is on a board: the frontend that
+    answers it, where its RAM is and where the probe writes that, and what
+    is the board's own of the image."""
+
+    def __init__(self, frontend, srcs, ram=0x20000000, load=0, defines=()):
+        self.frontend = frontend
+        self.srcs = srcs
+        self.ram = ram
+        self.load = load            # from an address to where it is loaded
+        self.defines = ["TZ_RAM=0x%xu" % ram] + list(defines)
 
 
 BOARDS = {
@@ -90,7 +104,8 @@ BOARDS = {
     # one address in both images.
     "rp2350": Board("cortex-m33", "armv8m", 0x82000,
                     ["rp2350_start.S", "rp2350_con.c"], "rp2350.ld",
-                    "rp2350_emu.ld", ["-fdata-sections"]),
+                    "rp2350_emu.ld", ["-fdata-sections"],
+                    tz=Tz("armv8m-tz", ["rp2350_con.c"])),
     # The STM32N6's Cortex-M55, Non-secure as well (n6_start.S). RAM is
     # its DTCM: 128 KiB, and nothing after it. The harness is an M33's
     # code: GCC makes an M55's loops with DLS and LE, which are under test
@@ -99,7 +114,10 @@ BOARDS = {
                 ["n6_start.S", "n6_con.c"], "n6.ld", "n6_emu.ld",
                 ["-fdata-sections", "-DDIFF_LTPSIZE", "-DDIFF_MPU",
                  "-DDIFF_V81M"],
-                "cortex-m55"),
+                "cortex-m55",
+                # In AXISRAM2 and not in the DTCM: n6_tz.S.
+                tz=Tz("armv81m-tz", ["n6_tz.S", "n6_con.c"], 0x24100000,
+                      0x10000000, ["TZ_V81M", "HOLE=0x24500000u"])),
 }
 BOARD = BOARDS["f746"]
 
@@ -123,20 +141,20 @@ def build_tz(out, target):
     """The Security Extension's suite: one image for both but for the
     console, linked at the part's RAM (tz.ld)."""
     elf = os.path.join(out, target + ".elf")
+    tz = BOARD.tz
     objs = []
-    for name, src in (("tz", "tz.S"), ("tz_s", "tz.c"),
-                      ("tz_state", "tz_state.c"), ("tz_exc", "tz_exc.c"),
-                      ("tz_corners", "tz_corners.c"), ("tz_ns", "tz_ns.c"),
-                      ("con", "emu_con.c" if target == "emu" else
-                       "rp2350_con.c")):
-        objs.append(os.path.join(out, "%s-%s.o" % (target, name)
-                                 if name == "con" else name + ".o"))
+    for src in (["tz.S", "tz.c", "tz_state.c", "tz_exc.c", "tz_corners.c",
+                 "tz_ns.c"] +
+                (["emu_con.c"] if target == "emu" else tz.srcs)):
+        objs.append(os.path.join(out, src.replace(".", "_") + ".o"))
         sh(["arm-none-eabi-gcc", "-mcpu=" + BOARD.cpu] + CFLAGS +
            ["-fno-jump-tables", "-fno-tree-loop-distribute-patterns"] +
-           ["-D" + d for d in DEFINES] +
-           ["-c", os.path.join(HERE, src), "-o", objs[-1]])
+           ["-D" + d for d in tz.defines + DEFINES] +
+           ["-Wa,-I" + HERE, "-c", os.path.join(HERE, src), "-o", objs[-1]])
     sh(["arm-none-eabi-gcc", "-mcpu=" + BOARD.cpu, "-mthumb", "-nostdlib",
         "-Wl,--no-warn-rwx-segments", "-Wl,--build-id=none",
+        "-Wl,--defsym=TZ_RAM=0x%x" % tz.ram,
+        "-Wl,--defsym=TZ_LOAD=0x%x" % (tz.load if target != "emu" else 0),
         "-T", os.path.join(HERE, "tz.ld")] + objs + ["-o", elf])
     sh(["arm-none-eabi-objcopy", "-O", "binary", elf, elf[:-4] + ".bin"])
     return elf
@@ -716,8 +734,10 @@ def main():
     BOARD = BOARDS[a.board]
     GATE = a.behind_gate
     if a.suite == "tz":
-        BOARD.frontend = "armv8m-tz"
-        a.emu_args += " --load 0x20000000"
+        if BOARD.tz is None:
+            sys.exit("--suite tz: this board has no Security Extension")
+        BOARD.frontend = BOARD.tz.frontend
+        a.emu_args += " --ram-base 0x%x --load 0x%x" % ((BOARD.tz.ram,) * 2)
     if a.frontend:
         BOARD.frontend = a.frontend
     DEFINES.extend(a.define)

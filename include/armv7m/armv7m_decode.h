@@ -38,9 +38,14 @@
 #ifndef EMU_GUEST_ARCH_ARMV8M_TZ
 #define EMU_GUEST_ARCH_ARMV8M_TZ 0
 #endif
-/* Any ARMv8-M core: what they share is compiled for one of them. */
-#define ARMV8M_ANY \
-    (EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV81M || EMU_GUEST_ARCH_ARMV8M_TZ)
+#ifndef EMU_GUEST_ARCH_ARMV81M_TZ
+#define EMU_GUEST_ARCH_ARMV81M_TZ 0
+#endif
+/* What cores share is compiled for any of them: a core with ARMv8.1-M and
+ * its vectors, one with the Security Extension, and any ARMv8-M. */
+#define ARMV81M_ANY (EMU_GUEST_ARCH_ARMV81M || EMU_GUEST_ARCH_ARMV81M_TZ)
+#define ARMV8M_TZ_ANY (EMU_GUEST_ARCH_ARMV8M_TZ || EMU_GUEST_ARCH_ARMV81M_TZ)
+#define ARMV8M_ANY (EMU_GUEST_ARCH_ARMV8M || ARMV81M_ANY || ARMV8M_TZ_ANY)
 
 #ifdef __cplusplus
 extern "C" {

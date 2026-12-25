@@ -156,7 +156,7 @@ static inline bool armv7m_in_it(uint32_t xpsr)
  * 3: four banks of 32). The part wires 98 of them; the rest pend and
  * enable like any other, which is also what the board does.
  */
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
 #define ARMV7M_NIRQ 224u /* the STM32N6's Cortex-M55: INTLINESNUM 6 */
 #else
 #define ARMV7M_NIRQ 128u
@@ -181,7 +181,7 @@ static inline bool armv7m_in_it(uint32_t xpsr)
 
 /* Eight MPU regions, and sixteen on the N6's Cortex-M55: the arrays' size
  * in this build, and what the core in hand has. */
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
 #define ARMV7M_MPU_REGIONS 16u
 #else
 #define ARMV7M_MPU_REGIONS 8u
@@ -215,7 +215,7 @@ typedef enum {
     ARMV7M_X_PENDED,     /* nothing to add: it has been pended     */
 } armv7m_exc_t;
 
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
 /*
  * What each Security state has of its own. The state in use has its copy
  * in armv7m_cpu_t, in the fields of the same names, so that nothing the
@@ -538,7 +538,7 @@ typedef struct armv7m_cpu {
     uint32_t psplim;
     uint32_t mpu_mair[2];
 #endif
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
     /*
      * ---- ARMv8.1-M alone ----
      *
@@ -554,7 +554,7 @@ typedef struct armv7m_cpu {
      * lives in them from one instruction to the next. */
     uint32_t vtmp[16];
 #endif
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     /*
      * ---- the Security Extension ----
      *
@@ -622,25 +622,25 @@ static inline bool armv7m_is_v8(const armv7m_cpu_t *c)
 #endif
 
 /* ARMv8.1-M, a Cortex-M55? The same way, and it implies the other. */
-#if EMU_GUEST_ARCH_ARMV81M && \
+#if ARMV81M_ANY &&                                                             \
     (EMU_GUEST_ARCH_ARMV7M || EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV8M_TZ)
 static inline bool armv7m_is_v81(const armv7m_cpu_t *c)
 {
     return c->v81;
 }
 #else
-#define armv7m_is_v81(c) (EMU_GUEST_ARCH_ARMV81M != 0)
+#define armv7m_is_v81(c) (ARMV81M_ANY != 0)
 #endif
 
-/* With the Security Extension? It implies ARMv8-M, and is not ARMv8.1-M's. */
-#if EMU_GUEST_ARCH_ARMV8M_TZ && \
+/* With the Security Extension? It implies ARMv8-M, of either version. */
+#if ARMV8M_TZ_ANY &&                                                           \
     (EMU_GUEST_ARCH_ARMV7M || EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV81M)
 static inline bool armv7m_is_tz(const armv7m_cpu_t *c)
 {
     return c->tz;
 }
 #else
-#define armv7m_is_tz(c) (EMU_GUEST_ARCH_ARMV8M_TZ != 0)
+#define armv7m_is_tz(c) (ARMV8M_TZ_ANY != 0)
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -860,21 +860,21 @@ static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
 #define ARMV8M_CTX_LIMIT_OF(c) 0u
 #endif
 
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
 uint32_t armv81m_jit_ctx(const armv7m_cpu_t *c); /* armv81m.c */
 #define ARMV81M_CTX_OF(c) (armv7m_is_v81(c) ? armv81m_jit_ctx(c) : 0u)
 #else
 #define ARMV81M_CTX_OF(c) 0u
 #endif
 
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
 #define ARMV8M_CTX_SECURE_OF(c) \
     ((armv7m_is_tz(c) && (c)->secure) ? ARMV8M_CTX_SECURE : 0u)
 #else
 #define ARMV8M_CTX_SECURE_OF(c) 0u
 #endif
 
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
 bool armv8m_tz_neg_prio(const armv7m_cpu_t *c); /* armv8m_tz.c */
 #endif
 
@@ -885,7 +885,7 @@ static inline bool armv7m_mpu_ignored(const armv7m_cpu_t *c)
         ARMV7M_MPU_CTRL_ENABLE) {
         return false;
     }
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) {
         return armv8m_tz_neg_prio(c);
     }
@@ -1003,7 +1003,7 @@ static inline bool armv7m_mpu_off(const armv7m_cpu_t *c)
  * And, with the Security Extension, the address open to the state in use:
  * its two windows, for data and for a fetch (armv7m_cpu_t::win_lo).
  */
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
 #define ARMV8M_OPEN(c, addr) (((addr) - (c)->win_lo) <= (c)->win_span)
 #define ARMV8M_OPEN_FETCH(c, addr) (((addr) - (c)->win_f_lo) <= (c)->win_f_span)
 #else

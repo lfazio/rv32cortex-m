@@ -25,15 +25,20 @@ typedef armv7m_exc_t X;
  * of each state, and all of 0xExxxxxxx to a fetch. By the page, as the M33
  * has them (tz.c `tz-tt-pages`): not the PMU's at 0xE0003000 nor the error
  * records' at 0xE0005000, which it has not got, and four pages of trace
- * where the manual names two. */
-static bool exempt(uint32_t addr, bool fetch)
+ * where the manual names two. The M55's are all of the megabyte. */
+static bool exempt(const armv7m_cpu_t *c, uint32_t addr, bool fetch)
 {
-    return (addr >> 28) == 0xEu &&
-           (fetch || addr < 0xE0003000u ||
-            (addr >= 0xE000E000u && addr < 0xE000F000u) ||
-            (addr >= 0xE002E000u && addr < 0xE002F000u) ||
-            (addr >= 0xE0040000u && addr < 0xE0044000u) ||
-            (addr >= 0xE00FF000u && addr < 0xE0100000u));
+    const uint32_t page = (addr >> 12) & 0xFFFFu;
+
+    (void)c;
+    if ((addr >> 28) != 0xEu) {
+        return false;
+    }
+    if (armv7m_is_v81(c)) {
+        return fetch || page < 0x100u;
+    }
+    return fetch || page < 3u || page == 0xEu || page == 0x2Eu ||
+           (page >= 0x40u && page < 0x44u) || page == 0xFFu;
 }
 
 static bool sau_hit(const armv7m_cpu_t *c, uint32_t r, uint32_t addr)
@@ -50,7 +55,7 @@ tz_attr_t tz_attr(const armv7m_cpu_t *c, uint32_t addr, bool fetch, bool s)
     if (fetch && (addr >> 28) == 0xFu) {
         return a;
     }
-    if (exempt(addr, fetch)) {
+    if (exempt(c, addr, fetch)) {
         a.ns = !s;
         return a;
     }
@@ -177,7 +182,7 @@ static perms_t mpu_check(const armv7m_cpu_t *c, bool s, uint32_t addr,
     perms_t p = {.region = -1};
 
     if (!map) {
-        for (uint32_t i = 0u; i < 8u; i++) {
+        for (uint32_t i = 0u; i < ARMV7M_MPU_REGIONS_OF(c); i++) {
             if ((rlar[i] & 1u) != 0u && addr >= (rbar[i] & ~0x1Fu) &&
                 addr <= (rlar[i] | 0x1Fu)) {
                 if (p.region >= 0) { /* two regions: nobody's */
@@ -191,7 +196,8 @@ static perms_t mpu_check(const armv7m_cpu_t *c, bool s, uint32_t addr,
 
             p.read = priv || (b & 2u) != 0u; /* AP[1] */
             p.write = p.read && (b & 4u) == 0u; /* AP[2] */
-            p.exec = p.read && (b & 1u) == 0u && addr < 0xE0000000u;
+            p.exec = p.read && (b & 1u) == 0u && addr < 0xE0000000u &&
+                     !(priv && (rlar[p.region] & 0x10u) != 0u); /* PXN */
             return p;
         }
     }
@@ -238,11 +244,13 @@ static uint32_t fault_at(armv7m_cpu_t *c, bool s, uint32_t valid,
 /*
  * One of them, read at `at`. The one that is BFAR too follows the core's
  * accesses while it holds nothing, so that it reads as its own address; the
- * other keeps what it has.
+ * other keeps what it has, as the M55's all do.
  */
 uint32_t tz_fault_addr(const armv7m_cpu_t *c, bool s, uint32_t at)
 {
-    return (s != TZ_BFHFNMINS(c) && !far_held(c, s)) ? at : TZ_BK(c, s, far);
+    return (!armv7m_is_v81(c) && s != TZ_BFHFNMINS(c) && !far_held(c, s))
+               ? at
+               : TZ_BK(c, s, far);
 }
 
 static X violation(armv7m_cpu_t *c, uint32_t addr)
@@ -266,6 +274,21 @@ static X bus_error(armv7m_cpu_t *c, uint32_t addr)
     return ((c->tz_ccr & CCR_BFHFNMIGN) != 0u && tz_neg(c, c->secure))
                ? OK
                : ARMV7M_X_BUSFAULT;
+}
+
+/* ...and the M55's of a store, which has happened by then: see
+ * pend_imprecise. */
+void tz_bus_late(armv7m_cpu_t *c)
+{
+    uint32_t excn = tz_target(c, ARMV7M_EXC_BUSFAULT, c->secure);
+
+    c->tz_bfsr |= BFSR_IMPRECISERR;
+    if ((c->tz_shcsr & SHCSR_BUSFAULTENA) == 0u) {
+        c->hfsr |= HFSR_FORCED;
+        excn = tz_target(c, ARMV7M_EXC_HARDFAULT, !TZ_BFHFNMINS(c));
+    }
+    tz_pend(c, excn, true);
+    c->imprecise = true;
 }
 
 /* Both checks of a data access, before the bus. */
@@ -320,10 +343,27 @@ X tz_mem_write(armv7m_cpu_t *c, uint32_t addr, uint32_t size, bool unpriv,
     f = emu_bus_write(c->bus, addr, size, v);
     c->access_priv = true;
     if (f != EMU_FAULT_NONE) {
+        if (armv7m_is_v81(c) && (addr >> 20) != 0xE00u) {
+            tz_bus_late(c);
+            return OK;
+        }
         return bus_error(c, addr);
     }
     armv7m_wrote(c, addr);
     return OK;
+}
+
+X tz_secure_word(armv7m_cpu_t *c, uint32_t addr, bool priv, uint32_t *out)
+{
+    if (!mpu_check(c, true, addr, priv, tz_neg(c, true)).read) {
+        TZ_BK(c, true, cfsr) |=
+            MMFSR_DACCVIOL | fault_at(c, true, MMFSR_MMARVALID, addr);
+        c->tz_exc = ARMV7M_EXC_MEMMANAGE;
+        return ARMV7M_X_FORCED;
+    }
+    return emu_bus_read(c->bus, addr, 4u, out) == EMU_FAULT_NONE
+               ? OK
+               : bus_error(c, addr);
 }
 
 /* ------------------------------------------------------------------ */
@@ -366,6 +406,10 @@ tz_fault_t tz_frame_write(armv7m_cpu_t *c, bool s, uint32_t addr, uint32_t v,
         return f;
     }
     if (emu_bus_write(c->bus, addr, 4u, v) != EMU_FAULT_NONE) {
+        if (armv7m_is_v81(c)) {
+            tz_bus_late(c);
+            return TZ_F_NONE;
+        }
         c->tz_bfsr |= (why == TZ_LAZY) ? BFSR_LSPERR : BFSR_STKERR;
         return TZ_F_BUS;
     }

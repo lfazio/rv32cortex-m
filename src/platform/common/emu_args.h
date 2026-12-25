@@ -38,6 +38,10 @@ typedef struct emu_args {
 
     uint32_t ram_size;
 
+    /* Where that RAM is, 0 for where the frontend's map has it: a program
+     * linked for a part whose RAM is elsewhere. */
+    uint32_t ram_base;
+
     /*
      * The framebuffer geometry the device comes up in, as --fb WxH.
      *

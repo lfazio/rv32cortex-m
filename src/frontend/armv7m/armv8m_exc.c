@@ -133,7 +133,7 @@ uint32_t armv8m_tt(const armv7m_cpu_t *c, uint32_t addr, bool unpriv)
  */
 EMU_NOINLINE bool armv8m_below_limit(const armv7m_cpu_t *c, uint32_t v)
 {
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) {
         return tz_below_limit(c, v);
     }
@@ -220,7 +220,7 @@ static bool stack_word(armv7m_cpu_t *c, uint32_t addr, uint32_t v, bool priv,
  * The FP half of a frame: S0 to S15, FPSCR, and on ARMv8.1-M VPR in the
  * word ARMv8-M leaves alone.
  */
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
 #define FP_WORDS(c) (armv7m_is_v81(c) ? 18u : 17u)
 #define VPR_PUT(c, v)                    \
     do {                                 \

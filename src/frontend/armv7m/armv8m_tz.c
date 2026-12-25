@@ -107,6 +107,7 @@ void tz_reset(armv7m_cpu_t *c)
     c->o.ccr = c->ccr;
     c->fpccr = FPCCR_ASPEN;
     c->o.fpccr = FPCCR_ASPEN;
+    c->o.fpdscr = c->fpdscr; /* ARMv8.1-M's LTPSIZE, 4 */
     c->tz_fpccr = FPCCR_LSPEN | FPCCR_S;
     c->tz_aircr = 0u;
     c->tz_scr = 0u;
@@ -406,7 +407,8 @@ typedef struct {
     uint32_t orig; /* before it was escalated      */
     bool lockup;
     bool terminal; /* a vector that could not be fetched */
-    bool taken;    /* from `taken`: lr is already the new EXC_RETURN */
+    uint32_t into; /* from `taken`, which was going into that: lr is
+                    * already the new EXC_RETURN                       */
 } info_t;
 
 static bool can_take(const armv7m_cpu_t *c, uint32_t excn)
@@ -522,25 +524,49 @@ static void clear_fp(armv7m_cpu_t *c, bool callee)
 {
     memset(c->s, 0, (callee ? 32u : 16u) * sizeof(c->s[0]));
     c->fpscr = 0u;
+#if ARMV81M_ANY
+    c->vpr = 0u;
+#endif
 }
 
-/* The words of the FP half, by the offset each has in it; 0x44 is
- * reserved, and S16 to S31 are there only for Secure state with FPCCR.TS. */
-#define FP_WORDS(callee) ((callee) ? 33u : 17u)
-
-static uint32_t fp_offset(uint32_t i)
+/*
+ * InvalidateFPRegs, of registers that are in a frame by then. What they hold
+ * is UNKNOWN unless FPCCR.TS says that it is Secure: zero on the M33, and on
+ * the M55 what it was (tz.c `tz-fp`).
+ */
+static void saved_fp(armv7m_cpu_t *c, bool callee)
 {
-    return 4u * i + (i > 16u ? 4u : 0u);
+    if (callee || !armv7m_is_v81(c)) {
+        clear_fp(c, callee);
+    }
 }
+
+/* The words of the FP half, in their order: S0 to S15, FPSCR, VPR -- which
+ * ARMv8-M leaves a hole for -- and S16 to S31, there only for Secure state
+ * with FPCCR.TS. */
+#define FP_WORDS(callee) ((callee) ? 34u : 18u)
+#define FP_FPSCR 16u
+#define FP_VPR 17u
+#define FP_HOLE(c, i) ((i) == FP_VPR && !armv7m_is_v81(c))
 
 static uint32_t *fp_word(armv7m_cpu_t *c, uint32_t i)
 {
-    return i < 16u ? &c->s[i] : i == 16u ? &c->fpscr : &c->s[i - 1u];
+#if ARMV81M_ANY
+    if (i == FP_VPR) {
+        return &c->vpr;
+    }
+#endif
+    return i < FP_FPSCR ? &c->s[i] : i == FP_FPSCR ? &c->fpscr : &c->s[i - 2u];
 }
 
 static void fp_put(armv7m_cpu_t *c, uint32_t i, uint32_t v)
 {
-    *fp_word(c, i) = i == 16u ? v & ARMV7M_FPSCR_WRITABLE : v;
+    if (i == FP_FPSCR) {
+        v &= armv7m_is_v81(c) ? ARMV81M_FPSCR_WRITABLE : ARMV7M_FPSCR_WRITABLE;
+    } else if (i == FP_VPR) {
+        v &= 0xFFFFFFu;
+    }
+    *fp_word(c, i) = v;
 }
 
 static bool violates(const armv7m_cpu_t *c, bool s, bool process, uint32_t v);
@@ -603,9 +629,12 @@ static EMU_NOINLINE X lazy_save(armv7m_cpu_t *c)
     for (uint32_t i = 0u; i < FP_WORDS(all) && excn == 0u &&
                           (fpccr & FPCCR_SPLIMVIOL) == 0u;
          i++) {
+        if (FP_HOLE(c, i)) {
+            continue;
+        }
         excn = frame_fault(c,
-                           tz_frame_write(c, s, at + fp_offset(i),
-                                          *fp_word(c, i), priv, TZ_LAZY),
+                           tz_frame_write(c, s, at + 4u * i, *fp_word(c, i),
+                                          priv, TZ_LAZY),
                            s);
     }
     if (excn != 0u) {
@@ -640,34 +669,61 @@ static EMU_NOINLINE X lazy_save(armv7m_cpu_t *c)
             return ARMV7M_X_PENDED;
         }
     }
-    clear_fp(c, all); /* UNKNOWN but for `all`, and zero on the M33 */
+    saved_fp(c, all);
     TZ_BK(c, s, fpccr) &= ~FPCCR_LSPACT;
     return OK;
 }
 
-/* ExecuteFPCheck, with CheckCPEnabled before it. */
-X tz_fp_check(armv7m_cpu_t *c)
+/* The FP bits of CONTROL that say the state in use has a context. */
+static uint32_t own_context(const armv7m_cpu_t *c)
 {
-    const uint32_t mine =
-        ARMV7M_CONTROL_FPCA | (c->secure ? ARMV8M_CONTROL_SFPA : 0u);
-    const uint32_t no = cp10_refused(c, c->secure, armv7m_privileged(c));
+    return ARMV7M_CONTROL_FPCA | (c->secure ? ARMV8M_CONTROL_SFPA : 0u);
+}
 
-    if (no != 0u) {
-        return fault_of(c, no);
-    }
-    if (EMU_UNLIKELY(lspact(c))) {
-        const X x = lazy_save(c);
+X tz_cp_check(armv7m_cpu_t *c)
+{
+    return fault_of(c, cp10_refused(c, c->secure, armv7m_privileged(c)));
+}
 
-        if (x != OK) {
-            return x;
-        }
+X tz_fp_preserve(armv7m_cpu_t *c)
+{
+    return EMU_UNLIKELY(lspact(c)) ? lazy_save(c) : OK;
+}
+
+X tz_fp_context(armv7m_cpu_t *c)
+{
+    const uint32_t mine = own_context(c);
+    const X x = tz_fp_preserve(c);
+
+    if (x != OK) {
+        return x;
     }
     c->tz_fpccr = (c->tz_fpccr & ~FPCCR_S) | (c->secure ? FPCCR_S : 0u);
     if ((c->fpccr & FPCCR_ASPEN) != 0u && (c->control & mine) != mine) {
         c->control |= mine;
         c->fpscr = c->fpdscr;
+#if ARMV81M_ANY
+        c->vpr = 0u;
+#endif
     }
     return OK;
+}
+
+X tz_fp_check(armv7m_cpu_t *c)
+{
+    const X x = tz_cp_check(c);
+
+    return x != OK ? x : tz_fp_context(c);
+}
+
+/* Whether tz_fp_context would find nothing to do: the unit's part of a
+ * translated block's context. */
+bool tz_fp_live(const armv7m_cpu_t *c)
+{
+    const uint32_t mine = own_context(c);
+
+    return !lspact(c) && ((c->tz_fpccr & FPCCR_S) != 0u) == c->secure &&
+           ((c->control & mine) == mine || (c->fpccr & FPCCR_ASPEN) == 0u);
 }
 
 /* ------------------------------------------------------------------ */
@@ -774,6 +830,7 @@ static void lower_sp(armv7m_cpu_t *c, stack_t *k, uint32_t v)
 static info_t push_stack(armv7m_cpu_t *c, uint32_t return_pc, uint32_t *er)
 {
     static const uint8_t order[8] = {6u, 7u, 0u, 1u, 2u, 3u, 4u, 5u};
+    const bool rising = armv7m_is_v81(c);
     const bool s = c->secure;
     const bool thread = !armv7m_handler_mode(c);
     const bool fp = (c->control & ARMV7M_CONTROL_FPCA) != 0u;
@@ -790,7 +847,9 @@ static info_t push_stack(armv7m_cpu_t *c, uint32_t return_pc, uint32_t *er)
                                c->r[12], c->r[ARMV7M_LR], return_pc, psr};
 
     for (uint32_t i = 0u; i < 8u; i++) {
-        put(c, &k, frame + 4u * order[i], words[order[i]]);
+        const uint32_t w = rising ? i : order[i];
+
+        put(c, &k, frame + 4u * w, words[w]);
     }
     if (fp) {
         info_t x = {0};
@@ -811,10 +870,12 @@ static info_t push_stack(armv7m_cpu_t *c, uint32_t return_pc, uint32_t *er)
                 x = create(c, EXC(no), true, SECURE(no));
             }
             for (uint32_t i = 0u; i < FP_WORDS(callee) && no == 0u; i++) {
-                put(c, &k, frame + 0x20u + fp_offset(i), *fp_word(c, i));
+                if (!FP_HOLE(c, i)) {
+                    put(c, &k, frame + 0x20u + 4u * i, *fp_word(c, i));
+                }
             }
             if (no == 0u) {
-                clear_fp(c, callee);
+                saved_fp(c, callee);
             }
         }
         k.x = merge(c, k.x, x);
@@ -852,7 +913,7 @@ static info_t push_callee(armv7m_cpu_t *c, bool tail, uint32_t er)
 
 /* Vector[]: a table the Non-secure state may not read, or that nothing
  * answers for, is a HardFault, and one the exception cannot survive. HFSR
- * says VECTTBL, and the M33 FORCED beside it. */
+ * says VECTTBL, and the M33's FORCED beside it. */
 static info_t vector(armv7m_cpu_t *c, uint32_t excn, uint32_t *out)
 {
     const bool s = SECURE(excn);
@@ -868,7 +929,7 @@ static info_t vector(armv7m_cpu_t *c, uint32_t excn, uint32_t *out)
         return x;
     }
     *out = 0u;
-    c->hfsr |= HFSR_VECTTBL | HFSR_FORCED;
+    c->hfsr |= HFSR_VECTTBL | (armv7m_is_v81(c) ? 0u : HFSR_FORCED);
     x.terminal = true;
     return x;
 }
@@ -898,6 +959,23 @@ static void activate(armv7m_cpu_t *c, uint32_t excn, uint32_t vec)
 }
 
 typedef enum { IGNORE_NONE, IGNORE_STACK, IGNORE_ALL } ignore_t;
+
+/*
+ * What to enter, on a frame just written for `excn`. A store's bus error is
+ * imprecise on ARMv8.1-M, a frame's too: it has pended by the time the
+ * vector is looked for, and may go first (tz.c `tz-stk`, `tz-two-wrong`).
+ */
+static uint32_t first_now(const armv7m_cpu_t *c, uint32_t excn)
+{
+    bool preempts;
+    uint32_t first;
+
+    if (!armv7m_is_v81(c)) {
+        return excn;
+    }
+    first = tz_pending_exc(c, &preempts);
+    return (first != 0u && outranks(c, first, excn)) ? first : excn;
+}
 
 /*
  * ExceptionTaken, on a frame that is there. `er` is the EXC_RETURN so far:
@@ -930,15 +1008,23 @@ static info_t taken(armv7m_cpu_t *c, uint32_t excn, bool tail, ignore_t ign,
     *er = (*er & ~(TZ_ER_SPSEL | TZ_ER_ES)) | (s ? TZ_ER_ES : 0u) |
           ((TZ_BK(c, s, control) & ARMV7M_CONTROL_SPSEL) ? TZ_ER_SPSEL : 0u);
     c->r[ARMV7M_LR] = *er;
-    if (!s && (tail || x.exc == 0u || ign != IGNORE_NONE)) {
+    if ((!s || armv7m_is_v81(c)) &&
+        (tail || x.exc == 0u || ign != IGNORE_NONE)) {
         c->r[0] = c->r[1] = c->r[2] = c->r[3] = c->r[12] = 0u;
         c->xpsr &= ~ARMV7M_APSR_MASK;
     }
-    if ((*er & TZ_ER_S) != 0u && (!s || (*er & TZ_ER_DCRS) == 0u)) {
+    /* UNKNOWN to a Secure handler, once they are in the frame: the M33 has
+     * cleared them, and the M55 not. */
+    if ((*er & TZ_ER_S) != 0u &&
+        (!s || ((*er & TZ_ER_DCRS) == 0u && !armv7m_is_v81(c)))) {
         memset(&c->r[4], 0, 8u * sizeof(c->r[0]));
     }
-    if ((*er & (TZ_ER_S | TZ_ER_FTYPE)) == TZ_ER_S && !s && !lspact(c)) {
+    if ((*er & (TZ_ER_S | TZ_ER_FTYPE)) == TZ_ER_S && !s && !lspact(c) &&
+        !armv7m_is_v81(c)) {
         clear_fp(c, (c->tz_fpccr & FPCCR_TS) != 0u);
+    }
+    if (x.exc == 0u && ign == IGNORE_NONE && first_now(c, excn) != excn) {
+        return taken(c, first_now(c, excn), true, ign, er);
     }
     if (x.exc == 0u || ign != IGNORE_NONE) {
         x = vector(c, excn, &vec);
@@ -946,7 +1032,7 @@ static info_t taken(armv7m_cpu_t *c, uint32_t excn, bool tail, ignore_t ign,
     if (x.exc == 0u || ign == IGNORE_ALL) {
         activate(c, excn, vec);
     }
-    x.taken = x.exc != 0u;
+    x.into = x.exc != 0u ? excn : 0u;
     return x;
 }
 
@@ -960,8 +1046,9 @@ static void late(armv7m_cpu_t *c, uint32_t oe, info_t x, uint32_t er,
                  uint32_t pc)
 {
     while (x.exc != 0u) {
-        const bool tail = x.taken;
+        const bool tail = x.into != 0u;
 
+        oe = tail ? x.into : oe;
         if (outranks(c, x.exc, oe)) {
             oe = x.exc;
         } else if (x.terminal || x.lockup) {
@@ -970,6 +1057,7 @@ static void late(armv7m_cpu_t *c, uint32_t oe, info_t x, uint32_t er,
             return;
         }
         pend(c, x);
+        oe = first_now(c, oe);
         x = taken(c, oe, tail, IGNORE_STACK, &er);
     }
 }
@@ -1151,6 +1239,11 @@ static void return_fault(armv7m_cpu_t *c, info_t x, uint32_t er)
  * until there is nothing left to go wrong; and FP registers that were
  * being loaded, or were about to be, are cleared, unless it is the unit
  * that is refused.
+ *
+ * The M55 has looked for something else before it comes here. It looks at
+ * no word of the frame where the FP registers are another's (LSERR), has
+ * loaded what of r4 to r11 came before a fault, and clears the FP registers
+ * only if it is among theirs.
  */
 static void pop_stack(armv7m_cpu_t *c, uint32_t er)
 {
@@ -1165,15 +1258,23 @@ static void pop_stack(armv7m_cpu_t *c, uint32_t er)
     const uint32_t at = low + (callee ? 0x28u : 0u);
     /* Not the registers of a frame that was never written. */
     const bool restore = fp && (c->fpccr & FPCCR_LSPACT) == 0u;
-    const bool drop = restore && cp10_no(c, s, k.priv) == 0u;
+    const bool v81 = armv7m_is_v81(c);
+    const bool lserr =
+        fp && !s && (TZ_BK(c, true, fpccr) & FPCCR_LSPACT) != 0u;
+    bool drop = !v81 && restore && cp10_no(c, s, k.priv) == 0u;
     bool has_psr;
     uint32_t r4[8];
     uint32_t w[8];
 
+    if (v81 && lserr) {
+        c->sfsr |= SFSR_LSERR;
+        return_fault(c, create(c, ARMV8M_EXC_SECUREFAULT, false, s), er);
+        return;
+    }
     w[6] = get(c, &k, at + 0x18u);
     w[7] = get(c, &k, at + 0x1Cu);
     has_psr = !k.stop;
-    if (!k.stop && another(c)) {
+    if (!v81 && !k.stop && another(c)) {
         if (drop) {
             clear_fp(c, all);
         }
@@ -1192,6 +1293,9 @@ static void pop_stack(armv7m_cpu_t *c, uint32_t er)
         }
         for (uint32_t i = 0u; i < 8u; i++) {
             r4[i] = get(c, &k, low + 8u + 4u * i);
+            if (v81 && !k.stop) {
+                c->r[4u + i] = r4[i];
+            }
         }
     }
     if (has_psr) {
@@ -1209,7 +1313,7 @@ static void pop_stack(armv7m_cpu_t *c, uint32_t er)
             k.stop = true;
         }
     }
-    if (fp && !s && (TZ_BK(c, true, fpccr) & FPCCR_LSPACT) != 0u) {
+    if (lserr) {
         c->sfsr |= SFSR_LSERR;
         return_fault(
             c, merge(c, k.x, create(c, ARMV8M_EXC_SECUREFAULT, false, s)), er);
@@ -1222,8 +1326,11 @@ static void pop_stack(armv7m_cpu_t *c, uint32_t er)
             k.stop = true;
             k.x = create(c, EXC(no), true, SECURE(no));
         }
+        drop = no == 0u;
         for (uint32_t i = 0u; i < FP_WORDS(all) && !k.stop; i++) {
-            fp_put(c, i, get(c, &k, at + 0x20u + fp_offset(i)));
+            if (!FP_HOLE(c, i)) {
+                fp_put(c, i, get(c, &k, at + 0x20u + 4u * i));
+            }
         }
     }
     if (k.stop) {
@@ -1287,8 +1394,9 @@ X tz_exc_return(armv7m_cpu_t *c, uint32_t excret)
         er &= ~TZ_ER_ES; /* it is the Non-secure exception that ends */
         es = false;
     }
-    /* UNPREDICTABLE: bit 1 set is refused, and bits 23:7 are not read. */
-    invpc = !inver && ((er & 2u) != 0u ||
+    /* UNPREDICTABLE: bit 1 set is refused by the M33, and neither core
+     * reads bits 23:7. */
+    invpc = !inver && (((er & 2u) != 0u && !armv7m_is_v81(c)) ||
                        !tz_active_get(c, from | (es ? 0u : NS)));
     TZ_BK(c, es, control) =
         (TZ_BK(c, es, control) & ~ARMV7M_CONTROL_SPSEL) |
@@ -1310,7 +1418,19 @@ X tz_exc_return(armv7m_cpu_t *c, uint32_t excret)
                 c, create(c, ARMV8M_EXC_SECUREFAULT, false, c->secure), er);
             return OK;
         }
+        if (armv7m_is_v81(c)) {
+            const uint32_t no = cp10_refused(c, es, true);
+
+            if (no != 0u) {
+                return_fault(c, create(c, EXC(no), true, SECURE(no)), er);
+                return OK;
+            }
+        }
         clear_fp(c, false);
+    }
+    if (armv7m_is_v81(c) && another(c)) {
+        (void)chain(c, er);
+        return OK;
     }
     if (((er & TZ_ER_S) != 0u) != c->secure) {
         tz_bank_swap(c);
@@ -1327,11 +1447,33 @@ X tz_exc_return(armv7m_cpu_t *c, uint32_t excret)
  * SG. In Secure memory it is the way in, bit 0 of lr clear to say that the
  * way back is a BXNS -- and to Secure code that comes across one, an end
  * to an IT block. Anywhere else it is nothing at all.
+ *
+ * **On ARMv8.1-M Thread mode looks at the Secure stack on the way in**, and
+ * is refused by what that word cannot be read for even where CCR.TRD, which
+ * is what it looks for, is clear: whether Secure code was interrupted and
+ * is still under a Non-secure handler, whose return would find the frame
+ * written over.
  */
-void tz_sg(armv7m_cpu_t *c, uint32_t pc)
+X tz_sg(armv7m_cpu_t *c, uint32_t pc)
 {
     if (tz_attr(c, pc, true, c->secure).ns) {
-        return;
+        return OK;
+    }
+    if (!c->secure && armv7m_is_v81(c) && !armv7m_handler_mode(c)) {
+        const stack_t k =
+            stack_of(c, true, true,
+                     TZ_BK(c, true, control) & ARMV7M_CONTROL_SPSEL);
+        uint32_t v = 0u;
+        const X x = tz_secure_word(c, *stack_sp(c, &k), k.priv, &v);
+
+        if (x != OK) {
+            return x;
+        }
+        if ((TZ_BK(c, true, ccr) & CCR_TRD) != 0u &&
+            ((v & ~1u) == TZ_SIGNATURE || !k.process)) {
+            c->sfsr |= SFSR_INVEP;
+            return ARMV7M_X_SECURE;
+        }
     }
     if (!c->secure) {
         c->r[ARMV7M_LR] &= ~1u;
@@ -1339,6 +1481,7 @@ void tz_sg(armv7m_cpu_t *c, uint32_t pc)
         tz_set_state(c, true);
     }
     c->xpsr = armv7m_it_put(c->xpsr, 0u);
+    return OK;
 }
 
 void tz_bxns(armv7m_cpu_t *c, uint32_t target)
@@ -1440,7 +1583,11 @@ bool tz_vlldm_vlstm(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, X *x)
     const uint32_t at = c->r[rn];
     uint32_t no;
 
-    if ((w0 & 0xFFE0u) != 0xEC20u || (w1 & 0xFF7Fu) != 0x0A00u) {
+    /* ARMv8.1-M's list goes up to D31, past the registers there are, and
+     * the M55 looks at none of the bits that should be zero. */
+    if (armv7m_is_v81(c)
+            ? (w0 & 0xFFA0u) != 0xEC20u || (w1 & 0x0F00u) != 0x0A00u
+            : (w0 & 0xFFE0u) != 0xEC20u || (w1 & 0xFF7Fu) != 0x0A00u) {
         return false;
     }
     *x = OK;
@@ -1476,19 +1623,26 @@ bool tz_vlldm_vlstm(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, X *x)
         return true;
     }
     for (uint32_t i = 0u; i < FP_WORDS(all); i++) {
-        uint32_t v = *fp_word(c, i);
+        uint32_t v;
 
-        *x = load ? armv7m_mem_read(c, at + fp_offset(i), 4u, false, &v)
-                  : armv7m_mem_write(c, at + fp_offset(i), 4u, false, v);
+        if (FP_HOLE(c, i)) {
+            continue;
+        }
+        v = *fp_word(c, i);
+        *x = load ? armv7m_mem_read(c, at + 4u * i, 4u, false, &v)
+                  : armv7m_mem_write(c, at + 4u * i, 4u, false, v);
         if (*x != OK) {
-            return true; /* those before it are loaded */
+            if (load && armv7m_is_v81(c)) {
+                clear_fp(c, all); /* and the M33 has those before it */
+            }
+            return true;
         }
         fp_put(c, i, v);
     }
     if (load) {
         c->control |= ARMV7M_CONTROL_FPCA;
     } else {
-        clear_fp(c, all);
+        saved_fp(c, all);
         c->control &= ~ARMV7M_CONTROL_FPCA;
     }
     return true;
@@ -1563,7 +1717,11 @@ X tz_msr_ns(armv7m_cpu_t *c, uint32_t sysm, uint32_t v)
     }
     if (sysm == 0x98u) {
         if (violates(c, false, ns_process(c), v)) {
-            return ARMV7M_X_STKOF; /* of the state whose MSR it is */
+            if (armv7m_is_v81(c)) { /* of the state whose sp it is */
+                c->o.cfsr |= UFSR_STKOF;
+                return fault_of(c, ARMV7M_EXC_USAGEFAULT | NS);
+            }
+            return ARMV7M_X_STKOF; /* ...or whose MSR, to the M33 */
         }
         *(ns_process(c) ? &c->o.psp : &c->o.msp) = v & ~3u;
         return OK;

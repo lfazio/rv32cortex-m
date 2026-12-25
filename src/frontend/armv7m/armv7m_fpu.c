@@ -654,7 +654,7 @@ bool armv7m_fpu_enabled(const armv7m_cpu_t *c)
 {
     const uint32_t cp10 = (c->cpacr >> 20) & 3u;
 
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c) && !c->secure && (c->nsacr & NSACR_CP10) == 0u) {
         return false;
     }
@@ -673,7 +673,7 @@ bool armv7m_fpu_enabled(const armv7m_cpu_t *c)
  */
 static X fp_check(armv7m_cpu_t *c)
 {
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) {
         return tz_fp_check(c);
     }
@@ -1129,7 +1129,7 @@ armv7m_exc_t armv7m_fpu_exec(armv7m_cpu_t *c, uint16_t w0, uint16_t w1,
 {
     const uint32_t coproc = (w1 >> 8) & 15u;
 
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) {
         X x;
 

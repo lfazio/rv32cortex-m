@@ -346,7 +346,7 @@ static void t_masked(void)
         MSR(faultmask_ns, (i & 16u) ? 0u : 1u);
         MSR(psplim_ns, top_of(NS_PSP) - (op == 0u ? 4u : 0x68u));
         ns_in[3] = op == 3u ? (uint32_t)ns_buf : HOLE + 0x100u;
-        for (uint32_t n = 0u; n < 4u; n++) {
+        for (uint32_t n = 0u; n < 4u && (op != 2u || !LATE_ERRORS); n++) {
             step(n, ACT_SKIP, 0u, 0u);
         }
         step(4u, ACT_BAIL, 0u, 0u);
@@ -358,10 +358,10 @@ static void t_masked(void)
             CODE(NS_PSP, 0xB403u, 0xBC03u); /* push, pop {r0, r1} */
             break;
         case 2u:
-            CODE(NS_PSP, STR_R2_R3);
+            CODE(NS_PSP, STR_R2_R3 DSB_AFTER);
             break;
         default:
-            CODE(NS_PSP, LDR_R2_R3);
+            CODE(NS_PSP, LDR_R2_R3 FORGET_R2);
             break;
         }
         MSR(primask, 0u);
@@ -603,13 +603,13 @@ static void t_second(void)
         for (uint32_t i = 0u; i < 4u; i++) {
             clean();
             prios();
-            SYST_RVR = i == 0u ? 0x2000u : 0xFFFFFFu;
-            NSV(SYST_RVR) = i == 1u ? 0x2000u : 0xFFFFFFu;
+            SYST_RVR = i == 0u ? TICKS(0x2000u) : 0xFFFFFFu;
+            NSV(SYST_RVR) = i == 1u ? TICKS(0x2000u) : 0xFFFFFFu;
             SYST_CVR = 0u;
             NSV(SYST_CVR) = 0u;
             if (i >= 2u) { /* both, and neither far from the other */
-                SYST_RVR = i == 2u ? 0x2000u : 0x9000u;
-                NSV(SYST_RVR) = i == 2u ? 0x9000u : 0x2000u;
+                SYST_RVR = i == 2u ? TICKS(0x2000u) : TICKS(0x9000u);
+                NSV(SYST_RVR) = i == 2u ? TICKS(0x9000u) : TICKS(0x2000u);
             }
             step(0u, ACT_WRITE, 0xE000E010u, 0u);
             step(0u, ACT_WRITE, 0xE002E010u, 0u);
@@ -724,14 +724,14 @@ static void t_places(void)
     for (uint32_t i = 0u; i < 5u; i++) {
         clean_all();
         if (i == 0u) {
-            sau(4u, 0x2000E040u, 0x2000E021u);
+            sau(4u, AT(0x0E040u), AT(0x0E021u));
         } else if (i == 1u) {
-            sau(4u, 0x2000E040u, 0x2000E001u);
+            sau(4u, AT(0x0E040u), AT(0x0E001u));
         } else {
-            sau(i == 2u ? 0u : 4u, 0x2000E000u, 0x2000E041u);
-            sau(i == 3u ? 0u : 5u, 0x2000E040u, 0x2000E061u | (i == 4u) << 1);
+            sau(i == 2u ? 0u : 4u, AT(0x0E000u), AT(0x0E041u));
+            sau(i == 3u ? 0u : 5u, AT(0x0E040u), AT(0x0E061u) | (i == 4u) << 1);
         }
-        for (uint32_t a = 0x2000E000u; a < 0x2000E0A0u; a += 0x20u) {
+        for (uint32_t a = AT(0x0E000u); a < AT(0x0E0A0u); a += 0x20u) {
             tt(a);
         }
         sau(0u, 0u, 0u);
@@ -744,7 +744,7 @@ static void t_places(void)
     for (uint32_t bg = 0u; bg < 4u; bg++) {
         for (uint32_t i = 0u; i < 12u; i++) {
             static const uint32_t to[] = {
-                HOLE + 0x101u, HOLE + 0x100u, 0x30000001u, 0x30000000u,
+                HOLE + 0x101u, HOLE + 0x100u, S_HOLE + 1u, S_HOLE,
                 0xE0001001u,   0xE0001000u,   0xF0000001u, 0xF0000000u,
                 S_MEMORY + 1u, S_MEMORY,      0u /* a buffer of its own, */,
                 0u /* which it may not run */,
@@ -785,17 +785,17 @@ static void t_places(void)
                                                0x02u};
 
                 clean();
-                REG(0x2000E01Cu) = hw[op] << 16 | 0xBF00u;
-                REG(0x2000E020u) = hw[op] >> 16 | 0xDE00u << 16; /* udf */
+                REG(AT(0x0E01Cu)) = hw[op] << 16 | 0xBF00u;
+                REG(AT(0x0E020u)) = hw[op] >> 16 | 0xDE00u << 16; /* udf */
                 if ((what[i] >> 4) != 0u) {
-                    sau(4u, 0x2000E000u,
-                        0x2000E001u | ((what[i] >> 4) == 2u ? 2u : 0u));
+                    sau(4u, AT(0x0E000u),
+                        AT(0x0E001u) | ((what[i] >> 4) == 2u ? 2u : 0u));
                 }
                 if ((what[i] & 15u) != 0u) {
-                    sau(5u, 0x2000E020u,
-                        0x2000E021u | ((what[i] & 15u) == 2u ? 2u : 0u));
+                    sau(5u, AT(0x0E020u),
+                        AT(0x0E021u) | ((what[i] & 15u) == 2u ? 2u : 0u));
                 }
-                s_in[3] = ns_in[3] = 0x2000E01Fu;
+                s_in[3] = ns_in[3] = AT(0x0E01Fu);
                 step(0u, ACT_SKIP, 0u, 0u);
                 step(1u, ACT_BAIL, 0u, 0u);
                 /* from each state, and from the Secure one to the other */
@@ -809,8 +809,8 @@ static void t_places(void)
             }
         }
     }
-    REG(0x2000E01Cu) = 0u;
-    REG(0x2000E020u) = 0u;
+    REG(AT(0x0E01Cu)) = 0u;
+    REG(AT(0x0E020u)) = 0u;
 }
 
 /* LDRT and its like: as an unprivileged access of the state it is in. */

@@ -20,7 +20,7 @@
 
 #include "armv7m_exc.h"
 
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
 
 /* Beside an exception's number: it is, or is for, the Non-secure state. */
 #define ARMV8M_EXC_NS 0x200u
@@ -47,6 +47,7 @@
 #define SFSR_LSERR (1u << 7)
 
 #define SHCSR_SECUREFAULTENA (1u << 19)
+#define CCR_TRD (1u << 20) /* ARMv8.1-M, and the Secure state's alone */
 
 /* tz_aircr */
 #define AIRCR_SYSRESETREQS (1u << 3)
@@ -108,7 +109,16 @@ void tz_pend(armv7m_cpu_t *c, uint32_t excn, bool on);
 bool tz_take(armv7m_cpu_t *c, uint32_t excn, uint32_t return_pc);
 void tz_raise(armv7m_cpu_t *c, armv7m_exc_t x, uint32_t pc);
 armv7m_exc_t tz_exc_return(armv7m_cpu_t *c, uint32_t excret);
+/*
+ * CheckCPEnabled(10) and ExecuteFPCheck, together and apart -- ARMv8.1-M
+ * decodes between the two -- and PreserveFPState alone. The first raises
+ * its fault in the state that keeps the unit from the one in use.
+ */
 armv7m_exc_t tz_fp_check(armv7m_cpu_t *c);
+armv7m_exc_t tz_cp_check(armv7m_cpu_t *c);
+armv7m_exc_t tz_fp_context(armv7m_cpu_t *c);
+armv7m_exc_t tz_fp_preserve(armv7m_cpu_t *c);
+bool tz_fp_live(const armv7m_cpu_t *c);
 /* VLSTM and VLLDM; false for an encoding that is neither. */
 bool tz_vlldm_vlstm(armv7m_cpu_t *c, uint16_t w0, uint16_t w1,
                     armv7m_exc_t *x);
@@ -118,7 +128,7 @@ bool tz_below_limit(const armv7m_cpu_t *c, uint32_t v);
 /* The instructions that change state, and what the run loop does at
  * FNC_RETURN. The two branches are given an address with bit 0 clear, the
  * others being BX and BLX, and `next` is the one BLXNS returns to. */
-void tz_sg(armv7m_cpu_t *c, uint32_t pc);
+armv7m_exc_t tz_sg(armv7m_cpu_t *c, uint32_t pc);
 void tz_bxns(armv7m_cpu_t *c, uint32_t target);
 armv7m_exc_t tz_blxns(armv7m_cpu_t *c, uint32_t target, uint32_t next);
 armv7m_exc_t tz_function_return(armv7m_cpu_t *c);
@@ -161,6 +171,11 @@ armv7m_exc_t tz_mem_read(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
 armv7m_exc_t tz_mem_write(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
                           bool unpriv, uint32_t v);
 armv7m_exc_t tz_mem_fetch16(armv7m_cpu_t *c, uint32_t addr, uint16_t *out);
+/* SG's look at the Secure stack, from the Non-secure state. */
+armv7m_exc_t tz_secure_word(armv7m_cpu_t *c, uint32_t addr, bool priv,
+                            uint32_t *out);
+/* A store's bus error on ARMv8.1-M: pended, and the store has happened. */
+void tz_bus_late(armv7m_cpu_t *c);
 /* A whole instruction, halfword by halfword, and whether the state may be
  * entered by it. */
 armv7m_exc_t tz_fetch_insn(armv7m_cpu_t *c, uint32_t pc, uint16_t *hw,
@@ -186,5 +201,5 @@ bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v);
 uint32_t scs_part(const armv7m_cpu_t *c, uint32_t off, uint32_t size,
                   uint32_t v, uint32_t was);
 
-#endif /* EMU_GUEST_ARCH_ARMV8M_TZ */
+#endif /* ARMV8M_TZ_ANY */
 #endif /* ARMV8M_TZ_H */

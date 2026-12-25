@@ -24,7 +24,7 @@
 #include "armv8m_tz.h"
 #include "emu/emu_jit.h" /* EMU_HAVE_JIT: where rd_u and wr_u go */
 
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
 #include "armv81m.h"
 #endif
 
@@ -299,7 +299,7 @@ static void bx_set_pc(armv7m_cpu_t *c, uint32_t addr)
  */
 static EMU_ALWAYS_INLINE X bx_write_pc(armv7m_cpu_t *c, uint32_t addr)
 {
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     /* Part of the instruction, where an exception's return comes after it:
      * refused, the M33 has not run the POP (tz.c `tz-fnc-refused`). */
     if (armv8m_is_fnc_return(c, addr)) {
@@ -310,7 +310,7 @@ static EMU_ALWAYS_INLINE X bx_write_pc(armv7m_cpu_t *c, uint32_t addr)
     return OK;
 }
 
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
 /*
  * BXNS and BLXNS, where bit 0 of the address is not the instruction set's:
  * set, the target is Secure and they are BX and BLX, and clear, it is the
@@ -319,7 +319,8 @@ static EMU_ALWAYS_INLINE X bx_write_pc(armv7m_cpu_t *c, uint32_t addr)
 static EMU_COLD_NOINLINE X branch_ns(armv7m_cpu_t *c, uint32_t target,
                                      bool link, uint32_t rm, uint32_t pc)
 {
-    if (!c->secure || (link && rm == ARMV7M_PC)) {
+    if (!c->secure || (link && rm == ARMV7M_PC) ||
+        (armv7m_is_v81(c) && armv7m_sp_or_pc(rm))) {
         return ARMV7M_X_UNDEF;
     }
     if (link && (target & 1u) == 0u) {
@@ -362,7 +363,7 @@ static EMU_COLD_NOINLINE void load_set_sp_pc(armv7m_cpu_t *c, uint32_t rt,
 static EMU_ALWAYS_INLINE X load_write_sp_pc(armv7m_cpu_t *c, uint32_t rt,
                                             uint32_t v)
 {
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     if (rt == ARMV7M_PC && armv8m_is_fnc_return(c, v)) {
         return tz_function_return(c);
     }
@@ -589,7 +590,7 @@ static uint32_t mrs(armv7m_cpu_t *c, uint32_t sysm)
         case 3u:
             return priv ? c->faultmask : 0u;
         case 4u:
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
             if (armv7m_is_tz(c) && c->secure) {
                 return c->control & 15u; /* SFPA */
             }
@@ -598,7 +599,7 @@ static uint32_t mrs(armv7m_cpu_t *c, uint32_t sysm)
         default:
             return 0u;
         }
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     case 17u:
     case 18u:
     case 19u:
@@ -641,7 +642,7 @@ static X msr(armv7m_cpu_t *c, uint32_t sysm, uint32_t mask, uint32_t v)
         }
         return OK;
     case 2u:
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
         if (armv7m_is_tz(c) && sysm == 20u) {
             armv7m_write_control(c, v); /* which knows what of it is whose */
             return OK;
@@ -677,7 +678,7 @@ static X msr(armv7m_cpu_t *c, uint32_t sysm, uint32_t mask, uint32_t v)
         default:
             return OK;
         }
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     case 17u:
     case 18u:
     case 19u:
@@ -878,7 +879,7 @@ static EMU_ALWAYS_INLINE X t16_special(armv7m_cpu_t *c, uint16_t insn,
 
         /* On ARMv8-M bit 2 makes it BXNS or BLXNS, which only the Secure
          * state has, and the M33 lets the other two be anything. */
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
         if ((insn & 4u) != 0u && armv7m_is_tz(c)) {
             return branch_ns(c, target, (op & 2u) != 0u, rm, pc);
         }
@@ -2199,7 +2200,7 @@ static EMU_COLD_NOINLINE bool dual_excl_v8(armv7m_cpu_t *c, uint16_t w0,
     if (op1 == 0u && op2 == 0u && rt == 15u) {
         const uint32_t to = (w1 >> 8) & 15u;
 
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
         if (armv7m_is_tz(c)) {
             const bool alt = (w1 & 0x80u) != 0u;
 
@@ -2281,9 +2282,9 @@ static X t32_dual_excl(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
      */
     if ((op1 & 2u) != 0u || (op2 & 2u) != 0u) {
         if (armv7m_is_v8(c) && w0 == 0xE97Fu && w1 == 0xE97Fu) {
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
             if (armv7m_is_tz(c)) {
-                tz_sg(c, pc);
+                return tz_sg(c, pc);
             }
 #endif
             return OK; /* SG: a NOP anywhere but at a gate into Secure code */
@@ -2612,7 +2613,7 @@ static EMU_ALWAYS_INLINE bool it_ignores_condition(uint16_t hw, uint16_t w1,
         return ((hw & 0xF000u) == 0xD000u && ((hw >> 9) & 7u) != 7u) ||
                (hw & 0xF500u) == 0xB100u; /* B<cond> T1, CBZ, CBNZ */
     }
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     if (hw == 0xE97Fu && w1 == 0xE97Fu) {
         return true; /* SG asks no condition, and is a NOP without a gate */
     }
@@ -2674,7 +2675,7 @@ static EMU_ALWAYS_INLINE void it_after(armv7m_cpu_t *c, uint16_t hw,
  * ARMv8-M's does not fit the F746's ITCM. With TrustZone it does not again,
  * and that is 230 cycles for 170.
  */
-#if (EMU_GUEST_ARCH_ARMV81M || EMU_GUEST_ARCH_ARMV8M_TZ) && !EMU_HAVE_JIT
+#if (ARMV81M_ANY || ARMV8M_TZ_ANY) && !EMU_HAVE_JIT
 #define STEP_INLINE EMU_ALWAYS_INLINE
 #else
 #define STEP_INLINE inline
@@ -2697,7 +2698,7 @@ static STEP_INLINE X step(armv7m_cpu_t *c, uint16_t hw, uint16_t w1,
     X x = OK;
 
     c->r[ARMV7M_PC] = pc + len;
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
     if (EMU_UNLIKELY((c->xpsr & ECI_MASK) != 0u) && !was_in_it &&
         armv7m_is_v81(c) && !armv81m_continues(c, hw, w1, len)) {
         x = ARMV7M_X_INVSTATE;
@@ -2708,7 +2709,7 @@ static STEP_INLINE X step(armv7m_cpu_t *c, uint16_t hw, uint16_t w1,
     uint32_t as_written = 0u; /* where it is not what hw and w1 are */
 again:
 #endif
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
     if (armv7m_is_v81(c) && len == 4u && armv81m_claims(hw, w1)) {
         if (runs) {
             x = armv81m_exec(c, hw, w1, pc);
@@ -2740,7 +2741,7 @@ again:
         if (as_written == 0u) {
             as_written = ((uint32_t)hw << 16) | w1;
         }
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
         if (armv7m_is_v81(c) ? armv81m_canonical(&n0, &n1)
                              : armv8m_canonical(&n0, &n1)) {
 #else
@@ -2754,7 +2755,7 @@ again:
         w1 = (uint16_t)as_written;
     }
 #endif
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
 refused:
 #endif
     if (x != ARMV7M_X_BKPT) {
@@ -2771,7 +2772,7 @@ refused:
     return x;
 }
 
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
 bool armv81m_cond_holds(const armv7m_cpu_t *c, uint32_t cond)
 {
     return cond_holds(c, cond);
@@ -2886,7 +2887,7 @@ EMU_INTERP_TEXT emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget,
              */
             X x;
 
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
             if (armv7m_is_tz(c)) {
                 x = tz_fetch_insn(c, pc, &hw, &w1, &len);
                 if (x != OK) {
@@ -2954,7 +2955,7 @@ EMU_INTERP_TEXT emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget,
         {
             const uint32_t st = c->systick_value;
 
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
             /* Two of them, and the other state's counts too. */
             if (EMU_UNLIKELY((c->o.systick_value & ARMV7M_SYSTICK_ON) != 0u)) {
                 tz_systick_tick(c, 1u);

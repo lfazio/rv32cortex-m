@@ -20,6 +20,9 @@
 #include "armv81m.h"
 
 #include "armv7m_exc.h"
+#if ARMV8M_TZ_ANY
+#include "armv8m_tz.h"
+#endif
 
 #include <string.h>
 
@@ -42,6 +45,11 @@ static inline uint32_t bit(uint32_t w, uint32_t n)
  */
 static X fp_context(armv7m_cpu_t *c)
 {
+#if ARMV8M_TZ_ANY
+    if (armv7m_is_tz(c)) {
+        return tz_fp_context(c);
+    }
+#endif
     if ((c->fpccr & FPCCR_LSPACT) != 0u) {
         const X x = armv7m_fp_lazy_save(c);
 
@@ -58,13 +66,36 @@ static X fp_context(armv7m_cpu_t *c)
     return OK;
 }
 
+/* The refusal of a unit that is off: with the Security Extension it may be
+ * the other state's to hear. */
+static EMU_NOINLINE X unit_off(armv7m_cpu_t *c)
+{
+#if ARMV8M_TZ_ANY
+    if (armv7m_is_tz(c)) {
+        return tz_cp_check(c);
+    }
+#endif
+    (void)c;
+    return ARMV7M_X_NOCP;
+}
+
+/* Would fp_context find nothing to do? */
+static bool fp_live(const armv7m_cpu_t *c)
+{
+#if ARMV8M_TZ_ANY
+    if (armv7m_is_tz(c)) {
+        return tz_fp_live(c);
+    }
+#endif
+    return (c->fpccr & FPCCR_LSPACT) == 0u &&
+           ((c->control & ARMV7M_CONTROL_FPCA) != 0u ||
+            (c->fpccr & FPCCR_ASPEN) == 0u);
+}
+
 /* What a translated block is for beyond ARMv8-M's, ARMV81M_CTX_*. */
 uint32_t armv81m_jit_ctx(const armv7m_cpu_t *c)
 {
-    const bool live =
-        armv7m_fpu_enabled(c) && (c->fpccr & FPCCR_LSPACT) == 0u &&
-        ((c->control & ARMV7M_CONTROL_FPCA) != 0u ||
-         (c->fpccr & FPCCR_ASPEN) == 0u);
+    const bool live = armv7m_fpu_enabled(c) && fp_live(c);
 
     return (armv81m_ltpsize(c) << ARMV81M_CTX_LTP_SHIFT) |
            ((c->vpr & VPR_MASK) != 0u ? ARMV81M_CTX_VPT : 0u) |
@@ -100,7 +131,7 @@ static X loops(armv7m_cpu_t *c, uint32_t w0, uint32_t w1, uint32_t pc)
 
         if (!imm) { /* LCTP */
             if (!armv7m_fpu_enabled(c)) {
-                return ARMV7M_X_NOCP;
+                return unit_off(c);
             }
             x = fp_context(c);
             if (x == OK) {
@@ -112,7 +143,7 @@ static X loops(armv7m_cpu_t *c, uint32_t w0, uint32_t w1, uint32_t pc)
             uint32_t each;
 
             if (!armv7m_fpu_enabled(c)) {
-                return ARMV7M_X_NOCP;
+                return unit_off(c);
             }
             x = fp_context(c);
             if (x != OK) {
@@ -140,7 +171,7 @@ static X loops(armv7m_cpu_t *c, uint32_t w0, uint32_t w1, uint32_t pc)
     }
 
     if (predicated && !armv7m_fpu_enabled(c)) {
-        return ARMV7M_X_NOCP;
+        return unit_off(c);
     }
     if (armv7m_sp_or_pc(rn)) {
         return ARMV7M_X_UNDEF;
@@ -897,19 +928,193 @@ static X fp_ldst(armv7m_cpu_t *c, uint32_t w0, uint32_t w1, uint32_t pc)
 
 /*
  * The encodings only the Secure state has: VLLDM and VLSTM, VSCCLRM, and
- * FPCXT_S and FPCXT_NS in VMRS, VMSR, VLDR and VSTR. UNDEFINED here with
- * the unit off too, where their neighbours are NOCP -- the bits that do
- * not matter are the M55's, each asked alone (sys81.h `v81-near-fp-off`).
+ * FPCXT_S and FPCXT_NS in VMRS, VMSR, VLDR and VSTR. UNDEFINED anywhere
+ * else with the unit off too, where their neighbours are NOCP -- the bits
+ * that do not matter are the M55's, each asked alone (sys81.h
+ * `v81-near-fp-off`).
  */
-static EMU_NOINLINE bool secure_only(uint32_t w0, uint32_t w1)
+enum { NOT_SECURE_ONLY, IS_VLSTM, IS_VSCCLRM, IS_FPCXT_MOVE, IS_FPCXT_MEM };
+
+static EMU_NOINLINE int secure_only(uint32_t w0, uint32_t w1)
 {
-    return ((w0 & 0xFFA0u) == 0xEC20u && (w1 & 0x0F00u) == 0x0A00u) ||
-           ((w0 & 0xFFBFu) == 0xEC9Fu && (w1 & 0x0E00u) == 0x0A00u &&
-            (w1 & 0x0101u) != 0x0101u) ||
-           ((w0 & 0xFFEEu) == 0xEEEEu && (w1 & 0x0F10u) == 0x0A10u) ||
-           ((w0 & 0xFE40u) == 0xEC40u && (w0 & 0x0120u) != 0u &&
-            (w1 & 0xDF80u) == 0xCF80u);
+    if ((w0 & 0xFFA0u) == 0xEC20u && (w1 & 0x0F00u) == 0x0A00u) {
+        return IS_VLSTM; /* and VLLDM */
+    }
+    if ((w0 & 0xFFBFu) == 0xEC9Fu && (w1 & 0x0E00u) == 0x0A00u &&
+        (w1 & 0x0101u) != 0x0101u) {
+        return IS_VSCCLRM;
+    }
+    if ((w0 & 0xFFEEu) == 0xEEEEu && (w1 & 0x0F10u) == 0x0A10u) {
+        return IS_FPCXT_MOVE;
+    }
+    if ((w0 & 0xFE40u) == 0xEC40u && (w0 & 0x0120u) != 0u &&
+        (w1 & 0xDF80u) == 0xCF80u) {
+        return IS_FPCXT_MEM;
+    }
+    return NOT_SECURE_ONLY;
 }
+
+#if ARMV8M_TZ_ANY
+/*
+ * VSCCLRM: VPR, and the registers of the list there are, zero -- if the
+ * Secure state has a context, or software looks after them all. The rest of
+ * the time what they hold is not Secure, and there is nothing to do.
+ */
+static X vscclrm(armv7m_cpu_t *c, uint32_t w0, uint32_t w1)
+{
+    const bool dbl = bit(w1, 8) != 0u;
+    const uint32_t vd = (w1 >> 12) & 15u;
+    const uint32_t first =
+        dbl ? 2u * ((bit(w0, 6) << 4) | vd) : (vd << 1) | bit(w0, 6);
+    const uint32_t n = w1 & 0xFFu;
+    X x;
+
+    if ((c->fpccr & FPCCR_ASPEN) != 0u &&
+        (c->control & ARMV8M_CONTROL_SFPA) == 0u) {
+        return OK;
+    }
+    x = tz_fp_check(c);
+    if (x != OK) {
+        return x;
+    }
+    for (uint32_t i = first; i < first + n && i < 32u; i++) {
+        c->s[i] = 0u;
+    }
+    c->vpr = 0u;
+    return OK;
+}
+
+/*
+ * FPCXT_S and FPCXT_NS: FPSCR and SFPA in one word, for a gate to put aside
+ * and take back. **Reading the first ends the Secure context**, and leaves
+ * FPSCR as the Non-secure state's default; reading the second does that much
+ * only where the context is not Secure. Where the Non-secure state has no
+ * context at all, FPCXT_NS is its FPDSCR to a read and nothing to a write,
+ * and the unit is not asked for: `live` says which.
+ */
+static X fpcxt_begin(armv7m_cpu_t *c, uint32_t r, bool *live)
+{
+    X x;
+
+    *live = r == SR_FPCXT_S || (c->control & ARMV7M_CONTROL_FPCA) != 0u ||
+            (c->o.fpccr & FPCCR_ASPEN) == 0u;
+    if (!*live) {
+        return OK;
+    }
+    x = tz_cp_check(c);
+    if (x != OK) {
+        return x;
+    }
+    return r == SR_FPCXT_S ? tz_fp_context(c) : tz_fp_preserve(c);
+}
+
+static uint32_t fpcxt_read(const armv7m_cpu_t *c, bool live)
+{
+    return live ? (c->fpscr & 0x0FFFFFFFu) |
+                      ((c->control & ARMV8M_CONTROL_SFPA) ? 1u << 31 : 0u)
+                : c->o.fpdscr & 0x0FFFFFFFu;
+}
+
+/* Once it has been put somewhere. */
+static void fpcxt_was_read(armv7m_cpu_t *c, uint32_t r, bool live)
+{
+    if (r == SR_FPCXT_S) {
+        c->fpscr = c->o.fpdscr;
+        c->control &= ~ARMV8M_CONTROL_SFPA;
+    } else if (live && (c->control & ARMV8M_CONTROL_SFPA) == 0u) {
+        c->fpscr = c->o.fpdscr;
+    }
+}
+
+static void fpcxt_write(armv7m_cpu_t *c, uint32_t v)
+{
+    c->control = (c->control & ~ARMV8M_CONTROL_SFPA) |
+                 ((v >> 31) != 0u ? ARMV8M_CONTROL_SFPA : 0u);
+    c->fpscr = v & 0x0FFFFFFFu & ARMV81M_FPSCR_WRITABLE;
+}
+
+/* VMRS and VMSR of them. */
+static X fpcxt_move(armv7m_cpu_t *c, uint32_t w0, uint32_t w1)
+{
+    const uint32_t r = w0 & 15u;
+    const uint32_t rt = (w1 >> 12) & 15u;
+    bool live;
+    X x;
+
+    if (armv7m_sp_or_pc(rt)) {
+        return ARMV7M_X_UNDEF;
+    }
+    x = fpcxt_begin(c, r, &live);
+    if (x != OK) {
+        return x;
+    }
+    if (bit(w0, 4) != 0u) {
+        c->r[rt] = fpcxt_read(c, live);
+        fpcxt_was_read(c, r, live);
+    } else if (live) {
+        fpcxt_write(c, c->r[rt]);
+    }
+    return OK;
+}
+
+/* VLDR and VSTR of them, as sysreg_ldst. */
+static X fpcxt_mem(armv7m_cpu_t *c, uint32_t w0, uint32_t w1)
+{
+    const uint32_t r = 8u | (w1 >> 13);
+    const bool load = bit(w0, 4) != 0u;
+    const uint32_t rn = w0 & 15u;
+    const uint32_t imm = (w1 & 0x7Fu) << 2;
+    const uint32_t moved = bit(w0, 7) ? c->r[rn] + imm : c->r[rn] - imm;
+    bool live;
+    X x;
+
+    if (rn == ARMV7M_PC) {
+        return ARMV7M_X_UNDEF;
+    }
+    x = fpcxt_begin(c, r, &live);
+    if (x != OK) {
+        return x;
+    }
+    if (rn == ARMV7M_SP && bit(w0, 5) && armv8m_sp_refused(c, moved)) {
+        return ARMV7M_X_STKOF;
+    }
+    if (!load || live) {
+        uint32_t v = load ? 0u : fpcxt_read(c, live);
+
+        x = aligned(c, bit(w0, 8) ? moved : c->r[rn], 4u, load, &v);
+        if (x != OK) {
+            return x;
+        }
+        if (load) {
+            fpcxt_write(c, v);
+        } else {
+            fpcxt_was_read(c, r, live);
+        }
+    }
+    if (bit(w0, 5)) {
+        c->r[rn] = moved;
+    }
+    return OK;
+}
+
+static EMU_NOINLINE X secure_exec(armv7m_cpu_t *c, int which, uint32_t w0,
+                                  uint32_t w1)
+{
+    X x = ARMV7M_X_UNDEF;
+
+    switch (which) {
+    case IS_VLSTM:
+        (void)tz_vlldm_vlstm(c, (uint16_t)w0, (uint16_t)w1, &x);
+        return x;
+    case IS_VSCCLRM:
+        return vscclrm(c, w0, w1);
+    case IS_FPCXT_MOVE:
+        return fpcxt_move(c, w0, w1);
+    default:
+        return fpcxt_mem(c, w0, w1);
+    }
+}
+#endif
 
 static X coprocessor(armv7m_cpu_t *c, uint32_t w0, uint32_t w1, uint32_t pc)
 {
@@ -923,8 +1128,19 @@ static X coprocessor(armv7m_cpu_t *c, uint32_t w0, uint32_t w1, uint32_t pc)
         cp >= 14u) {
         cp = 10u;
     }
+#if ARMV8M_TZ_ANY
+    if (armv7m_is_tz(c) && c->secure) {
+        const int which = secure_only(w0, w1);
+
+        if (which != NOT_SECURE_ONLY) {
+            return secure_exec(c, which, w0, w1);
+        }
+    }
+#endif
     if (cp != 10u || !armv7m_fpu_enabled(c)) {
-        return secure_only(w0, w1) ? ARMV7M_X_UNDEF : ARMV7M_X_NOCP;
+        return secure_only(w0, w1) != NOT_SECURE_ONLY ? ARMV7M_X_UNDEF
+               : cp != 10u                            ? ARMV7M_X_NOCP
+                                                      : unit_off(c);
     }
 
     d = armv81m_mve_decode(w);
@@ -1006,7 +1222,7 @@ armv7m_exc_t armv81m_exec(armv7m_cpu_t *c, uint16_t w0, uint16_t w1,
             X x;
 
             if (!armv7m_fpu_enabled(c)) {
-                return ARMV7M_X_NOCP;
+                return unit_off(c);
             }
             d = armv81m_mve_decode(w);
             x = d.refused ? ARMV7M_X_UNDEF : fp_context(c);

@@ -2,17 +2,24 @@
 /*
  * n6_con.c - USART1 on the Nucleo-N657X0-Q, polled: PE5 and PE6, the
  * ST-LINK's virtual COM port. Its clock and its pins are the Secure half's
- * to set (n6_start.S); the UART itself is Non-secure out of reset.
+ * to set (n6_part.inc); the UART itself is Non-secure out of reset, which
+ * both states may use, each by the address that is its own: TZ_RAM is the
+ * Security Extension's suite, which prints from the Secure one.
  */
 
 #include "diff.h"
 
 #define REG(a) (*(volatile uint32_t *)(a))
 
-#define USART1_CR1 REG(0x42001000u)
-#define USART1_BRR REG(0x4200100Cu)
-#define USART1_ISR REG(0x4200101Cu)
-#define USART1_TDR REG(0x42001028u)
+#ifdef TZ_RAM
+#define USART1 0x52001000u
+#else
+#define USART1 0x42001000u
+#endif
+#define USART1_CR1 REG(USART1 + 0x00u)
+#define USART1_BRR REG(USART1 + 0x0Cu)
+#define USART1_ISR REG(USART1 + 0x1Cu)
+#define USART1_TDR REG(USART1 + 0x28u)
 
 __attribute__((section(".con_bss"))) volatile uint32_t diff_strayed; /* n6_start.S's SecureFault_Handler */
 

@@ -50,6 +50,7 @@
 #define CCR_USERSETMPEND (1u << 1)
 
 #define LEN(a) ((uint32_t)(sizeof(a) / sizeof((a)[0])))
+#define NIRQ(c) (armv7m_is_v81(c) ? ARMV81M_NIRQ_IMPL : ARMV8M_NIRQ_IMPL)
 
 /* Who is looking: the state whose bank is in use, and whether through the
  * alias, which only the Secure state has. */
@@ -173,10 +174,10 @@ static void shcsr_write(const view_t *w, uint32_t v)
 static uint32_t irq_mask(const armv7m_cpu_t *c, uint32_t bank)
 {
     const uint32_t first = 32u * bank;
-    const uint32_t impl = first >= ARMV8M_NIRQ_IMPL ? 0u
-                          : ARMV8M_NIRQ_IMPL - first >= 32u
-                              ? 0xFFFFFFFFu
-                              : (1u << (ARMV8M_NIRQ_IMPL - first)) - 1u;
+    const uint32_t impl =
+        first >= NIRQ(c)          ? 0u
+        : NIRQ(c) - first >= 32u ? 0xFFFFFFFFu
+                                 : (1u << (NIRQ(c) - first)) - 1u;
 
     if (impl == 0u) {
         return 0u;
@@ -191,7 +192,7 @@ static uint8_t *prio_at(armv7m_cpu_t *c, uint32_t off, bool *hidden)
     uint32_t exc;
 
     *hidden = false;
-    if (off >= NVIC_IPR && off < NVIC_IPR + ARMV8M_NIRQ_IMPL) {
+    if (off >= NVIC_IPR && off < NVIC_IPR + NIRQ(c)) {
         const uint32_t irq = off - NVIC_IPR;
 
         *hidden = ((irq_mask(c, irq >> 5) >> (irq & 31u)) & 1u) == 0u;
@@ -410,6 +411,14 @@ static void word_read(const view_t *w, uint32_t r, uint32_t *out)
                        ((c->pending[i] >> 16) | (c->pending[i + 1u] << 16));
             }
             *out = (*out & ~(1u << 22)) | (any != 0u ? 1u << 22 : 0u);
+            if (armv7m_is_v81(c)) { /* VECTPENDING: one it is not shown */
+                bool preempts;
+                const uint32_t e = tz_pending_exc(c, &preempts);
+
+                if (e != 0u && (e & ARMV8M_EXC_NS) == 0u) {
+                    *out = (*out & ~(0x1FFu << 12)) | (1u << 12);
+                }
+            }
         }
         return;
     case SCB_AIRCR:
@@ -494,7 +503,11 @@ static void word_write(const view_t *w, uint32_t r, uint32_t v)
             c->tz_ccr = v & CCR_BFHFNMIGN;
         }
         v &= ~CCR_BFHFNMIGN;
-        break;
+        (void)scs_word_write(c, r, v);
+        if (c->secure && armv7m_is_v81(c)) {
+            c->ccr |= v & CCR_TRD;
+        }
+        return;
     case SCB_SHCSR:
         shcsr_write(w, v);
         return;
@@ -511,7 +524,7 @@ static void word_write(const view_t *w, uint32_t r, uint32_t v)
     case NVIC_STIR: {
         const uint32_t irq = v & 0x1FFu;
 
-        if (irq >= ARMV8M_NIRQ_IMPL ||
+        if (irq >= NIRQ(c) ||
             ((irq_mask(c, irq >> 5) >> (irq & 31u)) & 1u) == 0u) {
             return;
         }
@@ -541,8 +554,9 @@ static emu_fault_t access(const view_t *w, uint32_t off, uint32_t size,
     if (write) {
         c->irq_maybe = true; /* see armv7m_nvic.c */
     }
-    /* STIR: any part of it (tz.c `tz-user-narrow`). */
-    if (!c->access_priv && !(write && (off & ~3u) == NVIC_STIR &&
+    /* STIR: any part of it (tz.c `tz-user-narrow`), but the M55's first. */
+    if (!c->access_priv &&
+        !(write && (armv7m_is_v81(c) ? off : off & ~3u) == NVIC_STIR &&
                              (c->ccr & CCR_USERSETMPEND) != 0u)) {
         return fault;
     }

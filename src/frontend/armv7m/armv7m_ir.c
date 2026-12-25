@@ -88,10 +88,10 @@
 #include "armv7m/armv7m_memmap.h"
 
 #include "armv7m_irb.h"
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
 #include "armv8m_tz.h"
 #endif
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
 #include "armv81m.h"
 #endif
 
@@ -191,7 +191,7 @@ static uint32_t a7_ir_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
     uint32_t v = 0u;
     X x;
 
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     if (EMU_UNLIKELY((spec & A7_MEM_STEP) != 0u)) {
         return finish_imprecise(c, NULL);
     }
@@ -361,7 +361,7 @@ static uint32_t a7_ir_step(emu_cpu_t *cpu, uint32_t insn, uint32_t pc)
     return ok ? 0u : 1u;
 }
 
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
 /*
  * The same for what only ARMv8.1-M has, where one instruction in three
  * may branch or change what a block is for -- a loop's start and end, a
@@ -434,7 +434,7 @@ static uint32_t a7_vreg_offset(uint32_t n)
 
 static const void *const a7_ir_helpers[] = {
     (const void *)a7_ir_step,
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
     (const void *)a7_ir_step81,
     (const void *)a7_ir_vmem,
     (const void *)a7_ir_mve,
@@ -451,7 +451,7 @@ static uint32_t a7_reg_offset(uint32_t n)
         return (uint32_t)offsetof(armv7m_cpu_t, xpsr);
     case R_FLAGS:
         return (uint32_t)offsetof(armv7m_cpu_t, jit_nzcv);
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
     case R_VPR:
         return (uint32_t)offsetof(armv7m_cpu_t, vpr);
     case R_FPSCR:
@@ -487,7 +487,7 @@ const emu_ir_target_t armv7m_ir_target = {
     .count_horizon = a7_count_horizon, /* and when it fires next */
     .reg_is_zero = a7_reg_zero,
     .pc_offset = (uint32_t)offsetof(armv7m_cpu_t, r) + R_PC * 4u,
-#if EMU_GUEST_ARCH_ARMV81M && EMU_IR_VECTOR
+#if ARMV81M_ANY && EMU_IR_VECTOR
     .vreg_offset = a7_vreg_offset,
     /* Nothing emitted here saturates: FPSCR.QC is the interpreter's. */
     .vsat_offset = (uint32_t)offsetof(armv7m_cpu_t, vtmp),
@@ -528,7 +528,7 @@ const emu_ir_target_t armv7m_ir_target = {
  * writable memory, a store has to go the long way round so that
  * armv7m_wrote can see it.
  */
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
 /*
  * What of a window the state may touch: all of it to the Secure one; to the
  * other the part around `at` that is Non-secure, or none.
@@ -584,7 +584,7 @@ static bool a7_fast_mem(armv7m_cpu_t *c, emu_ir_fastmem_t *out)
     out->size = r->size;
     out->host = r->host;
     out->store_guard_offset = (uint32_t)offsetof(armv7m_cpu_t, smc_watch);
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     return a7_window(c, c->r[13] - 4u, &out->base, &out->size, &out->host);
 #else
     return true;
@@ -925,7 +925,7 @@ static void exit_cond(T *t, uint32_t cond, uint32_t target)
  */
 static void guard_fnc_return(T *t, uint16_t v)
 {
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     B *const b = t->b;
 
     if (armv7m_is_tz(t->c)) {
@@ -1497,7 +1497,7 @@ static bool literal_const(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
         addr + size > r->base + r->size || (addr & (size - 1u)) != 0u) {
         return false;
     }
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     if (!a7_window_whole(c, addr, size)) {
         return false; /* the Secure state's, and a fault each time */
     }
@@ -2244,7 +2244,7 @@ static uint32_t lower_it(T *t, const I *it, uint32_t room, uint32_t *next_pc,
         if (!fetch(t->c, cur, &w0, &w1, &len)) {
             goto give_back;
         }
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
         if (len == 4u && armv7m_is_v81(t->c) && armv81m_claims(w0, w1)) {
             goto give_back;
         }
@@ -2341,7 +2341,7 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
                  emu_ir_rom_window(c->bus, ARMV7M_GUEST_FLASH_BASE, &b->rom);
     b->has_pt = b->has_fast && c->pt_armed &&
                 emu_ir_pt_window(c->bus, &b->pt);
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     b->has_rom = b->has_rom && a7_window_whole(c, b->rom.base, b->rom.size);
     b->has_pt = b->has_pt && a7_window_whole(c, b->pt.base, b->pt.size);
 #endif
@@ -2389,7 +2389,7 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
         t.cmask = NOT;
         t.tail = &tail;
 
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
         if (len == 4u && armv7m_is_v81(c) && armv81m_claims(w0, w1)) {
             const uint32_t mark = b->count;
             const uint32_t mark_temp = b->next_temp;
@@ -2457,7 +2457,7 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
             }
         }
 
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
 lowered:
 #endif
         cur += len;
@@ -2570,7 +2570,7 @@ static uint32_t a7_count_horizon(emu_cpu_t *cpu)
     const uint32_t n =
         systick_fires(c->systick_ctrl, c->systick_value, c->systick_reload);
 
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) { /* and the other state's, which counts as well */
         const uint32_t o = systick_fires(c->o.systick_ctrl, c->o.systick_value,
                                          c->o.systick_reload);
@@ -2586,7 +2586,7 @@ static void a7_count(emu_cpu_t *cpu, uint32_t n)
     armv7m_cpu_t *const c = (armv7m_cpu_t *)cpu;
 
     c->retired += n;
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c) && (c->o.systick_ctrl & 1u) != 0u) {
         if ((c->o.systick_value & ARMV7M_SYSTICK_COUNT) <= n) {
             for (uint32_t i = 0u; i < n; i++) {

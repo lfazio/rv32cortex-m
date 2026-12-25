@@ -128,6 +128,18 @@ static void armv8m_tz_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
 }
 #endif
 
+#if EMU_GUEST_ARCH_ARMV81M_TZ
+static void armv81m_tz_ops_init(emu_cpu_t *cpu, emu_bus_t *bus,
+                                uint32_t coreid)
+{
+    armv7m_ops_init(cpu, bus, coreid);
+    cpu_of(cpu)->v8 = true;
+    cpu_of(cpu)->v81 = true;
+    cpu_of(cpu)->tz = true;
+    armv7m_reset_state(cpu_of(cpu));
+}
+#endif
+
 static void armv7m_ops_reset(emu_cpu_t *cpu, uint32_t reset_pc)
 {
     armv7m_cpu_t *const c = cpu_of(cpu);
@@ -306,7 +318,7 @@ static bool armv7m_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
                                     unsigned index)
 {
     (void)index;
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     if (armv7m_is_tz(cpu_of(cpu))) { /* the state's own, and the other's */
         return emu_bus_add_mmio(bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,
                                 &armv8m_tz_scs_ops, cpu_of(cpu)) &&
@@ -501,7 +513,7 @@ static void armv7m_dump(const emu_cpu_t *cpu, emu_print_fn out, void *ctx)
     out(ctx, hex8(b, c->fpccr));
     out(ctx, "  fpcar ");
     out(ctx, hex8(b, c->fpcar));
-#if EMU_GUEST_ARCH_ARMV8M_TZ
+#if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) {
         /* What is above is the state in use's; the same of the other's. */
         out(ctx, c->secure ? "\n  Secure state;  sfsr "
@@ -572,7 +584,7 @@ static void put_dec(emu_print_fn out, void *ctx, uint64_t v)
 static void put_top(emu_print_fn out, void *ctx, const char *title,
                     const uint32_t *by_op)
 {
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
     static const uint32_t nops = 512u;
 #else
     static const uint32_t nops = (uint32_t)ARMV7M_OP_COUNT;
@@ -595,7 +607,7 @@ static void put_top(emu_print_fn out, void *ctx, const char *title,
         }
         used[at] = true;
         out(ctx, " ");
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
         out(ctx, at >= (uint32_t)ARMV7M_OP_COUNT ? armv81m_ir_stat_name(at)
                                                  : armv7m_op_name(at));
 #else
@@ -713,4 +725,16 @@ static const emu_guest_map_t k_armv81m_map = {
 const emu_cpu_ops_t armv81m_frontend =
     ARMVXM_FRONTEND("armv81m", "ARM Cortex-M55 (ARMv8.1-M, MVE)",
                     &k_armv81m_map, armv81m_ops_init, armv81m_disasm);
+#endif
+
+#if EMU_GUEST_ARCH_ARMV81M_TZ
+/* And that core with its Security Extension, as the M33 with its own. */
+static const emu_guest_map_t k_armv81m_tz_map = {
+    .rom_base = ARMV7M_GUEST_FLASH_BASE,
+    .ram_base = ARMV7M_GUEST_RAM_BASE,
+};
+
+const emu_cpu_ops_t armv81m_tz_frontend =
+    ARMVXM_FRONTEND("armv81m-tz", "ARM Cortex-M55 with TrustZone",
+                    &k_armv81m_tz_map, armv81m_tz_ops_init, armv81m_disasm);
 #endif

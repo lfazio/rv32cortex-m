@@ -190,6 +190,9 @@ void emu_args_usage(void)
                        (unsigned)EMU_GUEST_RAM_BASE);
     emu_console_printf("  --ram BYTES          guest RAM size (default %u)\n",
                        (unsigned)DEFAULT_RAM_SIZE);
+    emu_console_printf("  --ram-base ADDR      where it is, for a guest linked "
+                       "elsewhere than the\n"
+                       "                       frontend has it\n");
     emu_console_printf("  --fb WxH             framebuffer mode at reset "
                        "(default %ux%u); one of\n",
                        (unsigned)DEFAULT_FB_WIDTH,
@@ -370,6 +373,14 @@ bool emu_args_parse(int argc, char **argv, emu_args_t *opt, int *status)
                         opt->p9_tag = "host";
                         opt->p9_root = argv[i];
                     }
+                }
+                continue;
+            }
+            if (strcmp(a, "--ram-base") == 0) {
+                if (!parse_u32(argv[++i], &opt->ram_base)) {
+                    emu_args_usage();
+                    *status = 2;
+                    return false;
                 }
                 continue;
             }

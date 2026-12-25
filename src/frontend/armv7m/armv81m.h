@@ -79,11 +79,17 @@ typedef struct {
 enum { ECI_NONE = 0, ECI_A0 = 1, ECI_A0A1 = 2, ECI_A0A1A2 = 4, ECI_A0A1A2B0 = 5 };
 
 /* LTPSIZE(): 4, which is no tail predication, unless the current context
- * has floating-point state. */
+ * has floating-point state -- the Secure one's its own. */
 static inline uint32_t armv81m_ltpsize(const armv7m_cpu_t *c)
 {
-    return (c->control & ARMV7M_CONTROL_FPCA) != 0u ? (c->fpscr >> 16) & 7u
-                                                    : 4u;
+    uint32_t mine = ARMV7M_CONTROL_FPCA;
+
+#if ARMV8M_TZ_ANY
+    if (armv7m_is_tz(c) && c->secure) {
+        mine |= ARMV8M_CONTROL_SFPA;
+    }
+#endif
+    return (c->control & mine) == mine ? (c->fpscr >> 16) & 7u : 4u;
 }
 
 /* Whether a 32-bit encoding is one armv81m_exec decides about. */

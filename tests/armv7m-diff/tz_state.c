@@ -225,6 +225,7 @@ static void t_registers(void)
     call_ns((uint32_t)ns_regs, 0u);
     emit("tz-ns-sees");
     AIRCR = KEY | BFHFNMINS | PRIS;
+    LATE();
     NVIC_ISER = 0xFFu;
     NVIC_IPR = 0x80706050u;
     SHPR3 = 0x12345678u;
@@ -236,12 +237,12 @@ static void t_registers(void)
 static void t_specials(void)
 {
     clean();
-    MSR(psplim, 0x20004000u);
-    MSR(msplim_ns, 0x20010101u);
+    MSR(psplim, AT(0x04000u));
+    MSR(msplim_ns, AT(0x10101u));
     MSR(psplim_ns, 0xFFFFFFFFu);
     logv(MRS(msplim_ns));
     logv(MRS(psplim_ns));
-    MSR(psplim_ns, 0x20010208u);
+    MSR(psplim_ns, AT(0x10208u));
     MSR(basepri, 0xFFu);
     MSR(basepri_ns, 0x5Fu);
     MSR(primask_ns, 1u);
@@ -255,7 +256,7 @@ static void t_specials(void)
     logv(MRS(msp_ns));
     MSR(psp_ns, 0xFFFFFFFFu);
     logv(MRS(psp_ns));
-    MSR(sp_ns, 0x20010443u); /* CONTROL_NS says which: PSP_NS */
+    MSR(sp_ns, AT(0x10443u)); /* CONTROL_NS says which: PSP_NS */
     logv(MRS(msp_ns));
     logv(MRS(psp_ns));
     logv(MRS(sp_ns));
@@ -280,9 +281,9 @@ static void t_specials(void)
 static void t_tt(void)
 {
     static const uint32_t at[] = {
-        0x20000000u, 0x20004000u, 0x2000C000u, 0x2000C3FFu, 0x2000C400u,
-        0x20010000u, 0x20010100u, 0x20017FFFu, 0x20018000u, 0x2001A000u,
-        0x20082000u, 0xE000E000u, 0xE002E000u, 0xE0000000u, 0xE0020000u,
+        AT(0x00000u), AT(0x04000u), AT(0x0C000u), AT(0x0C3FFu), AT(0x0C400u),
+        AT(0x10000u), AT(0x10100u), AT(0x17FFFu), AT(0x18000u), AT(0x1A000u),
+        HOLE, 0xE000E000u, 0xE002E000u, 0xE0000000u, 0xE0020000u,
         0xF0000000u, 0xFFFFFFFFu,
     };
 
@@ -292,18 +293,18 @@ static void t_tt(void)
         mpu_clear(MPU_NS);
         if (round != 0u) {
             /* Regions whose permissions differ, over parts of each. */
-            region(MPU_S, 1u, 0x20004000u, 0x2000401Fu, 6u);
-            region(MPU_S, 2u, 0x2000C000u, 0x2000C01Fu, 2u);
-            region(MPU_S, 3u, 0x20010000u, 0x200100FFu, 0u);
-            region(MPU_NS, 4u, 0x20010000u, 0x200100FFu, 6u);
-            region(MPU_NS, 5u, 0x20010100u, 0x2001011Fu, 2u);
-            region(MPU_NS, 6u, 0x20004000u, 0x200040FFu, 2u);
-            region(MPU_NS, 7u, 0x20017FE0u, 0x20018FFFu, 4u);
+            region(MPU_S, 1u, AT(0x04000u), AT(0x0401Fu), 6u);
+            region(MPU_S, 2u, AT(0x0C000u), AT(0x0C01Fu), 2u);
+            region(MPU_S, 3u, AT(0x10000u), AT(0x100FFu), 0u);
+            region(MPU_NS, 4u, AT(0x10000u), AT(0x100FFu), 6u);
+            region(MPU_NS, 5u, AT(0x10100u), AT(0x1011Fu), 2u);
+            region(MPU_NS, 6u, AT(0x04000u), AT(0x040FFu), 2u);
+            region(MPU_NS, 7u, AT(0x17FE0u), AT(0x18FFFu), 4u);
             MPU_CTRL = 5u;
             NSV(MPU_CTRL) = (round == 2u) ? 1u : 5u;
         }
         if (round == 3u) { /* unprivileged, so its code needs a region */
-            region(MPU_NS, 3u, 0x20010200u, 0x20017FDFu, 2u);
+            region(MPU_NS, 3u, AT(0x10200u), AT(0x17FDFu), 2u);
             MSR(control_ns, 1u);
         }
         barrier();
@@ -324,19 +325,19 @@ static void t_tt(void)
     mpu_clear(MPU_NS);
     /* Two regions of the SAU over one address. */
     SAU_RNR = 6u;
-    SAU_RBAR = 0x2001A000u;
-    SAU_RLAR = 0x2001A001u;
+    SAU_RBAR = AT(0x1A000u);
+    SAU_RLAR = AT(0x1A001u);
     SAU_RNR = 7u;
-    SAU_RBAR = 0x2001A000u;
-    SAU_RLAR = 0x2001A003u;
+    SAU_RBAR = AT(0x1A000u);
+    SAU_RLAR = AT(0x1A003u);
     barrier();
-    tt(0x2001A000u);
-    tt(0x2001A01Fu);
-    tt(0x2001A020u);
+    tt(AT(0x1A000u));
+    tt(AT(0x1A01Fu));
+    tt(AT(0x1A020u));
     SAU_RNR = 6u;
     SAU_RLAR = 0u;
     barrier();
-    tt(0x2001A000u);
+    tt(AT(0x1A000u));
     SAU_RNR = 7u;
     SAU_RLAR = 0u;
     barrier();
@@ -386,12 +387,12 @@ static void t_code(void)
         uint32_t hw;
     } k[] = {
         /* The last halfword of the Non-secure state's, and the next word. */
-        {"tz-edge-ns", 8u, 0x20017FFEu, 0xF04Fu},
-        {"tz-edge-nsc", 8u, 0x2000C3FEu, 0xE97Fu},
-        {"tz-edge-nsc-in", 8u, 0x2000C3FCu, 0xE97FE97Fu},
-        {"tz-edge-nsc-half", 8u, 0x2000C3F8u, 0xE97F0000u},
-        {"tz-edge-s-ns", 2u, 0x2000FFFEu, 0xF04Fu},
-        {"tz-edge-s-nsc", 2u, 0x2000BFFEu, 0xF04Fu},
+        {"tz-edge-ns", 8u, AT(0x17FFEu), 0xF04Fu},
+        {"tz-edge-nsc", 8u, AT(0x0C3FEu), 0xE97Fu},
+        {"tz-edge-nsc-in", 8u, AT(0x0C3FCu), 0xE97FE97Fu},
+        {"tz-edge-nsc-half", 8u, AT(0x0C3F8u), 0xE97F0000u},
+        {"tz-edge-s-ns", 2u, AT(0x0FFFEu), 0xF04Fu},
+        {"tz-edge-s-nsc", 2u, AT(0x0BFFEu), 0xF04Fu},
     };
 
     for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
@@ -435,7 +436,7 @@ static void t_code(void)
             clean_all();
             faults(i % 3u);
             if (i >= 3u) {
-                region(MPU_S, 2u, 0x2000C000u, 0x2000C3FFu, 1u); /* XN */
+                region(MPU_S, 2u, AT(0x0C000u), AT(0x0C3FFu), 1u); /* XN */
                 MPU_CTRL = 5u;
                 ns_in[3] = (uint32_t)gate_echo;
                 CODE(bg, BLX_R3);
@@ -456,7 +457,7 @@ static void t_code(void)
      * ask about? The region is for privileged code alone. */
     for (uint32_t i = 0u; i < 2u; i++) {
         clean_all();
-        region(MPU_S, 2u, 0x2000C000u, 0x2000C3FFu, i ? 2u : 0u);
+        region(MPU_S, 2u, AT(0x0C000u), AT(0x0C3FFu), i ? 2u : 0u);
         MPU_CTRL = 5u;
         barrier();
         MSR(control_ns, 1u);
@@ -485,6 +486,12 @@ static void user(const char *name, uint32_t op, uint32_t mask)
         const uint16_t hw[] = {0xF38Cu,        0x8814u, 0xF3BFu, 0x8F6Fu,
                                (uint16_t)(op >> 16), (uint16_t)op, 0xDF00u,
                                0xBF00u};
+#ifdef TZ_V81M
+        /* What TT says goes on a stack too, and the N6's IDAU is in it:
+         * ubfx r2, r2, #0, #23. */
+        const uint16_t masked[] = {hw[0],   hw[1],   hw[2],   hw[3],   hw[4],
+                                   hw[5],   0xF3C2u, 0x0216u, 0xDF00u, 0xBF00u};
+#endif
 
         MSR(primask, 1u);
         MSR(control_ns, 0u);
@@ -496,6 +503,11 @@ static void user(const char *name, uint32_t op, uint32_t mask)
         step(ALWAYS, ACT_NEXT, 0u, 0u);
         step(ALWAYS, ACT_PRIV, 0u, 0u);
         code(bg, hw, 8u);
+#ifdef TZ_V81M
+        if (mask == TT_MASK) {
+            code(bg, masked, 10u);
+        }
+#endif
         MSR(primask, 0u);
         run(bg);
         logv((bg < NS_MSP ? s_out[2] : ns_out[2]) & mask);
@@ -553,8 +565,8 @@ static void t_user(void)
         clean();
         MSR(basepri_ns, 0x40u);
         MSR(primask_ns, 0u);
-        MSR(msplim_ns, 0x20010000u);
-        MSR(psplim_ns, 0x20010008u);
+        MSR(msplim_ns, AT(0x10000u));
+        MSR(psplim_ns, AT(0x10008u));
         user("tz-user-mrs", 0xF3EF8200u | r, 0xFFFFFFFFu);
         user("tz-user-mrs-ns", 0xF3EF8280u | r, 0xFFFFFFFFu);
     }
@@ -563,7 +575,7 @@ static void t_user(void)
             continue; /* the stacks these run on */
         }
         clean();
-        s_in[3] = ns_in[3] = 0x20010000u;
+        s_in[3] = ns_in[3] = AT(0x10000u);
         user("tz-user-msr", 0xF3838800u | r, 0u);
         logv(MRS(primask));
         logv(MRS(basepri));
@@ -582,23 +594,23 @@ static void t_user(void)
     }
     /* TT, each of the four of it, where the two MPUs differ. */
     for (uint32_t round = 0u; round < 3u; round++) {
-        static const uint32_t at[] = {0x2000E000u, 0x2000E020u, 0x2000E040u,
-                                      0x20014800u, 0x20014820u, 0x20014840u,
-                                      0x20014860u, 0xE000ED00u, 0xE0001000u};
+        static const uint32_t at[] = {AT(0x0E000u), AT(0x0E020u), AT(0x0E040u),
+                                      AT(0x14800u), AT(0x14820u), AT(0x14840u),
+                                      AT(0x14860u), 0xE000ED00u, 0xE0001000u};
 
         for (uint32_t i = 0u; i < sizeof(at) / sizeof(at[0]); i++) {
             for (uint32_t op = 0u; op < 4u; op++) {
                 clean_all();
-                region(MPU_S, 0u, 0x20000000u, 0x2000BFFFu, 2u);
-                region(MPU_S, 1u, 0x2000E000u, 0x2000E01Fu, 0u);
-                region(MPU_S, 2u, 0x2000E020u, 0x2000E03Fu, 6u);
-                region(MPU_S, 3u, 0x20014800u, 0x2001481Fu, 4u);
-                region(MPU_S, 4u, 0x20010000u, 0x200147FFu, 2u);
-                region(MPU_NS, 0u, 0x20010000u, 0x200147FFu, 2u);
-                region(MPU_NS, 1u, 0x20014800u, 0x2001481Fu, 0u);
-                region(MPU_NS, 2u, 0x20014820u, 0x2001483Fu, 6u);
-                region(MPU_NS, 3u, 0x20014840u, 0x2001485Fu, 4u);
-                region(MPU_NS, 4u, 0x2000E000u, 0x2000E03Fu, 6u);
+                region(MPU_S, 0u, AT(0x00000u), AT(0x0BFFFu), 2u);
+                region(MPU_S, 1u, AT(0x0E000u), AT(0x0E01Fu), 0u);
+                region(MPU_S, 2u, AT(0x0E020u), AT(0x0E03Fu), 6u);
+                region(MPU_S, 3u, AT(0x14800u), AT(0x1481Fu), 4u);
+                region(MPU_S, 4u, AT(0x10000u), AT(0x147FFu), 2u);
+                region(MPU_NS, 0u, AT(0x10000u), AT(0x147FFu), 2u);
+                region(MPU_NS, 1u, AT(0x14800u), AT(0x1481Fu), 0u);
+                region(MPU_NS, 2u, AT(0x14820u), AT(0x1483Fu), 6u);
+                region(MPU_NS, 3u, AT(0x14840u), AT(0x1485Fu), 4u);
+                region(MPU_NS, 4u, AT(0x0E000u), AT(0x0E03Fu), 6u);
                 if (round != 0u) {
                     MPU_CTRL = 5u;
                     NSV(MPU_CTRL) = round == 1u ? 5u : 0u;
@@ -800,6 +812,7 @@ static void t_ranges(void)
             for (uint32_t n = 0u; n < 2u; n++) {
                 clean();
                 AIRCR = KEY | (cfg ? BFHFNMINS : 0u);
+                LATE();
                 SHCSR = 0u;
                 NSV(SHCSR) = 0u;
                 *(n ? &NSV(SHCSR) : &SHCSR) = 1u << bit;
@@ -1008,8 +1021,8 @@ static void t_attribution(void)
         for (uint32_t i = 0u; i < sizeof(at) / sizeof(at[0]); i++) {
             tt(at[i]);
         }
-        tt(0x20010000u);
-        tt(0x20004000u);
+        tt(AT(0x10000u));
+        tt(AT(0x04000u));
         SAU_CTRL = 1u;
         barrier();
         emit("tz-tt-ppb");
@@ -1051,22 +1064,22 @@ static void t_attribution(void)
         clean_all();
         if (r < 1u || r > 3u) {
             SAU_RNR = r;
-            SAU_RBAR = 0x2000E000u;
-            SAU_RLAR = 0x2000E020u | 1u;
+            SAU_RBAR = AT(0x0E000u);
+            SAU_RLAR = AT(0x0E020u) | 1u;
         }
-        region(MPU_S, r, 0x2000E020u, 0x2000E03Fu, 0u);
-        region(MPU_NS, r, 0x2000E040u, 0x2000E05Fu, 2u);
+        region(MPU_S, r, AT(0x0E020u), AT(0x0E03Fu), 0u);
+        region(MPU_NS, r, AT(0x0E040u), AT(0x0E05Fu), 2u);
         MPU_CTRL = 5u;
         NSV(MPU_CTRL) = 1u;
         barrier();
-        tt(0x2000DFFFu);
-        tt(0x2000E000u);
-        tt(0x2000E01Fu);
-        tt(0x2000E020u);
-        tt(0x2000E03Fu);
-        tt(0x2000E040u);
-        tt(0x2000E05Fu);
-        tt(0x2000E060u);
+        tt(AT(0x0DFFFu));
+        tt(AT(0x0E000u));
+        tt(AT(0x0E01Fu));
+        tt(AT(0x0E020u));
+        tt(AT(0x0E03Fu));
+        tt(AT(0x0E040u));
+        tt(AT(0x0E05Fu));
+        tt(AT(0x0E060u));
         if (r < 1u || r > 3u) {
             SAU_RNR = r;
             SAU_RLAR = 0u;

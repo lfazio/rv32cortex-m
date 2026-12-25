@@ -1,36 +1,45 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * tz.ld - the Security Extension's suite, in RAM and the same on both
- * sides: loaded into the RP2350's SRAM by the probe and into the
- * emulator's RAM by its loader. The console, which is what the two do not
- * have in common, comes after everything whose address is ever printed.
+ * sides: loaded into the board's by the probe and into the emulator's by
+ * its loader. The console, which is what the two do not have in common,
+ * comes after everything whose address is ever printed.
+ *
+ * run.py gives TZ_RAM, where that RAM is, and TZ_LOAD, how far from there
+ * the probe is to write it: the STM32N6's has two addresses, and what is in
+ * front of the suite there is apart (n6_tz.S).
  */
 ENTRY(Secure_Start)
 
 MEMORY {
-    SECURE  (rwx) : ORIGIN = 0x20000000, LENGTH = 48K
-    NSC     (rwx) : ORIGIN = 0x2000C000, LENGTH = 1K
-    NONSEC  (rwx) : ORIGIN = 0x20010000, LENGTH = 32K
-    CONSOLE (rwx) : ORIGIN = 0x20018000, LENGTH = 32K
+    SECURE  (rwx) : ORIGIN = TZ_RAM, LENGTH = 48K
+    NSC     (rwx) : ORIGIN = TZ_RAM + 0xC000, LENGTH = 1K
+    NONSEC  (rwx) : ORIGIN = TZ_RAM + 0x10000, LENGTH = 32K
+    CONSOLE (rwx) : ORIGIN = TZ_RAM + 0x18000, LENGTH = 32K
+    PART    (rwx) : ORIGIN = 0x34180400, LENGTH = 16K
 }
 
 __secure_stack = ORIGIN(SECURE) + LENGTH(SECURE);
 
 SECTIONS {
-    .console : { *con.o(.text* .rodata* .data* .bss* .con_bss* COMMON) } > CONSOLE
-    .nonsec  : {
+    .part    : { KEEP(*(.part)) } > PART
+    .console : AT(ADDR(.console) + TZ_LOAD) {
+        *con_c.o(.text* .rodata* .data* .bss* .con_bss* COMMON)
+    } > CONSOLE
+    .nonsec  : AT(ADDR(.nonsec) + TZ_LOAD) {
         KEEP(*(.ns_vectors))
         *(.ns_text)
         ns_code = .; /* C, whose addresses are not logged: tz.h, place() */
-        *tz_ns.o(.text*)
+        *(.ns_code)
+        *tz_ns_c.o(.text*)
         ns_code_end = .;
-        *tz_ns.o(.rodata* .data* .bss* COMMON)
+        *tz_ns_c.o(.rodata* .data* .bss* COMMON)
         . = ALIGN(32);
     } > NONSEC
-    .nsc     : { KEEP(*(.nsc)) } > NSC
-    .secure  : {
+    .nsc     : AT(ADDR(.nsc) + TZ_LOAD) { KEEP(*(.nsc)) } > NSC
+    .secure  : AT(ADDR(.secure) + TZ_LOAD) {
         KEEP(*(.s_vectors))
-        *tz.o(.text*)
+        *tz_S.o(.text*)
         s_code = .;
         *(.scode)
         *(.text*)

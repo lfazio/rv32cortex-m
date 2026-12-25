@@ -168,15 +168,15 @@ static void t_faults(void)
         uint32_t enc;
         uint32_t r3;
     } k[] = {
-        {"tz-f-load-s", BGS_NS, LDR_R2_R3, 0x20004000u},
-        {"tz-f-store-s", BGS_NS, STR_R2_R3, 0x20004000u},
-        {"tz-f-load-nsc", BGS_NS, LDR_R2_R3, 0x2000C000u},
+        {"tz-f-load-s", BGS_NS, LDR_R2_R3, AT(0x04000u)},
+        {"tz-f-store-s", BGS_NS, STR_R2_R3, AT(0x04000u)},
+        {"tz-f-load-nsc", BGS_NS, LDR_R2_R3, AT(0x0C000u)},
         {"tz-f-load-hole", BGS_S | BGS_NS, LDR_R2_R3, HOLE},
         {"tz-f-udf", BGS_S | BGS_NS, 0xDE00u, 0u},
         {"tz-f-svc", BGS_S | BGS_NS, 0xDF00u, 0u},
-        {"tz-f-arm", BGS_S | BGS_NS, BX_R3, 0x20010000u},
-        {"tz-f-to-s", BGS_NS, BX_R3, 0x20004001u},
-        {"tz-f-to-ns", BGS_S, BX_R3, 0x20010001u},
+        {"tz-f-arm", BGS_S | BGS_NS, BX_R3, AT(0x10000u)},
+        {"tz-f-to-s", BGS_NS, BX_R3, AT(0x04001u)},
+        {"tz-f-to-ns", BGS_S, BX_R3, AT(0x10001u)},
         {"tz-f-xn", BGS_S | BGS_NS, BX_R3, 0xE0000001u},
         {"tz-f-ns-view", BGS_NS, LDR_R2_R3, 0xE002ED08u},
     };
@@ -974,17 +974,21 @@ static void t_fp_lazy(void)
 
 static void t_vlstm(void)
 {
-    static const uint16_t k[][8] = {
-        {VMOV_S0, VLSTM_R3},
+#define VLSTM_THEN VLSTM_R3 DSB_AFTER
+#define L(n, stores) ((n) + (stores)*DSB_LEN)
+    static const uint16_t k[][8u + DSB_LEN] = {
+        {VMOV_S0, VLSTM_THEN},
         {VMOV_S0, VLLDM_R3},
-        {VMOV_S0, VLSTM_R3, VLLDM_R3},
-        {VMOV_S0, VLSTM_R3, VLSTM_R3},
-        {VMOV_S0, VLSTM_R3, VMOV_S0},
-        {VMOV_S0, VLSTM_R3, VMOV_S0, VLLDM_R3},
-        {VLSTM_R3},
+        {VMOV_S0, VLSTM_THEN, VLLDM_R3},
+        {VMOV_S0, VLSTM_THEN, VLSTM_R3},
+        {VMOV_S0, VLSTM_THEN, VMOV_S0},
+        {VMOV_S0, VLSTM_THEN, VMOV_S0, VLLDM_R3},
+        {VLSTM_THEN},
         {VLLDM_R3},
     };
-    static const uint8_t len[] = {4u, 4u, 6u, 6u, 6u, 8u, 2u, 2u};
+    static const uint8_t len[] = {L(4u, 1u), 4u, L(6u, 1u), L(6u, 1u),
+                                  L(6u, 1u), L(8u, 1u), L(2u, 1u), 2u};
+#undef L
 
     for (uint32_t bg = S_PSP; bg <= NS_PSP; bg += 2u) {
         for (uint32_t op = 0u; op < sizeof(len); op++) {
@@ -1193,6 +1197,8 @@ static void t_negative(void)
             }
             if ((i & 1u) != 0u) {
                 CODE(bg, STR_R2_R3);
+            } else if (i == 0u) {
+                CODE(bg, LDR_R2_R3 FORGET_R2);
             } else {
                 CODE(bg, LDR_R2_R3);
             }

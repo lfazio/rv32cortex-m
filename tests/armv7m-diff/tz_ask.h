@@ -42,10 +42,13 @@ extern volatile uint32_t s_buf[64];
 /* What a run ends with, on top of which its frames are pushed. */
 #define TOP(stack) ((uint32_t)&(stack)[NSTACK - 8u])
 
-/* Past the end of the RAM of either, in a region that is Non-secure. */
+/* Where nothing answers, in a region that is Non-secure: past the end of the
+ * RP2350's RAM, and between two of the N6's. */
+#ifndef HOLE
 #define HOLE 0x20082000u
+#endif
 
-#define S_MEMORY 0x2000D000u /* nobody's, and not the Non-secure state's */
+#define S_MEMORY AT(0xD000u) /* nobody's, and not the Non-secure state's */
 
 /* ------------------------------------------------------------------ */
 /* A run                                                               */
@@ -81,6 +84,27 @@ extern void go(uint32_t bg, const char *name);
 extern void log_stack(const volatile uint32_t *k);
 extern void fp_now(uint32_t write);
 extern void fp_in_use(uint32_t bg);
+
+/* The M55 is asked with a barrier where the M33 was not and need not be: a
+ * write to AIRCR is late for the store after it, and a store's bus error
+ * for the instructions after that. */
+#ifdef TZ_V81M
+#define LATE_ERRORS 1 /* nothing to step over, and it may be long after */
+#define LATE() barrier()
+#define DSB_AFTER , 0xF3BFu, 0x8F4Fu
+#define DSB_LEN 2u
+#define S_HOLE (HOLE | 0x10000000u) /* 0x3000_0000 is its DTCM's */
+#define FORGET_R2 , 0x2200u /* what nothing drove is what the bus had last */
+#define TICKS(n) ((n) << 4) /* its handlers are slow, in uncached memory */
+#else
+#define LATE_ERRORS 0
+#define LATE() ((void)0)
+#define DSB_AFTER
+#define DSB_LEN 0u
+#define S_HOLE 0x30000000u
+#define FORGET_R2
+#define TICKS(n) (n)
+#endif
 
 #define CODE(bg, ...)                                                          \
     do {                                                                       \

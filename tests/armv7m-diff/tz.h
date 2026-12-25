@@ -5,7 +5,7 @@
  * One program in both states. tz.c is the Secure half, which asks; tz_ns.c
  * the Non-secure one, which is asked; tz.S has the entries, the gates and
  * the ways in and out of a context whose every register is known. The image
- * is the same on the RP2350 and in the emulator but for its console, and
+ * is the same on the board and in the emulator but for its console, and
  * at the same addresses, so what is logged is logged as it is.
  */
 #ifndef ARMV8M_TZ_SUITE_H
@@ -14,6 +14,14 @@
 #include <stdint.h>
 
 #define REG(a) (*(volatile uint32_t *)(a))
+
+/* Where the 128 KB of RAM is that the suite runs in (tz.ld): run.py says,
+ * for the board and for the emulator. */
+#ifndef TZ_RAM
+#define TZ_RAM 0x20000000u
+#endif
+#define AT(off) (TZ_RAM + (off))
+
 #define NS_VIEW 0x20000u /* from a register's address to the other's */
 
 #define ACTLR REG(0xE000E008u)
@@ -259,7 +267,7 @@ static inline uint32_t can_read(uint32_t at)
     uint32_t v;
 
     __asm__ volatile("tt %0, %1" : "=r"(v) : "r"(at));
-    return at >= 0x20000000u && at < 0x20018000u && (v & (1u << 18)) != 0u;
+    return at >= AT(0u) && at < AT(0x18000u) && (v & (1u << 18)) != 0u;
 }
 
 /* How long the instruction at `pc` is. */

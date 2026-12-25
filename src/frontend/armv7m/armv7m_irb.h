@@ -227,7 +227,7 @@ static inline void exit_if(T *t, uint16_t c01, uint32_t target)
                       target, 0u);
 }
 
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
 /*
  * One instruction armv81m_claims, not inside an IT block (armv81m_ir.c).
  * False where the interpreter is to run it, with whatever was emitted for

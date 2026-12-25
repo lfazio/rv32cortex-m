@@ -313,11 +313,18 @@ ns_fp_read:
     str     r1, [r0]
     bx      lr
 
+#ifdef TZ_V81M                          /* a bus error that comes when it does */
+    .section .ns_code, "ax"
+#endif
     .global ns_fp_word
     .thumb_func
 ns_fp_word:
     vmov    s7, r0
+#ifdef TZ_V81M
+    dsb
+#endif
     bx      lr
+    .section .ns_text, "ax"
 
     .global ns_fp_load
     .thumb_func
