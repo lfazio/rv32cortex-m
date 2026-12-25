@@ -1,0 +1,291 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * m68020.h - what a 68020 and a 68030 have that a 68000 has not.
+ *
+ * They are the same m68k_cpu_t, with this beside it: the registers MOVEC
+ * and PMOVE reach, a third stack pointer, the memory management unit, the
+ * coprocessor on the same F-line, and where code was last found. The
+ * instructions are m68020_interp.c's, and the 68000's interpreter and its
+ * translator know nothing of any of it.
+ *
+ * An access that is refused undoes the instruction. The parts stack what
+ * they were in the middle of and go on from there; here RTE runs the
+ * instruction again from its start, which a program can tell only by what a
+ * device saw twice. What a handler can do with the frame -- answer the
+ * access itself and clear DF -- it can do here (m68020_cpu.c).
+ */
+#ifndef M68020_H
+#define M68020_H
+
+#include "emu/emu_cpu.h"
+
+#include "m68k_fpu.h"
+#include "m68k_types.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+struct m68k_cpu;
+struct m68k_insn;
+
+typedef enum {
+    M68K_MODEL_68000 = 0,
+    M68K_MODEL_68020,
+    M68K_MODEL_68EC020, /* 24 address lines, as an Amiga 1200's */
+    M68K_MODEL_68030,
+} m68k_model_t;
+
+/* The status register has two trace bits and the master bit as well. */
+#define M68020_SR_T1 0x8000u
+#define M68020_SR_T0 0x4000u
+#define M68020_SR_M 0x1000u
+#define M68020_SR_SYS (M68020_SR_T1 | M68020_SR_T0 | M68K_SR_S | M68020_SR_M | M68K_SR_I)
+
+/* Vectors a 68000 has not. */
+#define M68K_VEC_COPROCESSOR 13u /* protocol violation */
+#define M68K_VEC_FORMAT_ERROR 14u
+#define M68K_VEC_MMU_CONFIG 56u
+
+/* The stack frames, by the format in the word after the pc. */
+#define M68020_FRAME_FOUR 0u
+#define M68020_FRAME_THROWAWAY 1u
+#define M68020_FRAME_SIX 2u
+#define M68020_FRAME_MID 9u
+#define M68020_FRAME_SHORT_FAULT 10u
+#define M68020_FRAME_LONG_FAULT 11u
+
+/* The special status word of a fault's frame (68030 UM figure 8-9). */
+#define M68020_SSW_FC 0x8000u
+#define M68020_SSW_FB 0x4000u
+#define M68020_SSW_RC 0x2000u
+#define M68020_SSW_RB 0x1000u
+#define M68020_SSW_DF 0x0100u
+#define M68020_SSW_RM 0x0080u
+#define M68020_SSW_READ 0x0040u
+
+/* The 68030's translation control register, and a translation's status. */
+#define M68030_TC_E 0x80000000u
+#define M68030_TC_SRE 0x02000000u
+#define M68030_TC_FCL 0x01000000u
+#define M68030_MMUSR_B 0x8000u
+#define M68030_MMUSR_L 0x4000u
+#define M68030_MMUSR_S 0x2000u
+#define M68030_MMUSR_W 0x0800u
+#define M68030_MMUSR_I 0x0400u
+#define M68030_MMUSR_M 0x0200u
+#define M68030_MMUSR_T 0x0040u
+
+/*
+ * The address translation cache. The part's has 22 entries, any address in
+ * any of them, and which goes when a 23rd comes is its own affair; this one
+ * is indexed by the address, so a program that changes a table and does not
+ * flush can find the old translation where the part had lost it, and the
+ * other way about.
+ */
+#define M68030_ATC_BITS 7u
+#define M68030_ATC_SIZE (1u << M68030_ATC_BITS)
+#define M68030_ATC_NONE 0xFFFFFFFFu
+typedef struct {
+    uint32_t page; /* the logical address less its offset; NONE       */
+    uint32_t phys; /* its frame's                                      */
+    uint8_t fc;
+    bool refused; /* the B bit: no translation, or not for this space  */
+    bool guarded; /* WP                                                */
+    bool modified;
+} m68030_atc_t;
+
+typedef struct {
+    uint64_t crp, srp;
+    uint32_t tc, tt0, tt1;
+    uint16_t mmusr;
+    /* what TC says, worked out as it is written */
+    uint8_t shift; /* of a page: 8 to 15 */
+    uint32_t offset; /* a page's size less one */
+    m68030_atc_t atc[M68030_ATC_SIZE];
+    uint64_t searches; /* counted for the report */
+} m68030_mmu_t;
+
+/* A bus cycle that was not made: what the frame is written from. */
+typedef enum {
+    M68020_FAULT_NONE = 0,
+    M68020_FAULT_DATA,
+    M68020_FAULT_FETCH,
+    M68020_FAULT_ODD, /* a jump to an odd address */
+} m68020_fault_kind_t;
+
+typedef struct {
+    uint8_t kind;
+    uint8_t size;
+    uint8_t fc;
+    bool write;
+    bool locked; /* of a read-modify-write */
+    uint32_t addr;
+    uint32_t value; /* what was to be written */
+    uint32_t nth;   /* which of the instruction's data accesses */
+} m68020_fault_t;
+
+#define M68020_REDO_MAX 4u
+typedef struct {
+    uint8_t n; /* of `was`; `moved` stands without them */
+    uint8_t moved;
+    uint32_t ea;
+    struct {
+        uint32_t nth;
+        uint32_t value;
+    } was[M68020_REDO_MAX];
+} m68020_redo_t;
+
+typedef struct {
+    uint8_t model; /* m68k_model_t */
+    bool mapped; /* the MMU is on: an address is a logical one */
+    /* An access is a move and no more: nothing of the above, and nothing
+     * to do again. The interpreter's, kept by m68020_directly. */
+    bool direct;
+    bool flow; /* the last instruction changed the flow, for T0 */
+    uint32_t addr_mask;
+
+    /*
+     * Where code was last found: the logical addresses from `code_from`
+     * where an instruction of any length is whole in host memory, and where
+     * that is. A span of 0 is none. What says otherwise empties it
+     * (m68020_code_moved).
+     */
+    uint32_t code_from;
+    uint32_t code_span;
+    const uint8_t *code_host;
+    uint32_t bus_epoch;
+
+    /*
+     * The pointer M has put aside: of the interrupt stack's and the master's
+     * the one that is not the supervisor's now. other_sp is what it is on a
+     * 68000, the other mode's.
+     */
+    uint32_t third_sp;
+    uint32_t vbr, cacr, caar;
+    uint8_t sfc, dfc;
+
+    m68020_fault_t fault;
+    /*
+     * What the instruction about to run again need not do: accesses that a
+     * handler made in its place, by their number, with what a read is
+     * given; and of a MOVEM how many registers it had moved, and from where.
+     */
+    m68020_redo_t redo;
+
+    m68030_mmu_t mmu;
+    m68k_fpu_t fpu; /* model NONE: the F-line is refused */
+} m68020_t;
+
+/* ------------------------------------------------------------------ */
+/* The core outside an instruction (m68020_cpu.c)                      */
+/* ------------------------------------------------------------------ */
+
+/* Which part it is; before the first reset. */
+void m68020_set_model(struct m68k_cpu *c, m68k_model_t model, m68k_fpu_model_t fpu);
+/* What a reset does beside the 68000's. */
+void m68020_reset(struct m68k_cpu *c);
+
+/* The stack pointers after a write to the system byte (m68k_set_sys), and
+ * the two that have names of their own. */
+void m68020_sp_follow(struct m68k_cpu *c, uint32_t was, uint32_t now);
+uint32_t m68020_get_msp(const struct m68k_cpu *c);
+uint32_t m68020_get_isp(const struct m68k_cpu *c);
+void m68020_set_msp(struct m68k_cpu *c, uint32_t v);
+void m68020_set_isp(struct m68k_cpu *c, uint32_t v);
+
+/* Whatever says where code is has moved: S, the MMU, the bus. */
+static inline void m68020_code_moved(m68020_t *e)
+{
+    e->code_span = 0u;
+}
+
+static inline void m68020_directly(m68020_t *e)
+{
+    e->direct = !e->mapped && e->redo.n == 0u && e->redo.moved == 0u;
+}
+
+/*
+ * One access of an instruction, in the space `fc`, of 1, 2 or 4 bytes at any
+ * address. False when it was refused, and then `fault` says what. `nth` is
+ * the instruction's count of them.
+ */
+bool m68020_read(struct m68k_cpu *c, uint32_t addr, uint32_t size, uint32_t fc,
+                 bool locked, uint32_t nth, uint32_t *out);
+bool m68020_write(struct m68k_cpu *c, uint32_t addr, uint32_t size, uint32_t fc,
+                  bool locked, uint32_t nth, uint32_t val);
+/* A word of the program; and the window it is in, if it has one. */
+bool m68020_fetch(struct m68k_cpu *c, uint32_t addr, uint16_t *out);
+void m68020_find_code(struct m68k_cpu *c, uint32_t pc);
+
+/*
+ * An exception: `ret_pc` in the frame, and `insn_pc` after it in one of six
+ * words. False when the stack or the vector refused, and `fault` has it.
+ */
+bool m68020_exception(struct m68k_cpu *c, uint32_t vector, uint32_t ret_pc,
+                      uint32_t format, uint32_t insn_pc);
+/* An interrupt acknowledged with `vector`, at the instruction to come. */
+void m68020_interrupt(struct m68k_cpu *c, uint32_t level, uint32_t vector);
+/* The fault that is waiting, of the instruction at `pc`. */
+void m68020_take_fault(struct m68k_cpu *c, uint32_t pc);
+/* RTE, the instruction. False when it was refused: `fault`; or, where that
+ * is NONE, its frame was none and that exception has been taken. */
+bool m68020_rte(struct m68k_cpu *c, uint32_t pc);
+
+/* ------------------------------------------------------------------ */
+/* The 68030's memory management unit (m68030_mmu.c)                   */
+/* ------------------------------------------------------------------ */
+
+void m68030_mmu_reset(struct m68k_cpu *c);
+void m68030_mmu_flush(m68030_mmu_t *m);
+/* The physical address of a logical one; false when there is none, or none
+ * for a write, which each cycle of a locked access counts as. */
+bool m68030_translate(struct m68k_cpu *c, uint32_t addr, uint32_t fc, bool write,
+                      bool locked, uint32_t *phys);
+/* PMOVE, PFLUSH, PLOAD and PTEST, by their extension word. False when it is
+ * none of them. `size` is a register's, for PMOVE; 0 for the others. */
+typedef enum {
+    M68030_MMU_BAD,
+    M68030_MMU_PMOVE,
+    M68030_MMU_PFLUSH,
+    M68030_MMU_PFLUSHA,
+    M68030_MMU_PLOAD,
+    M68030_MMU_PTEST,
+} m68030_mmu_op_t;
+m68030_mmu_op_t m68030_mmu_decode(uint32_t ext, uint32_t *size);
+/* The entry an address would have. */
+static inline m68030_atc_t *m68030_atc_at(m68030_mmu_t *m, uint32_t page, uint32_t fc)
+{
+    const uint32_t n = page >> m->shift;
+
+    return &m->atc[(n ^ (n >> M68030_ATC_BITS) ^ (fc << 4)) & (M68030_ATC_SIZE - 1u)];
+}
+uint64_t m68030_mmu_get(const struct m68k_cpu *c, uint32_t ext);
+/* False for an MMU configuration exception, the register written all the
+ * same. */
+bool m68030_mmu_set(struct m68k_cpu *c, uint32_t ext, uint64_t v);
+void m68030_pflush(struct m68k_cpu *c, uint32_t ext, uint32_t fc, uint32_t addr);
+void m68030_pload(struct m68k_cpu *c, uint32_t ext, uint32_t fc, uint32_t addr);
+/* The address of the last descriptor it read. */
+uint32_t m68030_ptest(struct m68k_cpu *c, uint32_t ext, uint32_t fc, uint32_t addr);
+
+/* ------------------------------------------------------------------ */
+/* Decode and execution                                                */
+/* ------------------------------------------------------------------ */
+
+/* As m68k_decode, for `model`; `words` is what the operation word shows and
+ * no more, since an index's extension words have a length of their own. */
+void m68020_decode(uint16_t raw, m68k_model_t model, struct m68k_insn *d);
+/* The whole instruction's length in words, 1 to 11, from its words. */
+uint32_t m68020_length(const struct m68k_insn *d, const uint16_t *w);
+
+/* The run loops, of a bare board and of a machine with a deadline. */
+emu_run_reason_t m68020_run(struct m68k_cpu *c, uint32_t budget, uint32_t *retired);
+emu_run_reason_t m68020_run_until(struct m68k_cpu *c, uint32_t budget,
+                                  uint32_t *retired);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* M68020_H */

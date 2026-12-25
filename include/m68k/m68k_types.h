@@ -9,6 +9,11 @@
 
 #include "emu/emu_types.h"
 
+/* The parts after the 68000 too (m68020.h). */
+#ifndef M68K_020
+#define M68K_020 0
+#endif
+
 /* ELF e_machine: EM_68K. */
 #define M68K_EM_68K 4u
 

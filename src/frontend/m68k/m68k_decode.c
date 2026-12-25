@@ -12,35 +12,7 @@
  * name and never by falling through.
  */
 
-#include "m68k/m68k_decode.h"
-
-/* The PRM's categories (table 2-4), one bit a mode: 0 to 6 by mode, then
- * mode 7's registers 0 to 4 as 7 to 11. */
-#define EM_DN 0x001u
-#define EM_AN 0x002u
-#define EM_IND 0x004u
-#define EM_POST 0x008u
-#define EM_PRE 0x010u
-#define EM_DISP 0x020u
-#define EM_INDEX 0x040u
-#define EM_ABS 0x180u
-#define EM_PC 0x600u
-#define EM_IMM 0x800u
-
-#define EM_CTRL_ALT (EM_IND | EM_DISP | EM_INDEX | EM_ABS)
-#define EM_CTRL (EM_CTRL_ALT | EM_PC)
-#define EM_MEM_ALT (EM_CTRL_ALT | EM_POST | EM_PRE)
-#define EM_DATA_ALT (EM_MEM_ALT | EM_DN)
-#define EM_DATA (EM_DATA_ALT | EM_PC | EM_IMM)
-#define EM_ALL (EM_DATA | EM_AN)
-
-static bool ea_in(uint32_t ea, uint32_t set)
-{
-    const uint32_t mode = M68K_EA_MODE(ea);
-    const uint32_t bit = (mode < 7u) ? mode : 7u + M68K_EA_REG(ea);
-
-    return bit < 12u && ((set >> bit) & 1u) != 0u;
-}
+#include "m68k_ea.h"
 
 uint32_t m68k_ea_words(uint32_t ea, uint32_t size)
 {
@@ -60,19 +32,6 @@ uint32_t m68k_ea_words(uint32_t ea, uint32_t size)
         return 0u; /* registers, (An) and its two, quick and none */
     }
 }
-
-/* Two operands, and the length that follows from them. */
-static void set(m68k_insn_t *d, m68k_op_t op, uint32_t size, uint32_t src, uint32_t dst)
-{
-    d->op = (uint8_t)op;
-    d->size = (uint8_t)size;
-    d->src = (uint8_t)src;
-    d->dst = (uint8_t)dst;
-    d->words = (uint8_t)(1u + m68k_ea_words(src, size) + m68k_ea_words(dst, size));
-}
-
-/* The usual size field, bits 7:6; 3 is not a size. */
-static const uint8_t k_size[4] = {1u, 2u, 4u, 0u};
 
 /* A byte of an address register does not exist. */
 static uint32_t all_but_an_byte(uint32_t size)
@@ -663,6 +622,7 @@ static uint32_t cycles_of(const m68k_insn_t *d)
     case M68K_OP_LINE_A:
     case M68K_OP_LINE_F:
     case M68K_OP_COUNT:
+        M68K_020_CASES /* m68020_interp.c's */
         break;
     }
     return 0u;
@@ -878,6 +838,38 @@ const char *m68k_op_name(uint32_t op)
         [M68K_OP_EORI_SR] = "eori-sr",
         [M68K_OP_STOP] = "stop",
         [M68K_OP_RESET] = "reset",
+#if M68K_020
+        [M68K_OP_BKPT] = "bkpt",
+        [M68K_OP_RTD] = "rtd",
+        [M68K_OP_EXTB] = "extb",
+        [M68K_OP_MOVE_FROM_CCR] = "move-from-ccr",
+        [M68K_OP_MOVEC_FROM] = "movec-from",
+        [M68K_OP_MOVEC_TO] = "movec-to",
+        [M68K_OP_MOVES] = "moves",
+        [M68K_OP_MUL_L] = "mul-l",
+        [M68K_OP_DIV_L] = "div-l",
+        [M68K_OP_CHK2] = "chk2",
+        [M68K_OP_CAS] = "cas",
+        [M68K_OP_CAS2] = "cas2",
+        [M68K_OP_BFTST] = "bftst",
+        [M68K_OP_BFEXTU] = "bfextu",
+        [M68K_OP_BFCHG] = "bfchg",
+        [M68K_OP_BFEXTS] = "bfexts",
+        [M68K_OP_BFCLR] = "bfclr",
+        [M68K_OP_BFFFO] = "bfffo",
+        [M68K_OP_BFSET] = "bfset",
+        [M68K_OP_BFINS] = "bfins",
+        [M68K_OP_PACK] = "pack",
+        [M68K_OP_UNPK] = "unpk",
+        [M68K_OP_TRAPCC] = "trapcc",
+        [M68K_OP_CP_GEN] = "cp-gen",
+        [M68K_OP_CP_SCC] = "cp-scc",
+        [M68K_OP_CP_DBCC] = "cp-dbcc",
+        [M68K_OP_CP_TRAPCC] = "cp-trapcc",
+        [M68K_OP_CP_BCC] = "cp-bcc",
+        [M68K_OP_CP_SAVE] = "cp-save",
+        [M68K_OP_CP_RESTORE] = "cp-restore",
+#endif
     };
 
     return (op < (uint32_t)M68K_OP_COUNT && k[op] != NULL) ? k[op] : "?";

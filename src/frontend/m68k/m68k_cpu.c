@@ -47,6 +47,11 @@ void m68k_cpu_reset(m68k_cpu_t *c, uint32_t pc)
     c->done.n = 0u;
     c->done.given = 0u;
 #endif
+#if M68K_020
+    if (c->ext.model != (uint8_t)M68K_MODEL_68000) {
+        m68020_reset(c);
+    }
+#endif
 }
 
 static void halt(m68k_cpu_t *c, const char *why)
@@ -91,19 +96,31 @@ static bool any_line(const m68k_cpu_t *c)
     return on;
 }
 
-static void set_sys(m68k_cpu_t *c, uint32_t v)
+void m68k_set_sys(m68k_cpu_t *c, uint32_t v)
 {
     const uint32_t was = c->sr_sys;
 
-    v &= M68K_SR_SYS;
-    if (((was ^ v) & M68K_SR_S) != 0u) {
-        const uint32_t sp = c->r[M68K_SP];
+#if M68K_020
+    if (c->ext.model != (uint8_t)M68K_MODEL_68000) {
+        v &= M68020_SR_SYS;
+        m68020_sp_follow(c, was, v);
+    } else
+#endif
+    {
+        v &= M68K_SR_SYS;
+        if (((was ^ v) & M68K_SR_S) != 0u) {
+            const uint32_t sp = c->r[M68K_SP];
 
-        c->r[M68K_SP] = c->other_sp;
-        c->other_sp = sp;
+            c->r[M68K_SP] = c->other_sp;
+            c->other_sp = sp;
+        }
     }
     c->sr_sys = v;
+#if M68K_020
+    c->attn.why.trace = (uint8_t)((v & (M68020_SR_T1 | M68020_SR_T0)) != 0u);
+#else
     c->attn.why.trace = (uint8_t)((v & M68K_SR_T) != 0u);
+#endif
     if (((was ^ v) & M68K_SR_I) != 0u) {
         if (any_line(c)) {
             c->attn.why.irq = 1u;
@@ -118,7 +135,7 @@ static void set_sys(m68k_cpu_t *c, uint32_t v)
 void m68k_set_sr(m68k_cpu_t *c, uint32_t v)
 {
     m68k_set_ccr(c, v);
-    set_sys(c, v);
+    m68k_set_sys(c, v);
 }
 
 uint32_t m68k_get_usp(const m68k_cpu_t *c)
@@ -380,7 +397,7 @@ void m68k_exception(m68k_cpu_t *c, uint32_t vector, uint32_t ret_pc)
                            (vector >= M68K_VEC_TRAP && vector < M68K_VEC_TRAP + 16u)
                        ? 2u
                        : 1u;
-    set_sys(c, (c->sr_sys | M68K_SR_S) & ~M68K_SR_T);
+    m68k_set_sys(c, (c->sr_sys | M68K_SR_S) & ~M68K_SR_T);
     if (stack_frame(c, ret_pc, sr)) {
         c->r[M68K_SP] -= 6u;
         vector_to(c, vector);
@@ -398,7 +415,7 @@ void m68k_group0(m68k_cpu_t *c, uint32_t vector, uint32_t addr, uint32_t access,
     }
     m68k_spend(c, 50u);
     c->in_group0 = true;
-    set_sys(c, (c->sr_sys | M68K_SR_S) & ~M68K_SR_T);
+    m68k_set_sys(c, (c->sr_sys | M68K_SR_S) & ~M68K_SR_T);
     c->exc_group = 0u;
     /* the word that says what was refused is made in the register that has
      * the instruction, over its low five bits */
@@ -462,11 +479,17 @@ static void take(m68k_cpu_t *c, uint32_t level)
     if (level == 7u) {
         c->nmi = 0u;
     }
+#if M68K_020
+    if (c->ext.model != (uint8_t)M68K_MODEL_68000) {
+        m68020_interrupt(c, level, vector);
+        return;
+    }
+#endif
     m68k_spend(c, 44u);
     c->exc_group = 1u;
     /* The mask goes up before anything is stacked and the frame holds the
      * old one, so this is m68k_exception with one more thing in it. */
-    set_sys(c, M68K_SR_S | (level << M68K_SR_I_SHIFT));
+    m68k_set_sys(c, M68K_SR_S | (level << M68K_SR_I_SHIFT));
     if (stack_frame(c, pc, sr)) {
         c->r[M68K_SP] -= 6u;
         vector_to(c, vector);

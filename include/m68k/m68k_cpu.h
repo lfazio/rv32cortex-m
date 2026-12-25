@@ -16,6 +16,9 @@
 
 #include "m68k_code.h"
 #include "m68k_types.h"
+#if M68K_020
+#include "m68020.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -185,6 +188,11 @@ typedef struct m68k_cpu {
     emu_trace_fn trace;
     void *trace_user;
 #endif
+#if M68K_020
+    /* What a 68020 has more. Last, so that nothing before it moves: the
+     * 68000's code, and what is translated for it, know no place in it. */
+    m68020_t ext;
+#endif
 } m68k_cpu_t;
 
 /* ------------------------------------------------------------------ */
@@ -222,6 +230,8 @@ static inline uint32_t m68k_get_sr(const m68k_cpu_t *c)
 /* All sixteen bits: the stack pointer follows S, and the run loop is told
  * to look at what the mask and T now let through. */
 void m68k_set_sr(m68k_cpu_t *c, uint32_t v);
+/* Its system byte alone. */
+void m68k_set_sys(m68k_cpu_t *c, uint32_t v);
 
 /* The user stack pointer, from either mode. */
 uint32_t m68k_get_usp(const m68k_cpu_t *c);

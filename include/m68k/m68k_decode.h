@@ -110,8 +110,57 @@ typedef enum {
     M68K_OP_EORI_SR,
     M68K_OP_STOP,
     M68K_OP_RESET,
+#if M68K_020
+    /* the 68020's and the 68030's (m68020_decode.c) */
+    M68K_OP_BKPT,
+    M68K_OP_RTD,
+    M68K_OP_EXTB,
+    M68K_OP_MOVE_FROM_CCR,
+    M68K_OP_MOVEC_FROM,
+    M68K_OP_MOVEC_TO,
+    M68K_OP_MOVES,
+    M68K_OP_MUL_L,
+    M68K_OP_DIV_L,
+    M68K_OP_CHK2,
+    M68K_OP_CAS,
+    M68K_OP_CAS2,
+    M68K_OP_BFTST,
+    M68K_OP_BFEXTU,
+    M68K_OP_BFCHG,
+    M68K_OP_BFEXTS,
+    M68K_OP_BFCLR,
+    M68K_OP_BFFFO,
+    M68K_OP_BFSET,
+    M68K_OP_BFINS,
+    M68K_OP_PACK,
+    M68K_OP_UNPK,
+    M68K_OP_TRAPCC,
+    M68K_OP_CP_GEN,
+    M68K_OP_CP_SCC,
+    M68K_OP_CP_DBCC,
+    M68K_OP_CP_TRAPCC,
+    M68K_OP_CP_BCC,
+    M68K_OP_CP_SAVE,
+    M68K_OP_CP_RESTORE,
+#endif
     M68K_OP_COUNT
 } m68k_op_t;
+
+/* A switch that has no use for them names them all the same. */
+#if M68K_020
+#define M68K_020_CASES \
+    case M68K_OP_BKPT: case M68K_OP_RTD: case M68K_OP_EXTB:                            \
+    case M68K_OP_MOVE_FROM_CCR: case M68K_OP_MOVEC_FROM: case M68K_OP_MOVEC_TO:        \
+    case M68K_OP_MOVES: case M68K_OP_MUL_L: case M68K_OP_DIV_L: case M68K_OP_CHK2:     \
+    case M68K_OP_CAS: case M68K_OP_CAS2: case M68K_OP_BFTST: case M68K_OP_BFEXTU:      \
+    case M68K_OP_BFCHG: case M68K_OP_BFEXTS: case M68K_OP_BFCLR: case M68K_OP_BFFFO:   \
+    case M68K_OP_BFSET: case M68K_OP_BFINS: case M68K_OP_PACK: case M68K_OP_UNPK:      \
+    case M68K_OP_TRAPCC: case M68K_OP_CP_GEN: case M68K_OP_CP_SCC:                     \
+    case M68K_OP_CP_DBCC: case M68K_OP_CP_TRAPCC: case M68K_OP_CP_BCC:                 \
+    case M68K_OP_CP_SAVE: case M68K_OP_CP_RESTORE:
+#else
+#define M68K_020_CASES
+#endif
 
 /*
  * An addressing mode is the operation word's own six bits, mode then

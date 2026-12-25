@@ -408,43 +408,99 @@ static const emu_guest_map_t k_m68k_map = {
     .uart_base = M68K_GUEST_UART_BASE,
 };
 
+/* What the three processors' boards have in common: all but the processor. */
+#if M68K_ENABLE_DISASM
+#define BOARD_DISASM(fn) .disasm = fn,
+#else
+#define BOARD_DISASM(fn)
+#endif
+#if EMU_ENABLE_TRACE
+#define BOARD_TRACE .set_trace = m68k_ops_set_trace,
+#else
+#define BOARD_TRACE
+#endif
+
+#define BOARD_OPS                                                                            \
+    .nregs = M68K_NREGS, .ncores = 1u, .elf_machine = M68K_EM_68K,                           \
+    .instance = m68k_ops_instance, .reset = m68k_ops_reset, .boot = m68k_ops_boot,           \
+    .halt = m68k_ops_halt, .status = m68k_ops_status, .guest_map = &k_m68k_map,              \
+    .add_core_devices = m68k_add_core_devices, .advance_time = m68k_ops_advance_time,        \
+    .set_time = m68k_ops_set_time, .invalidate = m68k_ops_invalidate,                        \
+    .report = m68k_ops_report, .dump = m68k_ops_dump, .reg_name = m68k_ops_reg_name,         \
+    .reg_read = m68k_ops_reg_read, .reg_write = m68k_ops_reg_write,                          \
+    .gdb_target = m68k_gdb_target, .set_irq = m68k_ops_set_irq,                              \
+    .set_nmi = m68k_ops_set_nmi, .set_syscall = m68k_set_syscall, BOARD_TRACE
+
 const emu_cpu_ops_t m68k_frontend = {
+    BOARD_OPS
+    BOARD_DISASM(m68k_disasm)
     .name = "m68k",
     .desc = "Motorola MC68000",
-    .nregs = M68K_NREGS,
-    .ncores = 1u,
-    .elf_machine = M68K_EM_68K,
-
-    .instance = m68k_ops_instance,
     .init = m68k_ops_init,
-    .reset = m68k_ops_reset,
-    .boot = m68k_ops_boot,
     .run = m68k_ops_run,
     .step = m68k_ops_step,
-    .halt = m68k_ops_halt,
-    .status = m68k_ops_status,
     .select_backend = m68k_ops_select_backend,
-    .guest_map = &k_m68k_map,
-    .add_core_devices = m68k_add_core_devices,
-    .advance_time = m68k_ops_advance_time,
-    .set_time = m68k_ops_set_time,
-    .invalidate = m68k_ops_invalidate,
-    .report = m68k_ops_report,
-    .dump = m68k_ops_dump,
-#if M68K_ENABLE_DISASM
-    .disasm = m68k_disasm,
-#endif
-
-    .reg_name = m68k_ops_reg_name,
-    .reg_read = m68k_ops_reg_read,
-    .reg_write = m68k_ops_reg_write,
-    .gdb_target = m68k_gdb_target,
-
-    .set_irq = m68k_ops_set_irq,
-    .set_nmi = m68k_ops_set_nmi,
-
-    .set_syscall = m68k_set_syscall,
-#if EMU_ENABLE_TRACE
-    .set_trace = m68k_ops_set_trace,
-#endif
 };
+
+#if M68K_020
+/*
+ * The later parts, on the same board: their own loop and, so far, no
+ * translator. A coprocessor for floating point is on both, a 68881 beside
+ * the 68020 and a 68882 beside the 68030.
+ */
+static void later_board_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid,
+                             m68k_model_t model, m68k_fpu_model_t fpu)
+{
+    m68k_ops_init(cpu, bus, coreid);
+    m68020_set_model(cpu_of(cpu), model, fpu);
+    /* the board has 24 address lines, whatever the processor: (xxx).W is
+     * then its devices, as on the 68000's */
+    cpu_of(cpu)->ext.addr_mask = M68K_ADDR_MASK;
+}
+
+static void m68020_board_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
+{
+    later_board_init(cpu, bus, coreid, M68K_MODEL_68020, M68K_FPU_68881);
+}
+
+static void m68030_board_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
+{
+    later_board_init(cpu, bus, coreid, M68K_MODEL_68030, M68K_FPU_68882);
+}
+
+emu_run_reason_t m68020_ops_run(emu_cpu_t *cpu, uint32_t budget, uint32_t *retired)
+{
+    return m68020_run(cpu_of(cpu), budget, retired);
+}
+
+emu_run_reason_t m68020_ops_step(emu_cpu_t *cpu)
+{
+    return m68020_run(cpu_of(cpu), 1u, NULL);
+}
+
+bool m68020_ops_select_backend(emu_cpu_t *cpu, bool want_jit)
+{
+    (void)want_jit;
+    return m68k_ops_select_backend(cpu, false);
+}
+
+const emu_cpu_ops_t m68020_frontend = {
+    BOARD_OPS
+    .name = "m68020",
+    .desc = "Motorola MC68020 with a 68881",
+    .init = m68020_board_init,
+    .run = m68020_ops_run,
+    .step = m68020_ops_step,
+    .select_backend = m68020_ops_select_backend,
+};
+
+const emu_cpu_ops_t m68030_frontend = {
+    BOARD_OPS
+    .name = "m68030",
+    .desc = "Motorola MC68030 with a 68882",
+    .init = m68030_board_init,
+    .run = m68020_ops_run,
+    .step = m68020_ops_step,
+    .select_backend = m68020_ops_select_backend,
+};
+#endif

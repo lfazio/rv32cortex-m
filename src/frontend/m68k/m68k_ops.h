@@ -31,6 +31,12 @@ void m68k_ops_report(emu_print_fn out, void *ctx);
 void m68k_ops_set_trace(emu_cpu_t *cpu, emu_trace_fn fn, void *user);
 #endif
 
+#if M68K_020
+emu_run_reason_t m68020_ops_run(emu_cpu_t *cpu, uint32_t budget, uint32_t *retired);
+emu_run_reason_t m68020_ops_step(emu_cpu_t *cpu);
+bool m68020_ops_select_backend(emu_cpu_t *cpu, bool want_jit);
+#endif
+
 /* A number, for a report: there is no printf below the platform. */
 void m68k_out_dec(emu_print_fn out, void *ctx, uint64_t v);
 

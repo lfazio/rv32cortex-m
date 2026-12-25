@@ -4,6 +4,7 @@
 cdiff.py - random C programs, on this machine and on the emulated 68000.
 
     cdiff.py EMU-HOST --cc m68k-linux-gnu-gcc [--rounds N] [--seed S]
+             [--cpu 68000|68020|68030]
 
 The 68000 frontend has no reference model here, and tests its author wrote
 from its author's reading of the manual share that reading. A compiler does
@@ -26,6 +27,13 @@ puts every byte read into a register first, which leaves about one program
 in twenty; that one ends in an address error whose instruction has the odd
 address written in it, which is how it is told from a wrong address of the
 emulator's (compilers_own), and what came before is still compared.
+
+For a 68020 and a 68030 GCC has their own instructions -- the long multiplies
+and divides, the bit fields, EXTB, the scaled and the memory-indirect indexes,
+an access at any address -- and one function in three computes in doubles, on
+the 68881 with its precision set to theirs. A double is made from integers
+and looked at as one, or by a comparison, and kept where neither machine
+meets a subnormal: the coprocessor's range is wider, and would round twice.
 
 Both sides are built -fwrapv, and the generator avoids the rest of what C
 leaves open: a shift is masked to its width, a divisor is tested, one
@@ -65,6 +73,24 @@ static const uint32_t k_in[] = {
 #define IN_REG "+q"
 #endif
 #define BYTE(x) ({ __typeof__(x) t_ = (x); __asm__("" : IN_REG(t_)); t_; })
+#ifdef REALS
+/* Within what a double and the 68881's extended range both round alike. */
+static double tame(double x)
+{
+    const double m = x < 0.0 ? -x : x;
+    return x == 0.0 || (m > 1e-9 && m < 1e18) ? x : 1.0;
+}
+static int32_t whole(double x) { return x > -2e9 && x < 2e9 ? (int32_t)x : 7; }
+static __attribute__((noinline)) double blend(double a, float b, int n)
+{
+    for (; n != 0; n--) {
+        a = a * 0.5 + b;
+    }
+    return a;
+}
+double g64f[8];
+float g32f[8];
+#endif
 struct small { int16_t a; uint8_t b; int32_t c; };
 struct big { uint32_t w[14]; uint16_t h[3]; int8_t b[5]; };
 uint8_t g8[16];
@@ -92,6 +118,10 @@ static void fill(uint32_t s)
         gb[i & 1].w[i % 14] = s;
         gb[i & 1].h[i % 3] = (uint16_t)(s >> 5);
         gb[i & 1].b[i % 5] = (int8_t)(s >> 11);
+#ifdef REALS
+        g64f[i & 7] = (int32_t)s / 1024.0;
+        g32f[i & 7] = (int16_t)(s >> 9) * 0.0625f;
+#endif
     }
 }
 static uint32_t sum(uint32_t h)
@@ -104,6 +134,12 @@ static uint32_t sum(uint32_t h)
         h = mix(h, (uint32_t)gs[i & 3].a + gs[i & 3].b + (uint32_t)gs[i & 3].c);
         h = mix(h, gb[i & 1].w[i % 14] + gb[i & 1].h[i % 3] +
                        (uint32_t)gb[i & 1].b[i % 5]);
+#ifdef REALS
+        union { double d; uint64_t u; } d = {g64f[i & 7]};
+        union { float f; uint32_t u; } f = {g32f[i & 7]};
+        h = mix(h, (uint32_t)(d.u >> 32) ^ (uint32_t)d.u);
+        h = mix(h, f.u);
+#endif
     }
     return h;
 }
@@ -133,8 +169,9 @@ static void line(int n, uint32_t v)
 class Gen:
     """One function's body."""
 
-    def __init__(self, rnd, index):
+    def __init__(self, rnd, index, reals=False):
         self.r = rnd
+        self.reals = reals
         self.index = index
         self.vars = []   # (name, type)
         self.fixed = set()  # loop counters: read, never written
@@ -163,9 +200,36 @@ class Gen:
         v &= (1 << w) - 1
         return "((%s)0x%x%s)" % (t, v, "ull" if w == 64 else "u")
 
+    def real(self, d):
+        """A double, exact or rounded once at each step."""
+        r = self.r
+        k = r.randrange(9) if d > 0 else r.randrange(2)
+        if k == 0:
+            return "((double)(%s)%s)" % (
+                # not by way of a float, which GCC keeps in a register unrounded
+                self.pick("int32_t", "uint32_t", "int16_t", "int8_t", "uint8_t"),
+                self.expr(1))
+        if k == 1:
+            return self.pick("g64f[%s & 7]", "(double)g32f[%s & 7]") % self.index_expr()
+        a, b = self.real(d - 1), self.real(d - 1)
+        if k < 6:
+            return "(%s %s %s)" % (a, self.pick("+", "-", "*"), b)
+        if k == 6:
+            return "(%s / (%s * %s + 1.0))" % (a, b, b)
+        if k == 7:
+            return self.pick("__builtin_fabs(%s)", "__builtin_sqrt(__builtin_fabs(%s))",
+                             "(-%s)", "blend(%s, (float)3.25, 5)") % a
+        return "(%s ? %s : %s)" % (self.real_cond(d - 1), a, b)
+
+    def real_cond(self, d):
+        return "(%s %s %s)" % (self.real(d), self.pick("<", "<=", ">", ">=", "==", "!="),
+                               self.real(d))
+
     def leaf(self):
         r = self.r
         k = r.randrange(12)
+        if self.reals and r.random() < 0.15:
+            return self.pick("(uint32_t)whole(%s)" % self.real(1), self.real_cond(1))
         if k < 6 and self.vars:
             return self.read_var()
         if k < 8:
@@ -251,6 +315,10 @@ class Gen:
         r = self.r
         p = "    " * ind
         k = r.randrange(16)
+        if self.reals and r.random() < 0.3:
+            return p + self.pick("g64f[%s & 7] = tame(%s);\n",
+                                 "g32f[%s & 7] = (float)tame(%s);\n") % (
+                                     self.index_expr(), self.real(3))
         if k < 6 or self.depth > 2:
             return p + "%s %s %s;\n" % (
                 self.lvalue(), self.pick("=", "=", "+=", "-=", "^=", "|=", "&="),
@@ -319,15 +387,19 @@ class Gen:
         return s + ");\n}\n"
 
 
-def program(seed, functions):
+def program(seed, functions, reals=False):
     rnd = random.Random(seed)
-    s = PRELUDE
+    s = ("#define REALS\n" if reals else "") + PRELUDE
     for i in range(functions):
-        s += Gen(rnd, i).function()
+        s += Gen(rnd, i, reals and i % 3 == 0).function()
     s += ("typedef uint32_t fn_t(uint32_t, int32_t, int16_t, uint8_t, int64_t);\n"
           "static fn_t *const k_fn[] = {%s};\n" %
           ", ".join("f%d" % i for i in range(functions)))
-    s += ("int main(void)\n{\n    for (int n = 0; n < %d; n++) {\n"
+    s += ("int main(void)\n{\n"
+          "#ifdef __HAVE_68881__\n" # rounded to a double's precision
+          "    __asm__ volatile(\"fmove.l %%0,%%%%fpcr\" : : \"d\"(0x80));\n"
+          "#endif\n"
+          "    for (int n = 0; n < %d; n++) {\n"
           "        uint32_t h = 0x811C9DC5u;\n"
           "        for (unsigned i = 0; i < N_IN; i++) {\n"
           "            const uint32_t p = k_in[i], q = k_in[(i * 7u + (unsigned)n) %% N_IN];\n"
@@ -376,16 +448,18 @@ def one(a, seed):
     """One round. (functions compared, the retired count, whether GCC's own
     odd access ended it, what differed)."""
     level = LEVELS[seed % len(LEVELS)]
-    text = program(seed, a.functions)
+    later = a.cpu != "68000"
+    text = program(seed, a.functions, later)
     d = tempfile.mkdtemp(prefix="cdiff-")
     keep = False
     try:
         for name, io in (("native.c", NATIVE), ("guest.c", GUEST_IO)):
             with open(os.path.join(d, name), "w") as f:
                 f.write(io + text)
-        quiet = ["-w", "-fwrapv", "-fno-strict-aliasing"]
+        quiet = ["-w", "-fwrapv", "-fno-strict-aliasing", "-fno-math-errno"]
         n = run([a.native_cc, "-O1", *quiet, "-o", d + "/native", d + "/native.c"])
-        g = run([a.cc, "-m68000", "-mstrict-align", *level.split(), *quiet, "-ffreestanding",
+        g = run([a.cc, "-m" + a.cpu, *([] if later else ["-mstrict-align"]),
+                 *level.split(), *quiet, "-ffreestanding",
                  "-fno-pie", "-no-pie", "-nostdlib", "-fno-common",
                  "-fno-tree-loop-distribute-patterns",
                  "-Wa,--register-prefix-optional", "-Wl,--build-id=none",
@@ -397,7 +471,7 @@ def one(a, seed):
                 keep = True
                 return 0, 0, False, "seed %d: does not build (%s)\n%s" % (seed, d, r.stderr[:2000])
         n = run([d + "/native"], timeout=60)
-        g = run([a.emu, "--frontend", "m68k", *a.emu_args.split(), "--max-insn",
+        g = run([a.emu, "--frontend", "m" + a.cpu if later else "m68k", *a.emu_args.split(), "--max-insn",
                  "400000000", d + "/guest.elf"], timeout=300)
         want = [l for l in n.stdout.splitlines() if l.startswith("f")]
         got = [l for l in g.stdout.splitlines() if l.startswith("f")]
@@ -427,6 +501,7 @@ def main():
     p.add_argument("emu")
     p.add_argument("--cc", default="m68k-linux-gnu-gcc")
     p.add_argument("--native-cc", default="cc")
+    p.add_argument("--cpu", default="68000", choices=["68000", "68020", "68030"])
     p.add_argument("--rounds", type=int, default=8)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--functions", type=int, default=64)
@@ -444,9 +519,9 @@ def main():
             if why is not None:
                 bad += 1
                 print("DIFFER", why)
-    print("cdiff: %d programs, %d functions of %d inputs each, %d instructions "
+    print("cdiff: %s, %d programs, %d functions of %d inputs each, %d instructions "
           "retired: %d differ, %d cut short by an odd access GCC wrote" %
-          (a.rounds, fns, 24, insns, bad, own))
+          (a.cpu, a.rounds, fns, 24, insns, bad, own))
     if fns == 0 or insns == 0:
         print("cdiff: nothing was compared")
         return 1
