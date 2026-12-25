@@ -107,8 +107,9 @@ neither.
 The manuals are in `docs/motorola/` (the 68000's user's manual, the
 family's programmer's manual, and the 68020, 030, 040 and 060's). The
 machines asked for: [Atari ST](https://fr.wikipedia.org/wiki/Atari_ST)
-first, which is in ([frontend/atarist.md](frontend/atarist.md)), then the
-Atari TT and Falcon and the Amiga 500, 1000, 1200, 2000, 3000 and 4000,
+first, which is in ([frontend/atarist.md](frontend/atarist.md)), the
+Atari TT, which is too ([frontend/ataritt.md](frontend/ataritt.md)), then
+the Atari Falcon and the Amiga 500, 1000, 1200, 2000, 3000 and 4000,
 with the [68881](https://fr.wikipedia.org/wiki/Motorola_68881) and the
 68882, which are in as the Atari ST's option
 ([frontend/m68881.md](frontend/m68881.md)).
@@ -120,8 +121,8 @@ with the [68881](https://fr.wikipedia.org/wiki/Motorola_68881) and the
       MMU, and the FPU's instructions it leaves to software. The 68020
       and the 68030 are in ([frontend/m68020.md](frontend/m68020.md)),
       interpreted.
-- [ ] **The Atari TT and the Atari Falcon**: the 68030 ones, with the TT's
-      68882, the Falcon's DSP56001 and video, and TOS 3 and 4.
+- [ ] **The Atari Falcon**: the 68030 at 16 MHz, the DSP56001, its video
+      and its sound matrix, and TOS 4.
 - [ ] **The Amiga 500, 1000, 2000, 1200, 3000 and 4000**: the first three
       first, a 68000 with the original chips; then the 3000's ECS, and the
       1200's and 4000's AGA.

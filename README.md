@@ -772,6 +772,7 @@ VLE or Book E:
 | [docs/frontend/m68020.md](docs/frontend/m68020.md) | the 68020 and the 68030, its MMU, and how each is checked without one |
 | [docs/frontend/m68881.md](docs/frontend/m68881.md) | the 68881 and 68882: the arithmetic, the interface registers, what the manual leaves open |
 | [docs/frontend/atarist.md](docs/frontend/atarist.md) | the Atari ST: running it, its keys and disks, what it has, the games played |
+| [docs/frontend/ataritt.md](docs/frontend/ataritt.md) | the Atari TT030: its picture, disk, clock and serial ports, and what the manual leaves open |
 | [docs/backend/thumb2.md](docs/backend/thumb2.md) | the ARMv7E-M emitter, and what it measures on the board |
 | [docs/backend/x86_64.md](docs/backend/x86_64.md) | the x86-64 emitter, which exists for coverage |
 | [docs/jit/README.md](docs/jit/README.md) | the IR pipeline, block model, FP policy |

@@ -280,7 +280,6 @@ uint8_t tt_rtc_read(tt_t *t, bool data)
     if (r->index == REG_C) {
         r->reg[REG_C] = 0u;
         flags(t);
-        wait_for_next(t);
     }
     return v;
 }

@@ -80,6 +80,7 @@ The options are [the ST's](atarist.md#running-it), and these:
 | | here |
 |---|---|
 | how long a line and a frame are | a VGA monitor's for the TT's own modes, 256 of the 8 MHz bus's periods and 525 lines (59.7 Hz); the ST's low and medium in 512 periods, 262 lines, each shown twice; mono in 112 periods, 1,000 lines (71.6 Hz) |
+| where the picture is in it | the TT's modes: rows from line 35 (320 and 640 by 480) or 30 (mono), the picture on from period 38 to 243 of 256, or 10 to 92 of 112; the ST's: from line 37, periods 38 to 499 of 512. What a program sees of this is when the counters and the display enable move |
 | which MFP is first at level 6 | the TT's |
 | what reads where nothing is, below 10 MB | ones. Beyond it, a bus error |
 | what a chip on half the bus leaves on the other | ones |
@@ -91,13 +92,21 @@ The options are [the ST's](atarist.md#running-it), and these:
 
 ## What holds it
 
-- `test_ataritt.c`: 5.7 million checks, from the manual: the memory's
+- `test_ataritt.c`: 55 million checks, from the manual: the memory's
   seventeen arrangements, every address of the I/O page against the
-  manual's map, the masks, the calendar over every month in both notations,
-  fifteen periodic rates, the frames' lengths and what the counters count,
-  every mode's pixels against a model that reads the registers and the
-  memory, the disk's DMA at every alignment, the two serial ports. Every
-  line of the six `tt_*.c` files was broken in turn: see below.
+  manual's map, the masks, the calendar over every month in both notations
+  and every day there is in 32 bits of seconds, fifteen periodic rates, the
+  frames' lengths and what the counters count, every mode's pixels against
+  a model that reads the registers and the memory, and what comes next
+  asked at thousands of moments, the disk's DMA at every alignment, onto a
+  program that has run too, the two serial ports.
+- **Its mutants**: every line of the six `tt_*.c` files broken in turn,
+  1,561 of them, 18 of which do not compile. The first run left 242 and
+  showed what the test lacked: whole rows of pixels at the edge of a
+  change, what an event says of the one after it, a transfer over code. 123
+  are left, each read: an array a place longer, a bound two ways of saying
+  the same, the rows of two modes that are reserved, a value nothing reads
+  before it is written, an event that comes early and finds nothing to do.
 - `test_scsi.c`, `test_z85c30.c`, `test_mc68901.c`: the chips alone.
 - **The ROMs**: EmuTOS's own test of the machine and a program in its AUTO
   folder (`tests/guest/atarist/autotest.c`), on a colour monitor and on the

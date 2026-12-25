@@ -84,13 +84,13 @@ def main():
         image.write_bytes(given)
         if how == "left":
             changed.write_bytes(keep(disk.image))
+        drive_c = Path(tmp) / "hard.img"
+        drive_c.write_bytes(hard.whole())
         if how == "nowhere":
             os.chmod(tmp, 0o555)
             if os.access(tmp, os.W_OK):
                 print("boot-emutos: this user writes where nobody may")
                 sys.exit(77)
-        drive_c = Path(tmp) / "hard.img"
-        drive_c.write_bytes(hard.whole())
         which = (["atari-tt", "--ram", str(8 << 20), "--disk", str(drive_c)] if tt
                  else ["atari-st"])
         run = subprocess.run(

@@ -43,7 +43,10 @@ extern const emu_cpu_ops_t atari_tt_frontend;
 
 static uint8_t g_ram[26u * MB];
 static uint8_t g_rom[0x100];
-static uint32_t g_pixels[1280u * 960u];
+#define PIXELS (1280u * 960u)
+#define BEYOND 0x12345678u
+static uint32_t g_pixels[PIXELS + 1u];
+static uint32_t g_end; /* past the last picture's last pixel */
 static uint32_t g_seen[1280u * 960u]; /* the last that was shown */
 static uint8_t g_disk[256u * 512u];
 static uint32_t g_wide;
@@ -68,6 +71,12 @@ static void shown(void *ctx, const emu_fb_frame_t *f)
     CHECK(f->pixels == g_pixels);
     CHECK_EQ(f->stride, 4u * f->width);
     CHECK_EQ(f->format, EMU_FB_FMT_XRGB8888);
+    CHECK(f->palette == NULL);
+    if (g_end == f->width * f->height) {
+        CHECK_EQ(g_pixels[g_end], BEYOND);
+    }
+    g_end = f->width * f->height;
+    g_pixels[g_end] = BEYOND;
     g_wide = f->width;
     g_high = f->height;
     memcpy(g_seen, f->pixels, (size_t)f->stride * f->height);
@@ -113,6 +122,9 @@ static uint32_t get32(const uint8_t *p)
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
+static bool g_no_rom;
+static bool g_no_ram;
+
 static bool switch_on(uint32_t ram, const char *options)
 {
     const emu_cpu_ops_t *const ops = &atari_tt_frontend;
@@ -128,16 +140,18 @@ static bool switch_on(uint32_t ram, const char *options)
 
     c = (m68k_cpu_t *)(void *)cpu;
     emu_bus_init(&g_bus);
-    CHECK(emu_bus_add_ram(&g_bus, "ram", ops->guest_map->ram_base, g_ram, ram));
-    CHECK(emu_bus_add_rom(&g_bus, "flash", ops->guest_map->rom_base, g_rom,
-                          sizeof(g_rom)));
+    CHECK(g_no_ram ||
+          emu_bus_add_ram(&g_bus, "ram", ops->guest_map->ram_base, g_ram, ram));
+    CHECK(g_no_rom || emu_bus_add_rom(&g_bus, "flash", ops->guest_map->rom_base,
+                                      g_rom, sizeof(g_rom)));
 
     memset(&g_fb, 0, sizeof(g_fb));
     g_fb.pixels = g_pixels;
-    g_fb.bytes = sizeof(g_pixels);
+    g_fb.bytes = 4u * PIXELS;
     g_fb.present = shown;
     g_fb.ctx = &g_fb;
     g_shown = 0u;
+    g_end = 0u;
     g_nsent = 0u;
     g_typed = NULL;
     g_told = 0u;
@@ -212,16 +226,26 @@ static void wb(uint32_t addr, uint32_t v)
     wr(addr, 1u, v);
 }
 
+/* What is due by now done, and the processor told of the next, whichever
+ * was moved by which. */
+static void events(void)
+{
+    st_events(s);
+    for (uint32_t i = ST_EV_VIDEO + 1u; i < ST_EV_COUNT; i++) {
+        CHECK(s->at[i] == ST_NEVER || c->deadline <= s->at[i] << 2);
+    }
+}
+
 /* The clock, moved to `when`, of 8 MHz, and everything due by then done. */
 static void at(uint64_t when)
 {
     while (c->deadline <= when << 2) {
         c->cycles = c->deadline;
-        st_events(s);
+        events();
     }
     CHECK(c->cycles <= when << 2);
     c->cycles = when << 2;
-    st_events(s);
+    events();
 }
 
 static void later(uint64_t v)
@@ -275,6 +299,17 @@ static void test_sizes(void)
     uint32_t v;
 
     CHECK(!switch_on(2u * MB - 0x10000u, NULL));
+    CHECK(strstr(c->halt_why, "at least 2 MB") != NULL);
+    g_no_ram = true;
+    CHECK(!switch_on(2u * MB, NULL));
+    CHECK(strstr(c->halt_why, "at least 2 MB") != NULL);
+    g_no_ram = false;
+    g_no_rom = true; /* a program alone: its stack at the RAM's end */
+    CHECK(switch_on(4u * MB, NULL));
+    CHECK_EQ(c->r[15], 4u * MB);
+    CHECK_EQ(load(ROM, 4u, &v), EMU_FAULT_LOAD);
+    CHECK_EQ(load(IMAGE + ROM, 4u, &v), EMU_FAULT_LOAD);
+    g_no_rom = false;
     for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
         const uint32_t st = k[i][1] * MB;
         const uint32_t fast = k[i][2] * MB;
@@ -435,6 +470,12 @@ static void test_io_map(void)
     }
     CHECK_EQ(asked, 0x4000u - 5u * 128u + 2u);
     CHECK_EQ(wrong, 0u);
+    for (uint32_t off = 0x0964u; off < 0x0A00u; off += 2u) { /* past the clock */
+        uint32_t v;
+
+        CHECK_EQ(load(IO + off, 2u, &v), EMU_FAULT_LOAD);
+        CHECK_EQ(load(IO + off + 1u, 1u, &v), EMU_FAULT_LOAD);
+    }
 
     /* a chip on the low half of the bus leaves ones on the other */
     fresh(NULL);
@@ -451,6 +492,12 @@ static void test_io_map(void)
     CHECK_EQ(rb(MFP2 + 0x16u), 0x50u);
     wr(MFP2 + 0x2Fu, 2u, 0u);
     CHECK_EQ(rd(MFP2 + 0x2Fu, 2u), 0xFFFFu); /* past its last register */
+    wr(NCR - 1u, 2u, 0xFFA5u);
+    CHECK_EQ(t->ncr.odr, 0xA5u);
+    wb(NCR - 1u, 0x5Au);
+    CHECK_EQ(t->ncr.odr, 0xA5u);
+    wb(NCR + 1u, 0u);
+    wb(NCR, 0u);
     CHECK_EQ(rd(NCR + 1u, 2u), 0xFF00u);
     CHECK_EQ(rb(NCR + 1u), 0xFFu);
     wb(NCR + 1u, 0x02u);
@@ -474,6 +521,17 @@ static void test_io_map(void)
     CHECK_EQ(rb(0xFF8001u), 0x0Au);
     wr(0xFF8000u, 2u, 0x0005u);
     CHECK_EQ(rb(0xFF8001u), 0x05u);
+    g_ram[2u * MB - 1u] = 0x5Au; /* and the RAM stays where it is */
+    g_ram[0x120000u] = 0xA5u;
+    CHECK_EQ(rb(2u * MB - 1u), 0x5Au);
+    CHECK_EQ(rb(IMAGE + 0x120000u), 0xA5u);
+    CHECK_EQ(rb(0x120000u), 0xA5u);
+    CHECK_EQ(rd(2u * MB, 2u), 0xFFFFu);
+
+    /* what it has of an STE's: the sound, and the floppy's density */
+    wr(0xFF8900u, 2u, 0u);
+    CHECK_EQ(rd(0xFF8900u, 2u), 0u);
+    wr(0xFF860Eu, 2u, 0u);
     CHECK_EQ(rb(0xFF9200u) & 0xC0u, 0x80u);
     CHECK_EQ(rd(0xFF9200u, 2u), rb(0xFF9200u) << 8 | rb(0xFF9201u));
     wr(0xFF9200u, 2u, 0u);
@@ -559,6 +617,18 @@ static void test_scu(void)
     wb(SCU + 0xDu, 0x40u);
     CHECK_EQ(vector_taken(5u), 0x55u);
     CHECK_EQ(rb(SCU + 0xFu), 0u);
+    /* one timer's end leaves the other's to come, with nobody asking */
+    wb(MFP2 + 0x08u, 0x30u); /* C, and D twice as long */
+    wb(MFP2 + 0x14u, 0x30u);
+    wb(MFP2 + 0x24u, 2u);
+    wb(MFP2 + 0x1Cu, 0x11u);
+    later(ST_US(2u));
+    CHECK_EQ(t->mfp.ipr, 0x20u);
+    later(ST_US(2u));
+    CHECK_EQ(t->mfp.ipr, 0x30u);
+    wb(MFP2 + 0x1Cu, 0x10u);
+    wb(MFP2 + 0x08u, 0x20u);
+    CHECK_EQ(vector_taken(5u), 0x55u);
     /* both at once: the TT's own, a choice, and then the other */
     wb(0xFFFA1Du, 0x10u);
     later(ST_US(10u));
@@ -696,9 +766,43 @@ static void test_calendar(void)
     g_io.wall_time = 3155759999u; /* Tuesday 31 December 2069 */
     fresh_clock();
     IS_DATE(1u, 12u, 31u, 3u, 23u, 59u, 59u);
+    {
+        uint32_t year = 1970u;
+        uint32_t month = 1u;
+        uint32_t day = 1u;
+        uint32_t wrong = 0u;
+
+        for (uint32_t n = 0u; n < 49710u; n++) { /* all that 32 bits have */
+            const bool leap = year % 4u == 0u && (year % 100u != 0u || year == 2000u);
+
+            s->io.wall_time = 86400u * n + 1u;
+            tt_rtc_init(t);
+            wrong += t->rtc.reg[9] != (year - 1968u) % 100u ||
+                     t->rtc.reg[8] != month || t->rtc.reg[7] != day ||
+                     t->rtc.reg[6] != (n + 4u) % 7u + 1u;
+            if (++day > k_days[month - 1u] + ((month == 2u && leap) ? 1u : 0u)) {
+                day = 1u;
+                month++;
+            }
+            if (month > 12u) {
+                month = 1u;
+                year++;
+            }
+        }
+        CHECK_EQ(wrong, 0u);
+        CHECK_EQ(year, 2106u);
+    }
     g_io.wall_time = 0u; /* none: a day of 1993 */
     fresh_clock();
-    CHECK_EQ(clk(9u), 25u);
+    IS_DATE(25u, 1u, 1u, 6u, 0u, 0u, 0u);
+    for (uint32_t h = 0u; h < 24u; h++) {
+        s->io.wall_time = 86400u + 3600u * h + 59u * 60u;
+        tt_rtc_init(t);
+        IS_DATE(2u, 1u, 2u, 6u, h, 59u, 0u);
+        s->io.wall_time = 86400u + 3600u * h;
+        tt_rtc_init(t);
+        IS_DATE(2u, 1u, 2u, 6u, h, 0u, 0u);
+    }
 
     /* the end of every month, in binary and in decimal */
     for (uint32_t i = 0u; i < 96u; i++) {
@@ -716,6 +820,17 @@ static void test_calendar(void)
         IS_DATE(AS(year), AS(month), AS(days), 7u, 0u, 0u, 0u);
         pass(86400ull * ST_HZ);
         IS_DATE(AS(next), AS(month % 12u + 1u), 1u, 1u, 0u, 0u, 0u);
+    }
+
+    /* a month there is none of: 31 days, and the next is one there is */
+    for (uint32_t i = 0u; i < 3u; i++) {
+        static const uint8_t k_none[3] = {0u, 13u, 255u};
+
+        SET_DATE(H24 | BINARY, 50u, k_none[i], 30u, 1u, 23u, 59u, 59u);
+        pass(ST_HZ);
+        IS_DATE(50u, k_none[i], 31u, 2u, 0u, 0u, 0u);
+        pass(86400ull * ST_HZ);
+        IS_DATE((i == 0u) ? 50u : 51u, 1u, 1u, 3u, 0u, 0u, 0u);
     }
 
     /* table 3's hours, of 24 and of twice 12, in both */
@@ -866,6 +981,20 @@ static void test_clock_interrupts(void)
         CHECK_EQ(clk(12u), 0u);
     }
 
+    /* they are counted from when the divider was let go */
+    fresh_clock();
+    pass(ST_HZ / 2u + 12345u);
+    set_clk(10u, 0x6Eu);
+    pass(ST_HZ / 3u);
+    set_clk(10u, 0x2Eu); /* 4 Hz */
+    (void)clk(12u);
+    pass((ST_HZ + 3u) / 4u - 1u);
+    CHECK_EQ(clk(12u), 0u);
+    pass(1u);
+    CHECK_EQ(clk(12u), PIE);
+    set_clk(11u, PIE | BINARY | H24);
+    CHECK(t->at[TT_EV_RTC] - st_now(s) - ST_HZ / 4u <= 1u);
+
     /* the update's; a flag comes whether it may interrupt or not */
     fresh_clock();
     pass(ST_HZ - 1u);
@@ -887,9 +1016,11 @@ static void test_clock_interrupts(void)
     CHECK(t->at[TT_EV_RTC] == ST_NEVER);
     set_clk(11u, UIE | BINARY | H24);
     CHECK(!rtc_line());
+    set_clk(11u, UIE | BINARY | H24 | 0x09u); /* summer time, a square wave */
     c->reset_out(c->reset_ctx); /* takes the flags and the enables */
     CHECK(rtc_line());
-    CHECK_EQ(clk(11u), BINARY | H24);
+    CHECK(t->at[TT_EV_RTC] == ST_NEVER);
+    CHECK_EQ(clk(11u), BINARY | H24 | 0x01u);
     CHECK_EQ(clk(12u), 0u);
     CHECK(t->at[TT_EV_RTC] == ST_NEVER);
 
@@ -946,7 +1077,7 @@ static void test_clock_interrupts(void)
  * III.8's modes. The first eight columns are the manual's; how long a line
  * is and how many there are, it does not say: a VGA monitor's 31.3 kHz and
  * 60 Hz, twice an ST's line for each of the ST's, and what 1280 by 960 at
- * some 70 Hz needs.
+ * some 70 Hz needs. Nor where in them the picture is: tt_video.c's choice.
  */
 typedef struct {
     uint32_t mode;
@@ -957,11 +1088,17 @@ typedef struct {
     uint32_t down;
     uint32_t cycles; /* in a line */
     uint32_t lines;
+    uint32_t first; /* line of the picture, and in it from, to */
+    uint32_t on;
+    uint32_t off;
 } mode_t_;
 static const mode_t_ k_mode[6] = {
-    {0u, 320u, 200u, 4u, 2u, 2u, 512u, 262u}, {1u, 640u, 200u, 2u, 1u, 2u, 512u, 262u},
-    {2u, 640u, 400u, 1u, 1u, 1u, 256u, 525u}, {4u, 640u, 480u, 4u, 1u, 1u, 256u, 525u},
-    {6u, 1280u, 960u, 1u, 1u, 1u, 112u, 1000u}, {7u, 320u, 480u, 8u, 2u, 1u, 256u, 525u}};
+    {0u, 320u, 200u, 4u, 2u, 2u, 512u, 262u, 37u, 38u, 499u},
+    {1u, 640u, 200u, 2u, 1u, 2u, 512u, 262u, 37u, 38u, 499u},
+    {2u, 640u, 400u, 1u, 1u, 1u, 256u, 525u, 75u, 38u, 243u},
+    {4u, 640u, 480u, 4u, 1u, 1u, 256u, 525u, 35u, 38u, 243u},
+    {6u, 1280u, 960u, 1u, 1u, 1u, 112u, 1000u, 30u, 10u, 92u},
+    {7u, 320u, 480u, 8u, 2u, 1u, 256u, 525u, 35u, 38u, 243u}};
 
 static uint32_t g_rand = 1u;
 
@@ -978,7 +1115,7 @@ static uint64_t frame_start(void)
 
     while (s->video.frames == was) {
         c->cycles = s->at[ST_EV_VIDEO] << 2;
-        st_events(s);
+        events();
     }
     return st_now(s);
 }
@@ -1003,6 +1140,8 @@ static void test_video_registers(void)
     CHECK_EQ(rb(VIDEO + 3u), 0x34u);
     CHECK_EQ(rb(VIDEO + 0xDu), 0x50u); /* eight bytes at a time */
     CHECK_EQ(rd(VIDEO, 2u), 0x0012u);
+    wb(VIDEO + 0xDu, 0xFFu);
+    CHECK_EQ(rb(VIDEO + 0xDu), 0xF8u);
     wr(VIDEO, 2u, 0xFF21u);
     wb(VIDEO, 0x99u);
     wb(VIDEO + 2u, 0x99u);
@@ -1128,8 +1267,24 @@ static void test_frames(void)
         CHECK_EQ(st_now(s) - start, m->cycles * m->lines);
         CHECK_EQ(lines, m->lines); /* level 2, and level 4 */
         CHECK_EQ(rows, m->high); /* timer B's */
-        CHECK(from - start > 20u * m->cycles && to - start < m->cycles * m->lines);
+        CHECK_EQ(from - start, m->first * m->cycles + m->on);
+        CHECK_EQ(to - start, (m->first + m->high - 1u) * m->cycles + m->off);
         CHECK_EQ(g_shown, 3u);
+        CHECK(s->leave); /* once a frame the platform has its turn */
+        /* across a row the counter goes as the beam does */
+        start = st_now(s) + m->first * m->cycles;
+        for (uint32_t of = 0u; of < 4u; of++) {
+            at(start + m->on + of * (m->off - m->on) / 4u);
+            CHECK_EQ(counter(), 0x20008u + of * (m->off - m->on) / 4u * bytes /
+                                               (m->off - m->on) / 8u * 8u);
+        }
+        /* and a register is asked in the middle of an instruction, before
+         * what has gone by is made up */
+        c->cycles = (start + 9u * m->cycles) << 2;
+        CHECK_EQ(counter(), 0x20008u + 9u * bytes);
+        c->cycles = (start + 12u * m->cycles) << 2;
+        set_base(0x40000u);
+        CHECK_EQ(t->video.counter, 0x20008u + 12u * bytes);
         CHECK_EQ(g_wide, m->wide * m->across);
         CHECK_EQ(g_high, m->high * m->down);
         {
@@ -1215,6 +1370,21 @@ static uint32_t wrong_pixels(const mode_t_ *m, uint32_t base, uint32_t how,
     return wrong;
 }
 
+/* Every pixel of the rows `from` to `to`. */
+static uint32_t wrong_rows(const mode_t_ *m, uint32_t base, uint32_t how, uint32_t bank,
+                           uint32_t from, uint32_t to)
+{
+    uint32_t wrong = 0u;
+
+    for (uint32_t y = from; y < to; y++) {
+        for (uint32_t x = 0u; x < m->wide; x++) {
+            wrong += g_seen[y * m->down * m->wide * m->across + x * m->across] !=
+                     want_at(m, base, how, bank, x, y);
+        }
+    }
+    return wrong;
+}
+
 static void random_picture(uint32_t base, uint32_t bytes)
 {
     for (uint32_t i = 0u; i < bytes; i++) {
@@ -1233,7 +1403,7 @@ static void test_pictures(void)
     for (uint32_t i = 0u; i < 6u; i++) {
         const mode_t_ *const m = &k_mode[i];
         const uint32_t bytes = m->wide * m->planes / 8u;
-        const uint64_t line = m->cycles;
+        const uint32_t bank3 = 3u;
 
         fresh(NULL);
         random_picture(base, 154000u);
@@ -1258,42 +1428,44 @@ static void test_pictures(void)
             }
         }
 
-        /* a colour, or a byte of the picture, changed on the way: seen
-         * from the next row, and a few rows late at the most */
+        /* A colour changed on the way: a row has the colours there are when
+         * it is over, whether the change was in it or before it. */
         {
-            const uint32_t n = m->high / 2u;
-            uint32_t changed = 0u;
-            const uint32_t entry = (m->planes == 1u) ? 255u : 16u * (35u % 16u) + 1u;
+            const uint32_t k_at[8] = {0u, 1u, 7u, 8u, m->high / 2u + 3u,
+                                      m->high - 9u, m->high - 2u, m->high - 1u};
+            const uint32_t entry = (m->planes == 1u) ? 255u : 16u * bank3 + 1u;
 
-            wr(MODE, 2u, m->mode << 8 | 35u % 16u);
+            wr(MODE, 2u, m->mode << 8 | bank3);
             for (uint32_t b = 0u; b < bytes * m->high; b += 2u) {
                 const bool first = b / 2u % m->planes == 0u;
 
                 g_ram[base + b] = first ? 0xFFu : 0u; /* all of colour 1 */
                 g_ram[base + b + 1u] = first ? 0xFFu : 0u;
             }
-            wr(0xFF8400u + 32u * (35u % 16u), 2u, 0x0FFFu);
-            wr(0xFF8400u + 2u * 1u, 2u, 0x0F00u);
-            wr(0xFF8400u + 2u * entry, 2u, 0x0F00u);
-            while (t->video.line != 0u || t->video.counter != base) {
-                c->cycles = s->at[ST_EV_VIDEO] << 2;
-                st_events(s);
-            }
-            while (counter() != base + n * bytes) {
-                later(1u);
-            }
-            CHECK(!s->mfp.tbi); /* n rows have gone by */
-            wr(0xFF8400u + 2u * 1u, 2u, 0x000Fu);
-            wr(0xFF8400u + 2u * entry, 2u, 0x000Fu);
+            wr(0xFF8400u + 32u * bank3, 2u, 0x0FFFu);
             (void)frame_start();
-            for (uint32_t y = 0u; y < m->high; y++) {
-                const uint32_t v = g_seen[y * m->down * m->wide * m->across + 5u];
+            for (uint32_t n = 0u; n < 16u; n++) {
+                const uint32_t row = k_at[n / 2u];
+                const uint64_t start = frame_start();
+                uint32_t changed = 0u;
 
-                changed += (m->mode == 6u) ? v == 0u : v == (y < n ? 0xFF0000u : 0xFFu);
+                wr(0xFF8400u + 2u, 2u, 0x0F00u);
+                wr(0xFF8400u + 2u * entry, 2u, 0x0F00u);
+                at(start + (m->first + row) * m->cycles -
+                   ((n % 2u == 0u) ? 1u : 0u) +
+                   ((n % 2u != 0u) ? (m->on + m->off) / 2u : 0u));
+                wr(0xFF8400u + 2u, 2u, 0x000Fu);
+                wr(0xFF8400u + 2u * entry, 2u, 0x000Fu);
+                (void)frame_start();
+                for (uint32_t y = 0u; y < m->high; y++) {
+                    const uint32_t v = g_seen[y * m->down * m->wide * m->across + 5u];
+
+                    changed +=
+                        (m->mode == 6u) ? v == 0u : v == (y < row ? 0xFF0000u : 0xFFu);
+                }
+                CHECK_EQ(changed, m->high);
             }
-            CHECK_EQ(changed, m->high);
         }
-        (void)line;
     }
 
     /* a picture that runs off the end of the RAM has ones there */
@@ -1303,7 +1475,11 @@ static void test_pictures(void)
     wr(MODE, 2u, 0x0400u);
     (void)frame_start();
     (void)frame_start();
+    memset(&g_ram[2u * MB], 0, 1024u); /* whatever is behind it */
+    (void)frame_start();
+    (void)frame_start();
     CHECK_EQ(wrong_pixels(&k_mode[3], 2u * MB - 0x4000u, 0u, 0u, 0u, 480u), 0u);
+    CHECK_EQ(wrong_rows(&k_mode[3], 2u * MB - 0x4000u, 0u, 0u, 49u, 54u), 0u);
 
     /* the memory as it is when the beam goes by, but for a few rows */
     fresh(NULL);
@@ -1325,7 +1501,7 @@ static void test_pictures(void)
         while (first < 480u && g_seen[first * 640u] == 0u) {
             first++;
         }
-        CHECK(first <= 240u && first >= 224u);
+        CHECK_EQ(first, 232u); /* eight at a time */
         for (uint32_t y = first; y < 480u; y++) {
             CHECK_EQ(g_seen[y * 640u], 0x00FFFFu);
         }
@@ -1344,7 +1520,15 @@ static void test_pictures(void)
     (void)frame_start();
     (void)frame_start();
     CHECK_EQ(g_shown, 2u);
+    CHECK_EQ(g_end, 640u * 400u);
     wb(MODE, 4u);
+    (void)frame_start();
+    (void)frame_start();
+    CHECK_EQ(g_shown, 3u);
+    CHECK_EQ(g_pixels[640u * 400u], BEYOND);
+    g_io.display = NULL;
+    s->io.display = NULL; /* or none at all */
+    wb(MODE, 0u);
     (void)frame_start();
     (void)frame_start();
     CHECK_EQ(g_shown, 3u);
@@ -1382,6 +1566,44 @@ static void test_mode_changed(void)
     CHECK_EQ(g_high, 480u);
     wb(MODE, 4u);
     (void)frame_start();
+    /* what has gone by is the old mode's, and what comes the new one's */
+    {
+        const mode_t_ *const low = &k_mode[5];
+        const mode_t_ *const high = &k_mode[3];
+
+        random_picture(0x30000u, 480u * 320u);
+        wr(0xFF8400u, 2u, 0x0FFFu); /* nothing in it is black by chance */
+        wb(MODE, 7u);
+        (void)frame_start();
+        start = frame_start();
+        at(start + (35u + 101u) * 256u + 100u); /* in row 101, which stays */
+        wb(MODE, 4u);
+        (void)frame_start();
+        CHECK_EQ(wrong_rows(low, 0x30000u, 0u, 0u, 90u, 102u), 0u);
+        CHECK_EQ(wrong_rows(high, 0x30000u, 0u, 0u, 102u, 115u), 0u);
+        /* of another size, it is not shown; the rows are black */
+        start = frame_start();
+        at(start + (35u + 101u) * 256u + 100u);
+        wb(MODE, 2u);
+        (void)frame_start();
+        CHECK_EQ(wrong_rows(high, 0x30000u, 0u, 0u, 90u, 102u), 0u);
+        was = 0u;
+        for (uint32_t i = 102u * 640u; i < 480u * 640u; i++) {
+            was |= g_seen[i];
+        }
+        CHECK_EQ(was, 0u);
+        /* and the RESET line's: grey until then, by its mode's bank */
+        wr(0xFF8262u, 2u, 0x1405u);
+        (void)frame_start();
+        start = frame_start();
+        at(start + (35u + 101u) * 256u + 250u);
+        c->reset_out(c->reset_ctx);
+        (void)frame_start();
+        CHECK_EQ(wrong_rows(high, 0x30000u, 0x10u, 5u, 90u, 102u), 0u);
+        set_base(0x30000u);
+    }
+    wb(MODE, 4u);
+    (void)frame_start();
     /* at a line past the new mode's last, the frame ends */
     at(st_now(s) + 300u * 256u);
     start = t->video.line_at;
@@ -1400,11 +1622,13 @@ static void test_due(void)
     uint32_t seen[3] = {0u, 0u, 0u};
     uint32_t sooner = 0u;
     uint32_t wrong = 0u;
+    uint32_t late = 0u; /* rows left undrawn for longer than eight take */
 
     for (uint32_t n = 0u; n < 6000u && wrong < 4u; n++) {
         const bool drawn = n >= 3000u;
         const mode_t_ *m = &k_mode[draw(6u)];
-        const bool low = draw(3u) == 0u;
+        const uint32_t mask = draw(3u) == 0u ? 1u : 2u + 3u * draw(2u);
+        const bool low = mask < 2u; /* level 2 is let in */
         const bool let = draw(4u) != 0u;
         const uint32_t count = 1u + draw((draw(4u) == 0u) ? 220u : 4u);
         uint64_t frames;
@@ -1422,7 +1646,7 @@ static void test_due(void)
         wb(0xFFFA03u, 8u * draw(2u));
         wb(0xFFFA07u, 1u);
         wb(0xFFFA13u, 1u);
-        c->sr_sys = M68K_SR_S | (low ? 1u : 5u) << M68K_SR_I_SHIFT;
+        c->sr_sys = M68K_SR_S | mask << M68K_SR_I_SHIFT;
         wb(MODE, m->mode);
         (void)frame_start();
         later((uint64_t)m->cycles * draw(m->lines - 2u) + draw(m->cycles));
@@ -1437,6 +1661,15 @@ static void test_due(void)
         t->asked = 0u;
         frames = s->video.frames;
         due = tt_video_due(s);
+        if (drawn && t->video.now == t->video.mode && t->video.line >= m->first &&
+            t->video.line < m->first + m->high) {
+            late += due > st_now(s) + 9u * m->cycles;
+        }
+        if (drawn && t->video.now == t->video.mode && t->video.line < m->first) {
+            late += due > t->video.line_at +
+                              (m->first + 8u - t->video.line) * (uint64_t)m->cycles;
+        }
+        late += due <= st_now(s);
         while (what == 0u) {
             when = s->at[ST_EV_VIDEO];
             c->cycles = when << 2;
@@ -1460,6 +1693,7 @@ static void test_due(void)
         sooner += due < when;
     }
     CHECK_EQ(wrong, 0u);
+    CHECK_EQ(late, 0u);
     CHECK(sooner > 200u);
     for (uint32_t i = 0u; i < 3u; i++) {
         CHECK(seen[i] > 200u);
@@ -1599,6 +1833,17 @@ static void test_dma_registers(void)
 
         CHECK_EQ(dma_is(dma) | dma_is(dma + 8u) | rb(dma + 0x15u), 0u);
     }
+
+    /* what of the memory a channel reaches */
+    CHECK(tt_memory(t, 0u) == s->ram);
+    CHECK(tt_memory(t, s->ram_size - 1u) == s->ram + s->ram_size - 1u);
+    CHECK(tt_memory(t, s->ram_size) == NULL);
+    CHECK(tt_memory(t, IMAGE) == s->ram);
+    CHECK(tt_memory(t, IMAGE - 1u) == NULL);
+    CHECK(tt_memory(t, FAST_RAM - 1u) == NULL);
+    CHECK(tt_memory(t, FAST_RAM) == t->fast);
+    CHECK(tt_memory(t, FAST_RAM + t->fast_size - 1u) == t->fast + t->fast_size - 1u);
+    CHECK(tt_memory(t, FAST_RAM + t->fast_size) == NULL);
 }
 
 /* `n` bytes from block 3 on to `addr`; the residue is put in by hand. */
@@ -1712,6 +1957,21 @@ static void test_disk(void)
     ncr(2u, 0u);
     CHECK_EQ(scsi_finish(), 0u);
 
+    /* a block at a time */
+    scsi_command(0x08u, 9u, 2u);
+    later(ST_MS(1u) + 8u);
+    ncr(3u, 1u);
+    ncr(2u, 0x02u);
+    ncr(7u, 0u);
+    dma_set(SCSI_DMA, 0x20001u, 1024u);
+    wb(DMA_CTRL + 1u, 2u);
+    later(1024u);
+    CHECK_EQ(dma_is(DMA_LEFT), 512u);
+    later(1024u);
+    CHECK_EQ(dma_is(DMA_LEFT), 0u);
+    ncr(2u, 0u);
+    CHECK_EQ(scsi_finish(), 0u);
+
     /* more asked for than there is: the phase stops it */
     scsi_command(0x08u, 9u, 1u);
     ncr(3u, 1u);
@@ -1794,11 +2054,68 @@ static void test_disk(void)
     CHECK_EQ(rb(DMA_CTRL + 1u), 0x81u);
     CHECK_EQ(dma_is(DMA_AT), 2u * MB);
 
+    /* the RESET line is the chip's too, and the residue's */
+    CHECK_EQ(t->scsi.left, 412u); /* the target had what there was, no more */
+    ncr(1u, 0x80u);
+    ncr(1u, 0u);
+    scsi_command(0x00u, 0u, 0u);
+    CHECK_EQ(scsi_finish(), 2u);
+    scsi_command(0x08u, 0u, 1u);
+    later(ST_MS(1u) + 8u);
+    ncr(3u, 1u);
+    ncr(2u, 0x02u);
+    ncr(7u, 0u);
+    dma_set(SCSI_DMA, 0x20000u, 3u);
+    wb(DMA_CTRL + 1u, 2u);
+    later(ST_MS(1u));
+    CHECK(rd(DMA_REST, 2u) != 0u);
+    ncr(1u, 0x02u);
+    c->reset_out(c->reset_ctx);
+    CHECK_EQ(rd(DMA_REST, 2u), 0u);
+    CHECK_EQ(ncr_is(1u) | ncr_is(2u) | ncr_is(3u), 0u);
+
     /* no disk: nobody answers */
     fresh(NULL);
     ncr(0u, 0x81u);
     ncr(1u, 0x05u);
     CHECK_EQ(ncr_is(4u) & 0x40u, 0u);
+}
+
+/* A program that a block is read over: what runs is what was read. */
+static uint32_t runs_to(uint32_t addr)
+{
+    c->r[0] = 0u;
+    c->pc = addr;
+    m68k_set_sr(c, M68K_SR_S | M68K_SR_I);
+    run_insns(9u);
+    return c->r[0];
+}
+
+static void test_code_read(void)
+{
+    static const uint32_t k_to[3] = {0x20000u, FAST_RAM + 0x2000u, IMAGE + 0x20000u};
+    static const uint8_t k_was[4] = {0x70u, 0x01u, 0x60u, 0xFEu}; /* moveq #1,d0 */
+    static const uint8_t k_now[4] = {0x70u, 0x02u, 0x60u, 0xFEu}; /* bra.s * */
+
+    with_disk();
+    memcpy(&g_disk[7u * 512u], k_now, 4u);
+    scsi_command(0x00u, 0u, 0u);
+    (void)scsi_finish();
+    for (uint32_t i = 0u; i < 3u; i++) {
+        memcpy(tt_memory(t, k_to[i]), k_was, 4u);
+        CHECK_EQ(runs_to(k_to[i]), 1u);
+        scsi_command(0x08u, 7u, 1u);
+        ncr(3u, 1u);
+        ncr(2u, 0x02u);
+        ncr(7u, 0u);
+        dma_set(SCSI_DMA, k_to[i], 512u);
+        wb(DMA_CTRL + 1u, 2u);
+        later(ST_MS(3u));
+        CHECK_EQ(dma_is(DMA_LEFT), 0u);
+        ncr(2u, 0u);
+        CHECK_EQ(scsi_finish(), 0u);
+        CHECK_EQ(runs_to(k_to[i]), 2u);
+    }
 }
 
 /* What the report says of it. */
@@ -1819,6 +2136,16 @@ static void test_report(void)
     atari_tt_frontend.report(reported, g_report);
     CHECK(strstr(g_report, "ram 2048 + 4096 KB") != NULL);
     CHECK(strstr(g_report, "hard disk sectors read 12, written 34\n") != NULL);
+    CHECK(strstr(g_report, "-- m68k --") == NULL); /* it has done nothing */
+    run_insns(3u);
+    g_report[0] = '\0';
+    atari_tt_frontend.report(reported, g_report);
+    CHECK(strstr(g_report, "-- m68k --") != NULL);
+    s->ram = NULL; /* and before there is a machine, the processor's alone */
+    g_report[0] = '\0';
+    atari_tt_frontend.report(reported, g_report);
+    CHECK(strstr(g_report, "-- m68k --") != NULL);
+    CHECK(strstr(g_report, "atari tt") == NULL);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1870,6 +2197,13 @@ static void test_serial(void)
     CHECK_EQ(t->scc.trxc_hz[Z85C30_A], 0u);
     wb(MFP2 + 0x1Cu, 0x07u); /* timer D's */
     CHECK_EQ(t->scc.trxc_hz[Z85C30_B], 0u);
+    for (uint32_t i = 1u; i < 8u; i++) {
+        static const uint8_t k_by[8] = {0u, 4u, 10u, 16u, 50u, 64u, 100u, 200u};
+
+        wb(MFP2 + 0x22u, 3u);
+        wb(MFP2 + 0x1Cu, i << 4);
+        CHECK_EQ(t->scc.trxc_hz[Z85C30_B], 2457600u / (6u * k_by[i]));
+    }
     wb(MFP2 + 0x22u, 0u);
     wb(MFP2 + 0x1Cu, 0x70u);
     CHECK_EQ(t->scc.trxc_hz[Z85C30_B], 2457600u / (2u * 200u * 256u));
@@ -2023,6 +2357,7 @@ void test_ataritt(void)
     test_due();
     test_dma_registers();
     test_disk();
+    test_code_read();
     test_report();
     test_serial();
     test_console();

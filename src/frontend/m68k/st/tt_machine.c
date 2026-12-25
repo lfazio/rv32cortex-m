@@ -65,7 +65,7 @@ static void tt_event(st_t *s, uint64_t when)
         if (t->at[i] > when) {
             continue;
         }
-        t->at[i] = ST_NEVER;
+        tt_at(t, i, ST_NEVER);
         switch (i) {
         case TT_EV_MFP:
             mc68901_run(&t->mfp);
@@ -84,7 +84,6 @@ static void tt_event(st_t *s, uint64_t when)
             break;
         }
     }
-    tt_at(t, TT_EV_MFP, t->at[TT_EV_MFP]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -249,74 +248,67 @@ static void scu_write(tt_t *t, uint32_t reg, uint8_t v)
  * drive of 1.44 MB. The low byte is not theirs. */
 #define SWITCHES 0xBFFFu
 
-/* A chip on the odd bytes: ones on the even, which the ST's MFP alone
- * refuses. False where the word at `off` is none of the TT's. */
-static bool odd_read(tt_t *t, uint32_t off, uint8_t *v)
+/* The chips on the odd bytes: ones on the even, which the ST's MFP alone
+ * refuses. */
+typedef enum { NO_CHIP, THE_SCU, THE_CLOCK, THE_MFP } chip_t;
+
+static chip_t odd_chip(uint32_t off)
 {
     if (off >= 0x0E00u && off < 0x0E20u) {
-        *v = scu_read(t, off & 0xFFu);
-        return true;
+        return THE_SCU;
     }
     if (off >= 0x0960u && off < 0x0964u) {
-        *v = tt_rtc_read(t, (off & 2u) != 0u);
-        return true;
+        return THE_CLOCK;
     }
-    if (off >= 0x7A80u && off < 0x7AC0u) {
-        const uint32_t reg = (off - 0x7A80u) >> 1;
-
-        *v = (reg < MC68901_NREGS) ? mc68901_read(&t->mfp, reg) : 0xFFu;
-        return true;
-    }
-    return false;
+    return (off >= 0x7A80u && off < 0x7AC0u) ? THE_MFP : NO_CHIP;
 }
 
-static bool odd_write(tt_t *t, uint32_t off, uint8_t v)
+static uint8_t odd_read(tt_t *t, chip_t chip, uint32_t off)
 {
-    if (off >= 0x0E00u && off < 0x0E20u) {
-        scu_write(t, off & 0xFFu, v);
-        return true;
-    }
-    if (off >= 0x0960u && off < 0x0964u) {
-        tt_rtc_write(t, (off & 2u) != 0u, v);
-        return true;
-    }
-    if (off >= 0x7A80u && off < 0x7AC0u) {
-        const uint32_t reg = (off - 0x7A80u) >> 1;
+    const uint32_t reg = (off & 0x3Fu) >> 1; /* the MFP's */
 
+    switch (chip) {
+    case THE_SCU:
+        return scu_read(t, off & 0xFFu);
+    case THE_CLOCK:
+        return tt_rtc_read(t, (off & 2u) != 0u);
+    default:
+        return (reg < MC68901_NREGS) ? mc68901_read(&t->mfp, reg) : 0xFFu;
+    }
+}
+
+static void odd_write(tt_t *t, chip_t chip, uint32_t off, uint8_t v)
+{
+    const uint32_t reg = (off & 0x3Fu) >> 1;
+
+    switch (chip) {
+    case THE_SCU:
+        scu_write(t, off & 0xFFu, v);
+        break;
+    case THE_CLOCK:
+        tt_rtc_write(t, (off & 2u) != 0u, v);
+        break;
+    default:
         if (reg < MC68901_NREGS) {
             mc68901_write(&t->mfp, reg, v);
         }
-        return true;
+        break;
     }
-    return false;
-}
-
-static bool is_odd_chip(uint32_t off)
-{
-    return (off >= 0x0E00u && off < 0x0E20u) || (off >= 0x0960u && off < 0x0964u) ||
-           (off >= 0x7A80u && off < 0x7AC0u);
 }
 
 static st_answer_t tt_read(st_t *s, uint32_t off, uint32_t size, uint32_t *out)
 {
     tt_t *const t = tt_of(s);
+    const chip_t chip = odd_chip(off);
 
-    if (is_odd_chip(off)) {
-        uint8_t v = 0xFFu;
+    if (chip != NO_CHIP) {
+        const bool heard = size == 2u || (off & 1u) != 0u;
+        const uint32_t v = heard ? odd_read(t, chip, off | 1u) : 0xFFu;
 
-        if ((size == 2u || (off & 1u) != 0u) && !odd_read(t, off | 1u, &v)) {
-            return ST_REFUSED;
-        }
         *out = (size == 2u) ? 0xFF00u | v : v;
         return ST_ANSWERED;
     }
     switch (off >> 8) {
-    case 0x00u:
-        if (off >= 2u) {
-            return ST_REFUSED;
-        }
-        *out = (size == 2u) ? 0xFF00u | s->memory : (off != 0u) ? s->memory : 0xFFu;
-        return ST_ANSWERED;
     case 0x02u:
     case 0x04u:
     case 0x05u:
@@ -341,11 +333,13 @@ static st_answer_t tt_read(st_t *s, uint32_t off, uint32_t size, uint32_t *out)
 static st_answer_t tt_write(st_t *s, uint32_t off, uint32_t size, uint32_t v)
 {
     tt_t *const t = tt_of(s);
+    const chip_t chip = odd_chip(off);
 
-    if (is_odd_chip(off)) {
-        return ((size == 1u && (off & 1u) == 0u) || odd_write(t, off | 1u, (uint8_t)v))
-                   ? ST_ANSWERED
-                   : ST_REFUSED;
+    if (chip != NO_CHIP) {
+        if (size == 2u || (off & 1u) != 0u) {
+            odd_write(t, chip, off | 1u, (uint8_t)v);
+        }
+        return ST_ANSWERED;
     }
     switch (off >> 8) {
     case 0x00u:

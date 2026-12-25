@@ -334,7 +334,11 @@ Each has cost more than one session, and every one recurred.
   term by term: E-Trace's quiet row kept its privilege term unasked
   until the guest put branches before an `mret`. A check two layers make
   survives a mutant of either: the SPE word loads' alignment, which the
-  backends' inline guard tests too.
+  backends' inline guard tests too -- and a range written in three places
+  survives each of its mutants: write it once (`odd_chip`, tt_machine.c).
+- **A table of constants is asserted cell by cell**: 17 mutants moved the TT's
+  picture by a line or a period in its frame, and its frames' lengths and
+  every mode's pixels were right all the same (`k_mode`, test_ataritt.c).
 - **Two layouts are one more variable**: 60 of 28,000 cases differed between
   the board and the emulator by where each image's linker had put a buffer
   the base register pointed at. Both images have their data and stack at one
@@ -1129,6 +1133,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   a 68030's instruction run again after a page fault read its operand after
   the write behind it (ADD's flags of the sum twice), took a handler's half
   of an access for the whole, and asked a device again (`m68020_redo_t`).
+- **An access the processor makes for itself has its own function code**: a
+  table search is the supervisor's, whoever's program it is for; made in the
+  user's name, a TT refused it its own tables (`bus_fc`).
 - **A refused instruction has not happened**: MDP is resumable, so a
   SET1 whose store is refused must not have moved Z (FEPSW held it), a
   doubleword refused on its second word must not have stored its first,

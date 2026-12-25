@@ -411,9 +411,6 @@ void tt_video_init(tt_t *t)
         }
         memcpy(&d->spread[b], bit, 8u);
     }
-    for (uint32_t i = 0u; i < 256u; i++) {
-        set_colour(d, i, 0u);
-    }
     d->line_at = st_now(t->s);
     look_at(t);
     d->what = ROW_ON;

@@ -7110,3 +7110,40 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   parts' loop asked for the F746's ITCM as the 68000's does, and is 38 KB
   with what it has inlined, for 16. Found by linking it, the day it was
   finished and not the day someone wanted it (`f746-m68020`).
+
+### 2026-12-25: the Atari TT
+
+- **An access the processor makes for itself has its own function code.** The
+  TT's first 2 KB and its chips are for the supervisor, by the function code
+  of the bus cycle, and that was the program's here. A 68030's table search
+  is made as the supervisor whatever program it is for, and TOS 3's tables
+  are in those 2 KB. No test of the processor could see it, the machine
+  being the only one who refuses (`bus_fc`).
+- **A chip's select is in the machine's map, not in its list of registers.**
+  The SCU answers to `8E1F` and has eight registers, the picture from `8200`
+  to `8263`. Both were found by asking every address of the page against the
+  map of the manual's fifth section, and not by any ROM.
+- **An expectation written for one machine's frame is about that machine.**
+  The test program's "60 frames in a second" and the time it gave the
+  Microwire's mask to come round were the ST's. A mono TT has 71.6 frames,
+  and a 32 MHz 68030 reads the mask before it has moved.
+- **A table of constants is asserted cell by cell.** 242 mutants of the six
+  files lived the first time, 107 of them in the picture's. The frames'
+  lengths were asserted, and every mode's pixels against a model; and 17
+  mutants moved the picture by one line or one period in its frame and
+  passed, because nobody had asked where it was. No document has the numbers
+  either: they are a choice, and a choice is a thing to write down and hold
+  (`k_mode`; the table in ataritt.md).
+- **The same range written in three places survives every mutant of each.**
+  A read, a write and the word's other half each asked whether the address
+  was the clock's. Written once (`odd_chip`), the test noticed. Three more
+  lines went the same way: a loop that cleared what a `memset` had, an event
+  asked for twice.
+- **A small array filled on the stack met GCC 16**: it writes the bytes of
+  `{1, 2, 3, 4, 5}` with a long word at an odd address, on a 68000, where it
+  is an address error. The program's arrays are `static`; the compiler was
+  told `-m68000`.
+- **A script shared by two machines is run for both.** `boot-emutos.py` learnt
+  to make the TT's hard disk and wrote it for the ST too, into the folder
+  one test makes read-only on purpose. The filter the ST's tests were run
+  with did not have that one; the whole suite did.
