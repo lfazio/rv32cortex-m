@@ -106,6 +106,9 @@ endif()
 if(EMU_GUEST_ARCH_ARMV81M)
     emu_fuzz_jit_target(armv81m)
 endif()
+if(EMU_GUEST_ARCH_ARMV81M_TZ)
+    emu_fuzz_jit_target(armv81m-tz)
+endif()
 if(EMU_GUEST_ARCH_G4MH)
     emu_fuzz_jit_target(g4mh)
 endif()
@@ -219,7 +222,7 @@ endif()
 # completed, refused on fetch and on data, a fault escalated, an
 # unaligned access across a region's end, and blocks translated.
 #
-foreach(_m armv7m armv8m armv8m-tz armv81m) # PMSAv7, and PMSAv8 thrice
+foreach(_m armv7m armv8m armv8m-tz armv81m armv81m-tz) # PMSAv7, then PMSAv8
     string(TOUPPER ${_m} _M)
     string(REPLACE - _ _M ${_M})
     string(REPLACE - _ _f ${_m})

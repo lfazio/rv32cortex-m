@@ -116,14 +116,15 @@ endif()
 # uses what the core adds. V7_ONLY is for a guest that asks what only the
 # Cortex-M7 answers, V8_ONLY for one that asks what only ARMv8-M has (the
 # M55 with it), V81_ONLY for what only ARMv8.1-M does. The armv8m ones are
-# armv8m-tz's too: a program that never leaves the Secure state is an
-# ARMv8-M one.
+# armv8m-tz's too, and the armv81m ones armv81m-tz's: a program that never
+# leaves the Secure state is one of the core without the extension.
 #
 # Of vloops.c, built for RV32 and for ARMv8.1-M. 4 is a test; a figure of
 # translated code wants enough to outlast the translator.
 set(VLOOPS_ROUNDS "4" CACHE STRING "vloops rounds of each loop")
 if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
-   EMU_GUEST_ARCH_ARMV8M_TZ OR EMU_GUEST_ARCH_ARMV81M)
+   EMU_GUEST_ARCH_ARMV8M_TZ OR EMU_GUEST_ARCH_ARMV81M OR
+   EMU_GUEST_ARCH_ARMV81M_TZ)
     find_program(ARM_GCC arm-none-eabi-gcc)
     find_program(ARM_OBJCOPY arm-none-eabi-objcopy)
     if(ARM_GCC AND ARM_OBJCOPY)
@@ -152,7 +153,7 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
             foreach(_arch armv7m armv8m armv81m)
                 string(TOUPPER "${_arch}" _on)
                 set(_built ${EMU_GUEST_ARCH_${_on}})
-                if(_arch STREQUAL "armv8m" AND EMU_GUEST_ARCH_ARMV8M_TZ)
+                if(EMU_GUEST_ARCH_${_on}_TZ)
                     set(_built ON)
                 endif()
                 if(NOT _built OR
@@ -213,9 +214,17 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
         # and what it does around them, two images linked apart -- the
         # Non-secure one against the import library the Secure link leaves
         # -- and put in one file (tz/tzone.h).
-        if(EMU_GUEST_ARCH_ARMV8M_TZ)
-            set(_tz "${_m7_dir}/armv8m-tzone")
-            set(_tzcc ${ARM_GCC} -mthumb -mcpu=cortex-m33 -mfloat-abi=softfp
+        foreach(_arch armv8m armv81m)
+            string(TOUPPER "${_arch}" _on)
+            if(NOT EMU_GUEST_ARCH_${_on}_TZ)
+                continue()
+            endif()
+            set(_cpu cortex-m33)
+            if(_arch STREQUAL "armv81m")
+                set(_cpu cortex-m55)
+            endif()
+            set(_tz "${_m7_dir}/${_arch}-tzone")
+            set(_tzcc ${ARM_GCC} -mthumb -mcpu=${_cpu} -mfloat-abi=softfp
                       -O1 -g -ffreestanding -nostdlib -fno-builtin -fno-common
                       -Wall -Wextra)
             add_custom_command(
@@ -237,10 +246,10 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
                         "${_m7_src}/tz/tzone_ns.c" "${_m7_src}/tz/tzone.h"
                         "${_m7_src}/tz/s.ld" "${_m7_src}/tz/ns.ld"
                         "${_m7_src}/tz/join.cmake"
-                COMMENT "Building guest armv8m-tzone.bin"
+                COMMENT "Building guest ${_arch}-tzone.bin"
                 VERBATIM)
-            add_custom_target(guest-armv8m-tzone ALL DEPENDS "${_tz}.bin")
-        endif()
+            add_custom_target(guest-${_arch}-tzone ALL DEPENDS "${_tz}.bin")
+        endforeach()
         # Plain C loops GCC vectorises for Helium, and the same without it,
         # which the first is held to: see RV32's vloops, further down.
         foreach(_v vloops vloops-s)
@@ -257,7 +266,7 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
         # vectorises nearly every one of the 39 loops, tail-predicated, and
         # GCC 15 about fifteen. The start-up and the link stay GCC's.
         find_program(ARM_CLANG clang)
-        if(EMU_GUEST_ARCH_ARMV81M AND ARM_CLANG)
+        if((EMU_GUEST_ARCH_ARMV81M OR EMU_GUEST_ARCH_ARMV81M_TZ) AND ARM_CLANG)
             set(_cl ${ARM_CLANG} --target=thumbv8.1m.main-none-eabihf
                     -mcpu=cortex-m55 -mfloat-abi=hard)
             execute_process(COMMAND ${_cl} -x c -c /dev/null -o /dev/null

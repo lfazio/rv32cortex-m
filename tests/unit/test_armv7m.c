@@ -25,7 +25,7 @@
 #if EMU_HAVE_JIT
 #include "armv7m/armv7m_ir.h"
 #endif
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
 #include "../../src/frontend/armv7m/armv81m.h"
 #endif
 
@@ -135,25 +135,27 @@ static uint8_t g_ua_ram[UA_RAM_SIZE];
 static emu_bus_t g_ua_bus;
 static armv7m_cpu_t g_ua_cpu;
 /* Whose pair: ARMv7-M's, or the same functions asked for the table of
- * ARMv8-M, with its Security Extension or without, or of ARMv8.1-M. */
-enum { UA_V7M, UA_V8M, UA_V81M, UA_V8M_TZ };
+ * ARMv8-M or of ARMv8.1-M, with the Security Extension or without. */
+enum { UA_V7M, UA_V8M, UA_V81M, UA_V8M_TZ, UA_V81M_TZ };
 static unsigned g_ua_core;
+#define UA_IS_V81(core) ((core) == UA_V81M || (core) == UA_V81M_TZ)
+#define UA_IS_TZ(core) ((core) == UA_V8M_TZ || (core) == UA_V81M_TZ)
 
 static void ua_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
 {
 #if ARMV8M_ANY
     if (g_ua_core != UA_V7M) {
         armv8m_decode(w0, w1, d);
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
         /* The bits the M55 ignores and the M33 does not are left to the
          * interpreter: the translator steps what this calls UNDEFINED. */
-        if (g_ua_core == UA_V81M && d->op == ARMV7M_OP_UNDEF && d->len == 4u &&
+        if (UA_IS_V81(g_ua_core) && d->op == ARMV7M_OP_UNDEF && d->len == 4u &&
             armv81m_canonical(&w0, &w1)) {
             armv8m_decode(w0, w1, d);
         }
         /* And it refuses sp and pc in the copy of Rm that is not looked at
          * otherwise, which the translator asks itself (copy_refused). */
-        if (g_ua_core == UA_V81M && d->len == 4u &&
+        if (UA_IS_V81(g_ua_core) && d->len == 4u &&
             (d->op == ARMV7M_OP_REV || d->op == ARMV7M_OP_REV16 ||
              d->op == ARMV7M_OP_REVSH || d->op == ARMV7M_OP_RBIT ||
              d->op == ARMV7M_OP_CLZ) &&
@@ -178,11 +180,11 @@ static uint32_t interp_outcome(uint16_t w0, uint16_t w1)
 #if ARMV8M_ANY
     c->v8 = g_ua_core != UA_V7M;
 #endif
-#if EMU_GUEST_ARCH_ARMV81M
-    c->v81 = g_ua_core == UA_V81M;
+#if ARMV81M_ANY
+    c->v81 = UA_IS_V81(g_ua_core);
 #endif
-#if EMU_GUEST_ARCH_ARMV8M_TZ
-    c->tz = g_ua_core == UA_V8M_TZ;
+#if ARMV8M_TZ_ANY
+    c->tz = UA_IS_TZ(g_ua_core);
 #endif
     armv7m_reset_state(c);
     c->bus = &g_ua_bus;
@@ -280,12 +282,12 @@ static void undef_report(void)
  */
 static bool ua_apart(unsigned core, uint16_t w0, uint16_t w1)
 {
-#if EMU_GUEST_ARCH_ARMV81M
-    if (core == UA_V81M) {
-        return armv7m_is_32bit(w0) && armv81m_claims(w0, w1);
+#if ARMV81M_ANY
+    if (UA_IS_V81(core) && armv7m_is_32bit(w0) && armv81m_claims(w0, w1)) {
+        return true;
     }
 #endif
-    return core == UA_V8M_TZ &&
+    return UA_IS_TZ(core) &&
            ((w0 & 0xFF04u) == 0x4704u ||
             ((w0 & 0xFFF0u) == 0xE840u && (w1 & 0xF080u) == 0xF080u));
 }
@@ -388,6 +390,11 @@ static void test_decode_agrees_on_undefined(void)
 #endif
 #if EMU_GUEST_ARCH_ARMV8M_TZ
     decode_agrees(UA_V8M_TZ);
+#endif
+#if EMU_GUEST_ARCH_ARMV81M_TZ
+    decode_agrees(UA_V81M_TZ);
+#endif
+#if ARMV8M_TZ_ANY
     g_ua_cpu.tz = false; /* the tests after this one have a core without */
 #endif
     g_ua_core = UA_V7M;

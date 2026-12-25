@@ -16,6 +16,15 @@ static uint32_t g_vtab[32] __attribute__((aligned(128)));
 static volatile uint32_t g_irqs;
 uint32_t g_seen; /* what the other state left in a register */
 
+/* What ICSR says to us is pending while the Secure interrupt is: the M33
+ * its number, which is no secret, and the M55 that it is one of theirs
+ * (tests/armv7m-diff/tz.c on both). */
+#ifdef __ARM_FEATURE_MVE /* GCC has no macro for ARMv8.1-M itself */
+#define THEIRS 1u
+#else
+#define THEIRS (16u + IRQ_S)
+#endif
+
 static uint32_t square(uint32_t n)
 {
     return n * n;
@@ -109,7 +118,7 @@ int main(void)
         /* Theirs, held back until it can only be taken here. */
         __asm__ volatile("cpsid i");
         svc_pend(IRQ_S);
-        theirs += (REG(ICSR) >> 12 & 0x1FFu) == 16u + IRQ_S; /* no secret */
+        theirs += (REG(ICSR) >> 12 & 0x1FFu) == THEIRS;
         __asm__ volatile("vmov s16, %0" : : "r"(i) : "s16");
         __asm__ volatile("cpsie i\n\tisb");
         {

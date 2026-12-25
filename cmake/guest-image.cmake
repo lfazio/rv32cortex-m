@@ -144,6 +144,13 @@ function(emu_stage_guest_image out_bin)
         set(_src "${CMAKE_BINARY_DIR}/guest/armv81m-${ARMV81M_GUEST}.bin")
         set(_dep "${_src}" "guest-armv81m-${ARMV81M_GUEST}")
         set(_name "armv81m-${ARMV81M_GUEST}.bin")
+    elseif(EMU_GUEST_ARCH_ARMV81M_TZ)
+        # As armv8m-tz's: those, and tzone in its two halves.
+        set(ARMV81M_GUEST "tzone"
+            CACHE STRING "ARMv8.1-M guest to embed in the firmware (tzone, alu, coremark, dhrystone, crypto, vloops, ...: any guest-armv81m-NAME)")
+        set(_src "${CMAKE_BINARY_DIR}/guest/armv81m-${ARMV81M_GUEST}.bin")
+        set(_dep "${_src}" "guest-armv81m-${ARMV81M_GUEST}")
+        set(_name "armv81m-${ARMV81M_GUEST}.bin")
     elseif(EMU_GUEST_ARCH_M68K)
         # A flat binary with its vectors first; the RAM's top is its stack.
         set(M68K_GUEST "sys"

@@ -534,6 +534,7 @@ static void word_write(const view_t *w, uint32_t r, uint32_t v)
         was = fpccr_shared(c, true);
         c->tz_fpccr = (c->tz_fpccr & ~was) | (v & was);
         c->fpccr = v & FPCCR_BANKED;
+        c->smc_stop = armv7m_is_v81(c); /* ARMV81M_CTX_FP */
         return;
     default:
         break;

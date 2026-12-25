@@ -80,6 +80,7 @@ static unsigned region_share(const char *name)
         {"armv8m", EMU_REGIONS_ARMV8M},
         {"armv8m-tz", EMU_REGIONS_ARMV8M_TZ},
         {"armv81m", EMU_REGIONS_ARMV81M},
+        {"armv81m-tz", EMU_REGIONS_ARMV81M_TZ},
         {"m68k", EMU_REGIONS_M68K},
         {"atari-st", EMU_REGIONS_M68K},
     };

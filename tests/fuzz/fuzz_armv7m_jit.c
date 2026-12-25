@@ -68,6 +68,9 @@
  * leaves free -- with the loops and the moves to VPR and FPSCR after the
  * table's rows, and any word at all after those (expand()).
  *
+ * fuzz_armv81m_tz_jit.c is both, and has two configuration words: the first
+ * is fuzz_armv8m_tz_jit.c's, the second what only fuzz_armv81m_jit.c's has.
+ *
  * Built only with -DEMU_FUZZ=ON; see scripts/fuzz.sh, docs/fuzzing.md
  * and fuzz_harness.h.
  */
@@ -151,7 +154,9 @@
 #define LIMIT_BELOW 0xA0u
 
 /* FUZZ_ARMV81M: how the program is written, and where a loop and a VPT
- * block had got to. */
+ * block had got to. In a word of its own beside FUZZ_ARMV8M_TZ. */
+#define CFG_WORDS ((FUZZ_ARMV81M && FUZZ_ARMV8M_TZ) ? 2u : 1u)
+#define g_cfg81 g_cfgs[CFG_WORDS - 1u]
 #define CFG_ROWS (1u << 17)
 #define CFG_LTPSIZE(c) ((((c) >> 18) & 7u) ^ 4u) /* 0 is 4, no predication */
 #define CFG_LR (1u << 21) /* lr a number of lanes, in the next four */
@@ -192,7 +197,8 @@ typedef struct side {
 
 static uint8_t g_code[CODE_SIZE];
 static size_t g_len;
-static uint32_t g_cfg;
+static uint32_t g_cfgs[2];
+#define g_cfg g_cfgs[0]
 static uint8_t g_vec[VEC_SIZE];
 static uint8_t g_ram_init[RAM_SIZE];
 
@@ -213,7 +219,8 @@ static void after_run(emu_cpu_t *cpu)
 }
 
 static const fz_target_t g_target = {
-    .name = FUZZ_ARMV81M     ? "fuzz-armv81m-jit"
+    .name = CFG_WORDS == 2u  ? "fuzz-armv81m-tz-jit"
+            : FUZZ_ARMV81M   ? "fuzz-armv81m-jit"
             : FUZZ_ARMV8M_TZ ? "fuzz-armv8m-tz-jit"
             : FUZZ_ARMV8M    ? "fuzz-armv8m-jit"
                              : "fuzz-armv7m-jit",
@@ -350,7 +357,10 @@ static void tz_build(side_t *sd)
         c->o.shcsr = SHCSR_FAULT_ENABLES & ~(1u << 17);
     }
     if (ns) {
-        c->r[ARMV7M_LR] = (VEC_BASE + VEC_NS + VEC_STUB) | 1u;
+#if FUZZ_ARMV81M
+        if (!(g_cfg81 & CFG_LR))
+#endif
+            c->r[ARMV7M_LR] = (VEC_BASE + VEC_NS + VEC_STUB) | 1u;
         if ((g_cfg & (CFG_HANDLER | CFG_CALLED)) == CFG_HANDLER) {
             c->active[0] &= ~(1u << ARMV7M_EXC_SVCALL);
             c->active_ns |= 1u << ARMV7M_EXC_SVCALL;
@@ -472,22 +482,25 @@ static void build(side_t *sd)
                ((g_cfg & CFG_FZ) ? (1u << 24) : 0u) |
                ((g_cfg & CFG_DN) ? (1u << 25) : 0u);
 #if FUZZ_ARMV81M
-    c->fpscr |= CFG_LTPSIZE(g_cfg) << 16;
-    c->vpr = (CFG_VPR(g_cfg) * 0x9E37u) & 0xFFFFu;
-    if (g_cfg & CFG_VPT) {
-        c->vpr |= ((CFG_VPR(g_cfg) % 15u) + 1u) * 0x00110000u;
+    c->fpscr |= CFG_LTPSIZE(g_cfg81) << 16;
+    c->vpr = (CFG_VPR(g_cfg81) * 0x9E37u) & 0xFFFFu;
+    if (g_cfg81 & CFG_VPT) {
+        c->vpr |= ((CFG_VPR(g_cfg81) % 15u) + 1u) * 0x00110000u;
     }
-    if (g_cfg & CFG_LR) {
-        c->r[ARMV7M_LR] = CFG_LR_LANES(g_cfg);
+    if (g_cfg81 & CFG_LR) {
+        c->r[ARMV7M_LR] = CFG_LR_LANES(g_cfg81);
     }
     /* A vector instruction to finish, or a state nothing leaves. */
-    if ((g_cfg & CFG_VPT) && !(g_cfg & CFG_FAULTMASK) &&
+    if ((g_cfg81 & CFG_VPT) && !(g_cfg & CFG_FAULTMASK) &&
         (g_cfg & CFG_PRIMASK)) {
-        c->xpsr |= (CFG_VPR(g_cfg) & 7u) << ECI_SHIFT;
+        c->xpsr |= (CFG_VPR(g_cfg81) & 7u) << ECI_SHIFT;
     }
     /* In use already, as in all but a program's first vector block. */
-    if ((g_cfg & CFG_ROWS) && !(g_cfg & CFG_DIV0)) {
+    if ((g_cfg81 & CFG_ROWS) && !(g_cfg & CFG_DIV0)) {
         c->control |= ARMV7M_CONTROL_FPCA;
+#if FUZZ_ARMV8M_TZ
+        c->control |= (g_cfg & CFG_NS) ? 0u : ARMV8M_CONTROL_SFPA;
+#endif
     }
     /* Q4 to Q7: offsets a gather can use, by the byte and by the word. */
     for (uint32_t i = 0; i < 8u; i++) {
@@ -531,8 +544,8 @@ static void dump_program(void)
     char buf[96];
 
     fprintf(stderr, "  (ram[n] is the word at 0x%08x + 4n)\n", RAM_BASE);
-    fprintf(stderr, "  config 0x%08x; program, %zu bytes at 0x%08x:\n", g_cfg,
-            g_len, CODE_BASE);
+    fprintf(stderr, "  config 0x%08x 0x%08x; program, %zu bytes at 0x%08x:\n",
+            g_cfg, g_cfg81, g_len, CODE_BASE);
     for (size_t off = 0; off < g_len;) {
         const uint16_t hw = (uint16_t)(g_code[off] | (g_code[off + 1] << 8));
         const unsigned n = armv7m_insn_len(hw);
@@ -540,8 +553,13 @@ static void dump_program(void)
             (n == 4u) ? (uint16_t)(g_code[off + 2] | (g_code[off + 3] << 8))
                       : 0u;
 
+#if FUZZ_ARMV81M
+        armv81m_disasm(buf, sizeof(buf), CODE_BASE + (uint32_t)off,
+                       (uint64_t)hw | ((uint64_t)w1 << 16), n);
+#else
         armv7m_disasm(buf, sizeof(buf), CODE_BASE + (uint32_t)off,
                       (uint64_t)hw | ((uint64_t)w1 << 16), n);
+#endif
         if (n == 4u) {
             fprintf(stderr, "    %08x: %04x %04x  %s\n",
                     CODE_BASE + (unsigned)off, hw, w1, buf);
@@ -773,21 +791,23 @@ static size_t expand(uint8_t *to, size_t room, const uint8_t *data, size_t size)
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     once();
-    g_cfg = 0u;
-    if (size >= 4u) {
-        g_cfg = (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
-                ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
-        data += 4;
-        size -= 4u;
-    } else {
-        size = 0u;
+    for (unsigned i = 0; i < CFG_WORDS; i++) {
+        g_cfgs[i] = 0u;
+        if (size >= 4u) {
+            g_cfgs[i] = (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
+                        ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
+            data += 4;
+            size -= 4u;
+        } else {
+            size = 0u;
+        }
     }
     g_len = (size < CODE_SIZE - 4u) ? size & ~(size_t)1 : CODE_SIZE - 4u;
     for (uint32_t i = 0; i < CODE_SIZE; i += 2u) {
         put16(&g_code[i], BKPT);
     }
 #if FUZZ_ARMV81M
-    if (g_cfg & CFG_ROWS) {
+    if (g_cfg81 & CFG_ROWS) {
         g_len = expand(g_code, CODE_SIZE - 4u, data, size);
     } else
 #endif

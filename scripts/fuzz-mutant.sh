@@ -10,7 +10,7 @@
 # (FUZZ_BUILD overrides), fuzzes for SECS seconds from a fresh corpus --
 # so one mutant's finds cannot help the next -- and puts FILE back.
 # TARGET is any of fuzz.sh's: rv32, rv32-vec, armv7m, armv8m, armv8m-tz,
-# armv81m, g4mh, g4mh-smp, ppc,
+# armv81m, armv81m-tz, g4mh, g4mh-smp, ppc,
 # m68k, and those with no -jit.
 # FUZZ_NO_DEVICE_SEEDS=1 leaves the hand-written device seeds out, to ask
 # whether fuzzing reaches the mutant without being shown the way, and
@@ -60,7 +60,7 @@ LOG=$B.$T.log
 NAME=fuzz-$ISA-jit
 SET=$T-jit
 case $T in # targets with no -jit
-ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | ppc-tlb | rv32-vm | elf | gdb | upload | virtio | telnet)
+ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | gdb | upload | virtio | telnet)
     NAME=fuzz-$T
     SET=$T
     ;;

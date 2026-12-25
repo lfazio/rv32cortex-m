@@ -29,6 +29,12 @@
  * their numbers. The attribution unit stays on: without it one of the two
  * states has nowhere to run (tz.c `tz-tt-off` asks TT that).
  *
+ * **fuzz_armv81m_tz_mpu.c is that again for a Cortex-M55** (FUZZ_ARMV81M):
+ * sixteen regions to an MPU, RLAR.PXN, a whole megabyte of private
+ * peripherals exempt, and stores whose bus error comes after them (tz.c and tz_v81.c on an STM32N6). A precise fault later in such
+ * a store, and which of the two is entered first, is nobody's here but both
+ * backends': the board was asked it of a frame alone (`tz-two-wrong`).
+ *
  * Built only with -DEMU_FUZZ=ON; see docs/fuzzing.md.
  */
 
@@ -46,7 +52,14 @@
 #include "emu/emu_bus.h"
 #include "emu/emu_jit.h"
 
+#ifndef FUZZ_ARMV81M
+#define FUZZ_ARMV81M 0
+#endif
+#if FUZZ_ARMV81M
+#define NAME "fuzz-armv81m-tz-mpu"
+#else
 #define NAME "fuzz-armv8m-tz-mpu"
+#endif
 
 /* ------------------------------------------------------------------ */
 /* The machine                                                         */
@@ -64,7 +77,9 @@
 #define VEC_STUB 0x400u /* every vector names the BKPT here */
 #define STACK_TOP(s) (HALF(s) + 0xF00u)
 
-#define NREG 8u
+/* An MPU's regions and the attribution unit's; the last is the harness's. */
+#define NREG (FUZZ_ARMV81M ? 16u : 8u)
+#define NSAU 8u
 #define BKPT 0xBE00u
 
 #define SAU_CTRL 0xE000EDD0u
@@ -82,6 +97,7 @@
 #define F_MMARVALID (1u << 7)
 #define F_IBUSERR (1u << 8)
 #define F_PRECISERR (1u << 9)
+#define F_IMPRECISERR (1u << 10)
 #define F_BFARVALID (1u << 15)
 #define F_UNDEFINSTR (1u << 16)
 #define F_UNALIGNED (1u << 24)
@@ -117,6 +133,8 @@ typedef struct {
     uint32_t ctrl;
 } unit_t;
 
+#define PXN 0x10u /* RLAR's */
+
 static struct {
     uint32_t r[13], lr;
     bool s; /* the state the core is in: true, Secure */
@@ -127,6 +145,8 @@ static struct {
     uint32_t cfsr[2], hfsr, sfsr;
     uint32_t far[2]; /* MMFAR; the Secure one is SFAR, and BFAR, too */
     bool unknown_regs; /* an abandoned load of several */
+    uint32_t pend; /* a bus error's exception, that comes after its store */
+    bool aside; /* and another fault before it: which is first is not asked */
     uint8_t ram[RAM_SIZE];
     /* What software reads back. */
     unit_t sau, mpu[2];
@@ -149,7 +169,7 @@ static struct {
 static struct {
     uint64_t inputs, steps, insns, completed, memmanage, busfault, usage,
         secure, hardfault, forced, lockups, iacc, dacc, auviol, invep, invtran,
-        split, partial, gates, gate_mpu, translations, entries;
+        split, partial, gates, gate_mpu, late, aside, translations, entries;
 } g_st;
 
 static void print_stats(void)
@@ -162,7 +182,8 @@ static void print_stats(void)
             "(%llu forced); "
             "%llu unaligned accesses across a region's end, %llu stopped "
             "partway; %llu gates gone through, %llu refused by the Secure "
-            "MPU; jit %llu translations, %llu block entries\n",
+            "MPU; %llu late bus errors, %llu set aside; "
+            "jit %llu translations, %llu block entries\n",
             (unsigned long long)g_st.inputs, (unsigned long long)g_st.steps,
             (unsigned long long)g_st.insns, (unsigned long long)g_st.completed,
             (unsigned long long)g_st.memmanage, (unsigned long long)g_st.iacc,
@@ -175,6 +196,7 @@ static void print_stats(void)
             (unsigned long long)g_st.split,
             (unsigned long long)g_st.partial, (unsigned long long)g_st.gates,
             (unsigned long long)g_st.gate_mpu,
+            (unsigned long long)g_st.late, (unsigned long long)g_st.aside,
             (unsigned long long)g_st.translations,
             (unsigned long long)g_st.entries);
 }
@@ -217,6 +239,10 @@ static attr_t ref_attr(uint32_t addr, bool fetch, bool s)
     if (fetch && (addr >> 28) == 0xFu) {
         return a;
     }
+    if (FUZZ_ARMV81M && (addr >> 20) == 0xE00u) {
+        a.ns = !s;
+        return a;
+    }
     for (unsigned i = 0; i < sizeof(exempt) / sizeof(exempt[0]); i++) {
         if (addr - exempt[i].base < exempt[i].size) {
             a.ns = !s;
@@ -255,7 +281,8 @@ static bool ref_permits(bool s, uint32_t addr, acc_t acc, bool priv,
         if (r >= 0) {
             hit = true;
             ap = (u->base[r] >> 1) & 3u;
-            xn = (u->base[r] & 1u) != 0u;
+            xn = (u->base[r] & 1u) != 0u ||
+                 (FUZZ_ARMV81M && priv && (u->limit[r] & PXN) != 0u);
             *region = r;
         } else {
             hit = r == -1 && priv && (u->ctrl & 4u) != 0u;
@@ -385,6 +412,17 @@ static bool ref_mema(uint32_t pc, uint32_t addr, uint32_t size, acc_t acc,
     uint8_t *const p = ref_byte(addr, acc == A_WRITE);
 
     if (p == NULL || ref_byte(addr + size - 1u, acc == A_WRITE) == NULL) {
+        if (FUZZ_ARMV81M && acc == A_WRITE && (addr >> 20) != 0xE00u) {
+            /* The store has happened, and the exception pends: BusFault, or
+             * disabled HardFault, which is said at the error. */
+            R.cfsr[1] |= F_IMPRECISERR;
+            if ((R.shcsr[1] & EN_BUS) == 0u) {
+                R.hfsr |= F_FORCED;
+            }
+            R.pend = (R.shcsr[1] & EN_BUS) != 0u ? 5u : 3u;
+            g_st.late++;
+            return true;
+        }
         R.cfsr[1] |= F_PRECISERR | F_BFARVALID;
         R.far[1] = addr;
         return ref_take(5u, true, pc);
@@ -633,6 +671,11 @@ static uint32_t half(in_t *in)
     return byte(in) | (byte(in) << 8);
 }
 
+static unsigned regions(const unit_t *u)
+{
+    return u == &R.sau ? NSAU : NREG;
+}
+
 /* A unit, and one of the regions in it that are the input's. */
 static const unit_t *pick_unit(uint32_t sel)
 {
@@ -655,7 +698,7 @@ static uint32_t pick_near(in_t *in)
         return RAM_BASE + RAM_SIZE - 64u + (k & 63u);
     default: { /* a byte or a few either side of a region's end */
         const unit_t *const u = pick_unit(sel >> 3);
-        const unsigned r = k % 7u;
+        const unsigned r = k % (regions(u) - 1u);
         const uint32_t at =
             (sel & 0x80u) ? (u->limit[r] | 31u) + 1u : u->base[r] & ~31u;
 
@@ -721,7 +764,7 @@ static void write_range(unit_t *u, uint32_t rnr, unsigned r, uint32_t base,
     }
     write_region(u, rnr, r, (base & ~31u) | base_low, (last & ~31u) | limit_low);
     /* The others too: a write to one that moved another is a defect. */
-    for (unsigned i = 0; i < NREG; i++) {
+    for (unsigned i = 0; i < regions(u); i++) {
         scs_write(rnr, i);
         if (scs_read(rnr + 4u) != u->base[i] ||
             scs_read(rnr + 8u) != u->limit[i]) {
@@ -785,6 +828,9 @@ static void build_side(side_t *sd)
     memset(c, 0, sizeof(*c));
     c->bus = &sd->bus;
     c->v8 = true;
+#if FUZZ_ARMV81M
+    c->v81 = true;
+#endif
     c->tz = true;
     armv7m_reset_state(c);
     c->access_priv = true;
@@ -875,6 +921,7 @@ static void run_side(side_t *sd, uint32_t pc, const uint32_t *regs, uint32_t lr)
     memset(c->pending, 0, sizeof(c->pending));
     c->active_ns = 0u;
     c->excl_open = false;
+    c->imprecise = false;
     c->lockup = c->faulted = false;
     c->state = EMU_STATE_RUNNING;
     c->jit_gen++;
@@ -905,6 +952,17 @@ static void compare(const side_t *sd)
     const bool s = R.exc != 0u ? R.exc_s : R.s;
     const uint8_t *frame = NULL;
 
+    if (R.aside) {
+        const armv7m_cpu_t *const o = &g_side[0].cpu;
+
+        for (unsigned i = 0; i < ARMV7M_NREGS; i++) {
+            expect(sd, "r", i, c->r[i], o->r[i]);
+        }
+        expect(sd, "exc", 0u, exc, o->xpsr & 0x1FFu);
+        expect(sd, "secure", 0u, c->secure, o->secure);
+        expect(sd, "bfsr", 0u, c->tz_bfsr, R.cfsr[1] & 0xFF00u);
+        return;
+    }
     expect(sd, "lockup", 0u, c->lockup, R.lockup);
     if (R.lockup) {
         return; /* what it leaves is tz.c's to ask */
@@ -939,8 +997,10 @@ static void compare(const side_t *sd)
         }
         if (frame != NULL && (i < 4u || i == 12u)) {
             expect(sd, "frame", i, get32(&frame[4u * (i & 7u)]), R.r[i]);
-            /* Cleared for a Non-secure handler, and left to a Secure one. */
-            expect(sd, "r", i, c->r[i], s ? R.r[i] : 0u);
+            /* Cleared for a Non-secure handler, and left to a Secure one
+             * by the M33 alone. */
+            expect(sd, "r", i, c->r[i],
+                   (s && !FUZZ_ARMV81M) ? R.r[i] : 0u);
             continue;
         }
         expect(sd, "r", i, c->r[i], R.r[i]);
@@ -966,7 +1026,7 @@ static uint32_t pick_pc(in_t *in, uint32_t len)
 
     if ((sel & 3u) != 0u) {
         const unit_t *const u = pick_unit(sel);
-        const unsigned r = (sel >> 5) % 7u;
+        const unsigned r = (sel >> 5) % (NSAU - 1u);
         const uint32_t end = (sel & 4u) ? (u->limit[r] | 31u) + 1u
                                         : (u->base[r] & ~31u) + 8u;
         const uint32_t pc = end - 2u * ((sel >> 3) & 3u) - 2u;
@@ -1025,10 +1085,24 @@ static void do_insn(in_t *in, unsigned k, bool s, const uint32_t *at,
     R.cfsr[0] = R.cfsr[1] = R.hfsr = R.sfsr = 0u;
     R.far[0] = R.far[1] = SENT;
     R.unknown_regs = false;
+    R.pend = 0u;
+    R.aside = false;
     if (ref_fetch(pc, hw, n) && ref_exec(k, pc, imm)) {
         static const uint16_t bkpt[1] = {BKPT};
 
-        g_st.completed += ref_fetch(pc + len, bkpt, 1u);
+        /* BusFault is the Secure state's and priority 0, HardFault its -1;
+         * the masks are the same two. */
+        if (R.pend != 0u && !R.fm[1] && (R.pend == 3u || !R.fm[0])) {
+            R.exc = R.pend;
+            R.exc_s = true;
+            R.from_s = R.s;
+            R.ret = pc + len;
+        } else {
+            g_st.completed += ref_fetch(pc + len, bkpt, 1u);
+        }
+    } else if (R.pend != 0u && !R.lockup && R.pend < R.exc) {
+        R.aside = true;
+        g_st.aside++;
     }
 
     for (unsigned i = 0; i < 2u; i++) {
@@ -1056,11 +1130,13 @@ static void do_step(in_t *in)
         const bool sau = (op & 0x10u) != 0u;
         const bool s = (op & 0x20u) != 0u;
         unit_t *const u = sau ? &R.sau : &R.mpu[s];
-        const unsigned r = byte(in) % (NREG - 1u);
+        const unsigned r = byte(in) % (regions(u) - 1u);
         /* One in four over the end of another, whose addresses are then in
          * two; and one of the MPU's where one of the SAU's is. */
         const unit_t *const of = (attr & 0x40u) ? u : &R.sau;
-        const unsigned o = (r + 1u + (sel >> 6)) % (NREG - 1u);
+        const unsigned o = (r + 1u + (sel >> 6)) % (regions(of) - 1u);
+        const uint32_t pxn =
+            (FUZZ_ARMV81M && !sau && (byte(in) & 3u) == 0u) ? PXN : 0u;
         const uint32_t base =
             ((sel & 0x40u) != 0u && (of->limit[o] & 1u) != 0u)
                 ? (of->limit[o] & ~31u) - ((attr & 0x20u) ? 32u : 0u)
@@ -1073,7 +1149,7 @@ static void do_step(in_t *in)
                                                         : (uint32_t)last,
                     sau ? 0u : attr & 0x1Fu, /* SH, AP, XN */
                     ((attr & 0x80u) ? 0u : 1u) |
-                        ((sau && (attr & 3u) == 0u) ? 2u : 0u));
+                        ((sau && (attr & 3u) == 0u) ? 2u : pxn));
         break;
     }
     case 3: { /* MPU_CTRL: no HFNMIENA without ENABLE */
@@ -1105,7 +1181,7 @@ static void do_step(in_t *in)
         const uint32_t sel = byte(in);
         const uint32_t which = byte(in);
         const unit_t *const u = pick_unit(sel);
-        const unsigned r = which % (NREG - 1u);
+        const unsigned r = which % (regions(u) - 1u);
         const uint32_t end =
             (sel & 4u) ? (u->limit[r] | 31u) + 1u : u->base[r] & ~31u;
         const uint32_t at = end - ((sel >> 3) & 1u);
@@ -1116,14 +1192,15 @@ static void do_step(in_t *in)
     case 6: { /* the Non-secure state at the ends of a gate, the Secure MPU
                * with a region of its own there or not */
         const uint32_t sel = byte(in);
-        const unsigned r = (sel & 8u) ? 1u : (sel & 7u) % (NREG - 1u);
+        const unsigned r = (sel & 8u) ? 1u : (sel & 7u) % (NSAU - 1u);
         const uint32_t end = (sel & 0x20u) ? (R.sau.limit[r] | 31u) + 1u
                                            : (R.sau.base[r] & ~31u) + 4u;
         const uint32_t pc = end - 2u * ((sel >> 6) & 3u);
 
         if (op & 0x10u) {
             write_range(&R.mpu[1], MPU_RNR(true), 0u, R.sau.base[r] & ~31u,
-                        R.sau.limit[r] | 31u, byte(in) & 0x1Fu, 1u);
+                        R.sau.limit[r] | 31u, byte(in) & 0x1Fu,
+                        1u | (FUZZ_ARMV81M && (byte(in) & 3u) == 0u ? PXN : 0u));
         }
         if (pc - CODE_BASE < CODE_SIZE - 6u) {
             do_insn(in, (sel & 0x10u) ? byte(in) % NINSN
@@ -1136,8 +1213,8 @@ static void do_step(in_t *in)
     case 7: { /* a data access and then another, which the core may answer
                * from what it learnt of the first (window()) */
         const uint32_t sel = byte(in);
-        const unsigned r = sel % (NREG - 1u);
-        const unsigned o = (r + (sel >> 5)) % (NREG - 1u);
+        const unsigned r = sel % (NSAU - 1u);
+        const unsigned o = (r + (sel >> 5)) % (NSAU - 1u);
         const uint32_t base = R.sau.base[r] & ~31u;
         const uint32_t at[2] = {
             base + 4u * (byte(in) & 7u),
@@ -1155,7 +1232,8 @@ static void do_step(in_t *in)
         break;
     }
     case 8: { /* what there is no memory at, and the private peripherals: a
-               * region of a unit's there or not, and TT of it or a fetch */
+               * region of a unit's there or not, and TT of it, a fetch or
+               * an access -- where no register of the core's answers */
         static const uint32_t pages[] = {
             0xE0000000u, 0xE0002000u, 0xE0003000u, 0xE000E000u,
             0xE000F000u, 0xE002E000u, 0xE002F000u, 0xE0040000u,
@@ -1178,6 +1256,8 @@ static void do_step(in_t *in)
         }
         if (sel & 2u) {
             do_insn(in, I_NOP, (sel & 1u) != 0u, NULL, &at);
+        } else if ((sel & 0x80u) != 0u && (base & 0xFFFDF000u) != 0xE000E000u) {
+            do_insn(in, I_LDR + ((sel >> 4) & 7u), (sel & 1u) != 0u, &at, NULL);
         } else {
             do_insn(in, I_TT + ((sel >> 2) & 3u), (sel & 1u) != 0u, &at, NULL);
         }
@@ -1238,7 +1318,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
      * the RAM Non-secure, a gate after the code's, and each MPU with both
      * open to all where the input has zeros, on or not. */
     scs_write(SAU_CTRL, 1u);
-    write_region(&R.sau, SAU_RNR, 7u, HALF(false), (HALF(false) + 0xFE0u) | 1u);
+    write_region(&R.sau, SAU_RNR, NSAU - 1u, HALF(false), (HALF(false) + 0xFE0u) | 1u);
     write_region(&R.sau, SAU_RNR, 0u, CODE_BASE, (CODE_BASE + 0x7E0u) | 1u);
     write_region(&R.sau, SAU_RNR, 1u, CODE_BASE + 0x800u,
                  (CODE_BASE + 0x820u) | 3u);
@@ -1249,7 +1329,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         const uint32_t a = attrs >> (6u * s);
 
         scs_write(MPU_MAIR0(s), 0x44444444u); /* Normal, uncached */
-        write_region(&R.mpu[s], MPU_RNR(s), 7u, OWN_BASE | (1u << 1),
+        write_region(&R.mpu[s], MPU_RNR(s), NREG - 1u, OWN_BASE | (1u << 1),
                      (OWN_BASE + OWN_SIZE - 32u) | 1u);
         write_region(&R.mpu[s], MPU_RNR(s), 0u, CODE_BASE | ((a & 7u) ^ 2u),
                      (CODE_BASE + CODE_SIZE - 32u) | 1u);

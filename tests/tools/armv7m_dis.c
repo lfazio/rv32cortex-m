@@ -46,12 +46,12 @@ int main(int argc, char **argv)
 #endif
     }
     if (argc > 1 && strcmp(argv[1], "--v81") == 0) {
-#if EMU_GUEST_ARCH_ARMV81M
+#if ARMV81M_ANY
         disasm = armv81m_disasm;
         argc--;
         argv++;
 #else
-        fprintf(stderr, "--v81: built without EMU_GUEST_ARCH_ARMV81M\n");
+        fprintf(stderr, "--v81: built without an ARMv8.1-M frontend\n");
         return 2;
 #endif
     }

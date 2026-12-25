@@ -247,6 +247,8 @@ one_frontend armv8m-tz "$BUILD/guest/armv8m-alu.elf" "--frontend armv8m-tz" \
     "file $BUILD/guest/armv8m-alu.elf" main r3
 one_frontend armv81m "$BUILD/guest/armv81m-alu.elf" "--frontend armv81m" \
     "file $BUILD/guest/armv81m-alu.elf" main r3
+one_frontend armv81m-tz "$BUILD/guest/armv81m-alu.elf" "--frontend armv81m-tz" \
+    "file $BUILD/guest/armv81m-alu.elf" main r3
 one_frontend ppc "$BUILD/guest/ppc-alu.elf" "" \
     "file $BUILD/guest/ppc-alu.elf" main r3
 

@@ -71,6 +71,8 @@ a8tz-cm-jit|--frontend armv8m-tz --jit armv8m-coremark.elf
 a81-cm-interp|--frontend armv81m armv81m-coremark.elf
 a81-cm-jit|--frontend armv81m --jit armv81m-coremark.elf
 a81-vl-jit|--frontend armv81m --jit armv81m-vloops.elf
+a81tz-cm-interp|--frontend armv81m-tz armv81m-coremark.elf
+a81tz-cm-jit|--frontend armv81m-tz --jit armv81m-coremark.elf
 ppc-dhry-jit|--jit ppc-dhrystone.elf
 ppc-cm-interp|ppc-coremark.elf
 ppc-cm-jit|--jit ppc-coremark.elf

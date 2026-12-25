@@ -294,7 +294,7 @@ endif()
 
 # MVE's decode table: the generated file is the script's, and what it
 # decodes and prints is what binutils assembles, for every encoding.
-if(EMU_GUEST_ARCH_ARMV81M)
+if(EMU_GUEST_ARCH_ARMV81M OR EMU_GUEST_ARCH_ARMV81M_TZ)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_EXECUTABLE)
         add_test(NAME mve-table
@@ -684,36 +684,63 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # each row of the table many times over (mve), with one bit wrong that
     # should tell it from another (near), its accesses faulting partway
     # (mem), and the scalar floating point the M33 has not (scalar).
-    if(EMU_GUEST_ARCH_ARMV81M)
+    #
+    # With the Security Extension, all of that again behind a gate, as the
+    # M33's -- but for the four lines of `sys` that are when a frame's
+    # imprecise error arrives, which with two states was measured apart (tz)
+    # -- and what the M55 answered of both halves.
+    foreach(_core armv81m armv81m-tz)
+        string(TOUPPER "${_core}" _on)
+        string(REPLACE "-" "_" _on "${_on}")
+        if(NOT EMU_GUEST_ARCH_${_on})
+            continue()
+        endif()
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        foreach(_ans sys:457 cases:2500 forms:2113 f81:2761 mve:2300
-                     near:2173 mem:2300 scalar:2300)
+        set(_all cases:2500 forms:2113 f81:2761 mve:2300 near:2173 mem:2300
+                 scalar:2300)
+        set(_gated "")
+        if(_core STREQUAL "armv81m")
+            list(APPEND _all sys:457)
+        else()
+            list(APPEND _all sys:453 tz:6148)
+            set(_gated --behind-gate --frontend armv81m-tz)
+        endif()
+        foreach(_ans ${_all})
             string(REPLACE ":" ";" _ans "${_ans}")
             list(GET _ans 1 _count)
             list(GET _ans 0 _ans)
             set(_suite mve)
+            set(_gate ${_gated})
             if(_ans STREQUAL sys)
                 set(_suite sys)
+                if(_gated)
+                    foreach(_t svc pendsv straddle disabled)
+                        list(APPEND _gate --not stk-bus-${_t})
+                    endforeach()
+                endif()
+            elseif(_ans STREQUAL tz)
+                set(_suite tz)
+                set(_gate "")
             endif()
             foreach(_be "" -jit)
                 set(_jit "")
                 if(_be)
                     set(_jit --emu-args=--jit)
                 endif()
-                add_test(NAME armv81m-board-${_ans}${_be}
+                add_test(NAME ${_core}-board-${_ans}${_be}
                          COMMAND ${Python3_EXECUTABLE} "${_m7}/run.py"
-                                 --suite ${_suite} --board n6
+                                 --suite ${_suite} --board n6 ${_gate}
                                  --emu $<TARGET_FILE:emu-host>
                                  --answers "${_m7}/answers/m55-${_ans}.tar.xz"
-                                 --out "${CMAKE_BINARY_DIR}/m55-answers${_be}-${_ans}"
+                                 --out "${CMAKE_BINARY_DIR}/${_core}-answers${_be}-${_ans}"
                                  ${_jit})
-                set_tests_properties(armv81m-board-${_ans}${_be} PROPERTIES
+                set_tests_properties(${_core}-board-${_ans}${_be} PROPERTIES
                     LABELS "fast;oracle"
                     PASS_REGULAR_EXPRESSION "differ 0,.* board ran ${_count}"
                     FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
             endforeach()
         endforeach()
-    endif()
+    endforeach()
     if(EMU_GUEST_ARCH_G4MH)
         add_test(NAME guest-g4mh-mmiobench-both
                  COMMAND ${Python3_EXECUTABLE} "${_both}" $<TARGET_FILE:emu-host>
@@ -727,13 +754,13 @@ endif()
 
 # The same guests as a Cortex-M33 runs them, built for one, and as a
 # Cortex-M55 does.
-foreach(_core armv8m armv8m-tz armv81m)
+foreach(_core armv8m armv8m-tz armv81m armv81m-tz)
     string(TOUPPER "${_core}" _on)
     string(REPLACE "-" "_" _on "${_on}")
     if(NOT EMU_GUEST_ARCH_${_on})
         continue()
     endif()
-    # With the Security Extension, the Cortex-M33's own: they never leave
+    # With the Security Extension, the core's without it: they never leave
     # the Secure state. And one that does, in two halves.
     string(REPLACE "-tz" "" _image "${_core}")
     foreach(_g alu:ARMV7M-ALU-OK:200000 itblock:ARMV7M-IT-OK:200000
@@ -750,7 +777,7 @@ foreach(_core armv8m armv8m-tz armv81m)
         list(GET _p 0 _name)
         list(GET _p 1 _want)
         list(GET _p 2 _cap)
-        if(_name STREQUAL "tzone" AND NOT _core STREQUAL "armv8m-tz")
+        if(_name STREQUAL "tzone" AND NOT _core MATCHES "-tz$")
             continue()
         endif()
         if(TARGET guest-${_image}-${_name})
@@ -784,21 +811,24 @@ foreach(_core armv8m armv8m-tz armv81m)
 endforeach()
 # Loops two compilers vectorised for Helium (vloops.c), interpreted and
 # translated, against the same source built without it.
-if(EMU_GUEST_ARCH_ARMV81M AND EMU_JIT AND Python3_FOUND)
+foreach(_core armv81m armv81m-tz)
+    string(TOUPPER "${_core}" _on)
+    string(REPLACE "-" "_" _on "${_on}")
     foreach(_v vloops vloops-clang)
-        if(TARGET guest-armv81m-${_v})
-            add_test(NAME guest-armv81m-${_v}-check
+        if(EMU_GUEST_ARCH_${_on} AND EMU_JIT AND Python3_FOUND AND
+           TARGET guest-armv81m-${_v})
+            add_test(NAME guest-${_core}-${_v}-check
                      COMMAND ${Python3_EXECUTABLE}
                              "${CMAKE_SOURCE_DIR}/tests/guest/vloops-check.py"
                              $<TARGET_FILE:emu-host>
                              "${CMAKE_BINARY_DIR}/guest/armv81m-${_v}.bin"
                              "${CMAKE_BINARY_DIR}/guest/armv81m-vloops-s.bin"
-                             --frontend armv81m)
-            set_tests_properties(guest-armv81m-${_v}-check PROPERTIES
+                             --frontend ${_core})
+            set_tests_properties(guest-${_core}-${_v}-check PROPERTIES
                 LABELS fast PASS_REGULAR_EXPRESSION "^PASS 39 loops")
         endif()
     endforeach()
-endif()
+endforeach()
 
 if(TARGET guest-armv7m-hello)
     add_test(NAME guest-armv7m-hello
@@ -1098,7 +1128,8 @@ target_compile_definitions(emu-unit PRIVATE
     EMU_REGIONS_PPC=${_regions_ppc} EMU_REGIONS_ARMV7M=${_regions_armv7m}
     EMU_REGIONS_M68K=${_regions_m68k} EMU_REGIONS_ARMV8M=${_regions_armv8m}
     EMU_REGIONS_ARMV8M_TZ=${_regions_armv8m_tz}
-    EMU_REGIONS_ARMV81M=${_regions_armv81m})
+    EMU_REGIONS_ARMV81M=${_regions_armv81m}
+    EMU_REGIONS_ARMV81M_TZ=${_regions_armv81m_tz})
 target_include_directories(emu-unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # -Wundef with the rest, and it earns its place here rather than being
 # tidiness: it is the warning that catches a capability macro read
