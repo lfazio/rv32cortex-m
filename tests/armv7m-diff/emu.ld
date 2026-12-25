@@ -38,8 +38,10 @@ MEMORY {
 __ram_end = ORIGIN(RAM) + LENGTH(RAM);
 
 SECTIONS {
-    /* sys.c executes from this under an MPU region; RAM is executable here. */
-    .sram1 (NOLOAD) : { . = ALIGN(1024); *(.sram1*) } > RAM
+    /* sys.c executes from this under an MPU region; RAM is executable here,
+     * and it is where the board's has to be (board.ld), so that what follows
+     * is at one address in both. */
+    .sram1 0x20040000 (NOLOAD) : { *(.sram1*) }
     .vectors : { KEEP(*(.vectors)) } > ROM
     .text    : { *(.text*) *(.rodata*) } > ROM
 
@@ -60,6 +62,7 @@ SECTIONS {
         __bss_start = .;
         *(.bss*)
         *(COMMON)
+        *(.con_bss*)
         __bss_end = .;
     } > RAM
 }

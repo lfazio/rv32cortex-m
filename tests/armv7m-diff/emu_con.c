@@ -6,7 +6,9 @@
 
 #include "diff.h"
 
-volatile uint32_t diff_strayed; /* the N6's alone: diff.h */
+/* The N6's alone: diff.h. After what both images have, in emu.ld and its
+ * two others, or the rest would be a word further on than the board's. */
+__attribute__((section(".con_bss"))) volatile uint32_t diff_strayed;
 
 /* Under -DDIFF_MPU: the guest map's flash, n6_emu.ld's RAM, the UART. */
 const uint32_t diff_map[3][2] = {

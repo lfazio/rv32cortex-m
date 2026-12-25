@@ -377,9 +377,9 @@ uint32_t armv7m_pending_exc(const armv7m_cpu_t *c, bool *preempts)
 }
 
 /*
- * RETTOBASE: the exception being handled is the only one active. Zero in
- * Thread mode, where nothing is being handled -- the board reads 0 there,
- * and "at most one active" would have said 1.
+ * RETTOBASE: the exception being handled is the only one active. In Thread
+ * mode, where nothing is being handled, the M7 reads 0 whatever is active,
+ * and ARMv8-M's cores 1 with one (sysret.h `rettobase-thread`).
  */
 uint32_t armv7m_rettobase(const armv7m_cpu_t *c)
 {
@@ -388,16 +388,17 @@ uint32_t armv7m_rettobase(const armv7m_cpu_t *c)
         return tz_rettobase(c);
     }
 #endif
+    const bool handler = armv7m_handler_mode(c);
     uint32_t n = 0u;
 
-    if (!armv7m_handler_mode(c)) {
+    if (!handler && !armv7m_is_v8(c)) {
         return 0u;
     }
 
     for (uint32_t w = 0u; w < ARMV7M_NEXC_WORDS; w++) {
         n += (uint32_t)__builtin_popcount(c->active[w]);
     }
-    return (n <= 1u) ? 1u : 0u;
+    return (n == 1u || (n == 0u && handler)) ? 1u : 0u;
 }
 
 /* ------------------------------------------------------------------ */
@@ -570,9 +571,11 @@ armv7m_exc_t armv7m_mem_write_checked(armv7m_cpu_t *c, uint32_t addr,
     c->access_priv = priv;
     if (emu_bus_write(c->bus, addr, size, v) != EMU_FAULT_NONE) {
         c->access_priv = true;
-        if (armv7m_is_v8(c) && !armv7m_is_v81(c)) {
+        if (armv7m_is_v8(c) &&
+            (!armv7m_is_v81(c) || (addr >> 20) == 0xE00u)) {
             /* Precise on the M33, as a load's: sys.c `bus-*`. The M55 is
-             * the M7 again. */
+             * the M7 again, but for a register of its own that it may not
+             * write (sysret.h `stir-unpriv`). */
             c->cfsr |= BFSR_PRECISERR | BFSR_BFARVALID;
             c->bfar = addr;
             return bus_error_ignored(c) ? OK : ARMV7M_X_BUSFAULT;
@@ -758,6 +761,14 @@ refused:
     return OK;
 }
 
+/* Is the FPU there for code of this privilege? CPACR's CP10. */
+A7_SHARED bool cp10_on(const armv7m_cpu_t *c, bool priv)
+{
+    const uint32_t cp10 = (c->cpacr >> 20) & 3u;
+
+    return cp10 == 3u || (cp10 == 1u && priv);
+}
+
 /*
  * PushStack. The frame goes on the stack the interrupted code was
  * using, eight words -- or twenty-six with the FP state, when the
@@ -765,9 +776,13 @@ refused:
  * preservation on, the FP half is only *reserved*: FPCAR records where
  * it is and the first FP instruction in the handler fills it in.
  *
- * Returns false if a store faulted; the status bit is already set.
+ * Returns the fault that came of it, or 0; the status bit is already set.
+ * An FP half to be saved now, by a unit that has been turned off since, is
+ * NOCP, and the M7 finds it before it has written a word: the room is made,
+ * the exception is entered, and the frame is what was there (sysret.h
+ * `fp-off-push`).
  */
-static bool push_stack(armv7m_cpu_t *c, uint32_t return_pc)
+static uint32_t push_stack(armv7m_cpu_t *c, uint32_t return_pc)
 {
     const bool fp = (c->control & ARMV7M_CONTROL_FPCA) != 0u;
     const uint32_t framesize = fp ? 0x68u : 0x20u;
@@ -782,7 +797,9 @@ static bool push_stack(armv7m_cpu_t *c, uint32_t return_pc)
     const uint32_t words[8] = {c->r[0],  c->r[1],         c->r[2],   c->r[3],
                                c->r[12], c->r[ARMV7M_LR], return_pc, xpsr};
     const bool priv = armv7m_privileged(c);
-    bool ok = true;
+    const bool nocp =
+        fp && (c->fpccr & FPCCR_LSPEN) == 0u && !cp10_on(c, priv);
+    bool ok = !nocp;
 
     /* The new SP is committed even if a store faults, as on silicon. */
     c->r[ARMV7M_SP] = frame;
@@ -835,7 +852,11 @@ static bool push_stack(armv7m_cpu_t *c, uint32_t return_pc)
         c->r[ARMV7M_LR] = 0xFFFFFFE9u | (fp ? 0u : 0x10u) |
                           ((c->control & ARMV7M_CONTROL_SPSEL) ? 4u : 0u);
     }
-    return ok;
+    if (nocp) {
+        c->cfsr |= UFSR_NOCP;
+        return ARMV7M_EXC_USAGEFAULT;
+    }
+    return ok ? 0u : ARMV7M_EXC_MEMMANAGE;
 }
 
 /*
@@ -846,9 +867,11 @@ static bool push_stack(armv7m_cpu_t *c, uint32_t return_pc)
 static bool exception_taken(armv7m_cpu_t *c, uint32_t exc)
 {
     uint32_t vec = 0u;
-    const uint32_t vtor = c->vtor & ~0x7Fu;
+    /* A table not aligned to its size repeats: the exception's bits are put
+     * into the address, not added to it (sysret.h `vect-bus`). */
+    const uint32_t at = (c->vtor & ~0x7Fu) | (4u * exc);
 
-    if (emu_bus_read(c->bus, vtor + 4u * exc, 4u, &vec) != EMU_FAULT_NONE) {
+    if (emu_bus_read(c->bus, at, 4u, &vec) != EMU_FAULT_NONE) {
         return false;
     }
     sp_save(c);
@@ -913,10 +936,11 @@ bool armv7m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
         return armv8m_take(c, exc, return_pc);
     }
 #endif
-    if (!push_stack(c, return_pc)) {
-        uint32_t d = ARMV7M_EXC_MEMMANAGE;
+    uint32_t d = push_stack(c, return_pc);
 
-        if ((c->shcsr & SHCSR_MEMFAULTENA) == 0u ||
+    if (d != 0u) {
+        if ((c->shcsr & (d == ARMV7M_EXC_MEMMANAGE ? SHCSR_MEMFAULTENA
+                                                   : SHCSR_USGFAULTENA)) == 0u ||
             group(c, exc_prio(c, d)) >= armv7m_exec_priority(c)) {
             if (armv7m_exec_priority(c) <= -1) {
                 lockup(c, return_pc);
@@ -1083,6 +1107,15 @@ static EMU_NOINLINE void return_fault(armv7m_cpu_t *c, uint32_t ret_exc,
     return_chain(c, ARMV7M_EXC_USAGEFAULT, SHCSR_USGFAULTENA, excret);
 }
 
+/* A frame that says a mode the EXC_RETURN does not, or one with FP state
+ * for a unit that is off: a UsageFault, on the frame that says it. */
+static EMU_NOINLINE void frame_fault(armv7m_cpu_t *c, uint32_t why,
+                                     uint32_t excret)
+{
+    c->cfsr |= why;
+    return_chain(c, ARMV7M_EXC_USAGEFAULT, SHCSR_USGFAULTENA, excret);
+}
+
 /*
  * One word of a frame, read with the privilege of the code being
  * returned to: an unprivileged thread's frame where it may not read is
@@ -1215,7 +1248,15 @@ armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
         return OK;
     }
 
-    /* PopStack. */
+    /*
+     * PopStack, in the order the F746 does it (sysret.h `unstk-regs-*`),
+     * which a frame that is refused shows: the pc and xPSR first, and the
+     * flags with them, then the mode the frame says, then r0 to r12, and
+     * then the FP half, each register as it comes. A fault is a tail-chain
+     * from this return with what is loaded by then, the stack pointer and
+     * the frame left as they were, EXC_RETURN still in LR -- so the handler
+     * can mend the frame and return through it.
+     */
     sp_save(c);
     {
         const bool fp = (excret & 0x10u) == 0u;
@@ -1226,28 +1267,44 @@ armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
             !to_thread || (c->control & ARMV7M_CONTROL_NPRIV) == 0u;
         uint32_t w[8];
 
-        for (uint32_t i = 0u; i < 8u; i++) {
+        if (!pop_word(c, frame + 0x18u, &w[6], priv) ||
+            !pop_word(c, frame + 0x1Cu, &w[7], priv)) {
+            unstack_fault(c, excret);
+            return OK;
+        }
+        c->xpsr = (c->xpsr & ~ARMV7M_APSR_MASK) | (w[7] & ARMV7M_APSR_MASK);
+        if (to_thread != ((w[7] & ARMV7M_IPSR_MASK) == 0u)) {
+            frame_fault(c, UFSR_INVPC, excret);
+            return OK;
+        }
+        for (uint32_t i = 0u; i < 6u; i++) {
             if (!pop_word(c, frame + 4u * i, &w[i], priv)) {
-                /*
-                 * An unstacking fault, as the F746 takes it (sys.c
-                 * `unstk-*`): a tail-chain from this return, the stack
-                 * pointer and the frame left as they were, EXC_RETURN
-                 * still in LR -- so the handler can mend the frame and
-                 * return through it.
-                 */
-                sp_load(c);
                 unstack_fault(c, excret);
                 return OK;
             }
+            if (i < 5u) {
+                c->r[i < 4u ? i : 12u] = w[i];
+            }
         }
-        if (fp) {
-            if ((c->fpccr & FPCCR_LSPACT) != 0u) {
-                c->fpccr &= ~FPCCR_LSPACT; /* the registers are still live */
-            } else {
-                for (uint32_t i = 0u; i < 16u; i++) {
-                    (void)pop_word(c, frame + 0x20u + 4u * i, &c->s[i], priv);
+        if (fp && (c->fpccr & FPCCR_LSPACT) != 0u) {
+            c->fpccr &= ~FPCCR_LSPACT; /* the registers are still live */
+        } else if (fp) {
+            if (!cp10_on(c, priv)) {
+                frame_fault(c, UFSR_NOCP, excret);
+                return OK;
+            }
+            for (uint32_t i = 0u; i < 17u; i++) {
+                uint32_t v;
+
+                if (!pop_word(c, frame + 0x20u + 4u * i, &v, priv)) {
+                    unstack_fault(c, excret);
+                    return OK;
                 }
-                (void)pop_word(c, frame + 0x60u, &c->fpscr, priv);
+                if (i < 16u) {
+                    c->s[i] = v;
+                } else {
+                    c->fpscr = v & ARMV7M_FPSCR_WRITABLE;
+                }
             }
         }
         c->control = (c->control & ~ARMV7M_CONTROL_FPCA) |
@@ -1261,11 +1318,6 @@ armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
         } else {
             c->msp = sp;
         }
-        c->r[0] = w[0];
-        c->r[1] = w[1];
-        c->r[2] = w[2];
-        c->r[3] = w[3];
-        c->r[12] = w[4];
         c->r[ARMV7M_LR] = w[5];
         c->r[ARMV7M_PC] = w[6] & ~1u;
         c->pc_not_exc_return = (c->r[ARMV7M_PC] & ARMV7M_EXC_RETURN_MASK) ==
@@ -1275,22 +1327,6 @@ armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
         c->control = (c->control & ~ARMV7M_CONTROL_SPSEL) |
                      (process ? ARMV7M_CONTROL_SPSEL : 0u);
         sp_load(c);
-    }
-
-    /* The IPSR the frame carried must agree with where it returned to. */
-    if (!to_thread && (c->xpsr & ARMV7M_IPSR_MASK) == 0u) {
-        c->cfsr |= UFSR_INVPC;
-        (void)push_stack(c, c->r[ARMV7M_PC]);
-        c->r[ARMV7M_LR] = excret;
-        (void)exception_taken(c, ARMV7M_EXC_USAGEFAULT);
-        return OK;
-    }
-    if (to_thread && (c->xpsr & ARMV7M_IPSR_MASK) != 0u) {
-        c->cfsr |= UFSR_INVPC;
-        (void)push_stack(c, c->r[ARMV7M_PC]);
-        c->r[ARMV7M_LR] = excret;
-        (void)exception_taken(c, ARMV7M_EXC_USAGEFAULT);
-        return OK;
     }
     c->excl_open = false;
     return OK;

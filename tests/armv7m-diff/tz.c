@@ -2842,6 +2842,101 @@ static void t_ranges(void)
     clean();
 }
 
+/* A part of a word of the extension's own registers, read and written, as
+ * sysret.h `scs-narrow` asks it of the rest. */
+static void narrow_put(uint32_t a, uint32_t v)
+{
+    __asm__ volatile("strb %0, [%1]" ::"r"(v), "r"(a));
+    barrier();
+}
+
+static uint32_t narrow_get(uint32_t a)
+{
+    uint32_t v;
+
+    __asm__ volatile("ldrb %0, [%1]" : "=r"(v) : "r"(a));
+    return v;
+}
+
+static void t_narrow(void)
+{
+    static const struct {
+        uint32_t reg;
+        uint32_t put;
+        uint32_t was;
+    } k[] = {
+        {0xE000EDD0u, 0x0001u, 1u},                   /* SAU_CTRL */
+        {0xE000EDD8u, 0x0101u, 6u},                   /* SAU_RNR */
+        {0xE000EDDCu, 0x98764341u, 0x20202020u},      /* SAU_RBAR */
+        {0xE000EDE0u, 0x98764362u, 0x20202020u},      /* SAU_RLAR */
+        {0xE000ED8Cu, 0x0C0Cu, 0x00000C00u},          /* NSACR */
+        {0xE000ED0Cu, 0x05FAu, KEY | BFHFNMINS | 0x300u}, /* AIRCR */
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        for (uint32_t n = 0u; n < 2u; n++) {
+            volatile uint32_t *const r = &REG(k[i].reg);
+            const uint32_t a = k[i].reg + (n ? NS_VIEW : 0u);
+
+            clean();
+            SAU_RNR = 6u;
+            *r = k[i].was;
+            barrier();
+            for (uint32_t j = 0u; j < 4u; j++) {
+                logv(narrow_get(a + j));
+            }
+            for (uint32_t j = 0u; j < 6u; j++) {
+                *r = k[i].was;
+                barrier();
+                if (j < 4u) {
+                    narrow_put(a + j, k[i].put);
+                } else {
+                    __asm__ volatile("strh %0, [%1]"
+                                     ::"r"(k[i].put), "r"(a + 2u * (j - 4u)));
+                    barrier();
+                }
+                logv(*r);
+                logv(REG(k[i].reg + NS_VIEW));
+            }
+            SAU_CTRL = 1u;
+            SAU_RNR = 6u;
+            SAU_RBAR = 0u;
+            SAU_RLAR = 0u;
+            barrier();
+            emit("tz-narrow");
+        }
+    }
+    /* And of two that are cleared by writing ones. */
+    for (uint32_t i = 0u; i < 6u; i++) {
+        static const uint8_t v[] = {0u, 2u, 0x40u, 0u, 0u, 0xFFu};
+        static const uint8_t at[] = {1u, 0u, 3u, 3u, 0u, 2u};
+
+        clean();
+        NSV(VTOR) = (uint32_t)s_vectors;
+        step(0u, ACT_WRITE, 0xE002ED08u, (uint32_t)ns_vectors);
+        enter("tz-narrow-hfsr", S_PSP, P_SV_NS);
+        NSV(VTOR) = (uint32_t)ns_vectors;
+        logv(HFSR);
+        narrow_put(0xE000ED2Cu + at[i], v[i]);
+        logv(HFSR);
+        emit("tz-narrow-hfsr-after");
+        clean();
+        ns_in[3] = S_MEMORY;
+        step(ALWAYS, ACT_NEXT, 0u, 0u);
+        CODE(NS_PSP, LDR_R2_R3);
+        MSR(primask, 0u);
+        run(NS_PSP);
+        ns_nlog = 0u;
+        logv(SFSR);
+        narrow_put(0xE000EDE4u + at[i], v[i]);
+        logv(SFSR);
+        narrow_put(0xE000EDE4u, 8u);
+        logv(SFSR);
+        emit("tz-narrow-w1c");
+    }
+    clean();
+}
+
 /* What TT says at the edges of what is always whoever's who asks, and with
  * no unit at all. */
 static void t_attribution(void)
@@ -2989,6 +3084,7 @@ int main(void)
     t_bytes();
     t_ranges();
     t_attribution();
+    t_narrow();
     puts_("DIFF-END\n");
     diff_stop();
 }

@@ -12,6 +12,10 @@
     .thumb
 
     .text
+    /* A line of its own, and sys_stacking as well: on the M55 where they
+     * fall in one decides whether an imprecise error of the frame beats the
+     * handler's first instruction (sys.c `stk-bus-*`). */
+    .balign 32
     .thumb_func
     .global sys_exc_entry
 sys_exc_entry:
@@ -24,6 +28,47 @@ sys_exc_entry:
     push    {r4, lr}
     bl      sys_handler
     pop     {r4, pc}
+
+/*
+ * The same, with r0-r3, r12 and xPSR as the core left them in
+ * sys_regs_out first; and it leaves through its EXC_RETURN with
+ * sys_ret_flip's bits the other way, once: 0x10 makes a frame of what is
+ * at sp with an FP half, or without.
+ */
+    .thumb_func
+    .global sys_regs_entry
+sys_regs_entry:
+    push    {r0-r3, r12, lr}
+    ldr     r1, =sys_regs_out
+    mrs     r0, xpsr
+    str     r0, [r1, #20]
+    pop     {r0, r2, r3}
+    stmia   r1!, {r0, r2, r3}
+    pop     {r0, r2, lr}
+    stmia   r1!, {r0, r2}
+    tst     lr, #4
+    ite     eq
+    mrseq   r0, msp
+    mrsne   r0, psp
+    mov     r1, lr
+    mrs     r2, ipsr
+    push    {r4, lr}
+    bl      sys_handler
+    pop     {r4, lr}
+    ldr     r0, =sys_ret_flip
+    ldr     r1, [r0]
+    movs    r2, #0
+    str     r2, [r0]
+    eor     lr, lr, r1
+    ldr     r0, =0x28000000     /* C and Q, and markers in the registers */
+    msr     apsr_nzcvq, r0
+    ldr     r0, =0xB0B0B0B0
+    mov     r1, r0
+    mov     r2, r0
+    mov     r3, r0
+    mov     r12, r0
+    bx      lr
+    .ltorg
 
 /*
  * Instructions a test needs at a known address, each followed by the
@@ -256,6 +301,7 @@ sys_svc_mov_target:
  * sys_after_stacking, and privilege back; this puts CONTROL and the PSP
  * back as they were.
  */
+    .balign 32
     .thumb_func
     .global sys_stacking
 sys_stacking:

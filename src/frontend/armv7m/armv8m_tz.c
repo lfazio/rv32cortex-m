@@ -856,7 +856,8 @@ static info_t push_callee(armv7m_cpu_t *c, bool tail, uint32_t er)
 static info_t vector(armv7m_cpu_t *c, uint32_t excn, uint32_t *out)
 {
     const bool s = SECURE(excn);
-    const uint32_t at = (TZ_BK(c, s, vtor) & ~0x7Fu) + 4u * EXC(excn);
+    /* Not added: see armv7m_exc.c's exception_taken. */
+    const uint32_t at = (TZ_BK(c, s, vtor) & ~0x7Fu) | (4u * EXC(excn));
     info_t x = {0};
 
     if (!s && !tz_attr(c, at, false, s).ns) {

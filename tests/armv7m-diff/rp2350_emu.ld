@@ -36,6 +36,7 @@ SECTIONS {
         *(.bss.diff_mem)
         *(.bss*)
         *(COMMON)
+        *(.con_bss*)
         __bss_end = .;
     } > RAM
 }

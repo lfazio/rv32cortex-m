@@ -58,6 +58,7 @@
 #define MPU_MAIR1 0xDC4u
 #define FP_FPCCR 0xF34u
 #define FP_FPCAR 0xF38u
+#define SAU_SFSR 0xDE4u
 #define FP_FPDSCR 0xF3Cu
 #define FP_MVFR0 0xF40u
 #define FP_MVFR1 0xF44u
@@ -673,8 +674,10 @@ SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
         c->bfar = v;
         return true;
     case SCB_CPACR:
-        /* CP10 and CP11 only; the rest of the field is RAZ/WI. */
-        c->cpacr = v & 0x00F00000u;
+        /* CP10 and CP11 only; the rest of the field is RAZ/WI. ARMv8-M's
+         * cores have one field, and CP11 reads as it. */
+        c->cpacr = armv7m_is_v8(c) ? ((v >> 20) & 3u) * 0x00500000u
+                                   : v & 0x00F00000u;
         c->smc_stop = armv7m_is_v81(c); /* ARMV81M_CTX_FP */
         return true;
     /*
@@ -705,8 +708,11 @@ SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
         c->jit_gen++;
         return true;
     case NVIC_STIR:
-        if ((v & 0x1FFu) < NIRQ(c)) {
-            armv7m_set_pending(c, ARMV7M_EXC_EXTERNAL + (v & 0x1FFu), true);
+        /* INTID is nine bits, and to the M7 all of them (sysret.h
+         * `stir-*`). */
+        v &= armv7m_is_v8(c) ? 0x1FFu : ~0u;
+        if (v < NIRQ(c)) {
+            armv7m_set_pending(c, ARMV7M_EXC_EXTERNAL + v, true);
         }
         return true;
     case FP_FPCCR:
@@ -762,6 +768,57 @@ SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
 }
 
 /* ------------------------------------------------------------------ */
+/* Parts of words                                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The word a register that is not one of bytes gets when a byte or a
+ * halfword of it is stored, which the architecture leaves open and each
+ * core answers its own way, none of them with a fault (sysret.h
+ * `scs-narrow`, `stir-*`; a load is the part of the word it says):
+ *
+ *   - the M7 writes the whole register with what was on the bus: the
+ *     register stored, all 32 bits of it, turned to the lane;
+ *   - the M33 writes the lanes and leaves the others as they are, but in
+ *     the MPU, the SAU and FPCAR, where they become zero;
+ *   - the M55 writes the lanes, and zero in the others.
+ *
+ * The NVIC's sets and clears are of the lanes alone on every core, and
+ * AIRCR, whose key is not in the half its fields are in, no core but the
+ * M7 changes in parts. `was` is the register now.
+ */
+SCS_WORD uint32_t scs_part(const armv7m_cpu_t *c, uint32_t off, uint32_t size,
+                           uint32_t v, uint32_t was)
+{
+    const uint32_t r = off & ~3u;
+    const uint32_t sh = 8u * (off & 3u);
+    const uint32_t lanes = (size == 1u ? 0xFFu : 0xFFFFu) << sh;
+
+    (void)c;
+    if (!armv7m_is_v8(c) && (r < NVIC_ISER || r >= NVIC_IPR)) {
+        return (v << sh) | (sh != 0u ? v >> (32u - sh) : 0u);
+    }
+    v = (v << sh) & lanes;
+    if (r == SCB_AIRCR) {
+        return v | (was & ~lanes);
+    }
+    if (armv7m_is_v81(c) || (r >= NVIC_ISER && r < NVIC_IPR) ||
+        (r >= MPU_CTRL && r <= SAU_SFSR)) {
+        return v;
+    }
+    switch (r) {
+    case SCB_ICSR: /* written with ones, all of these */
+    case SCB_HFSR:
+    case SCB_DFSR:
+    case FP_FPCAR:
+    case NVIC_STIR:
+        return v;
+    default:
+        return v | (was & ~lanes);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* The device                                                          */
 /* ------------------------------------------------------------------ */
 
@@ -783,7 +840,12 @@ static emu_fault_t scs_read(void *ctx, uint32_t off, uint32_t size,
             uint8_t b = 0u;
 
             if (!byte_read(c, off + i, &b)) {
-                return EMU_FAULT_LOAD; /* word-only register */
+                if (!scs_word_read(c, off & ~3u, &v)) {
+                    return EMU_FAULT_LOAD;
+                }
+                v >>= 8u * (off & 3u);
+                *out = v & (size == 1u ? 0xFFu : 0xFFFFu);
+                return EMU_FAULT_NONE;
             }
             v |= (uint32_t)b << (8u * i);
         }
@@ -802,8 +864,10 @@ static emu_fault_t scs_write(void *ctx, uint32_t off, uint32_t size,
      * move its deadline, which a chain was armed with. See irq_maybe. */
     c->irq_maybe = true;
     if (!c->access_priv) {
-        /* STIR is the one register an unprivileged guest may be given. */
-        if (!(off == NVIC_STIR && size == 4u && (c->ccr & 2u) != 0u)) {
+        /* STIR is the one register an unprivileged guest may be given; the
+         * M55 wants its address, the others take a part of it. */
+        if (!((armv7m_is_v81(c) ? off : off & ~3u) == NVIC_STIR &&
+              (c->ccr & 2u) != 0u)) {
             return EMU_FAULT_STORE;
         }
     }
@@ -815,7 +879,14 @@ static emu_fault_t scs_write(void *ctx, uint32_t off, uint32_t size,
     }
     for (uint32_t i = 0u; i < size; i++) {
         if (!byte_write(c, off + i, (uint8_t)(val >> (8u * i)))) {
-            return EMU_FAULT_STORE;
+            const uint32_t r = off & ~3u;
+            uint32_t was = c->systick_ctrl; /* not read: that clears a flag */
+            const bool ok =
+                (r == SYST_CSR || scs_word_read(c, r, &was)) &&
+                scs_word_write(c, r, scs_part(c, off, size, val, was));
+
+            armv7m_scs_wrote(c);
+            return ok ? EMU_FAULT_NONE : EMU_FAULT_STORE;
         }
     }
     return EMU_FAULT_NONE;

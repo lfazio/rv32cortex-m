@@ -1244,6 +1244,7 @@ static void hook_fp(uint32_t *frame, uint32_t excret, uint32_t exc)
     logv(MRS(control));
     /* The handler's first FP instruction: the deferred save happens. */
     set_s0(0x11111111u);
+    barrier();
     logv(FPCCR);
     logv(frame[8]);  /* the thread's s0, saved into the frame */
     logv(frame[24]); /* the thread's FPSCR */
@@ -2266,6 +2267,7 @@ static void t_lazy_lockup(void)
 
 /* ------------------------------------------------------------------ */
 
+#include "sysret.h"
 #if V8M
 #include "sys8.h"
 #endif
@@ -2302,6 +2304,7 @@ int main(void)
     t_pend_disabled();
     t_lazy();
     t_stacking(); /* last: the one most likely to stop the board */
+    t_returns();
 #if V8M
     t_v8();
 #endif

@@ -151,7 +151,7 @@ EMU_NOINLINE bool armv8m_below_limit(const armv7m_cpu_t *c, uint32_t v)
 /* What went wrong in a frame, as the CFSR bits that say so. */
 #define F_MM (MMFSR_MSTKERR | MMFSR_MUNSTKERR | MMFSR_MLSPERR)
 #define F_BF (BFSR_STKERR | BFSR_UNSTKERR | BFSR_LSPERR)
-#define F_UF UFSR_STKOF
+#define F_UF (UFSR_STKOF | UFSR_NOCP)
 
 static uint32_t fault_enable(uint32_t exc)
 {
@@ -302,7 +302,9 @@ static uint32_t push_stack(armv7m_cpu_t *c, uint32_t return_pc)
     }
     if (fp && (c->fpccr & FPCCR_LSPEN) != 0u) {
         reserve_fp(c, frame + 0x20u);
-    } else if (fp) {
+    } else if (fp && ok && !cp10_on(c, priv)) {
+        faults |= UFSR_NOCP; /* turned off since: sysret.h `fp-off-push` */
+    } else if (fp && ok) {
         for (uint32_t i = 0u; i < FP_WORDS(c) && ok; i++) {
             ok = stack_word(c, frame + 0x20u + 4u * i, fp_word(c, i), priv,
                             &faults);
@@ -468,11 +470,37 @@ static void deactivate(armv7m_cpu_t *c, uint32_t exc)
     }
 }
 
-/* INVPC, from a return that is not one, on the frame it did not pop. */
+/*
+ * A return that stops, on the frame it did not pop: the fault is pended,
+ * escalated as any is, and what goes first of all that is pending is
+ * tail-chained to -- which may be something else (`unstk-chain-*`).
+ */
+static void return_stops(armv7m_cpu_t *c, uint32_t exc, uint32_t excret)
+{
+    if (can_take(c, exc)) {
+        armv7m_set_pending(c, exc, true);
+    } else if (armv7m_exec_priority(c) > -1) {
+        c->hfsr |= HFSR_FORCED;
+        armv7m_set_pending(c, ARMV7M_EXC_HARDFAULT, true);
+    }
+    if (!tail_chain(c, excret)) {
+        lockup(c, excret);
+    }
+}
+
+/* INVPC, from a return that is not one. */
 static void invalid_return(armv7m_cpu_t *c, uint32_t excret)
 {
     c->cfsr |= UFSR_INVPC;
-    return_chain(c, ARMV7M_EXC_USAGEFAULT, SHCSR_USGFAULTENA, excret);
+    return_stops(c, ARMV7M_EXC_USAGEFAULT, excret);
+}
+
+/* Registers a return was loading, or was about to. */
+static void drop_fp(armv7m_cpu_t *c)
+{
+    memset(c->s, 0, 16u * sizeof(c->s[0]));
+    c->fpscr = 0u;
+    VPR_PUT(c, 0u);
 }
 
 /*
@@ -481,7 +509,14 @@ static void invalid_return(armv7m_cpu_t *c, uint32_t excret)
  * the EXC_RETURN does not -- is a tail-chain from here: the frame left in
  * place, sp not moved, EXC_RETURN still in LR for a handler that mends
  * what is wrong and returns through it (sys.c `unstk-*`, sys8.h
- * `v8-invpc-*`).
+ * `v8-invpc-*`, sysret.h `unstk-regs-*`).
+ *
+ * The pc and xPSR come first. The M33 has them before it looks for
+ * something to tail-chain to, where the M55 looks first
+ * (armv8m_exc_return), so a frame that cannot be read faults beside what
+ * was pending. FP registers that were to be loaded are cleared by the M33
+ * wherever it stopped, and by the M55 if it had begun on them; not when it
+ * is the unit that is off.
  */
 static void pop_stack(armv7m_cpu_t *c, uint32_t excret)
 {
@@ -491,31 +526,52 @@ static void pop_stack(armv7m_cpu_t *c, uint32_t excret)
     const bool priv = !to_thread || (c->control & ARMV7M_CONTROL_NPRIV) == 0u;
     const uint32_t frame = process ? c->psp : c->msp;
     const bool restore = fp && (c->fpccr & FPCCR_LSPACT) == 0u;
+    const bool on = cp10_on(c, priv);
+    const bool m33 = !armv7m_is_v81(c);
+    bool drop = m33 && restore && on;
     uint32_t w[8];
     uint32_t s[18];
-    bool ok = true;
+    bool ok = pop_word(c, frame + 0x18u, &w[6], priv) &&
+              pop_word(c, frame + 0x1Cu, &w[7], priv);
 
-    for (uint32_t i = 0u; i < 8u && ok; i++) {
-        ok = pop_word(c, frame + 4u * i, &w[i], priv);
+    if (m33 && ok && c->pending_any && tail_chain(c, excret)) {
+        if (drop) {
+            drop_fp(c);
+        }
+        return;
     }
     if (ok && to_thread != ((w[7] & ARMV7M_IPSR_MASK) == 0u)) {
+        if (drop) {
+            drop_fp(c);
+        }
         invalid_return(c, excret);
         return;
     }
+    for (uint32_t i = 0u; i < 6u && ok; i++) {
+        ok = pop_word(c, frame + 4u * i, &w[i], priv);
+    }
+    if (ok && restore && !on) {
+        c->cfsr |= UFSR_NOCP;
+        return_stops(c, ARMV7M_EXC_USAGEFAULT, excret);
+        return;
+    }
+    drop = drop || (ok && restore);
     for (uint32_t i = 0u; i < FP_WORDS(c) && ok && restore; i++) {
         ok = pop_word(c, frame + 0x20u + 4u * i, &s[i], priv);
     }
     if (!ok) {
-        if ((c->cfsr & MMFSR_MUNSTKERR) != 0u) {
-            return_chain(c, ARMV7M_EXC_MEMMANAGE, SHCSR_MEMFAULTENA, excret);
-        } else {
-            return_chain(c, ARMV7M_EXC_BUSFAULT, SHCSR_BUSFAULTENA, excret);
+        if (drop) {
+            drop_fp(c);
         }
+        return_stops(c,
+                     (c->cfsr & MMFSR_MUNSTKERR) != 0u ? ARMV7M_EXC_MEMMANAGE
+                                                       : ARMV7M_EXC_BUSFAULT,
+                     excret);
         return;
     }
     if (restore) {
         memcpy(c->s, s, 16u * sizeof(s[0]));
-        c->fpscr = s[16];
+        c->fpscr = s[16] & (m33 ? ARMV7M_FPSCR_WRITABLE : ARMV81M_FPSCR_WRITABLE);
         VPR_PUT(c, s[17]);
     } else if (fp) {
         c->fpccr &= ~FPCCR_LSPACT; /* never saved: still in the registers */
@@ -564,7 +620,8 @@ armv7m_exc_t armv8m_exc_return(armv7m_cpu_t *c, uint32_t excret)
         c->fpscr = 0u;
         VPR_PUT(c, 0u);
     }
-    if (EMU_UNLIKELY(c->pending_any) && tail_chain(c, excret)) {
+    if (armv7m_is_v81(c) && EMU_UNLIKELY(c->pending_any) &&
+        tail_chain(c, excret)) {
         return OK;
     }
     pop_stack(c, excret);

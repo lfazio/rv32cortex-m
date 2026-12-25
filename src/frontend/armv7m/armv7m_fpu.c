@@ -690,7 +690,11 @@ static X fp_check(armv7m_cpu_t *c)
     }
     if ((c->fpccr & FPCCR_ASPEN) != 0u &&
         (c->control & ARMV7M_CONTROL_FPCA) == 0u) {
-        c->fpscr = (c->fpscr & ~FPSCR_MODE_MASK) | (c->fpdscr & FPSCR_MODE_MASK);
+        /* The M33 takes the whole of it, flags too (sysret.h
+         * `unstk-regs-off`). */
+        c->fpscr = armv7m_is_v8(c) ? c->fpdscr
+                                   : (c->fpscr & ~FPSCR_MODE_MASK) |
+                                         (c->fpdscr & FPSCR_MODE_MASK);
         c->control |= ARMV7M_CONTROL_FPCA;
     }
     return OK;

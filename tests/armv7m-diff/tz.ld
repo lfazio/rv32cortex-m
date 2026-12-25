@@ -17,7 +17,7 @@ MEMORY {
 __secure_stack = ORIGIN(SECURE) + LENGTH(SECURE);
 
 SECTIONS {
-    .console : { *con.o(.text* .rodata* .data* .bss* COMMON) } > CONSOLE
+    .console : { *con.o(.text* .rodata* .data* .bss* .con_bss* COMMON) } > CONSOLE
     .nonsec  : {
         KEEP(*(.ns_vectors))
         *(.ns_text)

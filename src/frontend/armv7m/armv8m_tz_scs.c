@@ -528,15 +528,9 @@ static emu_fault_t access(const view_t *w, uint32_t off, uint32_t size,
     if (write) {
         c->irq_maybe = true; /* see armv7m_nvic.c */
     }
-    if (write && (off & ~3u) == NVIC_STIR) {
-        /* A byte or a halfword of it is as good (tz.c `tz-user-narrow`). */
-        if (!c->access_priv && (c->ccr & CCR_USERSETMPEND) == 0u) {
-            return fault;
-        }
-        word_write(w, NVIC_STIR, *v << (8u * (off & 3u)));
-        return EMU_FAULT_NONE;
-    }
-    if (!c->access_priv) {
+    /* STIR: any part of it (tz.c `tz-user-narrow`). */
+    if (!c->access_priv && !(write && (off & ~3u) == NVIC_STIR &&
+                             (c->ccr & CCR_USERSETMPEND) != 0u)) {
         return fault;
     }
     if (size == 4u) {
@@ -547,17 +541,30 @@ static emu_fault_t access(const view_t *w, uint32_t off, uint32_t size,
         }
         return EMU_FAULT_NONE;
     }
+    if (!byte_reg(off & ~3u)) { /* a part of a word: scs_part() */
+        const uint32_t r = off & ~3u;
+        uint32_t was = c->systick_ctrl; /* not read: that clears a flag */
+
+        if (!write || r != SYST_CSR) {
+            word_read(c, r, &was);
+        }
+        if (write) {
+            word_write(w, r, scs_part(c, off, size, *v, was));
+        } else {
+            *v = (was >> (8u * (off & 3u))) & (size == 1u ? 0xFFu : 0xFFFFu);
+        }
+        return EMU_FAULT_NONE;
+    }
     if (!write) {
         *v = 0u;
     }
     for (uint32_t i = 0u; i < size; i++) {
         uint8_t b = 0u;
 
-        if (write ? !byte_write(c, off + i, (uint8_t)(*v >> (8u * i)))
-                  : !byte_read(c, off + i, &b)) {
-            return fault; /* word-only register */
-        }
-        if (!write) {
+        if (write) {
+            (void)byte_write(c, off + i, (uint8_t)(*v >> (8u * i)));
+        } else {
+            (void)byte_read(c, off + i, &b);
             *v |= (uint32_t)b << (8u * i);
         }
     }

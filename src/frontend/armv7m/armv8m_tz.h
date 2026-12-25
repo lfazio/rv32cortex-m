@@ -180,6 +180,8 @@ extern const struct emu_dev_ops armv8m_tz_scs_ns_ops;
 
 bool scs_word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out);
 bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v);
+uint32_t scs_part(const armv7m_cpu_t *c, uint32_t off, uint32_t size,
+                  uint32_t v, uint32_t was);
 
 #endif /* EMU_GUEST_ARCH_ARMV8M_TZ */
 #endif /* ARMV8M_TZ_H */

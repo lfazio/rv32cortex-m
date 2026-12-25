@@ -41,6 +41,7 @@ SECTIONS {
         *(.bss.diff_mem)
         *(.bss*)
         *(COMMON)
+        *(.con_bss*)
         . = ALIGN(4);
         __bss_end = .;
     } > RAM

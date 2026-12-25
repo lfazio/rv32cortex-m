@@ -106,6 +106,7 @@ void lockup(armv7m_cpu_t *c, uint32_t pc);
 bool vector_to(armv7m_cpu_t *c, uint32_t exc, uint32_t pc);
 void return_chain(armv7m_cpu_t *c, uint32_t f, uint32_t ena, uint32_t excret);
 bool pop_word(armv7m_cpu_t *c, uint32_t addr, uint32_t *v, bool priv);
+bool cp10_on(const armv7m_cpu_t *c, bool priv);
 bool tail_chain(armv7m_cpu_t *c, uint32_t excret);
 void pend_imprecise(armv7m_cpu_t *c);
 #else

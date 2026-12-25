@@ -14,7 +14,7 @@
 #define USART1_ISR REG(0x4200101Cu)
 #define USART1_TDR REG(0x42001028u)
 
-volatile uint32_t diff_strayed; /* n6_start.S's SecureFault_Handler */
+__attribute__((section(".con_bss"))) volatile uint32_t diff_strayed; /* n6_start.S's SecureFault_Handler */
 
 const uint32_t diff_map[3][2] = {
     { 0x24190000u, 0x241FFFFFu },
