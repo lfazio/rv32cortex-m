@@ -4,6 +4,7 @@
 The 68000 against SingleStepTests' cases, by both backends.
 
     tests/m68k-check/sst.py M68K-SST [--tests DIR] [--jit]
+    tests/m68k-check/sst.py M68K-SST [--tests DIR] --later 68020|68030
 
 scripts/fetch-m68000-tests.sh fetches the cases: 127 files, 2,500 times an
 instruction in each, with the state before and after it, its clock periods
@@ -22,6 +23,10 @@ line that differs is printed with the first of its cases.
 With --jit the translator runs them too, once with a device around the
 instruction and once with memory, and has to have run most itself: a run
 that went to the interpreter would agree as well.
+
+With --later the cases are asked of a 68020 or a 68030, of registers, flags
+and memory, but for those on which the two are not to agree: m68k_sst.c has
+the list, and each reason's count is printed.
 """
 
 import os
@@ -34,6 +39,9 @@ JOBS = 4
 # Of each run's 317,500: what a block did without the interpreter. 172,625
 # with a device around and 189,881 with memory, on x86-64.
 LOWERED = 160000
+# What is left for the later processors, of the 317,500: 237,850 when this was
+# written, the rest most of all address errors and indexes only a 68000 reads so.
+LATER = 237000
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -107,6 +115,30 @@ def check(tool, options, files):
     return not bad
 
 
+def later(tool, cpu, files):
+    """The cases a later processor is to answer as the 68000 does."""
+    options = ["--later", cpu]
+    lines = run(tool, options, files)
+    total = {}
+    bad = []
+    for line in lines:
+        name, n = fields(line)
+        for key, v in n.items():
+            total[key] = total.get(key, 0) + v
+        if n["wrong"] or sum(v for k, v in n.items()
+                             if k not in ("wrong", "trapped")) != CASES:
+            bad.append((name, line))
+    print(f"{cpu}: " + ", ".join(f"{v} {k}" for k, v in total.items()) +
+          f"; {len(bad)} files differ")
+    for name, line in bad[:12]:
+        print("  " + line)
+        path = next(f for f in files if os.path.basename(f) == name + ".json.bin")
+        shown = subprocess.run([tool, *options, "--show", "1", path],
+                               stdout=subprocess.PIPE, text=True, check=False)
+        print("\n".join("  " + s for s in shown.stdout.splitlines() if " ran " not in s))
+    return not bad and len(lines) == len(files) and total["ran"] >= LATER
+
+
 def main(argv):
     if not argv:
         sys.exit(__doc__)
@@ -122,6 +154,8 @@ def main(argv):
     if len(files) != FILES:
         print(f"sst: {len(files)} files in {where}, and there are {FILES}")
         return 1
+    if "--later" in rest:
+        return 0 if later(tool, rest[rest.index("--later") + 1], files) else 1
     ways = [[]]
     if "--jit" in rest:
         ways += [["--jit"], ["--jit", "--ram"]]

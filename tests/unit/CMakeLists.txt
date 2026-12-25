@@ -1001,6 +1001,15 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                          $<TARGET_FILE:m68k-sst> ${_sst_jit})
         set_tests_properties(m68k-single-step PROPERTIES
             LABELS "fast;oracle" SKIP_RETURN_CODE 77)
+        if(M68K_020)
+            foreach(_part 68020 68030)
+                add_test(NAME m${_part}-single-step
+                         COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/sst.py"
+                                 $<TARGET_FILE:m68k-sst> --later ${_part})
+                set_tests_properties(m${_part}-single-step PROPERTIES
+                    LABELS "fast;oracle" SKIP_RETURN_CODE 77)
+            endforeach()
+        endif()
         # The 68881's arithmetic against exact integers; its functions
         # against mpmath's, and the whole skipped without that.
         add_test(NAME m68k-fpu
