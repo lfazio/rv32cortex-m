@@ -4,7 +4,7 @@
 # fuzz.sh - build the fuzz tree and run an interpreter-against-JIT
 # fuzzer.
 #
-#   scripts/fuzz.sh [SECONDS] [rv32|armv7m|armv8m|armv8m-tz|armv81m|g4mh|g4mh-smp|ppc|m68k|ir|rv32-mmu|g4mh-mpu|armv7m-mpu|armv8m-mpu|armv81m-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|all] [libFuzzer options...]
+#   scripts/fuzz.sh [SECONDS] [rv32|armv7m|armv8m|armv8m-tz|armv81m|g4mh|g4mh-smp|ppc|m68k|ir|rv32-mmu|g4mh-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|all] [libFuzzer options...]
 #
 # Configures build/fuzz (FUZZ_BUILD overrides) with clang and
 # -DEMU_FUZZ=ON, which builds the whole tree under ASan and UBSan with
@@ -57,14 +57,14 @@ T=${1:-rv32}
 [ $# -gt 0 ] && shift
 
 case $T in
-rv32 | rv32-vec | armv7m | armv8m | armv8m-tz | armv81m | g4mh | g4mh-smp | ppc | m68k | ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | armv81m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | all) ;;
+rv32 | rv32-vec | armv7m | armv8m | armv8m-tz | armv81m | g4mh | g4mh-smp | ppc | m68k | ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | all) ;;
 *)
-    echo "fuzz: no target '$T' (rv32, rv32-vec, armv7m, armv8m, armv8m-tz, armv81m, g4mh, g4mh-smp, ppc, m68k, ir, rv32-mmu, g4mh-mpu, armv7m-mpu, armv8m-mpu, armv81m-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet or all)"
+    echo "fuzz: no target '$T' (rv32, rv32-vec, armv7m, armv8m, armv8m-tz, armv81m, g4mh, g4mh-smp, ppc, m68k, ir, rv32-mmu, g4mh-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet or all)"
     exit 2
     ;;
 esac
 if [ "$T" = all ]; then
-    for t in rv32 armv7m armv8m armv8m-tz armv81m g4mh ppc m68k g4mh-smp ir rv32-mmu g4mh-mpu armv7m-mpu armv8m-mpu armv81m-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet; do
+    for t in rv32 armv7m armv8m armv8m-tz armv81m g4mh ppc m68k g4mh-smp ir rv32-mmu g4mh-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet; do
         "$0" "$SECS" "$t" "$@" || exit 1
     done
     exit 0
@@ -83,7 +83,7 @@ SEEDS=$T-jit
 # instruction stream: the guests that seed fuzz-elf are tens of KB.
 MAXLEN=1024
 case $T in
-ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | armv81m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet)
+ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet)
     BIN=fuzz-$T
     SET=$T
     ;;

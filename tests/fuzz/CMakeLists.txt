@@ -214,16 +214,19 @@ endif()
 #
 # ARMv7-M's MPU against ValidateAddress(), CheckPermission() and MemU[]
 # from the architecture manual, and ARMv8-M's against MPUCheck(), with what the board answered where they
-# leave room (fuzz_armv7m_mpu.c). The smoke test must show instructions
+# leave room (fuzz_armv7m_mpu.c); with the Security Extension, whose an
+# address is and which of two MPUs answers (fuzz_armv8m_tz_mpu.c). The smoke test must show instructions
 # completed, refused on fetch and on data, a fault escalated, an
 # unaligned access across a region's end, and blocks translated.
 #
-foreach(_m armv7m armv8m armv81m) # PMSAv7, and PMSAv8 twice
+foreach(_m armv7m armv8m armv8m-tz armv81m) # PMSAv7, and PMSAv8 thrice
     string(TOUPPER ${_m} _M)
+    string(REPLACE - _ _M ${_M})
+    string(REPLACE - _ _f ${_m})
     if(NOT EMU_GUEST_ARCH_${_M})
         continue()
     endif()
-    add_executable(fuzz-${_m}-mpu fuzz_${_m}_mpu.c)
+    add_executable(fuzz-${_m}-mpu fuzz_${_f}_mpu.c)
     target_link_libraries(fuzz-${_m}-mpu PRIVATE emucore)
     target_link_options(fuzz-${_m}-mpu PRIVATE -fsanitize=fuzzer)
     target_compile_options(fuzz-${_m}-mpu PRIVATE -Wall -Wextra -Wundef)

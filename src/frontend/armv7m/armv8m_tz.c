@@ -903,10 +903,11 @@ typedef enum { IGNORE_NONE, IGNORE_STACK, IGNORE_ALL } ignore_t;
  * ExceptionTaken, on a frame that is there. `er` is the EXC_RETURN so far:
  * the state and mode of what was interrupted, and with `tail` the
  * exception that is being left. What the frame holds is cleared from the
- * registers whichever state is entered, as the M33 does without the
- * extension too (sys8.h `v8-entry-regs`), and what r4 to r11 held of
- * Secure code before Non-secure code runs -- those alone if they could not
- * be pushed on the way in, and a Secure fault comes instead.
+ * registers before a Non-secure handler, whoever was interrupted (sys8.h
+ * `v8-entry-regs`); a Secure one finds them as they were, which the manual
+ * leaves open and the M33 does (tz.c `tz-ret-bits`). What r4 to r11 held of
+ * Secure code goes before Non-secure code runs -- those alone if they could
+ * not be pushed on the way in, and a Secure fault comes instead.
  */
 static info_t taken(armv7m_cpu_t *c, uint32_t excn, bool tail, ignore_t ign,
                     uint32_t *er)
