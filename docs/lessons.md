@@ -6918,3 +6918,81 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   interpreter, from an instruction read again -- which the store may just have
   made unreadable: it is read first (`mpu_ctrl` at the guest's end, one
   instruction late without).
+
+### 2026-12-25: TrustZone, asked of an RP2350
+
+- **Questions made for one core's extension were the best the others had
+  had.** TrustZone's frames can be refused in more ways than one, and the suite
+  asked what is in the registers when a return stops, in which order a frame is
+  read, what a byte written to a system register does. Nothing in those
+  questions needs TrustZone, so they were put to the M7, the M33 and the M55
+  without it: 86 lines each, and the three frontends wrong on 44, 41 and 24.
+  Then four more, on every core: MMFAR and BFAR are one register, which keeps
+  its first address; a branch to nowhere with bit 0 clear is the fetch's fault
+  before it is EPSR.T's; RETTOBASE is not what the manual's sentence reads like
+  on the M7; and the M7 never executes from `0xE0000000` up, whatever a region
+  says. The suites those cores passed had asked none of it.
+- **An inference held for the registers it was made from.** The M33 keeps the
+  other bytes of a system register when one is written: so did each of those
+  asked first. The Security Extension's own were asked later, and zero them; so
+  do the MPU's.
+- **A reset written through a second view undid the first's.** `clean()`, which
+  every test of the suite starts from, wrote FPCCR from the Secure side and
+  then through the Non-secure alias. LSPEN is one bit for both, and the second
+  write cleared it. Three tests named for the lazy save had never had one, on
+  the part or here, and all 3,404 lines agreed. Mutants did not say so either:
+  a line nothing runs is one survivor among a hundred that change nothing. The
+  coverage of a run did, which lists those lines and no others.
+- **The probe is part of the state a core is asked in.** DebugMonitor's active
+  bit was refused to the Non-secure state, and its priority read as zero, which
+  went into the M33's table as the core's. It is the Secure state's because the
+  probe had set DEMCR.SDME. And ICSR said an interrupt was pending in every
+  answer of the M7: number 81, the FPU's own, which the harness's arithmetic
+  had raised.
+- **The moment of an imprecise error can be pinned.** It had moved with the
+  linker's placing of the test and been written down as unanswerable. Aligned to
+  32 bytes, the test's code gives one answer in every image. That makes a
+  comparison possible; it does not make the answer the core's rule.
+- **Sixty mutants in one build.** Each fault behind one environment variable
+  read at start, one binary, many processes at a time. It is what made it cheap
+  to widen the input and ask all of them again.
+- **A reference has rules nobody asked it about.** `fuzz-armv81m-mpu` had run
+  clean when its reference was found to call a refused store to the
+  core's own registers late, as a store to memory is. The M55 says at once, and
+  so did the frontend; the input had never aimed one there. A change of an
+  unrelated rule in the frontend made the two disagree, and the reference was
+  the side that was wrong.
+- **A comment said that a Secure handler finds r0 to r3 cleared; the code and
+  the M33 have it that it does not.** The function under it was right, having
+  been corrected by an answer; the sentence at the top of the file was from the
+  manual's first reading.
+- **A test compiled only with another frontend's option has not run.** The
+  agreement of the decoder and the interpreter over all encodings was extended
+  to this core by adding a row to `test_armv7m.c`, which a build of
+  TrustZone alone does not compile, and which the build with every frontend had
+  not been asked since. 201 encodings differed the first time: BXNS, BLXNS, TTA
+  and TTAT, which the translator leaves to the interpreter and says so now.
+- **A script's variable is every function's.** The speed of the three elder
+  cores before and after was to be twelve runs; the function that made one set
+  `j`, the loop's own variable, and half of the interpreted rows would have been
+  the JIT's under an interpreter's name. What showed it was a directory called
+  `new-ARMV7M-ON`. `local` first.
+- **A result to test is paid for by those who can never get another.** Under
+  TrustZone a return can be refused before the POP that makes it has happened,
+  so the function that writes a loaded pc was made to answer. On a core without
+  it the answer is a constant -- but the function was kept out of line, being
+  rare, and its caller tested the answer and kept a base register to put back.
+  ARMv8-M's interpreter was 6.2% slower on the F746. The first explanation was
+  wrong: GCC had moved `t32_dp_register` to flash between the two builds, a
+  whole class of instructions, and forcing it back in changed nothing (159.3,
+  159.7); nor did moving the loop by 8, 16 and 32 bytes, by 0.02. Building the
+  commits between named the first, and its diff the function. With the test in a
+  forced inline that is constant elsewhere, 153.6.
+- **A function GCC inlined for one core it may call for the next: again.** The
+  interpreter's `step`, forced into the loop for ARMv8.1-M before this, was
+  out of it for this core, 229.9 cycles for 170.1. The macro named the one core
+  it had been seen on.
+- **Copies of the tree in `/tmp` are copies in memory.** Fourteen of them, 356 MB
+  each, on a machine with little left, and three firmware builds took forty
+  minutes where they take two. `free -g` and the load average are read before
+  parallel builds, and a copy leaves `docs/` behind.

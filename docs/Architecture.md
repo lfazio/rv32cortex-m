@@ -20,7 +20,7 @@ about which instruction set the guest runs.
 │  platform    host runner | STM32F446 | F746 | N6 | RP2350            │
 ├──────────────────────────────────────────────────────────────────────┤
 │  frontend    emu_cpu_ops_t ──▶ rv32 | g4mh | ppc | m68k | armv7m,    │
-│                                    armv8m, armv81m                   │
+│                                    armv8m, armv8m-tz, armv81m        │
 ├──────────────────────────────────────────────────────────────────────┤
 │  backend     emu_backend_t ──▶ interpreter                           │
 │                              | translator ─▶ IR ─▶ Thumb-2 | x86-64  │
@@ -52,8 +52,9 @@ src/frontend/
                   the embedded FP unit
   armv7m/         core, decoder, disassembler, interpreter, IR translator,
                   exceptions, NVIC and SysTick, FP unit; and ARMv8-M's
-                  exceptions, stack limits, MPU and TT (armv8m_exc.c), and
-                  ARMv8.1-M's loops, vectors and FP unit (armv81m*.c)
+                  exceptions, stack limits, MPU and TT (armv8m_exc.c), its
+                  Security Extension (armv8m_tz*.c), and ARMv8.1-M's loops,
+                  vectors and FP unit (armv81m*.c)
   softfloat/      Berkeley SoftFloat, which is every frontend's FP unit
 src/platform/
   common/         the session: argv, images, the run loop, reporting

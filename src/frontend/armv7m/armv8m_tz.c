@@ -1014,10 +1014,6 @@ void tz_raise(armv7m_cpu_t *c, armv7m_exc_t x, uint32_t pc)
         c->cfsr |= UFSR_UNDEFINSTR;
         excn = tz_target(c, ARMV7M_EXC_USAGEFAULT, s);
         break;
-    case ARMV7M_X_INVPC:
-        c->cfsr |= UFSR_INVPC;
-        excn = tz_target(c, ARMV7M_EXC_USAGEFAULT, s);
-        break;
     case ARMV7M_X_NOCP:
         c->cfsr |= UFSR_NOCP;
         excn = tz_target(c, ARMV7M_EXC_USAGEFAULT, s);

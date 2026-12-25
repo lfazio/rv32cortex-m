@@ -92,11 +92,6 @@ neither.
 ## armvX-m
 
 - [ ] **ARMv6-M in the ARMv7-M frontend**, which becomes armvX-m.
-- [ ] **The Security Extension (TrustZone) of ARMv8-M**, next: the two
-      states and their banked registers, the SAU, the gates (SG, BXNS,
-      BLXNS), the secure exception frames and TT's secure answers. The RP2350's
-      Cortex-M33 has it, and its harness starts in the Secure state already
-      ([frontend/armv8m.md](frontend/armv8m.md)).
 - [ ] **The ETMv3/v4 trace unit, and the trace buffer in the JIT**:
       capture a guest's execution -- its instructions, the values of its
       registers, its memory accesses -- with the BPU's and the trace

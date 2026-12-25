@@ -31,6 +31,7 @@ both backends shared it.
 | `fuzz-rv32-jit` | the interpreter; Sail and Spike for what it might have wrong (`scripts/run-probe.py`) |
 | `fuzz-armv7m-jit` | the interpreter; the Nucleo-F746ZG for what it might have wrong (`tests/armv7m-diff/`) |
 | `fuzz-armv8m-jit` | the interpreter; an RP2350's Cortex-M33 for what it might have wrong (`run.py --board rp2350`) |
+| `fuzz-armv8m-tz-jit` | the interpreter; the same RP2350, in its Secure state (`run.py --suite tz`) |
 | `fuzz-armv81m-jit` | the interpreter; an STM32N6's Cortex-M55 for what it might have wrong (`run.py --board n6`) |
 | `fuzz-g4mh-jit` | the interpreter and the manual, and nothing else: no RH850 is attached |
 | `fuzz-ppc-jit` | the interpreter and the manual, and nothing else: no e200 is attached |
@@ -40,6 +41,7 @@ both backends shared it.
 | `fuzz-g4mh-mpu` | the MPU's check, the cause codes and the instructions' pages, written from the U2B and G4MH manuals; the manual and nothing else |
 | `fuzz-armv7m-mpu` | the architecture's MPU pseudocode, with the F746's answers where it leaves room (`tests/armv7m-diff/sys.c`) |
 | `fuzz-armv8m-mpu` | the same for PMSAv8 and for TT, from `MPUCheck()` and `TTResp()` |
+| `fuzz-armv8m-tz-mpu` | whose an address is and which of the two MPUs answers for it, from `SecurityCheck()`, `FetchInstr()` and `TTResp()`, with the RP2350's answers where the manual leaves room |
 | `fuzz-armv81m-mpu` | the same, with sixteen regions, PXN, and a store's bus error imprecise, as the STM32N6 answered (`sys81.h`) |
 | `fuzz-ppc-tlb` | chapter 10 and the interrupt tables of the e200z7 manual; the manual and nothing else |
 | `fuzz-rv32-vm` | `rv32_ref.h`, the same walk as `fuzz-rv32-mmu`'s, with fetch; Sail and Spike, through a probe, for what it might have wrong |
@@ -1180,7 +1182,33 @@ relation now, and a region is laid over another's end on purpose.
 sixteen regions, RLAR's PXN, and stores whose bus error comes after them.
 What it found was in its own reference: a load refused after an imprecise
 store of the same instruction takes two exceptions, one inside the other,
-and the first one's frame is 32 bytes above the sp the second leaves.
+and the first one's frame is 32 bytes above the sp the second leaves. And
+once more, on 2026-12-25, a rule it had and no input had asked: an access of
+unprivileged code to the core's own registers is refused at once, and a store
+there is not late.
+
+## Two states: ARMv8-M with TrustZone
+
+**`fuzz-armv8m-tz-jit`** is fuzz-armv7m-jit with a program of two halves, one a
+state's, and the attribution unit between them. Random words seldom make a way
+across, so it has seeds that are one each: a gate called and returned from, a
+return refused, an image that is the other state's, both ends of the memory a
+block reaches without a call, another state's interrupt.
+
+**`fuzz-armv8m-tz-mpu`** is `fuzz-armv8m-mpu` with two states. The reference
+shares nothing with `armv8m_tz_mem.c`; a step writes a region of the
+attribution unit or of either MPU, or runs one instruction in a state and at a
+privilege, on both backends, and everything it leaves is compared: the
+exception and the state it goes to, SFSR, both CFSRs, the frame and whose
+stack it is on.
+
+It found nothing, and what vouches for that is sixty faults put into
+`armv8m_tz_mem.c`, all in one build, one switched on by an environment
+variable. As first written it found 41 in 40 s each. The others wanted an input
+that sets FAULTMASK, that follows one access by another -- the core remembers
+what it was told of the first -- and that asks of addresses with no memory:
+58 with those. The two left change nothing: one makes a window smaller than
+it need be, the other is asked again a line later.
 
 ## Vector programs: ARMv8.1-M
 
@@ -1844,7 +1872,10 @@ alone.
 retiring another's blocks. RV32: compressed code, and anything but loads and
 stores, in `fuzz-rv32-vm`. G4MH: the MPU on a second core. ARMv7-M: an
 exception's frame, whose stack `fuzz-armv7m-mpu` keeps open to all;
-`test_stacking_board_answers` holds what the board does.
+`test_stacking_board_answers` holds what the board does. TrustZone's gates,
+frames and returns are random programs' alone (`fuzz-armv8m-tz-jit`), whose two
+backends share the interpreter's code for them: what holds that code is the
+RP2350's 4,637 answers.
 
 **What arrives from outside the guest.** TFTP's packets and SLIP's framing
 are lwIP's code, and nobody's fuzzing reaches them that we know of: lwIP's

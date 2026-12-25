@@ -75,7 +75,7 @@ IT, and the FPU — and a growing set written because the random ones
 | `qflag` | Q, which a random APSR has set half the time already |
 | `adr` | `Align(PC, 4)`, at both pc alignments |
 
-**The system suite** (`sys.c`/`sys.S`): 115 tests of what an instruction
+**The system suite** (`sys.c`/`sys.S`, `sysret.h`): 211 answers to what an instruction
 generator cannot reach — the identification and writable bits of every
 configuration register, exception ordering and preemption, BASEPRI and
 FAULTMASK, every fault and its status bits, escalation, the MPU, the
@@ -92,8 +92,8 @@ resumes, so "UNDEFINED" is a result compared like any other. About
 54,000 have been run.
 
 **A thousand of each are in the tree, with what the board answered**
-(2026-12-24, `tests/armv7m-diff/answers/`, 296 KB): the system suite's 115
-tests, 1,000 generated instructions and 1,000 raw encodings, each as the
+(2026-12-24, `tests/armv7m-diff/answers/`, 296 KB; `sys` again on 2026-12-25): the
+system suite's, 1,000 generated instructions and 1,000 raw encodings, each as the
 image the F746 ran and the text it printed. `run.py --answers FILE` runs the
 image again on an emulator and compares, and ctest's `armv7m-board-*` do on
 both backends, with no board, in a second. `--pack` makes such a file from a
@@ -132,7 +132,7 @@ generated suites:
 | the Advanced SIMD space and an unallocated coprocessor row | UNDEFINSTR, not NOCP |
 | CCR at reset | `0x00040200`: BP is RAO/WI |
 | BASEPRI | reads back 8 bits, masks with 4 |
-| ICSR.RETTOBASE in Thread mode | 0 |
+| ICSR.RETTOBASE | whether any exception is active but the one handled, that one active or not; 0 in Thread mode. The two ARMv8-M cores count: one, and it is 1 |
 | FPCCR.HFRDY at lazy stacking | set |
 | `STREX` to another address than the `LDREX` | succeeds |
 | AHP conversion of a negative value under RM | rounded as if positive -- fixed |
@@ -158,6 +158,11 @@ generated suites:
 | the deferred FP save into memory that is not there, whole or half | **a store's bus error**: imprecise, IMPRECISERR -- never LSPERR -- the instruction completed and the BusFault taken after it; the words inside RAM land. A FORCED HardFault when BusFault is disabled |
 | **an exception pending at an exception return** | a **tail-chain**: no pop and no push, the frame where it was, and the FP half reserved for the code below still reserved -- LSPACT as the returning handler left it. The frontend popped the frame and pushed it again, which reserved the half again (2026-11-06) |
 | a MemManage, BusFault or UsageFault pending while SHCSR has it disabled -- by the lazy save, or by its PENDED bit | waits for its enable, then is taken. The frontend took it at once |
+| **MMFAR and BFAR** | **one register read at two addresses.** It keeps the first address until its valid bit is cleared; a second fault sets its own valid bit over the first one's address (`far-*`). The frontend had two (2026-12-25) |
+| **a branch to a place with no code and bit 0 clear** | the fetch's fault, not INVSTATE: what is at the address is asked first (`even-no-code`). On the M33 and the M55 as well. The frontend refused the state before it fetched |
+| execution from `0xE0000000` up | never, whatever the MPU has a region say; the frontend asked the MPU |
+| **a return that stops partway** -- a refused word, the FP half due with the unit off (NOCP), an xPSR that does not agree (INVPC) | leaves in the registers what it had loaded by then, and tail-chains on the same frame. The frontend loaded all or nothing |
+| a byte or a halfword written to a system register | writes the whole register, with all 32 bits of what was stored turned to the lane; but the part alone where the register is made of parts: the priorities, the interrupts' banks, CFSR. Never a fault |
 | FPCCR's LSPACT, USER, THREAD and RDY bits | writable, as the manual says, so a handler can drop a deferred save -- but a read straight after the write returns LSPACT's old value beside every other bit's new one; after a barrier, the new. The frontend kept them read-only (`fpccr-writable`) |
 | **any instruction that can write the pc, inside an IT block** | ends the block whatever happens to it -- taken, not taken, or skipped by the block's condition. Under `itt eq` with Z clear, a skipped `bx`, `blx`, `mov pc`, `add pc`, `pop {pc}`, `pop.w {..,pc}`, `ldm.w {..,pc}`, `ldr pc`, `bl`, `tbb` or `tbh` is followed by an instruction that runs outside the block, unconditionally and setting flags; so is an untaken `bne` or `cbz`; and every one of them *taken* lands on an instruction that runs outside it too |
 

@@ -77,6 +77,8 @@ static void set_nzc(armv7m_cpu_t *c, uint32_t v, uint32_t cy)
  * the interpreter 4.5% faster and cost the JIT 1.4% -- as much as with
  * rd_u and wr_u placed, so not through them, for a reason not found --
  * and with the handlers below forced inline the JIT was 0.24% faster.
+ * t32_mull is kept out by name: GCC took it into ARMv8-M's loop alone, and
+ * t32_dp_register out of it for the room.
  */
 static EMU_INTERP_HELPER uint32_t add_c(armv7m_cpu_t *c, uint32_t a,
                                         uint32_t b, uint32_t ci,
@@ -278,12 +280,25 @@ static inline void blx_write_pc(armv7m_cpu_t *c, uint32_t addr)
  * switch to ARM state**: an ARMv7-M core has none, so the next fetch
  * takes a UsageFault (INVSTATE) instead.
  */
-static X bx_write_pc(armv7m_cpu_t *c, uint32_t addr)
+static void bx_set_pc(armv7m_cpu_t *c, uint32_t addr)
 {
     if (armv7m_handler_mode(c) && armv7m_is_exc_return(c, addr)) {
         c->r[ARMV7M_PC] = addr;
-        return OK;
+        return;
     }
+    c->xpsr = (c->xpsr & ~ARMV7M_T) | ((addr & 1u) ? ARMV7M_T : 0u);
+    c->r[ARMV7M_PC] = addr & ~1u;
+}
+
+/*
+ * ...and the one that can be refused, a function's return to the Secure
+ * state. **Inlined, forced, so that a core without it has nothing to ask of
+ * the answer**: with the result of a call to test and a base to put back,
+ * ARMv8-M's interpreter was 3.5% slower on the F746, for a branch that core
+ * can never take.
+ */
+static EMU_ALWAYS_INLINE X bx_write_pc(armv7m_cpu_t *c, uint32_t addr)
+{
 #if EMU_GUEST_ARCH_ARMV8M_TZ
     /* Part of the instruction, where an exception's return comes after it:
      * refused, the M33 has not run the POP (tz.c `tz-fnc-refused`). */
@@ -291,8 +306,7 @@ static X bx_write_pc(armv7m_cpu_t *c, uint32_t addr)
         return tz_function_return(c);
     }
 #endif
-    c->xpsr = (c->xpsr & ~ARMV7M_T) | ((addr & 1u) ? ARMV7M_T : 0u);
-    c->r[ARMV7M_PC] = addr & ~1u;
+    bx_set_pc(c, addr);
     return OK;
 }
 
@@ -335,13 +349,25 @@ static EMU_COLD_NOINLINE void alu_write_sp_pc(armv7m_cpu_t *c, uint32_t rd,
 }
 
 /* A load into sp or pc: a word, since LDRB and LDRH of sp UNDEF. */
-static EMU_COLD_NOINLINE X load_write_sp_pc(armv7m_cpu_t *c, uint32_t rt,
-                                            uint32_t v)
+static EMU_COLD_NOINLINE void load_set_sp_pc(armv7m_cpu_t *c, uint32_t rt,
+                                             uint32_t v)
 {
     if (rt == ARMV7M_PC) {
-        return bx_write_pc(c, v);
+        bx_set_pc(c, v);
+    } else {
+        sp_write(c, v);
     }
-    sp_write(c, v);
+}
+
+static EMU_ALWAYS_INLINE X load_write_sp_pc(armv7m_cpu_t *c, uint32_t rt,
+                                            uint32_t v)
+{
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (rt == ARMV7M_PC && armv8m_is_fnc_return(c, v)) {
+        return tz_function_return(c);
+    }
+#endif
+    load_set_sp_pc(c, rt, v);
     return OK;
 }
 
@@ -1866,7 +1892,7 @@ static EMU_INTERP_HELPER X t32_mul(armv7m_cpu_t *c, uint16_t w0, uint16_t w1)
 }
 
 /* Long multiply, long multiply accumulate, and divide: 111110111 */
-static EMU_INTERP_HELPER X t32_mull(armv7m_cpu_t *c, uint16_t w0, uint16_t w1)
+static EMU_NOINLINE EMU_INTERP_HELPER X t32_mull(armv7m_cpu_t *c, uint16_t w0, uint16_t w1)
 {
     const uint32_t op1 = (w0 >> 4) & 7u;
     const uint32_t op2 = (w1 >> 4) & 15u;
@@ -2645,9 +2671,10 @@ static EMU_ALWAYS_INLINE void it_after(armv7m_cpu_t *c, uint16_t hw,
  * calls it, in flash, for each instruction (CoreMark on the F746, 229 host
  * cycles an instruction). With a JIT its helper steps too, and one copy
  * serves both. The two smaller cores GCC inlines unasked, and forced at -O3
- * ARMv8-M's does not fit the F746's ITCM.
+ * ARMv8-M's does not fit the F746's ITCM. With TrustZone it does not again,
+ * and that is 230 cycles for 170.
  */
-#if EMU_GUEST_ARCH_ARMV81M && !EMU_HAVE_JIT
+#if (EMU_GUEST_ARCH_ARMV81M || EMU_GUEST_ARCH_ARMV8M_TZ) && !EMU_HAVE_JIT
 #define STEP_INLINE EMU_ALWAYS_INLINE
 #else
 #define STEP_INLINE inline

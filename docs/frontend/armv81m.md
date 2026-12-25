@@ -60,7 +60,7 @@ DTCM nobody has written is an ECC error.
 
 | suite | asked | differ, interpreted and under the JIT |
 |---|---|---|
-| `sys`: `sys.c`, `sys8.h`, and `sys81.h`'s of what is this core's alone | 362 | 0 |
+| `sys`: `sys.c`, `sysret.h`, `sys8.h`, and `sys81.h`'s of what is this core's alone | 457 | 0 |
 | every form, with one field at a time made wrong (`forms.py`, `forms81.py`) | 4,874 | 0 |
 | `mve` (`mvegen.py`): each row many times over, inside loops and VPT blocks, its accesses running off the end of memory | 16,824 | 0 |
 | the same with one bit wrong that tells a row from another (`near`) | 4,345 | 0 |
@@ -81,6 +81,10 @@ cores share, 259,385,344 of them (`test_decode_agrees_on_undefined`).
 | `REV`, `CLZ`, `RBIT` whose two copies of Rm differ | runs | UNDEFINSTR where the unused one is sp or the pc |
 | a store into no memory | precise | imprecise, as on the M7: a frame's and the lazy save's too |
 | the order a frame is pushed in | the pc and xPSR first | r0 upwards, to the first word refused |
+| a return with something pending | reads the pc and xPSR first | takes it at once |
+| the FP registers as a return stops | zero, unless CP10 is refused | zero if any had been loaded |
+| a byte or halfword of a system register | keeps the other bytes, but in the MPU, the SAU and FPCAR | zeroes them |
+| FPSCR's bits from a frame | `F7C0009F` | `FFCF009F` |
 | the interrupt lines | 64 by ICTR | 208 implemented, of which the part wires 195 |
 
 And of what is new:
@@ -100,7 +104,7 @@ And of what is new:
 - A write to CCR is not seen by the next instruction without a barrier: a
   divide by zero straight after `DIV_0_TRP` was set did not trap.
 
-**Two of its answers are not modelled.**
+**Three of its answers are not modelled.**
 
 - *When an imprecise error comes.* A frame pushed over the end of memory
   pends a BusFault, and whether that is taken before the handler of the
@@ -109,6 +113,8 @@ And of what is new:
 - *VIWDUP and VDWDUP given operands the manual forbids* -- an offset that is
   no multiple of the step, or past the end. The M55 wraps by the low bits,
   two beats at a time; the model does as the pseudo-code reads.
+- *A branch to `0xF0000000`*, which is refused with nothing in CFSR: its
+  Security Extension's doing, by the look of it, and not asked further.
 
 ## The JIT
 

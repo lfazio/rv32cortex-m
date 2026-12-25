@@ -1013,10 +1013,6 @@ void armv7m_raise(armv7m_cpu_t *c, armv7m_exc_t x, uint32_t pc)
         c->cfsr |= UFSR_INVSTATE;
         exc = ARMV7M_EXC_USAGEFAULT;
         break;
-    case ARMV7M_X_INVPC:
-        c->cfsr |= UFSR_INVPC;
-        exc = ARMV7M_EXC_USAGEFAULT;
-        break;
     case ARMV7M_X_NOCP:
         c->cfsr |= UFSR_NOCP;
         exc = ARMV7M_EXC_USAGEFAULT;
@@ -1165,9 +1161,10 @@ A7_SHARED bool pop_word(armv7m_cpu_t *c, uint32_t addr, uint32_t *v, bool priv)
 /*
  * EPSR.T clear: there is no ARM state, but the instruction is fetched
  * before that is seen, and what refuses the fetch goes first. All three
- * boards say so (sysret.h `even-no-code`).
+ * boards say so (sysret.h `even-no-code`). Out of the run loop, which asks
+ * it of nothing that runs.
  */
-armv7m_exc_t armv7m_arm_state(armv7m_cpu_t *c, uint32_t pc)
+EMU_COLD_NOINLINE armv7m_exc_t armv7m_arm_state(armv7m_cpu_t *c, uint32_t pc)
 {
     uint16_t hw;
     armv7m_exc_t x;

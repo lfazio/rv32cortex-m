@@ -31,7 +31,7 @@ Three axes, independent of each other:
 | axis | what it decides | selected by |
 |---|---|---|
 | platform | where it runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6\|rp2350` |
-| frontend | what it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,ARMV81M,M68K}` |
+| frontend | what it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,ARMV8M_TZ,ARMV81M,M68K}` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`; `--jit` on the host runner |
 
 ```
@@ -47,7 +47,8 @@ include/g4mh/  src/frontend/g4mh/  Renesas RH850 G4MH: core, decoder,
 include/ppc/   src/frontend/ppc/   NXP e200z7: core, decoder, disassembler,
                                  interpreter, IR translator, EFPU2
 include/armv7m/ src/frontend/armv7m/  ARMv7E-M: core, decoder, interpreter,
-                                 IR translator, NVIC; and ARMv8-M and
+                                 IR translator, NVIC; and ARMv8-M, the
+                                 same with TrustZone (armv8m_tz*.c) and
                                  ARMv8.1-M (MVE), each a frontend of its
                                  own over them
 include/m68k/  src/frontend/m68k/  MC68000: core, decoder, disassembler,
@@ -112,7 +113,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv7m-mpu|armv8m-mpu|armv81m-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
+./scripts/fuzz.sh SECS [ISA|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -145,8 +146,9 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # replay notices; run it from a worktree
 tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7,
                                 # ARMv8-M's against an M33 (--board rp2350,
-                                # its SRAM alone), ARMv8.1-M's against an
-                                # M55 (--board n6);
+                                # its SRAM alone; --suite tz: both of its
+                                # states), ARMv8.1-M's against an M55
+                                # (--board n6);
                                 # --answers FILE replays what it answered
                                 # (ctest armv7m-board-*), --pack makes one
 tests/m68k-check/sst.py BUILD/m68k-sst --jit  # the 68000 against 317,500
@@ -365,6 +367,18 @@ Each has cost more than one session, and every one recurred.
   system answers "differed" because the runner gave 1 MiB of RAM where the
   board has 320 KiB (`run.py`, `--ram 0x54000`). And a test of a collision
   needs more keys than slots: 4,096 contexts on one pc, not two.
+- **Ask the sibling cores what one core's extension made you ask**: questions
+  written for TrustZone's frames and fault addresses, put to the M7, the M33
+  and the M55 without it, found the three wrong on 109 of 258 lines, and then
+  in four more ways -- MMFAR and BFAR are one register, a fetch faults before
+  EPSR.T is looked at (`sysret.h`).
+- **A reset written through two views is written twice**: the suite's cleared
+  FPCCR by the Non-secure alias last, and took LSPEN, which both states share,
+  off again; three tests of the lazy save never had one, and 3,404 lines agreed
+  with the part. The coverage of a run said so.
+- **A test compiled only with another frontend's option has not run**: the
+  decoder's agreement over the encodings, extended to TrustZone, sat in a file
+  only ARMv7-M's build compiles: 201 differences the first time.
 - **A guest's figure is about the commit that ran it**: ARMv7-M's
   mmiobench read 0 failures at 7223b08 and 96 from the next commit, which
   made stores' bus errors imprecise, until a sibling guest was run
@@ -763,6 +777,11 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   went on with the old instructions; stopped there, the rerun must use
   the encoding from before the store, or a store that rewrote itself
   runs as what it wrote (`smc_stop`, `armv7m-jit/smc-*`).
+- **A fetch permission has as many inputs as the rule that gives it**: every
+  Cortex-M block's key had the mode and the privilege and not the priority, at
+  which the MPU says nothing when HFNMIENA is clear, and SVCall's handler ran
+  what a HardFault's had been let run (`ARMV7M_CTX_NOMPU`, `execprio.c`). Read
+  the predicate against the key, term by term.
 - **What translated code cannot refuse goes in the context, not the
   generation**: a write to sp below ARMv8-M's stack limit faults, and a
   register write has nothing to fault with. "Is a limit set" is a context
@@ -1163,7 +1182,12 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   external memory never ends, one to a Secure alias is a SecureFault, and
   unwritten DTCM an ECC error; the harness maps its own ranges and nothing
   else. And **an imprecise error's moment is no answer**: linked another way
-  the same test had it before the SVC and not after (`stk-bus-*`).
+  the same test had it before the SVC and not after (`stk-bus-*`; the test's
+  code is aligned to 32 bytes now, and it stays put).
+- **The probe is part of the state a core is asked in**: DebugMonitor's
+  priority reads as zero to the M33's Non-secure state because the probe had
+  given the exception to the Secure one (DEMCR.SDME), and an interrupt pending
+  in every M7 answer was the FPU's own, 81.
 - **Read a control register back after a barrier**: straight after
   the write, the F746 returned LSPACT's old value beside every other
   bit's new one, which read as "LSPACT cannot be cleared"
@@ -1397,13 +1421,18 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
 - **A function GCC inlined for one core it may call for the next**: ARMv7-M's
   and ARMv8-M's `step` sat in the ITCM loop unasked, ARMv8.1-M's was in
   flash, 229 host cycles an instruction against 163 forced in
-  (`STEP_INLINE`) -- and forced for all three, ARMv8-M's at -O3 was 536
+  (`STEP_INLINE`), and then TrustZone's, 230 against 170 -- and forced for all three, ARMv8-M's at -O3 was 536
   bytes past ITCM. Look at `nm` for each core and each build type.
 - **A variable whose address a rare case takes is in memory for the common
   one**, and moving that case out can push a whole half of the interpreter
   into flash: ARMv8-M's retry off the hot path read 160 -> 179 cycles on the
   F746, `exec16` having left ITCM, and 150 with it forced back. Read `nm`
   after each variant, not after the last (`step`, armv7m_interp.c).
+- **A result to test is paid for by who can never get another**: TrustZone's
+  refusable return gave the function that writes a loaded pc an answer, and
+  ARMv8-M, where it is always yes, was 6.2% slower interpreted. Ask in a forced
+  inline that is constant elsewhere (`bx_write_pc`); and bisect the commits
+  before explaining by `nm`, whose suspect was innocent.
 - **An out-parameter on a hot function is not free** (+1.3%), and cold
   state goes at the end of a hot struct -- unless the struct's size
   places what follows it: E-Trace's flags at `rv_hart_t`'s end cost the

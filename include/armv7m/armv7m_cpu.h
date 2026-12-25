@@ -199,7 +199,6 @@ typedef enum {
     ARMV7M_X_NONE = 0,
     ARMV7M_X_UNDEF,      /* UsageFault, UFSR.UNDEFINSTR            */
     ARMV7M_X_INVSTATE,   /* UsageFault, UFSR.INVSTATE              */
-    ARMV7M_X_INVPC,      /* UsageFault, UFSR.INVPC                 */
     ARMV7M_X_NOCP,       /* UsageFault, UFSR.NOCP                  */
     ARMV7M_X_UNALIGNED,  /* UsageFault, UFSR.UNALIGNED             */
     ARMV7M_X_DIVBYZERO,  /* UsageFault, UFSR.DIVBYZERO             */

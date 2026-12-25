@@ -2,7 +2,7 @@
 
 ARMv8-M Mainline as a Cortex-M33 has it -- DSP extension, FPv5-SP, an
 eight-region PMSAv8 MPU, the stack limits -- without the Security
-Extension. It is **a second core over the ARMv7-M frontend's sources**
+Extension; [armv8m-tz.md](armv8m-tz.md) is the same core with it. It is **a second core over the ARMv7-M frontend's sources**
 (`include/armv7m/`, `src/frontend/armv7m/`), because it is the same
 instruction set, register file, NVIC and SysTick; what is not ARMv7-M's is
 in `armv8m_exc.c` and behind `armv7m_is_v8(c)`, a constant in a build that
@@ -27,7 +27,7 @@ for ARMv7-M; there is no TCM.
 | Exceptions: EXC_RETURN's new bits, the frame's order, precise store faults, INVPC, BFHFNMIGN, STKOFHFNMIGN, CLRONRET | implemented |
 | PMSAv8: 8 regions of base and limit, MAIR held and not used | implemented |
 | The identification registers | the M33 r1p0's, less the Security Extension and the coprocessors |
-| The Security Extension: SAU, the banked registers, SG as a gate, BXNS, BLXNS, TTA | absent, as on a core built without it: SG is a NOP, the rest UNDEFINED |
+| The Security Extension: SAU, the banked registers, SG as a gate, BXNS, BLXNS, TTA | absent, as on a core built without it: SG is a NOP, the rest UNDEFINED. With it: [armv8m-tz.md](armv8m-tz.md) |
 | DWT, FPB, the trace units, the RP2350's own coprocessors | not modelled |
 
 ## The reference: an RP2350's Cortex-M33
@@ -40,13 +40,13 @@ in it.
 
 | suite | asked | differ, interpreted and under the JIT |
 |---|---|---|
-| `sys`: `sys.c`'s tests, and `sys8.h`'s of what ARMv8-M alone has | 228 | 0 |
+| `sys`: `sys.c`'s tests, `sysret.h`'s, and `sys8.h`'s of what ARMv8-M alone has | 332 | 0 |
 | `forms` (`forms.py`): every instruction with one field at a time made wrong | 2,107 | 0 |
 | sp and pc in each register field (`--regs`) | 1,079 | 0 |
 | `raw`: random encodings and one-bit neighbours of real ones | 3,500 | 0 |
 | `cases`: generated instructions | 2,500 | 0 |
 
-2026-12-24. Four of those runs are kept with their answers
+2026-12-24, and `sys` on 2026-12-25. Four of those runs are kept with their answers
 (`answers/m33-*.tar.xz`) and replayed by ctest with no board,
 `armv8m-board-{sys,cases,raw,forms}` and each with `-jit`.
 
@@ -75,7 +75,14 @@ since a board run is interpreted.
 | a frame refused part way | written upwards from r0 | the pc and xPSR first, then r0 to lr, then the FP half |
 | r0-r3, r12 and the flags as a handler begins | what they were | zero, a tail-chain's too |
 | SPSEL written from Handler mode | ignored | kept |
-| DebugMonitor's priority | writable | reads as zero |
+| DebugMonitor's priority | writable | reads as zero: it is the Secure state's there (DEMCR.SDME), and this is the Non-secure one's view |
+| ICSR.RETTOBASE | whether another exception is active besides the one handled: 0 in Thread mode | whether there is exactly one active: 1 in Thread mode with one left so |
+| a second fault with an address, the first one's valid bit still set | that bit set too | not set |
+| FPSCR in a new FP context | four of FPDSCR's bits | all of them |
+| a return whose frame's FP half is due while the unit is off | NOCP, nothing loaded | NOCP, the basic frame loaded |
+| a return with something pending | takes it at once | reads the pc and xPSR first |
+| a byte or halfword of a system register | writes the whole register, what was stored turned to the lane | keeps the other bytes; zeroes them in the MPU, the SAU and FPCAR |
+| `STIR` refused to unprivileged code | an imprecise error | a precise one |
 
 An address in two MPU regions is refused, where on the M7 the higher number
 wins, and TT answers it with nothing.
@@ -113,7 +120,8 @@ retry for the bits the M33 ignores was asked of every instruction and took
 the address of its two halfwords, which kept them in memory; and with the
 core's rules in them the largest functions of the loop were left in flash.
 `exec16`, `exec32`, `t32_ldst`, `t32_dual` and `t16_misc` are forced into it
-now. ARMv7-M's figures did not move.
+now. ARMv7-M's figures did not move. On 2026-12-25, with TrustZone's frontend
+beside it, 9.28 and 152.5 ([armv8m-tz.md](armv8m-tz.md#measured)).
 
 The RP2350 has not been measured as a host for this core.
 

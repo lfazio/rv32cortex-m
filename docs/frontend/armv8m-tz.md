@@ -1,0 +1,161 @@
+# The ARMv8-M frontend with TrustZone
+
+A Cortex-M33 with its Security Extension: the core of
+[armv8m.md](armv8m.md) and a second state beside the first, with its own
+stacks, faults and system registers, and an attribution unit that says whose
+memory is whose. It is **a frontend of its own**, `armv8m-tz`, over the same
+sources, so that a build without it carries none of it.
+
+```sh
+cmake -B build/tz -DEMU_PLATFORM=host \
+      -DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV8M_TZ=ON
+cmake --build build/tz
+./build/tz/emu-host --frontend armv8m-tz --jit build/tz/guest/armv8m-tzone.bin
+```
+
+**`--frontend armv8m-tz` has to be said** in a runner with another Cortex-M.
+The core starts in the Secure state with all of memory Secure, as the part
+does. A program written for a core without the extension never leaves that
+state and runs as it did: every `armv8m-*` guest is a test here too.
+
+| Area | State |
+|---|---|
+| The two states: the banked stacks, limits, masks, CONTROL, system registers, SysTick and MPU; the Secure view of the other's at `0xE002_0000` | implemented |
+| The SAU, 8 regions; SFSR and SFAR; the pages that belong to whoever asks | implemented |
+| SG and the Non-secure callable regions, BXNS, BLXNS, FNC_RETURN | implemented |
+| Exceptions of both states: NVIC_ITNS, PRIS, BFHFNMINS, EXC_RETURN's S, ES and DCRS, r4 to r11 and the integrity signature under a frame, the registers cleared | implemented |
+| The FP context: NSACR, FPCCR's TS, S, LSPENS and CLRONRETS, VLSTM, VLLDM, the lazy save made for the other state | implemented |
+| TT, TTT, TTA, TTAT | implemented |
+| An IDAU | none: the attribution is the SAU's alone. A part has one of its own beside it, and the RP2350's is not modelled |
+| Secure debug: DAUTHCTRL, DEMCR's bits for it | not modelled |
+| The Security Extension of ARMv8.1-M | absent: [armv81m.md](armv81m.md) |
+
+## Where it is
+
+| file | what |
+|---|---|
+| `armv8m_tz.c` | the exceptions, and the ways from one state to the other |
+| `armv8m_tz_mem.c` | whose an address is, which of the two MPUs answers, TT |
+| `armv8m_tz_scs.c` | the system registers: banked, shared, shared by the bit, or Secure alone |
+
+Each is written from the pseudocode of the ARMv8-M manual (DDI 0553B.z), whose
+names are in the comments. `armv7m_exc.c`'s functions go there at once for a
+core that has the extension. The core's own fields are those of the state it is
+in and `c->o` holds the other's, so changing state is an exchange, and an
+access through the alias is made between two of them.
+
+## The reference: the same RP2350
+
+`tests/armv7m-diff/run.py --suite tz --board rp2350` builds one image of two
+halves for the part and for the emulator, and starts it in the Secure state.
+As for the other suites it is loaded into SRAM: **the part's flash is neither
+read nor written**.
+
+| suite | asked | differ, interpreted and under the JIT |
+|---|---|---|
+| `tz` (`tz*.c`): both states | 4,637 | 0 |
+| `sys`, from the Non-secure state, behind a Secure half that opens the gate (`--behind-gate`) | 332 | 0 |
+| `forms`, `raw`, `cases`, the same way | 4,107 | 0 |
+
+2026-12-25. The answers are in `answers/m33-*.tar.xz`, and ctest replays them
+with no board (`armv8m-tz-board-*`).
+
+**The suite was written three times over.** 350 of its first 548 lines
+differed. Then the lines of the three files were broken one at a time, and
+what nothing noticed was mostly behaviour nobody had asked about: 2,646 more
+lines, 305 of them different. Then the coverage of a run was read, which named
+the lines never reached -- and one mistake in the suite: its reset
+wrote FPCCR through both views, and the second write cleared LSPEN, which the
+two states share. Three tests of the lazy save had never had one. What is
+still not reached is the lockups, which end a run on the part, guards against
+what no caller passes, and the two functions only the translator calls.
+
+### What it answered
+
+Where the manual leaves a choice, or where the first reading of it was wrong:
+
+| | the Cortex-M33 |
+|---|---|
+| r0 to r3, r12 and the flags as a handler begins | zero for a Non-secure handler alone; a Secure one finds them as they were |
+| a frame that cannot be read, beside something pending | the pc and xPSR are read before it looks for what is pending, the signature after; the registers hold what had been loaded by then, and the FP ones are cleared |
+| EXC_RETURN's bits 23:7 | not looked at |
+| r4 to r11 refused on the way to a Non-secure handler | the registers are not cleared; on a tail-chain they are |
+| a vector that cannot be fetched | FORCED beside VECTTBL |
+| `BLXNS` past the stack limit | neither of its two words written |
+| a refused FNC_RETURN by a `POP` | nothing of the `POP` has happened |
+| `MSR SP_NS` below its limit | a UsageFault of the state that wrote it |
+| the pages TT calls the asker's own | not the manual's list: without `0xE0003000` and `0xE0005000`, with four pages of trace |
+| VLSTM | clears S0 to S15 with the save |
+| a second fault with an address | see below |
+
+**There are two fault address registers, not five.** The Secure MMFAR and SFAR
+are one, the Non-secure MMFAR the other, and BFAR is the one of the state that
+BFHFNMINS gives the bus's faults to. Each keeps the first address until its
+valid bit is cleared, and a second fault does not set its own. The one that is
+BFAR too follows the core's accesses while it holds nothing, so that it reads
+as its own address (`tz-far`).
+
+**DebugMonitor is the Secure state's here because the part says so**, by
+DEMCR.SDME, which an attached probe finds set. It is what the Non-secure
+state's suite had already answered to `armv8m` (its priority reads as zero
+there) and what a core without the extension would not: see
+[armv8m.md](armv8m.md#what-it-answered-that-the-cortex-m7-does-not).
+
+**Not asked: the lockups.** A fault that nothing can take, in either state, is
+the manual's reading here and no more.
+
+## The JIT
+
+**A block belongs to a state**, which is a bit of its context, and what
+changes the state is the interpreter's: SG, BXNS, BLXNS, an exception. The
+rest is three places that ask whose memory is whose. A fetch at a gate is
+declined. The memory a Non-secure block reads and writes without a call ends
+where the SAU's region does. A literal is read at translation only if the state
+may. A write to the SAU discards the translations, as one to the MPU does.
+
+A `BX` or a `POP` may be a function return, which reads the Secure stack and may
+be refused, and an instruction that is refused has not happened. The block asks
+before it writes anything, and the interpreter runs the whole instruction then
+(`guard_fnc_return`).
+
+## Guests
+
+`armv8m-tzone` is two programs linked apart, as a product's would be: a Secure
+half whose services are GCC's gates (`-mcmse`) and a Non-secure one linked
+against the addresses of the gates and nothing else. It calls them two hundred
+rounds: keyed hashes of its own memory and of what is not its, a callback, a
+service interrupted by its caller's interrupt, which finds every register zero,
+and three faults a round that the Secure half counts. Both backends print the
+same and retire the same 333,847 instructions.
+
+## Measured
+
+2026-12-25, on the F746 at 216 MHz, RelWithDebInfo, host cycles an
+instruction: CoreMark built for each core by the same compiler, in the Secure
+state all along here, the output's checksum the same.
+
+| CoreMark | JIT, 96 KB, x600 | interpreted, x40 |
+|---|---|---|
+| ARMv8-M with TrustZone | **10.01** | **171.6** |
+| ARMv8-M | 9.28 | 152.5 |
+| ARMv7-M | 9.33 | 136.4 |
+| ARMv8.1-M | 9.91 | 162.6 |
+
+`armv8m-tzone` runs there on both backends, prints what it prints on the host
+and retires as many instructions, in 0.34 s translated and 0.58 interpreted.
+
+**What it cost the cores without it was a result.** A return may be refused
+with TrustZone, so the function that writes a loaded pc was given an answer to
+test, on every core, where only this one can say no: ARMv8-M interpreted went
+from 149.9 to 159.2. The refusal is asked for in a forced inline that is
+constant elsewhere, now (`bx_write_pc`), and the rest of the difference is what
+GCC keeps in the loop: ARMv8-M is 1.7% slower than before this frontend,
+ARMv7-M 4.1% faster, ARMv8.1-M the same. And as on the Cortex-M55 GCC had left
+the interpreter's `step` out of this core's loop, in flash, for 229.9 cycles
+(`STEP_INLINE`).
+
+## Fuzzing
+
+`fuzz-armv8m-tz-jit` runs a program of two halves, one a state's, on both
+backends. `fuzz-armv8m-tz-mpu` holds the SAU, the two MPUs and TT to a
+reference written apart ([fuzzing.md](../fuzzing.md#two-states-armv8-m-with-trustzone)).
