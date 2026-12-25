@@ -1173,6 +1173,7 @@ if(EMU_GUEST_ARCH_M68K)
         src/frontend/m68k/m68k_decode.c
         src/frontend/m68k/m68k_disasm.c
         src/frontend/m68k/m68k_fpcir.c
+        src/frontend/m68k/dsp56001.c
         src/frontend/m68k/m68k_fpmath.c
         src/frontend/m68k/m68k_fpu.c
         src/frontend/m68k/m68k_frontend.c
@@ -1648,6 +1649,11 @@ if(EMU_PLATFORM STREQUAL "host" AND EMU_GUEST_ARCH_M68K)
     # tests/m68k-check/fpu.py.
     add_executable(m68k-fpu tests/tools/m68k_fpu.c)
     target_link_libraries(m68k-fpu PRIVATE emucore)
+
+    # m68k-dsp: the DSP56001, a state and a few instructions a line, for
+    # tests/m68k-check/dsp.py.
+    add_executable(m68k-dsp tests/tools/m68k_dsp.c)
+    target_link_libraries(m68k-dsp PRIVATE emucore)
 endif()
 
 #

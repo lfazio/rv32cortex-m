@@ -64,7 +64,8 @@ endif()
 if(EMU_GUEST_ARCH_M68K)
     target_sources(emu-unit PRIVATE test_m68k.c test_m68k_fpu.c
                                            test_m68k_jit.c test_mc68901.c
-                                           test_z85c30.c test_scsi.c)
+                                           test_z85c30.c test_scsi.c
+                                           test_dsp56001.c)
     if(M68K_020)
         target_sources(emu-unit PRIVATE test_m68020.c)
     endif()
@@ -1030,6 +1031,11 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                     LABELS "fast;oracle" SKIP_RETURN_CODE 77)
             endforeach()
         endif()
+        # The DSP56001's instructions against a second reading of its manual.
+        add_test(NAME m68k-dsp
+                 COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/dsp.py"
+                         $<TARGET_FILE:m68k-dsp> --jobs 4)
+        set_tests_properties(m68k-dsp PROPERTIES LABELS fast PROCESSORS 4)
         # The 68881's arithmetic against exact integers; its functions
         # against mpmath's, and the whole skipped without that.
         add_test(NAME m68k-fpu
