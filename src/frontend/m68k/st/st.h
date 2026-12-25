@@ -36,6 +36,8 @@
 #include "m68k/m68k_fpcir.h"
 #include "m68k/mc68901.h"
 
+typedef struct st st_t;
+
 /* 32.084988 MHz, a PAL machine's crystal, by four. */
 #define ST_HZ 8021247u
 #define ST_MFP_HZ 2457600u
@@ -53,6 +55,7 @@ enum {
     ST_EV_FDC,
     ST_EV_BLIT, /* its turn at the bus: it takes time itself */
     ST_EV_SOUND, /* a frame's last word is fetched, or some */
+    ST_EV_BOARD, /* st_board_t's own */
     ST_EV_COUNT
 };
 
@@ -330,10 +333,45 @@ typedef struct {
 } st_pads_t;
 
 /* ------------------------------------------------------------------ */
+/* Another machine of the family                                       */
+/* ------------------------------------------------------------------ */
+
+/* What a register's address has to say. */
+typedef enum {
+    ST_REFUSED, /* nothing answers there: a bus error */
+    ST_ANSWERED,
+    ST_NOT_MINE, /* it is as on an STE */
+} st_answer_t;
+
+/*
+ * What a later machine has round these chips, or in the place of one: its
+ * video, the way its interrupts take to the processor, and the I/O page's
+ * addresses it knows better. An ST and an STE have none of it.
+ */
+typedef struct {
+    st_answer_t (*read)(st_t *s, uint32_t off, uint32_t size, uint32_t *out);
+    st_answer_t (*write)(st_t *s, uint32_t off, uint32_t size, uint32_t v);
+    /* The RESET line, after the chips described here; and power. */
+    void (*reset)(st_t *s);
+    void (*power_on)(st_t *s);
+    void (*event)(st_t *s, uint64_t when);
+    /* The ST's MFP asks for an interrupt, or no longer does. */
+    void (*mfp_irq)(st_t *s, bool on);
+    uint32_t (*iack)(st_t *s, uint32_t level);
+
+    void (*video_run)(st_t *s, uint64_t until);
+    uint64_t (*video_due)(const st_t *s);
+
+    emu_run_reason_t (*run)(m68k_cpu_t *c, uint32_t budget, uint32_t *did);
+} st_board_t;
+
+/* ------------------------------------------------------------------ */
 /* The machine                                                         */
 /* ------------------------------------------------------------------ */
 
-typedef struct {
+struct st {
+    const st_board_t *board; /* NULL: an ST, or an STE */
+    uint32_t fast; /* the processor's clock is ST_HZ times two to this */
     m68k_cpu_t *cpu;
     emu_bus_t *bus;
     emu_machine_io_t io;
@@ -376,7 +414,7 @@ typedef struct {
     uint64_t asked_at; /* by the instruction that started then */
     uint32_t asked[2]; /* the video's reads and writes of it   */
     uint64_t blit_at; /* the blitter's, or 0: the processor's */
-} st_t;
+};
 
 /* An event's time, or ST_NEVER. */
 void st_at(st_t *s, uint32_t event, uint64_t when);
@@ -399,12 +437,29 @@ void st_line(st_t *s, uint32_t line, bool high);
 
 static inline uint64_t st_now(const st_t *s)
 {
-    return s->cpu->cycles;
+    return s->cpu->cycles >> s->fast;
+}
+
+/* v * num / den, rounded down, where v may be a year of cycles. */
+static inline uint64_t st_scale(uint64_t v, uint32_t num, uint32_t den)
+{
+    return v / den * num + v % den * num / den;
+}
+
+/* The first time at which an MFP's clock reads `next`. */
+uint64_t st_mfp_when(uint64_t next);
+static inline uint64_t st_mfp_clock(const st_t *s)
+{
+    return st_scale(st_now(s), ST_MFP_HZ, ST_HZ);
 }
 
 /* When the bus cycle that reaches a chip now starts: st_now is when its
  * instruction did. For the video alone, once for each. */
 uint64_t st_bus_time(st_t *s, bool write);
+
+/* A picture is over: what the chips do once for each, and the platform's
+ * turn. */
+void st_frame_over(st_t *s);
 
 /* A word of the machine's memory, for the chips that fetch their own. */
 static inline uint32_t st_ram16(const st_t *s, uint32_t addr)
@@ -482,5 +537,22 @@ uint8_t st_psg_read(st_t *s, uint32_t reg);
 void st_psg_write(st_t *s, uint32_t reg, uint8_t v);
 /* The drive its port A selects, or NULL, and the side. */
 st_drive_t *st_psg_drive(st_t *s, uint32_t *side);
+
+/* ------------------------------------------------------------------ */
+/* The machine as a frontend, for one that is made round it            */
+/* ------------------------------------------------------------------ */
+
+/* There is one; `board`, or NULL for what is described here. */
+st_t *st_machine(void);
+/* The options an STE and its successors have. */
+const char *st_common_options(st_t *s);
+/* The I/O page at `base`: once more where it has an image. */
+bool st_add_io(st_t *s, uint32_t base);
+void st_core_devices(st_t *s, m68k_cpu_t *c, emu_bus_t *bus);
+void st_power_on(st_t *s);
+void st_set_time(emu_cpu_t *cpu, uint64_t now);
+emu_run_reason_t st_run(emu_cpu_t *cpu, uint32_t budget, uint32_t *retired);
+emu_run_reason_t st_step(emu_cpu_t *cpu);
+void st_report_chips(const st_t *s, emu_print_fn out, void *ctx);
 
 #endif /* ST_H */

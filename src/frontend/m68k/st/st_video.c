@@ -404,11 +404,7 @@ static void frame_end(st_t *s)
      * a program changes it in. */
     d->counter = d->base;
     m68k_set_line(s->cpu, 4u, true);
-    st_psg_run(s);
-    st_psg_flush(s);
-    st_fdc_poll(s);
-    st_ikbd_poll(s);
-    s->leave = true;
+    st_frame_over(s);
 }
 
 static void line_end(st_t *s, uint64_t when)

@@ -43,18 +43,20 @@ static st_t g_st;
 /* Time                                                                */
 /* ------------------------------------------------------------------ */
 
-/* v * num / den, rounded down, where v may be a year of cycles. */
-static uint64_t scale(uint64_t v, uint32_t num, uint32_t den)
+/* A chip's time as the processor counts it: the first of its periods. */
+static uint64_t of_cpu(const st_t *s, uint64_t when)
 {
-    return v / den * num + v % den * num / den;
+    return (when == ST_NEVER) ? ST_NEVER : when << s->fast;
 }
 
 void st_at(st_t *s, uint32_t event, uint64_t when)
 {
+    const uint64_t at = of_cpu(s, when);
+
     s->at[event] = when;
     s->others_known = s->others_known && event == ST_EV_VIDEO;
-    if (when < s->cpu->deadline) {
-        s->cpu->deadline = when;
+    if (at < s->cpu->deadline) {
+        s->cpu->deadline = at;
     }
 }
 
@@ -80,6 +82,9 @@ static void happen(st_t *s, uint32_t event, uint64_t when)
         break;
     case ST_EV_SOUND:
         st_sound_event(s);
+        break;
+    case ST_EV_BOARD:
+        s->board->event(s, when);
         break;
     default:
         break;
@@ -113,7 +118,11 @@ void st_events(st_t *s)
             if (s->at[ST_EV_VIDEO] > now) {
                 break;
             }
-            st_video_run(s, (other < now) ? other : now);
+            if (s->board != NULL) {
+                s->board->video_run(s, (other < now) ? other : now);
+            } else {
+                st_video_run(s, (other < now) ? other : now);
+            }
         } else {
             /* A long blit that keeps the bus stops for the platform where
              * a program would: at a frame's end. It is due then, still. */
@@ -126,7 +135,7 @@ void st_events(st_t *s)
         }
     }
 
-    s->cpu->deadline = other;
+    s->cpu->deadline = of_cpu(s, other);
     video_wait(s);
 }
 
@@ -134,13 +143,14 @@ void st_events(st_t *s)
 static void video_wait(st_t *s)
 {
     m68k_cpu_t *const c = s->cpu;
-    const uint64_t due = st_video_due(s);
+    const uint64_t due =
+        of_cpu(s, (s->board != NULL) ? s->board->video_due(s) : st_video_due(s));
 
     if (due < c->deadline) {
         c->deadline = due;
     }
     c->held_level = LEVEL_HBL;
-    c->held_until = s->at[ST_EV_VIDEO];
+    c->held_until = of_cpu(s, s->at[ST_EV_VIDEO]);
 }
 
 /*
@@ -191,30 +201,39 @@ static void catch_up(st_t *s)
 
 static uint64_t mfp_clock(void *ctx)
 {
-    return scale(st_now(ctx), ST_MFP_HZ, ST_HZ);
+    return st_mfp_clock(ctx);
 }
 
 static void mfp_irq(void *ctx, bool on)
 {
-    const st_t *const s = ctx;
+    st_t *const s = ctx;
 
+    if (s->board != NULL) {
+        s->board->mfp_irq(s, on);
+        return;
+    }
     m68k_set_line(s->cpu, LEVEL_MFP, on);
 }
 
-/* The first cycle at which its clock reads what it is waiting for. */
+uint64_t st_mfp_when(uint64_t next)
+{
+    uint64_t when;
+
+    if (next == MC68901_NEVER) {
+        return ST_NEVER;
+    }
+    when = st_scale(next, ST_HZ, ST_MFP_HZ);
+    while (st_scale(when, ST_MFP_HZ, ST_HZ) < next) {
+        when++;
+    }
+    return when;
+}
+
 static void mfp_moved(void *ctx)
 {
     st_t *const s = ctx;
-    const uint64_t next = mc68901_next(&s->mfp);
-    uint64_t when = ST_NEVER;
 
-    if (next != MC68901_NEVER) {
-        when = scale(next, ST_HZ, ST_MFP_HZ);
-        while (scale(when, ST_MFP_HZ, ST_HZ) < next) {
-            when++;
-        }
-    }
-    st_at(s, ST_EV_MFP, when);
+    st_at(s, ST_EV_MFP, st_mfp_when(mc68901_next(&s->mfp)));
     video_wait(s); /* timer B may count its lines */
 }
 
@@ -265,6 +284,9 @@ static uint32_t iack(void *ctx, uint32_t level)
     st_t *const s = ctx;
 
     catch_up(s);
+    if (s->board != NULL) {
+        return s->board->iack(s, level);
+    }
     if (level == LEVEL_MFP) {
         return mc68901_iack(&s->mfp);
     }
@@ -512,6 +534,13 @@ static bool io_read_at(st_t *s, uint32_t off, uint32_t size, uint32_t *out)
 {
     const uint32_t reg = off & 0xFFu;
 
+    if (s->board != NULL) {
+        const st_answer_t a = s->board->read(s, off, size, out);
+
+        if (a != ST_NOT_MINE) {
+            return a == ST_ANSWERED;
+        }
+    }
     switch (off >> 8) {
     case 0x00u:
         if (reg >= 2u) {
@@ -567,6 +596,13 @@ static bool io_write_at(st_t *s, uint32_t off, uint32_t size, uint32_t v)
     const uint32_t reg = off & 0xFFu;
     const uint8_t high = (uint8_t)((size == 2u) ? v >> 8 : v);
 
+    if (s->board != NULL) {
+        const st_answer_t a = s->board->write(s, off, size, v);
+
+        if (a != ST_NOT_MINE) {
+            return a == ST_ANSWERED;
+        }
+    }
     switch (off >> 8) {
     case 0x00u:
         if (reg >= 2u) {
@@ -703,16 +739,21 @@ static void reset_devices(void *ctx)
     catch_up(s);
     mc68901_reset(&s->mfp);
     mfp_moved(s);
-    st_video_reset(s);
+    if (s->board == NULL) {
+        st_video_reset(s);
+    }
     st_psg_reset(s);
     st_fdc_reset(s);
     st_blit_reset(s);
     st_sound_reset(s);
     st_pads_reset(s);
     m68k_fpcir_reset(&s->fpcir);
+    if (s->board != NULL) {
+        s->board->reset(s);
+    }
 }
 
-static void power_on(st_t *s)
+void st_power_on(st_t *s)
 {
     for (uint32_t i = 0u; i < ST_EV_COUNT; i++) {
         s->at[i] = ST_NEVER;
@@ -729,7 +770,11 @@ static void power_on(st_t *s)
     s->mfp.moved = mfp_moved;
     s->mfp.tx = mfp_tx;
     s->mfp.ctx = s;
-    st_video_init(s);
+    if (s->board != NULL) {
+        s->board->power_on(s);
+    } else {
+        st_video_init(s);
+    }
     st_ikbd_init(s);
     st_fdc_init(s);
     s->sound.set_up = false;
@@ -743,14 +788,42 @@ static void power_on(st_t *s)
     st_line(s, ST_LINE_MONO, !s->mono);
 }
 
-static const char *st_attach(const emu_machine_io_t *io)
+st_t *st_machine(void)
+{
+    return &g_st;
+}
+
+const char *st_common_options(st_t *s)
 {
     char v[16];
 
+    s->mono = false;
+    if (emu_machine_option(s->io.options, "monitor", v, sizeof(v))) {
+        if (strcmp(v, "mono") == 0) {
+            s->mono = true;
+        } else if (strcmp(v, "colour") != 0 && strcmp(v, "color") != 0) {
+            return "monitor is colour or mono";
+        }
+    }
+    s->ikbd.joy_keys = emu_machine_option(s->io.options, "joystick", v, sizeof(v));
+    s->borders = false;
+    s->pads.plugged = false;
+    return NULL;
+}
+
+static const char *st_attach(const emu_machine_io_t *io)
+{
+    char v[16];
+    const char *wrong;
+
+    g_st.board = NULL;
+    g_st.fast = 0u;
     g_st.io = *io;
     g_st.ste = false;
-    g_st.mono = false;
-    g_st.ikbd.joy_keys = false;
+    wrong = st_common_options(&g_st);
+    if (wrong != NULL) {
+        return wrong;
+    }
     if (emu_machine_option(io->options, "model", v, sizeof(v))) {
         if (strcmp(v, "ste") == 0) {
             g_st.ste = true;
@@ -768,16 +841,6 @@ static const char *st_attach(const emu_machine_io_t *io)
     } else if (g_st.fpu && v[0] != '\0' && strcmp(v, "68881") != 0) {
         return "fpu is 68881 or 68882";
     }
-    if (emu_machine_option(io->options, "monitor", v, sizeof(v))) {
-        if (strcmp(v, "mono") == 0) {
-            g_st.mono = true;
-        } else if (strcmp(v, "colour") != 0 && strcmp(v, "color") != 0) {
-            return "monitor is colour or mono";
-        }
-    }
-    if (emu_machine_option(io->options, "joystick", v, sizeof(v))) {
-        g_st.ikbd.joy_keys = true;
-    }
     g_st.borders = emu_machine_option(io->options, "borders", v, sizeof(v));
     if (g_st.borders && g_st.mono) {
         return "borders are for monitor=colour";
@@ -789,12 +852,24 @@ static const char *st_attach(const emu_machine_io_t *io)
     return NULL;
 }
 
-static bool st_add_devices(emu_cpu_t *cpu, emu_bus_t *bus, unsigned index)
+bool st_add_io(st_t *s, uint32_t base)
 {
-    m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
-    st_t *const s = &g_st;
+    const emu_region_t r = {
+        .base = base,
+        .size = 0x8000u,
+        .ops = &k_io,
+        .ctx = s,
+        .name = "st-io",
+        .kind = EMU_MEM_MMIO,
+        .perm = EMU_PERM_R | EMU_PERM_W,
+        .widths = EMU_W8 | EMU_W16, /* a port of 16 bits, to a 68030 too */
+    };
 
-    (void)index;
+    return emu_bus_add(s->bus, &r);
+}
+
+void st_core_devices(st_t *s, m68k_cpu_t *c, emu_bus_t *bus)
+{
     s->cpu = c;
     s->bus = bus;
     s->ram = NULL;
@@ -803,10 +878,19 @@ static bool st_add_devices(emu_cpu_t *cpu, emu_bus_t *bus, unsigned index)
     c->iack_ctx = s;
     c->reset_out = reset_devices;
     c->reset_ctx = s;
-    c->bus_round = 3u;
+    c->bus_round = 0u;
     c->timed = true;
+}
+
+static bool st_add_devices(emu_cpu_t *cpu, emu_bus_t *bus, unsigned index)
+{
+    st_t *const s = &g_st;
+
+    (void)index;
+    st_core_devices(s, (m68k_cpu_t *)(void *)cpu, bus);
+    s->cpu->bus_round = 3u;
     return add_space(s, "cartridge", CARTRIDGE, CARTRIDGE_SIZE, &k_cartridge) &&
-           emu_bus_add_mmio(bus, "st-io", IO_PAGE, 0x8000u, &k_io, s);
+           st_add_io(s, IO_PAGE);
 }
 
 static void st_reset(emu_cpu_t *cpu, uint32_t reset_pc)
@@ -814,7 +898,7 @@ static void st_reset(emu_cpu_t *cpu, uint32_t reset_pc)
     m68k_cpu_reset((m68k_cpu_t *)(void *)cpu, reset_pc);
     m68k_ops_reset_backend(cpu);
     if (g_st.cpu != NULL) {
-        power_on(&g_st);
+        st_power_on(&g_st);
     }
 }
 
@@ -879,7 +963,16 @@ static void st_boot(emu_cpu_t *cpu, const emu_boot_info_t *info)
 /* Running it                                                          */
 /* ------------------------------------------------------------------ */
 
-static void st_set_time(emu_cpu_t *cpu, uint64_t now)
+void st_frame_over(st_t *s)
+{
+    st_psg_run(s);
+    st_psg_flush(s);
+    st_fdc_poll(s);
+    st_ikbd_poll(s);
+    s->leave = true;
+}
+
+void st_set_time(emu_cpu_t *cpu, uint64_t now)
 {
     (void)cpu;
     g_st.host_now = now;
@@ -892,7 +985,7 @@ static void st_set_time(emu_cpu_t *cpu, uint64_t now)
  */
 static void pace(st_t *s)
 {
-    const uint64_t mine = scale(st_now(s), 1000000u, ST_HZ);
+    const uint64_t mine = st_scale(st_now(s), 1000000u, ST_HZ);
 
     if (s->io.sleep_us == NULL || s->host_now == 0u) {
         return;
@@ -915,6 +1008,9 @@ static void pace(st_t *s)
 static emu_run_reason_t st_go(emu_cpu_t *cpu, uint32_t budget, uint32_t *did,
                               bool step)
 {
+    if (g_st.board != NULL) {
+        return g_st.board->run((m68k_cpu_t *)(void *)cpu, budget, did);
+    }
 #if EMU_HAVE_JIT
     if (!step && m68k_backend != &m68k_backend_interp) {
         return m68k_backend->run(cpu, budget, did);
@@ -964,13 +1060,12 @@ static emu_run_reason_t st_run_by(emu_cpu_t *cpu, uint32_t budget,
     return reason;
 }
 
-static emu_run_reason_t st_run(emu_cpu_t *cpu, uint32_t budget,
-                               uint32_t *retired)
+emu_run_reason_t st_run(emu_cpu_t *cpu, uint32_t budget, uint32_t *retired)
 {
     return st_run_by(cpu, budget, retired, false);
 }
 
-static emu_run_reason_t st_step(emu_cpu_t *cpu)
+emu_run_reason_t st_step(emu_cpu_t *cpu)
 {
     return st_run_by(cpu, 1u, NULL, true);
 }
@@ -995,10 +1090,15 @@ static void st_report(emu_print_fn out, void *ctx)
         m68k_out_dec(out, ctx, 128u << (2u * (s->memory & 3u)));
         out(ctx, ", ");
     }
+    st_report_chips(s, out, ctx);
+}
+
+void st_report_chips(const st_t *s, emu_print_fn out, void *ctx)
+{
     out(ctx, "frames ");
     m68k_out_dec(out, ctx, s->video.frames);
     out(ctx, ", ms ");
-    m68k_out_dec(out, ctx, scale(st_now(s), 1000u, ST_HZ));
+    m68k_out_dec(out, ctx, st_scale(st_now(s), 1000u, ST_HZ));
     out(ctx, ", i/o bus errors ");
     m68k_out_dec(out, ctx, s->bus_errors);
     out(ctx, "\n  floppy sectors read ");
