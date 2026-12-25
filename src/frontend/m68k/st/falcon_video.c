@@ -613,11 +613,9 @@ void falcon_video_init(falcon_t *t)
         }
         memcpy(&d->spread[b], bit, 8u);
     }
-    d->st = true;
     d->line_at = st_now(t->s);
     shape_of(t, &d->next);
     d->now = d->next;
-    look_at(t);
     line_starts(t);
 }
 

@@ -51,6 +51,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 
 SWAPS = [(r"<<", ">>"), (r">>", "<<"), (r"&&", "||"), (r"\|\|", "&&"),
          (r"==", "!="), (r"!=", "=="), (r"<=", "<"), (r">=", ">"),
@@ -197,8 +198,10 @@ def main():
         r = link(unit, obj, d + "/unit")
         if r is None or r.returncode:
             return "link " + (r.stderr[-200:] if r else "")
-        r = run([d + "/unit"] + ([a.test] if a.test else []))
-        if r is None or r.returncode:
+        r = run([d + "/unit"] + ([a.test] if a.test else []), limit=limit[0])
+        if r is None:
+            return "late"
+        if r.returncode:
             return "unit"
         if a.guest:
             r = link(host, obj, d + "/host")
@@ -219,9 +222,20 @@ def main():
     base = None
     with tempfile.TemporaryDirectory() as d:
         base = verdicts(link_base(host, a.build, d)) if a.guest else []
+        limit = [600]
         why = try_one("\n".join(lines), d)
         if why is not None:
             sys.exit("mutate-file: the unbroken file fails: " + why)
+        # A mutant that hangs is noticed; one is not for a busy machine's
+        # sake: it has five times what the unbroken file takes, with as many
+        # beside it as there will be.
+        with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
+            began = time.time()
+            for r in ex.map(lambda _: run([d + "/unit"] + ([a.test] if a.test else []),
+                                          limit=600), range(a.jobs)):
+                if r is None or r.returncode:
+                    sys.exit("mutate-file: the unbroken file fails beside itself")
+            limit[0] = max(20, 5 * (time.time() - began))
 
     def job(m):
         n, new, what = m

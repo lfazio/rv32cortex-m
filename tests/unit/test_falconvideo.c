@@ -302,6 +302,7 @@ static void beam_is(const tos_mode_t *m, const picture_t *p, uint64_t start, boo
     uint32_t done; /* rows gone by, of this field */
 
     CHECK_EQ(half * count * 2u, p->clocks);
+    CHECK_EQ(counter() & 3u, 0u);
     if (in % (p->clocks / 2u) < 8u || in % (p->clocks / 2u) + 8u > p->clocks / 2u) {
         return; /* it may be the next, or the last */
     }
@@ -537,9 +538,15 @@ static void test_registers(void)
     for (uint32_t on = 0u; on < 2u; on++) {
         uint64_t start;
 
+        int32_t dots[2];
+
         if (on != 0u) {
             fresh(NULL);
+            for (uint32_t i = 0u; i < 0x400u; i += 2u) {
+                CHECK_EQ(rw(COLOURS + i), 0u);
+            }
         } else {
+            (void)show(MONITOR_VGA, 0x01Au, 0x40000u);
             wb(VIDEO + 0x65u, 5u);
             wb(VIDEO + 0xAu, 2u);
             c->reset_out(c->reset_ctx);
@@ -551,6 +558,10 @@ static void test_registers(void)
         }
         CHECK_EQ(rw(VIDEO) | rw(VIDEO + 2u) | rw(VIDEO + 0xCu) | rw(VIDEO + 0xAu), 0u);
         CHECK(f->video.st);
+        falcon_video_dots(s, dots);
+        CHECK_EQ(dots[0], 1);
+        CHECK_EQ(dots[1], 1);
+        (void)field();
         g_shown = 0u;
         (void)field();
         start = field();
@@ -671,6 +682,21 @@ static void test_changes(void)
             CHECK(n < 4u || i % 8u != 0u || now == was || wrong_rows(&p, n, 480u) != 0u);
             g_colour[which] = now;
         }
+    }
+    /* the same asked, and then written, by an instruction that is under way
+     * while the beam goes on: nobody has told it yet */
+    start = field();
+    c->cycles = after_lines(&p, start, first, 200u) << 1;
+    CHECK(near(counter(), 0x40000u + 200u * 320u + 160u, 100u));
+    c->cycles = after_lines(&p, start, first, 300u) << 1;
+    {
+        const uint32_t was = g_colour[5];
+
+        ww(COLOURS + 20u, was >> 16 ^ 0xFFFFu);
+        (void)field();
+        CHECK_EQ(wrong_rows(&p, 0u, 300u), 0u);
+        g_colour[5] = was ^ 0xFFFF0000u;
+        CHECK_EQ(wrong_rows(&p, 300u, 480u), 0u);
     }
     /* and an ST's */
     p = show(MONITOR_VGA, 0x192u, 0x40000u);
@@ -794,6 +820,45 @@ static void test_changes(void)
     set_mode(mode(MONITOR_VGA, 0x01Au), false);
     (void)field();
     CHECK(near(st_now(s) - start, 101u * 512u + periods(&q, (525u - 101u) * 800u), 2u));
+    /* one in two fields has nothing in the rows of the other yet, and not
+     * what was there: of another width, or height, or both */
+    for (uint32_t i = 0u; i < 3u; i++) {
+        const tos_mode_t *const to = mode(MONITOR_RGB, 0x12Au);
+        uint32_t high = 400u;
+        uint32_t empty = 0u;
+
+        (void)show(MONITOR_RGB, (i == 2u) ? 0x12Au : 0x16Au, 0x40000u);
+        if (i == 1u) { /* first as high, and then as wide */
+            ww(VIDEO + 0xAAu, reg_of(mode(MONITOR_RGB, 0x16Au), 0xAAu) - 80u);
+            fields(3u);
+            CHECK_EQ(g_high, 400u);
+            CHECK_EQ(g_wide, 768u);
+        }
+        set_mode(to, false);
+        if (i == 2u) {
+            high = 360u;
+            ww(VIDEO + 0xAAu, reg_of(to, 0xAAu) - 40u);
+        }
+        fields(2u);
+        CHECK_EQ(g_wide, 640u);
+        CHECK_EQ(g_high, high);
+        p = mode_says(to);
+        p.base = 0x40000u;
+        p.high = p.to_high = high;
+        for (uint32_t y = 0u; y < high; y++) {
+            uint32_t any = 0u;
+
+            for (uint32_t x = 0u; x < 640u; x++) {
+                any |= g_seen[y * 640u + x];
+            }
+            empty += any == 0u;
+        }
+        CHECK_EQ(empty, high / 2u);
+        CHECK_EQ(wrong_rows(&p, 0u, high), high / 2u);
+        (void)field();
+        CHECK_EQ(wrong_rows(&p, 0u, high), 0u);
+    }
+
     /* and to a mode that has fewer than have gone by */
     p = show(MONITOR_VGA, 0x01Au, 0x40000u);
     start = field();
@@ -893,6 +958,76 @@ static void test_by_hand(void)
         g_shown = 0u;
         fields(2u);
         CHECK_EQ(g_shown, k[i].shows ? 2u : 0u);
+        if (i == 0u || i == 4u) { /* nor are its lines there to be counted */
+            wb(0xFFFA1Bu, 0u);
+            wb(0xFFFA21u, 0u);
+            wb(0xFFFA1Bu, 8u);
+            fields(2u);
+            CHECK_EQ(rb(0xFFFA21u), 0u);
+            wb(0xFFFA1Bu, 0u);
+        }
+    }
+
+    /* a television's line of 1280 pixels, the most that is shown */
+    p = show(MONITOR_RGB, 0x02Au, 0x40000u);
+    ww(VIDEO + 0xC2u, 8u);
+    ww(VIDEO + 0x10u, 320u);
+    fields(2u);
+    p.wide = p.to_wide = 1280u;
+    p.step = 640u;
+    shown_as(&p);
+    ww(VIDEO + 0x10u, 321u);
+    fields(1u);
+    g_shown = 0u;
+    fields(2u);
+    CHECK_EQ(g_shown, 0u);
+
+    /* 960 rows, to the field's very end, and no more of either */
+    p = show(MONITOR_VGA, 0x01Au, 0x40000u);
+    ww(VIDEO + 0xA2u, 2045u);
+    ww(VIDEO + 0xA8u, 127u);
+    ww(VIDEO + 0xAAu, 2047u);
+    fields(2u);
+    p.high = p.to_high = 960u;
+    shown_as(&p);
+    ww(VIDEO + 0xA8u, 125u);
+    fields(1u);
+    g_shown = 0u;
+    fields(2u);
+    ww(VIDEO + 0xA8u, 127u);
+    ww(VIDEO + 0xA2u, 2044u);
+    fields(1u);
+    CHECK_EQ(g_shown, 0u);
+    fields(2u);
+    CHECK_EQ(g_shown, 0u);
+    ww(VIDEO + 0xA2u, 1200u); /* and in two fields */
+    ww(VIDEO + 0xA8u, 100u);
+    ww(VIDEO + 0xAAu, 1060u);
+    ww(VIDEO + 0xC2u, 0x000Au);
+    fields(4u);
+    shown_as(&p);
+    ww(VIDEO + 0xAAu, 1062u);
+    fields(1u);
+    g_shown = 0u;
+    fields(2u);
+    CHECK_EQ(g_shown, 0u);
+
+    /* a line's picture that goes on to its end, or past it, ends in it */
+    for (uint32_t i = 0u; i < 2u; i++) {
+        uint64_t start;
+
+        p = show(MONITOR_VGA, 0x01Au, 0x40000u);
+        ww(VIDEO + 0x8Au, reg_of(mode(MONITOR_VGA, 0x01Au), 0x82u) + 2u + 50u * i);
+        fields(1u);
+        CHECK_EQ(f->video.now.clocks, 800u);
+        CHECK_EQ(f->video.now.off, 800u - 2u);
+        wb(0xFFFA1Bu, 0u);
+        wb(0xFFFA21u, 0u);
+        wb(0xFFFA1Bu, 8u);
+        start = field();
+        CHECK_EQ(rb(0xFFFA21u), (0u - 480u) & 0xFFu);
+        wb(0xFFFA1Bu, 0u);
+        CHECK(near(field() - start, periods(&p, 525u * 800u), 1u));
     }
     /* a line or a field that is none is a television's */
     (void)show(MONITOR_VGA, 0x01Bu, 0x40000u);

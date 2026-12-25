@@ -210,6 +210,5 @@ void falcon_disk_reset(falcon_t *f)
     f->scsi_for = FOR_NOTHING;
     falcon_at(f, FALCON_EV_SCSI, ST_NEVER);
     ncr5380_reset(&f->ncr);
-    falcon_at(f, FALCON_EV_IDE, ST_NEVER);
     ata_reset(&f->ide);
 }

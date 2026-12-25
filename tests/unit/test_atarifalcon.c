@@ -35,6 +35,10 @@ static void test_sizes(void)
     CHECK(!switch_on(4u * MB, NULL));
     CHECK(strstr(c->halt_why, "at least 1 MB") != NULL);
     g_no_ram = false;
+    g_full = true;
+    CHECK(!switch_on(4u * MB, NULL));
+    CHECK(strcmp(c->halt_why, "the bus has no room for an Atari Falcon") == 0);
+    g_full = false;
     g_no_rom = true; /* a program alone: its stack at the RAM's end */
     CHECK(switch_on(4u * MB, NULL));
     CHECK_EQ(c->r[15], 4u * MB);
@@ -85,15 +89,18 @@ static void test_options(void)
         bool scsi;
         bool fpu;
         bool pad;
+        bool joystick;
     } k[] = {
-        {NULL, MONITOR_VGA, false, false, false},
-        {"monitor=mono", MONITOR_MONO, false, false, false},
-        {"monitor=colour", MONITOR_RGB, false, false, false},
-        {"monitor=color", MONITOR_RGB, false, false, false},
-        {"monitor=vga,disk=ide", MONITOR_VGA, false, false, false},
-        {"disk=scsi,monitor=tv", MONITOR_TV, true, false, false},
-        {"fpu", MONITOR_VGA, false, true, false},
-        {"pad,disk=scsi", MONITOR_VGA, true, false, true},
+        {NULL, MONITOR_VGA, false, false, false, false},
+        {"monitor=mono", MONITOR_MONO, false, false, false, false},
+        {"monitor=colour", MONITOR_RGB, false, false, false, false},
+        {"monitor=color", MONITOR_RGB, false, false, false, false},
+        {"monitor=vga,disk=ide", MONITOR_VGA, false, false, false, false},
+        {"disk=scsi,monitor=tv", MONITOR_TV, true, false, false, false},
+        {"fpu", MONITOR_VGA, false, true, false, false},
+        {"pad,disk=scsi", MONITOR_VGA, true, false, true, false},
+        {"joystick", MONITOR_VGA, false, false, false, true},
+        {NULL, MONITOR_VGA, false, false, false, false},
     };
 
     for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
@@ -102,6 +109,7 @@ static void test_options(void)
         CHECK_EQ(f->scsi_disk, k[i].scsi);
         CHECK_EQ(c->ext.fpu.model, k[i].fpu ? M68K_FPU_68882 : M68K_FPU_NONE);
         CHECK_EQ(s->pads.plugged, k[i].pad);
+        CHECK_EQ(s->ikbd.joy_keys, k[i].joystick);
         /* a monochrome monitor holds the MFP's input 7 down */
         CHECK_EQ(rb(MFP) >> 7, k[i].monitor != MONITOR_MONO);
     }
@@ -219,6 +227,21 @@ static void test_io_map(void)
     CHECK_EQ(rb(SCC), 0x44u);
     ww(SCC - 1u, 0x0001u);
     CHECK_EQ(rb(SCC), 0x07u);
+
+    /* the pads beside the switches: fire and pause, and then the cross */
+    s->pads.held[1] = 0x25u;
+    ww(0xFF9202u, 0xFFFDu);
+    CHECK_EQ(rw(0xFF9202u), 0xFAFDu);
+    CHECK_EQ(rw(0xFF9200u), 0xBFFEu);
+    CHECK_EQ(rb(0xFF9200u), 0xBFu);
+    CHECK_EQ(rb(0xFF9201u), 0xFEu);
+    s->pads.held[1] = 0u;
+    CHECK_EQ(rw(0xFF9200u), 0xBFFFu);
+    CHECK_EQ(rw(0xFF9202u), 0xFFFDu);
+    ww(IO + 6u, 0x0004u); /* a word's other half is the monitor's: read alone */
+    CHECK_EQ(rw(IO + 6u), 0x9204u);
+    wb(IO + 6u, 0xFFu);
+    CHECK_EQ(rw(IO + 6u), 0x9204u);
 
     /* the RESET line */
     wb(IO + 1u, 0x0Au);
@@ -425,7 +448,10 @@ static void test_dsp(void)
         }
     }
     CHECK_EQ(wrong, 0u);
+    f->dsp.p[5] = f->dsp.x[6] = f->dsp.y[7] = 8u;
+    f->dsp.r[1] = 9u;
     fresh(NULL);
+    CHECK_EQ(f->dsp.p[5] | f->dsp.x[6] | f->dsp.y[7] | f->dsp.r[1], 0u);
     for (uint32_t i = 0u; i < 0x8000u; i++) {
         wrong |= f->dsp_ram[i];
     }
@@ -473,6 +499,11 @@ static void test_dsp(void)
     CHECK_EQ(rw(DSP_PORT + 2u), 0x0645u);
     CHECK_EQ(rb(DSP_PORT + 3u), 0x45u);
     CHECK_EQ(rb(DSP_PORT + 1u), 0x12u);
+    wb(DSP_PORT, 0x18u); /* a byte is that byte alone */
+    CHECK_EQ(rw(DSP_PORT), 0x1812u);
+    wb(DSP_PORT, 0u);
+    ww(DSP_PORT, 0x0813u);
+    CHECK_EQ(rw(DSP_PORT), 0x0813u);
 
     /* its time is the machine's: 32 MHz, of which (r0)+ and JMP take two
      * and four periods */
@@ -534,6 +565,28 @@ static void test_dsp_asks(void)
         late += (uint32_t)(st_now(s) - from) - loops > 20u;
     }
     CHECK(late != 0u); /* so it was not asked at each period */
+
+    /* it is looked at often only while its interrupt may come, */
+    CHECK(f->dsp_wants);
+    (void)rb(DSP_PORT + 2u);
+    CHECK(f->at[FALCON_EV_DSP] >= st_now(s) + 1000u);
+    (void)rb(DSP_PORT + 7u); /* the word is taken */
+    CHECK(!f->dsp_wants);
+    CHECK(f->at[FALCON_EV_DSP] <= st_now(s) + 150u);
+    wb(DSP_PORT, 0u);
+    CHECK(f->at[FALCON_EV_DSP] >= st_now(s) + 1000u);
+    wb(DSP_PORT, 1u);
+    CHECK(f->at[FALCON_EV_DSP] <= st_now(s) + 150u);
+    wb(DSP_PORT, 2u);
+    CHECK(f->at[FALCON_EV_DSP] >= st_now(s) + 1000u);
+    /* and what is written to it, it has now and not some time ago */
+    later(5000u);
+    CHECK(f->dsp.cycles + 1000u < falcon_now(f));
+    wb(DSP_PORT + 3u, 0x44u);
+    CHECK(f->dsp.cycles >= falcon_now(f));
+    later(500u);
+    c->reset_out(c->reset_ctx);
+    CHECK(f->at[FALCON_EV_DSP] == ST_NEVER);
 }
 
 /* ------------------------------------------------------------------ */
@@ -637,6 +690,7 @@ static void test_clock(void)
     wb(RTC, 11u);
     CHECK_EQ(rw(RTC + 1u), 0xFF00u | rb(RTC + 2u));
     CHECK_EQ(rb(RTC + 1u), 0xFFu);
+    CHECK_EQ(rb(RTC), 0xFFu); /* its address is written alone */
     mode = rb(RTC + 2u);
     wb(RTC - 1u, 0x20u); /* the other half of the bus */
     wb(RTC + 1u, 0x20u);
@@ -659,6 +713,10 @@ static void test_clock(void)
     CHECK_EQ(f->rtc.reg[12] & 0x10u, 0x10u); /* with nobody asking it */
     CHECK_EQ(vector_taken(1u), 0u);
     CHECK_EQ(clk(12u) & 0x90u, 0x90u);
+    CHECK_EQ(clk(11u) & 0x70u, 0x10u);
+    c->reset_out(c->reset_ctx); /* no more of them, and the time goes on */
+    CHECK_EQ(clk(11u) & 0x70u, 0u);
+    CHECK_EQ(value(9u), 25u);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1079,7 +1137,10 @@ static void reported(void *ctx, const char *text)
 
 static void test_report(void)
 {
+    f->ide.read = f->ide.wrote = 5u; /* the last machine's */
     with_disk(4u * MB, NULL);
+    CHECK_EQ(f->ide.read + f->ide.wrote, 0u);
+    s->fdc.reads = 77u;
     f->scsi.read = 12u;
     f->ide.read = 100u;
     f->scsi.wrote = 34u;
@@ -1088,6 +1149,7 @@ static void test_report(void)
     g_report[0] = '\0';
     atari_falcon_frontend.report(reported, g_report);
     CHECK(strstr(g_report, "-- atari falcon --\n  ram 4096 KB, ") != NULL);
+    CHECK(strstr(g_report, "floppy sectors read 77, written 0\n") != NULL);
     CHECK(strstr(g_report, "dsp instructions 5678\n") != NULL);
     CHECK(strstr(g_report, "hard disk sectors read 112, written 234\n") != NULL);
     CHECK(strstr(g_report, "-- m68k --") == NULL); /* it has done nothing */

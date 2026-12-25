@@ -1127,6 +1127,24 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                     LABELS fast SKIP_RETURN_CODE 77)
             endforeach()
         endif()
+        # An Atari Falcon, by each monitor and with its disk on each cable: the
+        # same program, and one that goes through XBIOS for what is its own.
+        if(M68K_020)
+            foreach(_m "vga" "colour" "mono" "vga,disk=scsi")
+                string(REGEX REPLACE ",.*=" "-" _n "${_m}")
+                foreach(_p autotest falcon)
+                    add_test(NAME atari-falcon-emutos-${_n}-${_p}
+                             COMMAND ${Python3_EXECUTABLE}
+                                     "${CMAKE_SOURCE_DIR}/tests/guest/atarist/boot-emutos.py"
+                                     $<TARGET_FILE:emu-host>
+                                     "${CMAKE_SOURCE_DIR}/build/emutos/emutos-512k-1.4/etos512us.img"
+                                     "${CMAKE_BINARY_DIR}/guest/atarist-${_p}.prg"
+                                     --falcon --machine monitor=${_m})
+                    set_tests_properties(atari-falcon-emutos-${_n}-${_p} PROPERTIES
+                        LABELS fast SKIP_RETURN_CODE 77)
+                endforeach()
+            endforeach()
+        endif()
         # And with that disk in the files that are not written on.
         foreach(_d msa stx "msa,left" "stx,left" "stx,nowhere")
             string(REPLACE "," "-" _n "${_d}")

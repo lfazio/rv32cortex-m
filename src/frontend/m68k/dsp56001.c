@@ -309,7 +309,6 @@ static void ssi_written(dsp56001_t *d)
 {
     d->ssisr &= (uint8_t)~(ST_TDE | (d->tue_seen ? ST_TUE : 0u));
     d->tue_seen = false;
-    d->look = true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -557,7 +556,7 @@ static void set_sr(dsp56001_t *d, uint32_t v)
 
 static void set_omr(dsp56001_t *d, uint32_t v)
 {
-    if ((v & 3u) == 1u && (d->omr & 3u) != 1u) {
+    if ((v & 3u) == 1u) {
         d->state = DSP56001_BOOTING;
         d->boot_at = 0u;
         d->r[0] = 0u;
@@ -1403,9 +1402,9 @@ static uint32_t one_bit(dsp56001_t *d, uint32_t op)
             return cost;
         }
         go(d, to);
-        /* It waits for the outside, and that does not come during a run.
-         * Only what a read leaves as it was. */
-        d->spins = to == d->at && still && a != 0xFFEBu && a != 0xFFEFu;
+        /* It waits for the outside, and that does not come during a run. What
+         * a read of a peripheral changes, the first one has. */
+        d->spins = to == d->at && still;
         return cost;
     }
     carry(d, (v & bit) != 0u);
@@ -1598,7 +1597,7 @@ static uint32_t plain(dsp56001_t *d, uint32_t op)
         const uint32_t which = op & 3u;
         const uint32_t shift = (which == 0u) ? 8u : 0u;
         const uint32_t v = ((op >> 8) & 0xFFu) << shift;
-        uint32_t was = 0u;
+        uint32_t was;
 
         if (which == 3u) {
             return illegal(d);
@@ -1632,7 +1631,6 @@ static uint32_t plain(dsp56001_t *d, uint32_t op)
         return 4u;
     case 0x86u:
         d->state = DSP56001_WAITING;
-        d->look = true;
         return 16u;
     case 0x87u: /* tables 8-7 to 8-9's third kind of reset */
         host_reset(d);
@@ -1853,7 +1851,6 @@ static bool interrupted(dsp56001_t *d)
         d->pc = d->back;
     }
     d->breaking = 0u;
-    d->spins = false;
     d->hold = 3u; /* and the one that follows at once */
     return true;
 }

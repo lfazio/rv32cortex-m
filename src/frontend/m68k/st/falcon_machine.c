@@ -361,7 +361,6 @@ static void switches_write(falcon_t *f, uint32_t off, uint8_t v)
 
 typedef enum {
     NOBODY, /* here: an STE's chip, or a bus error */
-    NOTHING,
     SWITCHES,
     VIDEO,
     DENSITY,
@@ -398,8 +397,7 @@ static who_t whose(uint32_t off)
     if (off >= 0x2200u && off < 0x2208u) {
         return THE_DSP;
     }
-    /* what a TT, or an STE, has there */
-    return (off >> 8 == 0x09u) ? NOTHING : NOBODY;
+    return NOBODY;
 }
 
 /* A chip on the odd bytes, read by one or by a word. */
@@ -446,11 +444,9 @@ static st_answer_t falcon_read(st_t *s, uint32_t off, uint32_t size, uint32_t *o
             *out = BOARD_SWITCHES;
         }
         return ST_ANSWERED;
-    case THE_DSP:
+    default:
         *out = dsp_read(f, off & 7u, size);
         return ST_ANSWERED;
-    default:
-        return ST_REFUSED;
     }
 }
 
@@ -463,10 +459,9 @@ static st_answer_t falcon_write(st_t *s, uint32_t off, uint32_t size, uint32_t v
     case NOBODY:
         return ST_NOT_MINE;
     case SWITCHES:
-        if (size == 2u) {
-            switches_write(f, off, (uint8_t)(v >> 8));
+        if (odd) { /* what may be written is there */
+            switches_write(f, off | 1u, (uint8_t)v);
         }
-        switches_write(f, (size == 2u) ? off + 1u : off, (uint8_t)v);
         return ST_ANSWERED;
     case VIDEO:
         falcon_video_write(f, off, size, v);
@@ -478,7 +473,6 @@ static st_answer_t falcon_write(st_t *s, uint32_t off, uint32_t size, uint32_t v
         return ST_ANSWERED;
     case SOUND:
         falcon_sound_write(f, off & 0xFFu, size, v);
-        dsp_wait(f);
         return ST_ANSWERED;
     case CLOCK:
         if (odd) {
@@ -492,11 +486,9 @@ static st_answer_t falcon_write(st_t *s, uint32_t off, uint32_t size, uint32_t v
         return ST_ANSWERED;
     case PADS:
         return ST_ANSWERED;
-    case THE_DSP:
+    default:
         dsp_write(f, off & 7u, size, v);
         return ST_ANSWERED;
-    default:
-        return ST_REFUSED;
     }
 }
 

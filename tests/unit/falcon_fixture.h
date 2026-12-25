@@ -111,6 +111,7 @@ static void put32(uint8_t *p, uint32_t v)
 
 static bool g_no_rom;
 static bool g_no_ram;
+static bool g_full; /* the bus, of other things */
 
 /* What the platform gives and does not take back is in g_io before this. */
 static bool switch_on(uint32_t ram, const char *options)
@@ -157,6 +158,9 @@ static bool switch_on(uint32_t ram, const char *options)
     }
     ops->init(cpu, &g_bus, 0u);
     CHECK(ops->add_core_devices(cpu, &g_bus, 0u));
+    for (uint32_t a = 0x40000000u;
+         g_full && emu_bus_add_ram(&g_bus, "other", a, g_rom, 16u); a += 16u) {
+    }
     s = c->iack_ctx;
     f = falcon_of(s);
     ops->reset(cpu, ROM);

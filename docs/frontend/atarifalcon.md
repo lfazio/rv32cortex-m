@@ -1,0 +1,144 @@
+# The Atari Falcon030
+
+A frontend of its own, `atari-falcon`: the [68030](m68020.md) at 16 MHz on
+an ST's bus, a socket for a [68882](m68881.md), a [DSP56001](dsp56001.md)
+beside it at 32 MHz, and round them what an [STE](atarist.md) has with a
+picture of any size in up to 65536 colours, sixteen-bit sound through a
+matrix that has the DSP in it, an IDE disk, SCSI, a clock that keeps the
+date and a second serial chip. It boots EmuTOS and TOS 4.04 to their
+desktops.
+
+It is there where both `-DM68K_020=ON` and `-DM68K_ATARI_ST=ON` are, the
+host's defaults. **It is interpreted**, as [the TT](ataritt.md) is: `--jit`
+changes nothing for it.
+
+## Running it
+
+```sh
+scripts/fetch-emutos.sh
+build/play/emu-host --frontend atari-falcon --ram 4194304 \
+  --floppy games/ishar --disk falcon.img \
+  build/emutos/emutos-512k-1.4/etos512us.img
+```
+
+A TOS 4.04 of 524,288 bytes from a machine you own is given the same way.
+
+The options are [the ST's](atarist.md#running-it), and these:
+
+| option | |
+|---|---|
+| `--ram N` | 1, 4 or 14 MB: the largest that fits, and no less than 1 |
+| `--disk FILE`, `--disk-ro FILE` | the hard disk: an image of whole blocks of 512 bytes, partitioned as the machine has it. EmuTOS has the driver in the ROM; TOS 4.04 wants one on the disk, as it did |
+| `--machine LIST` | `monitor=vga` (the default), `colour`, `tv` or `mono`; `disk=ide` (the default) or `scsi`, which cable that disk is on; `fpu`, a 68882 in the socket; `pad` and `joystick` |
+
+An image of an IDE disk is in the order the machine's memory has: a disk
+taken out of a Falcon and read by a PC has its bytes in pairs the other way
+about, and is turned first (`dd conv=swab`).
+
+## What it has
+
+- **Memory**: RAM from 0 with its first 2 KB for the supervisor, the ROM at
+  `E00000`, the IDE port at `F00000`, the chips from `FF8000`; 24 address
+  lines, so what an ST's program writes as a short address is where it was.
+- **The switches** at `FF8006` and `FF8007`: the monitor and the RAM as the
+  ROM reads them, and the blitter's clock, 8 or 16 MHz. The processor's own
+  is 16 MHz whatever that says.
+- **The VIDEL**: every one of the 98 modes TOS 4.04 sets, on a VGA monitor
+  or a television, from 320 by 200 to 768 by 480, in 2 to 65536 colours, with
+  lines twice or in two fields; an ST's three and its palette; the fine
+  scroll, the words left out after a row, the banks of 16 colours; the
+  counters of the beam. It is drawn as the beam goes, by whole lines.
+- **The sound**: the DMA's two channels, playing and recording, of 8 or 16
+  bits, one to four pairs a sample; the matrix, each source by its crystal
+  and the divider; the way between the DMA and the DSP that goes when either
+  is ready; the attenuators and the YM2149 by the ADC's gain; the two
+  interrupts of a frame's end.
+- **The DSP** and its 32K words outside: a program's all of them, X's the
+  second half and Y's the first. Its host port is at `FFA200`, its interrupt
+  at level 6 behind the MFP's, its reset on the YM2149's port A.
+- **IDE**: one drive that knows what a driver asks: identify, read, write,
+  verify, multiple, seek, geometry, diagnostics
+  ([ata.c](../../src/frontend/m68k/ata.c)). **SCSI**: the TT's NCR 5380,
+  behind the ST's DMA chip.
+- **MC146818A** with the date from 1968, as TOS has it, and 50 bytes that
+  are kept while the runner runs and no longer. **Z85C30**: both channels as
+  on the TT; the console is on port B, the one the back has.
+- An STE's floppies, keyboard, pads, blitter and first MFP.
+
+**Not there**:
+
+- The external connector of the DSP and its clock: a source on it is silent
+  and gives no word at all, since its clock comes from there.
+- A microphone: what the ADC hears is the YM2149, or nothing.
+- The processor at 8 MHz, and its caches.
+- What is round the picture: a VIDEL's border is not drawn, nor a picture
+  that goes on past its field's end.
+- The microwire's registers: plain storage, as nothing is on it here.
+- The MFP's serial port, which is on no connector of a Falcon's.
+- The LAN port and synchronous serial modes.
+
+## How what is known is known
+
+Atari never published a manual of the machine that was sold. Its drafts of
+December 1991 and August 1992 describe a chip that was not: other registers'
+names, no numbers for the line's clocks. What was read, by its weight:
+
+1. **TOS 4.04**, as a document of the machine it was written for. Its tables
+   have the registers of 98 modes, whose sizes VsetMode's and VgetSize's
+   documentation gives: from the two together come the clocks of a count, the
+   64 clocks and 16 pixels between a line's start and its first pixel, and
+   which bit is which crystal.
+2. The Atari Compendium's register list, and its XBIOS chapter for the sound:
+   what Devconnect, Setmode, Soundcmd and Dsptristate say each does.
+3. The specification of August 1992, for what TOS does not touch.
+4. The chips' own data sheets.
+
+| left open by all of them | here |
+|---|---|
+| the crystal of a television's modes | the ST's bus's times four, 32.085 MHz: a line of 2,048 clocks is 63.8 µs |
+| when a register of the VIDEL is looked at | at the next line's start, but for the address, at a field's |
+| a row whose words are not what its width is | within 48 pixels of it, the row is the picture |
+| 8260 written alone, as an ST's program does | it brings the row's length and the pixel's, as TOS has them |
+| what follows 8006's low bits, 860F, 8000 | what TOS wants of them: the RAM's size, 0, and what was written |
+| `TRxCB` of the Z85C30 | 2.4576 MHz, as `RTxCB` |
+| a word of the matrix's | loaded where its eighth of a sample begins, and there whole where the next does: a DSP that sends what it has just received is a pair behind |
+| the DMA and the DSP by asking | a word in 2 µs at the soonest |
+| the disks | IDE: 4 ms to find a sector and a quarter of one for the next; SCSI: a millisecond, and two megabytes a second |
+
+## What holds it
+
+- `test_atarifalcon.c`: the memory's sizes, every address of the I/O page,
+  the switches, the order of the interrupts and their vectors, the DSP's
+  memory, reset, time and how late its interrupt is, the clock, the serial
+  ports, IDE by bytes and words, SCSI and its DMA.
+- `test_falconvideo.c`: 81 million checks. **Every mode TOS sets** with the
+  registers it wrote, read back from it
+  ([falcon_modes.h](../../tests/unit/falcon_modes.h)), against what the
+  mode's number says it is: each pixel, the time of ten fields to the
+  period, how many lines timer B counts, where the three counters are at
+  2,300 moments. And colours, addresses and shapes changed on the way; rows
+  of every length at the RAM's end; and what comes next, asked at 8,000
+  moments.
+- `test_falconsound.c`: 38 rates by what was recorded in 20 ms; 240
+  arrangements of format, pairs and length, word by word from the DMA to the
+  DMA; when a program hears of a frame's end; the DSP's way both by the clock
+  and by asking; the attenuators to the 1.5 dB.
+- `test_dsp56001.c` and `dsp.py`: [the DSP](dsp56001.md). `test_ata.c`,
+  `test_scsi.c`, `test_z85c30.c`: the chips alone.
+- **The ROMs**: `tests/guest/atarist/falcon.c`, a program that goes through
+  XBIOS alone -- each mode by VsetMode, a program in the DSP, the sound's
+  rates, a buffer played into another straight, by the DSP and by asking --
+  and [the ST's](atarist.md) with files on the hard disk, on EmuTOS for each
+  monitor and both cables (ctest `atari-falcon-*`), and on TOS 4.04 by hand,
+  without the hard disk's part.
+- **No Falcon was asked.**
+
+MUTANTS
+
+What the tests found once they were there, in what already ran both ROMs'
+desktops and both programs: a row whose last word is not whole read past the
+RAM's end; a VIDEL that is not set up kept the clock of the monitor's; a
+sound shorter than the FIFO ended and said nothing; a mono sound started
+again began with the last one's half pair; a recording started again could
+begin in the middle of a sample; and one word of a clock that had just been
+changed came first.

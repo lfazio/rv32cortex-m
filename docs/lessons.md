@@ -7147,3 +7147,59 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   to make the TT's hard disk and wrote it for the ST too, into the folder
   one test makes read-only on purpose. The filter the ST's tests were run
   with did not have that one; the whole suite did.
+
+### 2026-12-25: the Atari Falcon
+
+- **A ROM's own tables are the oracle nobody has to trust.** Atari's drafts
+  give the VIDEL no clocks, and describe a chip that was not made. TOS 4.04
+  has the registers of 98 modes, and the documentation of VsetMode and
+  VgetSize says what each number looks like. From the two: how many clocks a
+  count is, the 64 clocks and 16 pixels before the first pixel, which bit is
+  which crystal. And they are the test: the registers from the ROM, the
+  expectation from the mode's number, every pixel of every mode
+  (`falcon_modes.h`).
+- **Two readings by one author agree on the author's mistakes.** The DSP's C
+  and its Python model agreed over 1.2 million cases that a modulo of an
+  address outside its buffer, moved by nought, comes back into it. The
+  manual works that example out, with numbers. A second model finds slips --
+  it found DO's push before its count, and the reserved forms -- and a
+  manual's worked examples find misreadings: run both.
+- **A printed table read by a machine is checked with the formula that made
+  it.** The DSP's two ROMs are in the data sheet, whose scan's text gives
+  443 rows of the 512: 144 with a letter for a digit and 42 with a wrong
+  digit or a wrong address. The ROMs are a sine and two companding laws, and
+  are made by them (`table_word`), with rows of the paper in the test.
+- **A chip's boot ROM is a program with a listing.** The shortcut that loads
+  the DSP from its host port was timed by running the listing's words on the
+  same DSP, and left the same registers behind once that was compared.
+- **A program that goes through the system's own calls asks what the
+  registers' tests do not.** Every unit test of the matrix passed with a DSP
+  that echoed a word, and not a pair, late: left for right. The program
+  plays a ramp through Devconnect and looks at what comes back.
+- **Compare with the sibling that is right.** A sound shorter than the
+  Falcon's FIFO was fetched whole at once and its frame's end came before
+  its interrupt line had ever gone up. The STE's code raises it first, with
+  a comment that says why, and had been copied without either.
+- **What a channel keeps shows only when it is stopped and started again.**
+  Half of a mono pair, "a frame has begun", a word on its way by a clock that
+  is no longer its own: three defects, none of which a sound that is played
+  once can have.
+- **A port answers over its whole select.** EmuTOS moves IDE's words by long
+  words, so half of them go to `F00002`, which the register list does not
+  have.
+- **A clock that has two readers has a unit.** The blitter told its time in
+  the processor's periods, which were the bus's on an ST. On a Falcon they
+  are not.
+- **A shortcut that only saves time is held by a time.** Every mutant of the
+  DSP's skipped waiting loops passed, the loop being right without it, until
+  the test asked how long sixteen emulated seconds take.
+- **A test that waits for what may never come has to fail, not hang** -- and a
+  tool that kills a slow run has to know slow from hung. `mutate-file.py`
+  counted 20 seconds as "noticed"; the picture's test takes 7 alone and 24
+  beside others, so a busy machine could have reported every mutant dead.
+  It has five times what the unbroken file takes there and then, and what
+  runs out of it is counted apart ("late").
+- **A script is a module to its neighbours.** A scratch file named `dis.py`
+  was imported by Python's own `inspect` from the script beside it, and ran:
+  it edits sources. Its assertion stopped it. Scripts that change things do
+  not have a standard module's name, and do so under `__main__`.

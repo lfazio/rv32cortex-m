@@ -113,7 +113,7 @@ void emu_args_usage(void)
         "                       terminal; a whole-run average is printed at",
         "                       exit either way.",
         "  --disk FILE          a disk image on virtio-blk, read-write; for",
-        "                       an Atari TT, its hard disk.",
+        "                       an Atari TT or Falcon, its hard disk.",
         "  --disk-ro FILE       the same, but the file is never written.",
         "  --floppy FILE|DIR    a disk, .ST, .STX or .MSA, in an Atari ST's",
         "                       drive A. Given again, a disk to change it",

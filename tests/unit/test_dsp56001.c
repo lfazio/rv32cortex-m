@@ -14,6 +14,7 @@
 #include "m68k/dsp56001.h"
 
 #include <string.h>
+#include <time.h>
 
 #define X DSP56001_X
 #define Y DSP56001_Y
@@ -628,6 +629,47 @@ static void test_examples_long(void)
 
 /* DIV: the manual's division of four quadrants, its own numbers and then
  * any. A dividend of 48 bits is twice quotient times divisor and a rest. */
+/* A carry in that is just enough, or just too much; and nought. */
+static void test_carries(void)
+{
+    static const struct {
+        uint32_t op, carry;
+        uint64_t a, x, want;
+        uint32_t flags; /* Z, N and C of them */
+    } k_rows[] = {
+        /* ADC X,A and SBC X,A, X being X1:X0 */
+        {0x200021u, 1u, 0xFFFFFFFFFFFFFFu, 0u, 0u, 5u},
+        {0x200021u, 0u, 0xFFFFFFFFFFFFFFu, 0u, 0xFFFFFFFFFFFFFFu, 8u},
+        {0x200021u, 1u, 0xFFFFFFFFFFFFFEu, 0u, 0xFFFFFFFFFFFFFFu, 8u},
+        {0x200021u, 1u, 0xFFFFFFFFFFFFFBu, 4u, 0u, 5u},
+        {0x200025u, 1u, 5u, 5u, 0xFFFFFFFFFFFFFFu, 9u},
+        {0x200025u, 0u, 5u, 5u, 0u, 4u},
+        {0x200025u, 1u, 6u, 5u, 0u, 4u},
+        {0x200025u, 1u, 7u, 5u, 1u, 0u},
+        /* ASL A, whose carry is the sign it had */
+        {0x200032u, 1u, 0u, 0u, 0u, 4u},
+        {0x200032u, 0u, 0x80000000000000u, 0u, 0u, 5u},
+        {0x200032u, 1u, 0x40000000000000u, 0u, 0x80000000000000u, 8u},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k_rows) / sizeof(k_rows[0]); i++) {
+        fresh();
+        set_acc(0u, k_rows[i].a);
+        set(DSP56001_X0, (uint32_t)k_rows[i].x);
+        g_d.sr = (uint16_t)(0x0300u | k_rows[i].carry);
+        (void)one(k_rows[i].op, 0u);
+        CHECK_EQ64(acc(0u), k_rows[i].want);
+        CHECK_EQ(FLAGS() & 0x0Du, k_rows[i].flags);
+    }
+    /* DIV X0,A: a rest of nought is one more in the quotient */
+    fresh();
+    set_acc(0u, 0x00200000000000u);
+    set(DSP56001_X0, 0x400000u);
+    (void)one(0x018040u, 0u);
+    CHECK_EQ64(acc(0u), 0u);
+    CHECK_EQ(FLAGS() & 1u, 1u);
+}
+
 static void test_division(void)
 {
     static const uint32_t k_divide[] = {
@@ -824,6 +866,16 @@ static void test_addressing(void)
     (void)one(0x204800u, 0u);
     CHECK_EQ(g_d.r[0], 0u);
 
+    g_d.m[0] = 0x4000u; /* the largest there is but one: over its end */
+    g_d.r[0] = 0x40u;
+    g_d.n[0] = 0x3FF0u;
+    (void)one(0x204800u, 0u);
+    CHECK_EQ(g_d.r[0], 0x2Fu);
+    g_d.m[0] = 0x8000u; /* a choice: what is reserved is a straight line */
+    g_d.r[0] = 0x8000u;
+    (void)one(UP(0u), 0u);
+    CHECK_EQ(g_d.r[0], 0x8001u);
+
     fresh(); /* table 5-5: a transform of 1,024 points, bits reversed */
     g_d.m[3] = 0u;
     g_d.n[3] = 512u;
@@ -857,6 +909,16 @@ static void test_tables(void)
     (void)one(0x0004FAu, 0u);
     for (uint32_t i = 0u; i < sizeof(k_rows) / sizeof(k_rows[0]); i++) {
         CHECK_EQ(mem(k_rows[i][0], k_rows[i][1]), k_rows[i][2]);
+    }
+    /* and all of them by the laws they are of, a sine rounded to 23 bits and
+     * the two of the telephone: worked out with Python's integers */
+    for (uint32_t space = X; space <= Y; space++) {
+        uint32_t sum = 0u;
+
+        for (uint32_t i = 0u; i < 256u; i++) {
+            sum = sum * 0x9E3779B1u + mem(space, 0x100u + i) + 1u;
+        }
+        CHECK_EQ(sum, (space == X) ? 0x5DA62900u : 0x582D85AFu);
     }
     put(X, 0x100u, 0x3333u); /* nowhere */
     CHECK_EQ(mem(X, 0x100u), 0x7D7C00u);
@@ -895,6 +957,24 @@ static void test_bus_outside(void)
     CHECK_EQ64(steps(1u), 4u + 6u + 1u + 2u); /* three accesses in two cycles */
     CHECK_EQ64(steps(1u), 2u + 3u + 1u + 2u);
     CHECK_EQ(g_d.r[1], 1u);
+
+    /* X's last 64 are on the chip, answered or not, and no one before */
+    fresh();
+    g_d.bcr = 0x1000u;
+    g_out[X][0x3FBFu] = 0x111111u;
+    g_out[X][0x3FC0u] = 0x222222u;
+    g_d.r[0] = 0xFFBFu;
+    CHECK_EQ64(one(0x44E000u, 0u), 2u + 1u);
+    CHECK_EQ(reg(DSP56001_X0), 0x111111u);
+    g_d.r[0] = 0xFFC0u;
+    CHECK_EQ64(one(0x44E000u, 0u), 2u);
+    CHECK_EQ(reg(DSP56001_X0), 0u);
+    CHECK_EQ64(one(0x446000u, 0u), 2u);
+    CHECK_EQ(g_out[X][0x3FC0u], 0x222222u);
+    CHECK_EQ(mem(X, 0xFFC0u), 0u);
+    put(X, 0xFFC0u, 0x333333u);
+    CHECK_EQ(g_out[X][0x3FC0u], 0x222222u);
+    CHECK_EQ(mem(X, 0xFFBFu), 0x111111u);
 }
 
 /* An address register a move has written is not there for the next one's
@@ -1254,6 +1334,129 @@ static void test_ssi_receive(void)
     CHECK_EQ(g_d.ssisr, TDE);
 }
 
+/* Whatever a word left behind, a reset of the port forgets: the frame it is
+ * in, a slot to be skipped, a status that has been read. */
+static void test_ssi_reset(void)
+{
+    for (uint32_t way = 0u; way < 4u; way++) {
+        serial(0x3800u);
+        to_peripheral(SSIDATA, 0x123456u);
+        (void)sent(true);
+        (void)sent(false);
+        dsp56001_ssi_receive(&g_d, 1u, true);
+        dsp56001_ssi_receive(&g_d, 2u, false);
+        CHECK_EQ(from_peripheral(SSISR), RDF | TDE | ROE | TUE);
+        g_d.tx_skip = true;
+        if (way == 0u) {
+            to_peripheral(PCC, 7u);
+        } else if (way == 1u) {
+            (void)one(RESET, 0u);
+        } else if (way == 2u) {
+            (void)one(STOP, 0u);
+            g_d.state = DSP56001_RUNNING;
+        } else {
+            dsp56001_reset(&g_d, true);
+            dsp56001_reset(&g_d, false);
+            g_d.pc = BASE;
+        }
+        CHECK_EQ(g_d.ssisr, TDE);
+        to_peripheral(PCC, 0x1F8u);
+        to_peripheral(CRA, 0x6700u);
+        to_peripheral(CRB, 0x3800u);
+        CHECK_EQ(sent(false), NOTHING);
+        dsp56001_ssi_receive(&g_d, 3u, false);
+        CHECK_EQ(g_d.ssisr, TDE);
+        CHECK_EQ(sent(true), 0x123456u);
+        dsp56001_ssi_receive(&g_d, 4u, true);
+        dsp56001_ssi_receive(&g_d, 5u, false);
+        CHECK_EQ(g_d.ssisr, RDF | TDE | TUE | ROE | TFS);
+        to_peripheral(SSIDATA, 6u); /* neither flag was seen */
+        CHECK_EQ(from_peripheral(SSIDATA), 4u);
+        CHECK_EQ(g_d.ssisr, TUE | ROE | TFS);
+    }
+
+    serial(0x3000u); /* a status read before the flag was up is no matter */
+    CHECK_EQ(from_peripheral(SSISR), TDE);
+    (void)sent(true);
+    dsp56001_ssi_receive(&g_d, 1u, true);
+    dsp56001_ssi_receive(&g_d, 2u, true);
+    to_peripheral(SSIDATA, 3u);
+    CHECK_EQ(from_peripheral(SSIDATA), 1u);
+    CHECK_EQ(g_d.ssisr, ROE | TUE | RFS | TFS);
+    CHECK_EQ(from_peripheral(SSISR), ROE | TUE | RFS | TFS);
+    to_peripheral(SSIDATA, 4u); /* and one read is good for one time */
+    CHECK_EQ(from_peripheral(SSIDATA), 1u);
+    CHECK_EQ(g_d.ssisr, RFS | TFS);
+    (void)sent(true);
+    (void)sent(true);
+    dsp56001_ssi_receive(&g_d, 5u, true);
+    dsp56001_ssi_receive(&g_d, 6u, true);
+    to_peripheral(SSIDATA, 7u);
+    CHECK_EQ(from_peripheral(SSIDATA), 5u);
+    CHECK_EQ(g_d.ssisr, ROE | TUE | RFS | TFS);
+
+    serial(0x0800u); /* RE is off: a frame's first word goes by as well */
+    dsp56001_ssi_receive(&g_d, 1u, true);
+    dsp56001_ssi_receive(&g_d, 2u, false);
+    CHECK_EQ(g_d.ssisr, TDE);
+}
+
+/* The other registers of the peripherals: what is kept of each, what the
+ * pins make of ports B and C, and what a RESET leaves of them. */
+static void test_other_registers(void)
+{
+    static const struct {
+        uint32_t a, bits;
+    } k_kept[] = {
+        {0xFFE0u, 1u},      {0xFFE1u, 0x1FFu},  {0xFFE2u, 0x7FFFu}, {0xFFE3u, 0x1FFu},
+        {0xFFE8u, 0x1Fu},   {0xFFECu, 0xFFFFu}, {0xFFEDu, 0xFFFFu}, {0xFFF0u, 0xFFFFu},
+        {0xFFF2u, 0xFFFFu}, {0xFFFEu, 0xFFFFu}, {0xFFFFu, 0xFC3Fu},
+    };
+
+    fresh();
+    for (uint32_t i = 0u; i < sizeof(k_kept) / sizeof(k_kept[0]); i++) {
+        CHECK_EQ(from_peripheral(k_kept[i].a), 0u);
+        to_peripheral(k_kept[i].a, 0x5A5A5Au);
+        CHECK_EQ(from_peripheral(k_kept[i].a), 0x5A5A5Au & k_kept[i].bits);
+        to_peripheral(k_kept[i].a, 0xA5A5A5u);
+        CHECK_EQ(from_peripheral(k_kept[i].a), 0xA5A5A5u & k_kept[i].bits);
+    }
+    (void)one(RESET, 0u);
+    for (uint32_t i = 0u; i < sizeof(k_kept) / sizeof(k_kept[0]); i++) {
+        /* the bus's is no peripheral */
+        CHECK_EQ(from_peripheral(k_kept[i].a), (k_kept[i].a == BCR) ? 0xA5A5u : 0u);
+    }
+    to_peripheral(BCR, 0u);
+
+    to_peripheral(0xFFE2u, 0x0FF0u); /* B: an input has nothing on it */
+    to_peripheral(0xFFE4u, 0xFFFFFFu);
+    CHECK_EQ(from_peripheral(0xFFE4u), 0x0FF0u);
+    to_peripheral(0xFFE2u, 0x7FFFu);
+    CHECK_EQ(from_peripheral(0xFFE4u), 0x7FFFu);
+    g_d.pc_pins = 0x155u; /* C: the pins, and what is put out */
+    to_peripheral(PCDDR, 0x0F0u);
+    to_peripheral(PCD, 0xFFFEA5u);
+    CHECK_EQ(from_peripheral(PCD), 0x1A5u);
+    to_peripheral(PCDDR, 0x1FFu);
+    CHECK_EQ(from_peripheral(PCD), 0x0A5u);
+    to_peripheral(PCDDR, 0u);
+    CHECK_EQ(from_peripheral(PCD), 0x155u);
+    (void)one(RESET, 0u);
+    to_peripheral(0xFFE2u, 0x7FFFu);
+    to_peripheral(PCDDR, 0x1FFu);
+    CHECK_EQ(from_peripheral(0xFFE4u), 0u);
+    CHECK_EQ(from_peripheral(PCD), 0u);
+
+    CHECK_EQ(from_peripheral(0xFFF1u), 3u); /* SCI: all sent, nothing there */
+    for (uint32_t a = 0xFFC0u; a < 0x10000u; a++) {
+        if (a < 0xFFE0u || a == 0xFFE6u || a == 0xFFE7u || a == 0xFFEAu ||
+            (a > 0xFFF2u && a < BCR)) {
+            to_peripheral(a, 0xFFFFFFu);
+            CHECK_EQ(from_peripheral(a), 0u);
+        }
+    }
+}
+
 /* A frame has as many words as the program said, one to 32, and what is on
  * the line after them goes by. */
 static void test_ssi_frame(void)
@@ -1368,6 +1571,89 @@ static void test_fast_interrupts(void)
     (void)steps(1u);
     CHECK_EQ(g_d.r[7], 1u);
     CHECK_EQ(g_d.r[3], 1u);
+}
+
+/* Whatever makes an interrupt possible is noticed when it does, by a program
+ * that has been running and was asked nothing of late. */
+static void test_what_asks(void)
+{
+    for (uint32_t what = 0u; what < 6u; what++) {
+        const uint32_t at = (what == 1u || what == 5u) ? 0x22u
+                            : (what == 2u)             ? 0x0Cu
+                                                       : 0x10u;
+
+        fresh();
+        to_peripheral(PCC, 0x1F8u);
+        to_peripheral(IPR, (what == 5u) ? 0u : 0x3C00u);
+        if (what == 0u || what == 3u) { /* nothing to be sent yet */
+            to_peripheral(SSIDATA, 0x010000u);
+            to_peripheral(CRB, 0x5000u);
+        } else if (what == 2u) {
+            to_peripheral(CRB, 0xA000u);
+        } else if (what == 5u) {
+            to_peripheral(HCR, 2u);
+        }
+        for (uint32_t i = 0u; i < 0x40u; i += 2u) {
+            counters(i, 2u);
+        }
+        counters(at, 3u);
+        idle();
+        set(DSP56001_SR, 0u);
+        g_d.pc = BASE;
+        (void)steps(12u);
+        CHECK_EQ(g_d.r[2], 0u);
+        CHECK_EQ(g_d.r[3], 0u);
+        if (what == 0u) {
+            CHECK_EQ(sent(true), 0x010000u);
+        } else if (what == 1u) {
+            to_peripheral(HCR, 2u);
+        } else if (what == 2u) {
+            dsp56001_ssi_receive(&g_d, 1u, true);
+        } else if (what == 3u) {
+            to_peripheral(PCC, 0u); /* empty once more */
+        } else if (what == 4u) {
+            to_peripheral(CRB, 0x4000u);
+        } else {
+            to_peripheral(IPR, 0x0C00u);
+        }
+        CHECK_EQ(g_d.r[3], 0u);
+        (void)steps(1u);
+        CHECK_EQ(g_d.r[2], 0u);
+        CHECK_EQ(g_d.r[3], 1u);
+    }
+}
+
+/* What an interrupt breaks into finds what it was about as it was. */
+static void test_between(void)
+{
+    fresh();
+    to_peripheral(PBC, 1u);
+    to_peripheral(HCR, 4u);
+    to_peripheral(IPR, 0x0C00u);
+    put(X, 0x10u, 0x101010u);
+    put(X, 0x20u, 0x202020u);
+    put(P, 0x24u, NOP);
+    put(P, 0x25u, 0x45E000u); /* X:(R0),X1: two behind the program's move */
+    PROGRAM(BASE + 0x10u, 0x302000u, 0x44E000u, JSR(0x100u));
+    put(P, 0x100u, RTS);
+    g_d.sr = 0x0100u;
+    g_d.r[0] = 0x10u;
+    g_d.pc = BASE + 0x10u;
+    (void)steps(1u);
+    host(DSP56001_CVR, 0x92u);
+    (void)steps(1u);
+    CHECK_EQ(reg(DSP56001_X1), 0x202020u);
+    CHECK_EQ(reg(DSP56001_X0), 0x202020u);
+    (void)steps(1u); /* a JSR is the program's again */
+    CHECK_EQ(g_d.sr, 0x0100u);
+    CHECK_EQ(g_d.ssh[1], BASE + 0x13u);
+    put(P, 0x24u, 0x311000u); /* MOVE #$10,R1 */
+    put(P, 0x25u, 0x45E100u); /* and in the second: not there yet */
+    g_d.r[1] = 0x20u;
+    host(DSP56001_CVR, 0x92u);
+    (void)steps(4u); /* three of the program's come first */
+    CHECK_EQ(g_d.r[1], 0x10u);
+    CHECK_EQ(reg(DSP56001_X1), 0x202020u);
 }
 
 /* Table 8-4's levels against the mask, and table 8-6's order. */
@@ -1519,19 +1805,52 @@ static void test_traps(void)
     CHECK_EQ(g_d.pc, BASE + 2u);
 
     static const uint32_t k_none[] = {ILLEGAL, 0x000001u, 0x018000u, 0x020080u, 0x040000u,
-                                      0x068000u, 0x0AC0C0u, 0x0C1000u, 0x0000FBu};
+                                      0x068000u, 0x0AC0C0u, 0x0C1000u, 0x0000FBu,
+                                      0x06C440u, 0x06C460u};
     for (uint32_t i = 0u; i < sizeof(k_none) / sizeof(k_none[0]); i++) {
         fresh();
         PROGRAM(BASE, UP(1u), k_none[i], UP(1u));
         put(P, 0x3Eu, JSR(0x100u));
         put(P, 0x100u, UP(2u));
         g_d.sr = 0x0123u;
-        (void)steps(3u);
+        CHECK_EQ64(steps(2u), 2u + 8u);
+        (void)steps(1u);
         CHECK_EQ(g_d.r[2], 1u);
         CHECK_EQ(g_d.ssh[1], BASE + 1u); /* the word itself: 8.2.1.2 */
         CHECK_EQ(g_d.ssl[1], 0x0123u);
         CHECK_EQ(g_d.sr, 0x0323u); /* above every other level */
     }
+
+    fresh(); /* repeated, it is over before it is heard */
+    PROGRAM(BASE, REP(3u), ILLEGAL, UP(1u));
+    put(P, 0x3Eu, JSR(0x100u));
+    put(P, 0x100u, UP(2u));
+    (void)steps(4u);
+    CHECK_EQ(g_d.r[2], 0u);
+    (void)steps(1u);
+    CHECK_EQ(g_d.r[2], 1u);
+    CHECK_EQ(g_d.ssh[1], BASE + 2u);
+    fresh(); /* and one of an interrupt's two is that one's */
+    to_peripheral(PBC, 1u);
+    to_peripheral(HCR, 4u);
+    to_peripheral(IPR, 0x0C00u);
+    idle();
+    put(P, 0x24u, ILLEGAL);
+    put(P, 0x25u, UP(5u));
+    counters(0x3Eu, 4u);
+    g_d.sr = 0u;
+    g_d.pc = BASE;
+    g_d.r[1] = 0u;
+    host(DSP56001_CVR, 0x92u);
+    (void)steps(1u);
+    CHECK_EQ(g_d.r[5], 1u);
+    CHECK_EQ(g_d.r[4], 0u);
+    CHECK_EQ(g_d.r[1], 1u);
+    CHECK_EQ(g_d.pc, BASE + 1u);
+    (void)steps(1u);
+    CHECK_EQ(g_d.r[4], 1u);
+    CHECK_EQ(g_d.r[5], 1u);
+    CHECK_EQ(g_d.pc, BASE + 2u);
 
     fresh(); /* fifteen fit; the sixteenth is one too many */
     put(P, 2u, UP(2u));
@@ -1805,14 +2124,23 @@ static void test_bootstrap(void)
     PROGRAM(0u, UP(1u), UP(1u), 0x0501BAu, UP(1u));
     (void)steps(3u);
     CHECK_EQ(g_d.state, DSP56001_BOOTING);
+    CHECK_EQ(g_d.r[0], 0u);
     CHECK_EQ(g_d.r[1], 0xC000u);
-    host(DSP56001_ICR, 0u);
+    g_d.sr |= 0x5Fu;
+    host(DSP56001_ICR, 2u); /* told of room, for one word and the next */
     host_word(UP(2u));
+    host_word(UP(3u));
+    CHECK(!g_hreq.on);
     (void)steps(1u);
+    CHECK(g_hreq.on);
+    (void)steps(1u);
+    CHECK_EQ(g_d.p[0], UP(2u));
+    CHECK_EQ(g_d.p[1], UP(3u));
     host(DSP56001_ICR, 8u);
     while (g_d.state == DSP56001_BOOTING) {
         (void)steps(1u);
     }
+    CHECK_EQ(g_d.sr, 0x0300u);
     (void)steps(1u);
     CHECK_EQ(g_d.r[2], 0xFFEAu);
 }
@@ -1823,29 +2151,62 @@ static void test_waiting_loops(void)
 {
     static const struct {
         uint32_t op, ext;
-        uint32_t skipped;
+        uint32_t r0;
+        bool skipped;
     } k_loop[] = {
-        {JMP(BASE), 0u, 1u},          {0x0E0000u | BASE, 0u, 1u}, /* JCC */
-        {0x0AE080u, 0u, 1u},          {0x0AE0A0u, 0u, 1u}, /* JMP, JCC (R0) */
-        {0x0AA980u, BASE, 1u}, /* JCLR #0,X:<<HSR */
-        {0x0AE080u, BASE, 1u},        {0x0A1080u, BASE, 1u}, /* X:<$10 */
-        {0x0A58A0u ^ 0x20u, BASE, 0u}, /* X:(R0)+ */
-        {0x0AAB80u, BASE, 0u}, /* X:<<HDATA, which it empties */
-        {0x0AF080u, BASE, 1u}, /* JMP to it, in two words */
-        {0x0AC440u, BASE, 0u},
+        {JMP(BASE), 0u, BASE, true},
+        {0x0E0000u | BASE, 0u, BASE, true}, /* JCC */
+        {0x0AE0A0u, 0u, BASE, true}, /* JCC (R0) */
+        {0x0AC080u, 0u, BASE, false}, /* JMP (R0)-N0 */
+        {0x0AC880u, 0u, BASE, false}, /* (R0)+N0 */
+        {0x0AD080u, 0u, BASE, false}, /* (R0)- */
+        {0x0AD880u, 0u, BASE, false}, /* (R0)+ */
+        {0x0AE080u, 0u, BASE, true}, /* (R0) */
+        {0x0AE880u, 0u, BASE - 1u, true}, /* (R0+N0) */
+        {0x0AF080u, BASE, BASE, true}, /* it, in two words */
+        {0x0AF880u, 0u, BASE + 1u, false}, /* -(R0) */
+        {0x0AA980u, BASE, BASE, true}, /* JCLR #0,X:<<HSR */
+        {0x0A1080u, BASE, BASE, true}, /* X:<$10 */
+        {0x0A4080u, BASE, BASE, false}, /* X:(R0)-N0 */
+        {0x0A4880u, BASE, BASE, false}, /* X:(R0)+N0 */
+        {0x0A5080u, BASE, BASE, false}, /* X:(R0)- */
+        {0x0A5880u, BASE, BASE, false}, /* X:(R0)+ */
+        {0x0A6080u, BASE, BASE, true}, /* X:(R0) */
+        {0x0A6880u, BASE, BASE, false}, /* X:(R0+N0), which could be */
+        {0x0A7880u, BASE, BASE, false}, /* X:-(R0) */
+        {0x0AAB80u, BASE, BASE, false}, /* X:<<HDATA, which it empties */
+        {0x0AAF80u, BASE, BASE, true}, /* X:<<SSIDATA, which has none */
+        {0x0AC440u, BASE, BASE, false},
     };
 
+    /* a round is left alone, or broken into, or has two words of the host's */
     for (uint32_t i = 0u; i < sizeof(k_loop) / sizeof(k_loop[0]); i++) {
-        for (uint32_t odd = 0u; odd < 9u; odd++) {
+        for (uint32_t odd = 0u; odd < 27u; odd++) {
+            const uint32_t round = odd / 9u;
             dsp56001_t slow;
             uint64_t until;
 
             fresh();
             to_peripheral(PBC, 1u);
+            to_peripheral(PCC, 0x1F8u);
+            to_peripheral(CRB, 0x2000u);
+            dsp56001_ssi_receive(&g_d, 2u, true);
+            dsp56001_ssi_receive(&g_d, 4u, true);
             PROGRAM(BASE, k_loop[i].op, k_loop[i].ext, UP(1u), JMP(BASE));
+            if (round == 1u) {
+                to_peripheral(HCR, 2u);
+                to_peripheral(IPR, 0x0C00u);
+                counters(0x22u, 2u);
+                PROGRAM(BASE, k_loop[i].op, k_loop[i].ext, UP(1u), JMP(BASE));
+                set(DSP56001_SR, 0u);
+            } else if (round == 2u) {
+                host_word(2u);
+                host_word(4u);
+            }
             g_d.pc = BASE;
-            g_d.r[0] = BASE;
-            until = g_d.cycles + 3000u + odd;
+            g_d.r[0] = (uint16_t)k_loop[i].r0;
+            g_d.n[0] = 1u;
+            until = g_d.cycles + 3000u + odd % 9u;
             slow = g_d;
             dsp56001_run(&g_d, until);
             while (slow.cycles < until) {
@@ -1855,6 +2216,12 @@ static void test_waiting_loops(void)
             CHECK_EQ64(g_d.retired, slow.retired);
             CHECK_EQ(g_d.pc, slow.pc);
             CHECK_EQ(memcmp(&g_d, &slow, sizeof(slow)), 0);
+            if (odd == 0u && k_loop[i].skipped) { /* 16 seconds of its time */
+                const clock_t was = clock();
+
+                dsp56001_run(&g_d, g_d.cycles + 0x20000000u);
+                CHECK(clock() - was < CLOCKS_PER_SEC / 4);
+            }
         }
     }
     fresh(); /* it ends with what it waits for */
@@ -1902,6 +2269,11 @@ static void test_from_outside(void)
     CHECK_EQ(g_d.bus, 0u);
     CHECK_EQ(g_d.waits, 0u);
 
+    set(DSP56001_R0, 0x10u); /* no program's move: it is there at once */
+    put(X, 0x10u, 0x101010u);
+    (void)one(0x44E000u, 0u);
+    CHECK_EQ(reg(DSP56001_X0), 0x101010u);
+
     put(X, 0x4123u, 0xFF123456u); /* over its mask, and 24 bits */
     CHECK_EQ(mem(X, 0x123u), 0x123456u);
     CHECK_EQ(mem(X, 0x8123u), 0x123456u);
@@ -1916,6 +2288,7 @@ void test_dsp56001(void)
     test_examples_mul();
     test_examples_moves();
     test_examples_long();
+    test_carries();
     test_division();
     test_repeats();
     test_loops();
@@ -1929,7 +2302,11 @@ void test_dsp56001(void)
     test_ssi_send();
     test_ssi_receive();
     test_ssi_frame();
+    test_ssi_reset();
+    test_other_registers();
     test_fast_interrupts();
+    test_what_asks();
+    test_between();
     test_interrupt_order();
     test_long_interrupts();
     test_traps();

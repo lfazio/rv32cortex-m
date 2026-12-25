@@ -161,6 +161,8 @@ tests/m68k-check/later.py BUILD/m68k-later --cpu 68030 [--storm]  # the
 tests/m68k-check/fpu.py BUILD/m68k-fpu  # the 68881 against exact integers
                                 # and mpmath, each case by the calls and
                                 # through its interface registers
+tests/m68k-check/dsp.py BUILD/m68k-dsp  # the Falcon's DSP56001 against a
+                                # second model, from the manual's tables
 tests/m68k-check/mpp.py EMU --as M68K-AS --jit  # the Atari ST's picture by
                                 # the pixel, against routines timed on the
                                 # machines; scripts/fetch-mpp.sh first
@@ -408,6 +410,14 @@ Each has cost more than one session, and every one recurred.
   reported as a read, and a refused write that nothing had asked to refuse;
   153 of 607 mutants of the 68030's faults lived until each word of a frame
   was asserted (`test_fault_words`).
+- **A shortcut that only saves time is held by a time**: every mutant of the
+  DSP56001's skipped waiting loops passed until the test asked the clock. And
+  a run that is killed is not a run that failed: `mutate-file.py` gives each
+  mutant five times what the unbroken file takes beside as many, and counts
+  the "late" apart.
+- **What a channel keeps shows only when it is stopped and started again**:
+  half a pair, "a frame has begun", a word on its way by another clock
+  (`falcon_sound.c`, `test_falconsound`).
 - **A test that opens a window is in the desktop's hands**: every ctest of an
   SDL build drew real windows, open to the user's keys and close button, and
   one failed once in five runs with nothing kept to say why. Dummy drivers for every
@@ -1507,6 +1517,13 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   timed on the machine is one too, and outranks a rule: MPP's overscan
   routine refused by 18,304 pixels a line the articles, the model and the
   tests had all agreed to remove (`mpp.py`).
+- **Two readings by one author agree on the author's mistakes**: the
+  DSP56001's C and its model, 1.2 million cases, on a modulo moved by nought
+  that the manual works out with numbers. A model finds slips, a manual's
+  worked examples misreadings: run both (`dsp.py`, `test_dsp56001`).
+- **A ROM's tables beside the documentation of its calls are an oracle**: the
+  registers of TOS 4.04's 98 modes, and what each mode's number says it looks
+  like, gave the VIDEL's clocks and hold every pixel (`falcon_modes.h`).
 - **The oracle is a reading too**: the interpreter was the wrong side
   eight times of eighteen; ask Sail and Spike or the board rather than reason
   which to fix. Where no suite exists, write a probe
