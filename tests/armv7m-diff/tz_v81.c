@@ -336,6 +336,7 @@ static void trd(uint32_t at, uint32_t i)
         refuse(MPU_S, sp, sp + 0x1Fu, 1u);
     } else if (at == AT_PRIV) {
         region(MPU_S, 0u, sp, sp + 0x1Fu, 0u);
+        region(MPU_S, 1u, AT(0xC000u), AT(0xC3FFu), 2u); /* the gates */
         MPU_CTRL = 5u;
         step(0u, ACT_MSR, SR_CONTROL, 1u);
     }
@@ -351,8 +352,8 @@ static void trd(uint32_t at, uint32_t i)
     for (uint32_t n = 1u; n < 4u; n++) {
         step(n, ACT_MSR, SR_CONTROL, 0u);
         step(n, ACT_SKIP, 0u, 0u);
+        step(n, ACT_WRITE, 0xE000ED94u, 0u); /* and not before the call */
     }
-    step(ALWAYS, ACT_WRITE, 0xE000ED94u, 0u);
     step(5u, ACT_BAIL, 0u, 0u);
     if ((i & 4u) != 0u) { /* from a handler, which it is nothing to */
         CODE(NS_MSP, 0xB662u, 0xF3BFu, 0x8F6Fu, 0xBF00u, 0xBF00u, 0xDF00u,

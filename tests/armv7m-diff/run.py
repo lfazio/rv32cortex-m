@@ -132,6 +132,9 @@ FIELDS = (["r%d" % i for i in range(13)] + ["apsr", "mem"] +
 # --define: macros for both builds, the emulator's and the board's.
 DEFINES = []
 
+# --not: tests of the system suite that are not to be compared.
+NOT_ASKED = []
+
 
 def sh(cmd, **kw):
     r = subprocess.run(cmd, **kw)
@@ -206,6 +209,7 @@ def behind_gate(out):
     sh(["arm-none-eabi-gcc", "-mcpu=cortex-m33", "-mthumb", "-nostdlib",
         "-Wl,--section-start=.secure=0x%x" % GATE_AT,
         "-Wl,--defsym=__secure_end=0x%x" % (GATE_AT + 0x1000),
+        "-Wl,--defsym=__ram_end=0x%x" % (0x20000000 + BOARD.ram),
         "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments", "-e", "Secure_Start",
         os.path.join(HERE, "tz_gate.S"), "-o", obj])
     gate = os.path.join(out, "gate.bin")
@@ -526,6 +530,12 @@ def compare_sys(emu_text, board_text):
         if l.startswith("DIFF-FAULT"):
             print("board: " + l)
     bad = 0
+    left = [n for n in brd if any(n.split("#")[0] == x for x in NOT_ASKED)]
+    if len(set(n.split("#")[0] for n in left)) != len(NOT_ASKED):
+        sys.exit("--not: no such test")
+    for name in left:
+        print("not compared: %s" % name)
+        del brd[name]
     for name in brd:
         if emu.get(name) != brd[name]:
             bad += 1
@@ -729,9 +739,12 @@ def main():
                          "the STM32N6's Cortex-M55")
     ap.add_argument("--frontend", default="",
                     help="the emulator's, where it is not the board's own")
+    ap.add_argument("--not", dest="leave", action="append", default=[],
+                    metavar="TEST",
+                    help="with --suite sys: leave this one out, and say so")
     ap.add_argument("--behind-gate", action="store_true",
                     help="the harness in the Non-secure state of --frontend "
-                         "armv8m-tz, behind tz_gate.S")
+                         "armv8m-tz or armv81m-tz, behind tz_gate.S")
     a = ap.parse_args()
     global BOARD, GATE
     BOARD = BOARDS[a.board]
@@ -744,6 +757,7 @@ def main():
     if a.frontend:
         BOARD.frontend = a.frontend
     DEFINES.extend(a.define)
+    NOT_ASKED.extend(a.leave)
     os.makedirs(a.out, exist_ok=True)
 
     cmp = (lambda e, b: compare_sys(e, b)) if a.suite in ("sys", "tz") else \
@@ -790,7 +804,8 @@ def main():
                a.seed, "--count", str(a.count), "--out", a.out, "--dis",
                os.path.join(os.path.dirname(a.emu), "armv7m-dis")]
         if BOARD.frontend != "armv7m":
-            gen.append("--v81" if BOARD.frontend == "armv81m" else "--v8")
+            gen.append("--v81" if BOARD.frontend.startswith("armv81m")
+                       else "--v8")
         for src in a.src:
             gen += ["--from", src]
         if a.enc_file:

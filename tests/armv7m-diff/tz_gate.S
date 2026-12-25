@@ -3,7 +3,8 @@
  * tz_gate.S - what rp2350_start.S does before the harness starts, for an
  * image the harness is already in: run.py --behind-gate puts it in front
  * of an `emu.bin`, so that the answers a Cortex-M33 gave in its Non-secure
- * state are asked of `armv8m-tz` in *its* Non-secure state.
+ * state are asked of `armv8m-tz` in *its* Non-secure state, and a
+ * Cortex-M55's of `armv81m-tz`.
  *
  * All of memory is Non-secure but for the page this is in, which stands in
  * the last of the guest's flash.
@@ -44,17 +45,19 @@ Secure_Start:
     str     r0, [r4, #0x0C]
     movw    r0, #0x0C00                 /* and the FPU */
     str     r0, [r4, #0x8C]
-    ldr     r5, =0xE000E380             /* and every interrupt */
+    ldr     r5, =0xE000E380             /* and every interrupt there may be */
     mov     r0, #-1
-    str     r0, [r5, #0]
-    str     r0, [r5, #4]
+    movs    r1, #16
+1:  str     r0, [r5], #4
+    subs    r1, r1, #1
+    bne     1b
 
     ldr     r0, =0x08000000
     ldr     r5, =0xE002ED08
     str     r0, [r5]                    /* VTOR_NS */
     ldr     r1, [r0]
     cbnz    r1, 1f                      /* a zero is the loader's to fill */
-    ldr     r1, =0x20082000
+    ldr     r1, =__ram_end              /* run.py's: the board's RAM */
 1:  msr     msp_ns, r1
     movs    r1, #0
     msr     control_ns, r1
