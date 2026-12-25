@@ -24,6 +24,8 @@ typedef struct {
 
 /* False, having said why, if that is not a disk that can be used so. */
 bool host_disk_open(const char *path, bool read_only, host_disk_t *d);
+/* A hard disk: its blocks and nothing else, whatever they begin with. */
+bool host_disk_open_hard(const char *path, bool read_only, host_disk_t *d);
 
 /* Its name, without the directories. */
 const char *host_disk_name(const host_disk_t *d);

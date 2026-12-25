@@ -293,10 +293,13 @@ static bool read_part(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc, 
                       uint32_t part, uint32_t *out)
 {
     uint32_t phys;
-    const bool ok = fc != 7u && m68030_translate(c, addr, fc, false, locked, &phys) &&
-                    phys_read(c, phys & c->ext.addr_mask, size, out);
+    bool ok = fc != 7u && m68030_translate(c, addr, fc, false, locked, &phys);
 
-    after_device(c);
+    if (ok) {
+        c->ext.bus_fc = (uint8_t)fc;
+        ok = phys_read(c, phys & c->ext.addr_mask, size, out);
+        after_device(c);
+    }
     return ok || refused(c, M68020_FAULT_DATA, addr, size, fc, false, locked, part, 0u);
 }
 
@@ -358,6 +361,7 @@ bool m68020_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc, bool
         return refused(c, M68020_FAULT_DATA, addr + first, rest, fc, true, locked,
                        M68020_PART(nth, 1u, 0u), low);
     }
+    c->ext.bus_fc = (uint8_t)fc;
     if (do_first && !phys_write(c, phys & c->ext.addr_mask, first, high)) {
         after_device(c);
         return refused(c, M68020_FAULT_DATA, addr, first, fc, true, locked,
@@ -377,9 +381,11 @@ bool m68020_fetch(m68k_cpu_t *c, uint32_t addr, uint16_t *out)
     const uint32_t fc = m68k_fc(c, M68K_FC_PROGRAM);
     uint32_t phys;
 
-    if (m68030_translate(c, addr, fc, false, false, &phys) &&
-        emu_bus_fetch16_be(c->bus, phys & c->ext.addr_mask, out) == EMU_FAULT_NONE) {
-        return true;
+    if (m68030_translate(c, addr, fc, false, false, &phys)) {
+        c->ext.bus_fc = (uint8_t)fc;
+        if (emu_bus_fetch16_be(c->bus, phys & c->ext.addr_mask, out) == EMU_FAULT_NONE) {
+            return true;
+        }
     }
     return refused(c, M68020_FAULT_FETCH, addr, 2u, fc, false, false, 0u, 0u);
 }
@@ -398,6 +404,7 @@ void m68020_find_code(m68k_cpu_t *c, uint32_t pc)
         return;
     }
     phys &= e->addr_mask;
+    e->bus_fc = (uint8_t)m68k_fc(c, M68K_FC_PROGRAM);
     if (emu_bus_fetch16_be(c->bus, phys, &w) != EMU_FAULT_NONE) {
         return;
     }

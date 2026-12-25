@@ -361,6 +361,8 @@ typedef struct {
 
     void (*video_run)(st_t *s, uint64_t until);
     uint64_t (*video_due)(const st_t *s);
+    /* The platform's pixels in one of the picture's: across, down. */
+    void (*dots)(const st_t *s, int32_t out[2]);
 
     emu_run_reason_t (*run)(m68k_cpu_t *c, uint32_t budget, uint32_t *did);
 } st_board_t;
@@ -546,8 +548,11 @@ st_drive_t *st_psg_drive(st_t *s, uint32_t *side);
 st_t *st_machine(void);
 /* The options an STE and its successors have. */
 const char *st_common_options(st_t *s);
-/* The I/O page at `base`: once more where it has an image. */
+/* The I/O page at `base`; the cartridge port, and RAM up to where a machine
+ * could have had it, from `image` on. Once for each place they answer at. */
 bool st_add_io(st_t *s, uint32_t base);
+bool st_add_cartridge(st_t *s, uint32_t image);
+bool st_map_ram(st_t *s, uint32_t image, uint32_t space);
 void st_core_devices(st_t *s, m68k_cpu_t *c, emu_bus_t *bus);
 void st_power_on(st_t *s);
 void st_set_time(emu_cpu_t *cpu, uint64_t now);

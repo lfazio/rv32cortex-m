@@ -182,6 +182,9 @@ typedef struct {
     uint32_t third_sp;
     uint32_t vbr, cacr, caar;
     uint8_t sfc, dfc;
+    /* The function code of the bus cycle a device is asked in, which is not
+     * the mode's where MOVES or a table search makes it. */
+    uint8_t bus_fc;
 
     m68020_fault_t fault;
     /*

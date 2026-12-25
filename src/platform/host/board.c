@@ -1238,6 +1238,7 @@ static emu_args_t g_opt;
 
 bool board_machine_io(emu_machine_io_t *io)
 {
+    g_fb.bytes = EMU_MACHINE_PICTURE; /* what there is, for a display of its own */
     return host_machine_io(&g_opt, io);
 }
 
@@ -1359,7 +1360,7 @@ bool board_init(const emu_args_t *args, emu_session_cfg_t *cfg,
      * platform that allocated only for 320x200 would enumerate modes it
      * then refuses, which is a worse answer than not offering them.
      *
-     * 3 MB on a host, which is nothing, and unconditional for the same
+     * 5 MB on a host, for a machine's own display, which is nothing, and unconditional for the same
      * reason as before: a guest probing for a display should not get a
      * different answer depending on a flag nobody passed.
      */
@@ -1368,7 +1369,8 @@ bool board_init(const emu_args_t *args, emu_session_cfg_t *cfg,
 
     const uint32_t fb_bytes = emu_fb_max_bytes();
 
-    g_fb_pixels = calloc(fb_bytes, 1u);
+    g_fb_pixels = calloc(
+        (fb_bytes > EMU_MACHINE_PICTURE) ? fb_bytes : EMU_MACHINE_PICTURE, 1u);
     if (g_fb_pixels != NULL) {
         /*
          * The geometry the run asked for, which defaults to the same

@@ -85,6 +85,7 @@ static unsigned region_share(const char *name)
         {"m68020", EMU_REGIONS_M68K},
         {"m68030", EMU_REGIONS_M68K},
         {"atari-st", EMU_REGIONS_M68K},
+        {"atari-tt", EMU_REGIONS_M68K},
     };
 
     for (unsigned i = 0; i < sizeof(k_shares) / sizeof(k_shares[0]); i++) {

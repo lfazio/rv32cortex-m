@@ -267,7 +267,8 @@ static void virtio_attach(emu_bus_t *bus, const emu_args_t *args)
         return;
     }
 
-    if (args->disk_path != NULL) {
+    /* A machine has it already, behind a controller of its own. */
+    if (args->disk_path != NULL && g_cfg.ops->attach == NULL) {
         const uint32_t base = EMU_VIRTIO_BASE + n * EMU_VIRTIO_STRIDE;
 
         if (emu_virtio_add_block(base, EMU_VIRTIO_IRQ_BASE + (int)n,

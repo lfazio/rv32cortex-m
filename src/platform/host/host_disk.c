@@ -101,7 +101,7 @@ static bool as_left(host_disk_t *d)
     return ok;
 }
 
-bool host_disk_open(const char *path, bool read_only, host_disk_t *d)
+static bool disk_open(const char *path, bool hard, bool read_only, host_disk_t *d)
 {
     struct stat st;
     uint8_t magic[4] = {0u};
@@ -119,14 +119,15 @@ bool host_disk_open(const char *path, bool read_only, host_disk_t *d)
         (void)close(fd);
         return cannot("use", path, "not a size a disk has");
     }
-    packed = memcmp(magic, k_msa, sizeof(k_msa)) == 0;
-    kept_apart = packed || memcmp(magic, k_pasti, sizeof(k_pasti)) == 0;
+    packed = !hard && memcmp(magic, k_msa, sizeof(k_msa)) == 0;
+    kept_apart =
+        packed || (!hard && memcmp(magic, k_pasti, sizeof(k_pasti)) == 0);
     if (!kept_apart && !read_only) {
         (void)close(fd);
         fd = open(path, O_RDWR);
         if (fd < 0) {
-            fprintf(stderr, "emu: cannot write %s: %s (--floppy-ro reads it)\n",
-                    path, strerror(errno));
+            fprintf(stderr, "emu: cannot write %s: %s (%s reads it)\n", path,
+                    strerror(errno), hard ? "--disk-ro" : "--floppy-ro");
             return false;
         }
     }
@@ -154,6 +155,16 @@ bool host_disk_open(const char *path, bool read_only, host_disk_t *d)
         return as_left(d);
     }
     return true;
+}
+
+bool host_disk_open(const char *path, bool read_only, host_disk_t *d)
+{
+    return disk_open(path, false, read_only, d);
+}
+
+bool host_disk_open_hard(const char *path, bool read_only, host_disk_t *d)
+{
+    return disk_open(path, true, read_only, d);
 }
 
 void host_disk_written(host_disk_t *d)

@@ -299,21 +299,36 @@ static uint32_t iack(void *ctx, uint32_t level)
 /* Memory                                                              */
 /* ------------------------------------------------------------------ */
 
+/* Of one byte or two; or of four, on a bus of 32 bits. */
 static uint32_t load(const uint8_t *p, uint32_t size)
 {
-    return (size == 1u) ? p[0] : ((uint32_t)p[0] << 8) | p[1];
+    uint32_t v = 0u;
+
+    while (size-- != 0u) {
+        v = (v << 8) | *p++;
+    }
+    return v;
 }
 
 static void store(uint8_t *p, uint32_t size, uint32_t v)
 {
-    if (size != 1u) {
-        *p++ = (uint8_t)(v >> 8);
+    while (size-- != 0u) {
+        *p++ = (uint8_t)(v >> (8u * size));
     }
-    *p = (uint8_t)v;
+}
+
+static uint32_t ones(uint32_t size)
+{
+    return UINT32_MAX >> (32u - 8u * size);
 }
 
 static bool supervisor(const st_t *s)
 {
+#if M68K_020
+    if (s->cpu->ext.model != M68K_MODEL_68000) {
+        return (s->cpu->ext.bus_fc & 4u) != 0u;
+    }
+#endif
     return (s->cpu->sr_sys & M68K_SR_S) != 0u;
 }
 
@@ -347,7 +362,7 @@ static emu_fault_t void_read(void *ctx, uint32_t off, uint32_t size,
 {
     (void)ctx;
     (void)off;
-    *out = (size == 1u) ? 0xFFu : 0xFFFFu;
+    *out = ones(size);
     return EMU_FAULT_NONE;
 }
 
@@ -421,7 +436,7 @@ static emu_fault_t aliased_read(void *ctx, uint32_t off, uint32_t size,
         return EMU_FAULT_LOAD;
     }
     p = aliased(s, off + 8u);
-    *out = (p != NULL) ? load(p, size) : (size == 1u) ? 0xFFu : 0xFFFFu;
+    *out = (p != NULL) ? load(p, size) : ones(size);
     return EMU_FAULT_NONE;
 }
 
@@ -466,6 +481,22 @@ static bool add_space(st_t *s, const char *name, uint32_t base, uint32_t size,
     return emu_bus_add(s->bus, &r);
 }
 
+/* All of it where it is, and then nothing up to `space`. */
+bool st_map_ram(st_t *s, uint32_t image, uint32_t space)
+{
+    return add_space(s, "ram-low", image + 8u, PROTECTED - 8u, &k_low) &&
+           emu_bus_add_ram(s->bus, "ram", image + PROTECTED, s->ram + PROTECTED,
+                           s->ram_size - PROTECTED) &&
+           (s->ram_size >= space ||
+            add_space(s, "ram-none", image + s->ram_size, space - s->ram_size,
+                      &k_void));
+}
+
+bool st_add_cartridge(st_t *s, uint32_t image)
+{
+    return add_space(s, "cartridge", image + CARTRIDGE, CARTRIDGE_SIZE, &k_cartridge);
+}
+
 /* RAM as the memory register has it. */
 static bool map_ram(st_t *s)
 {
@@ -485,12 +516,7 @@ static bool map_ram(st_t *s)
     if (s->aliased) {
         return add_space(s, "ram-aliased", 8u, RAM_SPACE - 8u, &k_aliased);
     }
-    return add_space(s, "ram-low", 8u, PROTECTED - 8u, &k_low) &&
-           emu_bus_add_ram(s->bus, "ram", PROTECTED, s->ram + PROTECTED,
-                           s->ram_size - PROTECTED) &&
-           (s->ram_size >= RAM_SPACE ||
-            add_space(s, "ram-none", s->ram_size, RAM_SPACE - s->ram_size,
-                      &k_void));
+    return st_map_ram(s, 0u, RAM_SPACE);
 }
 
 /* The most a machine had that fits in `given`, as its two banks. */
@@ -824,6 +850,9 @@ static const char *st_attach(const emu_machine_io_t *io)
     if (wrong != NULL) {
         return wrong;
     }
+    if (io->disk.data != NULL) {
+        return "an Atari ST has no hard disk here: atari-tt has one";
+    }
     if (emu_machine_option(io->options, "model", v, sizeof(v))) {
         if (strcmp(v, "ste") == 0) {
             g_st.ste = true;
@@ -889,8 +918,7 @@ static bool st_add_devices(emu_cpu_t *cpu, emu_bus_t *bus, unsigned index)
     (void)index;
     st_core_devices(s, (m68k_cpu_t *)(void *)cpu, bus);
     s->cpu->bus_round = 3u;
-    return add_space(s, "cartridge", CARTRIDGE, CARTRIDGE_SIZE, &k_cartridge) &&
-           st_add_io(s, IO_PAGE);
+    return st_add_cartridge(s, 0u) && st_add_io(s, IO_PAGE);
 }
 
 static void st_reset(emu_cpu_t *cpu, uint32_t reset_pc)

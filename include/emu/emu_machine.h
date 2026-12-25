@@ -39,6 +39,9 @@ typedef struct emu_media {
 
 #define EMU_MACHINE_FLOPPIES 2u
 
+/* The largest picture of any of them, in bytes: an Atari TT's 1280 by 960. */
+#define EMU_MACHINE_PICTURE (1280u * 960u * 4u)
+
 typedef struct emu_machine_io {
     /* A picture is drawn in `pixels` and shown by `present`; the rest of
      * the device -- its modes and its registers -- is not used. */
@@ -48,6 +51,7 @@ typedef struct emu_machine_io {
     struct emu_input *mouse;
 
     emu_media_t floppy[EMU_MACHINE_FLOPPIES];
+    emu_media_t disk; /* its hard disk, which stays */
 
     /*
      * Once a frame, with the number of it: whether a disk is being put in

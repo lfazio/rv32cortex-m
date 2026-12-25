@@ -813,11 +813,14 @@ void st_ikbd_poll(st_t *s)
      * travel, in the picture's pixels, which in low resolution are two of
      * the window's, what is left of one kept for the next. */
     {
-        const int32_t across[2] = {(s->video.mode == 0u) ? 2 : 1,
-                                   ((s->video.mode & 2u) == 0u) ? 2 : 1};
+        int32_t across[2] = {(s->video.mode == 0u) ? 2 : 1,
+                             ((s->video.mode & 2u) == 0u) ? 2 : 1};
         const uint32_t at_now[2] = {mouse->abs_x, mouse->abs_y};
         bool moved = false;
 
+        if (s->board != NULL) {
+            s->board->dots(s, across);
+        }
         for (uint32_t i = 0u; i < 2u; i++) {
             k->rest[i] += k->host_seen ? (int32_t)(at_now[i] - k->host[i]) : 0;
             k->host[i] = at_now[i];

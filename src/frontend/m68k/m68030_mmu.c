@@ -116,6 +116,7 @@ static walk_t search(m68k_cpu_t *c, uint32_t addr, uint32_t fc, bool write, bool
     uint32_t n = 0u;
 
     m->searches++;
+    c->ext.bus_fc = 5u; /* the supervisor's data, whoever it is for */
     if (dt == DT_INVALID) {
         w.status = M68030_MMUSR_I;
         return w;

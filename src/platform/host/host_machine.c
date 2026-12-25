@@ -39,6 +39,7 @@ static unsigned g_disks;
 static unsigned g_in; /* the one in the drive */
 static bool g_change;
 static host_disk_t g_disk_b;
+static host_disk_t g_hard;
 
 static void say_disk(unsigned i)
 {
@@ -383,6 +384,11 @@ bool host_machine_io(const emu_args_t *args, emu_machine_io_t *io)
     }
     io->floppy[0] = g_disk[0].media;
     io->floppy[1] = g_disk_b.media;
+    if (args->disk_path != NULL &&
+        !host_disk_open_hard(args->disk_path, args->disk_ro, &g_hard)) {
+        return false;
+    }
+    io->disk = g_hard.media;
     if (args->keys != NULL && !keys_ok(args->keys)) {
         fprintf(stderr, "emu: --keys is FRAME:WHAT,... where WHAT is KEY, "
                         "KEY+, KEY-, click, "

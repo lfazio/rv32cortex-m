@@ -808,6 +808,9 @@ set(_regions_armv8m_tz 7)
 set(_regions_armv81m 6)
 set(_regions_armv81m_tz 7)
 set(_regions_m68k 7)
+if(M68K_ATARI_ST AND M68K_020) # a TT has its first 16 MB twice
+    set(_regions_m68k 13)
+endif()
 set(_regions_frontend 0)
 foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M ARMV81M_TZ M68K)
     string(TOLOWER "${_fe}" _fe_l)
@@ -1177,6 +1180,8 @@ if(EMU_GUEST_ARCH_M68K)
         src/frontend/m68k/m68k_interp.c
         src/frontend/m68k/m68k_ir.c
         src/frontend/m68k/mc68901.c
+        src/frontend/m68k/ncr5380.c
+        src/frontend/m68k/scsi_bus.c
         $<$<BOOL:${EMU_PAIR_STATS}>:src/frontend/m68k/m68k_pairstats.c>
     )
 
@@ -1199,6 +1204,17 @@ if(EMU_GUEST_ARCH_M68K)
             src/frontend/m68k/m68020_decode.c
             src/frontend/m68k/m68020_interp.c
             src/frontend/m68k/m68030_mmu.c
+        )
+    endif()
+
+    # The Atari TT is an ST's chips round a 68030.
+    if(M68K_ATARI_ST AND M68K_020)
+        target_sources(emucore PRIVATE
+            src/frontend/m68k/st/tt_dma.c
+            src/frontend/m68k/st/tt_machine.c
+            src/frontend/m68k/st/tt_rtc.c
+            src/frontend/m68k/st/tt_scsi.c
+            src/frontend/m68k/st/tt_video.c
         )
     endif()
 
