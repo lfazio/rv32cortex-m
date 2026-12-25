@@ -21,7 +21,8 @@
 #define AT_STAGE_B 0x24u
 #define AT_INPUT 0x2Cu
 #define AT_VERSION 0x36u
-#define AT_NTH 0x38u    /* which access was refused      */
+#define AT_WRITTEN 0x08u
+#define AT_PART 0x38u   /* which bus cycle was refused   */
 #define AT_REDO_N 0x3Au /* and what was to be redone then */
 #define AT_REDO_EA 0x3Cu
 #define AT_REDO_WAS 0x40u /* a word and a long word each   */
@@ -50,8 +51,7 @@ void m68020_reset(m68k_cpu_t *c)
     e->dfc = 0u;
     e->flow = false;
     e->fault.kind = M68020_FAULT_NONE;
-    e->redo.n = 0u;
-    e->redo.moved = 0u;
+    e->redo = (m68020_redo_t){0};
     e->bus_epoch = c->bus->epoch;
     m68030_mmu_reset(c); /* and `direct` */
     m68k_fpu_reset(&e->fpu);
@@ -136,12 +136,13 @@ static uint32_t piece_of(const emu_region_t *r, uint32_t addr, uint32_t left)
     return 1u;
 }
 
-/* What the bus's cache did not have, at physical addresses. */
+/* At physical addresses, one to four bytes: three are what a page's end
+ * leaves of a long word, which the bus's own cache has no access of. */
 static bool phys_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t *out)
 {
     uint32_t v = 0u;
 
-    if (emu_bus_read_be_hit(c->bus, addr, size, out)) {
+    if (size != 3u && emu_bus_read_be_hit(c->bus, addr, size, out)) {
         return true;
     }
     while (size != 0u) {
@@ -166,7 +167,7 @@ static bool phys_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t *out
 
 static bool phys_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v)
 {
-    if (emu_bus_write_be_hit(c->bus, addr, size, v)) {
+    if (size != 3u && emu_bus_write_be_hit(c->bus, addr, size, v)) {
         return true;
     }
     while (size != 0u) {
@@ -198,7 +199,7 @@ static void after_device(m68k_cpu_t *c)
 }
 
 static bool refused(m68k_cpu_t *c, uint32_t kind, uint32_t addr, uint32_t size, uint32_t fc,
-                    bool write, bool locked, uint32_t nth, uint32_t value)
+                    bool write, bool locked, uint32_t part, uint32_t value)
 {
     c->ext.fault = (m68020_fault_t){
         .kind = (uint8_t)kind,
@@ -208,22 +209,69 @@ static bool refused(m68k_cpu_t *c, uint32_t kind, uint32_t addr, uint32_t size, 
         .locked = locked,
         .addr = addr,
         .value = value,
-        .nth = nth,
+        .part = part,
     };
     return false;
 }
 
-/* An access that a handler has already made. */
-static const uint32_t *redone(const m68k_cpu_t *c, uint32_t nth)
+/* Where an access's bytes are kept. */
+static uint32_t kept(m68020_redo_t *redo, uint32_t nth)
+{
+    uint32_t i = 0u;
+
+    while (i < redo->n && redo->was[i].nth != nth) {
+        i++;
+    }
+    if (i == M68020_REDO_MAX) {
+        /* the oldest is made again */
+        for (i = 1u; i < M68020_REDO_MAX; i++) {
+            redo->was[i - 1u] = redo->was[i];
+        }
+        i = --redo->n;
+    }
+    if (i == redo->n) {
+        redo->was[i].nth = (uint8_t)nth;
+        redo->was[i].parts = 0u;
+        redo->was[i].value = 0u;
+        redo->n++;
+    }
+    return i;
+}
+
+/* One more bus cycle that a handler has made: of a read, `value` is its
+ * bytes. */
+static void note(m68020_redo_t *redo, uint32_t part, bool write, uint32_t value)
+{
+    const uint32_t nth = part & 0xFFu;
+    const uint32_t second = (part >> 8) & 1u;
+    uint32_t i;
+
+    if (write && nth < 8u) {
+        redo->written |= (uint16_t)(1u << (2u * nth + second));
+        return;
+    }
+    i = kept(redo, nth);
+    redo->was[i].parts |= (uint8_t)(1u << second);
+    redo->was[i].value |= value << (8u * ((part >> 12) & 3u));
+}
+
+/* What has already been made of an access: its parts, and what they read. */
+static uint32_t redone(const m68k_cpu_t *c, uint32_t nth, uint32_t *value)
 {
     const m68020_redo_t *const g = &c->ext.redo;
+    uint32_t parts = 0u;
 
+    *value = 0u;
+    if (nth < 8u) {
+        parts = ((uint32_t)g->written >> (2u * nth)) & 3u;
+    }
     for (uint32_t i = 0u; i < g->n; i++) {
         if (g->was[i].nth == nth) {
-            return &g->was[i].value;
+            *value = g->was[i].value;
+            return parts | g->was[i].parts;
         }
     }
-    return NULL;
+    return parts;
 }
 
 /* The bytes of an access that are in its first page. */
@@ -235,36 +283,54 @@ static uint32_t in_page(const m68k_cpu_t *c, uint32_t addr, uint32_t size)
     return (c->ext.mapped && left < size) ? left : size;
 }
 
+static EMU_ALWAYS_INLINE uint32_t low_bytes(uint32_t v, uint32_t size)
+{
+    return v & (0xFFFFFFFFu >> (32u - 8u * size));
+}
+
+/* A part of a read, in one page. */
+static bool read_part(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc, bool locked,
+                      uint32_t part, uint32_t *out)
+{
+    uint32_t phys;
+    const bool ok = fc != 7u && m68030_translate(c, addr, fc, false, locked, &phys) &&
+                    phys_read(c, phys & c->ext.addr_mask, size, out);
+
+    after_device(c);
+    return ok || refused(c, M68020_FAULT_DATA, addr, size, fc, false, locked, part, 0u);
+}
+
 bool m68020_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc, bool locked,
                  uint32_t nth, uint32_t *out)
 {
-    const uint32_t *const was = redone(c, nth);
     const uint32_t first = in_page(c, addr, size);
-    uint32_t phys;
-    uint32_t v;
+    const uint32_t rest = size - first;
+    uint32_t given;
+    const uint32_t had = redone(c, nth, &given);
+    uint32_t v = given >> (8u * rest);
+    uint32_t low = 0u;
 
-    if (was != NULL) {
-        *out = *was;
-        return true;
+    if ((had & 1u) == 0u &&
+        !read_part(c, addr, first, fc, locked, M68020_PART(nth, 0u, rest), &v)) {
+        return false;
     }
-    if (fc == 7u || !m68030_translate(c, addr, fc, false, locked, &phys) ||
-        !phys_read(c, phys & c->ext.addr_mask, first, &v)) {
-        after_device(c);
-        return refused(c, M68020_FAULT_DATA, addr, size, fc, false, locked, nth, 0u);
-    }
-    if (first != size) {
-        const uint32_t rest = size - first;
-        uint32_t low;
-
-        if (!m68030_translate(c, addr + first, fc, false, locked, &phys) ||
-            !phys_read(c, phys & c->ext.addr_mask, rest, &low)) {
-            after_device(c);
-            return refused(c, M68020_FAULT_DATA, addr + first, rest, fc, false, locked,
-                           nth, 0u);
+    if (rest != 0u) {
+        low = low_bytes(given, rest);
+        if ((had & 2u) == 0u &&
+            !read_part(c, addr + first, rest, fc, locked, M68020_PART(nth, 1u, 0u), &low)) {
+            return false;
         }
         v = (v << (8u * rest)) | low;
     }
-    after_device(c);
+    if (nth != 0u) {
+        /* A write after it may be refused and made by the handler, and then
+         * this is not what is there. */
+        const uint32_t i = kept(&c->ext.redo, nth);
+
+        c->ext.redo.was[i].parts = 3u;
+        c->ext.redo.was[i].value = v;
+        c->ext.direct = false; /* so that it is forgotten at the end */
+    }
     *out = v;
     return true;
 }
@@ -274,24 +340,33 @@ bool m68020_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc, bool
 {
     const uint32_t first = in_page(c, addr, size);
     const uint32_t rest = size - first;
-    uint32_t phys;
+    const uint32_t high = low_bytes(val >> (8u * rest), first);
+    const uint32_t low = (rest != 0u) ? low_bytes(val, rest) : 0u;
+    uint32_t given;
+    const uint32_t had = redone(c, nth, &given);
+    const bool do_first = (had & 1u) == 0u;
+    const bool do_rest = rest != 0u && (had & 2u) == 0u;
+    uint32_t phys = 0u;
     uint32_t phys2 = 0u;
 
-    if (redone(c, nth) != NULL) {
-        return true;
-    }
     /* both pages are asked before either is written */
-    if (fc == 7u || !m68030_translate(c, addr, fc, true, locked, &phys)) {
-        return refused(c, M68020_FAULT_DATA, addr, size, fc, true, locked, nth, val);
+    if (do_first && (fc == 7u || !m68030_translate(c, addr, fc, true, locked, &phys))) {
+        return refused(c, M68020_FAULT_DATA, addr, first, fc, true, locked,
+                       M68020_PART(nth, 0u, rest), high);
     }
-    if (rest != 0u && !m68030_translate(c, addr + first, fc, true, locked, &phys2)) {
-        return refused(c, M68020_FAULT_DATA, addr + first, rest, fc, true, locked, nth, val);
+    if (do_rest && !m68030_translate(c, addr + first, fc, true, locked, &phys2)) {
+        return refused(c, M68020_FAULT_DATA, addr + first, rest, fc, true, locked,
+                       M68020_PART(nth, 1u, 0u), low);
     }
-    if (!phys_write(c, phys & c->ext.addr_mask, first, val >> (8u * rest)) ||
-        (rest != 0u && !phys_write(c, phys2 & c->ext.addr_mask, rest,
-                                   val & (0xFFFFFFFFu >> (32u - 8u * rest))))) {
+    if (do_first && !phys_write(c, phys & c->ext.addr_mask, first, high)) {
         after_device(c);
-        return refused(c, M68020_FAULT_DATA, addr, size, fc, true, locked, nth, val);
+        return refused(c, M68020_FAULT_DATA, addr, first, fc, true, locked,
+                       M68020_PART(nth, 0u, rest), high);
+    }
+    if (do_rest && !phys_write(c, phys2 & c->ext.addr_mask, rest, low)) {
+        after_device(c);
+        return refused(c, M68020_FAULT_DATA, addr + first, rest, fc, true, locked,
+                       M68020_PART(nth, 1u, 0u), low);
     }
     after_device(c);
     return true;
@@ -355,22 +430,22 @@ void m68020_find_code(m68k_cpu_t *c, uint32_t pc)
  * no instruction's: none is what a handler made. */
 static bool push16(m68k_cpu_t *c, uint32_t at, uint32_t v)
 {
-    return m68020_write(c, at, 2u, FC_SUPER_DATA, false, UINT32_MAX, v & 0xFFFFu);
+    return m68020_write(c, at, 2u, FC_SUPER_DATA, false, 0u, v & 0xFFFFu);
 }
 
 static bool push32(m68k_cpu_t *c, uint32_t at, uint32_t v)
 {
-    return m68020_write(c, at, 4u, FC_SUPER_DATA, false, UINT32_MAX, v);
+    return m68020_write(c, at, 4u, FC_SUPER_DATA, false, 0u, v);
 }
 
 static bool pop32(m68k_cpu_t *c, uint32_t at, uint32_t *v)
 {
-    return m68020_read(c, at, 4u, FC_SUPER_DATA, false, UINT32_MAX, v);
+    return m68020_read(c, at, 4u, FC_SUPER_DATA, false, 0u, v);
 }
 
 static bool pop16(m68k_cpu_t *c, uint32_t at, uint32_t *v)
 {
-    return m68020_read(c, at, 2u, FC_SUPER_DATA, false, UINT32_MAX, v);
+    return m68020_read(c, at, 2u, FC_SUPER_DATA, false, 0u, v);
 }
 
 /* A frame's first four words, at `sp`. */
@@ -488,8 +563,7 @@ void m68020_take_fault(m68k_cpu_t *c, uint32_t pc)
     uint32_t sp;
     bool ok;
 
-    e->redo.n = 0u;
-    e->redo.moved = 0u;
+    e->redo = (m68020_redo_t){0};
     c->exc_group = 0u;
     m68k_spend(c, FAULT_CYCLES);
     m68k_set_sys(c, (c->sr_sys | M68K_SR_S) & ~(M68020_SR_T1 | M68020_SR_T0));
@@ -504,11 +578,13 @@ void m68020_take_fault(m68k_cpu_t *c, uint32_t pc)
          push32(c, sp + AT_FAULT, (f.kind == M68020_FAULT_DATA) ? f.addr : 0u) &&
          push32(c, sp + AT_OUTPUT, f.write ? f.value : 0u) &&
          push32(c, sp + AT_STAGE_B, (f.kind == M68020_FAULT_DATA) ? pc + 4u : f.addr) &&
-         push16(c, sp + AT_VERSION, VERSION) && push16(c, sp + AT_NTH, f.nth) &&
+         push16(c, sp + AT_VERSION, VERSION) && push16(c, sp + AT_PART, f.part) &&
+         push16(c, sp + AT_WRITTEN, redo.written) &&
          push16(c, sp + AT_REDO_N, ((uint32_t)redo.moved << 8) | redo.n) &&
          push32(c, sp + AT_REDO_EA, redo.ea);
     for (uint32_t i = 0u; i < redo.n && ok; i++) {
-        ok = push16(c, sp + AT_REDO_WAS + 6u * i, redo.was[i].nth) &&
+        ok = push16(c, sp + AT_REDO_WAS + 6u * i,
+                    ((uint32_t)redo.was[i].parts << 8) | redo.was[i].nth) &&
              push32(c, sp + AT_REDO_WAS + 6u * i + 2u, redo.was[i].value);
     }
     if (ok && push_head(c, sp, sr, pc, M68020_FRAME_LONG_FAULT, vector)) {
@@ -526,37 +602,37 @@ void m68020_take_fault(m68k_cpu_t *c, uint32_t pc)
 static bool restore_fault(m68k_cpu_t *c, uint32_t sp, m68020_redo_t *redo)
 {
     uint32_t ssw;
-    uint32_t nth;
+    uint32_t part;
     uint32_t n;
+    uint32_t written;
     uint32_t input;
 
-    if (!pop16(c, sp + AT_SSW, &ssw) || !pop16(c, sp + AT_NTH, &nth) ||
+    if (!pop16(c, sp + AT_SSW, &ssw) || !pop16(c, sp + AT_PART, &part) ||
         !pop16(c, sp + AT_REDO_N, &n) || !pop32(c, sp + AT_REDO_EA, &redo->ea) ||
-        !pop32(c, sp + AT_INPUT, &input)) {
+        !pop16(c, sp + AT_WRITTEN, &written) || !pop32(c, sp + AT_INPUT, &input)) {
         return false;
     }
     redo->moved = (uint8_t)(n >> 8);
+    redo->written = (uint16_t)written;
     redo->n = (uint8_t)(n & 0xFFu);
     if (redo->n > M68020_REDO_MAX) {
         redo->n = 0u; /* not a frame this core wrote */
     }
     for (uint32_t i = 0u; i < redo->n; i++) {
-        if (!pop16(c, sp + AT_REDO_WAS + 6u * i, &redo->was[i].nth) ||
+        uint32_t which;
+
+        if (!pop16(c, sp + AT_REDO_WAS + 6u * i, &which) ||
             !pop32(c, sp + AT_REDO_WAS + 6u * i + 2u, &redo->was[i].value)) {
             return false;
         }
+        redo->was[i].nth = (uint8_t)which;
+        redo->was[i].parts = (uint8_t)(which >> 8);
     }
-    if ((ssw & M68020_SSW_DF) == 0u && nth != 0u) {
-        if (redo->n == M68020_REDO_MAX) {
-            /* the oldest is made again */
-            for (uint32_t i = 1u; i < M68020_REDO_MAX; i++) {
-                redo->was[i - 1u] = redo->was[i];
-            }
-            redo->n--;
-        }
-        redo->was[redo->n].nth = nth;
-        redo->was[redo->n].value = input;
-        redo->n++;
+    if ((ssw & M68020_SSW_DF) == 0u && (part & 0xFFu) != 0u) {
+        const uint32_t size = (ssw >> 4) & 3u;
+
+        note(redo, part, (ssw & M68020_SSW_READ) == 0u,
+             low_bytes(input, (size == 0u) ? 4u : size));
     }
     return true;
 }

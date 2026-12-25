@@ -1223,6 +1223,12 @@ static bool fp_movem(ex_t *x, uint32_t cmd)
     const bool up = (cmd & 0x1000u) != 0u;
     const uint32_t list = ((cmd & 0x0800u) != 0u ? c->r[(cmd >> 4) & 7u] : cmd) & 0xFFu;
     const uint32_t bytes = 12u * (uint32_t)__builtin_popcount(list);
+    /* its progress is kept as MOVEM's is, a register at a time */
+    m68020_redo_t *const redo = &c->ext.redo;
+    const uint32_t before = redo->moved;
+    const uint32_t an = M68K_A0 + M68K_EA_REG(ea);
+    const uint32_t was = c->r[an];
+    uint32_t moved = 0u;
     uint32_t space;
     uint32_t addr;
 
@@ -1232,10 +1238,17 @@ static bool fp_movem(ex_t *x, uint32_t cmd)
     if (!ea_addr(x, ea, bytes, &space, &addr) || x->bad) {
         return false;
     }
+    if (before != 0u) {
+        addr = redo->ea;
+    }
     for (uint32_t n = 0u; n < 8u; n++) {
         uint32_t w[3];
 
         if (((list >> (up ? 7u - n : n)) & 1u) == 0u) {
+            continue;
+        }
+        if (++moved <= before) {
+            x->nth += 3u;
             continue;
         }
         if (out) {
@@ -1244,6 +1257,9 @@ static bool fp_movem(ex_t *x, uint32_t cmd)
         for (uint32_t i = 0u; i < 3u; i++) {
             if (out ? !wr(x, addr + 4u * i, 4u, w[i])
                     : !rd(x, addr + 4u * i, 4u, space, &w[i])) {
+                c->r[an] = was;
+                redo->moved = (uint8_t)(moved - 1u);
+                redo->ea = addr;
                 return false;
             }
         }
@@ -2129,8 +2145,7 @@ static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budge
         uint32_t w;
         uint32_t tracing = 0u;
 
-        if (EMU_UNLIKELY(c->attn.any != 0u) && EMU_LIKELY(e->redo.n == 0u) &&
-            EMU_LIKELY(e->redo.moved == 0u)) {
+        if (EMU_UNLIKELY(c->attn.any != 0u) && EMU_LIKELY(!m68020_redoing(&e->redo))) {
             const m68k_look_t l = m68k_look(c);
 
             if (l == M68K_LOOK_STOP) {
@@ -2206,8 +2221,7 @@ static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budge
         if (EMU_UNLIKELY(!e->direct)) {
             /* done with, unless it is RTE that has just asked for it */
             if (x.d->op != (uint8_t)M68K_OP_RTE || !ok) {
-                e->redo.n = 0u;
-                e->redo.moved = 0u;
+                e->redo = (m68020_redo_t){0};
             }
             m68020_directly(e);
         }

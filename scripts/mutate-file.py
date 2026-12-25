@@ -7,7 +7,7 @@ no unit test and no guest notices.
                            [--every N] [--jobs J] [--log OUT]
                            [--test test_NAME] [--again LOG]
                            [--emu-args "ARG..."] [--only REGEX]
-                           [--tool TARGET "COMMAND..."]
+                           [--tool TARGET "COMMAND..."]...
 
 unit-mutant.sh asks about one line somebody chose; this asks about all of
 them. Each mutant is one change to one line of FILE -- an operator for its
@@ -145,7 +145,8 @@ def main():
     ap.add_argument("--test", help="only this one of emu-unit's: test_NAME")
     ap.add_argument("--emu-args", default="")
     ap.add_argument("--only", metavar="REGEX")
-    ap.add_argument("--tool", nargs=2, metavar=("TARGET", "COMMAND"))
+    ap.add_argument("--tool", nargs=2, action="append", default=[],
+                    metavar=("TARGET", "COMMAND"))
     ap.add_argument("--again", help="only what this log has")
     a = ap.parse_args()
     lo, hi = (int(x) for x in a.lines.split("-"))
@@ -162,7 +163,7 @@ def main():
     cc = flags_of(a.build, "emucore", a.file)
     unit = link_of(a.build, "tests/unit", "emu-unit")
     host = link_of(a.build, "src/platform/host", "emu-host")
-    tool = link_of(a.build, "", a.tool[0]) if a.tool else None
+    tools = [(link_of(a.build, "", target), command) for target, command in a.tool]
 
     def link(how, obj, out):
         d, args = how
@@ -205,12 +206,12 @@ def main():
                 return "link"
             if verdicts(d + "/host") != base:
                 return "guest"
-        if tool:
+        for tool, command in tools:
             r = link(tool, obj, d + "/tool")
             if r is None or r.returncode:
                 return "link"
             r = run([w.replace("{}", d + "/tool")
-                     for w in shlex.split(a.tool[1])], limit=120)
+                     for w in shlex.split(command)], limit=120)
             if r is None or r.returncode:
                 return "tool"
         return None

@@ -1619,6 +1619,13 @@ if(EMU_PLATFORM STREQUAL "host" AND EMU_GUEST_ARCH_M68K)
     add_executable(m68k-sst tests/tools/m68k_sst.c)
     target_link_libraries(m68k-sst PRIVATE emucore)
 
+    # m68k-later: a 68020's instruction a line, for
+    # tests/m68k-check/later.py.
+    if(M68K_020)
+        add_executable(m68k-later tests/tools/m68k_later.c)
+        target_link_libraries(m68k-later PRIVATE emucore)
+    endif()
+
     # m68k-fpu: the 68881, a command word a line, for
     # tests/m68k-check/fpu.py.
     add_executable(m68k-fpu tests/tools/m68k_fpu.c)

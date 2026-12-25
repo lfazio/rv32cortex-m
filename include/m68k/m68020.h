@@ -122,19 +122,37 @@ typedef struct {
     bool locked; /* of a read-modify-write */
     uint32_t addr;
     uint32_t value; /* what was to be written */
-    uint32_t nth;   /* which of the instruction's data accesses */
+    uint32_t part;  /* which bus cycle of the instruction's: M68020_PART */
 } m68020_fault_t;
 
+/*
+ * A bus cycle's name: the instruction's `nth` access to data, from 1, its
+ * first page's part (0) or the next one's (1), and how many bytes come after
+ * the part's. 0 is a cycle that is not named, a fetch or an exception's.
+ */
+#define M68020_PART(nth, second, after) ((nth) | ((second) << 8) | ((after) << 12))
+
+/*
+ * Four accesses are enough: a pointer, and the three long words of an
+ * extended operand. MOVEM and FMOVEM have their progress beside.
+ */
 #define M68020_REDO_MAX 4u
 typedef struct {
-    uint8_t n; /* of `was`; `moved` stands without them */
+    uint8_t n; /* of `was` */
     uint8_t moved;
+    uint16_t written; /* bit 2 * nth + second: of the first seven, writes */
     uint32_t ea;
     struct {
-        uint32_t nth;
+        uint8_t nth;
+        uint8_t parts; /* bit 0 the first, 1 the second */
         uint32_t value;
     } was[M68020_REDO_MAX];
 } m68020_redo_t;
+
+static inline bool m68020_redoing(const m68020_redo_t *r)
+{
+    return (r->n | r->moved | r->written) != 0u;
+}
 
 typedef struct {
     uint8_t model; /* m68k_model_t */
@@ -167,9 +185,10 @@ typedef struct {
 
     m68020_fault_t fault;
     /*
-     * What the instruction about to run again need not do: accesses that a
-     * handler made in its place, by their number, with what a read is
-     * given; and of a MOVEM how many registers it had moved, and from where.
+     * What the instruction need not do again when it is run again: the
+     * accesses that a handler made in its place, by their number; what its
+     * own reads were given; and of a MOVEM or FMOVEM how many registers it
+     * had moved, and from where.
      */
     m68020_redo_t redo;
 
@@ -202,7 +221,7 @@ static inline void m68020_code_moved(m68020_t *e)
 
 static inline void m68020_directly(m68020_t *e)
 {
-    e->direct = !e->mapped && e->redo.n == 0u && e->redo.moved == 0u;
+    e->direct = !e->mapped && !m68020_redoing(&e->redo);
 }
 
 /*
