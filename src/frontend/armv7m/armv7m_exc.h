@@ -69,7 +69,7 @@
 #define FPCCR_CLRONRET (1u << 28)
 
 #define MPU_CTRL_ENABLE ARMV7M_MPU_CTRL_ENABLE
-#define MPU_CTRL_HFNMIENA 2u
+#define MPU_CTRL_HFNMIENA ARMV7M_MPU_CTRL_HFNMIENA
 #define MPU_CTRL_PRIVDEFENA 4u
 
 static inline bool bit_get(const uint32_t *m, uint32_t n)

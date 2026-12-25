@@ -570,8 +570,10 @@ static emu_fault_t own_write(void *ctx, uint32_t off, uint32_t size,
                              uint32_t val)
 {
     const view_t w = {(armv7m_cpu_t *)ctx, false};
+    const emu_fault_t f = access(&w, off, size, &val, true);
 
-    return access(&w, off, size, &val, true);
+    armv7m_scs_wrote(w.c);
+    return f;
 }
 
 const struct emu_dev_ops armv8m_tz_scs_ops = {
@@ -596,6 +598,9 @@ static emu_fault_t other(armv7m_cpu_t *c, uint32_t off, uint32_t size,
     tz_bank_swap(c);
     f = access(&w, off, size, v, write);
     tz_bank_swap(c);
+    if (write) {
+        armv7m_scs_wrote(c);
+    }
     return f;
 }
 

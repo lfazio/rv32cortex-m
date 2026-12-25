@@ -49,8 +49,8 @@
  * What a block may assume
  * -----------------------
  * A block is built for one value of armv7m_jit_ctx -- Thumb state, not
- * inside an IT block, a mode and a privilege -- and is only entered
- * under it. Three things follow, and each is a rule this file keeps:
+ * inside an IT block, a mode, a privilege, whether the MPU applies -- and
+ * is only entered under it. Three things follow, and each is a rule this file keeps:
  *
  *   - an IT block is lowered whole or not at all, so a block never
  *     begins or ends inside one;
@@ -306,8 +306,10 @@ static uint32_t a7_ir_store(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
         bool have = false;
 
         /* A store that can land in code can rewrite itself: its encoding
-         * first, for finish_imprecise. The test armv7m_wrote makes. */
-        if (EMU_UNLIKELY((addr - c->smc_lo) < c->smc_span)) {
+         * first, for finish_imprecise. The test armv7m_wrote makes. And one
+         * to the SCB or the MPU can make itself unreadable. */
+        if (EMU_UNLIKELY((addr - c->smc_lo) < c->smc_span ||
+                         (addr & 0xFFFDFF00u) == 0xE000ED00u)) {
             have = fetch_insn(c, c->r[R_PC], &enc);
         }
         c->imprecise = false;
@@ -1998,8 +2000,11 @@ static bool lower_native(T *t, const I *d)
     case ARMV7M_OP_STLH:
         return lower_ordered(t, d);
 
-    case ARMV7M_OP_SG: /* outside a Secure gate, a NOP */
-        return !armv7m_is_tz(t->c);
+    case ARMV7M_OP_SG:
+        /* A NOP, but for an IT block it closes: one that is a gate is not
+         * in a block, the Non-secure state having no fetch there
+         * (tz_fetch_probe). */
+        return !armv7m_is_tz(t->c) || t->cond == NOT;
 #endif
 
     case ARMV7M_OP_B:

@@ -338,6 +338,11 @@ bool tz_neg(const armv7m_cpu_t *c, bool s)
            tz_active_get(c, ARMV7M_EXC_HARDFAULT | ns);
 }
 
+bool armv8m_tz_neg_prio(const armv7m_cpu_t *c)
+{
+    return tz_neg(c, c->secure);
+}
+
 /* ComparePriorities: the priority, then the lower number, then the Secure
  * one of a pair. */
 static bool outranks(const armv7m_cpu_t *c, uint32_t a, uint32_t b)

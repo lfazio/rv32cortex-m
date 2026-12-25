@@ -808,7 +808,10 @@ static emu_fault_t scs_write(void *ctx, uint32_t off, uint32_t size,
         }
     }
     if (size == 4u) {
-        return scs_word_write(c, off, val) ? EMU_FAULT_NONE : EMU_FAULT_STORE;
+        const bool ok = scs_word_write(c, off, val);
+
+        armv7m_scs_wrote(c);
+        return ok ? EMU_FAULT_NONE : EMU_FAULT_STORE;
     }
     for (uint32_t i = 0u; i < size; i++) {
         if (!byte_write(c, off + i, (uint8_t)(val >> (8u * i)))) {

@@ -391,6 +391,15 @@ and counted as one that ran code it had rewritten. What they buy is
 measured under
 [Mutants](#mutants): reach, not finds.
 
+### Reads of the image without a call
+
+A translated block reads the image through a call until the guest has read
+it 4,096 times (`EMU_JIT_ROM_ARM_AT`), and an input runs 20,000 instructions
+at most: until 2026-12-25 no JIT fuzzer had run a block with that window in
+it, on any frontend. What asked was a mutant, the window left whole where
+half the image is the other Security state's, which 60 s did not find. A
+fuzz build arms it after 16.
+
 ### A small code cache
 
 At the host's own sizes a fuzz program never fills the code buffer, so

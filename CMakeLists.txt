@@ -207,6 +207,10 @@ if(EMU_FUZZ)
                         -fno-sanitize-recover=undefined
                         -fno-omit-frame-pointer)
     add_link_options(-fsanitize=address,undefined)
+    # Blocks that read the image without a call are made after 4,096 reads
+    # that had one, and an input runs 20,000 instructions at most: without
+    # this no fuzzer had ever run one (docs/fuzzing.md).
+    add_compile_definitions(EMU_JIT_ROM_ARM_AT=16u)
 endif()
 
 # Run the interpreter loop from SRAM.

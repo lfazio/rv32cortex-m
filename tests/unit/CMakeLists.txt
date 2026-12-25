@@ -565,6 +565,14 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         set_tests_properties(guest-armv7m-isbpend-both PROPERTIES
             LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
     endif()
+    if(TARGET guest-armv7m-execprio)
+        add_test(NAME guest-armv7m-execprio-both
+                 COMMAND ${Python3_EXECUTABLE} "${_both}" $<TARGET_FILE:emu-host>
+                         "${CMAKE_BINARY_DIR}/guest/armv7m-execprio.bin"
+                         EXECPRIO-OK --frontend armv7m --max-insn 100000)
+        set_tests_properties(guest-armv7m-execprio-both PROPERTIES
+            LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
+    endif()
     if(TARGET guest-armv7m-faulthead)
         add_test(NAME guest-armv7m-faulthead-both
                  COMMAND ${Python3_EXECUTABLE} "${_both}" $<TARGET_FILE:emu-host>
@@ -728,6 +736,7 @@ foreach(_core armv8m armv81m)
                nvic:ARMV7M-NVIC-OK:5000000 t2exec:T2EXEC-OK:2000000
                hello:OKAAA:1000 isbpend:ISBPEND-OK:100000
                faulthead:FAULTHEAD-OK:100000
+               execprio:EXECPRIO-OK:100000
                stklim:STKLIM-OK:1000000
                coremark:Correct\ operation\ validated:400000000
                dhrystone:Dhrystones\ per\ Second:400000000

@@ -714,6 +714,11 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   RAM, so only a two-PE fuzz run with a stack in local RAM saw it. And
   a generation per core, handed to a framework that keeps one, flushes
   at every switch once two differ (19 flushes against 3): one counter.
+- **A permission's key has every input of the rule that grants it**: the
+  Cortex-M MPU stands aside at a negative priority, the context had mode and
+  privilege alone, and SVCall's handler ran what a HardFault's had been let
+  fetch (`ARMV7M_CTX_NOMPU`, `execprio.c`). Test it with the allowed caller
+  first: a refused pc is remembered, and then interpreted.
 - **Re-derive on the interpreter fallback, never per dispatch**, and
   remember a trap is not always an instruction the interpreter ran:
   `rv_hart_trap` refreshes the context.

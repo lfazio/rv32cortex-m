@@ -6892,3 +6892,29 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   measured, it fitted. And the macro first written round it, `EMU_ENABLE_JIT`, does not
   exist: undefined is 0, and the rule would have held everywhere without a
   word. Grep for a macro's definition before testing it.
+
+### 2026-12-25: a priority is part of what a block is for
+
+- **A fetch permission has as many inputs as the rule that gives it.** A
+  Cortex-M block's context had the mode and the privilege, because "which MPU
+  permissions a fetch is checked against" depends on them. It depends on the
+  priority too: with HFNMIENA clear the MPU says nothing in a HardFault's
+  handler, an NMI's, or under FAULTMASK. So a function called there was
+  translated, rightly, and then found by SVCall's handler, whose mode and
+  privilege are the same and which the MPU refuses it. Reading the predicate
+  the fetch goes through, term by term, against the key would have shown it
+  the day the key was written; what showed it was writing the Security
+  Extension's, where the priority has a state. On all three Cortex-M
+  frontends, since the first.
+- **The test failed at first for the wrong reason and then passed for one.**
+  With NMI left out of the new bit the guest still passed: SVCall had already
+  been refused the address, the JIT remembers a pc it cannot translate, and
+  the NMI ran it interpreted. The allowed caller goes first now, and the MPU
+  is written before each group, which forgets the refusals.
+- **A register write that changes the key ends the block.** A store turning the
+  MPU on inside the HardFault handler left the block, and those it jumped to,
+  under the context from before, and the next translation was filed under it
+  (`armv7m_scs_wrote`). And the store that stops a block is made again by the
+  interpreter, from an instruction read again -- which the store may just have
+  made unreadable: it is read first (`mpu_ctrl` at the guest's end, one
+  instruction late without).

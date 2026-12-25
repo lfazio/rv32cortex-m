@@ -717,6 +717,7 @@ armv7m_exc_t armv7m_mem_fetch16_checked(armv7m_cpu_t *c, uint32_t addr,
                                         uint16_t *out);
 
 #define ARMV7M_MPU_CTRL_ENABLE 1u
+#define ARMV7M_MPU_CTRL_HFNMIENA 2u
 
 /*
  * The default memory map's execute-never regions: the peripheral space,
@@ -812,6 +813,11 @@ static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
  *
  *   secure   ARMv8-M with the Security Extension: the state, which says
  *            whose registers these are and what memory may be touched
+ *   nompu    the MPU is on and does not apply, MPU_CTRL.HFNMIENA being
+ *            clear at a negative priority. A block made in a HardFault's
+ *            handler, where the default map let it be fetched, is not one
+ *            for SVCall's, which has the same mode and privilege and may
+ *            be refused that address (guest execprio)
  *
  * Deliberately *not* the flags, the exception number or the rest of
  * xPSR: a key that included them would give every block as many copies
@@ -841,6 +847,7 @@ static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
 #define ARMV81M_CTX_VPT 0x100u
 #define ARMV81M_CTX_FP 0x200u
 #define ARMV8M_CTX_SECURE 0x400u
+#define ARMV7M_CTX_NOMPU 0x800u
 
 #if ARMV8M_ANY
 #define ARMV8M_CTX_LIMIT_OF(c)                                                 \
@@ -864,14 +871,49 @@ uint32_t armv81m_jit_ctx(const armv7m_cpu_t *c); /* armv81m.c */
 #define ARMV8M_CTX_SECURE_OF(c) 0u
 #endif
 
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+bool armv8m_tz_neg_prio(const armv7m_cpu_t *c); /* armv8m_tz.c */
+#endif
+
+static inline bool armv7m_mpu_ignored(const armv7m_cpu_t *c)
+{
+    if ((c->mpu_ctrl &
+         (ARMV7M_MPU_CTRL_ENABLE | ARMV7M_MPU_CTRL_HFNMIENA)) !=
+        ARMV7M_MPU_CTRL_ENABLE) {
+        return false;
+    }
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return armv8m_tz_neg_prio(c);
+    }
+#endif
+    return c->faultmask != 0u ||
+           (c->active[0] &
+            ((1u << ARMV7M_EXC_NMI) | (1u << ARMV7M_EXC_HARDFAULT))) != 0u;
+}
+
 static inline uint64_t armv7m_jit_ctx(const armv7m_cpu_t *c)
 {
     return ((c->xpsr & ARMV7M_T) ? ARMV7M_CTX_T : 0u) |
            (armv7m_in_it(c->xpsr) ? ARMV7M_CTX_IT : 0u) |
            (armv7m_handler_mode(c) ? ARMV7M_CTX_HANDLER : 0u) |
            (armv7m_privileged(c) ? ARMV7M_CTX_PRIV : 0u) |
+           (armv7m_mpu_ignored(c) ? ARMV7M_CTX_NOMPU : 0u) |
            ARMV8M_CTX_LIMIT_OF(c) | ARMV8M_CTX_SECURE_OF(c) |
            ARMV81M_CTX_OF(c);
+}
+
+/*
+ * After a write of the System Control Space, which can turn the MPU on or
+ * off, or end a HardFault, under a running block: one whose context it is
+ * no longer stops there, as after a store into its own code.
+ */
+static inline void armv7m_scs_wrote(armv7m_cpu_t *c)
+{
+    if ((c->jit_ctx & ARMV7M_CTX_NOMPU) !=
+        (armv7m_mpu_ignored(c) ? ARMV7M_CTX_NOMPU : 0u)) {
+        c->smc_stop = true;
+    }
 }
 
 /*
