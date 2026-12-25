@@ -11,6 +11,7 @@ about.
 | ARMv7-M | **a Cortex-M7**: the same programs on the Nucleo-F746ZG and on the emulator | [frontend/armv7m.md](frontend/armv7m.md) |
 | PowerPC | binutils for every encoding; a Python model on unbounded integers; exact rational arithmetic for the FP unit. **No e200** | [frontend/ppc.md](frontend/ppc.md) |
 | 68000 | SingleStepTests: 317,500 instructions of a microcode model, with their periods and bus; binutils for every encoding; random C against the host's compiler. **No 68000** | [frontend/m68k.md](frontend/m68k.md) |
+| 68881, 68882 | exact integers and mpmath, in Python; the manual's dialogues, times and examples. **No 68881** | [frontend/m68881.md](frontend/m68881.md) |
 | Atari ST | the data sheets; EmuTOS and a program under it; two games. **No ST** | [frontend/atarist.md](frontend/atarist.md) |
 
 ```sh

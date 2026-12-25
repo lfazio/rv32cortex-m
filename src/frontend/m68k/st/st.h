@@ -33,6 +33,7 @@
 #include "emu/emu_machine.h"
 
 #include "m68k/m68k_cpu.h"
+#include "m68k/m68k_fpcir.h"
 #include "m68k/mc68901.h"
 
 /* 32.084988 MHz, a PAL machine's crystal, by four. */
@@ -346,6 +347,7 @@ typedef struct {
     bool ste;
     bool mono;
     bool blitter;
+    bool fpu; /* option: a 68881 at FFFA40, or a 68882 */
     bool borders; /* option: the picture has them */
 
     uint64_t at[ST_EV_COUNT];
@@ -366,6 +368,7 @@ typedef struct {
     st_blit_t blit;
     st_sound_t sound;
     st_pads_t pads;
+    m68k_fpcir_t fpcir;
 
     uint32_t bus_errors; /* I/O addresses nothing answers at */
 

@@ -62,8 +62,8 @@ if(EMU_GUEST_ARCH_ARMV7M)
     target_sources(emu-unit PRIVATE test_armv7m.c)
 endif()
 if(EMU_GUEST_ARCH_M68K)
-    target_sources(emu-unit PRIVATE test_m68k.c test_m68k_jit.c
-                                           test_mc68901.c)
+    target_sources(emu-unit PRIVATE test_m68k.c test_m68k_fpu.c
+                                           test_m68k_jit.c test_mc68901.c)
     if(M68K_ATARI_ST)
         target_sources(emu-unit PRIVATE test_atarist.c)
     endif()
@@ -992,6 +992,13 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                          $<TARGET_FILE:m68k-sst> ${_sst_jit})
         set_tests_properties(m68k-single-step PROPERTIES
             LABELS "fast;oracle" SKIP_RETURN_CODE 77)
+        # The 68881's arithmetic against exact integers; its functions
+        # against mpmath's, and the whole skipped without that.
+        add_test(NAME m68k-fpu
+                 COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/fpu.py"
+                         $<TARGET_FILE:m68k-fpu> --need-mpmath)
+        set_tests_properties(m68k-fpu PROPERTIES
+            LABELS "fast;oracle" SKIP_RETURN_CODE 77 PROCESSORS 4)
     endif()
     # The MPP viewer's routines on the Atari ST: skipped until
     # scripts/fetch-mpp.sh has fetched them.
@@ -1024,10 +1031,11 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
     # are read here. Skipped, and said to be, without the ROM, which
     # scripts/fetch-emutos.sh fetches.
     if(TARGET guest-atarist-autotest AND TARGET emu-host)
-        foreach(_m 256k:st 192k:st 256k:ste)
+        foreach(_m 256k:st 192k:st 256k:ste 256k:st,fpu)
             string(REPLACE ":" ";" _p "${_m}")
             list(GET _p 0 _rom)
-            list(GET _p 1 _model)
+            list(GET _p 1 _machine)
+            string(REPLACE "," "-" _model "${_machine}")
             string(REPLACE "k" "" _kb "${_rom}")
             add_test(NAME atari-st-emutos-${_rom}-${_model}
                      COMMAND ${Python3_EXECUTABLE}
@@ -1035,7 +1043,7 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                              $<TARGET_FILE:emu-host>
                              "${CMAKE_SOURCE_DIR}/build/emutos/emutos-${_rom}-1.4/etos${_kb}us.img"
                              "${CMAKE_BINARY_DIR}/guest/atarist-autotest.prg"
-                             --machine model=${_model})
+                             --machine model=${_machine})
             set_tests_properties(atari-st-emutos-${_rom}-${_model} PROPERTIES
                 LABELS fast SKIP_RETURN_CODE 77)
             if(EMU_JIT)
@@ -1045,7 +1053,7 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                                  $<TARGET_FILE:emu-host>
                                  "${CMAKE_SOURCE_DIR}/build/emutos/emutos-${_rom}-1.4/etos${_kb}us.img"
                                  "${CMAKE_BINARY_DIR}/guest/atarist-autotest.prg"
-                                 --machine model=${_model} --jit)
+                                 --machine model=${_machine} --jit)
                 set_tests_properties(atari-st-emutos-${_rom}-${_model}-jit PROPERTIES
                     LABELS fast SKIP_RETURN_CODE 77)
             endif()

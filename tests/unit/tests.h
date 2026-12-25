@@ -62,6 +62,7 @@ void test_armv7m(void);
 #endif
 #if EMU_GUEST_ARCH_M68K
 void test_m68k(void);
+void test_m68k_fpu(void);
 void test_m68k_jit(void);
 void test_mc68901(void);
 #if M68K_ATARI_ST

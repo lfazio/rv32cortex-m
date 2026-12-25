@@ -29,6 +29,7 @@ from disk import Disk, from_stx, to_msa, to_stx  # noqa: E402
 BEGIN, END = "ATARI-ST-AUTOTEST\n", "ATARI-ST-AUTOTEST-END\n"
 CHECKS = 16
 ON_STE = 4  # more, of its sound
+ON_FPU = 6  # and of a coprocessor, which the ROM has to have found
 
 
 def stream(x, n):
@@ -53,7 +54,9 @@ def main():
     pack, keep, unkeep = {
         "st": (bytes, bytes, bytes), "msa": (to_msa, bytes, bytes),
         "stx": (to_stx, to_stx, from_stx)}[kind]
-    checks = CHECKS + (ON_STE if "model=ste" in options else 0)
+    machine = ",".join(options).split(",")
+    checks = CHECKS + (ON_STE if "model=ste" in machine else 0) + \
+        (ON_FPU if any(o.startswith("fpu") for o in machine) else 0)
     if not Path(rom).exists():
         print(f"boot-emutos: no {rom}: scripts/fetch-emutos.sh gets it")
         sys.exit(77)

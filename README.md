@@ -769,6 +769,7 @@ VLE or Book E:
 | [docs/frontend/armv81m.md](docs/frontend/armv81m.md) | ARMv8.1-M: the Cortex-M55 with Helium, what an STM32N6's answered, its JIT |
 | [docs/frontend/armv81m-tz.md](docs/frontend/armv81m-tz.md) | the Cortex-M55 with TrustZone: what ARMv8.1-M adds to it, and where the M55 does otherwise than the M33 |
 | [docs/frontend/m68k.md](docs/frontend/m68k.md) | the 68000: scope, choices where the manuals are silent, what holds it |
+| [docs/frontend/m68881.md](docs/frontend/m68881.md) | the 68881 and 68882: the arithmetic, the interface registers, what the manual leaves open |
 | [docs/frontend/atarist.md](docs/frontend/atarist.md) | the Atari ST: running it, its keys and disks, what it has, the games played |
 | [docs/backend/thumb2.md](docs/backend/thumb2.md) | the ARMv7E-M emitter, and what it measures on the board |
 | [docs/backend/x86_64.md](docs/backend/x86_64.md) | the x86-64 emitter, which exists for coverage |

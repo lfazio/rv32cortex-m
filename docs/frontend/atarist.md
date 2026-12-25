@@ -47,7 +47,7 @@ build/play/emu-host --frontend atari-st --ram 1048576 \
 | `--floppy DIR` | every one of those in a directory, in the order of their names as a person counts ("Disk 2" before "Disk 10"); the first is in the drive. The list is printed as it starts |
 | `--floppy-b FILE` | drive B's |
 | `--floppy-ro` | no disk is written |
-| `--machine LIST` | `model=st` or `ste`, `monitor=colour` or `mono`, `blitter` for an ST with one (an STE always has it), `joystick`, `pad`, a controller in an STE's first port, and `borders`, a colour monitor's picture with what is round it, 416 pixels by 276 lines: for what draws there |
+| `--machine LIST` | `model=st` or `ste`, `monitor=colour` or `mono`, `blitter` for an ST with one (an STE always has it), `fpu`, or `fpu=68882`, [a coprocessor](m68881.md#on-an-atari-st) at `FFFA40`, `joystick`, `pad`, a controller in an STE's first port, and `borders`, a colour monitor's picture with what is round it, 416 pixels by 276 lines: for what draws there |
 | `--jit` | [the 68000's translator](m68k.md#the-translator): the same machine to the clock period, for half the host's work |
 | `--warp` | as fast as it goes, without the window's keys or its sound |
 | `--keys LIST`, `--fb-dump`, `--audio-dump FILE.wav` | for a run with nobody at it: what is typed and when, the last picture, the sound |

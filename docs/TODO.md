@@ -110,14 +110,14 @@ machines asked for: [Atari ST](https://fr.wikipedia.org/wiki/Atari_ST)
 first, which is in ([frontend/atarist.md](frontend/atarist.md)), then the
 Atari TT and Falcon and the Amiga 500, 1000, 1200, 2000, 3000 and 4000,
 with the [68881](https://fr.wikipedia.org/wiki/Motorola_68881) and the
-68882.
+68882, which are in as the Atari ST's option
+([frontend/m68881.md](frontend/m68881.md)).
 
-- [ ] **The 68881 and the 68882**, optional on the Atari 1040STE.
 - [ ] **The Atari ST on a board**: a display, a disk and the RAM. The
       processor runs on all four
       ([frontend/m68k.md](frontend/m68k.md#the-translator)).
-- [ ] **The 68020 to 68040**: their addressing modes and frames, and the
-      MMU. The TT, the Falcon and the Amiga 3000 want the 68030, the
+- [ ] **The 68020 to 68040**: their addressing modes and frames, the
+      coprocessor's instructions, and the MMU. The TT, the Falcon and the Amiga 3000 want the 68030, the
       Amiga 1200 the 68EC020, the Amiga 4000 the 68030 or the 68040.
 - [ ] **The Atari TT and the Atari Falcon**: the 68030 ones, with the TT's
       68882, the Falcon's DSP56001 and video, and TOS 3 and 4.

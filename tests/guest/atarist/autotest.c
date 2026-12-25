@@ -196,16 +196,100 @@ static void test_time(void)
 }
 
 /* The machine as the ROM found it, in the jar of cookies it leaves. */
-static int on_ste(void)
+static uint32_t cookie(uint32_t name)
 {
     const uint32_t *p = *(const uint32_t *const volatile *)0x5A0u;
 
     for (; p != 0 && p[0] != 0u; p += 2) {
-        if (p[0] == 0x5F4D4348u) { /* _MCH */
-            return p[1] >> 16 == 1u;
+        if (p[0] == name) {
+            return p[1];
         }
     }
-    return 0;
+    return 0u;
+}
+
+static int on_ste(void)
+{
+    return cookie(0x5F4D4348u) >> 16 == 1u; /* _MCH */
+}
+
+/* ------------------------------------------------------------------ */
+/* A 68881 as a peripheral                                             */
+/* ------------------------------------------------------------------ */
+
+#define FP16(r) (*(volatile uint16_t *)(0xFFFFFA40u + (r)))
+#define FP_OPERAND (*(volatile uint32_t *)0xFFFFFA50u)
+
+static uint32_t g_polls;
+
+/* A command, and the first answer that is not "wait". */
+static uint32_t fp_command(uint32_t cmd)
+{
+    uint32_t r;
+
+    FP16(0x0Au) = (uint16_t)cmd;
+    do {
+        r = FP16(0u);
+    } while (r == 0x8900u);
+    return r;
+}
+
+/* Until it is idle again. */
+static void fp_wait(void)
+{
+    g_polls = 0u;
+    while (FP16(0u) == 0x0900u) {
+        g_polls++;
+    }
+}
+
+static void fp_load(uint32_t cmd, const uint32_t *w, uint32_t n)
+{
+    (void)fp_command(cmd);
+    while (n-- != 0u) {
+        FP_OPERAND = *w++;
+    }
+    fp_wait();
+}
+
+/* FP0 as a double. */
+static int fp0_is(uint32_t hi, uint32_t lo)
+{
+    const uint32_t r = fp_command(0x7400u);
+    const uint32_t a = FP_OPERAND;
+    const uint32_t b = FP_OPERAND;
+
+    return (r & 0xDFFFu) == 0x9208u && a == hi && b == lo && FP16(0u) == 0x0802u;
+}
+
+static void test_fpu(void)
+{
+    static const uint32_t two[1] = {2u};
+    static const uint32_t point1[3] = {0x40010001u, 0u, 0u}; /* 1E-1 */
+    uint32_t w[3];
+    uint32_t v;
+
+    fp_load(0x4000u, two, 1u); /* FMOVE.L #2,FP0 */
+    (void)fp_command(0x0004u); /* FSQRT FP0 */
+    fp_wait();
+    check("fpu: a square root", fp0_is(0x3FF6A09Eu, 0x667F3BCDu), 0u);
+    fp_load(0x4000u, two, 1u);
+    (void)fp_command(0x000Eu); /* FSIN: 391 periods of 16 MHz, 24 us */
+    fp_wait();
+    v = g_polls;
+    check("fpu: a sine", fp0_is(0x3FED18F6u, 0xEAD1B446u), 0u);
+    check("fpu: and the time it takes", v >= 2u && v <= 12u, v);
+    fp_load(0x4C22u, point1, 3u); /* FADD.P #0.1,FP0 */
+    check("fpu: a decimal", fp0_is(0x3FF02615u, 0x0F0273BDu), 0u);
+    v = fp_command(0x6C04u); /* FMOVE.P FP0,<ea>{#4} */
+    for (uint32_t i = 0u; i < 3u; i++) {
+        w[i] = FP_OPERAND;
+    }
+    check("fpu: and back", v == 0xB20Cu && w[0] == 0x00000001u &&
+                               w[1] == 0x00900000u && w[2] == 0u, w[1]);
+    FP16(0x0Eu) = 0x12u; /* GT, of 1.009 */
+    v = FP16(0u);
+    check("fpu: a condition", v == 0x0801u, v);
 }
 
 #define SOUND(r) (*(volatile uint8_t *)(0xFFFF8900u + (r)))
@@ -311,6 +395,9 @@ int main(void)
     test_time();
     if (on_ste()) {
         test_sound();
+    }
+    if ((cookie(0x5F465055u) >> 16 & 1u) != 0u) { /* _FPU: one at FFFA40 */
+        test_fpu();
     }
     out_dec(g_fails);
     out(" failures\nATARI-ST-AUTOTEST-END\n");

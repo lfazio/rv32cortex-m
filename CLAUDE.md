@@ -154,6 +154,9 @@ tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7,
 tests/m68k-check/sst.py BUILD/m68k-sst --jit  # the 68000 against 317,500
                                 # cases of a microcode model, both backends;
                                 # scripts/fetch-m68000-tests.sh first
+tests/m68k-check/fpu.py BUILD/m68k-fpu  # the 68881 against exact integers
+                                # and mpmath, each case by the calls and
+                                # through its interface registers
 tests/m68k-check/mpp.py EMU --as M68K-AS --jit  # the Atari ST's picture by
                                 # the pixel, against routines timed on the
                                 # machines; scripts/fetch-mpp.sh first
@@ -381,6 +384,12 @@ Each has cost more than one session, and every one recurred.
 - **A test compiled only with another frontend's option has not run**: the
   decoder's agreement over the encodings, extended to TrustZone, sat in a file
   only ARMv7-M's build compiles: 201 differences the first time.
+- **A table folded into a rule is held to the whole table**: the 68881's
+  times, a register's plus one number a format, passed three spot checks and
+  were one period out in 152 of the manual's 190 entries (`test_periods`).
+  And dialogues written by hand let 168 of 538 mutants live: every case of
+  the arithmetic's check goes through the interface registers too now
+  (`m68k_fpu.c`, `talk`), which left 28, 27 of them times nobody gives.
 - **A guest's figure is about the commit that ran it**: ARMv7-M's
   mmiobench read 0 failures at 7223b08 and 96 from the next commit, which
   made stores' bus errors imprecise, until a sibling guest was run

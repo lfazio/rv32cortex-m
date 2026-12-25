@@ -7037,3 +7037,35 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
 - **libFuzzer's `-fork` crashed in its own merge** (`RunOneMergeJob`), which
   reads like a finding. As many processes as cores, each with its own seed, do
   the same work and fail on their own.
+
+### 2026-12-25: the 68881
+
+- **A table folded into a rule is held to the whole table.** The manual's
+  table 8-2 has 38 operations by six kinds of operand. Taken as a time from
+  register to register plus one number for the operand's format, it fits in
+  72 bytes, and the unit test had three of its entries: one from a register,
+  one packed, one of a store. All three were right, and of the five columns
+  from memory the packed one alone was: the four others want 27, 19, 25 and
+  23 periods for an operation of one operand and two more for one of two, and
+  the rule had the mean, 28, 20, 26 and 24, one period out in all 152
+  entries. A script read the table out of the manual's text and compared it;
+  the 38 rows are in the test now (`test_periods`).
+- **Dialogues written by hand test the dialogues their author thought of.**
+  The coprocessor is a peripheral on a 68000: a program writes a command
+  word, reads what is wanted, gives it. The unit test had a page of such
+  exchanges, each answer from the manual, and passed; of 538 mutants of the
+  file, 168 lived -- the third long word of an operand, FMOVEM of all eight,
+  a register read by the byte, an exception met by a store. The check of the
+  arithmetic had 590,000 cases that never came near the registers. Its tool
+  plays the 68000's program as well now, on a bus of 16 bits and of 32 in
+  turn, and complains where the two ways differ: one loop, and with the
+  widths and the violations added to the unit test 28 mutants were left, all
+  but one of them the times of encodings the manual gives none for. Nothing
+  was wrong in the code; nobody had known.
+- **A tool that did not start printed nothing, and the script said how long it
+  took.** `taskset: Permission denied`, three files in 0 s each: the summary
+  line was `tail -n 1` of the log, whatever it was. A run of 0 s has not run.
+- **An expected value was typed from the shape of a number again**: the double
+  of sin 2 + 0.1 in the Atari's test program, written before it was worked
+  out. Caught by reading it, before the program ran; it had been one of six,
+  and the other five were right.

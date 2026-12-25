@@ -7,6 +7,7 @@ no unit test and no guest notices.
                            [--every N] [--jobs J] [--log OUT]
                            [--test test_NAME] [--again LOG]
                            [--emu-args "ARG..."] [--only REGEX]
+                           [--tool TARGET "COMMAND..."]
 
 unit-mutant.sh asks about one line somebody chose; this asks about all of
 them. Each mutant is one change to one line of FILE -- an operator for its
@@ -29,6 +30,14 @@ tests that were written because of it; FILE has to be as it was then.
 --emu-args is what the guests need beside themselves (`--ram 0x82000`), and
 --only compares the output's lines that begin so: a suite whose own check
 reads its `t ` lines is not credited with a count that moved.
+
+--tool is for what neither reaches: BUILD's TARGET linked with the mutant,
+and COMMAND run with {} for its path, which has to exit as it does on the
+unbroken one, with 0:
+
+    scripts/mutate-file.py build/mut src/frontend/m68k/m68k_fpmath.c
+          --test test_m68k_fpu
+          --tool m68k-fpu "tests/m68k-check/fpu.py {} --count 300 --jobs 1"
 
 Prints each survivor with its line. A survivor is a hole in the tests or a
 line that does nothing (CLAUDE.md): read it before writing the test.
@@ -136,6 +145,7 @@ def main():
     ap.add_argument("--test", help="only this one of emu-unit's: test_NAME")
     ap.add_argument("--emu-args", default="")
     ap.add_argument("--only", metavar="REGEX")
+    ap.add_argument("--tool", nargs=2, metavar=("TARGET", "COMMAND"))
     ap.add_argument("--again", help="only what this log has")
     a = ap.parse_args()
     lo, hi = (int(x) for x in a.lines.split("-"))
@@ -152,6 +162,7 @@ def main():
     cc = flags_of(a.build, "emucore", a.file)
     unit = link_of(a.build, "tests/unit", "emu-unit")
     host = link_of(a.build, "src/platform/host", "emu-host")
+    tool = link_of(a.build, "", a.tool[0]) if a.tool else None
 
     def link(how, obj, out):
         d, args = how
@@ -194,6 +205,14 @@ def main():
                 return "link"
             if verdicts(d + "/host") != base:
                 return "guest"
+        if tool:
+            r = link(tool, obj, d + "/tool")
+            if r is None or r.returncode:
+                return "link"
+            r = run([w.replace("{}", d + "/tool")
+                     for w in shlex.split(a.tool[1])], limit=120)
+            if r is None or r.returncode:
+                return "tool"
         return None
 
     base = None

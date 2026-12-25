@@ -499,6 +499,15 @@ static bool fit_ram(st_t *s, uint32_t given)
 /* The I/O page                                                        */
 /* ------------------------------------------------------------------ */
 
+/* The coprocessor's registers in the MFP's page, and its clock: 16 MHz, as
+ * on Atari's card for the Mega ST and in the Mega STE. */
+#define FPU_AT 0x40u
+
+static uint64_t fpu_now(const st_t *s)
+{
+    return 2u * st_now(s);
+}
+
 static bool io_read_at(st_t *s, uint32_t off, uint32_t size, uint32_t *out)
 {
     const uint32_t reg = off & 0xFFu;
@@ -526,6 +535,10 @@ static bool io_read_at(st_t *s, uint32_t off, uint32_t size, uint32_t *out)
     case 0x12u:
         return st_pads_read(s, reg, size, out);
     case 0x7Au:
+        if (reg >= FPU_AT && reg < FPU_AT + 0x20u && s->fpu) {
+            *out = m68k_fpcir_read(&s->fpcir, reg - FPU_AT, size, fpu_now(s));
+            return true;
+        }
         if (reg >= 0x40u || (size == 1u && (reg & 1u) == 0u)) {
             return false; /* the MFP is not there on an even address */
         }
@@ -580,6 +593,10 @@ static bool io_write_at(st_t *s, uint32_t off, uint32_t size, uint32_t v)
     case 0x12u:
         return st_pads_write(s, reg, size, v);
     case 0x7Au:
+        if (reg >= FPU_AT && reg < FPU_AT + 0x20u && s->fpu) {
+            m68k_fpcir_write(&s->fpcir, reg - FPU_AT, size, v, fpu_now(s));
+            return true;
+        }
         if (reg >= 0x40u || (size == 1u && (reg & 1u) == 0u)) {
             return false;
         }
@@ -692,6 +709,7 @@ static void reset_devices(void *ctx)
     st_blit_reset(s);
     st_sound_reset(s);
     st_pads_reset(s);
+    m68k_fpcir_reset(&s->fpcir);
 }
 
 static void power_on(st_t *s)
@@ -703,6 +721,7 @@ static void power_on(st_t *s)
     s->leave = false;
     s->host_known = false;
     s->bus_errors = 0u;
+    s->fpcir.commands = 0u;
 
     mc68901_init(&s->mfp);
     s->mfp.clock = mfp_clock;
@@ -742,6 +761,13 @@ static const char *st_attach(const emu_machine_io_t *io)
     /* Every STE has one, and an ST could be given one: a Mega ST's socket. */
     g_st.blitter =
         g_st.ste || emu_machine_option(io->options, "blitter", v, sizeof(v));
+    g_st.fpu = emu_machine_option(io->options, "fpu", v, sizeof(v));
+    g_st.fpcir.fpu.model = M68K_FPU_68881;
+    if (g_st.fpu && strcmp(v, "68882") == 0) {
+        g_st.fpcir.fpu.model = M68K_FPU_68882;
+    } else if (g_st.fpu && v[0] != '\0' && strcmp(v, "68881") != 0) {
+        return "fpu is 68881 or 68882";
+    }
     if (emu_machine_option(io->options, "monitor", v, sizeof(v))) {
         if (strcmp(v, "mono") == 0) {
             g_st.mono = true;
@@ -982,6 +1008,10 @@ static void st_report(emu_print_fn out, void *ctx)
     if (s->blitter) {
         out(ctx, "\n  words blitted ");
         m68k_out_dec(out, ctx, s->blit.words);
+    }
+    if (s->fpu) {
+        out(ctx, "\n  coprocessor commands ");
+        m68k_out_dec(out, ctx, s->fpcir.commands);
     }
     if (s->ste) {
         out(ctx, "\n  frames of sound ");
