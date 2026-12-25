@@ -66,6 +66,8 @@ a7-cm-interp|armv7m-coremark.elf
 a7-cm-jit|--jit armv7m-coremark.elf
 a8-cm-interp|--frontend armv8m armv8m-coremark.elf
 a8-cm-jit|--frontend armv8m --jit armv8m-coremark.elf
+a8tz-cm-interp|--frontend armv8m-tz armv8m-coremark.elf
+a8tz-cm-jit|--frontend armv8m-tz --jit armv8m-coremark.elf
 a81-cm-interp|--frontend armv81m armv81m-coremark.elf
 a81-cm-jit|--frontend armv81m --jit armv81m-coremark.elf
 a81-vl-jit|--frontend armv81m --jit armv81m-vloops.elf

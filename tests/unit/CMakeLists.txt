@@ -727,17 +727,22 @@ endif()
 
 # The same guests as a Cortex-M33 runs them, built for one, and as a
 # Cortex-M55 does.
-foreach(_core armv8m armv81m)
+foreach(_core armv8m armv8m-tz armv81m)
     string(TOUPPER "${_core}" _on)
+    string(REPLACE "-" "_" _on "${_on}")
     if(NOT EMU_GUEST_ARCH_${_on})
         continue()
     endif()
+    # With the Security Extension, the Cortex-M33's own: they never leave
+    # the Secure state. And one that does, in two halves.
+    string(REPLACE "-tz" "" _image "${_core}")
     foreach(_g alu:ARMV7M-ALU-OK:200000 itblock:ARMV7M-IT-OK:200000
                nvic:ARMV7M-NVIC-OK:5000000 t2exec:T2EXEC-OK:2000000
                hello:OKAAA:1000 isbpend:ISBPEND-OK:100000
                faulthead:FAULTHEAD-OK:100000
                execprio:EXECPRIO-OK:100000
                stklim:STKLIM-OK:1000000
+               tzone:TZONE-OK:2000000
                coremark:Correct\ operation\ validated:400000000
                dhrystone:Dhrystones\ per\ Second:400000000
                crypto:failures\ 0x00000000:400000000)
@@ -745,10 +750,13 @@ foreach(_core armv8m armv81m)
         list(GET _p 0 _name)
         list(GET _p 1 _want)
         list(GET _p 2 _cap)
-        if(TARGET guest-${_core}-${_name})
+        if(_name STREQUAL "tzone" AND NOT _core STREQUAL "armv8m-tz")
+            continue()
+        endif()
+        if(TARGET guest-${_image}-${_name})
             add_test(NAME guest-${_core}-${_name}
                      COMMAND emu-host --frontend ${_core} --max-insn ${_cap}
-                             "${CMAKE_BINARY_DIR}/guest/${_core}-${_name}.bin")
+                             "${CMAKE_BINARY_DIR}/guest/${_image}-${_name}.bin")
             set_tests_properties(guest-${_core}-${_name} PROPERTIES
                 LABELS fast
                 PASS_REGULAR_EXPRESSION "${_want}")
@@ -759,14 +767,14 @@ foreach(_core armv8m armv81m)
                 add_test(NAME guest-${_core}-${_name}-jit
                          COMMAND emu-host --frontend ${_core} --jit
                                  --max-insn ${_cap}
-                                 "${CMAKE_BINARY_DIR}/guest/${_core}-${_name}.bin")
+                                 "${CMAKE_BINARY_DIR}/guest/${_image}-${_name}.bin")
                 set_tests_properties(guest-${_core}-${_name}-jit PROPERTIES
                     LABELS fast PASS_REGULAR_EXPRESSION "${_want}")
             elseif(EMU_JIT AND Python3_FOUND)
                 add_test(NAME guest-${_core}-${_name}-both
                          COMMAND ${Python3_EXECUTABLE} "${_both}"
                                  $<TARGET_FILE:emu-host>
-                                 "${CMAKE_BINARY_DIR}/guest/${_core}-${_name}.bin"
+                                 "${CMAKE_BINARY_DIR}/guest/${_image}-${_name}.bin"
                                  ${_want} --frontend ${_core} --max-insn ${_cap})
                 set_tests_properties(guest-${_core}-${_name}-both PROPERTIES
                     LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")

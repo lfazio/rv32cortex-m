@@ -115,12 +115,15 @@ endif()
 # armv81m-NAME for a Cortex-M55: the same source, by a compiler that then
 # uses what the core adds. V7_ONLY is for a guest that asks what only the
 # Cortex-M7 answers, V8_ONLY for one that asks what only ARMv8-M has (the
-# M55 with it), V81_ONLY for what only ARMv8.1-M does.
+# M55 with it), V81_ONLY for what only ARMv8.1-M does. The armv8m ones are
+# armv8m-tz's too: a program that never leaves the Secure state is an
+# ARMv8-M one.
 #
 # Of vloops.c, built for RV32 and for ARMv8.1-M. 4 is a test; a figure of
 # translated code wants enough to outlast the translator.
 set(VLOOPS_ROUNDS "4" CACHE STRING "vloops rounds of each loop")
-if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M)
+if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
+   EMU_GUEST_ARCH_ARMV8M_TZ OR EMU_GUEST_ARCH_ARMV81M)
     find_program(ARM_GCC arm-none-eabi-gcc)
     find_program(ARM_OBJCOPY arm-none-eabi-objcopy)
     if(ARM_GCC AND ARM_OBJCOPY)
@@ -148,7 +151,11 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M)
             endif()
             foreach(_arch armv7m armv8m armv81m)
                 string(TOUPPER "${_arch}" _on)
-                if(NOT EMU_GUEST_ARCH_${_on} OR
+                set(_built ${EMU_GUEST_ARCH_${_on}})
+                if(_arch STREQUAL "armv8m" AND EMU_GUEST_ARCH_ARMV8M_TZ)
+                    set(_built ON)
+                endif()
+                if(NOT _built OR
                    (A_V7_ONLY AND NOT _arch STREQUAL "armv7m") OR
                    (A_V8_ONLY AND _arch STREQUAL "armv7m") OR
                    (A_V81_ONLY AND NOT _arch STREQUAL "armv81m"))
@@ -202,6 +209,38 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M)
         # ARMv8-M's stack limits: every way sp moves down, one address
         # under no limit, one it meets and one it breaks.
         add_armv7m_guest(stklim V8_ONLY SOURCES start.S stklim.c stklim.S)
+        # A program in two halves, for the Security Extension: GCC's gates
+        # and what it does around them, two images linked apart -- the
+        # Non-secure one against the import library the Secure link leaves
+        # -- and put in one file (tz/tzone.h).
+        if(EMU_GUEST_ARCH_ARMV8M_TZ)
+            set(_tz "${_m7_dir}/armv8m-tzone")
+            set(_tzcc ${ARM_GCC} -mthumb -mcpu=cortex-m33 -mfloat-abi=softfp
+                      -O1 -g -ffreestanding -nostdlib -fno-builtin -fno-common
+                      -Wall -Wextra)
+            add_custom_command(
+                OUTPUT "${_tz}.bin"
+                COMMAND ${_tzcc} -mcmse -T "${_m7_src}/tz/s.ld"
+                        -Wl,--cmse-implib "-Wl,--out-implib=${_tz}-gates.o"
+                        "${_m7_src}/start.S" "${_m7_src}/tz/tzone_s.c" -lgcc
+                        -o "${_tz}-s.elf"
+                COMMAND ${_tzcc} -T "${_m7_src}/tz/ns.ld"
+                        "${_m7_src}/start.S" "${_m7_src}/tz/tzone_ns.c"
+                        "${_tz}-gates.o" -lgcc -o "${_tz}-ns.elf"
+                COMMAND ${ARM_OBJCOPY} -O binary "${_tz}-ns.elf" "${_tz}-ns.bin"
+                COMMAND ${ARM_OBJCOPY} -O binary --gap-fill 0xff
+                        --pad-to 0x08008000 "${_tz}-s.elf" "${_tz}-s.bin"
+                COMMAND ${CMAKE_COMMAND} "-DOUT=${_tz}.bin"
+                        "-DIN=${_tz}-s.bin;${_tz}-ns.bin"
+                        -P "${_m7_src}/tz/join.cmake"
+                DEPENDS "${_m7_src}/start.S" "${_m7_src}/tz/tzone_s.c"
+                        "${_m7_src}/tz/tzone_ns.c" "${_m7_src}/tz/tzone.h"
+                        "${_m7_src}/tz/s.ld" "${_m7_src}/tz/ns.ld"
+                        "${_m7_src}/tz/join.cmake"
+                COMMENT "Building guest armv8m-tzone.bin"
+                VERBATIM)
+            add_custom_target(guest-armv8m-tzone ALL DEPENDS "${_tz}.bin")
+        endif()
         # Plain C loops GCC vectorises for Helium, and the same without it,
         # which the first is held to: see RV32's vloops, further down.
         foreach(_v vloops vloops-s)

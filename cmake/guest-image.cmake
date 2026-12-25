@@ -129,6 +129,14 @@ function(emu_stage_guest_image out_bin)
         set(_src "${CMAKE_BINARY_DIR}/guest/armv8m-${ARMV8M_GUEST}.bin")
         set(_dep "${_src}" "guest-armv8m-${ARMV8M_GUEST}")
         set(_name "armv8m-${ARMV8M_GUEST}.bin")
+    elseif(EMU_GUEST_ARCH_ARMV8M_TZ)
+        # The same again, in the Secure state all along -- and tzone, which
+        # is a program in both.
+        set(ARMV8M_GUEST "tzone"
+            CACHE STRING "ARMv8-M guest to embed in the firmware (tzone, alu, coremark, dhrystone, crypto, ...: any guest-armv8m-NAME)")
+        set(_src "${CMAKE_BINARY_DIR}/guest/armv8m-${ARMV8M_GUEST}.bin")
+        set(_dep "${_src}" "guest-armv8m-${ARMV8M_GUEST}")
+        set(_name "armv8m-${ARMV8M_GUEST}.bin")
     elseif(EMU_GUEST_ARCH_ARMV81M)
         # And again -mcpu=cortex-m55, with the loops GCC makes for one.
         set(ARMV81M_GUEST "alu"

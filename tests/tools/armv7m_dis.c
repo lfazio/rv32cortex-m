@@ -41,7 +41,7 @@ int main(int argc, char **argv)
         argc--;
         argv++;
 #else
-        fprintf(stderr, "--v8: built without EMU_GUEST_ARCH_ARMV8M\n");
+        fprintf(stderr, "--v8: built without an ARMv8-M frontend\n");
         return 2;
 #endif
     }

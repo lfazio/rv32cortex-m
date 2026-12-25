@@ -135,13 +135,13 @@ static uint8_t g_ua_ram[UA_RAM_SIZE];
 static emu_bus_t g_ua_bus;
 static armv7m_cpu_t g_ua_cpu;
 /* Whose pair: ARMv7-M's, or the same functions asked for the table of
- * ARMv8-M or of ARMv8.1-M. */
-enum { UA_V7M, UA_V8M, UA_V81M };
+ * ARMv8-M, with its Security Extension or without, or of ARMv8.1-M. */
+enum { UA_V7M, UA_V8M, UA_V81M, UA_V8M_TZ };
 static unsigned g_ua_core;
 
 static void ua_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
 {
-#if EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV81M
+#if ARMV8M_ANY
     if (g_ua_core != UA_V7M) {
         armv8m_decode(w0, w1, d);
 #if EMU_GUEST_ARCH_ARMV81M
@@ -175,11 +175,14 @@ static uint32_t interp_outcome(uint16_t w0, uint16_t w1)
     armv7m_cpu_t *const c = &g_ua_cpu;
     uint32_t n = 0u;
 
-#if EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV81M
+#if ARMV8M_ANY
     c->v8 = g_ua_core != UA_V7M;
 #endif
 #if EMU_GUEST_ARCH_ARMV81M
     c->v81 = g_ua_core == UA_V81M;
+#endif
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    c->tz = g_ua_core == UA_V8M_TZ;
 #endif
     armv7m_reset_state(c);
     c->bus = &g_ua_bus;
@@ -271,7 +274,7 @@ static void undef_report(void)
 
 static void decode_agrees(unsigned core)
 {
-    static const char *const k_core[3] = {"7", "8", "8.1"};
+    static const char *const k_core[4] = {"7", "8", "8.1", "8 with TrustZone"};
     /*
      * Every 16-bit encoding, and for each of the 6144 first halfwords of
      * a 32-bit one a spread of second halfwords -- or all 65536 of them
@@ -365,6 +368,10 @@ static void test_decode_agrees_on_undefined(void)
 #endif
 #if EMU_GUEST_ARCH_ARMV81M
     decode_agrees(UA_V81M);
+#endif
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    decode_agrees(UA_V8M_TZ);
+    g_ua_cpu.tz = false; /* the tests after this one have a core without */
 #endif
     g_ua_core = UA_V7M;
 }
