@@ -651,16 +651,23 @@ if(EMU_JIT AND Python3_EXECUTABLE)
                 set(_suite tz)
                 set(_gate "")
             endif()
-            add_test(NAME armv8m-tz-board-${_ans}
-                     COMMAND ${Python3_EXECUTABLE} "${_m7}/run.py"
-                             --suite ${_suite} --board rp2350 ${_gate}
-                             --emu $<TARGET_FILE:emu-host>
-                             --answers "${_m7}/answers/m33-${_ans}.tar.xz"
-                             --out "${CMAKE_BINARY_DIR}/m33-tz-answers-${_ans}")
-            set_tests_properties(armv8m-tz-board-${_ans} PROPERTIES
-                LABELS "fast;oracle"
-                PASS_REGULAR_EXPRESSION "differ 0,.* board ran ${_count}"
-                FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
+            foreach(_be "" -jit)
+                set(_jit "")
+                if(_be)
+                    set(_jit --emu-args=--jit)
+                endif()
+                add_test(NAME armv8m-tz-board-${_ans}${_be}
+                         COMMAND ${Python3_EXECUTABLE} "${_m7}/run.py"
+                                 --suite ${_suite} --board rp2350 ${_gate}
+                                 --emu $<TARGET_FILE:emu-host>
+                                 --answers "${_m7}/answers/m33-${_ans}.tar.xz"
+                                 --out "${CMAKE_BINARY_DIR}/m33-tz-answers${_be}-${_ans}"
+                                 ${_jit})
+                set_tests_properties(armv8m-tz-board-${_ans}${_be} PROPERTIES
+                    LABELS "fast;oracle"
+                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran ${_count}"
+                    FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
+            endforeach()
         endforeach()
     endif()
     # And what a Cortex-M55 did (an STM32N6's, Non-secure): the system suite

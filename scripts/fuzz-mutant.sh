@@ -9,7 +9,8 @@
 # the fuzz target through scripts/fuzz.sh in build/fuzz-mutant
 # (FUZZ_BUILD overrides), fuzzes for SECS seconds from a fresh corpus --
 # so one mutant's finds cannot help the next -- and puts FILE back.
-# TARGET is any of fuzz.sh's: rv32, rv32-vec, armv7m, armv8m, armv81m, g4mh, g4mh-smp, ppc,
+# TARGET is any of fuzz.sh's: rv32, rv32-vec, armv7m, armv8m, armv8m-tz,
+# armv81m, g4mh, g4mh-smp, ppc,
 # m68k, and those with no -jit.
 # FUZZ_NO_DEVICE_SEEDS=1 leaves the hand-written device seeds out, to ask
 # whether fuzzing reaches the mutant without being shown the way, and

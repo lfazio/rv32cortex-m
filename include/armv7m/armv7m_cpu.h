@@ -810,6 +810,9 @@ static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
  *   limit    ARMv8-M: a stack limit is set, so an instruction writing sp
  *            may be refused, and the interpreter is asked about each
  *
+ *   secure   ARMv8-M with the Security Extension: the state, which says
+ *            whose registers these are and what memory may be touched
+ *
  * Deliberately *not* the flags, the exception number or the rest of
  * xPSR: a key that included them would give every block as many copies
  * as there are flag values.
@@ -837,6 +840,7 @@ static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
 #define ARMV81M_CTX_LTP (7u << ARMV81M_CTX_LTP_SHIFT)
 #define ARMV81M_CTX_VPT 0x100u
 #define ARMV81M_CTX_FP 0x200u
+#define ARMV8M_CTX_SECURE 0x400u
 
 #if ARMV8M_ANY
 #define ARMV8M_CTX_LIMIT_OF(c)                                                 \
@@ -853,13 +857,21 @@ uint32_t armv81m_jit_ctx(const armv7m_cpu_t *c); /* armv81m.c */
 #define ARMV81M_CTX_OF(c) 0u
 #endif
 
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+#define ARMV8M_CTX_SECURE_OF(c) \
+    ((armv7m_is_tz(c) && (c)->secure) ? ARMV8M_CTX_SECURE : 0u)
+#else
+#define ARMV8M_CTX_SECURE_OF(c) 0u
+#endif
+
 static inline uint64_t armv7m_jit_ctx(const armv7m_cpu_t *c)
 {
     return ((c->xpsr & ARMV7M_T) ? ARMV7M_CTX_T : 0u) |
            (armv7m_in_it(c->xpsr) ? ARMV7M_CTX_IT : 0u) |
            (armv7m_handler_mode(c) ? ARMV7M_CTX_HANDLER : 0u) |
            (armv7m_privileged(c) ? ARMV7M_CTX_PRIV : 0u) |
-           ARMV8M_CTX_LIMIT_OF(c) | ARMV81M_CTX_OF(c);
+           ARMV8M_CTX_LIMIT_OF(c) | ARMV8M_CTX_SECURE_OF(c) |
+           ARMV81M_CTX_OF(c);
 }
 
 /*

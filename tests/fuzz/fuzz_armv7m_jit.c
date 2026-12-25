@@ -52,6 +52,14 @@
  * whose interpreter is held to a Cortex-M33: with a limit under either
  * stack, too, a frame and a half below where it starts.
  *
+ * fuzz_armv8m_tz_jit.c is that with the Security Extension (FUZZ_ARMV8M_TZ):
+ * a machine in two halves (tz_build()). The program starts in the state the
+ * configuration says, and from its CFG_SPLITth 32 bytes on belongs to the
+ * other, the Secure side's 32 at the border a gate; RAM is Secure up to
+ * somewhere among what r0 to r7 point at; each state has its stacks and its
+ * vectors; and the Non-secure one can have been called, lr FNC_RETURN and
+ * the frame where BLXNS leaves it.
+ *
  * fuzz_armv81m_jit.c is it again for a Cortex-M55 (FUZZ_ARMV81M, whose
  * interpreter is held to an STM32N6's), with a loop's tail predication, a
  * VPT block and a small lr in the configuration. Random words are hardly
@@ -84,6 +92,12 @@
 #ifndef FUZZ_ARMV81M
 #define FUZZ_ARMV81M 0
 #endif
+#ifndef FUZZ_ARMV8M_TZ
+#define FUZZ_ARMV8M_TZ 0
+#endif
+#if FUZZ_ARMV8M_TZ
+#include "../../src/frontend/armv7m/armv8m_tz.h"
+#endif
 #if FUZZ_ARMV81M
 #include "../../src/frontend/armv7m/armv81m.h"
 #endif
@@ -98,12 +112,18 @@
 #define CODE_SIZE 0x1000u /* the program, then BKPTs */
 #define VEC_BASE 0x08010000u
 #define VEC_STUB 0x400u /* offset of the BKPT every vector names */
-#define VEC_SIZE 0x800u
+#define VEC_NS (FUZZ_ARMV8M_TZ ? 0x800u : 0u) /* the other state's, after it */
+#define VEC_SIZE (0x800u + VEC_NS)
 #define RAM_BASE 0x20000000u
 #define RAM_SIZE 0x4000u
 #define REG_BASE (RAM_BASE + 0x2000u) /* r0-r12 start pointing here */
 #define MSP_INIT (RAM_BASE + 0x1000u)
 #define PSP_INIT (RAM_BASE + 0x1800u)
+
+#define NS_RAM_BASE REG_BASE /* and CFG_EDGE: up to 1 KB from the end */
+#define NS_RAM_SIZE 0x1C00u
+#define MSP_NS_INIT (RAM_BASE + 0x3000u)
+#define PSP_NS_INIT (RAM_BASE + 0x3800u)
 
 #define BKPT 0xBE00u
 
@@ -139,6 +159,19 @@
 #define CFG_VPT (1u << 26)
 #define CFG_VPR(c) ((c) >> 27)
 
+/* FUZZ_ARMV8M_TZ: whose the program is, and what the two halves have. */
+#define CFG_NS (1u << 17) /* it starts in the Non-secure state */
+#define CFG_CALLED (1u << 18) /* and that from a BLXNS */
+#define CFG_SPLIT(c) ((((c) >> 19) & 15u) * 32u) /* 0: all of it one state's */
+#define CFG_EDGE(c) ((((c) >> 23) & 7u) * 32u)
+#define CFG_GATE (1u << 26) /* the Secure 32 bytes at the split are NSC */
+#define CFG_NSACR (1u << 27) /* no FPU for the Non-secure state */
+#define CFG_TS (1u << 28) /* FPCCR.TS: all of it is Secure */
+#define CFG_BFHFNMINS (1u << 29)
+#define CFG_PRIS (1u << 30)
+#define CFG_OTHER (1u << 31) /* the other state unprivileged, on its PSP,
+                                limits under its stacks, faults enabled */
+
 #define CCR_UNALIGN_TRP (1u << 3)
 #define CCR_DIV_0_TRP (1u << 4)
 #define SHCSR_FAULT_ENABLES 0x00070000u
@@ -148,6 +181,9 @@ typedef struct side {
     fz_side_t run;
     armv7m_cpu_t cpu;
     fz_dev_t scs_dev;
+#if FUZZ_ARMV8M_TZ
+    fz_dev_t scs_ns_dev;
+#endif
     uint32_t scs_gen; /* jit_gen before the write in progress */
     emu_bus_t bus;
     uint8_t ram[RAM_SIZE];
@@ -177,9 +213,10 @@ static void after_run(emu_cpu_t *cpu)
 }
 
 static const fz_target_t g_target = {
-    .name = FUZZ_ARMV81M  ? "fuzz-armv81m-jit"
-            : FUZZ_ARMV8M ? "fuzz-armv8m-jit"
-                          : "fuzz-armv7m-jit",
+    .name = FUZZ_ARMV81M     ? "fuzz-armv81m-jit"
+            : FUZZ_ARMV8M_TZ ? "fuzz-armv8m-tz-jit"
+            : FUZZ_ARMV8M    ? "fuzz-armv8m-jit"
+                             : "fuzz-armv7m-jit",
     .active = &armv7m_backend,
     .budget = 20000u,
     .slice = 1024u,
@@ -207,12 +244,14 @@ static void once(void)
         return;
     }
     done = true;
-    put32(&g_vec[0], MSP_INIT);
-    for (uint32_t i = 1; i < ARMV7M_NEXC; i++) {
-        put32(&g_vec[i * 4u], (VEC_BASE + VEC_STUB) | 1u);
-    }
-    for (uint32_t i = VEC_STUB; i < VEC_SIZE; i += 2u) {
-        put16(&g_vec[i], BKPT);
+    for (uint32_t at = 0u; at < VEC_SIZE; at += 0x800u) {
+        put32(&g_vec[at], (at != 0u) ? MSP_NS_INIT : MSP_INIT);
+        for (uint32_t i = 1; i < ARMV7M_NEXC; i++) {
+            put32(&g_vec[at + i * 4u], (VEC_BASE + at + VEC_STUB) | 1u);
+        }
+        for (uint32_t i = VEC_STUB; i < 0x800u; i += 2u) {
+            put16(&g_vec[at + i], BKPT);
+        }
     }
     fz_fill(g_ram_init, RAM_SIZE, 0x9E3779B9u);
     g_interp.run.cpu = (emu_cpu_t *)(void *)&g_interp.cpu;
@@ -221,8 +260,7 @@ static void once(void)
 }
 
 #define SYST_CSR 0x010u /* SysTick's control word, in the SCS */
-#define SCS_SIDE(d)                                                            \
-    ((side_t *)(void *)((char *)(d) - offsetof(side_t, scs_dev)))
+#define SCS_SIDE(d) ((side_t *)(void *)(d)->side) /* `run` is its first */
 
 /* SysTick's ENABLE never reaches the device; see the header. */
 static void scs_filter(fz_dev_t *d, uint32_t off, uint32_t size, uint32_t *val)
@@ -251,6 +289,89 @@ static unsigned scs_after_write(fz_dev_t *d, uint32_t off, uint32_t size)
     }
     return why;
 }
+
+#if FUZZ_ARMV8M_TZ
+static void sau(armv7m_cpu_t *c, uint32_t r, uint32_t base, uint32_t size,
+                bool nsc)
+{
+    if (size != 0u) {
+        c->sau_rbar[r] = base;
+        c->sau_rlar[r] = ((base + size - 1u) & ~0x1Fu) | (nsc ? 3u : 1u);
+    }
+}
+
+/*
+ * The core's other half: what build() set is the state's the program starts
+ * in, and this is the other state's, and whose memory is whose.
+ */
+static void tz_build(side_t *sd)
+{
+    armv7m_cpu_t *const c = &sd->cpu;
+    const bool ns = (g_cfg & CFG_NS) != 0u;
+    const bool other = (g_cfg & CFG_OTHER) != 0u;
+    const uint32_t split = CFG_SPLIT(g_cfg);
+    const uint32_t gate = (g_cfg & CFG_GATE) && split != 0u ? 32u : 0u;
+
+    c->secure = !ns;
+    c->sau_ctrl = 1u;
+    if (ns) { /* up to the split, and a gate after it */
+        sau(c, 0u, CODE_BASE, (split != 0u) ? split : CODE_SIZE, false);
+        sau(c, 1u, CODE_BASE + split, gate, true);
+    } else if (split != 0u) { /* after it, and a gate before it */
+        sau(c, 0u, CODE_BASE + split, CODE_SIZE - split, false);
+        sau(c, 1u, CODE_BASE + split - gate, gate, true);
+    }
+    sau(c, 2u, NS_RAM_BASE + CFG_EDGE(g_cfg), NS_RAM_SIZE - CFG_EDGE(g_cfg),
+        false);
+    sau(c, 3u, VEC_BASE + VEC_NS, 0x800u, false);
+    tz_windows_drop(c);
+
+    c->nsacr = (g_cfg & CFG_NSACR) ? 0u : 0xC00u;
+    c->tz_fpccr |= (g_cfg & CFG_TS) ? FPCCR_TS : 0u;
+    c->tz_aircr = ((g_cfg & CFG_BFHFNMINS) ? AIRCR_BFHFNMINS : 0u) |
+                  ((g_cfg & CFG_PRIS) ? AIRCR_PRIS : 0u);
+    c->itns[0] = 0xAAAAAAAAu;
+    c->tz_shcsr = (g_cfg & CFG_FAULTS) ? SHCSR_SECUREFAULTENA | (1u << 17) : 0u;
+    c->shcsr &= ~(1u << 17); /* BusFault's is not banked */
+
+    c->vtor = VEC_BASE + (ns ? VEC_NS : 0u);
+    c->o.vtor = VEC_BASE + (ns ? 0u : VEC_NS);
+    c->msp = ns ? MSP_NS_INIT : MSP_INIT;
+    c->psp = ns ? PSP_NS_INIT : PSP_INIT;
+    c->o.msp = ns ? MSP_INIT : MSP_NS_INIT;
+    c->o.psp = ns ? PSP_INIT : PSP_NS_INIT;
+    c->msplim = (g_cfg & CFG_MSPLIM) ? c->msp - LIMIT_BELOW : 0u;
+    c->psplim = (g_cfg & CFG_PSPLIM) ? c->psp - LIMIT_BELOW : 0u;
+    c->o.cpacr = CPACR_CP10_CP11;
+    if (other) {
+        c->o.control = ARMV7M_CONTROL_NPRIV | ARMV7M_CONTROL_SPSEL;
+        c->o.msplim = c->o.msp - LIMIT_BELOW;
+        c->o.psplim = c->o.psp - LIMIT_BELOW;
+        c->o.shcsr = SHCSR_FAULT_ENABLES & ~(1u << 17);
+    }
+    if (ns) {
+        c->r[ARMV7M_LR] = (VEC_BASE + VEC_NS + VEC_STUB) | 1u;
+        if ((g_cfg & (CFG_HANDLER | CFG_CALLED)) == CFG_HANDLER) {
+            c->active[0] &= ~(1u << ARMV7M_EXC_SVCALL);
+            c->active_ns |= 1u << ARMV7M_EXC_SVCALL;
+        }
+    }
+    if (ns && (g_cfg & CFG_CALLED)) {
+        uint32_t *const sp =
+            (other && !(g_cfg & CFG_HANDLER)) ? &c->o.psp : &c->o.msp;
+
+        *sp -= 8u;
+        put32(&sd->ram[*sp - RAM_BASE],
+              ((split != 0u) ? CODE_BASE + split : VEC_BASE + VEC_STUB) | 1u);
+        put32(&sd->ram[*sp - RAM_BASE + 4u],
+              (g_cfg & CFG_HANDLER) ? ARMV7M_EXC_SVCALL : 0u);
+        c->r[ARMV7M_LR] = ARMV8M_FNC_RETURN | 1u;
+        if (g_cfg & CFG_HANDLER) {
+            c->xpsr = (c->xpsr & ~ARMV7M_IPSR_MASK) | 1u;
+        }
+    }
+}
+#endif
 
 /* The same machine on each side, from the same state. */
 static void build(side_t *sd)
@@ -286,7 +407,12 @@ static void build(side_t *sd)
                                 CODE_SIZE)) ||
         !emu_bus_add_rom(&sd->bus, "vectors", VEC_BASE, g_vec, VEC_SIZE) ||
         !emu_bus_add_mmio(&sd->bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,
-                          &fz_dev_ops, &sd->scs_dev)) {
+                          &fz_dev_ops, &sd->scs_dev)
+#if FUZZ_ARMV8M_TZ
+        || !emu_bus_add_mmio(&sd->bus, "scs-ns", ARMV8M_SCS_NS_BASE,
+                             ARMV7M_SCS_SIZE, &fz_dev_ops, &sd->scs_ns_dev)
+#endif
+    ) {
         fprintf(stderr, "%s: could not build the bus\n", g_target.name);
         abort();
     }
@@ -300,6 +426,9 @@ static void build(side_t *sd)
 #if FUZZ_ARMV81M
     c->v81 = true;
 #endif
+#if FUZZ_ARMV8M_TZ
+    c->tz = true;
+#endif
     armv7m_reset_state(c);
     c->access_priv = true;
     c->state = EMU_STATE_RUNNING;
@@ -311,6 +440,11 @@ static void build(side_t *sd)
         .filter = scs_filter,
         .after_write = scs_after_write,
     };
+#if FUZZ_ARMV8M_TZ
+    sd->scs_ns_dev = sd->scs_dev;
+    sd->scs_dev.ops = &armv8m_tz_scs_ops;
+    sd->scs_ns_dev.ops = &armv8m_tz_scs_ns_ops;
+#endif
 
     for (uint32_t i = 0; i < 13u; i++) {
         c->r[i] = REG_BASE + i * 32u;
@@ -377,10 +511,13 @@ static void build(side_t *sd)
     c->msplim = (g_cfg & CFG_MSPLIM) ? MSP_INIT - LIMIT_BELOW : 0u;
     c->psplim = (g_cfg & CFG_PSPLIM) ? PSP_INIT - LIMIT_BELOW : 0u;
 #endif
+#if FUZZ_ARMV8M_TZ
+    tz_build(sd);
+#endif
     c->r[ARMV7M_SP] =
         (!armv7m_handler_mode(c) && (c->control & ARMV7M_CONTROL_SPSEL))
-            ? PSP_INIT
-            : MSP_INIT;
+            ? c->psp
+            : c->msp;
 }
 
 #define SAME(field)                                                            \
@@ -415,6 +552,67 @@ static void dump_program(void)
         off += n;
     }
 }
+
+#if FUZZ_ARMV8M_TZ
+static void tz_compare(void)
+{
+    SAME(secure);
+    SAME(o.msp);
+    SAME(o.psp);
+    SAME(o.control);
+    SAME(o.primask);
+    SAME(o.faultmask);
+    SAME(o.basepri);
+    SAME(o.msplim);
+    SAME(o.psplim);
+    SAME(o.vtor);
+    SAME(o.prigroup);
+    SAME(o.scr);
+    SAME(o.ccr);
+    SAME(o.shcsr);
+    SAME(o.cfsr);
+    SAME(o.mmfar);
+    SAME(o.cpacr);
+    SAME(o.fpccr);
+    SAME(o.fpcar);
+    SAME(o.fpdscr);
+    SAME(o.systick_ctrl);
+    SAME(o.systick_reload);
+    SAME(o.systick_value);
+    SAME(o.systick_countflag);
+    SAME(o.mpu_ctrl);
+    SAME(o.mpu_rnr);
+    for (unsigned i = 0; i < ARMV7M_MPU_REGIONS; i++) {
+        SAME_AT(o.mpu_rbar, i);
+        SAME_AT(o.mpu_rasr, i);
+    }
+    SAME_AT(o.mpu_mair, 0);
+    SAME_AT(o.mpu_mair, 1);
+    SAME(pending_ns);
+    SAME(active_ns);
+    for (unsigned i = 0; i < 16u; i++) {
+        SAME_AT(prio_ns, i);
+    }
+    for (unsigned i = 0; i < ARMV7M_NIRQ / 32u; i++) {
+        SAME_AT(itns, i);
+    }
+    SAME(tz_aircr);
+    SAME(tz_scr);
+    SAME(tz_ccr);
+    SAME(tz_shcsr);
+    SAME(tz_bfsr);
+    SAME(tz_fpccr);
+    SAME(nsacr);
+    SAME(sfsr);
+    SAME(sfar);
+    SAME(sau_ctrl);
+    SAME(sau_rnr);
+    for (unsigned i = 0; i < ARMV8M_TZ_SAU_REGIONS; i++) {
+        SAME_AT(sau_rbar, i);
+        SAME_AT(sau_rlar, i);
+    }
+}
+#endif
 
 static void compare(void)
 {
@@ -478,6 +676,9 @@ static void compare(void)
 #endif
     SAME(fpccr);
     SAME(fpcar);
+#if FUZZ_ARMV8M_TZ
+    tz_compare();
+#endif
     /*
      * The core's own count, which SysTick counts down: architectural
      * once SysTick is on, so the two backends must agree on it even

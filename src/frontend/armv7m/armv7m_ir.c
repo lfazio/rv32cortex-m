@@ -70,6 +70,14 @@
  * limit is set leaves every instruction that writes sp to the
  * interpreter, and one built while none is does not ask. That is a bit of
  * the context: only MSR writes a limit, and MSR is declined.
+ *
+ * With the Security Extension the state is another bit of it, and what
+ * changes it -- SG, BXNS, BLXNS, an exception -- is the interpreter's. Three
+ * things here ask whose memory is whose, and the SAU's registers move
+ * jit_gen: the fetch (tz_fetch_probe, which says no at a gate), the windows
+ * a Non-secure block may read and write without a call (a7_window), and a
+ * literal. The fourth way across is a return to FNC_RETURN, which any BX or
+ * POP may be: see guard_fnc_return.
  */
 
 #include "armv7m/armv7m_ir.h"
@@ -80,6 +88,9 @@
 #include "armv7m/armv7m_memmap.h"
 
 #include "armv7m_irb.h"
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+#include "armv8m_tz.h"
+#endif
 #if EMU_GUEST_ARCH_ARMV81M
 #include "armv81m.h"
 #endif
@@ -117,8 +128,10 @@
 #define NZCV_C 0x20000000u
 #define NZCV_V 0x10000000u
 
-/* A frontend-private bit in a LOAD or STORE's spec: MemA, not MemU. */
+/* Frontend-private bits in a LOAD or STORE's spec: MemA, not MemU; and no
+ * access at all but this instruction, stepped (guard_fnc_return). */
 #define A7_MEM_ALIGNED (1u << 4)
+#define A7_MEM_STEP (1u << 5)
 
 typedef armv7m_exc_t X;
 
@@ -167,6 +180,9 @@ static uint32_t ir_fault(armv7m_cpu_t *c, X x)
     return 1u;
 }
 
+static EMU_NOINLINE uint32_t finish_imprecise(armv7m_cpu_t *c,
+                                              const uint32_t *enc);
+
 static uint32_t a7_ir_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
                            uint32_t *out)
 {
@@ -175,6 +191,11 @@ static uint32_t a7_ir_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
     uint32_t v = 0u;
     X x;
 
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (EMU_UNLIKELY((spec & A7_MEM_STEP) != 0u)) {
+        return finish_imprecise(c, NULL);
+    }
+#endif
     if ((spec & A7_MEM_ALIGNED) != 0u && (addr & (size - 1u)) != 0u) {
         x = ARMV7M_X_UNALIGNED;
     } else {
@@ -241,8 +262,7 @@ static bool fetch_insn(armv7m_cpu_t *c, uint32_t pc, uint32_t *enc)
     return true;
 }
 
-static EMU_NOINLINE uint32_t finish_imprecise(armv7m_cpu_t *c,
-                                              const uint32_t *enc)
+static uint32_t finish_imprecise(armv7m_cpu_t *c, const uint32_t *enc)
 {
     const uint32_t pc = c->r[R_PC];
     uint32_t insn = 0u;
@@ -506,6 +526,44 @@ const emu_ir_target_t armv7m_ir_target = {
  * writable memory, a store has to go the long way round so that
  * armv7m_wrote can see it.
  */
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+/*
+ * What of a window the state may touch: all of it to the Secure one; to the
+ * other the part around `at` that is Non-secure, or none.
+ */
+static bool a7_window(const armv7m_cpu_t *c, uint32_t at, uint32_t *base,
+                      uint32_t *size, void **host)
+{
+    const uint32_t end = *base + (*size - 1u);
+    uint32_t lo;
+    uint32_t hi;
+
+    if (!armv7m_is_tz(c)) {
+        return true;
+    }
+    if (!tz_data_span(c, at, &lo, &hi)) {
+        return false;
+    }
+    if (lo > *base) {
+        *host = (uint8_t *)*host + (lo - *base);
+        *base = lo;
+    }
+    *size = ((hi < end) ? hi : end) - *base + 1u;
+    return true;
+}
+
+/* All of it or nothing, for a window that is not the stack's. */
+static bool a7_window_whole(const armv7m_cpu_t *c, uint32_t base, uint32_t size)
+{
+    uint32_t lo;
+    uint32_t hi;
+
+    return !armv7m_is_tz(c) ||
+           (size != 0u && tz_data_span(c, base, &lo, &hi) && lo <= base &&
+            hi >= base + (size - 1u));
+}
+#endif
+
 static bool a7_fast_mem(armv7m_cpu_t *c, emu_ir_fastmem_t *out)
 {
     emu_region_t *r;
@@ -524,7 +582,11 @@ static bool a7_fast_mem(armv7m_cpu_t *c, emu_ir_fastmem_t *out)
     out->size = r->size;
     out->host = r->host;
     out->store_guard_offset = (uint32_t)offsetof(armv7m_cpu_t, smc_watch);
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    return a7_window(c, c->r[13] - 4u, &out->base, &out->size, &out->host);
+#else
     return true;
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -851,6 +913,32 @@ static void exit_cond(T *t, uint32_t cond, uint32_t target)
  * fault the *next* fetch has to take, and what makes that happen is the
  * dispatcher finding no block for a context with T clear.
  */
+/*
+ * Before a BX, or a load of the pc, does anything: is `v` FNC_RETURN? Then
+ * the instruction is a return to the Secure state, which reads that state's
+ * stack, may be refused, and refused has not happened -- no register
+ * popped. So it is asked first, and the interpreter runs all of it. A load
+ * whose predicate is the answer, because a load is what may leave a block
+ * halfway; its helper is told that it is not one.
+ */
+static void guard_fnc_return(T *t, uint16_t v)
+{
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    B *const b = t->b;
+
+    if (armv7m_is_tz(t->c)) {
+        (void)emu_ir_mem_if(b, EMU_IR_LOAD,
+                            (uint8_t)(EMU_IR_MEM_AUX(4u, 0u) | A7_MEM_STEP), v,
+                            NOT, 0u,
+                            CC(b, EMU_IR_C_EQ, ANDK(b, v, 0xFFFFFFFEu),
+                               K(b, ARMV8M_FNC_RETURN)));
+    }
+#else
+    (void)t;
+    (void)v;
+#endif
+}
+
 static void exit_interwork(T *t, uint16_t v)
 {
     B *const b = t->b;
@@ -1407,6 +1495,11 @@ static bool literal_const(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
         addr + size > r->base + r->size || (addr & (size - 1u)) != 0u) {
         return false;
     }
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (!a7_window_whole(c, addr, size)) {
+        return false; /* the Secure state's, and a fault each time */
+    }
+#endif
     return emu_bus_read(c->bus, addr, size, out) == EMU_FAULT_NONE;
 }
 
@@ -1456,6 +1549,7 @@ static bool lower_ldst(T *t, const I *d)
                                       : v;
             }
             if (d->rd == R_PC) {
+                guard_fnc_return(t, K(b, v));
                 exit_interwork(t, K(b, v));
             } else {
                 wreg(t, d->rd, K(b, v));
@@ -1496,6 +1590,9 @@ static bool lower_ldst(T *t, const I *d)
             emu_ir_mem_if(b, EMU_IR_LOAD, spec, addr, NOT, disp, p);
 
         it_access_done(t);
+        if (d->rd == R_PC) {
+            guard_fnc_return(t, v);
+        }
         if (wb != NOT) {
             wreg(t, d->rn, wb);
         }
@@ -1681,6 +1778,9 @@ static bool lower_multi(T *t, const I *d)
         k++;
     }
     it_access_done(t);
+    if (load && (list & (1u << 15)) != 0u) {
+        guard_fnc_return(t, vals[15]);
+    }
     if (d->wback) {
         wreg_aligned(t, d->rn, ADDK(b, base, final)); /* 4 x registers */
     }
@@ -1776,6 +1876,8 @@ static bool lower_branch(T *t, const I *d)
         v = rreg(t, d->rm);
         if (d->op == ARMV7M_OP_BLX) {
             emu_ir_put(b, 14u, K(b, (t->pc + t->len) | 1u));
+        } else {
+            guard_fnc_return(t, v);
         }
         exit_interwork(t, v);
         return true;
@@ -1897,7 +1999,7 @@ static bool lower_native(T *t, const I *d)
         return lower_ordered(t, d);
 
     case ARMV7M_OP_SG: /* outside a Secure gate, a NOP */
-        return true;
+        return !armv7m_is_tz(t->c);
 #endif
 
     case ARMV7M_OP_B:
@@ -2234,6 +2336,10 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
                  emu_ir_rom_window(c->bus, ARMV7M_GUEST_FLASH_BASE, &b->rom);
     b->has_pt = b->has_fast && c->pt_armed &&
                 emu_ir_pt_window(c->bus, &b->pt);
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    b->has_rom = b->has_rom && a7_window_whole(c, b->rom.base, b->rom.size);
+    b->has_pt = b->has_pt && a7_window_whole(c, b->pt.base, b->pt.size);
+#endif
 
     /*
      * No block for a core that is not in Thumb state, or is part way
@@ -2443,16 +2549,31 @@ static bool a7_take_irq(emu_cpu_t *cpu)
  * so a deadline moved mid-block is read again; and the horizon is held
  * to the interpreter's count to the tick (test_systick_horizon).
  */
+static uint32_t systick_fires(uint32_t ctrl, uint32_t value, uint32_t reload)
+{
+    if ((ctrl & 1u) == 0u) {
+        return UINT32_MAX;
+    }
+    const uint32_t v = value & ARMV7M_SYSTICK_COUNT;
+
+    return (v != 0u) ? v : reload + 1u;
+}
+
 static uint32_t a7_count_horizon(emu_cpu_t *cpu)
 {
     const armv7m_cpu_t *const c = (const armv7m_cpu_t *)cpu;
+    const uint32_t n =
+        systick_fires(c->systick_ctrl, c->systick_value, c->systick_reload);
 
-    if ((c->systick_ctrl & 1u) == 0u) {
-        return UINT32_MAX;
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) { /* and the other state's, which counts as well */
+        const uint32_t o = systick_fires(c->o.systick_ctrl, c->o.systick_value,
+                                         c->o.systick_reload);
+
+        return (o < n) ? o : n;
     }
-    const uint32_t v = c->systick_value & ARMV7M_SYSTICK_COUNT;
-
-    return (v != 0u) ? v : c->systick_reload + 1u;
+#endif
+    return n;
 }
 
 static void a7_count(emu_cpu_t *cpu, uint32_t n)
@@ -2460,6 +2581,17 @@ static void a7_count(emu_cpu_t *cpu, uint32_t n)
     armv7m_cpu_t *const c = (armv7m_cpu_t *)cpu;
 
     c->retired += n;
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c) && (c->o.systick_ctrl & 1u) != 0u) {
+        if ((c->o.systick_value & ARMV7M_SYSTICK_COUNT) <= n) {
+            for (uint32_t i = 0u; i < n; i++) {
+                tz_systick_tick(c, 1u);
+            }
+            return;
+        }
+        c->o.systick_value -= n;
+    }
+#endif
     if ((c->systick_ctrl & 1u) == 0u) {
         return;
     }

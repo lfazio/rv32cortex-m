@@ -6,6 +6,7 @@ no unit test and no guest notices.
     scripts/mutate-file.py BUILD FILE [--lines A-B] [--guest IMAGE.elf]...
                            [--every N] [--jobs J] [--log OUT]
                            [--test test_NAME] [--again LOG]
+                           [--emu-args "ARG..."] [--only REGEX]
 
 unit-mutant.sh asks about one line somebody chose; this asks about all of
 them. Each mutant is one change to one line of FILE -- an operator for its
@@ -24,6 +25,10 @@ frontend, or each link costs seconds:
 
 --again tries only what an earlier run's --log says survived, for after the
 tests that were written because of it; FILE has to be as it was then.
+
+--emu-args is what the guests need beside themselves (`--ram 0x82000`), and
+--only compares the output's lines that begin so: a suite whose own check
+reads its `t ` lines is not credited with a count that moved.
 
 Prints each survivor with its line. A survivor is a hole in the tests or a
 line that does nothing (CLAUDE.md): read it before writing the test.
@@ -129,6 +134,8 @@ def main():
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 4))
     ap.add_argument("--log")
     ap.add_argument("--test", help="only this one of emu-unit's: test_NAME")
+    ap.add_argument("--emu-args", default="")
+    ap.add_argument("--only", metavar="REGEX")
     ap.add_argument("--again", help="only what this log has")
     a = ap.parse_args()
     lo, hi = (int(x) for x in a.lines.split("-"))
@@ -156,8 +163,15 @@ def main():
     def verdicts(binary):
         out = []
         for g in a.guest:
-            r = run([binary, "--max-insn", "50000000", g])
-            out.append(None if r is None else (r.returncode, r.stdout))
+            r = run([binary, "--max-insn", "50000000"] + a.emu_args.split() +
+                    [g])
+            text = "" if r is None else r.stdout
+            if a.only:
+                text = [s for s in text.split("\n") if re.match(a.only, s)]
+                if r is not None and base is None and not text:
+                    sys.exit("mutate-file: no line of %s is a %s" %
+                             (g, a.only))
+            out.append(None if r is None else (r.returncode, text))
         return out
 
     def try_one(text, d):
