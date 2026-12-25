@@ -246,9 +246,25 @@ static uint32_t ssi_word(const dsp56001_t *d, uint32_t v)
     return v & k_kept[(d->cra >> 13) & 3u];
 }
 
+/* A frame is one word, or in network mode as many as DC4-DC0 say and one.
+ * What is on the line between those and the next frame's sync is not this
+ * port's. */
+static bool in_frame(const dsp56001_t *d, uint8_t *slot, bool first)
+{
+    if (first) {
+        *slot = 0u;
+        return true;
+    }
+    if ((d->crb & CRB_MOD) == 0u || *slot >= ((d->cra >> 8) & 31u)) {
+        return false;
+    }
+    (*slot)++;
+    return true;
+}
+
 void dsp56001_ssi_receive(dsp56001_t *d, uint32_t word, bool first)
 {
-    if ((d->pcc & PCC_SRD) == 0u || (!first && (d->crb & CRB_MOD) == 0u)) {
+    if ((d->pcc & PCC_SRD) == 0u || !in_frame(d, &d->rx_slot, first)) {
         return;
     }
     if (first) {
@@ -271,7 +287,7 @@ bool dsp56001_ssi_send(dsp56001_t *d, uint32_t *word, bool first)
 {
     bool sent = false;
 
-    if ((d->pcc & PCC_SSI) == 0u || (!first && (d->crb & CRB_MOD) == 0u)) {
+    if ((d->pcc & PCC_SSI) == 0u || !in_frame(d, &d->tx_slot, first)) {
         return false;
     }
     d->ssisr = (uint8_t)((d->ssisr & ~ST_TFS) | (first ? ST_TFS : 0u));

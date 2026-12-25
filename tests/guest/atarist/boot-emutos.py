@@ -19,6 +19,7 @@ difference, and the runner says that nothing is kept.
 
 --tt is an Atari TT, and --falcon a Falcon, with a hard disk that has the
 same file on it, and what the program left on that one is looked at too.
+PROGRAM is autotest.c's, or for a Falcon falcon.c's, which leaves nothing.
 """
 
 import os
@@ -31,7 +32,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from disk import Disk, HardDisk, from_stx, to_msa, to_stx  # noqa: E402
 
 BEGIN, END = "ATARI-ST-AUTOTEST\n", "ATARI-ST-AUTOTEST-END\n"
+FALCON_BEGIN, FALCON_END = "FALCON-TEST\n", "FALCON-TEST-END\n"
 CHECKS = 16
+FALCON_CHECKS = 16
 ON_STE = 4  # more, of its sound
 ON_FALCON = 3  # which has all but a volume control
 ON_FPU = 6  # and of a coprocessor, which the ROM has to have found
@@ -70,6 +73,10 @@ def main():
                         ON_STE if big or "model=ste" in machine else 0) + \
         (ON_DISK if big else 0) + \
         (ON_FPU if any(o.startswith("fpu") for o in machine) else 0)
+    begin, end = BEGIN, END
+    its_own = Path(program).stem.endswith("falcon")
+    if its_own:
+        begin, end, checks = FALCON_BEGIN, FALCON_END, FALCON_CHECKS
     if not Path(rom).exists():
         print(f"boot-emutos: no {rom}: scripts/fetch-emutos.sh gets it")
         sys.exit(77)
@@ -114,10 +121,10 @@ def main():
     if run.returncode != 0:
         bad.append(f"the runner exited with {run.returncode}")
         print(run.stderr.decode("latin-1"))
-    if BEGIN not in text or END not in text:
+    if begin not in text or end not in text:
         bad.append("the program did not run to its end")
     else:
-        lines = text[text.index(BEGIN):text.index(END)].splitlines()
+        lines = text[text.index(begin):text.index(end)].splitlines()
         ok = sum(line.startswith("  ok ") for line in lines)
         if ok != checks or any("FAIL" in line for line in lines):
             bad.append(f"{ok} checks passed of {checks}")
@@ -129,18 +136,21 @@ def main():
         bad.append("the run was stopped by its cap")
 
     try:
-        if how == "nowhere":
+        if its_own:
+            pass
+        elif how == "nowhere":
             if after or "cannot keep what is written in" not in report:
                 bad.append("that nothing is kept was not said")
         elif Disk(after).read("OUT.BIN") != stream(88172645, 37768):
             bad.append("OUT.BIN on the disk is not what the program wrote")
-        if big and hard.read("OUT.BIN") != stream(88172645, 37768):
+        if big and not its_own and hard.read("OUT.BIN") != stream(88172645, 37768):
             bad.append("OUT.BIN on the hard disk is not what the program wrote")
     except (IndexError, KeyError, ValueError) as e:
         bad.append(f"the disk afterwards: {e!r}")
     if bad:
         sys.exit("boot-emutos: " + "; ".join(bad))
-    print(f"boot-emutos: {checks} checks, and the file on the .{kind} disk")
+    print(f"boot-emutos: {checks} checks" +
+          ("" if its_own else f", and the file on the .{kind} disk"))
 
 
 if __name__ == "__main__":

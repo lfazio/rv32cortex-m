@@ -126,11 +126,14 @@ typedef struct {
     uint32_t have;
 } falcon_channel_t;
 
-/* A source of the matrix, and the clock its words go by. */
+/* A clock of the matrix's, and the words that are on their way by it: one of
+ * each source's at most. */
 typedef struct {
-    uint64_t next; /* word, in periods of 32 MHz, or ST_NEVER */
+    uint64_t next; /* slot, in periods of 32 MHz, or ST_NEVER */
     uint32_t rest;
-    uint8_t slot; /* of the eight in a frame */
+    uint8_t slot; /* which it is, of the eight in a frame */
+    uint8_t full; /* the sources that have a word, a bit each */
+    uint16_t word[4];
 } falcon_lane_t;
 
 typedef struct {
@@ -152,7 +155,8 @@ typedef struct {
     falcon_lane_t lane[4];
 
     uint16_t frame[8]; /* the playing channel's, for this turn */
-    uint16_t pair; /* its last word, of two samples in mono */
+    bool record_on; /* the recording one has seen a frame begin */
+    uint16_t pair; /* the playing one's last word, of two samples in mono */
     bool second; /* ... of which one has gone */
     int16_t half[2]; /* a stereo pair on its way to the DAC */
     int16_t out[2]; /* what the DAC puts out */

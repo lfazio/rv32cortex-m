@@ -33,6 +33,9 @@
 
 enum { PLAYING, DSP, CONNECTOR, ADC, SOURCES };
 
+/* What makes words go: two crystals, and the DSP's asking, both ways. */
+enum { BY_25M, BY_32M, PLAY_ASKED, RECORD_ASKED, LANES, NO_CLOCK = LANES };
+
 /* 8900: what a channel does, four bits above for the recording one's; and
  * which of the two each interrupt is about. */
 #define ON 0x01u
@@ -41,6 +44,9 @@ enum { PLAYING, DSP, CONNECTOR, ADC, SOURCES };
 /* 8920 */
 #define MONO 0x80u
 #define SIXTEEN 0x40u
+/* 8930, 8932: the DMA's half of each */
+#define BY_CLOCK 0x01u
+#define DSP_ON 0x80u
 /* 8936 */
 #define ADD_ADC 0x01u
 #define ADD_MATRIX 0x02u
@@ -49,11 +55,10 @@ enum { PLAYING, DSP, CONNECTOR, ADC, SOURCES };
 #define YM_RIGHT 0x100u
 
 /* The DSP's port C and its serial interface, as this end sees them. */
-#define SC1 0x010u
-#define SRD 0x080u
-#define STD 0x100u
+#define PCC_SC1 0x010u
+#define PCC_SRD 0x080u
+#define PCC_SSI 0x1F8u
 #define CRB_RE 0x2000u
-#define CRB_TE 0x1000u
 #define SSI_EMPTY 0x40u /* what is to be sent was not written */
 #define SSI_FULL 0x80u /* what was received was not read */
 
@@ -143,9 +148,6 @@ static void store(falcon_t *f, uint16_t v)
     falcon_channel_t *const c = &f->sound.record;
     st_t *const s = f->s;
 
-    if (!c->going) {
-        return;
-    }
     if (c->at == c->until) {
         next_frame(c);
         if (c->at == c->until) {
@@ -166,97 +168,77 @@ static void store(falcon_t *f, uint16_t v)
 }
 
 /* ------------------------------------------------------------------ */
-/* Clocks                                                              */
+/* Who is connected to whom                                            */
 /* ------------------------------------------------------------------ */
 
 /* The source that a receiver takes: 8932's four fields. */
 static uint32_t source_of(const falcon_sound_t *d, uint32_t receiver)
 {
-    static const uint8_t k_at[SOURCES] = {1u, 5u, 9u, 13u};
-
-    return (d->to >> k_at[receiver]) & 3u;
+    return (d->to >> (4u * receiver + 1u)) & 3u;
 }
 
-/* The DSP's receiver is one, and is there: a word has somewhere to go. */
-static bool dsp_hears(const falcon_t *f)
+/* A source's clock: 25.175 MHz, or 32. The connector's is on the connector,
+ * where nothing is. */
+static uint32_t clock_of(const falcon_sound_t *d, uint32_t source)
 {
-    return (f->dsp.pcc & SRD) != 0u && (f->dsp.crb & CRB_RE) != 0u;
+    static const uint8_t k_clock[4] = {BY_25M, NO_CLOCK, BY_32M, NO_CLOCK};
+
+    return k_clock[(d->from >> (4u * source + 1u)) & 3u];
 }
 
-/* A word of the playing DMA's goes when the DSP asks, not by a clock. */
-static bool play_waits(const falcon_t *f)
+/* The DSP's two wires can be let go of: dsptristate. */
+static bool dsp_takes(const falcon_sound_t *d, uint32_t source)
 {
-    const falcon_sound_t *const d = &f->sound;
-
-    return (d->from & 1u) == 0u && source_of(d, DSP) == PLAYING && dsp_hears(f);
+    return (d->to & DSP_ON) != 0u && source_of(d, DSP) == source;
 }
 
-static bool record_waits(const falcon_t *f)
+/* The DMA's words go when the DSP asks, not by a clock. */
+static bool play_waits(const falcon_sound_t *d)
 {
-    const falcon_sound_t *const d = &f->sound;
-
-    return (d->to & 1u) == 0u && source_of(d, PLAYING) == DSP &&
-           d->record.going && (f->dsp.pcc & STD) != 0u;
+    return (d->from & BY_CLOCK) == 0u && dsp_takes(d, PLAYING);
 }
 
-/* A line of port C that the DSP drives itself says whether it is ready;
- * otherwise its registers do. */
-static bool dsp_ready(const falcon_t *f)
+static bool record_waits(const falcon_sound_t *d)
 {
-    const dsp56001_t *const p = &f->dsp;
-    const bool by_hand = (p->pcc & SC1) == 0u && (p->pcddr & SC1) != 0u;
-
-    return (p->ssisr & SSI_FULL) == 0u && (!by_hand || (p->pcd & SC1) != 0u);
-}
-
-/*
- * The time of a source's next word. A frame is 256 of the crystal's clocks,
- * times the divider and one; with no divider it is an STE's rates, which come
- * from the other crystal whatever was chosen. Nothing is on the connector, so
- * its clock does not run either.
- */
-static void step(falcon_t *f, uint32_t source)
-{
-    const falcon_sound_t *const d = &f->sound;
-    static const uint8_t k_clock[SOURCES] = {1u, 5u, 9u, 13u};
-    falcon_lane_t *const l = &f->sound.lane[source];
-    const uint32_t clock = (d->from >> k_clock[source]) & 3u;
-    const uint32_t by = d->prescale & 15u;
-    uint64_t all;
-
-    if ((source == PLAYING && play_waits(f)) || (source == DSP && record_waits(f))) {
-        l->slot = 0u;
-        l->next += 64u; /* two microseconds: a megabyte in a second */
-        return;
-    }
-    l->slot = (uint8_t)((l->slot + 1u) & 7u);
-    if (by == 0u) {
-        l->next += 80u << (3u - (d->mode & 3u)); /* 640 of 8 MHz, at most, a frame */
-    } else if (clock == 0u) {
-        all = l->rest + (uint64_t)(32u * (by + 1u)) * FALCON_HZ;
-        l->next += all / VGA_HZ;
-        l->rest = (uint32_t)(all % VGA_HZ);
-    } else {
-        l->next += 32u * (by + 1u);
-    }
+    return (d->to & BY_CLOCK) == 0u && source_of(d, PLAYING) == DSP &&
+           (d->from & DSP_ON) != 0u;
 }
 
 /* Whether anybody would notice this source's words. */
-static bool wanted(const falcon_t *f, uint32_t source)
+static bool noticed(const falcon_t *f, uint32_t source)
 {
     const falcon_sound_t *const d = &f->sound;
-    const uint32_t clock = (d->from >> (4u * source + 1u)) & 3u;
 
-    if (source == CONNECTOR || clock == 1u || clock == 3u) {
-        return false;
-    }
-    if (source == PLAYING && (d->play.going || d->play.have != 0u)) {
-        return true;
-    }
-    return (source == DSP && (f->dsp.pcc & 0x1F8u) != 0u) ||
-           (source_of(d, DSP) == source && dsp_hears(f)) ||
+    return (source == PLAYING && (d->play.going || d->play.have != 0u)) ||
+           (source == DSP && (f->dsp.pcc & PCC_SSI) != 0u) ||
+           (dsp_takes(d, source) && (f->dsp.pcc & PCC_SRD) != 0u) ||
            (source_of(d, PLAYING) == source && d->record.going) ||
            (source_of(d, ADC) == source && (d->out[0] != 0 || d->out[1] != 0));
+}
+
+/* This source's words go by that clock. */
+static bool goes_by(const falcon_sound_t *d, uint32_t source, uint32_t clock)
+{
+    return clock_of(d, source) == clock && !(source == PLAYING && play_waits(d)) &&
+           !(source == DSP && record_waits(d));
+}
+
+static bool needed(const falcon_t *f, uint32_t lane)
+{
+    const falcon_sound_t *const d = &f->sound;
+
+    if (lane == PLAY_ASKED) {
+        return play_waits(d) && (d->play.going || d->play.have != 0u);
+    }
+    if (lane == RECORD_ASKED) {
+        return record_waits(d) && d->record.going;
+    }
+    for (uint32_t i = 0u; i < SOURCES; i++) {
+        if (goes_by(d, i, lane) && noticed(f, i)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -297,7 +279,7 @@ static uint16_t played(falcon_t *f, uint32_t slot)
     return d->frame[slot];
 }
 
-/* The YM2149's, if the ADC listens to it; it has a gain of its own. */
+/* The YM2149's, if the ADC listens to it. */
 static uint16_t heard(const falcon_t *f, uint32_t slot)
 {
     const falcon_sound_t *const d = &f->sound;
@@ -308,17 +290,38 @@ static uint16_t heard(const falcon_t *f, uint32_t slot)
     return loud(f->s->psg.heard);
 }
 
-/* A word gets to whoever takes it. */
+/* What a source puts out in this slot. */
+static uint16_t word_of(falcon_t *f, uint32_t source, uint32_t slot)
+{
+    uint32_t v = 0u;
+
+    switch (source) {
+    case PLAYING:
+        return played(f, slot);
+    case DSP:
+        if (!dsp56001_ssi_send(&f->dsp, &v, slot == 0u) ||
+            (f->sound.from & DSP_ON) == 0u) {
+            return 0u;
+        }
+        return (uint16_t)(v >> 8);
+    default:
+        return heard(f, slot);
+    }
+}
+
+/* ... and it gets to whoever takes it. */
 static void deliver(falcon_t *f, uint32_t source, uint32_t slot, uint16_t v)
 {
     falcon_sound_t *const d = &f->sound;
 
-    if (source_of(d, DSP) == source) {
+    if (dsp_takes(d, source)) {
         dsp56001_ssi_receive(&f->dsp, (uint32_t)v << 8, slot == 0u);
     }
-    if (source_of(d, PLAYING) == source &&
-        slot < 2u * (((d->adder >> 8) & 3u) + 1u)) {
-        store(f, v);
+    if (source_of(d, PLAYING) == source && d->record.going) {
+        d->record_on = d->record_on || slot == 0u; /* from a frame's first */
+        if (d->record_on && slot < 2u * (((d->adder >> 8) & 3u) + 1u)) {
+            store(f, v);
+        }
     }
     if (source_of(d, ADC) == source && slot / 2u == ((d->mode >> 12) & 3u)) {
         d->half[slot & 1u] = (int16_t)v;
@@ -329,70 +332,111 @@ static void deliver(falcon_t *f, uint32_t source, uint32_t slot, uint16_t v)
     }
 }
 
-/* One word of a source's. */
-static void word(falcon_t *f, uint32_t source)
+/*
+ * A slot of a clock's begins: its sources load the word for it, and the one
+ * they had in the last has arrived, whole. So a DSP that sends what it has
+ * just received is two words behind, a pair, and not one.
+ */
+static void slot_begins(falcon_t *f, uint32_t lane)
 {
     falcon_sound_t *const d = &f->sound;
-    const uint32_t slot = d->lane[source].slot;
-    uint32_t v = 0u;
+    falcon_lane_t *const l = &d->lane[lane];
+    const falcon_lane_t was = *l;
+    const bool on = l->slot != 0u || needed(f, lane);
 
-    switch (source) {
-    case PLAYING:
-        if (play_waits(f)) {
-            if (d->play.have != 0u && dsp_ready(f)) {
-                dsp56001_ssi_receive(&f->dsp, (uint32_t)take(f) << 8, true);
-            }
-            return;
+    l->full = 0u;
+    for (uint32_t i = 0u; i < SOURCES && on; i++) {
+        if (goes_by(d, i, lane)) {
+            l->word[i] = word_of(f, i, l->slot);
+            l->full |= (uint8_t)(1u << i);
         }
-        deliver(f, source, slot, played(f, slot));
-        break;
-    case DSP:
-        if (record_waits(f)) {
-            if ((f->dsp.ssisr & SSI_EMPTY) == 0u && dsp56001_ssi_send(&f->dsp, &v, true)) {
-                store(f, (uint16_t)(v >> 8));
-            }
-            return;
+    }
+    for (uint32_t i = 0u; i < SOURCES; i++) {
+        if (((was.full >> i) & 1u) != 0u) {
+            deliver(f, i, (was.slot - 1u) & 7u, was.word[i]);
         }
-        if (!dsp56001_ssi_send(&f->dsp, &v, slot == 0u)) {
-            v = 0u;
+    }
+    l->slot = on ? (l->slot + 1u) & 7u : 0u;
+}
+
+/* A line of port C that the DSP drives itself says whether it is ready;
+ * otherwise its registers do. */
+static bool dsp_ready(const falcon_t *f)
+{
+    const dsp56001_t *const p = &f->dsp;
+    const bool by_hand = (p->pcc & PCC_SC1) == 0u && (p->pcddr & PCC_SC1) != 0u;
+
+    return (p->pcc & PCC_SRD) != 0u && (p->crb & CRB_RE) != 0u &&
+           (p->ssisr & SSI_FULL) == 0u && (!by_hand || (p->pcd & PCC_SC1) != 0u);
+}
+
+/* One word between the DMA and the DSP, if it is ready for it. */
+static void word_asked(falcon_t *f, uint32_t lane)
+{
+    uint32_t v;
+
+    if (lane == PLAY_ASKED) {
+        if (f->sound.play.have != 0u && dsp_ready(f)) {
+            dsp56001_ssi_receive(&f->dsp, (uint32_t)take(f) << 8, true);
         }
-        deliver(f, source, slot, (uint16_t)(v >> 8));
-        break;
-    default:
-        deliver(f, source, slot, heard(f, slot));
-        break;
+    } else if ((f->dsp.ssisr & SSI_EMPTY) == 0u && dsp56001_ssi_send(&f->dsp, &v, true)) {
+        store(f, (uint16_t)(v >> 8));
     }
 }
 
-/* The source whose word is the next, or SOURCES. */
-static uint32_t soonest(const falcon_t *f)
-{
-    const falcon_lane_t *const l = f->sound.lane;
-    uint32_t who = SOURCES;
+/* ------------------------------------------------------------------ */
+/* Clocks                                                              */
+/* ------------------------------------------------------------------ */
 
-    for (uint32_t i = 0u; i < SOURCES; i++) {
-        if (l[i].next != ST_NEVER && (who == SOURCES || l[i].next < l[who].next)) {
+/*
+ * From a clock's slot to its next. A frame is 256 of the crystal's periods,
+ * times the divider and one; with no divider it is an STE's rates, which come
+ * from the other crystal whatever was chosen. A word that is asked for takes
+ * two microseconds at the least: a megabyte in a second.
+ */
+static void step(const falcon_sound_t *d, falcon_lane_t *l, uint32_t lane)
+{
+    const uint32_t by = d->prescale & 15u;
+
+    if (lane >= PLAY_ASKED) {
+        l->next += 64u;
+    } else if (by == 0u) {
+        l->next += 80u << (3u - (d->mode & 3u)); /* 640 of 8 MHz, at most, a frame */
+    } else if (lane == BY_32M) {
+        l->next += 32u * (by + 1u);
+    } else {
+        const uint64_t all = l->rest + (uint64_t)(32u * (by + 1u)) * FALCON_HZ;
+
+        l->next += all / VGA_HZ;
+        l->rest = (uint32_t)(all % VGA_HZ);
+    }
+}
+
+/* The clock whose next word is the soonest, or LANES. */
+static uint32_t soonest(const falcon_sound_t *d)
+{
+    uint32_t who = LANES;
+
+    for (uint32_t i = 0u; i < LANES; i++) {
+        if (d->lane[i].next != ST_NEVER &&
+            (who == LANES || d->lane[i].next < d->lane[who].next)) {
             who = i;
         }
     }
     return who;
 }
 
-/* Which clocks run, after something they depend on moved: one that begins to
- * starts a frame. */
+/* The clocks that stand still and somebody needs now. */
 static void start_clocks(falcon_t *f, uint64_t now)
 {
-    for (uint32_t i = 0u; i < SOURCES; i++) {
+    for (uint32_t i = 0u; i < LANES; i++) {
         falcon_lane_t *const l = &f->sound.lane[i];
 
-        if (!wanted(f, i)) {
-            if (l->slot == 0u) {
-                l->next = ST_NEVER;
-            }
-        } else if (l->next == ST_NEVER) {
+        if (l->next == ST_NEVER && needed(f, i)) {
             l->next = now;
             l->rest = 0u;
             l->slot = 0u;
+            l->full = 0u;
         }
     }
 }
@@ -400,14 +444,27 @@ static void start_clocks(falcon_t *f, uint64_t now)
 /* Every word up to `when`, and the DSP with them; not the DSP beyond. */
 static void run_to(falcon_t *f, uint64_t when)
 {
+    falcon_sound_t *const d = &f->sound;
     uint32_t who;
 
     start_clocks(f, when);
-    while ((who = soonest(f)) != SOURCES && f->sound.lane[who].next <= when) {
-        falcon_dsp_to(f, f->sound.lane[who].next);
-        word(f, who);
-        step(f, who);
-        start_clocks(f, f->sound.lane[who].next);
+    while ((who = soonest(d)) != LANES && d->lane[who].next <= when) {
+        falcon_lane_t *const l = &d->lane[who];
+        const uint64_t now = l->next;
+
+        falcon_dsp_to(f, now);
+        if (who >= PLAY_ASKED) {
+            word_asked(f, who);
+        } else {
+            slot_begins(f, who);
+        }
+        /* one that nobody needs stops, with its last word delivered */
+        if (l->slot == 0u && l->full == 0u && !needed(f, who)) {
+            l->next = ST_NEVER;
+        } else {
+            step(d, l, who);
+        }
+        start_clocks(f, now);
     }
 }
 
@@ -420,10 +477,9 @@ static void run_to(falcon_t *f, uint64_t when)
 static void expect(falcon_t *f)
 {
     const falcon_sound_t *const d = &f->sound;
-    const uint32_t who = soonest(f);
     uint64_t when = ST_NEVER;
 
-    if (who != SOURCES) {
+    if (soonest(d) != LANES) {
         const uint64_t now = falcon_now(f);
 
         when = now + LATE;
@@ -550,6 +606,7 @@ static void channel(falcon_t *f, falcon_channel_t *c)
     } else if (!on) {
         c->going = false;
         c->have = 0u;
+        f->sound.record_on = f->sound.record_on && c != &f->sound.record;
         next_frame(c);
     }
 }
@@ -592,7 +649,7 @@ void falcon_sound_reset(falcon_t *f)
     d->input = YM_LEFT | YM_RIGHT | 0x88u;
     d->from = 1u;
     d->to = 0x0191u;
-    for (uint32_t i = 0u; i < SOURCES; i++) {
+    for (uint32_t i = 0u; i < LANES; i++) {
         d->lane[i].next = ST_NEVER;
     }
     falcon_at(f, FALCON_EV_SOUND, ST_NEVER);

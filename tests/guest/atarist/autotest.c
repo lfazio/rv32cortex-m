@@ -11,65 +11,14 @@
  * boot-emutos.py makes the disk, checks the lines, and then the disk.
  */
 
-#include "tos.h"
+#include "report.h"
 
-#define HZ_200 (*(volatile uint32_t *)0x4BAu)
 #define FRAMES (*(volatile uint32_t *)0x466u)
 
 static uint8_t g_buf[16384] __attribute__((aligned(4)));
-static uint32_t g_fails;
 
 /* An address in the data, which is right only if the loader moved it. */
 static const char *const k_words[] = {"moved", "by", "the", "loader"};
-
-/* A TT's second modem port, which the platform may be on instead. */
-#define MODEM_2 7
-static uint32_t g_tt;
-
-static void out_char(char c)
-{
-    Bconout(1, c);
-    if (g_tt != 0u) {
-        Bconout(MODEM_2, c);
-    }
-}
-
-static void out(const char *s)
-{
-    for (; *s != '\0'; s++) {
-        if (*s == '\n') {
-            out_char('\r');
-        }
-        out_char(*s);
-    }
-}
-
-static void out_dec(uint32_t v)
-{
-    char b[11];
-    char *p = &b[10];
-
-    *p = '\0';
-    do {
-        *--p = (char)('0' + v % 10u);
-        v /= 10u;
-    } while (v != 0u);
-    out(p);
-}
-
-/* Which disk the files of a check are on, if it is not the floppy. */
-static const char *g_on = "";
-
-static void check(const char *what, int ok, uint32_t v)
-{
-    out(ok ? "  ok   " : "  FAIL ");
-    out(g_on);
-    out(what);
-    out(" ");
-    out_dec(v);
-    out("\n");
-    g_fails += ok ? 0u : 1u;
-}
 
 /* The bytes of DATA.BIN, which boot-emutos.py makes the same way. */
 static uint32_t next(uint32_t *x)
@@ -240,7 +189,8 @@ static void test_time(void)
     const int fifty = (half_lines == 0u)
                            ? (*(volatile uint8_t *)0xFFFF820Au & 2u) != 0u
                            : half_lines == 625u;
-    const uint32_t due = mono ? 168u : fifty ? 240u : 200u;
+    /* 201.07 on a TT, of which two readings of a clock make 201 or 202 */
+    const uint32_t due = mono ? 168u : fifty ? 240u : (machine() == 2u) ? 201u : 200u;
     uint32_t hz;
     uint32_t ticks;
 
@@ -460,12 +410,5 @@ int main(void)
     if ((cookie(0x5F465055u) >> 16 & 1u) != 0u) { /* _FPU: one at FFFA40 */
         test_fpu();
     }
-    out_dec(g_fails);
-    out(" failures\nATARI-ST-AUTOTEST-END\n");
-    /* The serial port is an interrupt's, behind a buffer: a STOP that
-     * masks it would keep what is left of this in there. */
-    for (uint32_t i = 0u; i < 60u; i++) {
-        Vsync();
-    }
-    park();
+    finish("ATARI-ST-AUTOTEST-END\n");
 }

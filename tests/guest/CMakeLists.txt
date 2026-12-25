@@ -64,14 +64,13 @@ if(EMU_GUEST_ARCH_M68K)
         # Its MC68901: time-outs that end a STOP, by their own vectors.
         add_m68k_guest(mfp SOURCES mfp.c)
 
-        # A program for an Atari ST, which its operating system loads and
-        # moves: linked at zero, its relocations kept for elf2prg.py.
-        find_package(Python3 COMPONENTS Interpreter QUIET)
-        if(M68K_ATARI_ST AND Python3_FOUND)
+        # A program for an Atari, which its operating system loads and moves:
+        # linked at zero, its relocations kept for elf2prg.py.
+        function(add_atari_program name)
             set(_st_src "${CMAKE_CURRENT_SOURCE_DIR}/atarist")
-            set(_st_srcs "${_st_src}/prg_start.S" "${_st_src}/autotest.c"
+            set(_st_srcs "${_st_src}/prg_start.S" "${_st_src}/${name}.c"
                          "${_m68k_src}/rt.S" "${_m68k_src}/rt.c")
-            set(_st_out "${_m68k_dir}/atarist-autotest")
+            set(_st_out "${_m68k_dir}/atarist-${name}")
             add_custom_command(
                 OUTPUT "${_st_out}.prg"
                 COMMAND ${M68K_GCC} -m68000 -mstrict-align -O1 -g
@@ -84,10 +83,18 @@ if(EMU_GUEST_ARCH_M68K)
                 COMMAND ${Python3_EXECUTABLE} "${_st_src}/elf2prg.py"
                         "${_st_out}.elf" "${_st_out}.prg"
                 DEPENDS ${_st_srcs} "${_st_src}/prg.ld" "${_st_src}/tos.h"
-                        "${_st_src}/elf2prg.py"
-                COMMENT "Building Atari ST program atarist-autotest.prg"
+                        "${_st_src}/report.h" "${_st_src}/elf2prg.py"
+                COMMENT "Building Atari program atarist-${name}.prg"
                 VERBATIM)
-            add_custom_target(guest-atarist-autotest ALL DEPENDS "${_st_out}.prg")
+            add_custom_target(guest-atarist-${name} ALL DEPENDS "${_st_out}.prg")
+        endfunction()
+
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(M68K_ATARI_ST AND Python3_FOUND)
+            add_atari_program(autotest)
+            if(M68K_020)
+                add_atari_program(falcon) # what only that machine has
+            endif()
         endif()
     else()
         message(STATUS "No 68000 compiler; its guests are skipped "

@@ -176,6 +176,7 @@ typedef struct {
     bool tue_seen, roe_seen;
     bool tx_on, rx_on; /* this frame */
     bool tx_skip; /* the time slot register was written */
+    uint8_t tx_slot, rx_slot; /* of it */
     uint32_t ssi_tx;
     uint32_t ssi_rx;
 } dsp56001_t;
@@ -190,7 +191,8 @@ void dsp56001_run(dsp56001_t *d, uint64_t until);
 uint8_t dsp56001_host_read(dsp56001_t *d, uint32_t reg);
 void dsp56001_host_write(dsp56001_t *d, uint32_t reg, uint8_t v);
 
-/* A time slot of the serial port has gone by: `first` of a frame or not,
+/* A time slot of the serial port has gone by: `first` of a frame or not (of
+ * which the port has as many words as its program said, whatever comes after),
  * with a word as it is in the register, its first bit at the top. The one
  * sent is false if the port left the line alone. */
 void dsp56001_ssi_receive(dsp56001_t *d, uint32_t word, bool first);

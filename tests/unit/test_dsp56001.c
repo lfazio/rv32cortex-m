@@ -1127,11 +1127,14 @@ static void test_host_reset(void)
 
 static void serial(uint32_t crb)
 {
+    /* 24 bits, and in network mode eight words */
+    const uint32_t cra = ((crb & 0x0800u) != 0u) ? 0x6700u : 0x6000u;
+
     fresh();
     to_peripheral(PCC, 0x1F8u);
-    to_peripheral(CRA, 0x6000u); /* 24 bits */
+    to_peripheral(CRA, cra);
     to_peripheral(CRB, crb);
-    CHECK_EQ(from_peripheral(CRA), 0x6000u);
+    CHECK_EQ(from_peripheral(CRA), cra);
     CHECK_EQ(from_peripheral(CRB), crb);
     CHECK_EQ(from_peripheral(SSISR), TDE);
 }
@@ -1249,6 +1252,34 @@ static void test_ssi_receive(void)
     to_peripheral(PCC, 0x178u); /* no pin */
     dsp56001_ssi_receive(&g_d, 1u, true);
     CHECK_EQ(g_d.ssisr, TDE);
+}
+
+/* A frame has as many words as the program said, one to 32, and what is on
+ * the line after them goes by. */
+static void test_ssi_frame(void)
+{
+    static const uint8_t k_words[] = {1u, 2u, 3u, 8u, 32u};
+
+    for (uint32_t i = 0u; i < sizeof(k_words); i++) {
+        serial(0x3800u);
+        to_peripheral(CRA, 0x6000u | (k_words[i] - 1u) << 8);
+        for (uint32_t frame = 0u; frame < 3u; frame++) {
+            for (uint32_t slot = 0u; slot < 40u; slot++) {
+                const uint32_t w = 0x10000u * frame + slot + 1u;
+                const bool ours = slot < k_words[i];
+
+                to_peripheral(SSIDATA, w);
+                CHECK_EQ(sent(slot == 0u), ours ? w : NOTHING);
+                CHECK_EQ((g_d.ssisr & TDE) != 0u, ours);
+                dsp56001_ssi_receive(&g_d, w, slot == 0u);
+                CHECK_EQ((g_d.ssisr & RDF) != 0u, ours);
+                CHECK_EQ(g_d.ssisr & ROE, 0u);
+                if (ours) {
+                    CHECK_EQ(from_peripheral(SSIDATA), w);
+                }
+            }
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1897,6 +1928,7 @@ void test_dsp56001(void)
     test_host_reset();
     test_ssi_send();
     test_ssi_receive();
+    test_ssi_frame();
     test_fast_interrupts();
     test_interrupt_order();
     test_long_interrupts();

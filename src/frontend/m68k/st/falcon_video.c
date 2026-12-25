@@ -360,9 +360,9 @@ static void look_at(falcon_t *t)
     const emu_fb_t *const fb = t->s->io.display;
     const uint32_t each = (t->s->io.show_every != 0u) ? t->s->io.show_every : 1u;
     const uint32_t bytes = width_of(&d->now) * height_of(&d->now) * 4u;
-    /* one of two fields is drawn between the other's lines */
-    const bool kept = d->now.interlace && d->as.interlace &&
-                      width_of(&d->as) == width_of(&d->now) &&
+    /* what is there is this picture, a field ago, or the other lines of an
+     * interlaced one */
+    const bool kept = width_of(&d->as) == width_of(&d->now) &&
                       height_of(&d->as) == height_of(&d->now);
 
     d->as = d->now;
