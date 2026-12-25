@@ -92,6 +92,9 @@ int main(int argc, char **argv)
     RUN(test_scsi);
 #if M68K_ATARI_ST
     RUN(test_atarist);
+#if M68K_020
+    RUN(test_ataritt);
+#endif
 #endif
 #endif
 #if EMU_GUEST_ARCH_PPC

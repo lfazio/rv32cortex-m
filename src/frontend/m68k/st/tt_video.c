@@ -550,8 +550,7 @@ static void write_word(tt_t *t, uint32_t off, uint32_t v, uint32_t which)
 
 static bool answers(uint32_t off)
 {
-    return (off >= 0x200u && off < 0x210u) || (off >= 0x240u && off < 0x264u) ||
-           (off >= 0x400u && off < 0x600u);
+    return (off >= 0x200u && off < 0x264u) || (off >= 0x400u && off < 0x600u);
 }
 
 static void up_to_now(tt_t *t)

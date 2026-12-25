@@ -206,8 +206,10 @@ static uint8_t scu_read(const tt_t *t, uint32_t reg)
         return t->general[1];
     case 0x0Du:
         return t->vme_mask;
-    default:
+    case 0x0Fu:
         return (uint8_t)vme_asks(t);
+    default: /* it is selected over twice its registers */
+        return 0xFFu;
     }
 }
 
@@ -251,7 +253,7 @@ static void scu_write(tt_t *t, uint32_t reg, uint8_t v)
  * refuses. False where the word at `off` is none of the TT's. */
 static bool odd_read(tt_t *t, uint32_t off, uint8_t *v)
 {
-    if (off >= 0x0E00u && off < 0x0E10u) {
+    if (off >= 0x0E00u && off < 0x0E20u) {
         *v = scu_read(t, off & 0xFFu);
         return true;
     }
@@ -270,7 +272,7 @@ static bool odd_read(tt_t *t, uint32_t off, uint8_t *v)
 
 static bool odd_write(tt_t *t, uint32_t off, uint8_t v)
 {
-    if (off >= 0x0E00u && off < 0x0E10u) {
+    if (off >= 0x0E00u && off < 0x0E20u) {
         scu_write(t, off & 0xFFu, v);
         return true;
     }
@@ -291,7 +293,7 @@ static bool odd_write(tt_t *t, uint32_t off, uint8_t v)
 
 static bool is_odd_chip(uint32_t off)
 {
-    return (off >= 0x0E00u && off < 0x0E10u) || (off >= 0x0960u && off < 0x0964u) ||
+    return (off >= 0x0E00u && off < 0x0E20u) || (off >= 0x0960u && off < 0x0964u) ||
            (off >= 0x7A80u && off < 0x7AC0u);
 }
 
