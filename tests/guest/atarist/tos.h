@@ -36,6 +36,7 @@ void park(void) __attribute__((noreturn));
 #define Dfree(p, drive) GEMDOS(W(0x36), L(p), W(drive))
 
 #define Bconout(dev, c) BIOS(W(3), W(dev), W(c))
+#define Drvmap() BIOS(W(10))
 #define Setexc(vector, p) BIOS(W(5), W(vector), L(p))
 
 #define Physbase() XBIOS(W(2))
@@ -53,5 +54,6 @@ void park(void) __attribute__((noreturn));
 #define Xbtimer(timer, control, data, p) \
     XBIOS(W(31), W(timer), W(control), W(data), L(p))
 #define Vsync() XBIOS(W(37))
+#define Supexec(f) XBIOS(W(38), L(f))
 
 #endif /* TOS_H */

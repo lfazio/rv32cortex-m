@@ -74,6 +74,9 @@ static void tt_event(st_t *s, uint64_t when)
         case TT_EV_RTC:
             tt_rtc_event(t);
             break;
+        case TT_EV_SCC:
+            tt_scc_event(t);
+            break;
         case TT_EV_SCSI:
             tt_scsi_event(t);
             break;
@@ -97,6 +100,7 @@ static void tt_event(st_t *s, uint64_t when)
 static uint32_t vme_asks(const tt_t *t)
 {
     return ((t->mfp_wants[0] || t->mfp_wants[1]) ? 1u << LEVEL_MFP : 0u) |
+           (t->scc_wants ? 1u << LEVEL_SCC : 0u) |
            (t->asked & (1u << LEVEL_VME));
 }
 
@@ -123,6 +127,14 @@ void tt_ask(tt_t *t, uint32_t level, bool on)
     }
 }
 
+void tt_scc_asks(tt_t *t, bool on)
+{
+    if (t->scc_wants != on) {
+        t->scc_wants = on;
+        scu_moved(t);
+    }
+}
+
 static void mfp_wants(tt_t *t, uint32_t which, bool on)
 {
     t->mfp_wants[which] = on;
@@ -139,8 +151,12 @@ static void st_mfp_irq(st_t *s, bool on)
 static uint32_t tt_iack(st_t *s, uint32_t level)
 {
     tt_t *const t = tt_of(s);
+    uint32_t v;
 
     switch (level) {
+    case LEVEL_SCC: /* one that gives no vector answers nothing */
+        v = z85c30_iack(&t->scc);
+        return (v != Z85C30_NO_VECTOR) ? v : MC68901_SPURIOUS;
     case LEVEL_MFP:
         return mc68901_iack(t->mfp_wants[0] ? &t->mfp : &s->mfp);
     case 2u: /* the video's are latches that this clears */
@@ -170,6 +186,7 @@ static void mfp_moved(void *ctx)
     tt_t *const t = ctx;
 
     tt_at(t, TT_EV_MFP, st_mfp_when(mc68901_next(&t->mfp)));
+    tt_scc_clock(t);
 }
 
 static uint8_t scu_read(const tt_t *t, uint32_t reg)
@@ -304,6 +321,8 @@ static st_answer_t tt_read(st_t *s, uint32_t off, uint32_t size, uint32_t *out)
         return tt_video_read(t, off, size, out) ? ST_ANSWERED : ST_REFUSED;
     case 0x07u:
         return tt_scsi_read(t, off & 0xFFu, size, out) ? ST_ANSWERED : ST_REFUSED;
+    case 0x0Cu:
+        return tt_scc_read(t, off & 0xFFu, size, out) ? ST_ANSWERED : ST_REFUSED;
     case 0x12u:
         if (off >= 0x1202u) {
             return ST_REFUSED;
@@ -343,6 +362,8 @@ static st_answer_t tt_write(st_t *s, uint32_t off, uint32_t size, uint32_t v)
         return tt_video_write(t, off, size, v) ? ST_ANSWERED : ST_REFUSED;
     case 0x07u:
         return tt_scsi_write(t, off & 0xFFu, size, v) ? ST_ANSWERED : ST_REFUSED;
+    case 0x0Cu:
+        return tt_scc_write(t, off & 0xFFu, size, v) ? ST_ANSWERED : ST_REFUSED;
     case 0x12u:
         return (off < 0x1202u) ? ST_ANSWERED : ST_REFUSED;
     default:
@@ -365,6 +386,7 @@ static void tt_board_reset(st_t *s)
     mfp_moved(t);
     tt_rtc_reset(t);
     tt_scsi_reset(t);
+    tt_scc_reset(t);
     tt_video_reset(t);
     scu_moved(t);
 }
@@ -379,12 +401,17 @@ static void tt_power_on(st_t *s)
     }
     t->general[0] = t->general[1] = 0u;
     t->mfp_wants[0] = t->mfp_wants[1] = false;
+    t->scc_wants = false;
     mc68901_init(&t->mfp);
     t->mfp.clock = mfp_clock;
     t->mfp.irq = mfp_irq;
     t->mfp.moved = mfp_moved;
     t->mfp.tx = NULL;
     t->mfp.ctx = t;
+    tt_scc_init(t);
+    if (t->modem2) {
+        s->mfp.tx = NULL;
+    }
     tt_video_init(t);
     tt_rtc_init(t);
     tt_scsi_init(t);
@@ -395,6 +422,20 @@ static emu_run_reason_t tt_go(m68k_cpu_t *c, uint32_t budget, uint32_t *did)
     return m68020_run_until(c, budget, did);
 }
 
+static bool tt_serial_ready(const st_t *s)
+{
+    return g_tt.modem2 ? z85c30_rx_ready(&g_tt.scc, Z85C30_B) : mc68901_rx_ready(&s->mfp);
+}
+
+static void tt_serial_rx(st_t *s, uint8_t byte)
+{
+    if (g_tt.modem2) {
+        z85c30_rx(&g_tt.scc, Z85C30_B, byte);
+    } else {
+        mc68901_rx(&s->mfp, byte);
+    }
+}
+
 static const st_board_t k_tt_board = {
     .read = tt_read,
     .write = tt_write,
@@ -403,6 +444,8 @@ static const st_board_t k_tt_board = {
     .event = tt_event,
     .mfp_irq = st_mfp_irq,
     .iack = tt_iack,
+    .serial_ready = tt_serial_ready,
+    .serial_rx = tt_serial_rx,
     .video_run = tt_video_run,
     .video_due = tt_video_due,
     .dots = tt_video_dots,
@@ -412,6 +455,7 @@ static const st_board_t k_tt_board = {
 static const char *tt_attach(const emu_machine_io_t *io)
 {
     st_t *const s = st_machine();
+    char v[16];
 
     s->board = &k_tt_board;
     s->fast = FAST;
@@ -420,6 +464,13 @@ static const char *tt_attach(const emu_machine_io_t *io)
     s->blitter = false;
     s->fpu = false; /* the 68030's own, and at no address */
     g_tt.s = s;
+    g_tt.modem2 = false;
+    if (emu_machine_option(s->io.options, "port", v, sizeof(v))) {
+        g_tt.modem2 = strcmp(v, "modem2") == 0;
+        if (!g_tt.modem2 && strcmp(v, "modem1") != 0) {
+            return "port is modem1 or modem2";
+        }
+    }
     return st_common_options(s);
 }
 

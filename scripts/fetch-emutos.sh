@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
 #
-# fetch-emutos.sh - EmuTOS's ROMs for the Atari ST, into build/emutos.
+# fetch-emutos.sh - EmuTOS's ROMs for Atari's machines, into build/emutos.
 #
 # Atari's own TOS is not free to pass on; EmuTOS is, and is what the
 # emulated machine is started with here (docs/frontend/atarist.md). It is a
@@ -13,6 +13,8 @@
 #
 #   build/emutos/emutos-256k-1.4/etos256uk.img    a ROM of 256 KB, English
 #   build/emutos/emutos-192k-1.4/etos192fr.img    one of 192, French
+#   build/emutos/emutos-512k-1.4/etos512uk.img    one of 512, which knows an
+#                                                 Atari TT and a Falcon too
 
 set -eu
 
@@ -35,4 +37,5 @@ while read -r sum name; do
 done <<END
 aadd90cf0c99925d3f2943149dd51ee4deb6015aefe22ade4a5e6c04fb6f2e9d emutos-256k-$VERSION
 59abac06a2d29b0864c5a7cfb2af65f022c337aed34188e174a9a08cc737e4bc emutos-192k-$VERSION
+1ef7bd25f61bcfc66d19debc2f0ebb0d5e5ba811ccd7f0fddfcb105bb72d1663 emutos-512k-$VERSION
 END

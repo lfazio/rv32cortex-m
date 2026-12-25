@@ -1182,6 +1182,7 @@ if(EMU_GUEST_ARCH_M68K)
         src/frontend/m68k/mc68901.c
         src/frontend/m68k/ncr5380.c
         src/frontend/m68k/scsi_bus.c
+        src/frontend/m68k/z85c30.c
         $<$<BOOL:${EMU_PAIR_STATS}>:src/frontend/m68k/m68k_pairstats.c>
     )
 
@@ -1213,6 +1214,7 @@ if(EMU_GUEST_ARCH_M68K)
             src/frontend/m68k/st/tt_dma.c
             src/frontend/m68k/st/tt_machine.c
             src/frontend/m68k/st/tt_rtc.c
+            src/frontend/m68k/st/tt_scc.c
             src/frontend/m68k/st/tt_scsi.c
             src/frontend/m68k/st/tt_video.c
         )

@@ -254,10 +254,18 @@ void st_line(st_t *s, uint32_t line, bool high)
 /* What arrived on the serial port, as often as it is asked. */
 static void serial_poll(st_t *s)
 {
-    if (s->io.serial_rx != NULL && mc68901_rx_ready(&s->mfp)) {
-        const int c = s->io.serial_rx(s->io.serial_ctx);
+    const st_board_t *const b = s->board;
+    int c;
 
-        if (c >= 0) {
+    if (s->io.serial_rx == NULL ||
+        !((b != NULL) ? b->serial_ready(s) : mc68901_rx_ready(&s->mfp))) {
+        return;
+    }
+    c = s->io.serial_rx(s->io.serial_ctx);
+    if (c >= 0) {
+        if (b != NULL) {
+            b->serial_rx(s, (uint8_t)c);
+        } else {
             mc68901_rx(&s->mfp, (uint8_t)c);
         }
     }

@@ -5,7 +5,8 @@
  * whole machine through somebody else's drivers: that files come off the
  * disk and go back on it, that a format and a track read agree, that the
  * timers keep the time the video does, that the keyboard's processor
- * answers, and that every line of this came out of the serial port.
+ * answers, and that every line of this came out of the serial port. With a
+ * hard disk, its files too, some of them through an Atari TT's own RAM.
  *
  * boot-emutos.py makes the disk, checks the lines, and then the disk.
  */
@@ -21,13 +22,25 @@ static uint32_t g_fails;
 /* An address in the data, which is right only if the loader moved it. */
 static const char *const k_words[] = {"moved", "by", "the", "loader"};
 
+/* A TT's second modem port, which the platform may be on instead. */
+#define MODEM_2 7
+static uint32_t g_tt;
+
+static void out_char(char c)
+{
+    Bconout(1, c);
+    if (g_tt != 0u) {
+        Bconout(MODEM_2, c);
+    }
+}
+
 static void out(const char *s)
 {
     for (; *s != '\0'; s++) {
         if (*s == '\n') {
-            Bconout(1, '\r');
+            out_char('\r');
         }
-        Bconout(1, *s);
+        out_char(*s);
     }
 }
 
@@ -44,9 +57,13 @@ static void out_dec(uint32_t v)
     out(p);
 }
 
+/* Which disk the files of a check are on, if it is not the floppy. */
+static const char *g_on = "";
+
 static void check(const char *what, int ok, uint32_t v)
 {
     out(ok ? "  ok   " : "  FAIL ");
+    out(g_on);
     out(what);
     out(" ");
     out_dec(v);
@@ -63,9 +80,21 @@ static uint32_t next(uint32_t *x)
     return *x;
 }
 
-static void test_read(void)
+/* `name` on that disk, whose letter it begins with. The system is given its
+ * address as two words, by which the compiler does not see it read. The
+ * names are static: GCC 16 makes one on the stack with long words at an odd
+ * address, on a 68000 too. */
+static const char *on(char drive, char *name)
 {
-    const long h = Fopen("A:\\DATA.BIN", 0);
+    name[0] = drive;
+    __asm__ volatile("" : : "a"(name) : "memory");
+    return name;
+}
+
+static void test_read(char drive, uint8_t *buf)
+{
+    static char name[] = "A:\\DATA.BIN";
+    const long h = Fopen(on(drive, name), 0);
     uint32_t x = 2463534242u;
     uint32_t total = 0u;
     uint32_t wrong = 0u;
@@ -75,9 +104,9 @@ static void test_read(void)
         check("open DATA.BIN", 0, (uint32_t)-h);
         return;
     }
-    while ((n = Fread(h, sizeof(g_buf), g_buf)) > 0) {
+    while ((n = Fread(h, sizeof(g_buf), buf)) > 0) {
         for (long i = 0; i < n; i++) {
-            wrong += g_buf[i] != (uint8_t)next(&x);
+            wrong += buf[i] != (uint8_t)next(&x);
         }
         total += (uint32_t)n;
     }
@@ -86,9 +115,10 @@ static void test_read(void)
     check("DATA.BIN bytes wrong", wrong == 0u, wrong);
 }
 
-static void test_write(void)
+static void test_write(char drive, uint8_t *buf)
 {
-    const long h = Fcreate("A:\\OUT.BIN", 0);
+    static char name[] = "A:\\OUT.BIN";
+    const long h = Fcreate(on(drive, name), 0);
     uint32_t x = 88172645u;
     uint32_t total = 0u;
 
@@ -101,28 +131,36 @@ static void test_write(void)
         long did;
 
         for (uint32_t i = 0u; i < n; i++) {
-            g_buf[i] = (uint8_t)next(&x);
+            buf[i] = (uint8_t)next(&x);
         }
-        did = Fwrite(h, n, g_buf);
+        did = Fwrite(h, n, buf);
         total += (did > 0) ? (uint32_t)did : 0u;
     }
     Fclose(h);
     check("OUT.BIN bytes written", total == 37768u, total);
 }
 
-static void test_directory(void)
+static void test_directory(char drive)
 {
     static uint8_t dta[44];
+    static char name[] = "A:\\*.*";
     uint32_t files = 0u;
     uint32_t bytes = 0u;
 
     Fsetdta(dta);
-    for (long e = Fsfirst("A:\\*.*", 0); e == 0; e = Fsnext()) {
+    for (long e = Fsfirst(on(drive, name), 0); e == 0; e = Fsnext()) {
         files++;
         bytes += *(const uint32_t *)(const void *)&dta[26];
     }
     check("files found", files == 2u, files);
     check("bytes in them", bytes == 137771u, bytes);
+}
+
+static void test_files(char drive, uint8_t *buf)
+{
+    test_read(drive, buf);
+    test_write(drive, buf);
+    test_directory(drive);
 }
 
 /* The last track, which no file has reached. */
@@ -171,10 +209,11 @@ static void __attribute__((interrupt_handler)) on_timer_a(void)
 /* The system's 200 Hz clock, a timer of our own and the frames, over the
  * same second or so: two crystals, and the video's lines counted down from
  * one of them. The ROM chose the rate: a frame of 501 lines of 224 cycles
- * of 8.021247 MHz, 313 of 512 or 263 of 508. */
+ * of 8.021247 MHz, 313 of 512 or 263 of 508; and a TT's, of 32 MHz, 1000
+ * of 448 or 525 of 1024 at 60.0 Hz and 71.6. */
 static void test_time(void)
 {
-    const uint32_t due = (Getrez() == 2)                                 ? 168u
+    const uint32_t due = (Getrez() == 2 || Getrez() == 6)                ? 168u
                          : (*(volatile uint8_t *)0xFFFF820Au & 2u) != 0u ? 240u
                                                                          : 200u;
     uint32_t hz;
@@ -208,9 +247,9 @@ static uint32_t cookie(uint32_t name)
     return 0u;
 }
 
-static int on_ste(void)
+static uint32_t machine(void)
 {
-    return cookie(0x5F4D4348u) >> 16 == 1u; /* _MCH */
+    return cookie(0x5F4D4348u) >> 16; /* _MCH: 0 an ST, 1 an STE, 2 a TT */
 }
 
 /* ------------------------------------------------------------------ */
@@ -345,10 +384,12 @@ static void test_sound(void)
 
     WIRE_MASK = 0x07FFu;
     WIRE_DATA = 0x04E8u; /* the volume, at its most */
-    while (WIRE_DATA != 0u && turns < 1000u) {
+    /* both turn with it, and the data is all out before its last bits, which
+     * are 0, are: a 68030 sees that */
+    while ((WIRE_DATA != 0u || WIRE_MASK != 0x07FFu) && turns < 1000u) {
         turns++;
     }
-    check("the volume sent", turns < 100u && WIRE_MASK == 0x07FFu, turns);
+    check("the volume sent", turns < 1000u, turns);
 }
 
 /* The date goes to the keyboard and comes back: seven bytes each way. */
@@ -375,25 +416,34 @@ static void test_screen(void)
           (uint32_t)Getrez());
 }
 
+static uint32_t is_tt(void)
+{
+    return machine() == 2u;
+}
+
 int main(void)
 {
     uint32_t moved = 0u;
 
+    g_tt = (uint32_t)Supexec(is_tt);
     out("ATARI-ST-AUTOTEST\n");
     for (uint32_t i = 0u; i < 4u; i++) {
         moved += (uint32_t)k_words[i][0];
     }
     check("the loader's list", moved == 'm' + 'b' + 't' + 'l', moved);
-    test_read();
-    test_write();
-    test_directory();
+    test_files('A', g_buf);
     test_tracks();
+    if ((Drvmap() & 4) != 0) {
+        g_on = "C: ";
+        test_files('C', g_buf);
+        g_on = "";
+    }
     test_keyboard();
     test_screen();
 
     Super(0);
     test_time();
-    if (on_ste()) {
+    if (machine() == 1u || machine() == 2u) {
         test_sound();
     }
     if ((cookie(0x5F465055u) >> 16 & 1u) != 0u) { /* _FPU: one at FFFA40 */

@@ -358,6 +358,10 @@ typedef struct {
     /* The ST's MFP asks for an interrupt, or no longer does. */
     void (*mfp_irq)(st_t *s, bool on);
     uint32_t (*iack)(st_t *s, uint32_t level);
+    /* The platform's serial line: the port it is on is ready, and gets
+     * what arrived. */
+    bool (*serial_ready)(const st_t *s);
+    void (*serial_rx)(st_t *s, uint8_t byte);
 
     void (*video_run)(st_t *s, uint64_t until);
     uint64_t (*video_due)(const st_t *s);

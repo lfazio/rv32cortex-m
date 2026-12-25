@@ -1101,6 +1101,21 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                     LABELS fast SKIP_RETURN_CODE 77)
             endif()
         endforeach()
+        # An Atari TT, with a hard disk beside the floppy.
+        if(M68K_020)
+            foreach(_m "colour" "mono,port=modem2")
+                string(REGEX REPLACE ",.*=" "-" _n "${_m}")
+                add_test(NAME atari-tt-emutos-${_n}
+                         COMMAND ${Python3_EXECUTABLE}
+                                 "${CMAKE_SOURCE_DIR}/tests/guest/atarist/boot-emutos.py"
+                                 $<TARGET_FILE:emu-host>
+                                 "${CMAKE_SOURCE_DIR}/build/emutos/emutos-512k-1.4/etos512us.img"
+                                 "${CMAKE_BINARY_DIR}/guest/atarist-autotest.prg"
+                                 --tt --machine monitor=${_m})
+                set_tests_properties(atari-tt-emutos-${_n} PROPERTIES
+                    LABELS fast SKIP_RETURN_CODE 77)
+            endforeach()
+        endif()
         # And with that disk in the files that are not written on.
         foreach(_d msa stx "msa,left" "stx,left" "stx,nowhere")
             string(REPLACE "," "-" _n "${_d}")

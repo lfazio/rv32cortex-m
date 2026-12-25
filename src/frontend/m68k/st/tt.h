@@ -6,7 +6,7 @@
  *                 second MFP, and the frontend's operations
  *   tt_video.c    the picture
  *   tt_rtc.c      the clock and its 50 bytes
- *   tt_scc.c      the Z85C30, for two serial ports
+ *   tt_scc.c      two more serial ports, the Z85C30's
  *   tt_scsi.c     the NCR 5380 and the disk behind it
  *   tt_dma.c      the DMA channel each of those two has
  *
@@ -23,6 +23,7 @@
 #include "st.h"
 
 #include "m68k/ncr5380.h"
+#include "m68k/z85c30.h"
 
 #define TT_FAST_BASE 0x01000000u
 
@@ -111,18 +112,26 @@ typedef struct {
     uint8_t scsi_for; /* what its event is for */
     bool scsi_busy;
 
+    z85c30_t scc;
+    tt_dma_t scc_dma; /* its first channel's */
+    bool scc_busy;
+    bool modem2; /* option: the console is on its second */
+
     /* the system control unit */
     uint8_t sys_mask;
     uint8_t vme_mask;
     uint8_t asked; /* the system's requests, a bit a level */
     uint8_t general[2];
     bool mfp_wants[2]; /* the TT's, the ST's */
+    bool scc_wants;
 } tt_t;
 
 /* One of the board's events: when it is, or ST_NEVER. */
 void tt_at(tt_t *t, uint32_t event, uint64_t when);
 /* The system's request for a level, by the SCU's bits: 1 to 7. */
 void tt_ask(tt_t *t, uint32_t level, bool on);
+/* The SCC's, which is among the VME bus's. */
+void tt_scc_asks(tt_t *t, bool on);
 /* The board's; `s`' board is this. */
 tt_t *tt_of(st_t *s);
 
@@ -157,5 +166,13 @@ void tt_scsi_reset(tt_t *t);
 void tt_scsi_event(tt_t *t);
 bool tt_scsi_read(tt_t *t, uint32_t off, uint32_t size, uint32_t *out);
 bool tt_scsi_write(tt_t *t, uint32_t off, uint32_t size, uint32_t v);
+
+void tt_scc_init(tt_t *t);
+void tt_scc_reset(tt_t *t);
+void tt_scc_event(tt_t *t);
+/* The TT's MFP has moved, whose timer C is one of its clocks. */
+void tt_scc_clock(tt_t *t);
+bool tt_scc_read(tt_t *t, uint32_t off, uint32_t size, uint32_t *out);
+bool tt_scc_write(tt_t *t, uint32_t off, uint32_t size, uint32_t v);
 
 #endif /* TT_H */

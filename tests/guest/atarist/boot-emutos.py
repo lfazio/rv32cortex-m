@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Boot EmuTOS on the emulated Atari ST and run a program from its disk.
+"""Boot EmuTOS on the emulated Atari ST or TT and run a program from its disk.
 
-usage: boot-emutos.py RUNNER ROM.img PROGRAM.PRG [--disk=msa|stx[,left|,nowhere]]
-                      [RUNNER OPTION...]
+usage: boot-emutos.py RUNNER ROM.img PROGRAM.PRG [--tt]
+                      [--disk=msa|stx[,left|,nowhere]] [RUNNER OPTION...]
 
 The disk is made here, with the program in its AUTO folder and a file for
 it to read. What the program printed on the serial port is checked, then
@@ -15,6 +15,9 @@ does not write on: what the program left is in NAME.changed, beside it. With
 ",left" it starts from such a file, and the .MSA or .STX is an empty disk;
 with ",nowhere" the directory cannot be written in, the program sees no
 difference, and the runner says that nothing is kept.
+
+--tt is an Atari TT with a hard disk that has the same file on it, and what
+the program left on that one is looked at too.
 """
 
 import os
@@ -24,12 +27,13 @@ import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from disk import Disk, from_stx, to_msa, to_stx  # noqa: E402
+from disk import Disk, HardDisk, from_stx, to_msa, to_stx  # noqa: E402
 
 BEGIN, END = "ATARI-ST-AUTOTEST\n", "ATARI-ST-AUTOTEST-END\n"
 CHECKS = 16
 ON_STE = 4  # more, of its sound
 ON_FPU = 6  # and of a coprocessor, which the ROM has to have found
+ON_DISK = 5  # and of the files on a hard disk
 
 
 def stream(x, n):
@@ -47,6 +51,9 @@ def main():
     if len(sys.argv) < 4:
         sys.exit(__doc__)
     runner, rom, program, *options = sys.argv[1:]
+    tt = options[:1] == ["--tt"]
+    if tt:
+        options.pop(0)
     kind, how = "st", ""
     if options and options[0].startswith("--disk="):
         kind, _, how = options.pop(0)[len("--disk="):].partition(",")
@@ -55,7 +62,8 @@ def main():
         "st": (bytes, bytes, bytes), "msa": (to_msa, bytes, bytes),
         "stx": (to_stx, to_stx, from_stx)}[kind]
     machine = ",".join(options).split(",")
-    checks = CHECKS + (ON_STE if "model=ste" in machine else 0) + \
+    checks = CHECKS + (ON_STE if tt or "model=ste" in machine else 0) + \
+        (ON_DISK if tt else 0) + \
         (ON_FPU if any(o.startswith("fpu") for o in machine) else 0)
     if not Path(rom).exists():
         print(f"boot-emutos: no {rom}: scripts/fetch-emutos.sh gets it")
@@ -64,6 +72,10 @@ def main():
     disk.mkdir("AUTO")
     disk.write("AUTO/AUTOTEST.PRG", Path(program).read_bytes())
     disk.write("DATA.BIN", stream(2463534242, 100003))
+    hard = HardDisk()  # which a system that knows it starts from
+    hard.mkdir("AUTO")
+    hard.write("AUTO/AUTOTEST.PRG", Path(program).read_bytes())
+    hard.write("DATA.BIN", stream(2463534242, 100003))
 
     with tempfile.TemporaryDirectory() as tmp:
         image = Path(tmp) / f"disk.{kind}"
@@ -77,13 +89,18 @@ def main():
             if os.access(tmp, os.W_OK):
                 print("boot-emutos: this user writes where nobody may")
                 sys.exit(77)
+        drive_c = Path(tmp) / "hard.img"
+        drive_c.write_bytes(hard.whole())
+        which = (["atari-tt", "--ram", str(8 << 20), "--disk", str(drive_c)] if tt
+                 else ["atari-st"])
         run = subprocess.run(
-            [runner, "--frontend", "atari-st", "--warp", "--floppy", str(image),
+            [runner, "--frontend", *which, "--warp", "--floppy", str(image),
              "--max-insn", "400000000", *options, rom],
             stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
         os.chmod(tmp, 0o755)
         after = unkeep(changed.read_bytes()) if changed.exists() else b""
         same = kind == "st" or image.read_bytes() == given
+        hard = HardDisk(drive_c.read_bytes())
 
     text = run.stdout.decode("latin-1").replace("\r\n", "\n").replace("\r", "\n")
     report = run.stderr.decode("latin-1") + text
@@ -112,6 +129,8 @@ def main():
                 bad.append("that nothing is kept was not said")
         elif Disk(after).read("OUT.BIN") != stream(88172645, 37768):
             bad.append("OUT.BIN on the disk is not what the program wrote")
+        if tt and hard.read("OUT.BIN") != stream(88172645, 37768):
+            bad.append("OUT.BIN on the hard disk is not what the program wrote")
     except (IndexError, KeyError, ValueError) as e:
         bad.append(f"the disk afterwards: {e!r}")
     if bad:
