@@ -5,12 +5,12 @@
  *   tt_machine.c  the memory map, the interrupts' two masks (SCU), the
  *                 second MFP, and the frontend's operations
  *   tt_video.c    the picture
- *   tt_rtc.c      the clock and its 50 bytes
  *   tt_scc.c      two more serial ports, the Z85C30's
  *   tt_scsi.c     the NCR 5380 and the disk behind it
  *   tt_dma.c      the DMA channel each of those two has
  *
- * The rest is an STE's (st.h, whose st_board_t this fills in): the first
+ * Its clock is an MC146818A (mc146818.h). The rest is an STE's (st.h, whose
+ * st_board_t this fills in): the first
  * MFP, the sound, the floppy disks, the keyboard.
  *
  * Written from Atari's "TT030 Hardware Reference Manual" (June 1990), the
@@ -22,6 +22,7 @@
 
 #include "st.h"
 
+#include "m68k/mc146818.h"
 #include "m68k/ncr5380.h"
 #include "m68k/z85c30.h"
 
@@ -75,14 +76,6 @@ typedef struct {
     uint64_t spread[256];
 } tt_video_t;
 
-typedef struct {
-    uint8_t reg[64]; /* fourteen of the clock's, and fifty bytes */
-    uint8_t index;
-    uint64_t divider_at; /* it has run since then          */
-    uint64_t second_at; /* the next one's end             */
-    uint64_t periods; /* of the periodic interrupt seen */
-} tt_rtc_t;
-
 /* A DMA channel. */
 typedef struct {
     uint32_t at;
@@ -104,7 +97,7 @@ typedef struct {
 
     mc68901_t mfp;
     tt_video_t video;
-    tt_rtc_t rtc;
+    mc146818_t rtc;
 
     scsi_bus_t scsi;
     ncr5380_t ncr;
@@ -143,12 +136,6 @@ uint64_t tt_video_due(const st_t *s);
 void tt_video_dots(const st_t *s, int32_t out[2]);
 bool tt_video_read(tt_t *t, uint32_t off, uint32_t size, uint32_t *out);
 bool tt_video_write(tt_t *t, uint32_t off, uint32_t size, uint32_t v);
-
-void tt_rtc_init(tt_t *t);
-void tt_rtc_reset(tt_t *t);
-void tt_rtc_event(tt_t *t);
-uint8_t tt_rtc_read(tt_t *t, bool data);
-void tt_rtc_write(tt_t *t, bool data, uint8_t v);
 
 /* A byte of the memory a DMA channel reaches, up to the end of its long
  * word; NULL is a bus error. */

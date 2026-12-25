@@ -775,8 +775,7 @@ static void test_calendar(void)
         for (uint32_t n = 0u; n < 49710u; n++) { /* all that 32 bits have */
             const bool leap = year % 4u == 0u && (year % 100u != 0u || year == 2000u);
 
-            s->io.wall_time = 86400u * n + 1u;
-            tt_rtc_init(t);
+            mc146818_init(&t->rtc, 86400u * n + 1u);
             wrong += t->rtc.reg[9] != (year - 1968u) % 100u ||
                      t->rtc.reg[8] != month || t->rtc.reg[7] != day ||
                      t->rtc.reg[6] != (n + 4u) % 7u + 1u;
@@ -796,11 +795,9 @@ static void test_calendar(void)
     fresh_clock();
     IS_DATE(25u, 1u, 1u, 6u, 0u, 0u, 0u);
     for (uint32_t h = 0u; h < 24u; h++) {
-        s->io.wall_time = 86400u + 3600u * h + 59u * 60u;
-        tt_rtc_init(t);
+        mc146818_init(&t->rtc, 86400u + 3600u * h + 59u * 60u);
         IS_DATE(2u, 1u, 2u, 6u, h, 59u, 0u);
-        s->io.wall_time = 86400u + 3600u * h;
-        tt_rtc_init(t);
+        mc146818_init(&t->rtc, 86400u + 3600u * h);
         IS_DATE(2u, 1u, 2u, 6u, h, 0u, 0u);
     }
 

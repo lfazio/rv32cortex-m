@@ -1180,6 +1180,7 @@ if(EMU_GUEST_ARCH_M68K)
         src/frontend/m68k/m68k_gdb.c
         src/frontend/m68k/m68k_interp.c
         src/frontend/m68k/m68k_ir.c
+        src/frontend/m68k/mc146818.c
         src/frontend/m68k/mc68901.c
         src/frontend/m68k/ncr5380.c
         src/frontend/m68k/scsi_bus.c
@@ -1214,7 +1215,6 @@ if(EMU_GUEST_ARCH_M68K)
         target_sources(emucore PRIVATE
             src/frontend/m68k/st/tt_dma.c
             src/frontend/m68k/st/tt_machine.c
-            src/frontend/m68k/st/tt_rtc.c
             src/frontend/m68k/st/tt_scc.c
             src/frontend/m68k/st/tt_scsi.c
             src/frontend/m68k/st/tt_video.c

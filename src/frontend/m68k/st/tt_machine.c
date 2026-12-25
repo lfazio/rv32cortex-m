@@ -72,7 +72,8 @@ static void tt_event(st_t *s, uint64_t when)
             t->mfp.moved(t);
             break;
         case TT_EV_RTC:
-            tt_rtc_event(t);
+            mc146818_run(&t->rtc);
+            t->rtc.moved(t);
             break;
         case TT_EV_SCC:
             tt_scc_event(t);
@@ -188,6 +189,27 @@ static void mfp_moved(void *ctx)
     tt_scc_clock(t);
 }
 
+static uint64_t rtc_clock(void *ctx)
+{
+    const tt_t *const t = ctx;
+
+    return st_now(t->s);
+}
+
+static void rtc_irq(void *ctx, bool on)
+{
+    tt_t *const t = ctx;
+
+    mc68901_set_input(&t->mfp, TT_LINE_RTC, !on);
+}
+
+static void rtc_moved(void *ctx)
+{
+    tt_t *const t = ctx;
+
+    tt_at(t, TT_EV_RTC, mc146818_next(&t->rtc));
+}
+
 static uint8_t scu_read(const tt_t *t, uint32_t reg)
 {
     switch (reg) {
@@ -271,7 +293,7 @@ static uint8_t odd_read(tt_t *t, chip_t chip, uint32_t off)
     case THE_SCU:
         return scu_read(t, off & 0xFFu);
     case THE_CLOCK:
-        return tt_rtc_read(t, (off & 2u) != 0u);
+        return mc146818_read(&t->rtc, (off & 2u) != 0u);
     default:
         return (reg < MC68901_NREGS) ? mc68901_read(&t->mfp, reg) : 0xFFu;
     }
@@ -286,7 +308,7 @@ static void odd_write(tt_t *t, chip_t chip, uint32_t off, uint8_t v)
         scu_write(t, off & 0xFFu, v);
         break;
     case THE_CLOCK:
-        tt_rtc_write(t, (off & 2u) != 0u, v);
+        mc146818_write(&t->rtc, (off & 2u) != 0u, v);
         break;
     default:
         if (reg < MC68901_NREGS) {
@@ -380,7 +402,7 @@ static void tt_board_reset(st_t *s)
     t->asked = 0u;
     mc68901_reset(&t->mfp);
     mfp_moved(t);
-    tt_rtc_reset(t);
+    mc146818_reset(&t->rtc);
     tt_scsi_reset(t);
     tt_scc_reset(t);
     tt_video_reset(t);
@@ -409,7 +431,14 @@ static void tt_power_on(st_t *s)
         s->mfp.tx = NULL;
     }
     tt_video_init(t);
-    tt_rtc_init(t);
+    t->rtc.clock = rtc_clock;
+    t->rtc.irq = rtc_irq;
+    t->rtc.moved = rtc_moved;
+    t->rtc.ctx = t;
+    t->rtc.hz = ST_HZ;
+    t->rtc.first_year = 1968u;
+    mc146818_init(&t->rtc,
+                  (s->io.wall_time != 0u) ? s->io.wall_time : 725846400u); /* 1993 */
     tt_scsi_init(t);
 }
 
