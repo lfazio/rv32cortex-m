@@ -64,6 +64,9 @@ endif()
 if(EMU_GUEST_ARCH_M68K)
     target_sources(emu-unit PRIVATE test_m68k.c test_m68k_fpu.c
                                            test_m68k_jit.c test_mc68901.c)
+    if(M68K_020)
+        target_sources(emu-unit PRIVATE test_m68020.c)
+    endif()
     if(M68K_ATARI_ST)
         target_sources(emu-unit PRIVATE test_atarist.c)
     endif()
@@ -988,6 +991,11 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                  COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/words.py"
                          "${CMAKE_CURRENT_SOURCE_DIR}/test_m68k.c" --as ${M68K_AS})
         set_tests_properties(m68k-unit-words PROPERTIES LABELS fast)
+        add_test(NAME m68020-unit-words
+                 COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/words.py"
+                         "${CMAKE_CURRENT_SOURCE_DIR}/test_m68020.c" --as ${M68K_AS}
+                         --cpu 68030 --least 60)
+        set_tests_properties(m68020-unit-words PROPERTIES LABELS fast)
     endif()
     # SingleStepTests' cases: skipped, and said to be, until
     # scripts/fetch-m68000-tests.sh has fetched them.
@@ -1002,6 +1010,14 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
         set_tests_properties(m68k-single-step PROPERTIES
             LABELS "fast;oracle" SKIP_RETURN_CODE 77)
         if(M68K_020)
+            foreach(_how "20:--cpu=68020" "30:--cpu=68030" "30-storm:--storm")
+                string(REGEX MATCH "^[^:]*" _name "${_how}")
+                string(REGEX REPLACE "^[^:]*:" "" _args "${_how}")
+                add_test(NAME m680${_name}-instructions
+                         COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/later.py"
+                                 $<TARGET_FILE:m68k-later> ${_args})
+                set_tests_properties(m680${_name}-instructions PROPERTIES LABELS fast)
+            endforeach()
             foreach(_part 68020 68030)
                 add_test(NAME m${_part}-single-step
                          COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/sst.py"

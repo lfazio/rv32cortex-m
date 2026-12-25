@@ -230,7 +230,9 @@ static m68030_atc_t *load(m68k_cpu_t *c, uint32_t addr, uint32_t fc, bool write)
     t->refused = (w.status & (M68030_MMUSR_B | M68030_MMUSR_L | M68030_MMUSR_S |
                               M68030_MMUSR_I)) != 0u;
     t->guarded = (w.status & M68030_MMUSR_W) != 0u;
-    t->modified = (w.status & M68030_MMUSR_M) != 0u;
+    /* under a root that is itself the page's there is no M to be set */
+    t->modified = (w.status & M68030_MMUSR_M) != 0u ||
+                  (write && !t->guarded && !t->refused);
     return t;
 }
 

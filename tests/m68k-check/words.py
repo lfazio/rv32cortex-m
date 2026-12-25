@@ -22,14 +22,14 @@ import tempfile
 INSN = re.compile(r'\{"((?!a 680|0x)[^"]+)", (\d+)u, \{((?:0x[0-9A-Fa-f]+u|0u)(?:, 0x[0-9A-Fa-f]+u)*)\}')
 
 
-def assemble(insns, gas):
+def assemble(insns, gas, cpu):
     """Each instruction's words, in order."""
     with tempfile.TemporaryDirectory() as d:
         with open(d + "/a.s", "w", encoding="ascii") as f:
             f.write("\t.text\n")
             f.writelines("L%d:\t%s\n" % (i, x) for i, x in enumerate(insns))
             f.write("L%d:\n" % len(insns))
-        subprocess.run([gas, "-m68000", "--register-prefix-optional",
+        subprocess.run([gas, "-m" + cpu, "--register-prefix-optional",
                         "-o", d + "/a.o", d + "/a.s"],
                        check=True)
         tool = re.sub(r"as$", "", gas)
@@ -49,16 +49,18 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("file")
     ap.add_argument("--as", dest="gas", default="m68k-linux-gnu-as")
+    ap.add_argument("--cpu", default="68000")
+    ap.add_argument("--least", type=int, default=100, help="how many there are")
     ap.add_argument("--write", action="store_true")
     a = ap.parse_args()
 
     with open(a.file, encoding="utf-8") as f:
         s = f.read()
     insns = list(dict.fromkeys(m[1] for m in INSN.finditer(s)))
-    if len(insns) < 100:
+    if len(insns) < a.least:
         sys.exit("words: %d instructions found in %s: the pattern no longer "
                  "matches the file" % (len(insns), a.file))
-    want = dict(zip(insns, assemble(insns, a.gas)))
+    want = dict(zip(insns, assemble(insns, a.gas, a.cpu)))
     bad = 0
 
     def put(m):

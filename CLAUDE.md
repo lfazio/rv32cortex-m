@@ -154,6 +154,10 @@ tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7,
 tests/m68k-check/sst.py BUILD/m68k-sst --jit  # the 68000 against 317,500
                                 # cases of a microcode model, both backends;
                                 # scripts/fetch-m68000-tests.sh first
+tests/m68k-check/later.py BUILD/m68k-later --cpu 68030 [--storm]  # the
+                                # 68020's and 68030's new instructions against
+                                # a model written apart; --storm: every page
+                                # comes and goes under them
 tests/m68k-check/fpu.py BUILD/m68k-fpu  # the 68881 against exact integers
                                 # and mpmath, each case by the calls and
                                 # through its interface registers
@@ -395,6 +399,11 @@ Each has cost more than one session, and every one recurred.
   mmiobench read 0 failures at 7223b08 and 96 from the next commit, which
   made stores' bus errors imprecise, until a sibling guest was run
   beside it. Rerun every guest that asserts a behaviour you change.
+- **A handler that repairs everything cannot see what should not have
+  happened**: 640,000 cases in a storm of page faults agreed with a write
+  reported as a read, and a refused write that nothing had asked to refuse;
+  153 of 607 mutants of the 68030's faults lived until each word of a frame
+  was asserted (`test_fault_words`).
 - **A test that opens a window is in the desktop's hands**: every ctest of an
   SDL build drew real windows, open to the user's keys and close button, and
   one failed once in five runs with nothing kept to say why. Dummy drivers for every
@@ -1116,6 +1125,10 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   a writeback through sp -- and only MSR's path masked them
   (`sp_write`, `wreg`; `spwrite.S`). Grep for every writer before
   modelling a register's rule at one.
+- **What an instruction had already done is in the frame, or is done twice**:
+  a 68030's instruction run again after a page fault read its operand after
+  the write behind it (ADD's flags of the sum twice), took a handler's half
+  of an access for the whole, and asked a device again (`m68020_redo_t`).
 - **A refused instruction has not happened**: MDP is resumable, so a
   SET1 whose store is refused must not have moved Z (FEPSW held it), a
   doubleword refused on its second word must not have stored its first,

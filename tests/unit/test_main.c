@@ -84,6 +84,9 @@ int main(int argc, char **argv)
     RUN(test_m68k);
     RUN(test_m68k_fpu);
     RUN(test_m68k_jit);
+#if M68K_020
+    RUN(test_m68020);
+#endif
     RUN(test_mc68901);
 #if M68K_ATARI_ST
     RUN(test_atarist);

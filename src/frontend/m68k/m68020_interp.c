@@ -2234,14 +2234,14 @@ static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budge
     return reason;
 }
 
-EMU_INTERP_TEXT emu_run_reason_t m68020_run(m68k_cpu_t *c, uint32_t budget,
-                                            uint32_t *retired)
+/* Not EMU_INTERP_TEXT: with all it has inlined, one of these is larger than
+ * the F746's ITCM. */
+emu_run_reason_t m68020_run(m68k_cpu_t *c, uint32_t budget, uint32_t *retired)
 {
     return run_loop(c, budget, retired, false);
 }
 
-EMU_INTERP_TEXT emu_run_reason_t m68020_run_until(m68k_cpu_t *c, uint32_t budget,
-                                                  uint32_t *retired)
+emu_run_reason_t m68020_run_until(m68k_cpu_t *c, uint32_t budget, uint32_t *retired)
 {
     return run_loop(c, budget, retired, true);
 }

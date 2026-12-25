@@ -7078,3 +7078,35 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   of sin 2 + 0.1 in the Atari's test program, written before it was worked
   out. Caught by reading it, before the program ran; it had been one of six,
   and the other five were right.
+
+### 2026-12-25: the 68020 and the 68030
+
+- **What an instruction had already done is in the frame, or is done twice.**
+  A 68030 that meets a page fault keeps its inner state in the stack frame
+  and goes on. The emulator runs the instruction again, so it has to say in
+  that frame what must not be done again. Three things were missing, each
+  right in every test of one fault. `ADD.L D0,(A0)` over two pages, the
+  second read-only: the write's first half was made, the second faulted, and
+  the instruction run again read its operand with half the sum in it. The
+  reads an instruction was given are in the frame now. A handler may make
+  the refused half of an access itself and clear DF: that was taken for the
+  whole access. And FMOVEM started over where MOVEM went on.
+- **A storm finds what no single fault does.** The model's cases had passed
+  with a flat memory. `later.py --storm` runs the same 160,000 cases a seed
+  while every page comes and goes, the handler answering from nothing but
+  the frame, and wants the same registers and memory at the end. It found
+  those three and a fourth: three bytes at a page's end read as four. It
+  needs no new expectation, only the ones there were.
+- **And a handler that repairs everything cannot see what should not have
+  happened.** The storm's makes the page valid whatever the frame says, so a
+  write reported as a read, a fault nothing asked for, or a function code
+  one out ended with the right memory. Of 607 mutants of the file, 153
+  lived through it and the unit test together. What was missing was plain:
+  each word of a fault's frame asserted, a device that refuses, ports of 8
+  and 16 bits, the translation cache's entry 0, `PMOVE` to TC followed by an
+  access in the same run. 72 are left, each read: initial values never
+  used, bounds a slot past the end, a frame's fields that nothing defines.
+- **What fits a host does not say where it goes on a board.** The later
+  parts' loop asked for the F746's ITCM as the 68000's does, and is 38 KB
+  with what it has inlined, for 16. Found by linking it, the day it was
+  finished and not the day someone wanted it (`f746-m68020`).

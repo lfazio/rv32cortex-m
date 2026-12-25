@@ -130,6 +130,7 @@ f746-armv81m|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M=ON -DE
 f746-armv81m-nojit|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M=ON -DEMU_JIT=OFF -DEMU_NET=OFF|the same interpreted: its step is forced into the run loop, in ITCM, which has room for it here
 f746-armv81m-tz|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=ON -DEMU_NET=OFF|a Cortex-M55 with TrustZone on a Cortex-M7: the largest of the Cortex-M interpreters and its translator, linked
 f746-armv81m-tz-nojit|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=ON -DEMU_JIT=OFF -DEMU_NET=OFF|the same interpreted, whose step is forced into ITCM too
+f746-m68020|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_M68K=ON -DM68K_020=ON -DEMU_NET=OFF|the 68020 and the 68030 compiled for a Cortex-M, off by default there: their loop is 38 KB, and not for an ITCM of 16
 f746-m68k|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_M68K=ON -DEMU_NET=OFF|the 68000 on a Cortex-M, and its translator through the Thumb-2 emitter
 f746-nmi-button|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON -DEMU_NMI_BUTTON=ON -DEMU_NET=OFF|**the other value** of the user button as the NMI pin: built here, pressed by scripts/check-nmi-button.sh
 f746-g4-x3|stm32f746|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON -DG4MH_PE_COUNT=3 -DG4MH_CRAM_KIB=64 -DG4MH_LRAM_KIB=16|3 PEs of .bss on a 320 KB part -- see the sizing note

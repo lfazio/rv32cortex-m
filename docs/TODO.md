@@ -116,9 +116,10 @@ with the [68881](https://fr.wikipedia.org/wiki/Motorola_68881) and the
 - [ ] **The Atari ST on a board**: a display, a disk and the RAM. The
       processor runs on all four
       ([frontend/m68k.md](frontend/m68k.md#the-translator)).
-- [ ] **The 68020 to 68040**: their addressing modes and frames, the
-      coprocessor's instructions, and the MMU. The TT, the Falcon and the Amiga 3000 want the 68030, the
-      Amiga 1200 the 68EC020, the Amiga 4000 the 68030 or the 68040.
+- [ ] **The 68040**, for the Amiga 4000: MOVE16, CINV and CPUSH, its own
+      MMU, and the FPU's instructions it leaves to software. The 68020
+      and the 68030 are in ([frontend/m68020.md](frontend/m68020.md)),
+      interpreted.
 - [ ] **The Atari TT and the Atari Falcon**: the 68030 ones, with the TT's
       68882, the Falcon's DSP56001 and video, and TOS 3 and 4.
 - [ ] **The Amiga 500, 1000, 2000, 1200, 3000 and 4000**: the first three
