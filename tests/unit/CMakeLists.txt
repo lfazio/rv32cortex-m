@@ -973,6 +973,15 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                  COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/check.py"
                          $<TARGET_FILE:m68k-dis> --objdump ${M68K_OBJDUMP})
         set_tests_properties(m68k-decode PROPERTIES LABELS fast)
+        if(M68K_020)
+            foreach(_part 68020 68030)
+                add_test(NAME m${_part}-decode
+                         COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/check.py"
+                                 $<TARGET_FILE:m68k-dis> --objdump ${M68K_OBJDUMP}
+                                 --cpu ${_part})
+                set_tests_properties(m${_part}-decode PROPERTIES LABELS fast)
+            endforeach()
+        endif()
     endif()
     if(Python3_FOUND AND M68K_AS)
         add_test(NAME m68k-unit-words
@@ -1018,6 +1027,15 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                  COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/cdiff.py"
                          $<TARGET_FILE:emu-host> --cc ${M68K_GCC} --rounds 8)
         set_tests_properties(m68k-compiled-c PROPERTIES LABELS fast)
+        if(M68K_020)
+            foreach(_part 68020 68030)
+                add_test(NAME m${_part}-compiled-c
+                         COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/cdiff.py"
+                                 $<TARGET_FILE:emu-host> --cc ${M68K_GCC} --rounds 8
+                                 --cpu ${_part} --seed ${_part})
+                set_tests_properties(m${_part}-compiled-c PROPERTIES LABELS fast)
+            endforeach()
+        endif()
         if(EMU_JIT)
             add_test(NAME m68k-compiled-c-jit
                      COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/cdiff.py"

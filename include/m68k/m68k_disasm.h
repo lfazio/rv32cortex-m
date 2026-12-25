@@ -8,6 +8,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "m68k_types.h"
+#if M68K_020
+#include "m68020.h"
+#endif
+
 /* Build the disassembler (useful for tracing; costs flash). */
 #ifndef M68K_ENABLE_DISASM
 #define M68K_ENABLE_DISASM 1
@@ -35,6 +40,14 @@ size_t m68k_disasm_words(char *buf, size_t buflen, uint32_t pc, const uint16_t *
  * is then `????`.
  */
 size_t m68k_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn, unsigned len);
+
+#if M68K_020
+/* The same for a 68020 and a 68030, whose instructions can be of eleven. */
+size_t m68020_disasm_words(char *buf, size_t buflen, uint32_t pc, const uint16_t *w,
+                           unsigned nwords, m68k_model_t model);
+size_t m68020_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn, unsigned len);
+size_t m68030_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn, unsigned len);
+#endif
 
 #ifdef __cplusplus
 }

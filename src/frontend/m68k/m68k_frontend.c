@@ -486,6 +486,7 @@ bool m68020_ops_select_backend(emu_cpu_t *cpu, bool want_jit)
 
 const emu_cpu_ops_t m68020_frontend = {
     BOARD_OPS
+    BOARD_DISASM(m68020_disasm)
     .name = "m68020",
     .desc = "Motorola MC68020 with a 68881",
     .init = m68020_board_init,
@@ -496,6 +497,7 @@ const emu_cpu_ops_t m68020_frontend = {
 
 const emu_cpu_ops_t m68030_frontend = {
     BOARD_OPS
+    BOARD_DISASM(m68030_disasm)
     .name = "m68030",
     .desc = "Motorola MC68030 with a 68882",
     .init = m68030_board_init,
