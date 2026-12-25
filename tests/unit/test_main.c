@@ -98,6 +98,7 @@ int main(int argc, char **argv)
     RUN(test_ataritt);
     RUN(test_atarifalcon);
     RUN(test_falconvideo);
+    RUN(test_falconsound);
 #endif
 #endif
 #endif

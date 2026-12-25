@@ -73,7 +73,7 @@ if(EMU_GUEST_ARCH_M68K)
         target_sources(emu-unit PRIVATE test_atarist.c)
         if(M68K_020)
             target_sources(emu-unit PRIVATE test_ataritt.c test_atarifalcon.c
-                           test_falconvideo.c)
+                           test_falconvideo.c test_falconsound.c)
         endif()
     endif()
 endif()

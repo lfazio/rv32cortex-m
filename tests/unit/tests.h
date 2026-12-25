@@ -75,6 +75,7 @@ void test_atarist(void);
 void test_ataritt(void);
 void test_atarifalcon(void);
 void test_falconvideo(void);
+void test_falconsound(void);
 #endif
 #endif
 #if EMU_GUEST_ARCH_PPC

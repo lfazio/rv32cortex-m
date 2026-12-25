@@ -209,7 +209,7 @@ static bool noticed(const falcon_t *f, uint32_t source)
 {
     const falcon_sound_t *const d = &f->sound;
 
-    return (source == PLAYING && (d->play.going || d->play.have != 0u)) ||
+    return (source == PLAYING && (d->play.going || d->play.have != 0u || d->second)) ||
            (source == DSP && (f->dsp.pcc & PCC_SSI) != 0u) ||
            (dsp_takes(d, source) && (f->dsp.pcc & PCC_SRD) != 0u) ||
            (source_of(d, PLAYING) == source && d->record.going) ||
@@ -317,11 +317,9 @@ static void deliver(falcon_t *f, uint32_t source, uint32_t slot, uint16_t v)
     if (dsp_takes(d, source)) {
         dsp56001_ssi_receive(&f->dsp, (uint32_t)v << 8, slot == 0u);
     }
-    if (source_of(d, PLAYING) == source && d->record.going) {
-        d->record_on = d->record_on || slot == 0u; /* from a frame's first */
-        if (d->record_on && slot < 2u * (((d->adder >> 8) & 3u) + 1u)) {
-            store(f, v);
-        }
+    if (source_of(d, PLAYING) == source && d->record.going && d->record_on &&
+        slot < 2u * (((d->adder >> 8) & 3u) + 1u)) {
+        store(f, v);
     }
     if (source_of(d, ADC) == source && slot / 2u == ((d->mode >> 12) & 3u)) {
         d->half[slot & 1u] = (int16_t)v;
@@ -334,8 +332,9 @@ static void deliver(falcon_t *f, uint32_t source, uint32_t slot, uint16_t v)
 
 /*
  * A slot of a clock's begins: its sources load the word for it, and the one
- * they had in the last has arrived, whole. So a DSP that sends what it has
- * just received is two words behind, a pair, and not one.
+ * they had in the last has arrived, whole, unless it goes by another clock
+ * since. So a DSP that sends what it has just received is two words behind, a
+ * pair, and not one.
  */
 static void slot_begins(falcon_t *f, uint32_t lane)
 {
@@ -352,9 +351,12 @@ static void slot_begins(falcon_t *f, uint32_t lane)
         }
     }
     for (uint32_t i = 0u; i < SOURCES; i++) {
-        if (((was.full >> i) & 1u) != 0u) {
+        if (((was.full >> i) & 1u) != 0u && goes_by(d, i, lane)) {
             deliver(f, i, (was.slot - 1u) & 7u, was.word[i]);
         }
+    }
+    if (((l->full >> source_of(d, PLAYING)) & 1u) != 0u && l->slot == 0u) {
+        d->record_on = d->record.going; /* from a frame's first word */
     }
     l->slot = on ? (l->slot + 1u) & 7u : 0u;
 }
@@ -602,12 +604,19 @@ static void channel(falcon_t *f, falcon_channel_t *c)
     if (on && !c->going) {
         next_frame(c);
         c->going = true;
-        fetch(f);
+        wires(f); /* a frame can end at once, and is heard of all the same */
+        if (c == &f->sound.play) {
+            fetch(f);
+        } else {
+            f->sound.record_on = false;
+        }
     } else if (!on) {
         c->going = false;
         c->have = 0u;
-        f->sound.record_on = f->sound.record_on && c != &f->sound.record;
         next_frame(c);
+        if (c == &f->sound.play) {
+            f->sound.second = false;
+        }
     }
 }
 
