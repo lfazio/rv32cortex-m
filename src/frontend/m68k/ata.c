@@ -455,6 +455,9 @@ uint8_t ata_read(ata_disk_t *d, uint32_t reg)
     if (!there(d)) {
         return 0xFFu; /* the cable's own resistors */
     }
+    if ((d->status & ATA_S_BSY) != 0u && reg != ATA_STATUS && !second(d)) {
+        return d->status; /* the others are not the program's to read */
+    }
     switch (reg) {
     case ATA_ERROR:
         return d->error;

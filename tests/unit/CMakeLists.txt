@@ -64,7 +64,7 @@ endif()
 if(EMU_GUEST_ARCH_M68K)
     target_sources(emu-unit PRIVATE test_m68k.c test_m68k_fpu.c
                                            test_m68k_jit.c test_mc68901.c
-                                           test_z85c30.c test_scsi.c
+                                           test_z85c30.c test_scsi.c test_ata.c
                                            test_dsp56001.c)
     if(M68K_020)
         target_sources(emu-unit PRIVATE test_m68020.c)

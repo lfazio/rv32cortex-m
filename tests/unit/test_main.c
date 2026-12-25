@@ -91,6 +91,7 @@ int main(int argc, char **argv)
     RUN(test_z85c30);
     RUN(test_dsp56001);
     RUN(test_scsi);
+    RUN(test_ata);
 #if M68K_ATARI_ST
     RUN(test_atarist);
 #if M68K_020
