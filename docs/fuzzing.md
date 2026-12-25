@@ -33,6 +33,7 @@ both backends shared it.
 | `fuzz-armv8m-jit` | the interpreter; an RP2350's Cortex-M33 for what it might have wrong (`run.py --board rp2350`) |
 | `fuzz-armv8m-tz-jit` | the interpreter; the same RP2350, in its Secure state (`run.py --suite tz`) |
 | `fuzz-armv81m-jit` | the interpreter; an STM32N6's Cortex-M55 for what it might have wrong (`run.py --board n6`) |
+| `fuzz-armv81m-tz-jit` | the interpreter; the same Cortex-M55, in its Secure state (`run.py --board n6 --suite tz`) |
 | `fuzz-g4mh-jit` | the interpreter and the manual, and nothing else: no RH850 is attached |
 | `fuzz-ppc-jit` | the interpreter and the manual, and nothing else: no e200 is attached |
 | `fuzz-m68k-jit` | the interpreter; SingleStepTests, an instruction at a time, for what it might have wrong (`tests/m68k-check/sst.py`); no 68000 is attached |
@@ -43,6 +44,7 @@ both backends shared it.
 | `fuzz-armv8m-mpu` | the same for PMSAv8 and for TT, from `MPUCheck()` and `TTResp()` |
 | `fuzz-armv8m-tz-mpu` | whose an address is and which of the two MPUs answers for it, from `SecurityCheck()`, `FetchInstr()` and `TTResp()`, with the RP2350's answers where the manual leaves room |
 | `fuzz-armv81m-mpu` | the same, with sixteen regions, PXN, and a store's bus error imprecise, as the STM32N6 answered (`sys81.h`) |
+| `fuzz-armv81m-tz-mpu` | the last two at once: two states, sixteen regions, PXN and late bus errors |
 | `fuzz-ppc-tlb` | chapter 10 and the interrupt tables of the e200z7 manual; the manual and nothing else |
 | `fuzz-rv32-vm` | `rv32_ref.h`, the same walk as `fuzz-rv32-mmu`'s, with fetch; Sail and Spike, through a probe, for what it might have wrong |
 | `fuzz-elf` | an ELF32 loader written from the specification, sharing nothing with `emu_elf.c`, applied to a shadow of every buffer the bus has |
@@ -1227,6 +1229,30 @@ last needs an array at address 0. Three more had survived because nothing
 reaches them, the core refusing sp or the pc for such a base, and the lines
 they broke are gone.
 
+## ARMv8.1-M with TrustZone
+
+Both kinds again, for the core that has both extensions, from the same two
+files.
+
+**`fuzz-armv81m-tz-jit`** draws ARMv8.1-M's rows in a program of two halves,
+and has two words of configuration where the others have one, so the seeds of
+neither parent fit it as they are: `fuzz.sh` puts the second word in front.
+It found a defect in its first minute, from a seed of `armv81m`'s own: a store
+to FPCCR inside a block did not stop it, and the vector instructions after it
+had been translated for an FP context already made. The plain core stopped the
+block; the register write that TrustZone's registers have of their own did not
+(`regressions/armv81m-tz-jit/fpccr-written-mid-block`). 300,000 programs since,
+in twelve processes, and nothing.
+
+**`fuzz-armv81m-tz-mpu`** is `fuzz-armv8m-tz-mpu` with the M55's rules in its
+reference: sixteen regions, PXN, the megabyte at `0xE0000000` that is anybody's
+own, a store's bus error that comes after it and may be taken beside another
+fault. 780,000 instructions found nothing in the core and one rule wrong in the
+reference, which had the M33's for the registers a Secure handler begins with.
+
+Nine faults were put in, two of them for the first target, and all were
+found -- one only once a step also made loads and stores of the private
+peripherals, whose bus errors are not late, and which nothing had aimed at.
 
 ## Translation: PowerPC
 

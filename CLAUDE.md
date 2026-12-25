@@ -31,7 +31,7 @@ Three axes, independent of each other:
 | axis | what it decides | selected by |
 |---|---|---|
 | platform | where it runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6\|rp2350` |
-| frontend | what it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,ARMV8M_TZ,ARMV81M,M68K}` |
+| frontend | what it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,ARMV8M_TZ,ARMV81M,ARMV81M_TZ,M68K}` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`; `--jit` on the host runner |
 
 ```
@@ -113,7 +113,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
+./scripts/fuzz.sh SECS [ISA|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -371,7 +371,9 @@ Each has cost more than one session, and every one recurred.
   written for TrustZone's frames and fault addresses, put to the M7, the M33
   and the M55 without it, found the three wrong on 109 of 258 lines, and then
   in four more ways -- MMFAR and BFAR are one register, a fetch faults before
-  EPSR.T is looked at (`sysret.h`).
+  EPSR.T is looked at (`sysret.h`). And ask the younger what its elder
+  answered: a stub that opens the gates lets a frontend with TrustZone be
+  given every stored answer of the core without (`run.py --behind-gate`).
 - **A reset written through two views is written twice**: the suite's cleared
   FPCCR by the Non-secure alias last, and took LSPEN, which both states share,
   off again; three tests of the lazy save never had one, and 3,404 lines agreed
@@ -768,6 +770,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   each (minstret marked after every test found them).
 - **A decision needs the information it depends on**: chainability fixed
   in the prologue missed an `FPUT` in the body, and FS stayed Clean.
+- **A register with a banked twin has two writers, and what stops a block has
+  to be in both**: TrustZone's FPCCR left the vector code after it under the
+  context from before (`fpccr-written-mid-block`), the plain core's did not.
 - **A second path to an array goes through the first path's function**:
   LDM.MP wrote MPU entries directly and skipped the window's masks, the
   generation (a block outlived the execute permission it lost) and

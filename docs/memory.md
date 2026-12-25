@@ -189,7 +189,9 @@ takes uploads and tells gdb its flash from it (`emu_guest_map()`). NULL
 is the shared map, which the other three keep. The ITCM is the first
 16 KiB of the RAM the platform gives, mapped at zero and cleared with
 every guest, so the frontend owns no memory -- the rule below -- and the
-guest's RAM is what is left, from `0x2000_0000`.
+guest's RAM is what is left, from `0x2000_0000`. The host runner moves it
+with `--ram-base ADDR`, for an image linked for another part's: `run.py`
+does for the STM32N6's (`0x2410_0000`).
 
 Until 2026-11-08 an ARMv7-M guest had the shared map: its image at
 `0x2000_0000`, where the M7 has its DTCM, and its RAM at `0x8000_0000`,

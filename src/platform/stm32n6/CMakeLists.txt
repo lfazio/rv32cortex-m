@@ -321,15 +321,19 @@ endif()
 #
 # ARMv8.1-M's frontend has the vector lowerings as well, and MVE's own
 # decoder and helpers: 317 KiB of code and 80 of RAM, so the same line.
+# With TrustZone, 32 more, the two halves of its default guest with it:
+# 368 of code and 80 of RAM.
 #
-if((RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32) OR _any_armv81m)
+if(EMU_GUEST_ARCH_ARMV81M_TZ)
+    set(_n6_rom_kib 384)
+elseif((RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32) OR _any_armv81m)
     set(_n6_rom_kib 352)
 elseif(EMU_GUEST_ARCH_RV32)
     set(_n6_rom_kib 280)
 else()
     set(_n6_rom_kib 260)
 endif()
-if(EMU_NET AND _n6_rom_kib EQUAL 352)
+if(EMU_NET AND _n6_rom_kib GREATER_EQUAL 352)
     math(EXPR _n6_rom_kib "${_n6_rom_kib} + 44")
 elseif(EMU_NET)
     math(EXPR _n6_rom_kib "${_n6_rom_kib} + 64")

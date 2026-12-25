@@ -30,7 +30,7 @@ and the RAM at `0x2000_0000`.
 | PMSAv8 with PXN, 16 regions; 208 interrupt lines | implemented |
 | The branch-future instructions (BF, BFX, BFL, BFCSEL) | NOPs, as the M55 has them |
 | Pointer authentication | absent: the M55 has none |
-| The Security Extension, and what is only its: VLLDM, VLSTM, VSCCLRM, FPCXT | absent: UNDEFINED, as in the M55's Non-secure state |
+| The Security Extension, and what is only its: VLLDM, VLSTM, VSCCLRM, FPCXT | absent: UNDEFINED, as in the M55's Non-secure state. With it: [armv81m-tz.md](armv81m-tz.md) |
 | RAS, the performance counters, the caches, the ITCM and DTCM registers | not modelled |
 
 ## Where it is

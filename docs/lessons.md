@@ -6996,3 +6996,44 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   each, on a machine with little left, and three firmware builds took forty
   minutes where they take two. `free -g` and the load average are read before
   parallel builds, and a copy leaves `docs/` behind.
+
+### 2026-12-25: TrustZone, asked of an STM32N6
+
+- **A set of questions that finds nothing is vouched for by faults.** 1,511
+  lines about what ARMv8.1-M adds agreed with the Cortex-M55 at the first run.
+  27 faults, each a line of the new code broken, one build and a variable to
+  choose: 25 found. One of the two left was the test's. An unprivileged caller
+  comes in by a gate, SG reads the word on top of the Secure stack with that
+  caller's privilege, and the suite's MPU refused the unprivileged caller the
+  gate itself, so the case ended a step before what it was named for, with the
+  same exception number in both answers. The gate has a region of its own now.
+- **A fix made in one register write and not in its twin.** A store to
+  FPCCR changes whether a vector instruction finds its context made, which is
+  in the key of a block; the plain core's write stops the block
+  (`smc_stop`), and TrustZone's registers, which are banked and written in a
+  file of their own, did not. The
+  fuzzer found it in its first minute, and not from a seed written for the new
+  core: from one that its elder had been given for the same reason.
+- **What an elder answered is asked again of the younger behind a gate.** The
+  M55's 16,900 stored answers were taken in the Non-secure state. A small
+  Secure half that opens everything and leaves (`--behind-gate`) lets the
+  frontend with TrustZone be asked them all, with no board. It found nothing
+  in the frontend and two things in the gate: its stack was at an address the
+  other boards have RAM at, and it had made two of the sixteen words of
+  interrupts Non-secure, so three questions about line 100 and up were
+  answered by a different exception.
+- **299 differences were a program from the day before.** The comparison was
+  given an emulator built before the core learned what the suite now asks.
+  `run.py` takes a path, and says nothing of its age: rebuild it by name first.
+- **A guest's expectation can be one core's.** `armv8m-tzone` compiled for the
+  M55 failed one line of eight, 200 times: ICSR tells a Non-secure reader the
+  number of the Secure interrupt that is pending on the M33, and 1 on the M55.
+  The suite had asked it of both and the frontend had it right; the guest had
+  been written from the first answer.
+- **`#ifdef __ARM_ARCH_8_1M_MAIN__` is false for every core.** GCC 15 defines
+  `__ARM_ARCH_8M_MAIN__` for a Cortex-M55 and tells the two apart by nothing
+  but its extensions (`__ARM_FEATURE_MVE`). The build was clean and the test
+  failed as before. `gcc -dM -E -x c /dev/null` for both, and `diff`.
+- **libFuzzer's `-fork` crashed in its own merge** (`RunOneMergeJob`), which
+  reads like a finding. As many processes as cores, each with its own seed, do
+  the same work and fail on their own.

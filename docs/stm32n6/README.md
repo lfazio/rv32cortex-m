@@ -3,8 +3,9 @@
 The third platform, and the first that is neither ARMv7E-M nor
 flash-based: a Cortex-M55 with no internal user flash, booted by its
 ROM as an FSBL in AXISRAM2. `EMU_PLATFORM=stm32n6`; the firmware rows
-`n6-rv32`, `n6-g4` and `n6-armv81m` are in the build matrix, FreeRTOS runs on it
-([os.md](../os.md#on-a-board)), and `scripts/n6-load.sh` starts the core
+`n6-rv32`, `n6-g4`, `n6-armv81m` and `n6-armv81m-tz` are in the build
+matrix -- the last with 384 KiB of the RAM for its code, the others with
+less -- FreeRTOS runs on it ([os.md](../os.md#on-a-board)), and `scripts/n6-load.sh` starts the core
 through ST-LINK_gdbserver on access port 1, which the vendor's
 programmer CLI does not reach. The JIT's code buffer and dispatch path
 live in ITCM ([itcm.md](itcm.md)).

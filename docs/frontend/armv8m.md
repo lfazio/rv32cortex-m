@@ -123,7 +123,10 @@ core's rules in them the largest functions of the loop were left in flash.
 now. ARMv7-M's figures did not move. On 2026-12-25, with TrustZone's frontend
 beside it, 9.28 and 152.5 ([armv8m-tz.md](armv8m-tz.md#measured)).
 
-The RP2350 has not been measured as a host for this core.
+On the RP2350, a Cortex-M33 running a model of itself at 150 MHz, CoreMark is
+12.76 translated (x300, 128 KB) and 189.4 interpreted
+([rp2350/](../rp2350/README.md#measured)): 11.8 million instructions a second
+of the 150 million it does without.
 
 ## Fuzzing
 

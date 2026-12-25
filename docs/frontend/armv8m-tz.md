@@ -28,7 +28,7 @@ state and runs as it did: every `armv8m-*` guest is a test here too.
 | TT, TTT, TTA, TTAT | implemented |
 | An IDAU | none: the attribution is the SAU's alone. A part has one of its own beside it, and the RP2350's is not modelled |
 | Secure debug: DAUTHCTRL, DEMCR's bits for it | not modelled |
-| The Security Extension of ARMv8.1-M | absent: [armv81m.md](armv81m.md) |
+| The Security Extension of ARMv8.1-M | a frontend of its own: [armv81m-tz.md](armv81m-tz.md) |
 
 ## Where it is
 
@@ -141,7 +141,11 @@ state all along here, the output's checksum the same.
 | ARMv7-M | 9.33 | 136.4 |
 | ARMv8.1-M | 9.91 | 162.6 |
 
-`armv8m-tzone` runs there on both backends, prints what it prints on the host
+And on the RP2350 itself at 150 MHz, whose two cores are what this models:
+13.74 translated (x300, 128 KB) and 207.1 interpreted, where ARMv8-M is 12.76
+and 189.4 ([rp2350/](../rp2350/README.md#measured)).
+
+`armv8m-tzone` runs on the F746 on both backends, prints what it prints on the host
 and retires as many instructions, in 0.34 s translated and 0.58 interpreted.
 
 **What it cost the cores without it was a result.** A return may be refused

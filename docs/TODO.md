@@ -108,10 +108,11 @@ The manuals are in `docs/motorola/` (the 68000's user's manual, the
 family's programmer's manual, and the 68020, 030, 040 and 060's). The
 machines asked for: [Atari ST](https://fr.wikipedia.org/wiki/Atari_ST)
 first, which is in ([frontend/atarist.md](frontend/atarist.md)), then the
-Atari TT and Falcon and the Amiga 2000, 1200, 3000 and 4000, with the
-[68881](https://fr.wikipedia.org/wiki/Motorola_68881).
+Atari TT and Falcon and the Amiga 500, 1000, 1200, 2000, 3000 and 4000,
+with the [68881](https://fr.wikipedia.org/wiki/Motorola_68881) and the
+68882.
 
-- [ ] **The 68881**, optional on the Atari 1040STE.
+- [ ] **The 68881 and the 68882**, optional on the Atari 1040STE.
 - [ ] **The Atari ST on a board**: a display, a disk and the RAM. The
       processor runs on all four
       ([frontend/m68k.md](frontend/m68k.md#the-translator)).
@@ -120,9 +121,9 @@ Atari TT and Falcon and the Amiga 2000, 1200, 3000 and 4000, with the
       Amiga 1200 the 68EC020, the Amiga 4000 the 68030 or the 68040.
 - [ ] **The Atari TT and the Atari Falcon**: the 68030 ones, with the TT's
       68882, the Falcon's DSP56001 and video, and TOS 3 and 4.
-- [ ] **The Amiga 2000, 1200, 3000 and 4000**: the 2000 first, a 68000,
-      with the original chips; then the 3000's ECS, and the 1200's and
-      4000's AGA.
+- [ ] **The Amiga 500, 1000, 2000, 1200, 3000 and 4000**: the first three
+      first, a 68000 with the original chips; then the 3000's ECS, and the
+      1200's and 4000's AGA.
 
 ## RH850 / G4MH
 

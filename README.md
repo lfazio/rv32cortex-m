@@ -32,7 +32,8 @@ firmware, and every difference is the emulator's. See
 same way: [docs/frontend/armv8m.md](docs/frontend/armv8m.md) -- and with
 TrustZone, both states: [docs/frontend/armv8m-tz.md](docs/frontend/armv8m-tz.md). So does a
 Cortex-M55 (ARMv8.1-M with Helium), held to an STM32N6's:
-[docs/frontend/armv81m.md](docs/frontend/armv81m.md).
+[docs/frontend/armv81m.md](docs/frontend/armv81m.md), and its TrustZone:
+[docs/frontend/armv81m-tz.md](docs/frontend/armv81m-tz.md).
 
 ---
 
@@ -70,7 +71,7 @@ Three axes, independent of each other:
 | axis | what it decides | selected by |
 |---|---|---|
 | platform | where it runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6\|rp2350` |
-| frontend | what it emulates | `EMU_GUEST_ARCH_RV32`, `EMU_GUEST_ARCH_G4MH`, `EMU_GUEST_ARCH_PPC`, `EMU_GUEST_ARCH_ARMV7M`, `EMU_GUEST_ARCH_ARMV8M`, `EMU_GUEST_ARCH_ARMV8M_TZ`, `EMU_GUEST_ARCH_ARMV81M`, `EMU_GUEST_ARCH_M68K` |
+| frontend | what it emulates | `EMU_GUEST_ARCH_RV32`, `EMU_GUEST_ARCH_G4MH`, `EMU_GUEST_ARCH_PPC`, `EMU_GUEST_ARCH_ARMV7M`, `EMU_GUEST_ARCH_ARMV8M`, `EMU_GUEST_ARCH_ARMV8M_TZ`, `EMU_GUEST_ARCH_ARMV81M`, `EMU_GUEST_ARCH_ARMV81M_TZ`, `EMU_GUEST_ARCH_M68K` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`, `--jit` on the host runner |
 
 ---
@@ -726,7 +727,8 @@ The same sources are built for a Cortex-M33 as `armv8m-*`, for
 armv81m`, with `vloops` besides: RV32's vectorised loops, for Helium. The
 Cortex-M33's run on `--frontend armv8m-tz` as well, in the Secure state all
 along, and `armv8m-tzone` on it alone: a Secure program with gates and a
-Non-secure one that calls them, in one image.
+Non-secure one that calls them, in one image. The Cortex-M55's do the same
+on `--frontend armv81m-tz`, with `armv81m-tzone`.
 
 Instruction-level conformance is not a guest: it is
 `tests/armv7m-diff/run.py`, which runs generated instructions, raw
@@ -765,6 +767,7 @@ VLE or Book E:
 | [docs/frontend/armv8m.md](docs/frontend/armv8m.md) | ARMv8-M: what a Cortex-M33 does that a Cortex-M7 does not, and how it was asked |
 | [docs/frontend/armv8m-tz.md](docs/frontend/armv8m-tz.md) | the same with TrustZone: the two states, the attribution unit, the gates, what an RP2350's answered in its Secure state |
 | [docs/frontend/armv81m.md](docs/frontend/armv81m.md) | ARMv8.1-M: the Cortex-M55 with Helium, what an STM32N6's answered, its JIT |
+| [docs/frontend/armv81m-tz.md](docs/frontend/armv81m-tz.md) | the Cortex-M55 with TrustZone: what ARMv8.1-M adds to it, and where the M55 does otherwise than the M33 |
 | [docs/frontend/m68k.md](docs/frontend/m68k.md) | the 68000: scope, choices where the manuals are silent, what holds it |
 | [docs/frontend/atarist.md](docs/frontend/atarist.md) | the Atari ST: running it, its keys and disks, what it has, the games played |
 | [docs/backend/thumb2.md](docs/backend/thumb2.md) | the ARMv7E-M emitter, and what it measures on the board |

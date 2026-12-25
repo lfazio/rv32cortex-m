@@ -20,7 +20,7 @@ about which instruction set the guest runs.
 │  platform    host runner | STM32F446 | F746 | N6 | RP2350            │
 ├──────────────────────────────────────────────────────────────────────┤
 │  frontend    emu_cpu_ops_t ──▶ rv32 | g4mh | ppc | m68k | armv7m,    │
-│                                    armv8m, armv8m-tz, armv81m        │
+│                                    armv8m[-tz], armv81m[-tz]         │
 ├──────────────────────────────────────────────────────────────────────┤
 │  backend     emu_backend_t ──▶ interpreter                           │
 │                              | translator ─▶ IR ─▶ Thumb-2 | x86-64  │

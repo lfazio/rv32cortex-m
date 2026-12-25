@@ -40,7 +40,7 @@ no platform *and no ISA* in it, so a frontend and a platform meet only at
 | axis | question | option |
 |---|---|---|
 | platform | where the emulator runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6\|rp2350` |
-| guest | which ISA it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,ARMV8M_TZ,ARMV81M,M68K}` |
+| guest | which ISA it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,ARMV8M_TZ,ARMV81M,ARMV81M_TZ,M68K}` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`, and `--jit` on the host runner |
 
 More than one guest may be on at once; the host runner picks with
@@ -192,7 +192,8 @@ the emulator.
 | `ARMV7M_COREMARK_ITERATIONS` | 40 | its own count, not `COREMARK_ITERATIONS` |
 
 `EMU_GUEST_ARCH_ARMV8M` (a Cortex-M33), `EMU_GUEST_ARCH_ARMV8M_TZ` (the same
-with TrustZone) and `EMU_GUEST_ARCH_ARMV81M` (a Cortex-M55) build the same
+with TrustZone), `EMU_GUEST_ARCH_ARMV81M` (a Cortex-M55) and
+`EMU_GUEST_ARCH_ARMV81M_TZ` (that with TrustZone) build the same
 sources as a frontend each, alone or together, and take the same two gates.
 A firmware's guest is `ARMV7M_GUEST`, `ARMV8M_GUEST` or `ARMV81M_GUEST`.
 
