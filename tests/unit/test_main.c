@@ -96,6 +96,8 @@ int main(int argc, char **argv)
     RUN(test_atarist);
 #if M68K_020
     RUN(test_ataritt);
+    RUN(test_atarifalcon);
+    RUN(test_falconvideo);
 #endif
 #endif
 #endif

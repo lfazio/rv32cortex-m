@@ -75,6 +75,7 @@ static uint32_t reg(const falcon_video_t *d, uint32_t off)
  * television, and nothing in them. */
 static void no_shape(falcon_shape_t *f)
 {
+    f->vga = false;
     f->clocks = 2048u;
     f->half_lines = 626u;
     f->across = 1u;
@@ -186,9 +187,14 @@ static uint32_t lines_in(const falcon_shape_t *f, bool odd)
     return (f->half_lines + (odd ? 0u : 1u)) / 2u;
 }
 
+/* What a row takes from the memory: whole words of each plane, whatever is
+ * seen of the last. */
 static uint32_t row_bytes(const falcon_shape_t *f)
 {
-    return (f->wide + ((f->skip != 0u) ? 16u : 0u)) / 8u * f->planes;
+    if (f->planes == 16u) {
+        return 2u * f->wide;
+    }
+    return (f->wide + f->skip + 15u) / 16u * 2u * f->planes;
 }
 
 /* What a line moves the address by. */

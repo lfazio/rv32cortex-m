@@ -73,6 +73,8 @@ void test_ata(void);
 #if M68K_ATARI_ST
 void test_atarist(void);
 void test_ataritt(void);
+void test_atarifalcon(void);
+void test_falconvideo(void);
 #endif
 #endif
 #if EMU_GUEST_ARCH_PPC
