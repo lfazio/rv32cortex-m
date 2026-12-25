@@ -124,7 +124,9 @@ def build_tz(out, target):
     console, linked at the part's RAM (tz.ld)."""
     elf = os.path.join(out, target + ".elf")
     objs = []
-    for name, src in (("tz", "tz.S"), ("tz_s", "tz.c"), ("tz_ns", "tz_ns.c"),
+    for name, src in (("tz", "tz.S"), ("tz_s", "tz.c"),
+                      ("tz_state", "tz_state.c"), ("tz_exc", "tz_exc.c"),
+                      ("tz_corners", "tz_corners.c"), ("tz_ns", "tz_ns.c"),
                       ("con", "emu_con.c" if target == "emu" else
                        "rp2350_con.c")):
         objs.append(os.path.join(out, "%s-%s.o" % (target, name)

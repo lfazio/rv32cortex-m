@@ -148,6 +148,9 @@ typedef enum { TZ_F_NONE, TZ_F_SECURE, TZ_F_MEM, TZ_F_BUS } tz_fault_t;
 typedef enum { TZ_STACK, TZ_UNSTACK, TZ_LAZY } tz_why_t;
 
 /* One word of a frame of the state `s`. */
+/* MMFAR and SFAR of the state `s`, and BFAR if it is that state's, by a
+ * read at the address `at`. */
+uint32_t tz_fault_addr(const armv7m_cpu_t *c, bool s, uint32_t at);
 tz_fault_t tz_frame_write(armv7m_cpu_t *c, bool s, uint32_t addr, uint32_t v,
                           bool priv, tz_why_t why);
 tz_fault_t tz_frame_read(armv7m_cpu_t *c, bool s, uint32_t addr, uint32_t *v,

@@ -171,6 +171,8 @@ void ns_hook(uint32_t *saved, uint32_t apsr)
         case ACT_FP_WORD:
             ns_fp_word(NS_FP + 7u);
             break;
+        case ACT_BAIL:
+            gate_bail();
         default:
             break;
         }

@@ -34,6 +34,7 @@
 #define BFSR_STKERR (1u << 12)
 #define BFSR_LSPERR (1u << 13)
 #define BFSR_BFARVALID (1u << 15)
+#define FAR_VALID (MMFSR_MMARVALID | BFSR_BFARVALID)
 #define UFSR_UNDEFINSTR (1u << 16)
 #define UFSR_INVSTATE (1u << 17)
 #define UFSR_INVPC (1u << 18)

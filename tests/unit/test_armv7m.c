@@ -272,6 +272,24 @@ static void undef_report(void)
     }
 }
 
+/*
+ * What a core's own part has that the decoder does not: the translator steps
+ * it, as it does all that is UNDEFINED there. For ARMv8.1-M all of what it
+ * adds, whose one decoder is both's (armv81m_mve_decode); for the Security
+ * Extension BXNS, BLXNS, TTA and TTAT, which are the Secure state's.
+ */
+static bool ua_apart(unsigned core, uint16_t w0, uint16_t w1)
+{
+#if EMU_GUEST_ARCH_ARMV81M
+    if (core == UA_V81M) {
+        return armv7m_is_32bit(w0) && armv81m_claims(w0, w1);
+    }
+#endif
+    return core == UA_V8M_TZ &&
+           ((w0 & 0xFF04u) == 0x4704u ||
+            ((w0 & 0xFFF0u) == 0xE840u && (w1 & 0xF080u) == 0xF080u));
+}
+
 static void decode_agrees(unsigned core)
 {
     static const char *const k_core[4] = {"7", "8", "8.1", "8 with TrustZone"};
@@ -318,6 +336,9 @@ static void decode_agrees(unsigned core)
         if (!armv7m_is_32bit(w0)) {
             armv7m_insn_t d;
 
+            if (ua_apart(core, w0, 0u)) {
+                continue;
+            }
             total++;
             ua_decode(w0, 0u, &d);
             undef += (d.op == ARMV7M_OP_UNDEF) ? 1u : 0u;
@@ -328,13 +349,9 @@ static void decode_agrees(unsigned core)
             const uint16_t w1 = (uint16_t)(k * 0x9E37u + i * 0x0101u);
             armv7m_insn_t d;
 
-#if EMU_GUEST_ARCH_ARMV81M
-            /* What ARMv8.1-M adds has one decoder, the interpreter's and
-             * the translator's both (armv81m_mve_decode). */
-            if (core == UA_V81M && armv81m_claims(w0, w1)) {
+            if (ua_apart(core, w0, w1)) {
                 continue;
             }
-#endif
             total++;
             ua_decode(w0, w1, &d);
             undef += (d.op == ARMV7M_OP_UNDEF) ? 1u : 0u;

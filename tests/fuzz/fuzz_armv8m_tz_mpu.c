@@ -124,7 +124,8 @@ static struct {
     bool exc_s; /* the state it is taken to */
     bool from_s; /* and the state it was taken from */
     uint32_t ret; /* its stacked return address */
-    uint32_t cfsr[2], mmfar[2], bfar, hfsr, sfsr, sfar;
+    uint32_t cfsr[2], hfsr, sfsr;
+    uint32_t far[2]; /* MMFAR; the Secure one is SFAR, and BFAR, too */
     bool unknown_regs; /* an abandoned load of several */
     uint8_t ram[RAM_SIZE];
     /* What software reads back. */
@@ -372,12 +373,12 @@ static bool ref_mema(uint32_t pc, uint32_t addr, uint32_t size, acc_t acc,
     int region;
 
     if (!s && !ref_attr(addr, false, false).ns) {
-        R.sfar = addr;
+        R.far[1] = addr;
         return ref_secure_fault(SFSR_AUVIOL | SFSR_SFARVALID, pc);
     }
     if (!ref_permits(s, addr, acc, !unpriv && !R.npriv[s], &region)) {
         R.cfsr[s] |= F_DACCVIOL | F_MMARVALID;
-        R.mmfar[s] = addr;
+        R.far[s] = addr;
         g_st.dacc++;
         return ref_take(4u, s, pc);
     }
@@ -385,7 +386,7 @@ static bool ref_mema(uint32_t pc, uint32_t addr, uint32_t size, acc_t acc,
 
     if (p == NULL || ref_byte(addr + size - 1u, acc == A_WRITE) == NULL) {
         R.cfsr[1] |= F_PRECISERR | F_BFARVALID;
-        R.bfar = addr;
+        R.far[1] = addr;
         return ref_take(5u, true, pc);
     }
     if (acc == A_WRITE) {
@@ -865,12 +866,11 @@ static void run_side(side_t *sd, uint32_t pc, const uint32_t *regs, uint32_t lr)
         TZ_BK(c, b, basepri) = 0u;
         TZ_BK(c, b, shcsr) = R.shcsr[s] & (EN_MEM | EN_USG);
         TZ_BK(c, b, cfsr) = 0u;
-        TZ_BK(c, b, mmfar) = SENT;
+        TZ_BK(c, b, far) = SENT;
     }
     c->r[ARMV7M_SP] = c->msp;
     c->tz_shcsr = R.shcsr[1] & (EN_BUS | EN_SEC);
     c->tz_bfsr = c->hfsr = c->sfsr = 0u;
-    c->bfar = c->sfar = SENT;
     memset(c->active, 0, sizeof(c->active));
     memset(c->pending, 0, sizeof(c->pending));
     c->active_ns = 0u;
@@ -917,10 +917,8 @@ static void compare(const side_t *sd)
     expect(sd, "cfsr", 1u, TZ_BK(c, true, cfsr) | c->tz_bfsr, R.cfsr[1]);
     expect(sd, "hfsr", 0u, c->hfsr, R.hfsr);
     expect(sd, "sfsr", 0u, c->sfsr, R.sfsr);
-    expect(sd, "sfar", 0u, c->sfar, R.sfar);
-    expect(sd, "bfar", 0u, c->bfar, R.bfar);
-    expect(sd, "mmfar", 0u, TZ_BK(c, false, mmfar), R.mmfar[0]);
-    expect(sd, "mmfar", 1u, TZ_BK(c, true, mmfar), R.mmfar[1]);
+    expect(sd, "far", 0u, TZ_BK(c, false, far), R.far[0]);
+    expect(sd, "far", 1u, TZ_BK(c, true, far), R.far[1]);
     if (R.exc != 0u) {
         const uint32_t sp = STACK_TOP(R.from_s) - 0x20u;
 
@@ -1025,7 +1023,7 @@ static void do_insn(in_t *in, unsigned k, bool s, const uint32_t *at,
     R.exc = 0u;
     R.lockup = false;
     R.cfsr[0] = R.cfsr[1] = R.hfsr = R.sfsr = 0u;
-    R.mmfar[0] = R.mmfar[1] = R.bfar = R.sfar = SENT;
+    R.far[0] = R.far[1] = SENT;
     R.unknown_regs = false;
     if (ref_fetch(pc, hw, n) && ref_exec(k, pc, imm)) {
         static const uint16_t bkpt[1] = {BKPT};

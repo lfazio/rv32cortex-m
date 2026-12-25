@@ -418,6 +418,126 @@ static void t_vect(void)
 
 /* ---- RETTOBASE ---- */
 
+/* In a handler, with its own exception active and one more, and without. */
+static void hook_rettobase(uint32_t *frame, uint32_t excret, uint32_t exc)
+{
+    const uint32_t was = SHCSR;
+
+    (void)frame;
+    (void)excret;
+    if (exc == 11u) {
+        logv((ICSR >> 11) & 1u);
+        SHCSR = was | (1u << 10);
+        barrier();
+        logv((ICSR >> 11) & 1u);
+        SHCSR = was & ~(1u << 7);
+        barrier();
+        logv((ICSR >> 11) & 1u);
+        SHCSR = (was & ~(1u << 7)) | (1u << 10);
+        barrier();
+        logv((ICSR >> 11) & 1u);
+        SHCSR = was;
+        barrier();
+    }
+}
+
+/* ---- a branch to where there is no code, and to ARM state ---- */
+
+static void t_even(void)
+{
+    const uint32_t to[] = {(uint32_t)__ram_end + 0x40u, 0xE0001000u,
+                           V8M ? 0xE0100000u : 0xF0000000u, /* sys.c */
+                           (uint32_t)g_mpubuf + 0x40u};
+
+    irqs_reset();
+    g_hook = hook_xn;
+    SHCSR |= 7u << 16;
+    mpu_background();
+    mpu_buffer(3u, 0u, 0u, 0u, 0u); /* execute never */
+    MPU_CTRL = 1u;
+    barrier();
+    for (uint32_t i = 0u; i < 8u; i++) {
+        sys_do_bx(to[i / 2u] | (i & 1u));
+    }
+    mpu_off();
+    emit("even-no-code");
+    SHCSR &= ~(7u << 16);
+    g_hook = 0;
+}
+
+/* ---- the fault addresses, written, and with nothing in them ---- */
+
+static void far_now(uint32_t v)
+{
+    logv(MMFAR);
+    logv(BFAR);
+    MMFAR = v;
+    BFAR = v + 0x100u;
+    barrier();
+    logv(MMFAR);
+    logv(BFAR);
+}
+
+static void hook_far(uint32_t *frame, uint32_t excret, uint32_t exc)
+{
+    (void)excret;
+    if (exc >= 4u && exc <= 6u) {
+        logv(CFSR);
+        far_now(0x11111111u);
+        CFSR = CFSR;
+        barrier();
+        far_now(0x22222222u);
+        frame[6] = g_resume & ~1u;
+    }
+}
+
+/* Left as they are, for the next fault to find. */
+static void hook_far_kept(uint32_t *frame, uint32_t excret, uint32_t exc)
+{
+    (void)excret;
+    if (exc >= 4u && exc <= 6u) {
+        logv(CFSR);
+        logv(MMFAR);
+        logv(BFAR);
+        frame[6] = g_resume & ~1u;
+    }
+}
+
+static void t_far(void)
+{
+    const uint32_t bus = (uint32_t)__ram_end + 0x40u;
+    const uint32_t mm = (uint32_t)g_mpubuf + 0x40u;
+
+    irqs_reset();
+    g_hook = hook_far;
+    SHCSR |= 7u << 16;
+    g_resume = (uint32_t)sys_after_load;
+    (void)sys_do_load(bus);
+    emit("far-bus");
+    mpu_background();
+    mpu_buffer(0u, 0u, 0u, 0u, 0u);
+    MPU_CTRL = 1u;
+    barrier();
+    (void)sys_do_load(mm);
+    emit("far-mm");
+    g_hook = hook_far_kept;
+    for (uint32_t i = 0u; i < 4u; i++) {
+        CFSR = CFSR;
+        (void)sys_do_load((i & 2u) ? mm : bus);
+        (void)sys_do_load((i & 1u) ? mm + 4u : bus + 4u);
+        emit("far-two");
+    }
+    CFSR = CFSR;
+    mpu_off();
+    CFSR = 0u; /* and with nothing in them */
+    barrier();
+    far_now(0x33333333u);
+    far_now(0x44444444u);
+    emit("far-none");
+    SHCSR &= ~(7u << 16);
+    g_hook = 0;
+}
+
 static void t_rettobase(void)
 {
     static const uint32_t active[] = {0u, 1u << 7, (1u << 7) | (1u << 10), 0u};
@@ -428,6 +548,10 @@ static void t_rettobase(void)
         logv((ICSR >> 11) & 1u);
     }
     emit("rettobase-thread");
+    g_hook = hook_rettobase;
+    sys_do_svc();
+    g_hook = 0;
+    emit("rettobase-handler");
 }
 
 /*
@@ -660,6 +784,8 @@ static void t_returns(void)
     t_fp_off();
     t_vect();
     t_rettobase();
+    t_even();
+    t_far();
     t_stir();
     t_narrow();
     t_fpscr_pop();

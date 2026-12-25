@@ -11,12 +11,12 @@
 /* ---- Secure ---- */
 
     .section .s_vectors, "ax"
-    .align  8
+    .align  9
     .global s_vectors
 s_vectors:
     .word   __secure_stack
     .word   Secure_Start + 1
-    .rept   46
+    .rept   66
     .word   s_entry + 1
     .endr
 
@@ -269,11 +269,11 @@ gate_mid:
 /* ---- Non-secure ---- */
 
     .section .ns_vectors, "ax"
-    .align  8
+    .align  9
     .global ns_vectors
 ns_vectors:
     .word   0
-    .rept   47
+    .rept   67
     .word   ns_entry + 1
     .endr
 

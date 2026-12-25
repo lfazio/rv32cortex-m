@@ -117,8 +117,7 @@
 #define SHCSR_BUSFAULTENA (1u << 17)
 #define SHCSR_USGFAULTENA (1u << 18)
 
-#define SENT_MMFAR 0x0BAD0BADu
-#define SENT_BFAR 0x0BAD0BAEu
+#define SENT_FAR 0x0BAD0BADu
 
 /* Normal memory, TEX 001 C 0 B 0: an unaligned access is defined. */
 #define RASR_NORMAL (1u << 19)
@@ -146,7 +145,7 @@ static struct {
     uint32_t xpsr;
     uint32_t exc; /* the exception taken, or 0 */
     uint32_t ret; /* its stacked return address */
-    uint32_t cfsr, hfsr, mmfar, bfar;
+    uint32_t cfsr, hfsr, far; /* MMFAR and BFAR, one register */
     bool unknown_regs; /* an abandoned LDM or LDRD: UNKNOWN registers */
     uint32_t pend; /* what an imprecise BusFault left pending, or 0 */
     bool nested;   /* ...and took over the handler of a precise one */
@@ -413,7 +412,7 @@ static bool ref_mema(uint32_t pc, uint32_t addr, uint32_t size, acc_t acc,
     if (!ref_permits(addr, acc, priv, false)) {
         R.cfsr |= CFSR_DACCVIOL;
         if ((R.cfsr & CFSR_MMARVALID) == 0u) {
-            R.mmfar = addr;
+            R.far = addr;
             R.cfsr |= CFSR_MMARVALID;
         }
         g_st.dacc++;
@@ -422,10 +421,12 @@ static bool ref_mema(uint32_t pc, uint32_t addr, uint32_t size, acc_t acc,
     }
     if (ref_byte(addr, acc == A_WRITE) == NULL ||
         ref_byte(addr + size - 1u, acc == A_WRITE) == NULL) {
-        if (acc == A_WRITE && (!FUZZ_ARMV8M || FUZZ_ARMV81M)) {
+        if (acc == A_WRITE &&
+            (!FUZZ_ARMV8M || (FUZZ_ARMV81M && (addr >> 20) != 0xE00u))) {
             /*
-             * Imprecise, as the F746 and the N6's M55 have it: the store retires, BFAR is
-             * not written, and the BusFault is pending -- escalated to a
+             * Imprecise, as the F746 and the N6's M55 have it -- the M55 but
+             * for the core's own registers: the store retires, BFAR is not
+             * written, and the BusFault is pending -- escalated to a
              * pending HardFault, FORCED, when BusFault is disabled, which
              * is "treated as HardFault ... when disabled" (B1.5.4) read
              * as happening at the error. A precise fault later in the
@@ -441,7 +442,7 @@ static bool ref_mema(uint32_t pc, uint32_t addr, uint32_t size, acc_t acc,
             return true;
         }
         R.cfsr |= CFSR_PRECISERR | CFSR_BFARVALID;
-        R.bfar = addr;
+        R.far = addr;
         ref_take(5u, pc);
         return false;
     }
@@ -978,8 +979,7 @@ static void run_side(side_t *sd, uint32_t pc, const uint32_t *regs)
     c->shcsr = R.shcsr;
     c->cfsr = 0u;
     c->hfsr = 0u;
-    c->mmfar = SENT_MMFAR;
-    c->bfar = SENT_BFAR;
+    c->far = SENT_FAR;
     c->excl_open = false;
     c->lockup = false;
     c->faulted = false;
@@ -1016,10 +1016,8 @@ static void compare(const side_t *sd)
            R.exc ? VEC_BASE + VEC_STUB : g_cur.pc + 2u * g_cur.nhw);
     expect(sd, "cfsr", 0u, c->cfsr, R.cfsr);
     expect(sd, "hfsr", 0u, c->hfsr, R.hfsr);
-    expect(sd, "mmfar", 0u, c->mmfar,
-           (R.cfsr & CFSR_MMARVALID) ? R.mmfar : SENT_MMFAR);
-    expect(sd, "bfar", 0u, c->bfar,
-           (R.cfsr & CFSR_BFARVALID) ? R.bfar : SENT_BFAR);
+    expect(sd, "far", 0u, c->far,
+           (R.cfsr & (CFSR_MMARVALID | CFSR_BFARVALID)) ? R.far : SENT_FAR);
     if (R.exc != 0u) {
         uint32_t ret = 0u;
         const uint32_t sp = c->r[ARMV7M_SP];

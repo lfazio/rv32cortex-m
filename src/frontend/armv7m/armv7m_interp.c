@@ -2843,7 +2843,7 @@ EMU_INTERP_TEXT emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget,
         const uint32_t pc = c->r[ARMV7M_PC];
 
         if ((c->xpsr & ARMV7M_T) == 0u) {
-            armv7m_raise(c, ARMV7M_X_INVSTATE, pc);
+            armv7m_raise(c, armv7m_arm_state(c, pc), pc);
             continue;
         }
 

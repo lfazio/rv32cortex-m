@@ -115,6 +115,8 @@ enum {
     ACT_PRIV,     /* an SVCall's: this state privileged again     */
     ACT_MEND,     /* a fault's: a frame made, for sp to be a then */
     ACT_FP_WORD,  /* one FP register written                      */
+    ACT_SP_NS,    /* a Secure one: what SP_NS is                  */
+    ACT_BAIL,     /* out of all of them, to the context's end     */
 };
 
 /* What ACT_MSR writes: a Non-secure handler has the first five. */
@@ -147,6 +149,12 @@ static inline uint32_t place(uint32_t v, const volatile uint32_t *stub,
 {
     const uint16_t first = (uint16_t)stub[0];
 
+    for (uint32_t i = 2u; i < 16u; i += 2u) { /* `cpsie i` further on */
+        if (v == (uint32_t)stub + i + 6u &&
+            ((const volatile uint16_t *)stub)[i / 2u] == 0xB662u) {
+            return v - 4u;
+        }
+    }
     if ((v == (uint32_t)stub + 6u && (first == 0xB662u || first == 0x601Au)) ||
         (v == (uint32_t)stub + 10u && first == 0x601Au)) {
         return (uint32_t)stub + 2u;

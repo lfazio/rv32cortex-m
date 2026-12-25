@@ -604,7 +604,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
                                  ${_jit})
                 set_tests_properties(armv7m-board-${_ans}${_be} PROPERTIES
                     LABELS "fast;oracle"
-                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran (202|1000)"
+                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran (211|1000)"
                     FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
             endforeach()
         endforeach()
@@ -614,7 +614,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # every form the manual leaves to the core (forms.py).
     if(EMU_GUEST_ARCH_ARMV8M)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        foreach(_ans sys:323 cases:1000 raw:1000 forms:2107)
+        foreach(_ans sys:332 cases:1000 raw:1000 forms:2107)
             string(REPLACE ":" ";" _ans "${_ans}")
             list(GET _ans 1 _count)
             list(GET _ans 0 _ans)
@@ -647,7 +647,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # same image on the part and here (tz.c).
     if(EMU_GUEST_ARCH_ARMV8M_TZ)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        foreach(_ans tz:3404 sys:323 cases:1000 raw:1000 forms:2107)
+        foreach(_ans tz:4637 sys:332 cases:1000 raw:1000 forms:2107)
             string(REPLACE ":" ";" _ans "${_ans}")
             list(GET _ans 1 _count)
             list(GET _ans 0 _ans)
@@ -686,7 +686,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # (mem), and the scalar floating point the M33 has not (scalar).
     if(EMU_GUEST_ARCH_ARMV81M)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        foreach(_ans sys:448 cases:2500 forms:2113 f81:2761 mve:2300
+        foreach(_ans sys:457 cases:2500 forms:2113 f81:2761 mve:2300
                      near:2173 mem:2300 scalar:2300)
             string(REPLACE ":" ";" _ans "${_ans}")
             list(GET _ans 1 _count)

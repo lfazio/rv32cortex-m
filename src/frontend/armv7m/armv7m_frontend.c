@@ -494,10 +494,8 @@ static void armv7m_dump(const emu_cpu_t *cpu, emu_print_fn out, void *ctx)
     out(ctx, hex8(b, c->cfsr));
     out(ctx, "  hfsr ");
     out(ctx, hex8(b, c->hfsr));
-    out(ctx, "  mmfar ");
-    out(ctx, hex8(b, c->mmfar));
-    out(ctx, "  bfar ");
-    out(ctx, hex8(b, c->bfar));
+    out(ctx, "  mmfar, bfar ");
+    out(ctx, hex8(b, c->far));
     /* What a lazy save left: LSPACT and the RDY bits of its reservation. */
     out(ctx, "\n  fpccr ");
     out(ctx, hex8(b, c->fpccr));
@@ -509,8 +507,8 @@ static void armv7m_dump(const emu_cpu_t *cpu, emu_print_fn out, void *ctx)
         out(ctx, c->secure ? "\n  Secure state;  sfsr "
                            : "\n  Non-secure state;  sfsr ");
         out(ctx, hex8(b, c->sfsr));
-        out(ctx, "  sfar ");
-        out(ctx, hex8(b, c->sfar));
+        out(ctx, "  the other's address ");
+        out(ctx, hex8(b, c->o.far));
         out(ctx, "  bfsr ");
         out(ctx, hex8(b, c->tz_bfsr));
         out(ctx, "\n  the other:  msp ");

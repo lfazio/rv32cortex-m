@@ -571,7 +571,7 @@ static void tz_compare(void)
     SAME(o.ccr);
     SAME(o.shcsr);
     SAME(o.cfsr);
-    SAME(o.mmfar);
+    SAME(o.far);
     SAME(o.cpacr);
     SAME(o.fpccr);
     SAME(o.fpcar);
@@ -604,7 +604,6 @@ static void tz_compare(void)
     SAME(tz_fpccr);
     SAME(nsacr);
     SAME(sfsr);
-    SAME(sfar);
     SAME(sau_ctrl);
     SAME(sau_rnr);
     for (unsigned i = 0; i < ARMV8M_TZ_SAU_REGIONS; i++) {
@@ -663,8 +662,7 @@ static void compare(void)
     SAME(shcsr);
     SAME(cfsr);
     SAME(hfsr);
-    SAME(mmfar);
-    SAME(bfar);
+    SAME(far);
     SAME(cpacr);
     SAME(excl_open);
     for (unsigned i = 0; i < 32u; i++) {

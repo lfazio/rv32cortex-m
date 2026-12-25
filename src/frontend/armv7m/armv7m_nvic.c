@@ -483,10 +483,8 @@ SCS_WORD bool scs_word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
         *out = 0u;
         return true;
     case SCB_MMFAR:
-        *out = c->mmfar;
-        return true;
     case SCB_BFAR:
-        *out = c->bfar;
+        *out = armv7m_fault_addr(c, off);
         return true;
     case SCB_CPACR:
         *out = c->cpacr;
@@ -668,10 +666,8 @@ SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
         c->hfsr &= ~v;
         return true;
     case SCB_MMFAR:
-        c->mmfar = v;
-        return true;
     case SCB_BFAR:
-        c->bfar = v;
+        c->far = v;
         return true;
     case SCB_CPACR:
         /* CP10 and CP11 only; the rest of the field is RAZ/WI. ARMv8-M's

@@ -30,6 +30,7 @@
 #define SCB_SHCSR 0xD24u
 #define SCB_CFSR 0xD28u
 #define SCB_HFSR 0xD2Cu
+#define SCB_MMFAR 0xD34u
 #define SCB_BFAR 0xD38u
 #define ID_PFR1 0xD44u
 #define SCB_NSACR 0xD8Cu
@@ -317,7 +318,7 @@ static bool secure_reg(armv7m_cpu_t *c, uint32_t r, uint32_t *out)
         *out = c->sfsr;
         break;
     case SAU_SFAR:
-        *out = c->sfar;
+        *out = tz_fault_addr(c, true, ARMV7M_SCS_BASE + r);
         break;
     default:
         if (r >= NVIC_ITNS && r < NVIC_ITNS + 0x40u) {
@@ -356,7 +357,7 @@ static void secure_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
         c->sfsr &= ~v;
         return;
     case SAU_SFAR:
-        c->sfar = v;
+        TZ_BK(c, true, far) = v;
         return;
     default:
         if (r >= NVIC_ITNS && r < NVIC_ITNS + 0x40u &&
@@ -371,8 +372,11 @@ static void secure_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
     c->jit_gen++;
 }
 
-static void word_read(armv7m_cpu_t *c, uint32_t r, uint32_t *out)
+static void word_read(const view_t *w, uint32_t r, uint32_t *out)
 {
+    armv7m_cpu_t *const c = w->c;
+    const uint32_t base = w->alias ? ARMV8M_SCS_NS_BASE : ARMV7M_SCS_BASE;
+
     if (secure_reg(c, r, out)) {
         return;
     }
@@ -424,8 +428,13 @@ static void word_read(armv7m_cpu_t *c, uint32_t r, uint32_t *out)
         *out = shcsr_read(c);
         return;
     case SCB_HFSR:
-    case SCB_BFAR:
         *out = sees_bf(c) ? *out : 0u;
+        return;
+    case SCB_MMFAR:
+        *out = tz_fault_addr(c, c->secure, base + r);
+        return;
+    case SCB_BFAR:
+        *out = sees_bf(c) ? tz_fault_addr(c, !TZ_BFHFNMINS(c), base + r) : 0u;
         return;
     case ID_PFR1:
         *out |= 0x10u; /* the Security Extension */
@@ -489,8 +498,12 @@ static void word_write(const view_t *w, uint32_t r, uint32_t v)
     case SCB_SHCSR:
         shcsr_write(w, v);
         return;
-    case SCB_HFSR:
     case SCB_BFAR:
+        if (sees_bf(c)) {
+            TZ_BK(c, !TZ_BFHFNMINS(c), far) = v;
+        }
+        return;
+    case SCB_HFSR:
         if (!sees_bf(c)) {
             return;
         }
@@ -537,7 +550,7 @@ static emu_fault_t access(const view_t *w, uint32_t off, uint32_t size,
         if (write) {
             word_write(w, off & ~3u, *v);
         } else {
-            word_read(c, off & ~3u, v);
+            word_read(w, off & ~3u, v);
         }
         return EMU_FAULT_NONE;
     }
@@ -546,7 +559,7 @@ static emu_fault_t access(const view_t *w, uint32_t off, uint32_t size,
         uint32_t was = c->systick_ctrl; /* not read: that clears a flag */
 
         if (!write || r != SYST_CSR) {
-            word_read(c, r, &was);
+            word_read(w, r, &was);
         }
         if (write) {
             word_write(w, r, scs_part(c, off, size, *v, was));

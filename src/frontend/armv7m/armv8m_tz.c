@@ -56,7 +56,7 @@ void tz_bank_swap(armv7m_cpu_t *c)
     SWAP(ccr);
     SWAP(shcsr);
     SWAP(cfsr);
-    SWAP(mmfar);
+    SWAP(far);
     SWAP(cpacr);
     SWAP(fpccr);
     SWAP(fpcar);
@@ -115,7 +115,6 @@ void tz_reset(armv7m_cpu_t *c)
     c->tz_bfsr = 0u;
     c->nsacr = 0u;
     c->sfsr = 0u;
-    c->sfar = 0u;
     c->sau_ctrl = 0u;
     c->sau_rnr = 0u;
     memset(c->sau_rbar, 0, sizeof(c->sau_rbar));
@@ -385,7 +384,8 @@ uint32_t tz_pending_exc(const armv7m_cpu_t *c, bool *preempts)
     return best;
 }
 
-/* RETTOBASE: one exception active, and in Thread mode too. */
+/* RETTOBASE: one exception active, in Thread mode too, and the one being
+ * handled or not (tz_corners.c `tz-inactive`). */
 uint32_t tz_rettobase(const armv7m_cpu_t *c)
 {
     uint32_t n = (uint32_t)__builtin_popcount(c->active_ns);
@@ -393,7 +393,7 @@ uint32_t tz_rettobase(const armv7m_cpu_t *c)
     for (uint32_t w = 0u; w < ARMV7M_NEXC_WORDS; w++) {
         n += (uint32_t)__builtin_popcount(c->active[w]);
     }
-    return (n == 1u || (n == 0u && armv7m_handler_mode(c))) ? 1u : 0u;
+    return n == 1u ? 1u : 0u;
 }
 
 /* ------------------------------------------------------------------ */
@@ -804,7 +804,7 @@ static info_t push_stack(armv7m_cpu_t *c, uint32_t return_pc, uint32_t *er)
         } else if ((c->tz_fpccr & FPCCR_LSPEN) != 0u) {
             reserve_fp(c, frame + 0x20u,
                        violates(c, s, k.process, frame + 0x20u));
-        } else if (k.x.exc == 0u) {
+        } else if (!k.stop) {
             const uint32_t no = cp10_refused(c, s, k.priv);
 
             if (no != 0u) {
@@ -1268,7 +1268,7 @@ static X not_a_return(armv7m_cpu_t *c, uint32_t pc)
     uint16_t hw;
 
     c->pc_not_exc_return = false;
-    return (c->xpsr & ARMV7M_T) == 0u ? ARMV7M_X_INVSTATE
+    return (c->xpsr & ARMV7M_T) == 0u ? armv7m_arm_state(c, pc)
                                       : tz_mem_fetch16(c, pc, &hw);
 }
 

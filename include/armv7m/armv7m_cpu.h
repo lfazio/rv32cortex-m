@@ -244,7 +244,7 @@ typedef struct {
     uint32_t ccr;
     uint32_t shcsr;
     uint32_t cfsr;
-    uint32_t mmfar;
+    uint32_t far;
     uint32_t cpacr;
     uint32_t fpccr;
     uint32_t fpcar;
@@ -330,8 +330,9 @@ typedef struct armv7m_cpu {
     uint32_t shcsr; /* the enable bits; pending/active are derived */
     uint32_t cfsr;
     uint32_t hfsr;
-    uint32_t mmfar;
-    uint32_t bfar;
+    /* MMFAR and BFAR, which are one register on every core asked (sysret.h
+     * `far-two`), and with the Security Extension SFAR: tz_fault_addr(). */
+    uint32_t far;
     uint32_t cpacr;
 
     /* ---- SysTick ---- */
@@ -581,7 +582,6 @@ typedef struct armv7m_cpu {
     uint32_t tz_fpccr; /* all but the banked bits        */
     uint32_t nsacr;
     uint32_t sfsr;
-    uint32_t sfar;
     uint32_t sau_ctrl;
     uint32_t sau_rnr;
     uint32_t sau_rbar[ARMV8M_TZ_SAU_REGIONS];
@@ -739,6 +739,10 @@ bool armv7m_is_pending(const armv7m_cpu_t *c, uint32_t exc);
 bool armv7m_is_active(const armv7m_cpu_t *c, uint32_t exc);
 uint32_t armv7m_pending_exc(const armv7m_cpu_t *c, bool *preempts);
 uint32_t armv7m_rettobase(const armv7m_cpu_t *c);
+/* MMFAR and BFAR, `off` in the SCS, as a read of one finds it. */
+uint32_t armv7m_fault_addr(const armv7m_cpu_t *c, uint32_t off);
+/* What an instruction at `pc` raises with EPSR.T clear. */
+armv7m_exc_t armv7m_arm_state(armv7m_cpu_t *c, uint32_t pc);
 bool armv7m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc);
 armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t exc_return);
 void armv7m_raise(armv7m_cpu_t *c, armv7m_exc_t x, uint32_t pc);

@@ -125,8 +125,7 @@ void armv7m_reset_state(armv7m_cpu_t *c)
     c->shcsr = 0u;
     c->cfsr = 0u;
     c->hfsr = 0u;
-    c->mmfar = 0u;
-    c->bfar = 0u;
+    c->far = 0u;
     c->cpacr = 0u;
     c->systick_ctrl = 0u;
     c->systick_reload = 0u;
@@ -377,9 +376,10 @@ uint32_t armv7m_pending_exc(const armv7m_cpu_t *c, bool *preempts)
 }
 
 /*
- * RETTOBASE: the exception being handled is the only one active. In Thread
- * mode, where nothing is being handled, the M7 reads 0 whatever is active,
- * and ARMv8-M's cores 1 with one (sysret.h `rettobase-thread`).
+ * RETTOBASE: no other exception is active than the one being handled, whether
+ * that one is or not; and in Thread mode, where nothing is being handled, 0.
+ * So the M7. ARMv8-M's cores have it that one is active, and ask no more
+ * (sysret.h `rettobase-thread`, `rettobase-handler`).
  */
 uint32_t armv7m_rettobase(const armv7m_cpu_t *c)
 {
@@ -388,17 +388,18 @@ uint32_t armv7m_rettobase(const armv7m_cpu_t *c)
         return tz_rettobase(c);
     }
 #endif
-    const bool handler = armv7m_handler_mode(c);
+    const uint32_t exc = c->xpsr & ARMV7M_IPSR_MASK;
     uint32_t n = 0u;
-
-    if (!handler && !armv7m_is_v8(c)) {
-        return 0u;
-    }
 
     for (uint32_t w = 0u; w < ARMV7M_NEXC_WORDS; w++) {
         n += (uint32_t)__builtin_popcount(c->active[w]);
     }
-    return (n == 1u || (n == 0u && handler)) ? 1u : 0u;
+    if (armv7m_is_v8(c)) {
+        return n == 1u ? 1u : 0u;
+    }
+    return (exc != 0u && n == ((c->active[exc >> 5] >> (exc & 31u)) & 1u))
+               ? 1u
+               : 0u;
 }
 
 /* ------------------------------------------------------------------ */
@@ -448,8 +449,9 @@ static bool mpu_permits(const armv7m_cpu_t *c, uint32_t addr, bool priv,
                 continue;
             }
         }
-        if (acc == ARMV7M_ACC_FETCH && ((rasr >> 28) & 1u) != 0u) {
-            return false;
+        if (acc == ARMV7M_ACC_FETCH &&
+            (((rasr >> 28) & 1u) != 0u || addr >= 0xE0000000u)) {
+            return false; /* the System region, whatever RASR says */
         }
         switch ((rasr >> 24) & 7u) {
         case 1u:
@@ -488,6 +490,35 @@ static bool mpu_permits(const armv7m_cpu_t *c, uint32_t addr, bool priv,
     (armv7m_is_v8(c) && ((c)->ccr & CCR_BFHFNMIGN) != 0u && \
      armv7m_exec_priority(c) < 0)
 
+/*
+ * A fault with an address. There is one register for them, and it keeps the
+ * first until its valid bit is cleared: the M33 and the M55 do not say that
+ * the second's is valid, and the M7 does, the address being the first's
+ * (sysret.h `far-two`).
+ */
+static EMU_NOINLINE void fault_at(armv7m_cpu_t *c, uint32_t why, uint32_t valid,
+                                  uint32_t addr)
+{
+    if ((c->cfsr & FAR_VALID) == 0u) {
+        c->far = addr;
+    } else if (armv7m_is_v8(c)) {
+        valid = 0u;
+    }
+    c->cfsr |= why | valid;
+}
+
+/*
+ * MMFAR and BFAR, read. While it holds nothing the M33's is the address of
+ * the last access there was, which is this one's (`far-none`).
+ */
+uint32_t armv7m_fault_addr(const armv7m_cpu_t *c, uint32_t off)
+{
+    return (armv7m_is_v8(c) && !armv7m_is_v81(c) &&
+            (c->cfsr & FAR_VALID) == 0u)
+               ? ARMV7M_SCS_BASE + off
+               : c->far;
+}
+
 armv7m_exc_t armv7m_mem_read_checked(armv7m_cpu_t *c, uint32_t addr,
                                      uint32_t size, bool unpriv, uint32_t *out)
 {
@@ -499,15 +530,13 @@ armv7m_exc_t armv7m_mem_read_checked(armv7m_cpu_t *c, uint32_t addr,
     const bool priv = !unpriv && armv7m_privileged(c);
 
     if (!mpu_permits(c, addr, priv, ARMV7M_ACC_READ)) {
-        c->cfsr |= MMFSR_DACCVIOL | MMFSR_MMARVALID;
-        c->mmfar = addr;
+        fault_at(c, MMFSR_DACCVIOL, MMFSR_MMARVALID, addr);
         return ARMV7M_X_MEMMANAGE;
     }
     c->access_priv = priv;
     if (emu_bus_read(c->bus, addr, size, out) != EMU_FAULT_NONE) {
         c->access_priv = true;
-        c->cfsr |= BFSR_PRECISERR | BFSR_BFARVALID;
-        c->bfar = addr;
+        fault_at(c, BFSR_PRECISERR, BFSR_BFARVALID, addr);
         if (bus_error_ignored(c)) {
             *out = 0u;
             return OK;
@@ -559,8 +588,7 @@ armv7m_exc_t armv7m_mem_write_checked(armv7m_cpu_t *c, uint32_t addr,
     const bool priv = !unpriv && armv7m_privileged(c);
 
     if (!mpu_permits(c, addr, priv, ARMV7M_ACC_WRITE)) {
-        c->cfsr |= MMFSR_DACCVIOL | MMFSR_MMARVALID;
-        c->mmfar = addr;
+        fault_at(c, MMFSR_DACCVIOL, MMFSR_MMARVALID, addr);
         return ARMV7M_X_MEMMANAGE;
     }
     /*
@@ -576,8 +604,7 @@ armv7m_exc_t armv7m_mem_write_checked(armv7m_cpu_t *c, uint32_t addr,
             /* Precise on the M33, as a load's: sys.c `bus-*`. The M55 is
              * the M7 again, but for a register of its own that it may not
              * write (sysret.h `stir-unpriv`). */
-            c->cfsr |= BFSR_PRECISERR | BFSR_BFARVALID;
-            c->bfar = addr;
+            fault_at(c, BFSR_PRECISERR, BFSR_BFARVALID, addr);
             return bus_error_ignored(c) ? OK : ARMV7M_X_BUSFAULT;
         }
         bus_error_imprecise(c);
@@ -1136,6 +1163,26 @@ A7_SHARED bool pop_word(armv7m_cpu_t *c, uint32_t addr, uint32_t *v, bool priv)
 }
 
 /*
+ * EPSR.T clear: there is no ARM state, but the instruction is fetched
+ * before that is seen, and what refuses the fetch goes first. All three
+ * boards say so (sysret.h `even-no-code`).
+ */
+armv7m_exc_t armv7m_arm_state(armv7m_cpu_t *c, uint32_t pc)
+{
+    uint16_t hw;
+    armv7m_exc_t x;
+
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        x = tz_mem_fetch16(c, pc, &hw);
+        return x != OK ? x : ARMV7M_X_INVSTATE;
+    }
+#endif
+    x = armv7m_mem_fetch16_checked(c, pc, &hw);
+    return x != OK ? x : ARMV7M_X_INVSTATE;
+}
+
+/*
  * TailChain (B1.5.12), once the returning exception is deactivated: an
  * exception pending that can preempt what the return goes back to is
  * entered on the frame where it is, LR the EXC_RETURN -- no pop and no
@@ -1180,8 +1227,8 @@ armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
      * Not a return at all, when exception entry or a frame put the
      * value in the pc: those *branch* to what they load, and only POP,
      * LDM, LDR and BX return (B1.5.8). So the address is fetched, and
-     * the fetch faults -- execute-never, or INVSTATE first if the vector
-     * left EPSR.T clear, in the run loop's own order. Read as a return
+     * the fetch faults -- execute-never, or INVSTATE if there is code
+     * there and the vector left EPSR.T clear. Read as a return
      * instead, a vector table of such values made a failed return take
      * a fault into the same vector for ever, retiring nothing, and the
      * slice never ended (armv7m-jit/vector-exc-return-shape).
@@ -1195,10 +1242,9 @@ armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
         uint16_t hw;
 
         c->pc_not_exc_return = false;
-        if ((c->xpsr & ARMV7M_T) == 0u) {
-            return ARMV7M_X_INVSTATE;
-        }
-        return armv7m_mem_fetch16_checked(c, excret, &hw);
+        return (c->xpsr & ARMV7M_T) == 0u
+                   ? armv7m_arm_state(c, excret)
+                   : armv7m_mem_fetch16_checked(c, excret, &hw);
     }
 #if ARMV8M_ANY
     if (armv7m_is_v8(c)) {

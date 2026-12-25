@@ -210,25 +210,59 @@ static bool privileged_in(const armv7m_cpu_t *c, bool s)
 /* Data                                                                */
 /* ------------------------------------------------------------------ */
 
+/*
+ * The fault addresses are two registers and not five: the Secure MMFAR and
+ * SFAR are one, the Non-secure MMFAR the other, and BFAR is the one of
+ * whichever state AIRCR.BFHFNMINS gives the bus's faults to. Each keeps the
+ * first address until its valid bit is cleared, and a second fault does not
+ * say that its own is there (tz_corners.c `tz-far`).
+ */
+static bool far_held(const armv7m_cpu_t *c, bool s)
+{
+    return (TZ_BK(c, s, cfsr) & MMFSR_MMARVALID) != 0u ||
+           (s && (c->sfsr & SFSR_SFARVALID) != 0u) ||
+           (s != TZ_BFHFNMINS(c) && (c->tz_bfsr & BFSR_BFARVALID) != 0u);
+}
+
+/* A fault with an address: the valid bit, if it is this one's. */
+static uint32_t fault_at(armv7m_cpu_t *c, bool s, uint32_t valid,
+                         uint32_t addr)
+{
+    if (far_held(c, s)) {
+        return 0u;
+    }
+    TZ_BK(c, s, far) = addr;
+    return valid;
+}
+
+/*
+ * One of them, read at `at`. The one that is BFAR too follows the core's
+ * accesses while it holds nothing, so that it reads as its own address; the
+ * other keeps what it has.
+ */
+uint32_t tz_fault_addr(const armv7m_cpu_t *c, bool s, uint32_t at)
+{
+    return (s != TZ_BFHFNMINS(c) && !far_held(c, s)) ? at : TZ_BK(c, s, far);
+}
+
 static X violation(armv7m_cpu_t *c, uint32_t addr)
 {
-    c->sfsr |= SFSR_AUVIOL | SFSR_SFARVALID;
-    c->sfar = addr;
+    c->sfsr |= SFSR_AUVIOL | fault_at(c, true, SFSR_SFARVALID, addr);
     return ARMV7M_X_SECURE;
 }
 
 static X refused(armv7m_cpu_t *c, uint32_t addr)
 {
-    c->cfsr |= MMFSR_DACCVIOL | MMFSR_MMARVALID;
-    c->mmfar = addr;
+    c->cfsr |=
+        MMFSR_DACCVIOL | fault_at(c, c->secure, MMFSR_MMARVALID, addr);
     return ARMV7M_X_MEMMANAGE;
 }
 
 /* A precise bus error, which CCR.BFHFNMIGN drops at a negative priority. */
 static X bus_error(armv7m_cpu_t *c, uint32_t addr)
 {
-    c->tz_bfsr |= BFSR_PRECISERR | BFSR_BFARVALID;
-    c->bfar = addr;
+    c->tz_bfsr |= BFSR_PRECISERR |
+                  fault_at(c, !TZ_BFHFNMINS(c), BFSR_BFARVALID, addr);
     return ((c->tz_ccr & CCR_BFHFNMIGN) != 0u && tz_neg(c, c->secure))
                ? OK
                : ARMV7M_X_BUSFAULT;
@@ -311,9 +345,8 @@ static tz_fault_t frame_check(armv7m_cpu_t *c, bool s, uint32_t addr,
     perms_t p;
 
     if (!s && !tz_attr(c, addr, false, s).ns) {
-        c->sfsr |= SFSR_SFARVALID |
-                   (why == TZ_LAZY ? SFSR_LSPERR : SFSR_AUVIOL);
-        c->sfar = addr;
+        c->sfsr |= (why == TZ_LAZY ? SFSR_LSPERR : SFSR_AUVIOL) |
+                   fault_at(c, true, SFSR_SFARVALID, addr);
         return TZ_F_SECURE;
     }
     p = mpu_check(c, s, addr, priv, neg);
