@@ -389,7 +389,8 @@ Each has cost more than one session, and every one recurred.
   were one period out in 152 of the manual's 190 entries (`test_periods`).
   And dialogues written by hand let 168 of 538 mutants live: every case of
   the arithmetic's check goes through the interface registers too now
-  (`m68k_fpu.c`, `talk`), which left 28, 27 of them times nobody gives.
+  (`m68k_fpu.c`, `talk`), which left 70 -- and 8 of those were holes still,
+  under a commit that said 28 were left, from a listing cut short.
 - **A guest's figure is about the commit that ran it**: ARMv7-M's
   mmiobench read 0 failures at 7223b08 and 96 from the next commit, which
   made stores' bus errors imprecise, until a sibling guest was run

@@ -174,6 +174,18 @@ static void test_widths(void)
     m68k_fpcir_write(&g_c, 0x18u, 4u, 0x11223344u, g_t);
     m68k_fpcir_write(&g_c, 0x19u, 1u, 0xAAu, g_t);
     CHECK_EQ(g_c.fpu.fpiar, 0x11AA3344u);
+    m68k_fpcir_write(&g_c, 0x18u, 1u, 0xBBu, g_t);
+    CHECK_EQ(g_c.fpu.fpiar, 0xBBAA3344u);
+    m68k_fpcir_write(&g_c, 0x1Au, 1u, 0xCCu, g_t);
+    CHECK_EQ(g_c.fpu.fpiar, 0xBBAACC44u);
+    m68k_fpcir_write(&g_c, 0x1Bu, 1u, 0xDDu, g_t);
+    CHECK_EQ(g_c.fpu.fpiar, 0xBBAACCDDu);
+    m68k_fpcir_write(&g_c, 0x1Au, 2u, 0x0100u, g_t);
+    CHECK_EQ(g_c.fpu.fpiar, 0xBBAA0100u);
+    m68k_fpcir_write(&g_c, 0x18u, 4u, 0xFFFFFFFFu, g_t);
+    CHECK_EQ(g_c.fpu.fpiar, 0xFFFFFFFFu);
+    m68k_fpcir_write(&g_c, 0x18u, 4u, 0u, g_t);
+    CHECK_EQ(g_c.fpu.fpiar, 0u);
 
     /* A long word read where a byte was left: the rest is nobody's. */
     load(0u, 3);
@@ -218,6 +230,21 @@ static void test_violations(void)
     CHECK_EQ(rd(0u), 0x0900u);
     wr(6u, 0u);
     CHECK_EQ(rd(0u), 0x0802u);
+    /* A list of none has no operand, before its response is read either. */
+    wr(0x0Au, 0xF000u);
+    CHECK_EQ(rd(0x10u), 0xFFFFFFFFu);
+    CHECK_EQ(rd(0u), 0x1D0Du);
+    wr(2u, 0u);
+    /* A frame put back ends what was being said, whichever it is: none, or
+     * one the part does not know. */
+    for (uint32_t i = 0u; i < 2u; i++) {
+        load(1u, 1);
+        wr(0x0Au, EA(M68K_FPF_D, 1u, 0u));
+        CHECK_EQ(rd(0u), 0x9608u);
+        wr(6u, i == 0u ? 0u : 0x7718u);
+        CHECK_EQ(rd(6u), i == 0u ? 0u : 0x0200u);
+        CHECK_EQ(rd(0u), 0x0802u);
+    }
     /* It can be saved from the period it ends in. */
     load(1u, 1);
     wr(0x0Au, 0x5C00u);
@@ -467,10 +494,24 @@ static void test_frames(void)
         wr(0x10u, w[i]);
     }
     CHECK_EQ(rd(0u), 0x0802u);
+    CHECK_EQ(g_c.fpu.command, EA(M68K_FPF_S, 3u, 0u));
+    CHECK_EQ(g_c.fpu.exceptional.se, 0x7FFFu);
+    CHECK_EQ64(g_c.fpu.exceptional.man, 0x0123450000000000ull);
+    CHECK_EQ(g_c.fpu.fpcr, M68K_FPEXC_SNAN); /* an idle frame resets nothing */
     g_c.fpu.fpsr |= M68K_FPEXC_SNAN; /* FPSR is the handler's to restore */
     wr(0x0Au, FADD_1_0);
     CHECK_EQ(rd(0u), 0x1C36u);
     wr(2u, 2u);
+
+    /* The format word is the frame's, not what the operand register held:
+     * a zero there would be a null frame. */
+    load(1u, 0);
+    wr(6u, 0x1F18u);
+    for (uint32_t i = 1u; i <= 6u; i++) {
+        wr(0x10u, i == 6u ? w[6] | 0x08000000u : w[i]);
+    }
+    CHECK_EQ(g_c.fpu.fpcr, M68K_FPEXC_SNAN);
+    CHECK_EQ(g_c.fpu.pending, 0u);
 
     wr(6u, 0x1F38u); /* the other part's */
     CHECK_EQ(rd(6u), 0x0200u);

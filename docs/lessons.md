@@ -7059,9 +7059,18 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   arithmetic had 590,000 cases that never came near the registers. Its tool
   plays the 68000's program as well now, on a bus of 16 bits and of 32 in
   turn, and complains where the two ways differ: one loop, and with the
-  widths and the violations added to the unit test 28 mutants were left, all
-  but one of them the times of encodings the manual gives none for. Nothing
-  was wrong in the code; nobody had known.
+  widths and the violations added to the unit test 70 of 550 were left.
+  Eight of the 70 were holes: an FMOVEM of an empty list read before its
+  response, a FRESTORE in the middle of a dialogue, a frame put back through
+  the registers whose operand nobody compared, FPIAR written a byte at a
+  time. Of the 62 left now 26 are times of encodings the manual gives none
+  for, and 36 lines that change nothing. Nothing was wrong in the code;
+  nobody had known.
+- **A figure read off a listing that was cut is a wrong figure**: this entry,
+  CLAUDE.md and the 68881's page said for one commit (b6c0822) that 28
+  mutants were left, "all but one of them times". The run's own last line
+  said 70, and had been printed by then. Quote a tool's total, not a count
+  of the lines that were on the screen.
 - **A tool that did not start printed nothing, and the script said how long it
   took.** `taskset: Permission denied`, three files in 0 s each: the summary
   line was `tail -n 1` of the log, whatever it was. A run of 0 s has not run.
