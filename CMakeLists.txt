@@ -7,7 +7,7 @@
 #   platform    where it runs        EMU_PLATFORM=host|stm32f446|stm32f746|stm32n6|
 #                                    rp2350
 #   frontend    what it emulates     EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,
-#                                    ARMV81M,M68K}
+#                                    ARMV8M_TZ,ARMV81M,M68K}
 #   backend     how it executes      EMU_JIT=ON|OFF, per frontend
 #
 # The ISA-agnostic runtime (src/emu) owns the bus, the passthrough window,
@@ -15,8 +15,8 @@
 # instruction set and meets the runtime at emu_cpu_ops_t. See
 # include/emu/emu_cpu.h for what adding a frontend involves.
 #
-#   cmake -B build/host -DRV32_PLATFORM=host
-#   cmake -B build/stm32f446 -DRV32_PLATFORM=stm32f446 \
+#   cmake -B build/host -DEMU_PLATFORM=host
+#   cmake -B build/stm32f446 -DEMU_PLATFORM=stm32f446 \
 #         -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake
 
 cmake_minimum_required(VERSION 3.20)
@@ -84,6 +84,13 @@ option(EMU_GUEST_ARCH_ARMV7M "ARM Cortex-M frontend (ARMv7E-M, Thumb-2)"
 # core model over ARMv7-M's sources (docs/frontend/armv8m.md).
 option(EMU_GUEST_ARCH_ARMV8M "ARM Cortex-M33 frontend (ARMv8-M Mainline)"
        ${_fe_default})
+# The same core with it: two Security states, the attribution unit, the
+# gates between them. A frontend of its own, since a guest starts in the
+# Secure state of one and has no such state on the other
+# (docs/frontend/armv8m-tz.md).
+option(EMU_GUEST_ARCH_ARMV8M_TZ
+       "ARM Cortex-M33 frontend with TrustZone (the Security Extension)"
+       ${_fe_default})
 # ARMv8.1-M Mainline with the vector extension (MVE, "Helium"), a
 # Cortex-M55 without its Security Extension: a third core model over the
 # same sources, and three of its own (docs/frontend/armv81m.md).
@@ -102,7 +109,7 @@ option(EMU_GUEST_ARCH_M68K "Motorola MC68000 frontend (big-endian)"
 # `default:` cases that silently decline.
 #
 set(_frontend_count 0)
-foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV81M M68K)
+foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M M68K)
     if(EMU_GUEST_ARCH_${_fe})
         math(EXPR _frontend_count "${_frontend_count} + 1")
     endif()
@@ -110,9 +117,10 @@ endforeach()
 if(_frontend_count EQUAL 0)
     message(FATAL_ERROR "at least one EMU_GUEST_ARCH_* must be enabled")
 endif()
-# The Cortex-M models, which share their sources: any of the three.
+# The Cortex-M models, which share their sources: any of the four.
 set(_any_cortex_m OFF)
-if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M)
+if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
+   EMU_GUEST_ARCH_ARMV8M_TZ OR EMU_GUEST_ARCH_ARMV81M)
     set(_any_cortex_m ON)
 endif()
 
@@ -769,10 +777,11 @@ set(_regions_rv32 6)
 set(_regions_ppc 6)
 set(_regions_armv7m 6)
 set(_regions_armv8m 6)
+set(_regions_armv8m_tz 7)
 set(_regions_armv81m 6)
 set(_regions_m68k 7)
 set(_regions_frontend 0)
-foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV81M M68K)
+foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M M68K)
     string(TOLOWER "${_fe}" _fe_l)
     if(EMU_GUEST_ARCH_${_fe} AND _regions_${_fe_l} GREATER _regions_frontend)
         set(_regions_frontend ${_regions_${_fe_l}})
@@ -962,6 +971,7 @@ target_compile_definitions(emucore PUBLIC
     EMU_GUEST_ARCH_PPC=$<BOOL:${EMU_GUEST_ARCH_PPC}>
     EMU_GUEST_ARCH_ARMV7M=$<BOOL:${EMU_GUEST_ARCH_ARMV7M}>
     EMU_GUEST_ARCH_ARMV8M=$<BOOL:${EMU_GUEST_ARCH_ARMV8M}>
+    EMU_GUEST_ARCH_ARMV8M_TZ=$<BOOL:${EMU_GUEST_ARCH_ARMV8M_TZ}>
     EMU_GUEST_ARCH_ARMV81M=$<BOOL:${EMU_GUEST_ARCH_ARMV81M}>
     EMU_GUEST_ARCH_M68K=$<BOOL:${EMU_GUEST_ARCH_M68K}>
     EMU_MAX_REGIONS=${EMU_MAX_REGIONS}
@@ -1163,7 +1173,8 @@ endif()
 
 if(_any_cortex_m)
     set(_armv8m_any OFF)
-    if(EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M)
+    if(EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV8M_TZ OR
+       EMU_GUEST_ARCH_ARMV81M)
         set(_armv8m_any ON)
     endif()
     target_sources(emucore PRIVATE
@@ -1177,6 +1188,9 @@ if(_any_cortex_m)
         src/frontend/armv7m/armv7m_fpu.c
         src/frontend/armv7m/armv7m_nvic.c
         $<$<BOOL:${_armv8m_any}>:src/frontend/armv7m/armv8m_exc.c>
+        $<$<BOOL:${EMU_GUEST_ARCH_ARMV8M_TZ}>:src/frontend/armv7m/armv8m_tz.c>
+        $<$<BOOL:${EMU_GUEST_ARCH_ARMV8M_TZ}>:src/frontend/armv7m/armv8m_tz_mem.c>
+        $<$<BOOL:${EMU_GUEST_ARCH_ARMV8M_TZ}>:src/frontend/armv7m/armv8m_tz_scs.c>
     )
     if(EMU_GUEST_ARCH_ARMV81M)
         target_sources(emucore PRIVATE
@@ -1585,6 +1599,7 @@ if(EMU_PLATFORM STREQUAL "host" AND _any_cortex_m)
     target_include_directories(armv7m-dis PRIVATE include)
     target_compile_definitions(armv7m-dis PRIVATE
         EMU_GUEST_ARCH_ARMV8M=$<BOOL:${EMU_GUEST_ARCH_ARMV8M}>
+        EMU_GUEST_ARCH_ARMV8M_TZ=$<BOOL:${EMU_GUEST_ARCH_ARMV8M_TZ}>
         EMU_GUEST_ARCH_ARMV81M=$<BOOL:${EMU_GUEST_ARCH_ARMV81M}>)
 endif()
 
@@ -1702,6 +1717,9 @@ if(EMU_GUEST_ARCH_ARMV7M)
 endif()
 if(EMU_GUEST_ARCH_ARMV8M)
     list(APPEND _frontends "armv8m (Cortex-M33, ARMv8-M Mainline)")
+endif()
+if(EMU_GUEST_ARCH_ARMV8M_TZ)
+    list(APPEND _frontends "armv8m-tz (Cortex-M33 with TrustZone)")
 endif()
 if(EMU_GUEST_ARCH_ARMV81M)
     list(APPEND _frontends "armv81m (Cortex-M55, ARMv8.1-M with MVE)")

@@ -27,6 +27,9 @@ extern const emu_cpu_ops_t armv7m_frontend;
 #if EMU_GUEST_ARCH_ARMV8M
 extern const emu_cpu_ops_t armv8m_frontend;
 #endif
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+extern const emu_cpu_ops_t armv8m_tz_frontend;
+#endif
 #if EMU_GUEST_ARCH_ARMV81M
 extern const emu_cpu_ops_t armv81m_frontend;
 #endif
@@ -58,8 +61,11 @@ const emu_cpu_ops_t *const emu_frontends[] = {
 #if EMU_GUEST_ARCH_ARMV8M
     &armv8m_frontend, /* after it: the same ELF machine number */
 #endif
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    &armv8m_tz_frontend, /* and these two */
+#endif
 #if EMU_GUEST_ARCH_ARMV81M
-    &armv81m_frontend, /* and this one */
+    &armv81m_frontend,
 #endif
 #if EMU_GUEST_ARCH_M68K
     &m68k_frontend,

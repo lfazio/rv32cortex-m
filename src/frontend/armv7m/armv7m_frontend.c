@@ -21,6 +21,7 @@
 #include "armv7m/armv7m_ir.h"
 #include "armv7m/armv7m_memmap.h"
 
+#include "armv8m_tz.h"
 #include "emu/emu_cpu.h"
 #include "emu/emu_gdb.h"
 #include "emu/emu_memmap.h"
@@ -113,6 +114,16 @@ static void armv81m_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
     armv7m_ops_init(cpu, bus, coreid);
     cpu_of(cpu)->v8 = true;
     cpu_of(cpu)->v81 = true;
+    armv7m_reset_state(cpu_of(cpu));
+}
+#endif
+
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+static void armv8m_tz_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
+{
+    armv7m_ops_init(cpu, bus, coreid);
+    cpu_of(cpu)->v8 = true;
+    cpu_of(cpu)->tz = true;
     armv7m_reset_state(cpu_of(cpu));
 }
 #endif
@@ -295,6 +306,15 @@ static bool armv7m_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
                                     unsigned index)
 {
     (void)index;
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(cpu_of(cpu))) { /* the state's own, and the other's */
+        return emu_bus_add_mmio(bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,
+                                &armv8m_tz_scs_ops, cpu_of(cpu)) &&
+               emu_bus_add_mmio(bus, "scs-ns", ARMV8M_SCS_NS_BASE,
+                                ARMV7M_SCS_SIZE, &armv8m_tz_scs_ns_ops,
+                                cpu_of(cpu));
+    }
+#endif
     return emu_bus_add_mmio(bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,
                             &armv7m_scs_ops, cpu_of(cpu));
 }
@@ -483,6 +503,26 @@ static void armv7m_dump(const emu_cpu_t *cpu, emu_print_fn out, void *ctx)
     out(ctx, hex8(b, c->fpccr));
     out(ctx, "  fpcar ");
     out(ctx, hex8(b, c->fpcar));
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        /* What is above is the state in use's; the same of the other's. */
+        out(ctx, c->secure ? "\n  Secure state;  sfsr "
+                           : "\n  Non-secure state;  sfsr ");
+        out(ctx, hex8(b, c->sfsr));
+        out(ctx, "  sfar ");
+        out(ctx, hex8(b, c->sfar));
+        out(ctx, "  bfsr ");
+        out(ctx, hex8(b, c->tz_bfsr));
+        out(ctx, "\n  the other:  msp ");
+        out(ctx, hex8(b, c->o.msp));
+        out(ctx, "  psp ");
+        out(ctx, hex8(b, c->o.psp));
+        out(ctx, "  control ");
+        out(ctx, hex8(b, c->o.control));
+        out(ctx, "  cfsr ");
+        out(ctx, hex8(b, c->o.cfsr));
+    }
+#endif
     out(ctx, "\n  last fault at ");
     out(ctx, hex8(b, c->fault_pc));
     out(ctx, " encoding ");
@@ -649,6 +689,19 @@ static const emu_guest_map_t k_armv8m_map = {
 const emu_cpu_ops_t armv8m_frontend =
     ARMVXM_FRONTEND("armv8m", "ARM Cortex-M33 (ARMv8-M Mainline)",
                     &k_armv8m_map, armv8m_ops_init, armv8m_disasm);
+#endif
+
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+/* And with its Security Extension: the same image runs, in the Secure
+ * state. How memory divides is the guest's to say, to the SAU. */
+static const emu_guest_map_t k_armv8m_tz_map = {
+    .rom_base = ARMV7M_GUEST_FLASH_BASE,
+    .ram_base = ARMV7M_GUEST_RAM_BASE,
+};
+
+const emu_cpu_ops_t armv8m_tz_frontend =
+    ARMVXM_FRONTEND("armv8m-tz", "ARM Cortex-M33 with TrustZone",
+                    &k_armv8m_tz_map, armv8m_tz_ops_init, armv8m_disasm);
 #endif
 
 #if EMU_GUEST_ARCH_ARMV81M

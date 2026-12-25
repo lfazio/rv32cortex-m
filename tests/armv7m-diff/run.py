@@ -119,7 +119,30 @@ def sh(cmd, **kw):
     return r
 
 
+def build_tz(out, target):
+    """The Security Extension's suite: one image for both but for the
+    console, linked at the part's RAM (tz.ld)."""
+    elf = os.path.join(out, target + ".elf")
+    objs = []
+    for name, src in (("tz", "tz.S"), ("tz_s", "tz.c"), ("tz_ns", "tz_ns.c"),
+                      ("con", "emu_con.c" if target == "emu" else
+                       "rp2350_con.c")):
+        objs.append(os.path.join(out, "%s-%s.o" % (target, name)
+                                 if name == "con" else name + ".o"))
+        sh(["arm-none-eabi-gcc", "-mcpu=" + BOARD.cpu] + CFLAGS +
+           ["-fno-jump-tables", "-fno-tree-loop-distribute-patterns"] +
+           ["-D" + d for d in DEFINES] +
+           ["-c", os.path.join(HERE, src), "-o", objs[-1]])
+    sh(["arm-none-eabi-gcc", "-mcpu=" + BOARD.cpu, "-mthumb", "-nostdlib",
+        "-Wl,--no-warn-rwx-segments", "-Wl,--build-id=none",
+        "-T", os.path.join(HERE, "tz.ld")] + objs + ["-o", elf])
+    sh(["arm-none-eabi-objcopy", "-O", "binary", elf, elf[:-4] + ".bin"])
+    return elf
+
+
 def build(out, target, suite="cases"):
+    if suite == "tz":
+        return build_tz(out, target)
     elf = os.path.join(out, target + ".elf")
     if target == "emu":
         srcs = [os.path.join(GUEST, "start.S"), os.path.join(HERE, "emu_con.c"),
@@ -148,6 +171,44 @@ def build(out, target, suite="cases"):
     return elf
 
 
+# --behind-gate: tz_gate.S in front of the harness, and where it goes.
+GATE = False
+GATE_AT = 0x080FF000
+
+
+def behind_gate(out):
+    """emu.bin and tz_gate.S as one ELF, whose entry is the gate: the
+    harness is then the Non-secure half of a program for `armv8m-tz`."""
+    obj, elf = os.path.join(out, "gate.o"), os.path.join(out, "gated.elf")
+    sh(["arm-none-eabi-gcc", "-mcpu=cortex-m33", "-mthumb", "-nostdlib",
+        "-Wl,--section-start=.secure=0x%x" % GATE_AT,
+        "-Wl,--defsym=__secure_end=0x%x" % (GATE_AT + 0x1000),
+        "-Wl,--build-id=none", "-Wl,--no-warn-rwx-segments", "-e", "Secure_Start",
+        os.path.join(HERE, "tz_gate.S"), "-o", obj])
+    gate = os.path.join(out, "gate.bin")
+    sh(["arm-none-eabi-objcopy", "-O", "binary", "-j", ".secure", obj, gate])
+    import struct
+    nm = subprocess.run(["arm-none-eabi-nm", obj], stdout=subprocess.PIPE,
+                        universal_newlines=True).stdout
+    entry = [int(l.split()[0], 16) for l in nm.splitlines()
+             if l.endswith(" Secure_Start")][0]
+    parts = [(0x08000000, open(os.path.join(out, "emu.bin"), "rb").read()),
+             (GATE_AT, open(gate, "rb").read())]
+    at = 52 + 32 * len(parts)
+    head = struct.pack("<16sHHIIIIIHHHHHH", b"\x7fELF\x01\x01\x01", 2, 40, 1,
+                       entry | 1, 52, 0, 0x05000000, 52, 32, len(parts), 40, 0,
+                       0)
+    body = b""
+    for addr, data in parts:
+        data += b"\0" * (-len(data) % 4)
+        head += struct.pack("<8I", 1, at + len(body), addr, addr, len(data),
+                            len(data), 5, 4)
+        body += data
+    with open(elf, "wb") as f:
+        f.write(head + body)
+    return elf
+
+
 def run_emu(out, emu, extra=()):
     # A flat binary carries no architecture, so a runner built with more
     # than one frontend would run it as its default -- RV32 -- and every
@@ -156,7 +217,8 @@ def run_emu(out, emu, extra=()):
     r = subprocess.run([emu, "--frontend", BOARD.frontend,
                         "--max-insn", "400000000",
                         "--ram", hex(BOARD.ram), "--dump"] + list(extra) +
-                       [os.path.join(out, "emu.bin")],
+                       [behind_gate(out) if GATE else
+                        os.path.join(out, "emu.bin")],
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     text = r.stdout.decode("latin1")
     with open(os.path.join(out, "emu.out"), "w") as f:
@@ -588,10 +650,11 @@ def main():
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--no-board", action="store_true")
-    ap.add_argument("--suite", choices=["cases", "sys", "raw", "mve"],
+    ap.add_argument("--suite", choices=["cases", "sys", "raw", "mve", "tz"],
                     default="cases",
                     help="raw: encodings rather than instructions, see "
-                         "rawgen.py")
+                         "rawgen.py; tz: the Security Extension, from the "
+                         "Secure state (tz.c)")
     ap.add_argument("--mve", default="",
                     help="--suite mve: arguments for mvegen.py, such as "
                          "'--ops VLDRG,VSTRG' or --odd")
@@ -641,13 +704,24 @@ def main():
                          "the RP2350's Cortex-M33 (--probe is then its "
                          "CMSIS-DAP probe's serial, and --port unused) or "
                          "the STM32N6's Cortex-M55")
+    ap.add_argument("--frontend", default="",
+                    help="the emulator's, where it is not the board's own")
+    ap.add_argument("--behind-gate", action="store_true",
+                    help="the harness in the Non-secure state of --frontend "
+                         "armv8m-tz, behind tz_gate.S")
     a = ap.parse_args()
-    global BOARD
+    global BOARD, GATE
     BOARD = BOARDS[a.board]
+    GATE = a.behind_gate
+    if a.suite == "tz":
+        BOARD.frontend = "armv8m-tz"
+        a.emu_args += " --load 0x20000000"
+    if a.frontend:
+        BOARD.frontend = a.frontend
     DEFINES.extend(a.define)
     os.makedirs(a.out, exist_ok=True)
 
-    cmp = (lambda e, b: compare_sys(e, b)) if a.suite == "sys" else \
+    cmp = (lambda e, b: compare_sys(e, b)) if a.suite in ("sys", "tz") else \
         (lambda e, b: compare(a.out, e, b, a.limit))
 
     extra = a.emu_args.split()
@@ -726,7 +800,7 @@ def main():
     if a.suite == "sys":
         emu_text += emu_lockup(emu_text)
     if a.no_board:
-        if a.suite == "sys":
+        if a.suite in ("sys", "tz"):
             print("\n".join(l for l in emu_text.splitlines()
                             if l.startswith(("t ", "SYS"))))
         else:

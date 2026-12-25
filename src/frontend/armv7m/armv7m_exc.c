@@ -15,6 +15,7 @@
  */
 
 #include "armv7m_exc.h"
+#include "armv8m_tz.h"
 
 #include <string.h>
 
@@ -32,7 +33,11 @@ typedef armv7m_exc_t X;
  */
 A7_SHARED void pending_put(armv7m_cpu_t *c, uint32_t exc, bool on)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    uint32_t any = c->pending_ns;
+#else
     uint32_t any = 0u;
+#endif
 
     bit_put(c->pending, exc, on);
     for (uint32_t w = 0u; w < ARMV7M_NEXC_WORDS; w++) {
@@ -41,18 +46,45 @@ A7_SHARED void pending_put(armv7m_cpu_t *c, uint32_t exc, bool on)
     c->pending_any = any != 0u;
 }
 
+/*
+ * With the Security Extension these three are asked by the state in use
+ * about its own exceptions; armv8m_tz.c has the other's.
+ */
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+static uint32_t own(const armv7m_cpu_t *c, uint32_t exc)
+{
+    return (!c->secure && tz_banked(exc)) ? exc | ARMV8M_EXC_NS : exc;
+}
+#endif
+
 bool armv7m_is_pending(const armv7m_cpu_t *c, uint32_t exc)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return tz_pending_get(c, own(c, exc));
+    }
+#endif
     return exc < ARMV7M_NEXC && bit_get(c->pending, exc);
 }
 
 bool armv7m_is_active(const armv7m_cpu_t *c, uint32_t exc)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return tz_active_get(c, own(c, exc));
+    }
+#endif
     return exc < ARMV7M_NEXC && bit_get(c->active, exc);
 }
 
 void armv7m_set_pending(armv7m_cpu_t *c, uint32_t exc, bool on)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        tz_pend(c, own(c, exc), on);
+        return;
+    }
+#endif
     if (exc >= 2u && exc < ARMV7M_NEXC) {
         pending_put(c, exc, on);
         if (on) {
@@ -132,6 +164,16 @@ void armv7m_reset_state(armv7m_cpu_t *c)
         c->fpdscr = 0x00040000u;
     }
 #endif
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        tz_reset(c);
+    } else { /* one state, and all of memory open to it */
+        c->win_lo = 0u;
+        c->win_span = 0xFFFFFFFFu;
+        c->win_f_lo = 0u;
+        c->win_f_span = 0xFFFFFFFFu;
+    }
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -183,6 +225,12 @@ void armv7m_set_sp(armv7m_cpu_t *c, uint32_t which, uint32_t v)
 
 void armv7m_write_control(armv7m_cpu_t *c, uint32_t v)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        tz_write_control(c, v);
+        return;
+    }
+#endif
     sp_save(c);
     c->control = (c->control & ~ARMV7M_CONTROL_NPRIV) | (v & ARMV7M_CONTROL_NPRIV);
     /* In Handler mode ARMv8-M takes SPSEL too, and shows it: the main stack
@@ -227,6 +275,11 @@ A7_SHARED int32_t group(const armv7m_cpu_t *c, int32_t p)
 
 int32_t armv7m_exec_priority(const armv7m_cpu_t *c)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return tz_exec_priority(c);
+    }
+#endif
     int32_t highest = 256;
     int32_t boosted = 256;
 
@@ -287,6 +340,11 @@ static uint32_t takeable(const armv7m_cpu_t *c, uint32_t w)
  */
 uint32_t armv7m_pending_exc(const armv7m_cpu_t *c, bool *preempts)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return tz_pending_exc(c, preempts);
+    }
+#endif
     uint32_t any = 0u;
     uint32_t best = 0u;
     int32_t best_p = 0x7FFFFFFF;
@@ -325,6 +383,11 @@ uint32_t armv7m_pending_exc(const armv7m_cpu_t *c, bool *preempts)
  */
 uint32_t armv7m_rettobase(const armv7m_cpu_t *c)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return tz_rettobase(c);
+    }
+#endif
     uint32_t n = 0u;
 
     if (!armv7m_handler_mode(c)) {
@@ -427,6 +490,11 @@ static bool mpu_permits(const armv7m_cpu_t *c, uint32_t addr, bool priv,
 armv7m_exc_t armv7m_mem_read_checked(armv7m_cpu_t *c, uint32_t addr,
                                      uint32_t size, bool unpriv, uint32_t *out)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return tz_mem_read(c, addr, size, unpriv, out);
+    }
+#endif
     const bool priv = !unpriv && armv7m_privileged(c);
 
     if (!mpu_permits(c, addr, priv, ARMV7M_ACC_READ)) {
@@ -482,6 +550,11 @@ static void bus_error_imprecise(armv7m_cpu_t *c)
 armv7m_exc_t armv7m_mem_write_checked(armv7m_cpu_t *c, uint32_t addr,
                                       uint32_t size, bool unpriv, uint32_t v)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return tz_mem_write(c, addr, size, unpriv, v);
+    }
+#endif
     const bool priv = !unpriv && armv7m_privileged(c);
 
     if (!mpu_permits(c, addr, priv, ARMV7M_ACC_WRITE)) {
@@ -514,6 +587,11 @@ armv7m_exc_t armv7m_mem_write_checked(armv7m_cpu_t *c, uint32_t addr,
 
 bool armv7m_fetch_probe(const armv7m_cpu_t *c, uint32_t addr, uint16_t *out)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return tz_fetch_probe(c, addr, out);
+    }
+#endif
     return mpu_permits(c, addr, armv7m_privileged(c), ARMV7M_ACC_FETCH) &&
            emu_bus_fetch16(c->bus, addr, out) == EMU_FAULT_NONE;
 }
@@ -522,6 +600,11 @@ bool armv7m_fetch_probe(const armv7m_cpu_t *c, uint32_t addr, uint16_t *out)
 armv7m_exc_t armv7m_mem_fetch16_checked(armv7m_cpu_t *c, uint32_t addr,
                                         uint16_t *out)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return tz_mem_fetch16(c, addr, out);
+    }
+#endif
     uint32_t v = 0u;
 
     if (!mpu_permits(c, addr, armv7m_privileged(c), ARMV7M_ACC_FETCH)) {
@@ -820,6 +903,11 @@ A7_SHARED bool vector_to(armv7m_cpu_t *c, uint32_t exc, uint32_t pc)
 
 bool armv7m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return tz_take(c, exc, return_pc);
+    }
+#endif
 #if ARMV8M_ANY
     if (armv7m_is_v8(c)) {
         return armv8m_take(c, exc, return_pc);
@@ -856,6 +944,12 @@ bool armv7m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
  */
 void armv7m_raise(armv7m_cpu_t *c, armv7m_exc_t x, uint32_t pc)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        tz_raise(c, x, pc);
+        return;
+    }
+#endif
     uint32_t exc;
     uint32_t ena = 0u;
 
@@ -1044,6 +1138,11 @@ static EMU_NOINLINE void unstack_fault(armv7m_cpu_t *c, uint32_t excret)
 
 armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return tz_exc_return(c, excret);
+    }
+#endif
     /*
      * Not a return at all, when exception entry or a frame put the
      * value in the pc: those *branch* to what they load, and only POP,

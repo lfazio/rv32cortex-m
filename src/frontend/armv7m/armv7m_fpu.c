@@ -24,6 +24,8 @@
 
 #include "armv7m/armv7m_cpu.h"
 
+#include "armv7m_exc.h"
+#include "armv8m_tz.h"
 #include "emu/emu_bus.h"
 #include "softfloat.h"
 
@@ -42,9 +44,6 @@ typedef armv7m_exc_t X;
 #define FPSCR_MODE_MASK 0x07C00000u
 #define FPSCR_NZCV_MASK 0xF0000000u
 #define FPSCR_WRITABLE ARMV7M_FPSCR_WRITABLE
-
-#define FPCCR_ASPEN (1u << 31)
-#define FPCCR_LSPACT 1u
 
 #define DEFAULT_NAN 0x7FC00000u
 #define SIGN 0x80000000u
@@ -655,6 +654,11 @@ bool armv7m_fpu_enabled(const armv7m_cpu_t *c)
 {
     const uint32_t cp10 = (c->cpacr >> 20) & 3u;
 
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c) && !c->secure && (c->nsacr & NSACR_CP10) == 0u) {
+        return false;
+    }
+#endif
     if (cp10 == 3u) {
         return true;
     }
@@ -669,6 +673,11 @@ bool armv7m_fpu_enabled(const armv7m_cpu_t *c)
  */
 static X fp_check(armv7m_cpu_t *c)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return tz_fp_check(c);
+    }
+#endif
     if (!armv7m_fpu_enabled(c)) {
         return ARMV7M_X_NOCP;
     }
@@ -1116,6 +1125,15 @@ armv7m_exc_t armv7m_fpu_exec(armv7m_cpu_t *c, uint16_t w0, uint16_t w1,
 {
     const uint32_t coproc = (w1 >> 8) & 15u;
 
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        X x;
+
+        if (tz_vlldm_vlstm(c, w0, w1, &x)) {
+            return x;
+        }
+    }
+#endif
     /*
      * Two slots are not coprocessor instructions whatever number the
      * second halfword carries, and a Cortex-M7 answers UNDEFINSTR for

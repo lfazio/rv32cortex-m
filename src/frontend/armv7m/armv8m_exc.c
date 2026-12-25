@@ -15,6 +15,7 @@
  */
 
 #include "armv7m_exc.h"
+#include "armv8m_tz.h"
 
 #include <string.h>
 
@@ -132,6 +133,11 @@ uint32_t armv8m_tt(const armv7m_cpu_t *c, uint32_t addr, bool unpriv)
  */
 EMU_NOINLINE bool armv8m_below_limit(const armv7m_cpu_t *c, uint32_t v)
 {
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    if (armv7m_is_tz(c)) {
+        return tz_below_limit(c, v);
+    }
+#endif
     if (v >= (active_bank(c) != 0u ? c->psplim : c->msplim)) {
         return false;
     }
@@ -237,6 +243,16 @@ static uint32_t fp_word(const armv7m_cpu_t *c, uint32_t i)
 }
 #endif
 
+/* InvalidateFPRegs, once they are in a frame: the manual has them UNKNOWN,
+ * and on the M33 they are zero (tz.c `tz-fp`). The M55 was not asked. */
+static void saved_fp(armv7m_cpu_t *c)
+{
+    if (!armv7m_is_v81(c)) {
+        memset(c->s, 0, 16u * sizeof(c->s[0]));
+        c->fpscr = 0u;
+    }
+}
+
 /* UpdateFPCCR: where the FP half belongs, whose it is, and which faults
  * could be taken while it was reserved. */
 static void reserve_fp(armv7m_cpu_t *c, uint32_t at)
@@ -291,6 +307,7 @@ static uint32_t push_stack(armv7m_cpu_t *c, uint32_t return_pc)
             ok = stack_word(c, frame + 0x20u + 4u * i, fp_word(c, i), priv,
                             &faults);
         }
+        saved_fp(c);
     }
     c->r[ARMV7M_SP] = ((faults & UFSR_STKOF) == 0u) ? frame
                       : (active_bank(c) != 0u)      ? c->psplim
@@ -417,6 +434,7 @@ EMU_NOINLINE armv7m_exc_t armv8m_fp_lazy_save(armv7m_cpu_t *c)
         }
         armv7m_set_pending(c, exc, true);
     }
+    saved_fp(c);
     c->fpccr &= ~FPCCR_LSPACT;
     return OK;
 }
@@ -523,10 +541,13 @@ static void pop_stack(armv7m_cpu_t *c, uint32_t excret)
 armv7m_exc_t armv8m_exc_return(armv7m_cpu_t *c, uint32_t excret)
 {
     const uint32_t from = c->xpsr & ARMV7M_IPSR_MASK;
-    /* S and ES clear, DCRS and bits 23:7 set; bit 1 is reserved. Anything
-     * else is UNPREDICTABLE on a core without the Security Extension. */
-    const bool valid = (excret & ~(EXC_RETURN_FTYPE | EXC_RETURN_MODE |
-                                   EXC_RETURN_SPSEL)) == EXC_RETURN_BASE &&
+    /* S and ES clear and DCRS set; bit 1 is reserved, and so are bits 23:7,
+     * which the M33 does not read (tz.c `tz-ret-bits`). Anything else is
+     * UNPREDICTABLE on a core without the Security Extension. */
+    const uint32_t free =
+        EXC_RETURN_FTYPE | EXC_RETURN_MODE | EXC_RETURN_SPSEL |
+        (armv7m_is_v81(c) ? 0u : 0x00FFFF80u);
+    const bool valid = (excret & ~free) == (EXC_RETURN_BASE & ~free) &&
                        bit_get(c->active, from);
 
     sp_save(c);

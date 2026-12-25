@@ -37,6 +37,14 @@
  * ARMv8-M is true of it -- armv7m_is_v8 says yes -- and it adds the
  * vector extension, half and double precision, and the low-overhead
  * loops (armv81m.c, armv81m_mve.c, armv81m_fp.c), behind armv7m_is_v81.
+ *
+ * **And `armv8m-tz`**: ARMv8-M's core with its Security Extension, the
+ * whole Cortex-M33 of an RP2350 -- two states, each with a bank of the
+ * special registers and most of the System Control Space, the memory
+ * attribution that says which is which, and the gates between them
+ * (armv8m_tz.c, armv8m_tz_scs.c), behind armv7m_is_tz. What
+ * `armv8m` is, it is in either state; the frontends differ in that one
+ * starts in the Secure state and the other has none.
  */
 #ifndef ARMV7M_CPU_H
 #define ARMV7M_CPU_H
@@ -127,6 +135,7 @@ static inline bool armv7m_in_it(uint32_t xpsr)
 #define ARMV7M_CONTROL_NPRIV 1u
 #define ARMV7M_CONTROL_SPSEL 2u
 #define ARMV7M_CONTROL_FPCA 4u
+#define ARMV8M_CONTROL_SFPA 8u /* Secure FP context: the Secure state's alone */
 
 /* ---- exception numbers ---- */
 #define ARMV7M_EXC_RESET 1u
@@ -135,6 +144,7 @@ static inline bool armv7m_in_it(uint32_t xpsr)
 #define ARMV7M_EXC_MEMMANAGE 4u
 #define ARMV7M_EXC_BUSFAULT 5u
 #define ARMV7M_EXC_USAGEFAULT 6u
+#define ARMV8M_EXC_SECUREFAULT 7u
 #define ARMV7M_EXC_SVCALL 11u
 #define ARMV7M_EXC_DEBUGMON 12u
 #define ARMV7M_EXC_PENDSV 14u
@@ -200,7 +210,63 @@ typedef enum {
     ARMV7M_X_HARDFAULT,  /* escalated already, HFSR.FORCED set     */
     ARMV7M_X_LOCKUP,     /* a fault nothing can take               */
     ARMV7M_X_STKOF,      /* UsageFault, UFSR.STKOF: ARMv8-M alone  */
+    /* With the Security Extension: */
+    ARMV7M_X_SECURE,     /* SecureFault, SFSR's bits already set   */
+    ARMV7M_X_FORCED,     /* `tz_exc`, whichever state is in use    */
+    ARMV7M_X_PENDED,     /* nothing to add: it has been pended     */
 } armv7m_exc_t;
+
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+/*
+ * What each Security state has of its own. The state in use has its copy
+ * in armv7m_cpu_t, in the fields of the same names, so that nothing the
+ * two ARMv8-M cores share has to know there are two; the other state's is
+ * here, and a change of state swaps them (tz_switch).
+ *
+ * A register banked bit by bit has here the bits that are, and those that
+ * are not in armv7m_cpu_t's `tz_*`: BFSR and BusFault's enable, CCR's
+ * BFHFNMIGN, SCR's SLEEPDEEP, half of FPCCR. CONTROL is the exception,
+ * its FPCA and SFPA staying where every FP instruction reads them.
+ */
+typedef struct {
+    uint32_t msp;
+    uint32_t psp;
+    uint32_t control; /* nPRIV and SPSEL */
+    uint32_t primask;
+    uint32_t faultmask;
+    uint32_t basepri;
+    uint32_t msplim;
+    uint32_t psplim;
+
+    uint32_t vtor;
+    uint32_t prigroup;
+    uint32_t scr;
+    uint32_t ccr;
+    uint32_t shcsr;
+    uint32_t cfsr;
+    uint32_t mmfar;
+    uint32_t cpacr;
+    uint32_t fpccr;
+    uint32_t fpcar;
+    uint32_t fpdscr;
+    uint32_t systick_ctrl;
+    uint32_t systick_reload;
+    uint32_t systick_value;
+    bool systick_countflag;
+    uint32_t mpu_ctrl;
+    uint32_t mpu_rnr;
+    uint32_t mpu_rbar[ARMV7M_MPU_REGIONS];
+    uint32_t mpu_rasr[ARMV7M_MPU_REGIONS];
+    uint32_t mpu_mair[2];
+
+    uint32_t win_lo;
+    uint32_t win_span;
+    uint32_t win_f_lo;
+    uint32_t win_f_span;
+} armv8m_tz_bank_t;
+
+#define ARMV8M_TZ_SAU_REGIONS 8u
+#endif
 
 typedef struct armv7m_cpu {
     /*
@@ -488,6 +554,55 @@ typedef struct armv7m_cpu {
      * lives in them from one instruction to the next. */
     uint32_t vtmp[16];
 #endif
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    /*
+     * ---- the Security Extension ----
+     *
+     * `secure` is the state the core is in, and `o` what the other one
+     * has. **Exceptions are kept the other way, by state and not by
+     * which is current**: the six there are two of -- HardFault,
+     * MemManage, UsageFault, SVCall, PendSV and SysTick -- have the
+     * Secure one in `pending`, `active` and `prio`, beside those there is
+     * one of, and the Non-secure one here.
+     */
+    bool tz;
+    bool secure;
+    armv8m_tz_bank_t o;
+    uint32_t pending_ns; /* by exception number, bits 3 to 15 */
+    uint32_t active_ns;
+    uint8_t prio_ns[16];
+    uint32_t itns[ARMV7M_NIRQ / 32u]; /* set: a Non-secure interrupt */
+
+    uint32_t tz_aircr; /* PRIS, BFHFNMINS and SYSRESETREQS */
+    uint32_t tz_scr;   /* SLEEPDEEP, SLEEPDEEPS          */
+    uint32_t tz_ccr;   /* BFHFNMIGN                      */
+    uint32_t tz_shcsr; /* BUSFAULTENA, SECUREFAULTENA    */
+    uint32_t tz_bfsr;  /* in CFSR's place, bits 15:8     */
+    uint32_t tz_fpccr; /* all but the banked bits        */
+    uint32_t nsacr;
+    uint32_t sfsr;
+    uint32_t sfar;
+    uint32_t sau_ctrl;
+    uint32_t sau_rnr;
+    uint32_t sau_rbar[ARMV8M_TZ_SAU_REGIONS];
+    uint32_t sau_rlar[ARMV8M_TZ_SAU_REGIONS];
+
+    /*
+     * Where the state in use may go without asking: `win_*` for data and
+     * `win_f_*` for a fetch, each the last answer of the attribution unit
+     * as wide as it holds, less three so that a word starting inside ends
+     * inside. All of memory for Secure data. Banked, and emptied by a
+     * write of the SAU. A core without the extension has both everywhere.
+     */
+    uint32_t win_lo;
+    uint32_t win_span;
+    uint32_t win_f_lo;
+    uint32_t win_f_span;
+
+    /* For ARMV7M_X_FORCED: an exception of a state that need not be the
+     * one in use, the Non-secure one's with armv8m_tz.h's bit. */
+    uint32_t tz_exc;
+#endif
 } armv7m_cpu_t;
 
 /*
@@ -508,13 +623,25 @@ static inline bool armv7m_is_v8(const armv7m_cpu_t *c)
 #endif
 
 /* ARMv8.1-M, a Cortex-M55? The same way, and it implies the other. */
-#if EMU_GUEST_ARCH_ARMV81M && (EMU_GUEST_ARCH_ARMV7M || EMU_GUEST_ARCH_ARMV8M)
+#if EMU_GUEST_ARCH_ARMV81M && \
+    (EMU_GUEST_ARCH_ARMV7M || EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV8M_TZ)
 static inline bool armv7m_is_v81(const armv7m_cpu_t *c)
 {
     return c->v81;
 }
 #else
 #define armv7m_is_v81(c) (EMU_GUEST_ARCH_ARMV81M != 0)
+#endif
+
+/* With the Security Extension? It implies ARMv8-M, and is not ARMv8.1-M's. */
+#if EMU_GUEST_ARCH_ARMV8M_TZ && \
+    (EMU_GUEST_ARCH_ARMV7M || EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV81M)
+static inline bool armv7m_is_tz(const armv7m_cpu_t *c)
+{
+    return c->tz;
+}
+#else
+#define armv7m_is_tz(c) (EMU_GUEST_ARCH_ARMV8M_TZ != 0)
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -528,6 +655,8 @@ static inline bool armv7m_is_v81(const armv7m_cpu_t *c)
  */
 #define ARMV7M_SCS_BASE 0xE000E000u
 #define ARMV7M_SCS_SIZE 0x1000u
+/* Where the Secure state finds the Non-secure one's. */
+#define ARMV8M_SCS_NS_BASE 0xE002E000u
 
 #define ARMV7M_EXC_RETURN_MASK 0xF0000000u
 #define ARMV8M_EXC_RETURN_MASK 0xFF000000u
@@ -537,6 +666,15 @@ static inline bool armv7m_is_v81(const armv7m_cpu_t *c)
     (armv7m_is_v8(c) ? ARMV8M_EXC_RETURN_MASK : ARMV7M_EXC_RETURN_MASK)
 #define armv7m_is_exc_return(c, pc) \
     (((pc) & ARMV7M_EXC_MASK(c)) == ARMV7M_EXC_MASK(c))
+
+/*
+ * FNC_RETURN, which BLXNS leaves in lr: a branch to it is a return into
+ * the Secure state, in either mode and from either state, with bit 0 or
+ * without. The instruction that loads it does the returning: see bx_write_pc.
+ */
+#define ARMV8M_FNC_RETURN 0xFEFFFFFEu
+#define armv8m_is_fnc_return(c, pc) \
+    (((pc) & ~1u) == ARMV8M_FNC_RETURN && armv7m_is_tz(c))
 
 /* armv7m_cpu_t::systick_value: the counter, and ENABLE's mirror. */
 #define ARMV7M_SYSTICK_COUNT 0x00FFFFFFu
@@ -550,6 +688,13 @@ extern const struct emu_dev_ops armv7m_scs_ops;
 static inline bool armv7m_handler_mode(const armv7m_cpu_t *c)
 {
     return (c->xpsr & ARMV7M_IPSR_MASK) != 0u;
+}
+
+/* Is `pc` one of the two values that a BX does not branch to, here and now? */
+static inline bool armv7m_return_pc(const armv7m_cpu_t *c, uint32_t pc)
+{
+    return (armv7m_is_exc_return(c, pc) && armv7m_handler_mode(c)) ||
+           armv8m_is_fnc_return(c, pc);
 }
 
 static inline bool armv7m_privileged(const armv7m_cpu_t *c)
@@ -797,11 +942,23 @@ static inline bool armv7m_mpu_off(const armv7m_cpu_t *c)
     return (c->mpu_ctrl & ARMV7M_MPU_CTRL_ENABLE) == 0u;
 }
 
+/*
+ * And, with the Security Extension, the address open to the state in use:
+ * its two windows, for data and for a fetch (armv7m_cpu_t::win_lo).
+ */
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+#define ARMV8M_OPEN(c, addr) (((addr) - (c)->win_lo) <= (c)->win_span)
+#define ARMV8M_OPEN_FETCH(c, addr) (((addr) - (c)->win_f_lo) <= (c)->win_f_span)
+#else
+#define ARMV8M_OPEN(c, addr) true
+#define ARMV8M_OPEN_FETCH(c, addr) true
+#endif
+
 static inline armv7m_exc_t armv7m_mem_read(armv7m_cpu_t *c, uint32_t addr,
                                            uint32_t size, bool unpriv,
                                            uint32_t *out)
 {
-    if (EMU_LIKELY(armv7m_mpu_off(c) &&
+    if (EMU_LIKELY(armv7m_mpu_off(c) && ARMV8M_OPEN(c, addr) &&
                    emu_bus_read_le_hit(c->bus, addr, size, out))) {
         return ARMV7M_X_NONE;
     }
@@ -812,7 +969,7 @@ static inline armv7m_exc_t armv7m_mem_write(armv7m_cpu_t *c, uint32_t addr,
                                             uint32_t size, bool unpriv,
                                             uint32_t v)
 {
-    if (EMU_LIKELY(armv7m_mpu_off(c) &&
+    if (EMU_LIKELY(armv7m_mpu_off(c) && ARMV8M_OPEN(c, addr) &&
                    emu_bus_write_le_hit(c->bus, addr, size, v))) {
         armv7m_wrote(c, addr);
         return ARMV7M_X_NONE;
@@ -837,7 +994,7 @@ static inline uint32_t armv7m_fetch_insn_hit(armv7m_cpu_t *c, uint32_t pc,
     const uint32_t off = pc - bus->fetch_base;
 
     if (EMU_UNLIKELY(!armv7m_mpu_off(c) || armv7m_default_xn(pc) ||
-                     off >= bus->fetch_span)) {
+                     !ARMV8M_OPEN_FETCH(c, pc) || off >= bus->fetch_span)) {
         return 0u;
     }
     *hw = *(const uint16_t *)(const void *)(bus->fetch_host + off);
@@ -856,6 +1013,7 @@ static inline armv7m_exc_t armv7m_mem_fetch16(armv7m_cpu_t *c, uint32_t addr,
                                               uint16_t *out)
 {
     if (EMU_LIKELY(armv7m_mpu_off(c) && !armv7m_default_xn(addr) &&
+                   ARMV8M_OPEN_FETCH(c, addr) &&
                    emu_bus_fetch16_le_hit(c->bus, addr, out))) {
         return ARMV7M_X_NONE;
     }

@@ -78,6 +78,7 @@ static unsigned region_share(const char *name)
         {"ppc", EMU_REGIONS_PPC},
         {"armv7m", EMU_REGIONS_ARMV7M},
         {"armv8m", EMU_REGIONS_ARMV8M},
+        {"armv8m-tz", EMU_REGIONS_ARMV8M_TZ},
         {"armv81m", EMU_REGIONS_ARMV81M},
         {"m68k", EMU_REGIONS_M68K},
         {"atari-st", EMU_REGIONS_M68K},

@@ -1,0 +1,482 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * armv8m_tz_mem.c - memory with the Security Extension: whose an address
+ * is, which of the two MPUs answers for it, and the accesses that ask
+ * both. SecurityCheck, ValidateAddress, MPUCheck, FetchInstr and TTResp of
+ * the ARMv8-M ARM (see armv8m_tz.h).
+ *
+ * **There is no IDAU.** A part may have an attribution unit of its own
+ * beside the core's -- the RP2350 has one, which among other things makes
+ * its boot ROM's first 32 KB exempt -- and the more restrictive of the two
+ * wins; a core alone has the SAU, and out of reset all of memory is
+ * Secure.
+ */
+
+#include "armv8m_tz.h"
+
+typedef armv7m_exc_t X;
+#define OK ARMV7M_X_NONE
+
+/* ------------------------------------------------------------------ */
+/* SecurityCheck                                                       */
+/* ------------------------------------------------------------------ */
+
+/* What belongs to whoever asks: the private peripherals that have a view
+ * of each state, and all of 0xExxxxxxx to a fetch. */
+static bool exempt(uint32_t addr, bool fetch)
+{
+    return (addr >> 28) == 0xEu &&
+           (fetch || addr < 0xE0004000u ||
+            (addr >= 0xE0005000u && addr < 0xE0006000u) ||
+            (addr >= 0xE000E000u && addr < 0xE000F000u) ||
+            (addr >= 0xE002E000u && addr < 0xE002F000u) ||
+            (addr >= 0xE0040000u && addr < 0xE0042000u) ||
+            (addr >= 0xE00FF000u && addr < 0xE0100000u));
+}
+
+static bool sau_hit(const armv7m_cpu_t *c, uint32_t r, uint32_t addr)
+{
+    return (c->sau_rlar[r] & 1u) != 0u && addr >= (c->sau_rbar[r] & ~0x1Fu) &&
+           addr <= (c->sau_rlar[r] | 0x1Fu);
+}
+
+/* `s`, the state asking, matters only where the answer is "yours". */
+tz_attr_t tz_attr(const armv7m_cpu_t *c, uint32_t addr, bool fetch, bool s)
+{
+    tz_attr_t a = {.ns = false, .nsc = false, .region = -1};
+
+    if (fetch && (addr >> 28) == 0xFu) {
+        return a;
+    }
+    if (exempt(addr, fetch)) {
+        a.ns = !s;
+        return a;
+    }
+    if ((c->sau_ctrl & 1u) == 0u) {
+        a.ns = (c->sau_ctrl & 2u) != 0u; /* ALLNS */
+        return a;
+    }
+    for (uint32_t r = 0u; r < ARMV8M_TZ_SAU_REGIONS; r++) {
+        if (!sau_hit(c, r, addr)) {
+            continue;
+        }
+        if (a.region >= 0) { /* two regions: Secure, and no number */
+            return (tz_attr_t){.ns = false, .nsc = false, .region = -1};
+        }
+        a.region = (int32_t)r;
+        a.nsc = (c->sau_rlar[r] & 2u) != 0u;
+        a.ns = !a.nsc;
+    }
+    return a;
+}
+
+/*
+ * The addresses around `addr`, one below the system space, that no region
+ * tells from it: inside all it is inside of and outside all the others. So
+ * whatever tz_attr says of one it says of them all.
+ */
+static void alike(const armv7m_cpu_t *c, uint32_t addr, uint32_t *lo,
+                  uint32_t *hi)
+{
+    uint32_t l = 0u;
+    uint32_t h = 0xDFFFFFFFu;
+
+    for (uint32_t r = 0u;
+         (c->sau_ctrl & 1u) != 0u && r < ARMV8M_TZ_SAU_REGIONS; r++) {
+        const uint32_t base = c->sau_rbar[r] & ~0x1Fu;
+        const uint32_t end = c->sau_rlar[r] | 0x1Fu;
+
+        if ((c->sau_rlar[r] & 1u) == 0u || base > end) {
+            continue;
+        }
+        if (addr < base) {
+            h = (h < base - 1u) ? h : base - 1u;
+        } else if (addr > end) {
+            l = (l > end + 1u) ? l : end + 1u;
+        } else {
+            l = (l > base) ? l : base;
+            h = (h < end) ? h : end;
+        }
+    }
+    *lo = l;
+    *hi = h;
+}
+
+/*
+ * The windows of armv7m_mem_read and the rest. Filled from an access that
+ * got past the attribution unit, so what is in one is what the state in
+ * use may touch. Three short, so that a word that starts inside ends there.
+ */
+static void window(const armv7m_cpu_t *c, uint32_t addr, uint32_t *lo,
+                   uint32_t *span)
+{
+    uint32_t hi;
+
+    if (addr < 0xE0000000u) {
+        alike(c, addr, lo, &hi);
+        *span = hi - *lo - 3u;
+    }
+}
+
+/* Empty is a window at an address no access has: `span` 0 at 0xFFFFFFFF. */
+void tz_windows_drop(armv7m_cpu_t *c)
+{
+    const uint32_t none = 0xFFFFFFFFu;
+
+    TZ_BK(c, false, win_lo) = none;
+    TZ_BK(c, false, win_span) = 0u;
+    TZ_BK(c, false, win_f_lo) = none;
+    TZ_BK(c, false, win_f_span) = 0u;
+    TZ_BK(c, true, win_lo) = 0u; /* Secure data accesses go anywhere */
+    TZ_BK(c, true, win_span) = none;
+    TZ_BK(c, true, win_f_lo) = none;
+    TZ_BK(c, true, win_f_span) = 0u;
+}
+
+bool tz_data_span(const armv7m_cpu_t *c, uint32_t addr, uint32_t *lo,
+                  uint32_t *hi)
+{
+    if (c->secure) {
+        *lo = 0u;
+        *hi = 0xFFFFFFFFu;
+        return true;
+    }
+    if (addr >= 0xE0000000u || !tz_attr(c, addr, false, false).ns) {
+        return false;
+    }
+    alike(c, addr, lo, hi);
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* The MPUs                                                            */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    bool read;
+    bool write;
+    bool exec;
+    int32_t region; /* -1: the default map, or no region at all */
+} perms_t;
+
+/*
+ * MPUCheck, of the state `s`'s: `neg` is whether that state is where
+ * HFNMIENA has its say. The rules are armv8m_exc.c's; PXN is ARMv8.1-M's.
+ */
+static perms_t mpu_check(const armv7m_cpu_t *c, bool s, uint32_t addr,
+                         bool priv, bool neg)
+{
+    const uint32_t ctrl = TZ_BK(c, s, mpu_ctrl);
+    const uint32_t *const rbar = TZ_BK(c, s, mpu_rbar);
+    const uint32_t *const rlar = TZ_BK(c, s, mpu_rasr);
+    const bool map = (ctrl & MPU_CTRL_ENABLE) == 0u ||
+                     (addr >= 0xE0000000u && addr < 0xE0100000u) ||
+                     ((ctrl & MPU_CTRL_HFNMIENA) == 0u && neg);
+    perms_t p = {.region = -1};
+
+    if (!map) {
+        for (uint32_t i = 0u; i < 8u; i++) {
+            if ((rlar[i] & 1u) != 0u && addr >= (rbar[i] & ~0x1Fu) &&
+                addr <= (rlar[i] | 0x1Fu)) {
+                if (p.region >= 0) { /* two regions: nobody's */
+                    return (perms_t){.region = -1};
+                }
+                p.region = (int32_t)i;
+            }
+        }
+        if (p.region >= 0) {
+            const uint32_t b = rbar[p.region];
+
+            p.read = priv || (b & 2u) != 0u; /* AP[1] */
+            p.write = p.read && (b & 4u) == 0u; /* AP[2] */
+            p.exec = p.read && (b & 1u) == 0u && addr < 0xE0000000u;
+            return p;
+        }
+    }
+    p.read = p.write = map || (priv && (ctrl & MPU_CTRL_PRIVDEFENA) != 0u);
+    p.exec = p.read && !armv7m_default_xn(addr);
+    return p;
+}
+
+static bool privileged_in(const armv7m_cpu_t *c, bool s)
+{
+    return armv7m_handler_mode(c) ||
+           (TZ_BK(c, s, control) & ARMV7M_CONTROL_NPRIV) == 0u;
+}
+
+/* ------------------------------------------------------------------ */
+/* Data                                                                */
+/* ------------------------------------------------------------------ */
+
+static X violation(armv7m_cpu_t *c, uint32_t addr)
+{
+    c->sfsr |= SFSR_AUVIOL | SFSR_SFARVALID;
+    c->sfar = addr;
+    return ARMV7M_X_SECURE;
+}
+
+static X refused(armv7m_cpu_t *c, uint32_t addr)
+{
+    c->cfsr |= MMFSR_DACCVIOL | MMFSR_MMARVALID;
+    c->mmfar = addr;
+    return ARMV7M_X_MEMMANAGE;
+}
+
+/* A precise bus error, which CCR.BFHFNMIGN drops at a negative priority. */
+static X bus_error(armv7m_cpu_t *c, uint32_t addr)
+{
+    c->tz_bfsr |= BFSR_PRECISERR | BFSR_BFARVALID;
+    c->bfar = addr;
+    return ((c->tz_ccr & CCR_BFHFNMIGN) != 0u && tz_neg(c, c->secure))
+               ? OK
+               : ARMV7M_X_BUSFAULT;
+}
+
+/* Both checks of a data access, before the bus. */
+static X permitted(armv7m_cpu_t *c, uint32_t addr, bool priv, bool write)
+{
+    const bool s = c->secure;
+
+    if (!s) {
+        if (!tz_attr(c, addr, false, s).ns) {
+            return violation(c, addr);
+        }
+        window(c, addr, &c->win_lo, &c->win_span);
+    }
+    {
+        const perms_t p = mpu_check(c, s, addr, priv, tz_neg(c, s));
+
+        return (write ? p.write : p.read) ? OK : refused(c, addr);
+    }
+}
+
+X tz_mem_read(armv7m_cpu_t *c, uint32_t addr, uint32_t size, bool unpriv,
+              uint32_t *out)
+{
+    const bool priv = !unpriv && armv7m_privileged(c);
+    const X x = permitted(c, addr, priv, false);
+    emu_fault_t f;
+
+    if (x != OK) {
+        return x;
+    }
+    c->access_priv = priv;
+    f = emu_bus_read(c->bus, addr, size, out);
+    c->access_priv = true;
+    if (f != EMU_FAULT_NONE) {
+        *out = 0u;
+        return bus_error(c, addr);
+    }
+    return OK;
+}
+
+X tz_mem_write(armv7m_cpu_t *c, uint32_t addr, uint32_t size, bool unpriv,
+               uint32_t v)
+{
+    const bool priv = !unpriv && armv7m_privileged(c);
+    const X x = permitted(c, addr, priv, true);
+    emu_fault_t f;
+
+    if (x != OK) {
+        return x;
+    }
+    c->access_priv = priv;
+    f = emu_bus_write(c->bus, addr, size, v);
+    c->access_priv = true;
+    if (f != EMU_FAULT_NONE) {
+        return bus_error(c, addr);
+    }
+    armv7m_wrote(c, addr);
+    return OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* Frames                                                              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A word of a frame, for the state whose stack it is: that state's MPU and
+ * that state's fault, whichever the core is in. A lazy save's address is
+ * recorded, as a stacking's is.
+ */
+static tz_fault_t frame_check(armv7m_cpu_t *c, bool s, uint32_t addr,
+                              bool priv, tz_why_t why)
+{
+    static const uint32_t mm[3] = {MMFSR_MSTKERR, MMFSR_MUNSTKERR,
+                                   MMFSR_MLSPERR};
+    const bool neg = (why == TZ_LAZY) ? (c->tz_fpccr & FPCCR_HFRDY) == 0u
+                                      : tz_neg(c, s);
+    perms_t p;
+
+    if (!s && !tz_attr(c, addr, false, s).ns) {
+        c->sfsr |= SFSR_SFARVALID |
+                   (why == TZ_LAZY ? SFSR_LSPERR : SFSR_AUVIOL);
+        c->sfar = addr;
+        return TZ_F_SECURE;
+    }
+    p = mpu_check(c, s, addr, priv, neg);
+    if (!(why == TZ_UNSTACK ? p.read : p.write)) {
+        TZ_BK(c, s, cfsr) |= mm[why];
+        return TZ_F_MEM;
+    }
+    return TZ_F_NONE;
+}
+
+tz_fault_t tz_frame_write(armv7m_cpu_t *c, bool s, uint32_t addr, uint32_t v,
+                          bool priv, tz_why_t why)
+{
+    const tz_fault_t f = frame_check(c, s, addr, priv, why);
+
+    if (f != TZ_F_NONE) {
+        return f;
+    }
+    if (emu_bus_write(c->bus, addr, 4u, v) != EMU_FAULT_NONE) {
+        c->tz_bfsr |= (why == TZ_LAZY) ? BFSR_LSPERR : BFSR_STKERR;
+        return TZ_F_BUS;
+    }
+    armv7m_wrote(c, addr);
+    return TZ_F_NONE;
+}
+
+tz_fault_t tz_frame_read(armv7m_cpu_t *c, bool s, uint32_t addr, uint32_t *v,
+                         bool priv)
+{
+    const tz_fault_t f = frame_check(c, s, addr, priv, TZ_UNSTACK);
+
+    if (f != TZ_F_NONE) {
+        return f;
+    }
+    if (emu_bus_read(c->bus, addr, 4u, v) != EMU_FAULT_NONE) {
+        c->tz_bfsr |= BFSR_UNSTKERR;
+        return TZ_F_BUS;
+    }
+    return TZ_F_NONE;
+}
+
+/* ------------------------------------------------------------------ */
+/* Instructions                                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A halfword of an instruction. **The MPU asked is the memory's, not the
+ * core's**: a gate is fetched by the Non-secure state from Secure memory,
+ * and is checked by the Secure MPU, with the privilege this mode has in
+ * that state.
+ */
+X tz_mem_fetch16(armv7m_cpu_t *c, uint32_t addr, uint16_t *out)
+{
+    const bool s = c->secure;
+    const tz_attr_t a = tz_attr(c, addr, true, s);
+    const bool of = !a.ns;
+
+    if (s && a.ns) {
+        c->sfsr |= SFSR_INVTRAN;
+        return ARMV7M_X_SECURE;
+    }
+    if (!s && !a.ns && !a.nsc) {
+        c->sfsr |= SFSR_INVEP;
+        return ARMV7M_X_SECURE;
+    }
+    if (!mpu_check(c, of, addr, privileged_in(c, of), tz_neg(c, of)).exec) {
+        TZ_BK(c, of, cfsr) |= MMFSR_IACCVIOL;
+        if (of == s) {
+            return ARMV7M_X_MEMMANAGE;
+        }
+        c->tz_exc = ARMV7M_EXC_MEMMANAGE;
+        return ARMV7M_X_FORCED;
+    }
+    if (of == s) {
+        window(c, addr, &c->win_f_lo, &c->win_f_span);
+    }
+    if (emu_bus_fetch16(c->bus, addr, out) != EMU_FAULT_NONE) {
+        c->tz_bfsr |= BFSR_IBUSERR;
+        return ARMV7M_X_BUSFAULT;
+    }
+    return OK;
+}
+
+/*
+ * FetchInstr. The Non-secure state may be at an address of Secure memory
+ * for one instruction only, an SG in a Non-secure Callable region, and may
+ * not straddle the two.
+ */
+X tz_fetch_insn(armv7m_cpu_t *c, uint32_t pc, uint16_t *hw, uint16_t *w1,
+                uint32_t *len)
+{
+    X x = tz_mem_fetch16(c, pc, hw);
+
+    if (x != OK) {
+        return x;
+    }
+    *len = armv7m_insn_len(*hw);
+    if (!c->secure) {
+        const bool ns = tz_attr(c, pc, true, false).ns;
+
+        if ((*len == 4u && ns != tz_attr(c, pc + 2u, true, false).ns) ||
+            (!ns && *hw != 0xE97Fu)) {
+            c->sfsr |= SFSR_INVEP;
+            return ARMV7M_X_SECURE;
+        }
+        if (*len == 4u) {
+            x = tz_mem_fetch16(c, pc + 2u, w1);
+        }
+        if (x == OK && !ns && *w1 != 0xE97Fu) {
+            c->sfsr |= SFSR_INVEP;
+            return ARMV7M_X_SECURE;
+        }
+        return x;
+    }
+    return (*len == 4u) ? tz_mem_fetch16(c, pc + 2u, w1) : OK;
+}
+
+/*
+ * For the translator, which is told no at a gate: the block ends before
+ * it, and the interpreter goes through.
+ */
+bool tz_fetch_probe(const armv7m_cpu_t *c, uint32_t addr, uint16_t *out)
+{
+    const bool s = c->secure;
+
+    return tz_attr(c, addr, true, s).ns == !s &&
+           mpu_check(c, s, addr, armv7m_privileged(c), tz_neg(c, s)).exec &&
+           emu_bus_fetch16(c->bus, addr, out) == EMU_FAULT_NONE;
+}
+
+/* ------------------------------------------------------------------ */
+/* TT                                                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * TT and TTT, and from the Secure state TTA and TTAT, which ask the other
+ * state's MPU. To the Secure state the answer says whose the address is
+ * and by which region, and whether the Non-secure state may read and
+ * write it -- how a gate checks a pointer it was handed.
+ */
+uint32_t tz_tt(const armv7m_cpu_t *c, uint32_t addr, bool alt, bool unpriv)
+{
+    const bool s = c->secure;
+    const bool of = alt != s;
+    uint32_t v = 0u;
+    bool ns = false;
+
+    if (s) {
+        const tz_attr_t a = tz_attr(c, addr, false, s);
+
+        ns = a.ns;
+        if (a.region >= 0) {
+            v |= ((uint32_t)a.region << 8) | (1u << 17);
+        }
+        v |= ns ? 0u : 1u << 22;
+    }
+    if (armv7m_privileged(c) || alt) {
+        const perms_t p = mpu_check(c, of, addr, !unpriv && privileged_in(c, of),
+                                    tz_neg(c, of));
+
+        if (p.region >= 0) {
+            v |= (uint32_t)p.region | (1u << 16);
+        }
+        v |= p.read ? (1u << 18) | (ns ? 1u << 20 : 0u) : 0u;
+        v |= p.write ? (1u << 19) | (ns ? 1u << 21 : 0u) : 0u;
+    }
+    return v;
+}

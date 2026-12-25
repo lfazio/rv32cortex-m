@@ -19,6 +19,7 @@
 #include "armv7m/armv7m_cpu.h"
 
 #include "emu/emu_bus.h"
+#include "armv8m_tz.h"
 
 #define SCS_ICTR 0x004u
 #define SCS_ACTLR 0x008u
@@ -259,7 +260,8 @@ static uint32_t icsr_read(const armv7m_cpu_t *c)
     v |= armv7m_rettobase(c) << 11;
     v |= (vectpending(c) & 0x1FFu) << 12;
     for (uint32_t i = 0u; i < ARMV7M_NIRQ / 32u; i++) {
-        isr = isr || (c->pending[(ARMV7M_EXC_EXTERNAL / 32u) + i] != 0u);
+        /* The first word has the system's sixteen, which are not the NVIC's. */
+        isr = isr || (c->pending[i] & (i == 0u ? 0xFFFF0000u : ~0u)) != 0u;
     }
     v |= isr ? (1u << 22) : 0u;
     v |= armv7m_is_pending(c, ARMV7M_EXC_SYSTICK) ? (1u << 26) : 0u;
@@ -349,6 +351,13 @@ static bool byte_write(armv7m_cpu_t *c, uint32_t off, uint8_t v)
 /* Words                                                               */
 /* ------------------------------------------------------------------ */
 
+/* armv8m_tz_scs.c calls these two for what each state has of its own. */
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+#define SCS_WORD
+#else
+#define SCS_WORD static
+#endif
+
 static uint32_t nvic_bank(const armv7m_cpu_t *c, const uint32_t *bits,
                           uint32_t bank)
 {
@@ -390,7 +399,7 @@ static void irq_bank_write(armv7m_cpu_t *c, uint32_t bank, uint32_t v, bool set)
     }
 }
 
-static bool word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
+SCS_WORD bool scs_word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
 {
     const uint32_t r = off & ~3u;
 
@@ -570,7 +579,7 @@ static void mpu_region_write(armv7m_cpu_t *c, uint32_t rbar)
     c->jit_gen++;
 }
 
-static bool word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
+SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
 {
     const uint32_t r = off & ~3u;
 
@@ -765,7 +774,7 @@ static emu_fault_t scs_read(void *ctx, uint32_t off, uint32_t size,
         return EMU_FAULT_LOAD;
     }
     if (size == 4u) {
-        return word_read(c, off, out) ? EMU_FAULT_NONE : EMU_FAULT_LOAD;
+        return scs_word_read(c, off, out) ? EMU_FAULT_NONE : EMU_FAULT_LOAD;
     }
     {
         uint32_t v = 0u;
@@ -799,7 +808,7 @@ static emu_fault_t scs_write(void *ctx, uint32_t off, uint32_t size,
         }
     }
     if (size == 4u) {
-        return word_write(c, off, val) ? EMU_FAULT_NONE : EMU_FAULT_STORE;
+        return scs_word_write(c, off, val) ? EMU_FAULT_NONE : EMU_FAULT_STORE;
     }
     for (uint32_t i = 0u; i < size; i++) {
         if (!byte_write(c, off + i, (uint8_t)(val >> (8u * i)))) {

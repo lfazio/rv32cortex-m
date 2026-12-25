@@ -633,6 +633,36 @@ if(EMU_JIT AND Python3_EXECUTABLE)
             endforeach()
         endforeach()
     endif()
+    # With the Security Extension: the same answers again, the harness made
+    # the Non-secure half of a program by a Secure prologue in front of it
+    # (tz_gate.S) -- and both halves asked at once, by a suite that is the
+    # same image on the part and here (tz.c).
+    if(EMU_GUEST_ARCH_ARMV8M_TZ)
+        set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
+        foreach(_ans tz:728 sys:237 cases:1000 raw:1000 forms:2107)
+            string(REPLACE ":" ";" _ans "${_ans}")
+            list(GET _ans 1 _count)
+            list(GET _ans 0 _ans)
+            set(_suite cases)
+            set(_gate --behind-gate --frontend armv8m-tz)
+            if(_ans STREQUAL sys)
+                set(_suite sys)
+            elseif(_ans STREQUAL tz)
+                set(_suite tz)
+                set(_gate "")
+            endif()
+            add_test(NAME armv8m-tz-board-${_ans}
+                     COMMAND ${Python3_EXECUTABLE} "${_m7}/run.py"
+                             --suite ${_suite} --board rp2350 ${_gate}
+                             --emu $<TARGET_FILE:emu-host>
+                             --answers "${_m7}/answers/m33-${_ans}.tar.xz"
+                             --out "${CMAKE_BINARY_DIR}/m33-tz-answers-${_ans}")
+            set_tests_properties(armv8m-tz-board-${_ans} PROPERTIES
+                LABELS "fast;oracle"
+                PASS_REGULAR_EXPRESSION "differ 0,.* board ran ${_count}"
+                FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
+        endforeach()
+    endif()
     # And what a Cortex-M55 did (an STM32N6's, Non-secure): the system suite
     # with what ARMv8.1-M adds (sys81.h), ARMv7-M's cases and ARMv8-M's
     # forms on it, every form ARMv8.1-M adds (f81), and MVE's --
@@ -1043,6 +1073,7 @@ target_compile_definitions(emu-unit PRIVATE
     EMU_REGIONS_RV32=${_regions_rv32} EMU_REGIONS_G4MH=${_regions_g4mh}
     EMU_REGIONS_PPC=${_regions_ppc} EMU_REGIONS_ARMV7M=${_regions_armv7m}
     EMU_REGIONS_M68K=${_regions_m68k} EMU_REGIONS_ARMV8M=${_regions_armv8m}
+    EMU_REGIONS_ARMV8M_TZ=${_regions_armv8m_tz}
     EMU_REGIONS_ARMV81M=${_regions_armv81m})
 target_include_directories(emu-unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # -Wundef with the rest, and it earns its place here rather than being
