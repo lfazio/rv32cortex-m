@@ -32,7 +32,6 @@
 #include <string.h>
 
 #define SLICE 64u /* bus cycles, each one's turn */
-#define PERIODS 4u /* in one                      */
 #define ADDRESS 0xFFFFFEu
 
 /* 8A3C, but for the line */
@@ -81,7 +80,7 @@ static uint32_t bus_read(st_t *s, uint32_t addr)
 {
     const uint32_t v = st_dma_read(s, addr);
 
-    s->blit_at += PERIODS;
+    s->blit_at += s->blit_cycle;
     return v;
 }
 
@@ -147,7 +146,7 @@ static void word(st_t *s)
           (((b->op & 4u) != 0u) ? ~in & dst : 0u) |
           (((b->op & 8u) != 0u) ? ~in & ~dst : 0u);
     st_dma_write(s, b->dst, ((out & mask) | (dst & ~mask)) & 0xFFFFu);
-    s->blit_at += PERIODS;
+    s->blit_at += s->blit_cycle;
 
     b->dst =
         (b->dst + (uint32_t)(int16_t)(last ? b->dst_y : b->dst_x)) & ADDRESS;
@@ -179,26 +178,29 @@ static void idle(st_t *s)
 void st_blit_event(st_t *s)
 {
     st_blit_t *const b = &s->blit;
+    uint64_t from;
     uint64_t until;
 
     if (b->fresh) { /* the processor lets go of the bus */
         b->fresh = false;
-        s->cpu->cycles += PERIODS;
+        s->cpu->cycles += (uint64_t)s->blit_cycle << s->fast;
     }
-    s->blit_at = st_now(s);
-    until = s->blit_at + PERIODS * (uint64_t)(SLICE - b->over);
+    from = st_now(s);
+    s->blit_at = from;
+    until = from + s->blit_cycle * (uint64_t)(SLICE - b->over);
     while (s->blit_at < until && b->y_count != 0u) {
         word(s);
     }
-    s->cpu->cycles = s->blit_at;
-    b->over =
-        (s->blit_at > until) ? (uint32_t)(s->blit_at - until) / PERIODS : 0u;
+    s->cpu->cycles += (s->blit_at - from) << s->fast;
+    b->over = (s->blit_at > until)
+                  ? (uint32_t)(s->blit_at - until) / s->blit_cycle
+                  : 0u;
     s->blit_at = 0u;
     if (b->y_count == 0u) {
         idle(s);
     } else {
         st_at(s, ST_EV_BLIT,
-              st_now(s) + (((b->control & HOG) != 0u) ? 0u : SLICE * PERIODS));
+              st_now(s) + (((b->control & HOG) != 0u) ? 0u : SLICE * s->blit_cycle));
     }
 }
 

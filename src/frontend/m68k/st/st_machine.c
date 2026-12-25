@@ -729,7 +729,7 @@ uint32_t st_dma_read(st_t *s, uint32_t addr)
     const uint8_t *p = NULL;
     uint32_t v;
 
-    if (addr >= 8u && addr < RAM_SPACE) {
+    if (addr >= 8u && addr < s->space) {
         p = ram_at(s, addr);
     } else if (addr >= IO_PAGE) {
         return io_read_at(s, addr - IO_PAGE, 2u, &v) ? v : 0xFFFFu;
@@ -745,7 +745,7 @@ uint32_t st_dma_read(st_t *s, uint32_t addr)
 
 void st_dma_write(st_t *s, uint32_t addr, uint32_t v)
 {
-    if (addr >= 8u && addr < RAM_SPACE) {
+    if (addr >= 8u && addr < s->space) {
         uint8_t *const p = ram_at(s, addr);
 
         if (p != NULL) {
@@ -796,6 +796,7 @@ void st_power_on(st_t *s)
     s->leave = false;
     s->host_known = false;
     s->bus_errors = 0u;
+    s->drive_asks = false;
     s->fpcir.commands = 0u;
 
     mc68901_init(&s->mfp);
@@ -839,10 +840,18 @@ const char *st_common_options(st_t *s)
             return "monitor is colour or mono";
         }
     }
+    st_other_options(s);
+    return NULL;
+}
+
+void st_other_options(st_t *s)
+{
+    char v[16];
+
     s->ikbd.joy_keys = emu_machine_option(s->io.options, "joystick", v, sizeof(v));
     s->borders = false;
     s->pads.plugged = false;
-    return NULL;
+    s->blit_cycle = 4u;
 }
 
 static const char *st_attach(const emu_machine_io_t *io)
@@ -852,6 +861,7 @@ static const char *st_attach(const emu_machine_io_t *io)
 
     g_st.board = NULL;
     g_st.fast = 0u;
+    g_st.space = RAM_SPACE;
     g_st.io = *io;
     g_st.ste = false;
     wrong = st_common_options(&g_st);

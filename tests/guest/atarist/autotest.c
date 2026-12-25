@@ -198,6 +198,25 @@ static void test_tracks(void)
     check("a tenth sector is not there", e == -8, (uint32_t)-e);
 }
 
+/* The machine as the ROM found it, in the jar of cookies it leaves. */
+static uint32_t cookie(uint32_t name)
+{
+    const uint32_t *p = *(const uint32_t *const volatile *)0x5A0u;
+
+    for (; p != 0 && p[0] != 0u; p += 2) {
+        if (p[0] == name) {
+            return p[1];
+        }
+    }
+    return 0u;
+}
+
+static uint32_t machine(void)
+{
+    return cookie(0x5F4D4348u) >> 16; /* _MCH: 0 an ST, 1 an STE, 2 a TT,
+                                          3 a Falcon */
+}
+
 static volatile uint32_t g_ticks;
 
 static void __attribute__((interrupt_handler)) on_timer_a(void)
@@ -210,12 +229,18 @@ static void __attribute__((interrupt_handler)) on_timer_a(void)
  * same second or so: two crystals, and the video's lines counted down from
  * one of them. The ROM chose the rate: a frame of 501 lines of 224 cycles
  * of 8.021247 MHz, 313 of 512 or 263 of 508; and a TT's, of 32 MHz, 1000
- * of 448 or 525 of 1024 at 60.0 Hz and 71.6. */
+ * of 448 or 525 of 1024 at 60.0 Hz and 71.6. A Falcon has what its half
+ * lines say. */
 static void test_time(void)
 {
-    const uint32_t due = (Getrez() == 2 || Getrez() == 6)                ? 168u
-                         : (*(volatile uint8_t *)0xFFFF820Au & 2u) != 0u ? 240u
-                                                                         : 200u;
+    const uint32_t half_lines =
+        (machine() == 3u) ? *(volatile uint16_t *)0xFFFF82A2u : 0u;
+    const int mono = (half_lines == 0u) ? Getrez() == 2 || Getrez() == 6
+                                         : half_lines == 1001u;
+    const int fifty = (half_lines == 0u)
+                           ? (*(volatile uint8_t *)0xFFFF820Au & 2u) != 0u
+                           : half_lines == 625u;
+    const uint32_t due = mono ? 168u : fifty ? 240u : 200u;
     uint32_t hz;
     uint32_t ticks;
 
@@ -232,24 +257,6 @@ static void test_time(void)
     check("200 Hz ticks in 60 frames", hz + 1u >= due && hz <= due + 1u, hz);
     check("timer A's, at half that",
           2u * ticks + 2u >= hz && 2u * ticks <= hz + 2u, ticks);
-}
-
-/* The machine as the ROM found it, in the jar of cookies it leaves. */
-static uint32_t cookie(uint32_t name)
-{
-    const uint32_t *p = *(const uint32_t *const volatile *)0x5A0u;
-
-    for (; p != 0 && p[0] != 0u; p += 2) {
-        if (p[0] == name) {
-            return p[1];
-        }
-    }
-    return 0u;
-}
-
-static uint32_t machine(void)
-{
-    return cookie(0x5F4D4348u) >> 16; /* _MCH: 0 an ST, 1 an STE, 2 a TT */
 }
 
 /* ------------------------------------------------------------------ */
@@ -342,7 +349,8 @@ static uint32_t sound_at(void)
 
 /* An STE's sampled sound, whose rate is the processor's crystal's: 2503
  * words at 50066 Hz are 50 ms, and timer A counts the times it has been
- * played, against the system's clock, which is the other crystal's. */
+ * played, against the system's clock, which is the other crystal's. A
+ * Falcon's matrix plays it the same way, and has no volume behind a wire. */
 static void test_sound(void)
 {
     const uint32_t base = (uint32_t)g_buf;
@@ -382,6 +390,9 @@ static void test_sound(void)
     check("and stopped, at the start", SOUND(1) == 0u && sound_at() == base,
           sound_at() - base);
 
+    if (machine() == 3u) {
+        return;
+    }
     WIRE_MASK = 0x07FFu;
     WIRE_DATA = 0x04E8u; /* the volume, at its most */
     /* both turn with it, and the data is all out before its last bits, which
@@ -443,7 +454,7 @@ int main(void)
 
     Super(0);
     test_time();
-    if (machine() == 1u || machine() == 2u) {
+    if (machine() >= 1u && machine() <= 3u) {
         test_sound();
     }
     if ((cookie(0x5F465055u) >> 16 & 1u) != 0u) { /* _FPU: one at FFFA40 */

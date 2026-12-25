@@ -127,9 +127,22 @@ void st_psg_flush(st_t *s)
     p->have = 0u;
 }
 
+/* The machine's other sound, which this one is added to. */
+static const st_digital_t *digital_of(const st_t *s)
+{
+    static const st_digital_t k_none;
+    static const st_digital_t k_ste = {st_sound_to, st_sound_last, st_sound_mix};
+
+    if (s->board != NULL && s->board->sound != NULL) {
+        return s->board->sound;
+    }
+    return s->ste ? &k_ste : &k_none;
+}
+
 void st_psg_run(st_t *s)
 {
     st_psg_t *const p = &s->psg;
+    const st_digital_t *const digital = digital_of(s);
     const uint32_t hz = s->io.audio_hz;
 
     if (s->io.audio == NULL || hz == 0u) {
@@ -139,16 +152,16 @@ void st_psg_run(st_t *s)
         const uint32_t level = tick(p);
         uint32_t left = TICK * hz; /* of the tick, a sample being ST_HZ */
 
-        if (s->ste) {
-            st_sound_to(s, p->at);
+        if (digital->to != NULL) {
+            digital->to(s, p->at);
         }
         while (left != 0u) {
             const uint32_t room = ST_HZ - p->phase;
             const uint32_t part = (left < room) ? left : room;
 
             p->sum += (uint64_t)level * part;
-            if (s->ste) {
-                st_sound_last(s, part);
+            if (digital->last != NULL) {
+                digital->last(s, part);
             }
             p->phase += part;
             left -= part;
@@ -159,8 +172,9 @@ void st_psg_run(st_t *s)
                 /* The board's capacitor: a level held is silence. */
                 p->level += (v * 256 - p->level) / 1024;
                 out[0] = out[1] = v - p->level / 256;
-                if (s->ste) {
-                    st_sound_mix(s, out[0], out);
+                p->heard = (int16_t)out[0];
+                if (digital->mix != NULL) {
+                    digital->mix(s, out[0], out);
                 }
                 p->out[2u * p->have] = (int16_t)out[0];
                 p->out[2u * p->have + 1u] = (int16_t)out[1];
@@ -210,6 +224,9 @@ void st_psg_write(st_t *s, uint32_t reg, uint8_t v)
     } else if (p->select < 16u) {
         st_psg_run(s);
         p->reg[p->select] = v & k_bits[p->select];
+        if (p->select == PORT_A && s->board != NULL && s->board->port != NULL) {
+            s->board->port(s, p->reg[PORT_A]);
+        }
         if (p->select == SHAPE) {
             p->step = 0u; /* written, it begins again, the same or not */
             p->envelope = 0u;

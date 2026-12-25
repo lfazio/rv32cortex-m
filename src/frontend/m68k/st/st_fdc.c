@@ -88,12 +88,11 @@ static void count_down(st_fdc_t *f)
 
 /* A byte from the disk. It reaches memory sixteen at a time: six bytes of
  * an address stay in the chip until ten more follow. */
-static bool dma_put(st_t *s, uint8_t v)
+bool st_dma_put(st_t *s, uint8_t v)
 {
     st_fdc_t *const f = &s->fdc;
 
-    if ((f->mode & (M_OFF | M_WRITE | M_FLOPPY)) != M_FLOPPY ||
-        f->count == 0u) {
+    if (f->count == 0u) {
         return false;
     }
     f->fifo[f->held++] = v;
@@ -111,14 +110,11 @@ static bool dma_put(st_t *s, uint8_t v)
 }
 
 /* A byte for it. */
-static bool dma_get(st_t *s, uint8_t *v)
+bool st_dma_get(st_t *s, uint8_t *v)
 {
     st_fdc_t *const f = &s->fdc;
 
     *v = 0u;
-    if ((f->mode & (M_OFF | M_WRITE | M_FLOPPY)) != (M_WRITE | M_FLOPPY)) {
-        return false;
-    }
     if (f->held == 0u) {
         if (f->count == 0u) {
             return false;
@@ -132,6 +128,29 @@ static bool dma_get(st_t *s, uint8_t *v)
     }
     *v = f->fifo[sizeof(f->fifo) - f->held--];
     return true;
+}
+
+bool st_dma_flows(const st_t *s, bool out)
+{
+    const st_fdc_t *const f = &s->fdc;
+
+    return (f->mode & (M_OFF | M_WRITE)) == (out ? M_WRITE : 0u) &&
+           (f->count != 0u || (out && f->held != 0u));
+}
+
+/* The same two for the floppy disk, whose request it has to be listening
+ * to. */
+static bool dma_put(st_t *s, uint8_t v)
+{
+    return (s->fdc.mode & (M_OFF | M_WRITE | M_FLOPPY)) == M_FLOPPY &&
+           st_dma_put(s, v);
+}
+
+static bool dma_get(st_t *s, uint8_t *v)
+{
+    *v = 0u;
+    return (s->fdc.mode & (M_OFF | M_WRITE | M_FLOPPY)) == (M_WRITE | M_FLOPPY) &&
+           st_dma_get(s, v);
 }
 
 /* ------------------------------------------------------------------ */
@@ -507,7 +526,13 @@ static uint32_t block_time(const st_sector_t *x, uint32_t done)
 static void set_intrq(st_t *s, bool on)
 {
     s->fdc.intrq = on;
-    st_line(s, ST_LINE_DISK, !on);
+    st_line(s, ST_LINE_DISK, !(on || s->drive_asks));
+}
+
+void st_drive_asks(st_t *s, bool on)
+{
+    s->drive_asks = on;
+    st_line(s, ST_LINE_DISK, !(on || s->fdc.intrq));
 }
 
 static bool motor(const st_t *s)
@@ -1085,7 +1110,9 @@ static uint8_t read_data(st_t *s)
         return f->count;
     }
     if ((f->mode & M_HARD_DISK) != 0u) {
-        return 0xFFu; /* no hard disk */
+        return (s->board != NULL && s->board->disk_read != NULL)
+                   ? s->board->disk_read(s, f->mode & 7u)
+                   : 0xFFu; /* no hard disk */
     }
     switch ((f->mode & M_REGISTER) >> 1) {
     case 0u:
@@ -1109,6 +1136,9 @@ static void write_data(st_t *s, uint8_t v)
         return;
     }
     if ((f->mode & M_HARD_DISK) != 0u) {
+        if (s->board != NULL && s->board->disk_write != NULL) {
+            s->board->disk_write(s, f->mode & 7u, v);
+        }
         return;
     }
     switch ((f->mode & M_REGISTER) >> 1) {
@@ -1137,7 +1167,7 @@ static void write_mode(st_t *s, uint32_t v)
         f->count = 0u;
         f->left = SECTOR;
     }
-    f->mode = (uint16_t)(v & 0x1FEu);
+    f->mode = (uint16_t)(v & 0x1FFu); /* the first is for a Falcon alone */
 }
 
 /* Bit 0 is that there was no error, and here the chip always gets the bus
@@ -1200,7 +1230,8 @@ bool st_fdc_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v)
         write_mode(s, v);
         break;
     case 0x09u:
-        f->address = (f->address & 0x00FFFFu) | ((v & 0x3Fu) << 16);
+        f->address = (f->address & 0x00FFFFu) |
+                     ((v & ((s->space > 0x400000u) ? 0xFFu : 0x3Fu)) << 16);
         break;
     case 0x0Bu:
         f->address = (f->address & 0xFF00FFu) | ((v & 0xFFu) << 8);
@@ -1221,6 +1252,9 @@ bool st_fdc_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v)
         return s->ste;
     default:
         return false;
+    }
+    if (s->board != NULL && s->board->dma_moved != NULL) {
+        s->board->dma_moved(s);
     }
     return true;
 }

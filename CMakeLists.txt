@@ -1182,6 +1182,7 @@ if(EMU_GUEST_ARCH_M68K)
         src/frontend/m68k/m68k_ir.c
         src/frontend/m68k/mc146818.c
         src/frontend/m68k/mc68901.c
+        src/frontend/m68k/ata.c
         src/frontend/m68k/ncr5380.c
         src/frontend/m68k/scsi_bus.c
         src/frontend/m68k/z85c30.c
@@ -1210,9 +1211,13 @@ if(EMU_GUEST_ARCH_M68K)
         )
     endif()
 
-    # The Atari TT is an ST's chips round a 68030.
+    # The Atari TT and the Falcon are an ST's chips round a 68030.
     if(M68K_ATARI_ST AND M68K_020)
         target_sources(emucore PRIVATE
+            src/frontend/m68k/st/falcon_disk.c
+            src/frontend/m68k/st/falcon_machine.c
+            src/frontend/m68k/st/falcon_sound.c
+            src/frontend/m68k/st/falcon_video.c
             src/frontend/m68k/st/tt_dma.c
             src/frontend/m68k/st/tt_machine.c
             src/frontend/m68k/st/tt_scc.c

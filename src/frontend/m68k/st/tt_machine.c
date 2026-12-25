@@ -484,6 +484,7 @@ static const char *tt_attach(const emu_machine_io_t *io)
 
     s->board = &k_tt_board;
     s->fast = FAST;
+    s->space = ST_SPACE;
     s->io = *io;
     s->ste = true; /* its sound, and its floppy controller */
     s->blitter = false;

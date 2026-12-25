@@ -282,6 +282,7 @@ typedef struct {
     uint32_t phase; /* of the sample being made */
     uint64_t sum;
     int32_t level; /* of silence, slowly followed */
+    int16_t heard; /* its last sample, before anything is added */
     uint32_t have;
     int16_t out[2u * ST_AUDIO];
 } st_psg_t;
@@ -343,6 +344,15 @@ typedef enum {
     ST_NOT_MINE, /* it is as on an STE */
 } st_answer_t;
 
+/* A machine's sound that is not the YM2149's: its samples up to `when`; the
+ * last of them, for `part` of the time the platform's lasts; and that one,
+ * with the YM2149's in it. */
+typedef struct {
+    void (*to)(st_t *s, uint64_t when);
+    void (*last)(st_t *s, uint32_t part);
+    void (*mix)(st_t *s, int32_t ym, int32_t out[2]);
+} st_digital_t;
+
 /*
  * What a later machine has round these chips, or in the place of one: its
  * video, the way its interrupts take to the processor, and the I/O page's
@@ -369,6 +379,16 @@ typedef struct {
     void (*dots)(const st_t *s, int32_t out[2]);
 
     emu_run_reason_t (*run)(m68k_cpu_t *c, uint32_t budget, uint32_t *did);
+
+    /* What follows may be NULL. In the place of an STE's sound: */
+    const st_digital_t *sound;
+    /* The YM2149's port A was written. */
+    void (*port)(st_t *s, uint8_t v);
+    /* A hard disk's controller behind the DMA chip, and its registers, by
+     * the three lowest bits of 8606; and that chip was told something. */
+    uint8_t (*disk_read)(st_t *s, uint32_t reg);
+    void (*disk_write)(st_t *s, uint32_t reg, uint8_t v);
+    void (*dma_moved)(st_t *s);
 } st_board_t;
 
 /* ------------------------------------------------------------------ */
@@ -378,6 +398,9 @@ typedef struct {
 struct st {
     const st_board_t *board; /* NULL: an ST, or an STE */
     uint32_t fast; /* the processor's clock is ST_HZ times two to this */
+    uint32_t space; /* where RAM could be: up to here                  */
+    uint32_t blit_cycle; /* what one of the blitter's on the bus takes */
+    bool drive_asks; /* a hard disk, on the floppy controller's line   */
     m68k_cpu_t *cpu;
     emu_bus_t *bus;
     emu_machine_io_t io;
@@ -510,6 +533,13 @@ void st_fdc_reset(st_t *s);
 void st_fdc_event(st_t *s, uint64_t when);
 /* Once a frame: a disk that has been put in a drive. */
 void st_fdc_poll(st_t *s);
+/* The DMA chip, for a hard disk's controller: whether it is set to move
+ * bytes that way, out of memory or into it; one of them; and that
+ * controller's interrupt, on the line it shares with the floppy's. */
+bool st_dma_flows(const st_t *s, bool out);
+bool st_dma_put(st_t *s, uint8_t v);
+bool st_dma_get(st_t *s, uint8_t *v);
+void st_drive_asks(st_t *s, bool on);
 bool st_fdc_read(st_t *s, uint32_t reg, uint32_t size, uint32_t *out);
 bool st_fdc_write(st_t *s, uint32_t reg, uint32_t size, uint32_t v);
 
@@ -552,6 +582,8 @@ st_drive_t *st_psg_drive(st_t *s, uint32_t *side);
 st_t *st_machine(void);
 /* The options an STE and its successors have. */
 const char *st_common_options(st_t *s);
+/* ... but for which monitor there is. */
+void st_other_options(st_t *s);
 /* The I/O page at `base`; the cartridge port, and RAM up to where a machine
  * could have had it, from `image` on. Once for each place they answer at. */
 bool st_add_io(st_t *s, uint32_t base);
