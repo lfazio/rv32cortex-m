@@ -385,17 +385,15 @@ uint32_t tz_pending_exc(const armv7m_cpu_t *c, bool *preempts)
     return best;
 }
 
+/* RETTOBASE: one exception active, and in Thread mode too. */
 uint32_t tz_rettobase(const armv7m_cpu_t *c)
 {
     uint32_t n = (uint32_t)__builtin_popcount(c->active_ns);
 
-    if (!armv7m_handler_mode(c)) {
-        return 0u;
-    }
     for (uint32_t w = 0u; w < ARMV7M_NEXC_WORDS; w++) {
         n += (uint32_t)__builtin_popcount(c->active[w]);
     }
-    return (n <= 1u) ? 1u : 0u;
+    return (n == 1u || (n == 0u && armv7m_handler_mode(c))) ? 1u : 0u;
 }
 
 /* ------------------------------------------------------------------ */
@@ -473,19 +471,24 @@ static info_t merge(armv7m_cpu_t *c, info_t a, info_t b)
  * not -- that state's where CPACR says so, and the Secure one's where it
  * is NSACR that does.
  */
-static uint32_t cp10_refused(armv7m_cpu_t *c, bool s, bool priv)
+static uint32_t cp10_no(const armv7m_cpu_t *c, bool s, bool priv)
 {
     const uint32_t cp10 = (TZ_BK(c, s, cpacr) >> 20) & 3u;
 
     if (cp10 != 3u && !(cp10 == 1u && priv)) {
-        TZ_BK(c, s, cfsr) |= UFSR_NOCP;
         return ARMV7M_EXC_USAGEFAULT | (s ? 0u : NS);
     }
-    if (!s && (c->nsacr & NSACR_CP10) == 0u) {
-        TZ_BK(c, true, cfsr) |= UFSR_NOCP;
-        return ARMV7M_EXC_USAGEFAULT;
+    return (!s && (c->nsacr & NSACR_CP10) == 0u) ? ARMV7M_EXC_USAGEFAULT : 0u;
+}
+
+static uint32_t cp10_refused(armv7m_cpu_t *c, bool s, bool priv)
+{
+    const uint32_t no = cp10_no(c, s, priv);
+
+    if (no != 0u) {
+        TZ_BK(c, SECURE(no), cfsr) |= UFSR_NOCP;
     }
-    return 0u;
+    return no;
 }
 
 /* What an instruction raises for that, or for anything whose status is
@@ -533,6 +536,11 @@ static uint32_t fp_offset(uint32_t i)
 static uint32_t *fp_word(armv7m_cpu_t *c, uint32_t i)
 {
     return i < 16u ? &c->s[i] : i == 16u ? &c->fpscr : &c->s[i - 1u];
+}
+
+static void fp_put(armv7m_cpu_t *c, uint32_t i, uint32_t v)
+{
+    *fp_word(c, i) = i == 16u ? v & ARMV7M_FPSCR_WRITABLE : v;
 }
 
 static bool violates(const armv7m_cpu_t *c, bool s, bool process, uint32_t v);
@@ -843,7 +851,8 @@ static info_t push_callee(armv7m_cpu_t *c, bool tail, uint32_t er)
 /* ------------------------------------------------------------------ */
 
 /* Vector[]: a table the Non-secure state may not read, or that nothing
- * answers for, is a HardFault, and one the exception cannot survive. */
+ * answers for, is a HardFault, and one the exception cannot survive. HFSR
+ * says VECTTBL, and the M33 FORCED beside it. */
 static info_t vector(armv7m_cpu_t *c, uint32_t excn, uint32_t *out)
 {
     const bool s = SECURE(excn);
@@ -858,7 +867,7 @@ static info_t vector(armv7m_cpu_t *c, uint32_t excn, uint32_t *out)
         return x;
     }
     *out = 0u;
-    c->hfsr |= HFSR_VECTTBL;
+    c->hfsr |= HFSR_VECTTBL | HFSR_FORCED;
     x.terminal = true;
     return x;
 }
@@ -895,7 +904,8 @@ typedef enum { IGNORE_NONE, IGNORE_STACK, IGNORE_ALL } ignore_t;
  * exception that is being left. What the frame holds is cleared from the
  * registers whichever state is entered, as the M33 does without the
  * extension too (sys8.h `v8-entry-regs`), and what r4 to r11 held of
- * Secure code before Non-secure code runs.
+ * Secure code before Non-secure code runs -- those alone if they could not
+ * be pushed on the way in, and a Secure fault comes instead.
  */
 static info_t taken(armv7m_cpu_t *c, uint32_t excn, bool tail, ignore_t ign,
                     uint32_t *er)
@@ -918,7 +928,7 @@ static info_t taken(armv7m_cpu_t *c, uint32_t excn, bool tail, ignore_t ign,
     *er = (*er & ~(TZ_ER_SPSEL | TZ_ER_ES)) | (s ? TZ_ER_ES : 0u) |
           ((TZ_BK(c, s, control) & ARMV7M_CONTROL_SPSEL) ? TZ_ER_SPSEL : 0u);
     c->r[ARMV7M_LR] = *er;
-    if (!s) {
+    if (!s && (tail || x.exc == 0u || ign != IGNORE_NONE)) {
         c->r[0] = c->r[1] = c->r[2] = c->r[3] = c->r[12] = 0u;
         c->xpsr &= ~ARMV7M_APSR_MASK;
     }
@@ -1093,7 +1103,18 @@ static void deactivate(armv7m_cpu_t *c, uint32_t excn)
     }
 }
 
-/* TailChain to what is pending and preempts, on the frame still there. */
+/* Whether something is to be taken rather than gone back. */
+static bool another(const armv7m_cpu_t *c)
+{
+    bool preempts = false;
+
+    if (c->pending_any) {
+        (void)tz_pending_exc(c, &preempts);
+    }
+    return preempts;
+}
+
+/* TailChain to it, on the frame still there. */
 static bool chain(armv7m_cpu_t *c, uint32_t er)
 {
     const uint32_t pc = er;
@@ -1114,18 +1135,26 @@ static void return_fault(armv7m_cpu_t *c, info_t x, uint32_t er)
     if (!x.lockup) {
         pend(c, x);
     }
-    if (x.lockup || !chain(c, er)) {
+    if (!chain(c, er)) {
         sp_load(c);
         lockup(c, er);
     }
 }
 
 /*
- * PopStack, into the state the core is already in. All or nothing, as
- * armv8m_exc.c's, but for the FP registers a fault stops the loading of:
- * the extension has those cleared.
+ * PopStack, into the state the core is already in, and what stops it.
+ *
+ * The M33 reads the pc and xPSR first, before it looks whether something
+ * else is to be taken: a frame it cannot read is a fault beside that one,
+ * and the first of the two is entered (tz.c `tz-unstk-chain`) -- before the
+ * signature is looked at, though it is below them (`tz-unstk-sig`). The
+ * other registers are loaded as their words come, so that a handler entered
+ * instead sees those which had. sp is not moved, nor r4 to r11 loaded,
+ * until there is nothing left to go wrong; and FP registers that were
+ * being loaded, or were about to be, are cleared, unless it is the unit
+ * that is refused.
  */
-static info_t pop_stack(armv7m_cpu_t *c, uint32_t er)
+static void pop_stack(armv7m_cpu_t *c, uint32_t er)
 {
     const bool s = c->secure;
     const bool thread = (er & TZ_ER_MODE) != 0u;
@@ -1134,63 +1163,79 @@ static info_t pop_stack(armv7m_cpu_t *c, uint32_t er)
         s && ((er & TZ_ER_ES) == 0u || (er & TZ_ER_DCRS) == 0u);
     const bool all = s && (c->tz_fpccr & FPCCR_TS) != 0u;
     stack_t k = stack_of(c, s, thread, c->control & ARMV7M_CONTROL_SPSEL);
-    uint32_t at = *stack_sp(c, &k);
-    bool restore = false;
+    const uint32_t low = *stack_sp(c, &k);
+    const uint32_t at = low + (callee ? 0x28u : 0u);
+    /* Not the registers of a frame that was never written. */
+    const bool restore = fp && (c->fpccr & FPCCR_LSPACT) == 0u;
+    const bool drop = restore && cp10_no(c, s, k.priv) == 0u;
+    bool has_psr;
     uint32_t r4[8];
     uint32_t w[8];
-    uint32_t f[33];
 
+    w[6] = get(c, &k, at + 0x18u);
+    w[7] = get(c, &k, at + 0x1Cu);
+    has_psr = !k.stop;
+    if (!k.stop && another(c)) {
+        if (drop) {
+            clear_fp(c, all);
+        }
+        (void)chain(c, er);
+        return;
+    }
     if (callee) {
-        const uint32_t sig = get(c, &k, at);
+        const uint32_t sig = get(c, &k, low);
 
         if (!k.stop &&
             sig != (TZ_SIGNATURE | ((er & TZ_ER_FTYPE) ? 1u : 0u))) {
             c->sfsr |= SFSR_INVIS;
-            return create(c, ARMV8M_EXC_SECUREFAULT, false, s);
+            k.x = create(c, ARMV8M_EXC_SECUREFAULT, false, s);
+            k.stop = true;
+            has_psr = false;
         }
         for (uint32_t i = 0u; i < 8u; i++) {
-            r4[i] = get(c, &k, at + 8u + 4u * i);
+            r4[i] = get(c, &k, low + 8u + 4u * i);
         }
-        at += 0x28u;
     }
-    for (uint32_t i = 0u; i < 8u; i++) {
-        w[i] = get(c, &k, at + 4u * i);
-    }
-    if (!k.stop && thread != ((w[7] & ARMV7M_IPSR_MASK) == 0u)) {
-        /* The M33 has two of the words in their registers by now, which a
-         * handler of the Secure state sees: tz.c `tz-ret-bits`. */
-        c->r[0] = w[0];
+    if (has_psr) {
         c->xpsr = (c->xpsr & ~ARMV7M_APSR_MASK) | (w[7] & ARMV7M_APSR_MASK);
-        c->cfsr |= UFSR_INVPC;
-        return create(c, ARMV7M_EXC_USAGEFAULT, false, s);
+    }
+    for (uint32_t i = 0u; i < 6u; i++) {
+        w[i] = get(c, &k, at + 4u * i);
+        if (!k.stop && i < 5u) {
+            c->r[i < 4u ? i : 12u] = w[i];
+        }
+        if (!k.stop && thread != ((w[7] & ARMV7M_IPSR_MASK) == 0u)) {
+            /* With r0 loaded, by then: tz.c `tz-ret-bits`. */
+            c->cfsr |= UFSR_INVPC;
+            k.x = create(c, ARMV7M_EXC_USAGEFAULT, false, s);
+            k.stop = true;
+        }
     }
     if (fp && !s && (TZ_BK(c, true, fpccr) & FPCCR_LSPACT) != 0u) {
         c->sfsr |= SFSR_LSERR;
-        return merge(c, k.x, create(c, ARMV8M_EXC_SECUREFAULT, false, s));
+        return_fault(
+            c, merge(c, k.x, create(c, ARMV8M_EXC_SECUREFAULT, false, s)), er);
+        return;
     }
-    if (fp && !k.stop && (c->fpccr & FPCCR_LSPACT) == 0u) {
+    if (restore && !k.stop) {
         const uint32_t no = cp10_refused(c, s, k.priv);
 
-        restore = true;
         if (no != 0u) {
             k.stop = true;
             k.x = create(c, EXC(no), true, SECURE(no));
         }
-        for (uint32_t i = 0u; i < FP_WORDS(all); i++) {
-            f[i] = get(c, &k, at + 0x20u + fp_offset(i));
-        }
-        if (k.stop) {
-            clear_fp(c, all);
+        for (uint32_t i = 0u; i < FP_WORDS(all) && !k.stop; i++) {
+            fp_put(c, i, get(c, &k, at + 0x20u + fp_offset(i)));
         }
     }
     if (k.stop) {
-        return k.x;
-    }
-    if (restore) {
-        for (uint32_t i = 0u; i < FP_WORDS(all); i++) {
-            *fp_word(c, i) = f[i];
+        if (drop) {
+            clear_fp(c, all);
         }
-    } else if (fp) {
+        return_fault(c, k.x, er);
+        return;
+    }
+    if (fp && !restore) {
         c->fpccr &= ~FPCCR_LSPACT; /* never saved: still in the registers */
     }
     c->control = (c->control & ~ARMV7M_CONTROL_FPCA) |
@@ -1205,8 +1250,6 @@ static info_t pop_stack(armv7m_cpu_t *c, uint32_t er)
     *stack_sp(c, &k) = (at + 0x20u + (fp ? 0x48u : 0u) +
                         ((fp && all) ? 0x40u : 0u)) |
                        ((w[7] >> 7) & 4u);
-    memcpy(c->r, w, 4u * sizeof(w[0]));
-    c->r[12] = w[4];
     c->r[ARMV7M_LR] = w[5];
     /* APSR, IPSR and EPSR from the frame, its T whatever the pc's bit 0. */
     c->xpsr = w[7] & 0xFF0FFDFFu;
@@ -1214,7 +1257,6 @@ static info_t pop_stack(armv7m_cpu_t *c, uint32_t er)
     c->pc_not_exc_return = armv7m_is_exc_return(c, c->r[ARMV7M_PC]);
     sp_load(c);
     c->excl_open = false;
-    return k.x;
 }
 
 /* The value was put in the pc by something that only branches: an address
@@ -1272,16 +1314,10 @@ X tz_exc_return(armv7m_cpu_t *c, uint32_t excret)
         }
         clear_fp(c, false);
     }
-    if (c->pending_any && chain(c, er)) {
-        return OK;
-    }
     if (((er & TZ_ER_S) != 0u) != c->secure) {
         tz_bank_swap(c);
     }
-    x = pop_stack(c, er);
-    if (x.exc != 0u) {
-        return_fault(c, x, er);
-    }
+    pop_stack(c, er);
     return OK;
 }
 
@@ -1317,7 +1353,7 @@ void tz_bxns(armv7m_cpu_t *c, uint32_t target)
 /*
  * BLXNS: the return address and the exception number go on the Secure
  * stack, where the Non-secure state cannot see them, and lr and IPSR say
- * nothing of either.
+ * nothing of either. Past the limit neither of them is written.
  */
 X tz_blxns(armv7m_cpu_t *c, uint32_t target, uint32_t next)
 {
@@ -1329,20 +1365,19 @@ X tz_blxns(armv7m_cpu_t *c, uint32_t target, uint32_t next)
         (c->xpsr & ARMV7M_IPSR_MASK) |
             ((c->control & ARMV8M_CONTROL_SFPA) ? 1u << 20 : 0u)};
 
-    for (uint32_t i = 0u; i < 2u; i++) {
-        if (!violates(c, true, k.process, frame + 4u * i)) {
-            const uint32_t excn = frame_fault(
-                c, tz_frame_write(c, true, frame + 4u * i, words[i], k.priv,
-                                  TZ_STACK),
-                true);
-
-            if (excn != 0u) {
-                return fault_of(c, excn);
-            }
-        }
-    }
     if (violates(c, true, k.process, frame)) {
         return ARMV7M_X_STKOF;
+    }
+    for (uint32_t i = 0u; i < 2u; i++) {
+        const uint32_t excn =
+            frame_fault(c,
+                        tz_frame_write(c, true, frame + 4u * i, words[i],
+                                       k.priv, TZ_STACK),
+                        true);
+
+        if (excn != 0u) {
+            return fault_of(c, excn);
+        }
     }
     c->r[ARMV7M_SP] = frame;
     c->r[ARMV7M_LR] = ARMV8M_FNC_RETURN | 1u;
@@ -1406,7 +1441,6 @@ bool tz_vlldm_vlstm(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, X *x)
     const uint32_t rn = w0 & 15u;
     const uint32_t at = c->r[rn];
     uint32_t no;
-    uint32_t f[33];
 
     if ((w0 & 0xFFE0u) != 0xEC20u || (w1 & 0xFF7Fu) != 0x0A00u) {
         return false;
@@ -1443,22 +1477,20 @@ bool tz_vlldm_vlstm(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, X *x)
         c->control &= ~ARMV7M_CONTROL_FPCA;
         return true;
     }
-    for (uint32_t i = 0u; i < FP_WORDS(all) && *x == OK; i++) {
-        *x = load ? armv7m_mem_read(c, at + fp_offset(i), 4u, false, &f[i])
-                  : armv7m_mem_write(c, at + fp_offset(i), 4u, false,
-                                     *fp_word(c, i));
+    for (uint32_t i = 0u; i < FP_WORDS(all); i++) {
+        uint32_t v = *fp_word(c, i);
+
+        *x = load ? armv7m_mem_read(c, at + fp_offset(i), 4u, false, &v)
+                  : armv7m_mem_write(c, at + fp_offset(i), 4u, false, v);
+        if (*x != OK) {
+            return true; /* those before it are loaded */
+        }
+        fp_put(c, i, v);
     }
-    if (load && *x != OK) {
-        clear_fp(c, all);
-    } else if (load) {
-        for (uint32_t i = 0u; i < FP_WORDS(all); i++) {
-            *fp_word(c, i) = f[i];
-        }
+    if (load) {
         c->control |= ARMV7M_CONTROL_FPCA;
-    } else if (*x == OK) {
-        if (all) {
-            clear_fp(c, true);
-        }
+    } else {
+        clear_fp(c, all);
         c->control &= ~ARMV7M_CONTROL_FPCA;
     }
     return true;
@@ -1533,8 +1565,7 @@ X tz_msr_ns(armv7m_cpu_t *c, uint32_t sysm, uint32_t v)
     }
     if (sysm == 0x98u) {
         if (violates(c, false, ns_process(c), v)) {
-            TZ_BK(c, false, cfsr) |= UFSR_STKOF;
-            return fault_of(c, ARMV7M_EXC_USAGEFAULT | NS);
+            return ARMV7M_X_STKOF; /* of the state whose MSR it is */
         }
         *(ns_process(c) ? &c->o.psp : &c->o.msp) = v & ~3u;
         return OK;

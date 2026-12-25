@@ -152,6 +152,7 @@ call_ns:
     add     sp, sp, #4
     pop     {r4-r11, pc}
 
+    .section .scode, "ax"               /* C's, as far as tz.h's place() */
     .global s_fp_read
     .thumb_func
 s_fp_read:
@@ -160,6 +161,13 @@ s_fp_read:
     str     r1, [r0]
     bx      lr
 
+    .global s_fp_word
+    .thumb_func
+s_fp_word:
+    vmov    s7, r0
+    bx      lr
+
+    .text
     .global s_fp_load
     .thumb_func
 s_fp_load:
@@ -303,6 +311,12 @@ ns_fp_read:
     vstmia  r0!, {s0-s31}
     vmrs    r1, fpscr
     str     r1, [r0]
+    bx      lr
+
+    .global ns_fp_word
+    .thumb_func
+ns_fp_word:
+    vmov    s7, r0
     bx      lr
 
     .global ns_fp_load

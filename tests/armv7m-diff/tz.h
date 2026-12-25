@@ -110,21 +110,46 @@ enum {
     ACT_GATE,     /* a Non-secure one: the gate a, with b         */
     ACT_CPSIE,    /* clear PRIMASK of the state it is in          */
     ACT_FNC,      /* a BLXNS's frame: its second word ^= a        */
+    ACT_MSR,      /* the special register SR_a = b                */
+    ACT_NEXT,     /* the frame's pc: past the instruction         */
+    ACT_PRIV,     /* an SVCall's: this state privileged again     */
+    ACT_MEND,     /* a fault's: a frame made, for sp to be a then */
+    ACT_FP_WORD,  /* one FP register written                      */
 };
+
+/* What ACT_MSR writes: a Non-secure handler has the first five. */
+enum {
+    SR_PSP,
+    SR_PSPLIM,
+    SR_CONTROL,
+    SR_FAULTMASK,
+    SR_BASEPRI,
+    SR_PSP_NS,
+    SR_PSPLIM_NS,
+    SR_CONTROL_NS,
+    SR_FAULTMASK_NS,
+};
+
+/* `when`, for every handler there is. */
+#define ALWAYS 0xFFu
 
 /*
  * A word of a stack, which may be an address in this suite's own code: how
  * far a handler has got when the next one comes is the core's to say, and
  * two instructions later on one than on the other is no difference. In a
- * test's own few, `cpsie i` lets go by what is before the `isb`, or not.
+ * test's own few, `cpsie i` lets go by what is before the `isb`, or not, and
+ * a store that pends the NMI the `isb` too: a block of the JIT ends there.
  */
 #define CODE_AT 0xC0DE0000u
 
 static inline uint32_t place(uint32_t v, const volatile uint32_t *stub,
                              uint32_t code, uint32_t end)
 {
-    if (v == (uint32_t)stub + 6u && (uint16_t)stub[0] == 0xB662u) {
-        return v - 4u;
+    const uint16_t first = (uint16_t)stub[0];
+
+    if ((v == (uint32_t)stub + 6u && (first == 0xB662u || first == 0x601Au)) ||
+        (v == (uint32_t)stub + 10u && first == 0x601Au)) {
+        return (uint32_t)stub + 2u;
     }
     return (v & ~1u) >= code && (v & ~1u) < end ? CODE_AT : v;
 }
@@ -142,7 +167,7 @@ extern volatile uint32_t ns_nsteps;
 extern volatile uint32_t ns_in[16];
 extern volatile uint32_t ns_out[16];
 extern volatile uint32_t ns_fp[34];
-extern volatile uint32_t ns_stub[8];
+extern volatile uint32_t ns_stub[16];
 extern volatile uint32_t ns_msp_stack[NSTACK];
 extern volatile uint32_t ns_psp_stack[NSTACK];
 extern volatile uint32_t ns_buf[64];
@@ -160,6 +185,7 @@ extern const uint32_t s_code[], s_code_end[], ns_code[], ns_code_end[];
 extern void ns_vectors(void);
 extern void ns_fp_read(volatile uint32_t *to);
 extern void ns_fp_load(uint32_t pat);
+extern void ns_fp_word(uint32_t v);
 extern void gate_skip(uint32_t excret);
 extern uint32_t gate_echo(uint32_t a);
 extern uint32_t gate_mid(uint32_t a);
@@ -207,6 +233,31 @@ static inline void log_fp(const volatile uint32_t *f)
     logv(s);
     logv(ns);
     logv(f[32]); /* FPSCR */
+}
+
+/* The frame at `at`, basic or with what it has on top, that goes to `pc`. */
+static inline void make_frame(volatile uint32_t *at, uint32_t pc)
+{
+    for (uint32_t i = 0u; i < 6u; i++) {
+        at[i] = CLOBBER;
+    }
+    at[6] = pc & ~1u;
+    at[7] = 1u << 24;
+}
+
+/* May this state read the word at `at`? Of what is RAM on both sides. */
+static inline uint32_t can_read(uint32_t at)
+{
+    uint32_t v;
+
+    __asm__ volatile("tt %0, %1" : "=r"(v) : "r"(at));
+    return at >= 0x20000000u && at < 0x20018000u && (v & (1u << 18)) != 0u;
+}
+
+/* How long the instruction at `pc` is. */
+static inline uint32_t insn_len(uint32_t pc)
+{
+    return (*(const volatile uint16_t *)(pc & ~1u) >> 11) >= 0x1Du ? 4u : 2u;
 }
 
 #endif /* ARMV8M_TZ_SUITE_H */

@@ -32,6 +32,7 @@ SECTIONS {
         KEEP(*(.s_vectors))
         *tz.o(.text*)
         s_code = .;
+        *(.scode)
         *(.text*)
         s_code_end = .;
         *(.rodata* .data*)

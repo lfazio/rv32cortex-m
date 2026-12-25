@@ -13,7 +13,7 @@ volatile uint32_t ns_nsteps;
 volatile uint32_t ns_in[16];
 volatile uint32_t ns_out[16];
 volatile uint32_t ns_fp[34];
-volatile uint32_t ns_stub[8] __attribute__((aligned(32)));
+volatile uint32_t ns_stub[16] __attribute__((aligned(32)));
 volatile uint32_t ns_msp_stack[NSTACK] __attribute__((aligned(256)));
 volatile uint32_t ns_psp_stack[NSTACK] __attribute__((aligned(256)));
 volatile uint32_t ns_buf[64] __attribute__((aligned(256)));
@@ -34,6 +34,32 @@ static void fp_now(uint32_t write)
     }
 }
 
+/* For one that is where nobody can look. */
+static volatile uint32_t ns_no_frame[8];
+
+static void special(uint32_t which, uint32_t v)
+{
+    switch (which) {
+    case SR_PSP:
+        MSR(psp, v);
+        break;
+    case SR_PSPLIM:
+        MSR(psplim, v);
+        break;
+    case SR_CONTROL:
+        MSR(control, v);
+        break;
+    case SR_FAULTMASK:
+        MSR(faultmask, v);
+        break;
+    case SR_BASEPRI:
+        MSR(basepri, v);
+        break;
+    default:
+        break;
+    }
+}
+
 /* Every Non-secure exception: saved[] is r0 to r12 and EXC_RETURN. */
 void ns_hook(uint32_t *saved, uint32_t apsr)
 {
@@ -41,8 +67,11 @@ void ns_hook(uint32_t *saved, uint32_t apsr)
     const uint32_t er = saved[13];
     const uint32_t n = ns_entries;
     const uint32_t sp = ((er & 0xCu) == 0xCu) ? MRS(psp) : (uint32_t)&saved[14];
-    uint32_t *const frame = (uint32_t *)sp;
+    uint32_t *frame = (uint32_t *)sp;
 
+    if ((er & 0x40u) == 0u && (!can_read(sp) || !can_read(sp + 28u))) {
+        frame = (uint32_t *)ns_no_frame;
+    }
     ns_entries = n + 1u;
     if (n >= 8u) {
         gate_bail();
@@ -74,7 +103,7 @@ void ns_hook(uint32_t *saved, uint32_t apsr)
         const uint32_t a = ns_steps[i].a;
         const uint32_t b = ns_steps[i].b;
 
-        if (ns_steps[i].when != n) {
+        if (ns_steps[i].when != n && ns_steps[i].when != ALWAYS) {
             continue;
         }
         switch (ns_steps[i].act) {
@@ -116,6 +145,31 @@ void ns_hook(uint32_t *saved, uint32_t apsr)
             break;
         case ACT_CPSIE:
             __asm__ volatile("cpsie i\n isb");
+            break;
+        case ACT_MSR:
+            special(a, b);
+            break;
+        case ACT_NEXT:
+            if (exc <= 7u && (er & 0x40u) == 0u) {
+                frame[6] += insn_len(frame[6]);
+            }
+            break;
+        case ACT_PRIV:
+            if (exc == 11u) {
+                MSR(control, MRS(control) & ~1u);
+            }
+            break;
+        case ACT_MEND: /* on PSP, whatever it holds */
+            if (exc <= 7u && (er & 0x4Cu) == 0x0Cu) {
+                const uint32_t at =
+                    a - 0x20u - ((er & 0x10u) != 0u ? 0u : 0x48u);
+
+                make_frame((volatile uint32_t *)at, (uint32_t)ns_back);
+                MSR(psp, at);
+            }
+            break;
+        case ACT_FP_WORD:
+            ns_fp_word(NS_FP + 7u);
             break;
         default:
             break;

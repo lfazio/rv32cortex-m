@@ -22,15 +22,17 @@ typedef armv7m_exc_t X;
 /* ------------------------------------------------------------------ */
 
 /* What belongs to whoever asks: the private peripherals that have a view
- * of each state, and all of 0xExxxxxxx to a fetch. */
+ * of each state, and all of 0xExxxxxxx to a fetch. By the page, as the M33
+ * has them (tz.c `tz-tt-pages`): not the PMU's at 0xE0003000 nor the error
+ * records' at 0xE0005000, which it has not got, and four pages of trace
+ * where the manual names two. */
 static bool exempt(uint32_t addr, bool fetch)
 {
     return (addr >> 28) == 0xEu &&
-           (fetch || addr < 0xE0004000u ||
-            (addr >= 0xE0005000u && addr < 0xE0006000u) ||
+           (fetch || addr < 0xE0003000u ||
             (addr >= 0xE000E000u && addr < 0xE000F000u) ||
             (addr >= 0xE002E000u && addr < 0xE002F000u) ||
-            (addr >= 0xE0040000u && addr < 0xE0042000u) ||
+            (addr >= 0xE0040000u && addr < 0xE0044000u) ||
             (addr >= 0xE00FF000u && addr < 0xE0100000u));
 }
 

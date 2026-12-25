@@ -647,7 +647,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # same image on the part and here (tz.c).
     if(EMU_GUEST_ARCH_ARMV8M_TZ)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        foreach(_ans tz:728 sys:237 cases:1000 raw:1000 forms:2107)
+        foreach(_ans tz:3374 sys:237 cases:1000 raw:1000 forms:2107)
             string(REPLACE ":" ";" _ans "${_ans}")
             list(GET _ans 1 _count)
             list(GET _ans 0 _ans)

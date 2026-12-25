@@ -528,9 +528,15 @@ static emu_fault_t access(const view_t *w, uint32_t off, uint32_t size,
     if (write) {
         c->irq_maybe = true; /* see armv7m_nvic.c */
     }
-    if (!c->access_priv &&
-        !(write && off == NVIC_STIR && size == 4u &&
-          (c->ccr & CCR_USERSETMPEND) != 0u)) {
+    if (write && (off & ~3u) == NVIC_STIR) {
+        /* A byte or a halfword of it is as good (tz.c `tz-user-narrow`). */
+        if (!c->access_priv && (c->ccr & CCR_USERSETMPEND) == 0u) {
+            return fault;
+        }
+        word_write(w, NVIC_STIR, *v << (8u * (off & 3u)));
+        return EMU_FAULT_NONE;
+    }
+    if (!c->access_priv) {
         return fault;
     }
     if (size == 4u) {
