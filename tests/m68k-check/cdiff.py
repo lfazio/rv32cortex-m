@@ -4,7 +4,7 @@
 cdiff.py - random C programs, on this machine and on the emulated 68000.
 
     cdiff.py EMU-HOST --cc m68k-linux-gnu-gcc [--rounds N] [--seed S]
-             [--cpu 68000|68020|68030]
+             [--cpu 68000|68020|68030|68040]
 
 The 68000 frontend has no reference model here, and tests its author wrote
 from its author's reading of the manual share that reading. A compiler does
@@ -501,7 +501,7 @@ def main():
     p.add_argument("emu")
     p.add_argument("--cc", default="m68k-linux-gnu-gcc")
     p.add_argument("--native-cc", default="cc")
-    p.add_argument("--cpu", default="68000", choices=["68000", "68020", "68030"])
+    p.add_argument("--cpu", default="68000", choices=["68000", "68020", "68030", "68040"])
     p.add_argument("--rounds", type=int, default=8)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--functions", type=int, default=64)

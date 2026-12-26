@@ -86,6 +86,7 @@ int main(int argc, char **argv)
     RUN(test_m68k_jit);
 #if M68K_020
     RUN(test_m68020);
+    RUN(test_m68040);
 #endif
     RUN(test_mc68901);
     RUN(test_z85c30);

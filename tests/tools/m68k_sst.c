@@ -3,7 +3,7 @@
  * m68k_sst.c - the 68000 against SingleStepTests' cases.
  *
  *     m68k-sst [--jit] [--ram] [--show N] [--odd] [--only KIND] FILE.json.bin...
- *     m68k-sst --later 68020|68030 [--show N] FILE.json.bin...
+ *     m68k-sst --later 68020|68030|68040 [--show N] FILE.json.bin...
  *
  * scripts/fetch-m68000-tests.sh fetches them: for each instruction, 2,500
  * times the state before it, the state after it, the clock periods it took
@@ -53,6 +53,7 @@
 
 #include "emu/emu_bus.h"
 #include "m68k/m68k_cpu.h"
+#include "m68k_part.h"
 #include "m68k/m68k_decode.h"
 #include "m68k/m68k_disasm.h"
 
@@ -890,8 +891,7 @@ int main(int argc, char **argv)
             to_show = (uint32_t)strtoul(argv[++i], NULL, 0);
 #if M68K_020
         } else if (strcmp(argv[i], "--later") == 0 && i + 1 < argc) {
-            g_later = (strcmp(argv[++i], "68030") == 0) ? M68K_MODEL_68030
-                                                        : M68K_MODEL_68020;
+            g_later = m68k_part(argv[++i]);
 #endif
         } else if (strcmp(argv[i], "--odd") == 0) {
             g_only_odd = true;

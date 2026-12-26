@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * m68020.h - what a 68020 and a 68030 have that a 68000 has not.
+ * m68020.h - what a 68020, a 68030 and a 68040 have that a 68000 has not.
  *
  * They are the same m68k_cpu_t, with this beside it: the registers MOVEC
  * and PMOVE reach, a third stack pointer, the memory management unit, the
@@ -8,11 +8,15 @@
  * instructions are m68020_interp.c's, and the 68000's interpreter and its
  * translator know nothing of any of it.
  *
- * An access that is refused undoes the instruction. The parts stack what
- * they were in the middle of and go on from there; here RTE runs the
- * instruction again from its start, which a program can tell only by what a
- * device saw twice. What a handler can do with the frame -- answer the
- * access itself and clear DF -- it can do here (m68020_cpu.c).
+ * On a 68020 and a 68030 an access that is refused undoes the instruction.
+ * The parts stack what they were in the middle of and go on from there; here
+ * RTE runs the instruction again from its start, which a program can tell
+ * only by what a device saw twice. What a handler can do with the frame --
+ * answer the access itself and clear DF -- it can do here (m68020_cpu.c).
+ *
+ * A 68040 does run it again, when it was reading. A write that is refused is
+ * the handler's to make: the instruction is over, and what it was to write is
+ * in the frame (m68040.c).
  */
 #ifndef M68020_H
 #define M68020_H
@@ -34,6 +38,7 @@ typedef enum {
     M68K_MODEL_68020,
     M68K_MODEL_68EC020, /* 24 address lines, as an Amiga 1200's */
     M68K_MODEL_68030,
+    M68K_MODEL_68040,
 } m68k_model_t;
 
 /* The status register has two trace bits and the master bit as well. */
@@ -51,6 +56,8 @@ typedef enum {
 #define M68020_FRAME_FOUR 0u
 #define M68020_FRAME_THROWAWAY 1u
 #define M68020_FRAME_SIX 2u
+#define M68040_FRAME_POST 3u /* of a 68040's floating-point store */
+#define M68040_FRAME_ACCESS 7u
 #define M68020_FRAME_MID 9u
 #define M68020_FRAME_SHORT_FAULT 10u
 #define M68020_FRAME_LONG_FAULT 11u
@@ -76,12 +83,36 @@ typedef enum {
 #define M68030_MMUSR_M 0x0200u
 #define M68030_MMUSR_T 0x0040u
 
+/* The 68040's: of its frame, its translation control register, a transparent
+ * translation register, a page's descriptor and MMUSR, which has the
+ * descriptor's bits where they were. */
+#define M68040_SSW_CP 0x8000u
+#define M68040_SSW_CU 0x4000u
+#define M68040_SSW_CT 0x2000u
+#define M68040_SSW_CM 0x1000u
+#define M68040_SSW_MA 0x0800u
+#define M68040_SSW_ATC 0x0400u
+#define M68040_SSW_LK 0x0200u
+#define M68040_SSW_RW 0x0100u
+#define M68040_WB_V 0x80u
+#define M68040_TC_E 0x8000u
+#define M68040_TC_P 0x4000u
+#define M68040_TT_E 0x8000u
+#define M68040_PAGE_W 0x004u
+#define M68040_PAGE_U 0x008u
+#define M68040_PAGE_M 0x010u
+#define M68040_PAGE_S 0x080u
+#define M68040_PAGE_G 0x400u
+#define M68040_MMUSR_B 0x800u
+#define M68040_MMUSR_T 0x002u
+#define M68040_MMUSR_R 0x001u
+
 /*
- * The address translation cache. The part's has 22 entries, any address in
- * any of them, and which goes when a 23rd comes is its own affair; this one
- * is indexed by the address, so a program that changes a table and does not
- * flush can find the old translation where the part had lost it, and the
- * other way about.
+ * The address translation cache. The 68030's has 22 entries, any address in
+ * any of them, and which goes when a 23rd comes is its own affair; the
+ * 68040 has two of 64, four to a set. This one is indexed by the address, so
+ * a program that changes a table and does not flush can find the old
+ * translation where the part had lost it, and the other way about.
  */
 #define M68030_ATC_BITS 7u
 #define M68030_ATC_SIZE (1u << M68030_ATC_BITS)
@@ -91,7 +122,8 @@ typedef struct {
     uint32_t phys; /* its frame's                                      */
     uint8_t fc;
     bool refused; /* the B bit: no translation, or not for this space  */
-    bool guarded; /* WP                                                */
+    bool guarded : 1; /* WP                                            */
+    bool global : 1;  /* a 68040's, which some of its flushes leave    */
     bool modified;
 } m68030_atc_t;
 
@@ -105,6 +137,14 @@ typedef struct {
     m68030_atc_t atc[M68030_ATC_SIZE];
     uint64_t searches; /* counted for the report */
 } m68030_mmu_t;
+
+/* What a 68040 has for the 68030's registers; the cache of translations and
+ * the page's size are in the one above. */
+typedef struct {
+    uint32_t urp, srp, mmusr;
+    uint32_t dtt[2], itt[2]; /* for data, and for the program */
+    uint16_t tc;
+} m68040_mmu_t;
 
 /* A bus cycle that was not made: what the frame is written from. */
 typedef enum {
@@ -123,7 +163,16 @@ typedef struct {
     uint32_t addr;
     uint32_t value; /* what was to be written */
     uint32_t part;  /* which bus cycle of the instruction's: M68020_PART */
+    /* a 68040's, of a whole access: no translation, or one that nobody
+     * answered at; and if it was for the second of two pages */
+    bool atc;
+    bool second;
 } m68020_fault_t;
+
+/* The writes that a 68040's instruction can leave to the handler of their
+ * fault: a bit field over five bytes has two, nothing that is done so has
+ * more. */
+#define M68040_POSTED_MAX 2u
 
 /*
  * A bus cycle's name: the instruction's `nth` access to data, from 1, its
@@ -194,8 +243,13 @@ typedef struct {
      * had moved, and from where.
      */
     m68020_redo_t redo;
+    /* a 68040's: writes that were refused, of an instruction that goes on */
+    m68020_fault_t posted[M68040_POSTED_MAX];
+    uint8_t posted_n;
+    uint32_t line[4]; /* what MOVE16 was to write */
 
     m68030_mmu_t mmu;
+    m68040_mmu_t mmu40;
     m68k_fpu_t fpu; /* model NONE: the F-line is refused */
 } m68020_t;
 
@@ -236,13 +290,19 @@ bool m68020_read(struct m68k_cpu *c, uint32_t addr, uint32_t size, uint32_t fc,
                  bool locked, uint32_t nth, uint32_t *out);
 bool m68020_write(struct m68k_cpu *c, uint32_t addr, uint32_t size, uint32_t fc,
                   bool locked, uint32_t nth, uint32_t val);
+/* The same at a physical address, of 1 to 4 bytes, for whom has translated
+ * it: false when nothing answered. */
+bool m68020_phys_read(struct m68k_cpu *c, uint32_t addr, uint32_t size, uint32_t fc,
+                      uint32_t *out);
+bool m68020_phys_write(struct m68k_cpu *c, uint32_t addr, uint32_t size, uint32_t fc,
+                       uint32_t v);
 /* A word of the program; and the window it is in, if it has one. */
 bool m68020_fetch(struct m68k_cpu *c, uint32_t addr, uint16_t *out);
 void m68020_find_code(struct m68k_cpu *c, uint32_t pc);
 
 /*
- * An exception: `ret_pc` in the frame, and `insn_pc` after it in one of six
- * words. False when the stack or the vector refused, and `fault` has it.
+ * An exception: `ret_pc` in the frame, and `insn_pc` after it in one that
+ * has more than four words. False when the stack or the vector refused, and `fault` has it.
  */
 bool m68020_exception(struct m68k_cpu *c, uint32_t vector, uint32_t ret_pc,
                       uint32_t format, uint32_t insn_pc);
@@ -290,6 +350,40 @@ void m68030_pflush(struct m68k_cpu *c, uint32_t ext, uint32_t fc, uint32_t addr)
 void m68030_pload(struct m68k_cpu *c, uint32_t ext, uint32_t fc, uint32_t addr);
 /* The address of the last descriptor it read. */
 uint32_t m68030_ptest(struct m68k_cpu *c, uint32_t ext, uint32_t fc, uint32_t addr);
+
+/* ------------------------------------------------------------------ */
+/* The 68040's memory and its faults (m68040.c)                        */
+/* ------------------------------------------------------------------ */
+
+/* A reset, which leaves the cache of translations and the page's size; and
+ * the state of a part that has just been put in. */
+void m68040_mmu_reset(struct m68k_cpu *c);
+void m68040_mmu_start(struct m68k_cpu *c);
+/* As m68030_translate, for a write or not: a read-modify-write is one. */
+bool m68040_translate(struct m68k_cpu *c, uint32_t addr, uint32_t fc, bool write,
+                      uint32_t *phys);
+/* m68020_read, m68020_write and m68020_fetch for this model. */
+bool m68040_read(struct m68k_cpu *c, uint32_t addr, uint32_t size, uint32_t fc,
+                 bool locked, uint32_t *out);
+bool m68040_write(struct m68k_cpu *c, uint32_t addr, uint32_t size, uint32_t fc,
+                  bool locked, uint32_t val);
+bool m68040_fetch(struct m68k_cpu *c, uint32_t addr, uint16_t *out);
+/* The write that has just been refused is left to the handler, and the
+ * instruction goes on; false when there is no room for it. */
+bool m68040_post(struct m68k_cpu *c);
+/* The fault of the instruction at `pc`, which is to be run again; and one
+ * that comes after the instruction at `insn_pc`: of the writes it has left,
+ * or of the frame of its trace, which is to follow if it is `traced`. */
+void m68040_take_fault(struct m68k_cpu *c, uint32_t pc);
+void m68040_take_late(struct m68k_cpu *c, uint32_t insn_pc, bool traced);
+/* MOVE16, of the lines that two addresses are in. */
+bool m68040_move16(struct m68k_cpu *c, uint32_t from, uint32_t to);
+/* The registers of MOVEC that are the unit's; false for any other number. */
+bool m68040_mmu_get(const struct m68k_cpu *c, uint32_t n, uint32_t *v);
+bool m68040_mmu_set(struct m68k_cpu *c, uint32_t n, uint32_t v);
+/* PFLUSH, by its two bits, and PTEST. */
+void m68040_pflush(struct m68k_cpu *c, uint32_t how, uint32_t addr);
+void m68040_ptest(struct m68k_cpu *c, uint32_t addr, bool write);
 
 /* ------------------------------------------------------------------ */
 /* Decode and execution                                                */

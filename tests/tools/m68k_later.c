@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * m68k_later.c - one instruction of a 68020 or a 68030, a line at a time.
+ * m68k_later.c - one instruction of a 68020, a 68030 or a 68040, a line at a
+ * time.
  *
- *     m68k-later 68020|68030 < cases
+ *     m68k-later 68020|68030|68040 [SEED] < cases
  *
  * Each input line is, in hex, SR, the user's, the interrupt's and the
  * master's stack pointers, D0-D7, A0-A6, the pc and the instruction's words.
@@ -14,19 +15,21 @@
  * as n=value. Before, FPn is a number of the magnitude of 8 to the n, from Dn
  * and A(n mod 7), of n's parity for a sign, and the control registers are 0.
  *
- * With a seed after the processor, the 68030's is run in a storm: the memory
- * management unit is on, with pages of 256 bytes that are absent or guarded
- * at random, and each fault is answered as a system would, by what its frame
- * says and nothing else: the page is put there, or the refused cycle is made
- * in the processor's place, and RTE goes back. The answers must be the same,
- * so the cases have to be a user's; the supervisor's stack and its vectors
- * are in memory of their own.
+ * With a seed after the processor, a 68030's or a 68040's is run in a storm:
+ * the memory management unit is on, with pages of 256 bytes or of 4 KB that
+ * are absent or guarded at random, and each fault is answered as a system
+ * would, by what its frame says and nothing else: the page is put there, or
+ * the refused cycle is made in the processor's place -- a 68040's writes
+ * always are, for the instruction is over -- and RTE goes back. The answers
+ * must be the same, so the cases have to be a user's; the supervisor's stack
+ * and its vectors are in memory of their own.
  *
  * tests/m68k-check/later.py makes the cases and has the answers.
  */
 
 #include "emu/emu_bus.h"
 #include "m68k/m68k_cpu.h"
+#include "m68k_part.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -206,8 +209,7 @@ static bool in_handler(const m68k_cpu_t *c)
            c->state == EMU_STATE_RUNNING;
 }
 
-/* `top` is where the supervisor's stack was. */
-static void storm(m68k_cpu_t *c, uint32_t top)
+static void storm(m68k_cpu_t *c)
 {
     uint32_t faults = 0u;
     uint32_t made = 0u;
@@ -242,15 +244,184 @@ static void storm(m68k_cpu_t *c, uint32_t top)
     if (faults == 400u) {
         printf("endless ");
     }
-    /* what an exception left on the supervisor's stack, where a processor with
-     * one memory has it */
-    if ((c->sr_sys & M68K_SR_S) != 0u) {
-        const uint32_t from = c->r[M68K_SP];
-        const uint32_t bytes = top - from;
+}
 
-        for (uint32_t i = 0u; i < bytes && i < 32u; i++) {
-            g_mem[(from + i) & 0xFFFFu] = g_mem[STACK + ((from + i) & 0xFFFFu)];
+/* ------------------------------------------------------------------ */
+/* The 68040's storm                                                   */
+/* ------------------------------------------------------------------ */
+
+/* 128 descriptors of the one table of 128 of the one of 64 pages, which are
+ * the 64 KB four times: a user's, and the supervisor's, whose pages are all
+ * there. */
+#define AT_ROOT(super) (TABLES + 0x1000u * (super))
+#define AT_POINTER(super) (AT_ROOT(super) + 0x200u)
+#define AT_PAGES_040(super) (AT_ROOT(super) + 0x400u)
+#define PAGE_040 0x1000u
+
+static void storm_tables_040(void)
+{
+    for (uint32_t s = 0u; s < 2u; s++) {
+        for (uint32_t i = 0u; i < 128u; i++) {
+            put(AT_ROOT(s) + 4u * i, 4u, AT_POINTER(s) | 2u);
+            put(AT_POINTER(s) + 4u * i, 4u, AT_PAGES_040(s) | 2u);
         }
+        for (uint32_t i = 0u; i < 64u; i++) {
+            put(AT_PAGES_040(s) + 4u * i, 4u, (s * STACK) | (PAGE_040 * (i % 16u)) | 1u);
+        }
+    }
+}
+
+static uint32_t page_at_040(uint32_t addr)
+{
+    return AT_PAGES_040(0u) + 4u * ((addr / PAGE_040) & 63u);
+}
+
+static void storm_page_040(uint32_t i)
+{
+    const uint32_t at = page_at_040(PAGE_040 * i);
+    const uint32_t k = draw() % 8u;
+
+    /* neither used nor written, whatever it was */
+    put(at, 4u, (get(at, 4u) & ~0x1Fu) | ((k < 3u) ? 0u : (k < 5u) ? 5u : 1u));
+}
+
+/* The page of a refused access, which has to have been one to refuse. */
+static bool storm_map_040(uint32_t addr, bool write)
+{
+    const uint32_t at = page_at_040(addr);
+    const uint32_t d = get(at, 4u);
+    const bool refuses = (d & 3u) == 0u || (write && (d & M68040_PAGE_W) != 0u);
+
+    put(at, 4u, (d & ~(write ? 7u : 3u)) | 1u);
+    if (!refuses) {
+        printf("page %x:%x ", (unsigned)addr, (unsigned)d);
+    }
+    return refuses;
+}
+
+static uint32_t f32(const uint8_t *f, uint32_t at)
+{
+    return ((uint32_t)f[at] << 24) | ((uint32_t)f[at + 1u] << 16) |
+           ((uint32_t)f[at + 2u] << 8) | f[at + 3u];
+}
+
+/* SIZE, of the status word or of a write-back's; the last is a line. */
+static uint32_t size_040(uint32_t status)
+{
+    static const uint8_t k_size[4] = {4u, 1u, 2u, 16u};
+
+    return k_size[(status >> 5) & 3u];
+}
+
+/* As storm_handle; `*over` if the instruction has nothing left to do. */
+static bool storm_handle_040(m68k_cpu_t *c, bool *over)
+{
+    const uint32_t sp = c->r[M68K_SP];
+    uint8_t f[60];
+    uint32_t ssw;
+    uint32_t fa;
+    uint32_t size;
+    uint32_t wb[2];
+    bool ok;
+
+    for (uint32_t i = 0u; i < sizeof(f); i++) {
+        f[i] = g_mem[STACK + ((sp + i) & 0xFFFFu)];
+    }
+    ssw = f32(f, 0x0Cu) >> 16;
+    wb[0] = f32(f, 0x10u) >> 16; /* 2, the refused write's */
+    wb[1] = f32(f, 0x0Cu) & 0xFFFFu;
+    fa = f32(f, 0x14u);
+    size = size_040(ssw);
+    /* never write-back 1, which is a bus error's; the others a write's alone */
+    ok = (f32(f, 6u) >> 16) == 0x7008u && (ssw & M68040_SSW_ATC) != 0u &&
+         ((ssw & 7u) == 1u || (ssw & 7u) == 2u) && (f32(f, 0x12u) >> 16) == 0u &&
+         ((ssw & M68040_SSW_RW) == 0u || ((wb[0] | wb[1]) & M68040_WB_V) == 0u);
+    if (!ok) {
+        printf("frame %x %x %x %x ", (unsigned)(f32(f, 6u) >> 16), (unsigned)ssw,
+               (unsigned)wb[0], (unsigned)wb[1]);
+        return false;
+    }
+    /* the page of the access that was refused, by MA; a locked read is one of
+     * a write's */
+    ok = storm_map_040(((ssw & M68040_SSW_MA) != 0u) ? fa + size - 1u : fa,
+                       (ssw & M68040_SSW_RW) == 0u || (ssw & M68040_SSW_LK) != 0u);
+    if ((ssw & 7u) == 2u) {
+        g_fetched++;
+    } else {
+        g_mapped[((ssw & M68040_SSW_RW) != 0u) ? 0u : 1u]++;
+    }
+    g_parts += ((ssw & M68040_SSW_MA) != 0u) ? 1u : 0u;
+    *over = false;
+    for (uint32_t i = 0u; i < 2u; i++) {
+        if ((wb[i] & M68040_WB_V) == 0u || ((wb[i] >> 3) & 3u) == 1u) {
+            continue; /* no write, or a MOVE16's, which is made again */
+        }
+        *over = true;
+        g_made[i]++;
+        size = size_040(wb[i]);
+        for (uint32_t k = 0u; k < size; k++) { /* over the end of memory too */
+            g_mem[(f32(f, 0x20u - 8u * i) + k) & 0xFFFFu] =
+                (uint8_t)(f32(f, 0x24u - 8u * i) >> (8u * (size - 1u - k)));
+        }
+    }
+    if (draw() % 8u == 0u) {
+        storm_page_040(draw() & 63u);
+    }
+    m68030_mmu_flush(&c->ext.mmu);
+    return ok;
+}
+
+static void storm_040(m68k_cpu_t *c)
+{
+    const uint32_t sr = m68k_get_sr(c);
+    uint32_t faults = 0u;
+    bool over = false;
+
+    for (uint32_t i = 0u; i < 64u; i++) {
+        storm_page_040(i);
+    }
+    put(STACK + 0x1000u + 32u * M68K_VEC_BUS_ERROR, 2u, 0x4E73u); /* RTE */
+    c->ext.vbr = ((uint32_t)TT_BYTE << 24) | SYSTEM | VBR;
+    (void)m68040_mmu_set(c, 0x806u, AT_ROOT(0u));
+    (void)m68040_mmu_set(c, 0x807u, AT_ROOT(1u));
+    (void)m68040_mmu_set(c, 6u, ((uint32_t)TT_BYTE << 24) | 0xA000u); /* the supervisor's */
+    (void)m68040_mmu_set(c, 3u, M68040_TC_E);
+    m68030_mmu_flush(&c->ext.mmu);
+    (void)m68020_run(c, 1u, NULL);
+    while (in_handler(c) && faults < 400u) {
+        faults++;
+        if (!storm_handle_040(c, &over)) {
+            break;
+        }
+        (void)m68020_run(c, 1u, NULL); /* its RTE */
+        if ((m68k_get_sr(c) & ~31u) != (sr & ~31u)) {
+            printf("return ");
+            break;
+        }
+        if (over) {
+            break;
+        }
+        (void)m68020_run(c, 1u, NULL);
+    }
+    if (faults > g_most) {
+        g_most = faults;
+    }
+    if (faults == 400u) {
+        printf("endless ");
+    }
+}
+
+/* What an exception left on the supervisor's stack, where a processor with
+ * one memory has it: `top` is where that was. */
+static void as_one_memory(const m68k_cpu_t *c, uint32_t top)
+{
+    const uint32_t from = c->r[M68K_SP];
+
+    if ((c->sr_sys & M68K_SR_S) == 0u) {
+        return;
+    }
+    for (uint32_t i = 0u; i < top - from && i < 32u; i++) {
+        g_mem[(from + i) & 0xFFFFu] = g_mem[STACK + ((from + i) & 0xFFFFu)];
     }
 }
 
@@ -266,9 +437,7 @@ int main(int argc, char **argv)
     static char line[1024];
     m68k_cpu_t *const c = &g_cpu;
     const char *const seed = (argc > 2) ? argv[2] : NULL;
-    const m68k_model_t model = (argc > 1 && strcmp(argv[1], "68030") == 0)
-                                   ? M68K_MODEL_68030
-                                   : M68K_MODEL_68020;
+    const m68k_model_t model = m68k_part((argc > 1) ? argv[1] : "68020");
 
     for (uint32_t a = 0u; a < SIZE; a++) {
         g_was[a] = (uint8_t)(a * 167u + (a >> 8) * 13u + 91u);
@@ -287,11 +456,15 @@ int main(int argc, char **argv)
         return 2;
     }
     m68k_cpu_init(c, &g_bus);
-    m68020_set_model(c, model, (model == M68K_MODEL_68030) ? M68K_FPU_68882
-                                                            : M68K_FPU_68881);
+    m68020_set_model(c, model, (model == M68K_MODEL_68040)   ? M68K_FPU_NONE
+                               : (model == M68K_MODEL_68030) ? M68K_FPU_68882
+                                                             : M68K_FPU_68881);
     c->ext.addr_mask = (seed != NULL) ? ALL - 1u : SIZE - 1u;
     if (seed != NULL) {
         storm_tables((uint32_t)strtoul(seed, NULL, 0));
+        if (model == M68K_MODEL_68040) {
+            storm_tables_040();
+        }
     }
 
     while (fgets(line, sizeof(line), stdin) != NULL) {
@@ -334,7 +507,12 @@ int main(int argc, char **argv)
         }
 
         if (seed != NULL) {
-            storm(c, ((v[0] & M68020_SR_M) != 0u) ? v[3] : v[2]);
+            if (model == M68K_MODEL_68040) {
+                storm_040(c);
+            } else {
+                storm(c);
+            }
+            as_one_memory(c, ((v[0] & M68020_SR_M) != 0u) ? v[3] : v[2]);
         } else {
             (void)m68020_run(c, 1u, NULL);
         }

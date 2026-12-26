@@ -41,6 +41,7 @@ extern const emu_cpu_ops_t m68k_frontend;
 #if M68K_020
 extern const emu_cpu_ops_t m68020_frontend;
 extern const emu_cpu_ops_t m68030_frontend;
+extern const emu_cpu_ops_t m68040_frontend;
 #endif
 #if M68K_ATARI_ST
 extern const emu_cpu_ops_t atari_st_frontend;
@@ -89,6 +90,7 @@ const emu_cpu_ops_t *const emu_frontends[] = {
 #if M68K_020
     &m68020_frontend, /* after it: the same ELF machine number */
     &m68030_frontend,
+    &m68040_frontend,
 #endif
 #if M68K_ATARI_ST
     &atari_st_frontend, /* after it: an ELF for the 68000 is the board's */

@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * m68020_cpu.c - the 68020's and the 68030's state outside an instruction:
- * three stack pointers, the bus at any alignment, and exceptions with their
- * frames (MC68030 User's Manual section 8; the 68020's is the same but for
- * the memory management unit's).
+ * m68020_cpu.c - the later processors' state outside an instruction: three
+ * stack pointers, the bus at any alignment, and exceptions with their frames
+ * (MC68030 User's Manual section 8; the 68020's is the same but for the
+ * memory management unit's). A 68040's memory, and its fault's frame, are
+ * m68040.c's.
  */
 
 #include "m68k/m68k_cpu.h"
@@ -27,6 +28,9 @@
 #define AT_REDO_EA 0x3Cu
 #define AT_REDO_WAS 0x40u /* a word and a long word each   */
 #define VERSION 0x1000u
+/* and of a 68040's, what RTE looks at */
+#define AT_EA_040 0x08u
+#define AT_SSW_040 0x0Cu
 
 /* ------------------------------------------------------------------ */
 /* Lifecycle and the registers                                         */
@@ -37,6 +41,14 @@ void m68020_set_model(m68k_cpu_t *c, m68k_model_t model, m68k_fpu_model_t fpu)
     c->ext.model = (uint8_t)model;
     c->ext.addr_mask = (model == M68K_MODEL_68EC020) ? M68K_ADDR_MASK : 0xFFFFFFFFu;
     c->ext.fpu.model = (uint8_t)fpu;
+    if (model == M68K_MODEL_68040) {
+        m68040_mmu_start(c);
+    }
+}
+
+static EMU_ALWAYS_INLINE bool is_040(const m68k_cpu_t *c)
+{
+    return c->ext.model == (uint8_t)M68K_MODEL_68040;
 }
 
 void m68020_reset(m68k_cpu_t *c)
@@ -52,8 +64,14 @@ void m68020_reset(m68k_cpu_t *c)
     e->flow = false;
     e->fault.kind = M68020_FAULT_NONE;
     e->redo = (m68020_redo_t){0};
+    e->posted_n = 0u;
     e->bus_epoch = c->bus->epoch;
-    m68030_mmu_reset(c); /* and `direct` */
+    /* and `direct` */
+    if (is_040(c)) {
+        m68040_mmu_reset(c);
+    } else {
+        m68030_mmu_reset(c);
+    }
     m68k_fpu_reset(&e->fpu);
 }
 
@@ -136,9 +154,9 @@ static uint32_t piece_of(const emu_region_t *r, uint32_t addr, uint32_t left)
     return 1u;
 }
 
-/* At physical addresses, one to four bytes: three are what a page's end
- * leaves of a long word, which the bus's own cache has no access of. */
-static bool phys_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t *out)
+/* One to four bytes: three are what a page's end leaves of a long word, which
+ * the bus's own cache has no access of. */
+static bool cycles_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t *out)
 {
     uint32_t v = 0u;
 
@@ -165,7 +183,7 @@ static bool phys_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t *out
     return true;
 }
 
-static bool phys_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v)
+static bool cycles_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v)
 {
     if (size != 3u && emu_bus_write_be_hit(c->bus, addr, size, v)) {
         return true;
@@ -196,6 +214,28 @@ static void after_device(m68k_cpu_t *c)
         c->ext.bus_epoch = c->bus->epoch;
         m68020_code_moved(&c->ext);
     }
+}
+
+bool m68020_phys_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc,
+                      uint32_t *out)
+{
+    bool ok;
+
+    c->ext.bus_fc = (uint8_t)fc;
+    ok = cycles_read(c, addr & c->ext.addr_mask, size, out);
+    after_device(c);
+    return ok;
+}
+
+bool m68020_phys_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc,
+                       uint32_t v)
+{
+    bool ok;
+
+    c->ext.bus_fc = (uint8_t)fc;
+    ok = cycles_write(c, addr & c->ext.addr_mask, size, v);
+    after_device(c);
+    return ok;
 }
 
 static bool refused(m68k_cpu_t *c, uint32_t kind, uint32_t addr, uint32_t size, uint32_t fc,
@@ -293,19 +333,19 @@ static bool read_part(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc, 
                       uint32_t part, uint32_t *out)
 {
     uint32_t phys;
-    bool ok = fc != 7u && m68030_translate(c, addr, fc, false, locked, &phys);
 
-    if (ok) {
-        c->ext.bus_fc = (uint8_t)fc;
-        ok = phys_read(c, phys & c->ext.addr_mask, size, out);
-        after_device(c);
-    }
-    return ok || refused(c, M68020_FAULT_DATA, addr, size, fc, false, locked, part, 0u);
+    return (fc != 7u && m68030_translate(c, addr, fc, false, locked, &phys) &&
+            m68020_phys_read(c, phys, size, fc, out)) ||
+           refused(c, M68020_FAULT_DATA, addr, size, fc, false, locked, part, 0u);
 }
 
 bool m68020_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc, bool locked,
                  uint32_t nth, uint32_t *out)
 {
+    if (is_040(c)) {
+        return m68040_read(c, addr, size, fc, locked, out);
+    }
+
     const uint32_t first = in_page(c, addr, size);
     const uint32_t rest = size - first;
     uint32_t given;
@@ -341,6 +381,10 @@ bool m68020_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc, bool 
 bool m68020_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc, bool locked,
                   uint32_t nth, uint32_t val)
 {
+    if (is_040(c)) {
+        return m68040_write(c, addr, size, fc, locked, val);
+    }
+
     const uint32_t first = in_page(c, addr, size);
     const uint32_t rest = size - first;
     const uint32_t high = low_bytes(val >> (8u * rest), first);
@@ -361,18 +405,14 @@ bool m68020_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc, bool
         return refused(c, M68020_FAULT_DATA, addr + first, rest, fc, true, locked,
                        M68020_PART(nth, 1u, 0u), low);
     }
-    c->ext.bus_fc = (uint8_t)fc;
-    if (do_first && !phys_write(c, phys & c->ext.addr_mask, first, high)) {
-        after_device(c);
+    if (do_first && !m68020_phys_write(c, phys, first, fc, high)) {
         return refused(c, M68020_FAULT_DATA, addr, first, fc, true, locked,
                        M68020_PART(nth, 0u, rest), high);
     }
-    if (do_rest && !phys_write(c, phys2 & c->ext.addr_mask, rest, low)) {
-        after_device(c);
+    if (do_rest && !m68020_phys_write(c, phys2, rest, fc, low)) {
         return refused(c, M68020_FAULT_DATA, addr + first, rest, fc, true, locked,
                        M68020_PART(nth, 1u, 0u), low);
     }
-    after_device(c);
     return true;
 }
 
@@ -381,6 +421,9 @@ bool m68020_fetch(m68k_cpu_t *c, uint32_t addr, uint16_t *out)
     const uint32_t fc = m68k_fc(c, M68K_FC_PROGRAM);
     uint32_t phys;
 
+    if (is_040(c)) {
+        return m68040_fetch(c, addr, out);
+    }
     if (m68030_translate(c, addr, fc, false, false, &phys)) {
         c->ext.bus_fc = (uint8_t)fc;
         if (emu_bus_fetch16_be(c->bus, phys & c->ext.addr_mask, out) == EMU_FAULT_NONE) {
@@ -394,17 +437,19 @@ void m68020_find_code(m68k_cpu_t *c, uint32_t pc)
 {
     m68020_t *const e = &c->ext;
     const emu_bus_t *const bus = c->bus;
+    const uint32_t fc = m68k_fc(c, M68K_FC_PROGRAM);
     uint32_t phys;
     uint16_t w;
     uint32_t off;
 
     e->code_span = 0u;
     e->bus_epoch = bus->epoch;
-    if (!m68030_translate(c, pc, m68k_fc(c, M68K_FC_PROGRAM), false, false, &phys)) {
+    if (is_040(c) ? !m68040_translate(c, pc, fc, false, &phys)
+                  : !m68030_translate(c, pc, fc, false, false, &phys)) {
         return;
     }
     phys &= e->addr_mask;
-    e->bus_fc = (uint8_t)m68k_fc(c, M68K_FC_PROGRAM);
+    e->bus_fc = (uint8_t)fc;
     if (emu_bus_fetch16_be(c->bus, phys, &w) != EMU_FAULT_NONE) {
         return;
     }
@@ -486,17 +531,31 @@ static bool vector_to(m68k_cpu_t *c, uint32_t vector)
 #define EXCEPTION_CYCLES 20u
 #define FAULT_CYCLES 60u
 
+/* A frame's length in bytes. Of the ten words of a coprocessor's, the last
+ * four are the processor's own business, and nothing here. */
+static uint32_t frame_length(uint32_t format)
+{
+    return (format == M68020_FRAME_FOUR)  ? 8u
+           : (format == M68020_FRAME_MID) ? 20u
+                                          : 12u;
+}
+
 /* One that is not a fault; the core is left as it was if it cannot be. */
 bool m68020_exception(m68k_cpu_t *c, uint32_t vector, uint32_t ret_pc, uint32_t format,
                       uint32_t insn_pc)
 {
     const uint32_t sr = m68k_get_sr(c);
     const uint32_t was = c->sr_sys;
+    const uint32_t length = frame_length(format);
     uint32_t sp;
+    bool ok = true;
 
     m68k_set_sys(c, (was | M68K_SR_S) & ~(M68020_SR_T1 | M68020_SR_T0));
-    sp = c->r[M68K_SP] - ((format == M68020_FRAME_SIX) ? 12u : 8u);
-    if ((format == M68020_FRAME_SIX && !push32(c, sp + 8u, insn_pc)) ||
+    sp = c->r[M68K_SP] - length;
+    for (uint32_t at = length - 4u; at > 8u && ok; at -= 4u) {
+        ok = push32(c, sp + at, 0u);
+    }
+    if (!ok || (length > 8u && !push32(c, sp + 8u, insn_pc)) ||
         !push_head(c, sp, sr, ret_pc, format, vector) || !vector_to(c, vector)) {
         m68k_set_sys(c, was);
         return false;
@@ -525,6 +584,8 @@ void m68020_interrupt(m68k_cpu_t *c, uint32_t level, uint32_t vector)
     if (ok && master) {
         const uint32_t isp = c->ext.third_sp - 8u;
 
+        /* M as it was, which takes RTE back to the master stack: the 68040's
+         * manual has it clear in 8.3 and set in 8.4.2 */
         ok = push_head(c, isp, sr | M68K_SR_S, pc, M68020_FRAME_THROWAWAY, vector);
         if (ok) {
             c->r[M68K_SP] = sp;
@@ -570,6 +631,10 @@ void m68020_take_fault(m68k_cpu_t *c, uint32_t pc)
     uint32_t sp;
     bool ok;
 
+    if (is_040(c)) {
+        m68040_take_fault(c, pc);
+        return;
+    }
     e->redo = (m68020_redo_t){0};
     c->exc_group = 0u;
     m68k_spend(c, FAULT_CYCLES);
@@ -647,9 +712,13 @@ static bool restore_fault(m68k_cpu_t *c, uint32_t sp, m68020_redo_t *redo)
 bool m68020_rte(m68k_cpu_t *c, uint32_t pc)
 {
     /* a frame's length in bytes, by its format; 0 is none of them */
-    static const uint8_t k_length[16] = {8u, 8u, 12u, 0u, 0u,  0u,  0u, 0u,
-                                         0u, 20u, 32u, 92u, 0u, 0u, 0u, 0u};
+    static const uint8_t k_length[2][16] = {
+        {8u, 8u, 12u, 0u, 0u, 0u, 0u, 0u, 0u, 20u, 32u, 92u, 0u, 0u, 0u, 0u},
+        {8u, 8u, 12u, 12u, 0u, 0u, 0u, 60u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u},
+    };
     m68020_redo_t redo = {0};
+    uint32_t ssw = 0u;
+    uint32_t ea = 0u;
 
     for (;;) {
         const uint32_t sp = c->r[M68K_SP];
@@ -663,7 +732,7 @@ bool m68020_rte(m68k_cpu_t *c, uint32_t pc)
         if (!pop16(c, sp, &sr) || !pop32(c, sp + 2u, &to) || !pop16(c, sp + 6u, &format)) {
             return false;
         }
-        length = k_length[format >> 12];
+        length = k_length[is_040(c) ? 1 : 0][format >> 12];
         if (length == 92u) {
             if (!pop16(c, sp + AT_VERSION, &version)) {
                 return false;
@@ -677,8 +746,10 @@ bool m68020_rte(m68k_cpu_t *c, uint32_t pc)
             (void)m68020_exception(c, M68K_VEC_FORMAT_ERROR, pc, M68020_FRAME_FOUR, 0u);
             return false;
         }
-        /* the whole frame is there before any of it is taken */
-        if (!pop16(c, sp + length - 2u, &last) ||
+        /* the whole frame is there before any of it is taken; of a 68040's
+         * fault, what it looks at */
+        if (!pop16(c, sp + ((length == 60u) ? AT_SSW_040 : length - 2u), &last) ||
+            (length == 60u && !pop32(c, sp + AT_EA_040, &ea)) ||
             (length == 92u && !restore_fault(c, sp, &redo))) {
             return false;
         }
@@ -692,9 +763,21 @@ bool m68020_rte(m68k_cpu_t *c, uint32_t pc)
             return refused(c, M68020_FAULT_ODD, to, 2u, m68k_fc(c, M68K_FC_PROGRAM), false,
                            false, 0u, 0u);
         }
+        if (length == 60u) {
+            ssw = last;
+        }
         c->r[M68K_SP] = sp + length;
         m68k_set_sr(c, sr);
         c->pc = to;
+        if ((ssw & M68040_SSW_CT) != 0u) {
+            /* the trace that the fault came before: its frame is what is
+             * left of this one */
+            return m68020_exception(c, M68K_VEC_TRACE, to, M68020_FRAME_SIX, ea);
+        }
+        if ((ssw & M68040_SSW_CM) != 0u) {
+            redo.moved = 1u;
+            redo.ea = ea;
+        }
         c->ext.redo = redo;
         m68020_directly(&c->ext);
         c->ext.flow = true;

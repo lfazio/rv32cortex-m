@@ -738,9 +738,10 @@ option(M68K_ATARI_ST "The Atari ST as a frontend, atari-st" ${_atari_st_default}
 option(M68K_AMIGA "The Commodore Amiga as a frontend, amiga" ${_atari_st_default})
 set(M68K_KICKSTARTS "${CMAKE_SOURCE_DIR}/roms/Amiga/Kickstart" CACHE PATH
     "Where the test amiga-kickstarts looks for ROMs; none is in the repository")
-# The 68020 and the 68030 beside the 68000, two more frontends over it
+# The 68020, the 68030 and the 68040 beside the 68000, three more frontends
+# over it
 # (docs/frontend/m68020.md).
-option(M68K_020 "The MC68020 and the MC68030 as frontends, m68020 and m68030"
+option(M68K_020 "The MC68020, 68030 and 68040 as frontends, m68020 to m68040"
        ${_m68k_020_default})
 
 # e200z7 cores to model. The MPC5675K has two, and in its decoupled
@@ -1232,6 +1233,7 @@ if(EMU_GUEST_ARCH_M68K)
             src/frontend/m68k/m68020_decode.c
             src/frontend/m68k/m68020_interp.c
             src/frontend/m68k/m68030_mmu.c
+            src/frontend/m68k/m68040.c
         )
     endif()
 

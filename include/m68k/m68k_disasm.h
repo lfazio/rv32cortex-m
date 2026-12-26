@@ -47,6 +47,7 @@ size_t m68020_disasm_words(char *buf, size_t buflen, uint32_t pc, const uint16_t
                            unsigned nwords, m68k_model_t model);
 size_t m68020_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn, unsigned len);
 size_t m68030_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn, unsigned len);
+size_t m68040_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn, unsigned len);
 #endif
 
 #ifdef __cplusplus

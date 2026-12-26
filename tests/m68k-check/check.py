@@ -3,7 +3,7 @@
 """The 68000 decoder against binutils, over every operation word.
 
     check.py M68K-DIS [--objdump m68k-linux-gnu-objdump] [--rounds N]
-             [--cpu 68000|68020|68030]
+             [--cpu 68000|68020|68030|68040]
 
 Each of the 65,536 operation words is put in a five-word slot with four
 random extension words, objdump disassembles the lot for a plain 68000,
@@ -15,7 +15,7 @@ The extension words are one-word instructions of their own, so that what
 an instruction leaves unread is disassembled alone and the next slot is
 met on its boundary.
 
-For a 68020 and a 68030 the slot is longer. Its first extension word is one
+For a 68020, a 68030 and a 68040 the slot is longer. Its first extension word is one
 the instruction can have (`second`: a bit field's, a multiply's, a command
 of the coprocessor's); each one after it can be an index's, of either
 format; and twelve words that are instructions alone end it, so that
@@ -64,6 +64,10 @@ SLOT_LATER, TAIL = 24, 12
 FP_OPS = [n for n in range(0x3B)
           if n not in (5, 7, 0xB, 0x13, 0x17, 0x1B, *range(0x29, 0x30), 0x39)]
 CONTROLS = [0, 1, 2, 0x800, 0x801, 0x802, 0x803, 0x804]
+# the 68040's: results rounded to one format, and the unit's own registers
+FP_OPS_040 = FP_OPS + [0x40 + n for n in (0, 1, 4, 5, 0x18, 0x1A, 0x1C, 0x1E, 0x20, 0x22, 0x23,
+                                          0x24, 0x26, 0x27, 0x28, 0x2C)]
+CONTROLS_040 = [*range(8), 0x800, 0x801, *range(0x803, 0x808)]
 
 
 def index_word(r):
@@ -77,8 +81,9 @@ def index_word(r):
     return reg | 0x100 | base | r.randrange(1, 4) << 4 | r.choice(INDEX_HOW)
 
 
-def second(op, r):
+def second(op, r, cpu):
     """The word after the operation word, where that says what it can be."""
+    fp_ops, controls = (FP_OPS_040, CONTROLS_040) if cpu == "68040" else (FP_OPS, CONTROLS)
     line, reg = op >> 12, r.getrandbits(4) << 12
     d3 = lambda: r.randrange(8)
     if line == 0:
@@ -91,12 +96,14 @@ def second(op, r):
         low = d3() if wide or op & 0x40 else 0
         return d3() << 12 | r.randrange(2) << 11 | wide | low
     if op & 0xFFFE == 0x4E7A:
-        return reg | r.choice(CONTROLS)
+        return reg | r.choice(controls)
     if op & 0xF8C0 == 0xE8C0:
         off = r.choice([r.randrange(32), 32 | d3()])
         width = r.choice([r.randrange(32), 32 | d3()])
         to = d3() << 12 if (op >> 8) & 7 in (1, 3, 5, 7) else 0
         return to | off << 6 | width
+    if op & 0xFFF8 == 0xF620 and cpu == "68040":
+        return 0x8000 | d3() << 12
     if op & 0xFFC0 == 0xF000:
         fc = r.choice([0, 1, 8 | d3(), 16 | d3()])
         rw = r.randrange(2) << 9
@@ -110,11 +117,11 @@ def second(op, r):
     if op & 0xFFC0 == 0xF200:
         k = r.randrange(8)
         if k == 0:
-            return d3() << 10 | d3() << 7 | r.choice(FP_OPS)
+            return d3() << 10 | d3() << 7 | r.choice(fp_ops)
         if k == 1:
             return 0x5C00 | d3() << 7 | r.randrange(128)
         if k < 4:
-            return 0x4000 | r.randrange(7) << 10 | d3() << 7 | r.choice(FP_OPS)
+            return 0x4000 | r.randrange(7) << 10 | d3() << 7 | r.choice(fp_ops)
         if k == 4:
             f = r.randrange(8)
             low = r.randrange(128) if f == 3 else d3() << 4 if f == 7 else 0
@@ -131,12 +138,14 @@ def second(op, r):
 
 
 def later_permitted(cpu, words, theirs):
-    """Where objdump is not the 68020 or the 68030: its text and length for
+    """Where objdump is not the processor: its text and length for
     ours, or None. An exception is a class, never a word."""
     op, cmd = words[0], words[1]
     short = (".short 0x%04x" % op, 1)
     if op >> 12 == 0xF:
         cp, kind, ea = (op >> 9) & 7, (op >> 6) & 7, op & 0x3F
+        if cpu == "68040" and cp in (2, 3):
+            return None                  # its own; the rest of them is nobody's
         if cp != 1 and not (cp == 0 and kind == 0 and cpu == "68030"):
             return short                 # a 68851's, and the 68040's
         if cp == 0:
@@ -226,7 +235,7 @@ def later(a):
     compared = wrong = legal = allowed = 0
     seen = set()
     for turn in range(a.rounds):
-        slots = [[op, second(op, r)] + [index_word(r) for _ in range(SLOT_LATER - TAIL - 2)] +
+        slots = [[op, second(op, r, a.cpu)] + [index_word(r) for _ in range(SLOT_LATER - TAIL - 2)] +
                  [r.choice(ones) for _ in range(TAIL)] for op in range(65536)]
         image = b"".join(struct.pack(">%dH" % SLOT_LATER, *s) for s in slots)
         theirs, length = listing(a, image, "%s.%s.%d" % (a.dis, a.cpu, a.seed),
@@ -271,7 +280,7 @@ def main():
     ap.add_argument("--objdump", default="m68k-linux-gnu-objdump")
     ap.add_argument("--rounds", type=int, default=2)
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--cpu", default="68000", choices=["68000", "68020", "68030"])
+    ap.add_argument("--cpu", default="68000", choices=["68000", "68020", "68030", "68040"])
     a = ap.parse_args()
     if a.cpu != "68000":
         return later(a)

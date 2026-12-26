@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """
-What a 68020 and a 68030 have over a 68000, against a model of its own.
+What a 68020, a 68030 and a 68040 have over a 68000, against a model of its own.
 
-    later.py M68K-LATER [--cpu 68020|68030] [--cases N] [--seed S] [--only NAME]
+    later.py M68K-LATER [--cpu 68020|68030|68040] [--cases N] [--seed S] [--only NAME]
 
 No suite covers these. The model below was written from the Programmer's
 Reference Manual, apart from the frontend and in other terms: a bit field is
@@ -19,9 +19,9 @@ Everything is compared: registers, three stack pointers, SR, the pc, and
 every byte of memory, a stacked frame's too. What the manual leaves undefined
 is masked where it says so, and only there (`free`).
 
---storm runs the same cases on a 68030 whose pages come and go, a fault at any
-access and each answered from its frame alone (m68k_later.c): the answers must
-not change.
+--storm runs the same cases on a 68030 or a 68040 whose pages come and go, a
+fault at any access and each answered from its frame alone (m68k_later.c): the
+answers must not change.
 """
 
 import argparse
@@ -56,12 +56,18 @@ class Skip(Exception):
 class Machine:
     def __init__(self, r, words, storm):
         self.r = [rnd32(r) for _ in range(15)]
+        if storm == "68040":    # its pages are large: more of them at an end
+            self.r = [v & ~0xFFF | r.randrange(-6, 6) & 0xFFF if r.random() < .3 else v
+                      for v in self.r]
         self.sp = {"usp": rnd32(r) & ~1, "isp": rnd32(r) & ~1, "msp": rnd32(r) & ~1}
         self.sr = r.choice([0x2000, 0x3000, 0x0000, 0x2700]) | r.randrange(32)
         if storm:               # a user's, off the vectors' window (TT_BYTE)
             self.sr &= 0x101F   # and off the model's own vectors
             self.sp = {k: v & ~0xFF004000 if v >> 24 == 0x5A or 0xE000 <= v & 0xFFFF < 0xE410
                        else v for k, v in self.sp.items()}
+            if storm == "68040":    # and off its handler, in the same memory
+                self.sp = {k: v + 0x1000 if 0x1000 <= v & 0xFFFF < 0x1200 else v
+                           for k, v in self.sp.items()}
         self.pc = self.start = 0x8000 + 2 * r.randrange(0x800)
         self.words = words
         self.mem = {}
@@ -663,8 +669,8 @@ def control(r):
                 v = m.load(a, size)
                 m.put(n, signed(v, 8 * size) if n > 7 else v, 4 if n > 7 else size)
         return [0x0E00 | code << 6 | d.bits, n << 12 | out << 11] + d.ext, do
-    which, name = r.choice([(0x800, "usp"), (0x803, "msp"), (0x804, "isp"), (0x801, None),
-                            (0x805, "bad"), (0x003, "bad")])
+    bad = [(0x802, "bad"), (0x008, "bad")] if CPU == "68040" else [(0x805, "bad"), (0x003, "bad")]
+    which, name = r.choice([(0x800, "usp"), (0x803, "msp"), (0x804, "isp"), (0x801, None)] + bad)
     write = r.randrange(2) if name else 0
 
     def do(m):
@@ -771,14 +777,40 @@ def fscc(r):
     return [0xF240 | ea.bits, p] + ea.ext, do
 
 
-OPS = [fmovem, fcontrol, fmove, fscc, move, move, lea, lea, add, tst, cmpi, mull, divl, bit_field, bit_field, bit_field,
-       chk2, chk2, cas, cas2, pack, chkl, trapcc, small, small, movem, control]
+def move16(r):
+    """A line and a line; the registers by one, once if they are the same."""
+    x, y, k = r.randrange(8), r.randrange(8), r.randrange(6)
+    far = rnd32(r)
+
+    def line(m, a, b):
+        m.store(b & ~15, 16, m.load(a & ~15, 16))
+    if k > 3:
+        def do(m):
+            a, b = m.get(8 + x), m.get(8 + y)
+            line(m, a, b)
+            m.put(8 + x, a + 16)
+            m.put(8 + y, b + 16)
+        return [0xF620 | x, 0x8000 | y << 12], do
+
+    def do(m):
+        a = m.get(8 + x)
+        line(m, *((far, a) if k & 1 else (a, far)))
+        if k < 2:
+            m.put(8 + x, a + 16)
+    return [0xF600 | k << 3 | x, far >> 16, far & 0xFFFF], do
+
+
+CPU = "68020"
+INTEGER = [move, move, lea, lea, add, tst, cmpi, mull, divl, bit_field, bit_field, bit_field,
+           chk2, chk2, cas, cas2, pack, chkl, trapcc, small, small, movem, control]
+OPS = {cpu: [fmovem, fcontrol, fmove, fscc] + INTEGER for cpu in ("68020", "68030")}
+OPS["68040"] = [move16, move16] + INTEGER
 
 
 def make(r, only, storm):
     """One case: the machine, and it afterwards."""
     while True:
-        op = r.choice([o for o in OPS if only in (None, o.__name__)])
+        op = r.choice([o for o in OPS[CPU] if only in (None, o.__name__)])
         words, do = op(r)
         m = Machine(r, words, storm)
         if getattr(do, "before", None):
@@ -796,9 +828,11 @@ def make(r, only, storm):
 
 
 def part(job):
-    tool, cpu, cases, seed, only, storm = job
+    global CPU
+    tool, CPU, cases, seed, only, storm = job
+    cpu = CPU
     r = random.Random(seed)
-    made = [make(r, only, storm) for _ in range(cases)]
+    made = [make(r, only, storm and cpu) for _ in range(cases)]
     out = subprocess.run([tool, cpu] + ([str(seed)] if storm else []),
                          input="".join(a + "\n" for _, a, _ in made),
                          capture_output=True, text=True, check=True).stdout.splitlines()
@@ -847,14 +881,14 @@ def part(job):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("tool")
-    p.add_argument("--cpu", default="68020", choices=["68020", "68030"])
+    p.add_argument("--cpu", default="68020", choices=sorted(OPS))
     p.add_argument("--cases", type=int, default=120000)
     p.add_argument("--seed", type=int, default=1)
-    p.add_argument("--storm", action="store_true", help="with page faults; a 68030")
+    p.add_argument("--storm", action="store_true", help="with page faults; not a 68020's")
     p.add_argument("--jobs", type=int, default=6)
-    p.add_argument("--only", choices=sorted({o.__name__ for o in OPS}))
+    p.add_argument("--only", choices=sorted({o.__name__ for ops in OPS.values() for o in ops}))
     a = p.parse_args()
-    if a.storm:
+    if a.storm and a.cpu == "68020":
         a.cpu = "68030"
     each = max(1, a.cases // (4 * a.jobs))
     jobs = [(a.tool, a.cpu, each, a.seed * 1000 + i, a.only, a.storm) for i in range(4 * a.jobs)]
@@ -871,8 +905,10 @@ def main():
         a.cpu, sum(total.values()), len(wrong),
         ", ".join("%s %d" % kv for kv in sorted(total.items()))))
     if a.storm:
-        print("later: %d and %d pages mapped for a read and a write, %d and %d cycles made, "
-              "%d of three bytes, up to %d in an instruction, %d fetches" %
+        print(("later: %d and %d pages mapped for a read and a write, " +
+               ("%d write-backs 2 and %d 3 made, %d of a second page, "
+                if a.cpu == "68040" else "%d and %d cycles made, %d of three bytes, ") +
+               "up to %d in an instruction, %d fetches") %
               (*storm[:4], storm[5], storm[6], storm[4]))
         if min(storm) == 0:
             return 1

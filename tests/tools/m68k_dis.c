@@ -2,7 +2,7 @@
 /*
  * m68k_dis.c - the 68000 decoder and disassembler, driven from a script.
  *
- *     m68k-dis [68020|68030] < words
+ *     m68k-dis [68020|68030|68040] < words
  *
  * Each input line is `pc w0 [w1 ...]` in hex. Each output line is the
  * length the decoder gives in words and, after a tab, the text.
@@ -12,6 +12,7 @@
 #include "m68k/m68k_cpu.h"
 #include "m68k/m68k_decode.h"
 #include "m68k/m68k_disasm.h"
+#include "m68k_part.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,7 +55,7 @@ int main(int argc, char **argv)
         }
 #if M68K_020
         if (part != 68000u) {
-            const m68k_model_t model = (part == 68030u) ? M68K_MODEL_68030 : M68K_MODEL_68020;
+            const m68k_model_t model = m68k_part(argv[1]);
 
             m68020_decode(w[0], model, &d);
             (void)m68020_disasm_words(text, sizeof(text), pc, w, n, model);

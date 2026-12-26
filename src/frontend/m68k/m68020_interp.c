@@ -1,14 +1,15 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * m68020_interp.c - what each instruction of a 68020 and of a 68030 does,
- * and the loop that runs them.
+ * m68020_interp.c - what each instruction of a 68020, a 68030 and a 68040
+ * does, and the loop that runs them.
  *
  * A loop beside the 68000's and not a longer one of it: there an
  * instruction's length is in its operation word, an access is even and a
  * refused one is the end of the instruction. Here an extension word can ask
  * for four more, an access may be anywhere, and the instruction whose access
  * is refused is one that has not happened: what it had put in the registers
- * is taken back, and RTE runs it again.
+ * is taken back, and RTE runs it again. A 68040's goes on without the writes
+ * that were refused, which are then in the frame (m68040.c).
  */
 
 #include "m68k/m68k_cpu.h"
@@ -37,6 +38,11 @@ typedef struct {
 static EMU_ALWAYS_INLINE uint32_t next_pc(const ex_t *x)
 {
     return x->pc + 2u * x->at;
+}
+
+static EMU_ALWAYS_INLINE bool is_040(const m68k_cpu_t *c)
+{
+    return c->ext.model == (uint8_t)M68K_MODEL_68040;
 }
 
 /* ------------------------------------------------------------------ */
@@ -89,6 +95,29 @@ static EMU_ALWAYS_INLINE bool rd(ex_t *x, uint32_t addr, uint32_t size, uint32_t
     return !x->bad && m68020_read(c, addr, size, m68k_fc(c, space), false, x->nth, v);
 }
 
+/* A write that has just been refused: a 68040 goes on without it, but for
+ * the instructions that may have more of them than its frame has room for. */
+static EMU_COLD_NOINLINE bool leave(ex_t *x)
+{
+    switch ((m68k_op_t)x->d->op) {
+    case M68K_OP_MOVEM_TO_MEM:
+    case M68K_OP_MOVEP_TO_MEM:
+    case M68K_OP_CP_GEN:
+    case M68K_OP_CP_SAVE:
+        return false;
+    default:
+        return is_040(x->c) && m68040_post(x->c);
+    }
+}
+
+/* Any write that is not a move and no more. */
+static EMU_NOINLINE bool wr_as(ex_t *x, uint32_t addr, uint32_t size, uint32_t fc,
+                               bool locked, uint32_t v)
+{
+    return !x->bad &&
+           (m68020_write(x->c, addr, size, fc, locked, x->nth, v) || leave(x));
+}
+
 static EMU_ALWAYS_INLINE bool wr(ex_t *x, uint32_t addr, uint32_t size, uint32_t v)
 {
     m68k_cpu_t *const c = x->c;
@@ -98,8 +127,7 @@ static EMU_ALWAYS_INLINE bool wr(ex_t *x, uint32_t addr, uint32_t size, uint32_t
         EMU_LIKELY(emu_bus_write_be_hit(c->bus, addr & c->ext.addr_mask, size, v))) {
         return true;
     }
-    return !x->bad &&
-           m68020_write(c, addr, size, m68k_fc(c, M68K_FC_DATA), false, x->nth, v);
+    return wr_as(x, addr, size, m68k_fc(c, M68K_FC_DATA), false, v);
 }
 
 /* A read-modify-write's two cycles, which are asked about as writes. */
@@ -113,8 +141,7 @@ static bool rd_locked(ex_t *x, uint32_t addr, uint32_t size, uint32_t *v)
 static bool wr_locked(ex_t *x, uint32_t addr, uint32_t size, uint32_t v)
 {
     x->nth++;
-    return !x->bad && m68020_write(x->c, addr, size, m68k_fc(x->c, M68K_FC_DATA), true,
-                                   x->nth, v);
+    return wr_as(x, addr, size, m68k_fc(x->c, M68K_FC_DATA), true, v);
 }
 
 static bool push32(ex_t *x, uint32_t v)
@@ -717,6 +744,9 @@ static bool bounds(ex_t *x)
  * A refused MOVEM does not begin again: what it had loaded may have been
  * what its address came from. How many it had moved, and where it was, are
  * in the frame, and the registers stay as it left them (m68020_redo_t).
+ *
+ * A 68040's does begin again, with the address that is in its frame -- in the
+ * modes where that could have come from anything but one register.
  */
 static bool movem(ex_t *x, bool store)
 {
@@ -727,17 +757,21 @@ static bool movem(ex_t *x, bool store)
     const uint32_t an = M68K_A0 + M68K_EA_REG(ea);
     const bool down = M68K_EA_MODE(ea) == 4u;
     const uint32_t list = ext16(x);
-    const uint32_t before = redo->moved;
+    const bool whole = is_040(c);
+    const uint32_t before = whole ? 0u : redo->moved;
     uint32_t moved = 0u;
     uint32_t space = M68K_FC_DATA;
     uint32_t addr = c->r[an];
+    uint32_t from;
 
     if (!down && M68K_EA_MODE(ea) != 3u && !ea_addr(x, ea, 0u, &space, &addr)) {
         return false;
     }
-    if (before != 0u) {
+    if (redo->moved != 0u && (!whole || M68K_EA_MODE(ea) == 6u || ea == M68K_EA_PC_DISP ||
+                              ea == M68K_EA_PC_INDEX)) {
         addr = redo->ea;
     }
+    from = addr;
     for (uint32_t i = 0u; i < M68K_NREGS; i++) {
         uint32_t v;
         bool ok;
@@ -764,12 +798,12 @@ static bool movem(ex_t *x, bool store)
             }
         }
         if (!ok) {
-            redo->moved = (uint8_t)(moved - 1u);
-            redo->ea = addr;
+            redo->moved = whole ? 1u : (uint8_t)(moved - 1u);
+            redo->ea = whole ? from : addr;
             return false;
         }
         addr += down ? 0u - size : size;
-        c->cycles += 2u;
+        c->cycles += whole ? 1u : 2u;
     }
     if (down || M68K_EA_MODE(ea) == 3u) {
         c->r[an] = addr; /* over what was loaded */
@@ -852,11 +886,15 @@ static EMU_NOINLINE bool do_trap(ex_t *x)
 /* The bits of CACR that stay: those that clear something are read as 0. */
 #define CACR_68020 0x0003u
 #define CACR_68030 0x3313u
+#define CACR_68040 0x80008000u
 
 static bool control_read(const m68k_cpu_t *c, uint32_t n, uint32_t *v)
 {
     const m68020_t *const e = &c->ext;
 
+    if (is_040(c) && (n == 0x802u || m68040_mmu_get(c, n, v))) {
+        return n != 0x802u; /* it has no cache address register */
+    }
     switch (n) {
     case 0x000:
         *v = e->sfc;
@@ -891,6 +929,9 @@ static bool control_write(m68k_cpu_t *c, uint32_t n, uint32_t v)
 {
     m68020_t *const e = &c->ext;
 
+    if (is_040(c) && (n == 0x802u || m68040_mmu_set(c, n, v))) {
+        return n != 0x802u;
+    }
     switch (n) {
     case 0x000:
         e->sfc = (uint8_t)(v & 7u);
@@ -899,7 +940,9 @@ static bool control_write(m68k_cpu_t *c, uint32_t n, uint32_t v)
         e->dfc = (uint8_t)(v & 7u);
         return true;
     case 0x002:
-        e->cacr = v & ((e->model == (uint8_t)M68K_MODEL_68030) ? CACR_68030 : CACR_68020);
+        e->cacr = v & (is_040(c)                                ? CACR_68040
+                       : (e->model == (uint8_t)M68K_MODEL_68030) ? CACR_68030
+                                                                 : CACR_68020);
         return true;
     case 0x800:
         m68k_set_usp(c, v);
@@ -951,8 +994,7 @@ static bool moves(ex_t *x)
     x->nth++;
     if ((e & 0x0800u) != 0u) {
         /* its own address register as it is after the step */
-        return m68020_write(c, addr, size, c->ext.dfc, false, x->nth,
-                            c->r[rn] & mask_of(size));
+        return wr_as(x, addr, size, c->ext.dfc, false, c->r[rn] & mask_of(size));
     }
     if (!m68020_read(c, addr, size, c->ext.sfc, false, x->nth, &v)) {
         return false;
@@ -962,6 +1004,43 @@ static bool moves(ex_t *x)
     } else {
         set_dn(c, rn, size, v);
     }
+    return true;
+}
+
+/* The line that one register has the address of, or a long word of the
+ * instruction; the two registers of the other form go on by one line, and
+ * one that is both by one alone. */
+static EMU_NOINLINE bool move16(ex_t *x)
+{
+    m68k_cpu_t *const c = x->c;
+    const uint32_t ea[2] = {x->d->src, x->d->dst};
+    uint32_t addr[2];
+    uint32_t next[2];
+    uint32_t an[2];
+
+    if (ea[1] == M68K_EA_NONE) {
+        an[0] = M68K_A0 + M68K_EA_REG(ea[0]);
+        an[1] = M68K_A0 + ((ext16(x) >> 12) & 7u);
+        for (uint32_t i = 0u; i < 2u; i++) {
+            addr[i] = c->r[an[i]];
+            next[i] = addr[i] + 16u;
+        }
+    } else {
+        const uint32_t reg = (ea[0] == M68K_EA_ABS_L) ? 1u : 0u;
+
+        an[0] = M68K_A0 + M68K_EA_REG(ea[reg]);
+        an[1] = an[0];
+        addr[reg] = c->r[an[0]];
+        addr[1u - reg] = ext32(x);
+        next[0] = addr[reg] + ((M68K_EA_MODE(ea[reg]) == 3u) ? 16u : 0u);
+        next[1] = next[0];
+    }
+    if (x->bad || !m68040_move16(c, addr[0], addr[1])) {
+        return false;
+    }
+    c->r[an[0]] = next[0];
+    c->r[an[1]] = next[1];
+    c->pc = next_pc(x);
     return true;
 }
 
@@ -1025,6 +1104,20 @@ static EMU_NOINLINE bool system_op(ex_t *x)
         c->pc = next_pc(x);
         return true;
     }
+    case M68K_OP_CACHE: /* there are none: a page's lines are only a time */
+        if ((d->raw & 0x18u) == 0x10u || (d->raw & 0x38u) == 0x38u) {
+            c->cycles += 257u;
+        }
+        c->pc = next_pc(x);
+        return true;
+    case M68K_OP_PFLUSH_040:
+        m68040_pflush(c, (d->raw >> 3) & 3u, c->r[M68K_A0 + (d->raw & 7u)]);
+        c->pc = next_pc(x);
+        return true;
+    case M68K_OP_PTEST_040:
+        m68040_ptest(c, c->r[M68K_A0 + (d->raw & 7u)], (d->raw & 0x20u) == 0u);
+        c->pc = next_pc(x);
+        return true;
     case M68K_OP_STOP:
         v = ext16(x);
         if (x->bad) {
@@ -2017,7 +2110,12 @@ static EMU_ALWAYS_INLINE bool exec(ex_t *x)
     case M68K_OP_STOP:
     case M68K_OP_RESET:
     case M68K_OP_RTE:
+    case M68K_OP_CACHE:
+    case M68K_OP_PFLUSH_040:
+    case M68K_OP_PTEST_040:
         return system_op(x);
+    case M68K_OP_MOVE16:
+        return move16(x);
 
     case M68K_OP_CP_GEN:
     case M68K_OP_CP_SCC:
@@ -2074,6 +2172,45 @@ static EMU_ALWAYS_INLINE void remember(const m68k_cpu_t *c, before_t *b)
     b->sr_sys = c->sr_sys;
     b->other_sp = c->other_sp;
     b->third_sp = c->ext.third_sp;
+}
+
+/* What a 68040 traces with T0 beside what goes elsewhere: whatever makes it
+ * fetch again, or wait for what is on its way (8.2.6). */
+static EMU_NOINLINE bool also_traced(const m68k_insn_t *d)
+{
+    switch ((m68k_op_t)d->op) {
+    case M68K_OP_CAS:
+    case M68K_OP_CAS2:
+    case M68K_OP_CACHE:
+    case M68K_OP_PFLUSH_040:
+    case M68K_OP_PTEST_040:
+    case M68K_OP_MOVE_TO_USP:
+    case M68K_OP_MOVE_FROM_USP:
+    case M68K_OP_MOVEC_FROM:
+    case M68K_OP_MOVEC_TO:
+    case M68K_OP_MOVES:
+    case M68K_OP_NOP:
+    case M68K_OP_CP_DBCC:
+    case M68K_OP_CP_SAVE:
+    case M68K_OP_CP_RESTORE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* The trace of the instruction at `insn_pc`, and a fault of its frame: the
+ * instruction has been done, which a 68040's says. */
+static EMU_COLD_NOINLINE void traced(m68k_cpu_t *c, uint32_t insn_pc)
+{
+    if (m68020_exception(c, M68K_VEC_TRACE, c->pc, M68020_FRAME_SIX, insn_pc)) {
+        return;
+    }
+    if (is_040(c)) {
+        m68040_take_late(c, insn_pc, true);
+    } else {
+        m68020_take_fault(c, c->pc);
+    }
 }
 
 /* The faults of an instruction, and of the exception it was taking. */
@@ -2206,19 +2343,25 @@ static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budge
                     c->state = EMU_STATE_RUNNING;
                     c->attn.why.state = 0u;
                 }
-                if (((tracing & M68020_SR_T1) != 0u || e->flow) &&
-                    c->state == EMU_STATE_RUNNING &&
-                    !m68020_exception(c, M68K_VEC_TRACE, c->pc, M68020_FRAME_SIX, x.pc)) {
-                    m68020_take_fault(c, c->pc);
+                if (is_040(c) && also_traced(x.d)) {
+                    e->flow = true;
+                }
+                if (((tracing & M68020_SR_T1) == 0u && !e->flow) ||
+                    c->state != EMU_STATE_RUNNING) {
+                    tracing = 0u;
+                } else if (e->posted_n == 0u) {
+                    traced(c, x.pc);
                 }
             }
         } else if (e->fault.kind != (uint8_t)M68020_FAULT_NONE) {
-            refused(c, &before, x.pc, e->redo.moved != 0u);
-        } else if (EMU_UNLIKELY(tracing != 0u) && c->exc_group == 2u &&
-                   !m68020_exception(c, M68K_VEC_TRACE, c->pc, M68020_FRAME_SIX, x.pc)) {
-            m68020_take_fault(c, c->pc);
+            refused(c, &before, x.pc, e->redo.moved != 0u && !is_040(c));
+        } else if (EMU_UNLIKELY(tracing != 0u) && c->exc_group == 2u) {
+            traced(c, x.pc);
         }
         if (EMU_UNLIKELY(!e->direct)) {
+            if (e->posted_n != 0u) {
+                m68040_take_late(c, x.pc, tracing != 0u);
+            }
             /* done with, unless it is RTE that has just asked for it */
             if (x.d->op != (uint8_t)M68K_OP_RTE || !ok) {
                 e->redo = (m68020_redo_t){0};

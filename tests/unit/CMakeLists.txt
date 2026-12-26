@@ -67,7 +67,7 @@ if(EMU_GUEST_ARCH_M68K)
                                            test_z85c30.c test_scsi.c test_ata.c
                                            test_dsp56001.c)
     if(M68K_020)
-        target_sources(emu-unit PRIVATE test_m68020.c)
+        target_sources(emu-unit PRIVATE test_m68020.c test_m68040.c)
     endif()
     if(M68K_ATARI_ST)
         target_sources(emu-unit PRIVATE test_atarist.c)
@@ -989,7 +989,7 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                          $<TARGET_FILE:m68k-dis> --objdump ${M68K_OBJDUMP})
         set_tests_properties(m68k-decode PROPERTIES LABELS fast)
         if(M68K_020)
-            foreach(_part 68020 68030)
+            foreach(_part 68020 68030 68040)
                 add_test(NAME m${_part}-decode
                          COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/check.py"
                                  $<TARGET_FILE:m68k-dis> --objdump ${M68K_OBJDUMP}
@@ -1008,6 +1008,11 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                          "${CMAKE_CURRENT_SOURCE_DIR}/test_m68020.c" --as ${M68K_AS}
                          --cpu 68030 --least 60)
         set_tests_properties(m68020-unit-words PROPERTIES LABELS fast)
+        add_test(NAME m68040-unit-words
+                 COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/words.py"
+                         "${CMAKE_CURRENT_SOURCE_DIR}/test_m68040.c" --as ${M68K_AS}
+                         --cpu 68040 --least 80)
+        set_tests_properties(m68040-unit-words PROPERTIES LABELS fast)
     endif()
     # SingleStepTests' cases: skipped, and said to be, until
     # scripts/fetch-m68000-tests.sh has fetched them.
@@ -1022,7 +1027,8 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
         set_tests_properties(m68k-single-step PROPERTIES
             LABELS "fast;oracle" SKIP_RETURN_CODE 77)
         if(M68K_020)
-            foreach(_how "20:--cpu=68020" "30:--cpu=68030" "30-storm:--storm")
+            foreach(_how "20:--cpu=68020" "30:--cpu=68030" "30-storm:--storm"
+                         "40:--cpu=68040" "40-storm:--cpu=68040;--storm")
                 string(REGEX MATCH "^[^:]*" _name "${_how}")
                 string(REGEX REPLACE "^[^:]*:" "" _args "${_how}")
                 add_test(NAME m680${_name}-instructions
@@ -1030,7 +1036,7 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                                  $<TARGET_FILE:m68k-later> ${_args})
                 set_tests_properties(m680${_name}-instructions PROPERTIES LABELS fast)
             endforeach()
-            foreach(_part 68020 68030)
+            foreach(_part 68020 68030 68040)
                 add_test(NAME m${_part}-single-step
                          COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/sst.py"
                                  $<TARGET_FILE:m68k-sst> --later ${_part})

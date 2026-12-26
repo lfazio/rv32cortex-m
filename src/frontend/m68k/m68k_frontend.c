@@ -445,8 +445,8 @@ const emu_cpu_ops_t m68k_frontend = {
 #if M68K_020
 /*
  * The later parts, on the same board: their own loop and, so far, no
- * translator. A coprocessor for floating point is on both, a 68881 beside
- * the 68020 and a 68882 beside the 68030.
+ * translator. Each has a unit for floating point: a 68881 beside the 68020,
+ * a 68882 beside the 68030, and in the 68040 its own.
  */
 static void later_board_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid,
                              m68k_model_t model, m68k_fpu_model_t fpu)
@@ -466,6 +466,11 @@ static void m68020_board_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
 static void m68030_board_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
 {
     later_board_init(cpu, bus, coreid, M68K_MODEL_68030, M68K_FPU_68882);
+}
+
+static void m68040_board_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
+{
+    later_board_init(cpu, bus, coreid, M68K_MODEL_68040, M68K_FPU_NONE);
 }
 
 emu_run_reason_t m68020_ops_run(emu_cpu_t *cpu, uint32_t budget, uint32_t *retired)
@@ -501,6 +506,17 @@ const emu_cpu_ops_t m68030_frontend = {
     .name = "m68030",
     .desc = "Motorola MC68030 with a 68882",
     .init = m68030_board_init,
+    .run = m68020_ops_run,
+    .step = m68020_ops_step,
+    .select_backend = m68020_ops_select_backend,
+};
+
+const emu_cpu_ops_t m68040_frontend = {
+    BOARD_OPS
+    BOARD_DISASM(m68040_disasm)
+    .name = "m68040",
+    .desc = "Motorola MC68040",
+    .init = m68040_board_init,
     .run = m68020_ops_run,
     .step = m68020_ops_step,
     .select_backend = m68020_ops_select_backend,

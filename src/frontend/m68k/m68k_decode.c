@@ -915,6 +915,10 @@ const char *m68k_op_name(uint32_t op)
         [M68K_OP_CP_BCC] = "cp-bcc",
         [M68K_OP_CP_SAVE] = "cp-save",
         [M68K_OP_CP_RESTORE] = "cp-restore",
+        [M68K_OP_MOVE16] = "move16",
+        [M68K_OP_CACHE] = "cinv-cpush",
+        [M68K_OP_PFLUSH_040] = "pflush",
+        [M68K_OP_PTEST_040] = "ptest",
 #endif
     };
 

@@ -4,7 +4,7 @@
 The 68000 against SingleStepTests' cases, by both backends.
 
     tests/m68k-check/sst.py M68K-SST [--tests DIR] [--jit]
-    tests/m68k-check/sst.py M68K-SST [--tests DIR] --later 68020|68030
+    tests/m68k-check/sst.py M68K-SST [--tests DIR] --later 68020|68030|68040
 
 scripts/fetch-m68000-tests.sh fetches the cases: 127 files, 2,500 times an
 instruction in each, with the state before and after it, its clock periods
@@ -24,7 +24,7 @@ With --jit the translator runs them too, once with a device around the
 instruction and once with memory, and has to have run most itself: a run
 that went to the interpreter would agree as well.
 
-With --later the cases are asked of a 68020 or a 68030, of registers, flags
+With --later the cases are asked of a 68020, a 68030 or a 68040, of registers, flags
 and memory, but for those on which the two are not to agree: m68k_sst.c has
 the list, and each reason's count is printed.
 """

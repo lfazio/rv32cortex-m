@@ -111,7 +111,7 @@ typedef enum {
     M68K_OP_STOP,
     M68K_OP_RESET,
 #if M68K_020
-    /* the 68020's and the 68030's (m68020_decode.c) */
+    /* the later processors' (m68020_decode.c) */
     M68K_OP_BKPT,
     M68K_OP_RTD,
     M68K_OP_EXTB,
@@ -142,6 +142,11 @@ typedef enum {
     M68K_OP_CP_BCC,
     M68K_OP_CP_SAVE,
     M68K_OP_CP_RESTORE,
+    /* a 68040's: CINV and CPUSH, and its unit's own two */
+    M68K_OP_MOVE16,
+    M68K_OP_CACHE,
+    M68K_OP_PFLUSH_040,
+    M68K_OP_PTEST_040,
 #endif
     M68K_OP_COUNT
 } m68k_op_t;
@@ -157,7 +162,8 @@ typedef enum {
     case M68K_OP_BFSET: case M68K_OP_BFINS: case M68K_OP_PACK: case M68K_OP_UNPK:      \
     case M68K_OP_TRAPCC: case M68K_OP_CP_GEN: case M68K_OP_CP_SCC:                     \
     case M68K_OP_CP_DBCC: case M68K_OP_CP_TRAPCC: case M68K_OP_CP_BCC:                 \
-    case M68K_OP_CP_SAVE: case M68K_OP_CP_RESTORE:
+    case M68K_OP_CP_SAVE: case M68K_OP_CP_RESTORE: case M68K_OP_MOVE16:                \
+    case M68K_OP_CACHE: case M68K_OP_PFLUSH_040: case M68K_OP_PTEST_040:
 #else
 #define M68K_020_CASES
 #endif

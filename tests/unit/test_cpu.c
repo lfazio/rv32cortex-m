@@ -84,6 +84,7 @@ static unsigned region_share(const char *name)
         {"m68k", EMU_REGIONS_M68K},
         {"m68020", EMU_REGIONS_M68K},
         {"m68030", EMU_REGIONS_M68K},
+        {"m68040", EMU_REGIONS_M68K},
         {"atari-st", EMU_REGIONS_M68K},
         {"atari-tt", EMU_REGIONS_M68K},
         {"atari-falcon", EMU_REGIONS_M68K},

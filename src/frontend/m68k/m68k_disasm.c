@@ -494,12 +494,15 @@ static void function_code(out_t *o, uint32_t e)
 
 static void control_reg(out_t *o, uint32_t n)
 {
-    static const char *const k_low[3] = {"%sfc", "%dfc", "%cacr"};
-    static const char *const k_high[5] = {"%usp", "%vbr", "%caar", "%msp", "%isp"};
+    static const char *const k_low[8] = {"%sfc",  "%dfc",  "%cacr", "%tc",
+                                         "%itt0", "%itt1", "%dtt0", "%dtt1"};
+    static const char *const k_high[8] = {"%usp", "%vbr",   "%caar", "%msp",
+                                          "%isp", "%mmusr", "%urp",  "%srp"};
+    const bool is_040 = o->model == (uint32_t)M68K_MODEL_68040;
 
-    if (n < 3u) {
+    if (n < (is_040 ? 8u : 3u)) {
         str(o, k_low[n]);
-    } else if (n >= 0x800u && n < 0x805u) {
+    } else if (n >= 0x800u && n < (is_040 ? 0x808u : 0x805u) && !(is_040 && n == 0x802u)) {
         str(o, k_high[n - 0x800u]);
     } else {
         str(o, "0x");
@@ -647,7 +650,7 @@ static void fp_operand(out_t *o, const m68k_insn_t *d, uint32_t bytes, bool numb
 
 /* What each operation is called; one the coprocessor does not name has no
  * spelling. */
-static const char *fp_name(uint32_t op)
+static const char *fp_name(uint32_t op, uint32_t model)
 {
     static const char *const k[0x3B] = {
         [0x00] = "fmove",   [0x01] = "fint",    [0x02] = "fsinh",   [0x03] = "fintrz",
@@ -663,7 +666,17 @@ static const char *fp_name(uint32_t op)
         [0x35] = "fsincos", [0x36] = "fsincos", [0x37] = "fsincos", [0x38] = "fcmp",
         [0x3A] = "ftst",
     };
+    /* a 68040's, whose result is rounded to one format whatever FPCR says */
+    static const char *const k_rounded[0x40] = {
+        [0x00] = "fsmove", [0x01] = "fssqrt", [0x04] = "fdmove", [0x05] = "fdsqrt",
+        [0x18] = "fsabs",  [0x1A] = "fsneg",  [0x1C] = "fdabs",  [0x1E] = "fdneg",
+        [0x20] = "fsdiv",  [0x22] = "fsadd",  [0x23] = "fsmul",  [0x24] = "fddiv",
+        [0x26] = "fdadd",  [0x27] = "fdmul",  [0x28] = "fssub",  [0x2C] = "fdsub",
+    };
 
+    if (op >= 0x40u && op < 0x80u && model == (uint32_t)M68K_MODEL_68040) {
+        return k_rounded[op - 0x40u];
+    }
     return (op < 0x3Bu) ? k[op] : NULL;
 }
 
@@ -686,7 +699,7 @@ static void fp_general(out_t *o, const m68k_insn_t *d, uint32_t cmd)
     case M68K_FPC_REG:
     case M68K_FPC_EA: {
         const uint32_t op = cmd & 0x7Fu;
-        const char *const name = fp_name(op);
+        const char *const name = fp_name(op, o->model);
 
         if (m68k_fpu_is_constant(cmd)) {
             if (d->dst != 0u) {
@@ -809,9 +822,54 @@ static bool has_second(uint32_t op)
     case M68K_OP_CP_BCC:
     case M68K_OP_CP_SAVE:
     case M68K_OP_CP_RESTORE:
+    case M68K_OP_MOVE16:
+    case M68K_OP_CACHE:
+    case M68K_OP_PFLUSH_040:
+    case M68K_OP_PTEST_040:
         return false;
     default:
         return true;
+    }
+}
+
+/* A 68040's own. */
+static void own_040(out_t *o, const m68k_insn_t *d)
+{
+    static const char *const k_flush[4] = {"pflushn ", "pflush ", "pflushan", "pflusha"};
+    static const char *const k_cache[4] = {"nc", "dc", "ic", "bc"};
+    uint32_t e = 0u;
+
+    switch ((m68k_op_t)d->op) {
+    case M68K_OP_MOVE16:
+        str(o, "move16 ");
+        operand(o, d, d->src);
+        comma(o);
+        if (d->dst != M68K_EA_NONE) {
+            operand(o, d, d->dst);
+        } else if (next(o, &e)) {
+            operand(o, d, M68K_EA(3u, (e >> 12) & 7u));
+        } else {
+            str(o, "????");
+        }
+        return;
+    case M68K_OP_CACHE:
+        str(o, ((d->raw & 0x20u) != 0u) ? "cpush" : "cinv");
+        ch(o, " lpa"[(d->raw >> 3) & 3u]);
+        ch(o, ' ');
+        str(o, k_cache[(d->raw >> 6) & 3u]);
+        if (d->dst != M68K_EA_NONE) {
+            comma(o);
+        }
+        break;
+    case M68K_OP_PFLUSH_040:
+        str(o, k_flush[(d->raw >> 3) & 3u]);
+        break;
+    default:
+        str(o, ((d->raw & 0x20u) != 0u) ? "ptestr " : "ptestw ");
+        break;
+    }
+    if (d->dst != M68K_EA_NONE) {
+        operand(o, d, d->dst);
     }
 }
 
@@ -1027,6 +1085,12 @@ static bool later(out_t *o, const m68k_insn_t *d, uint32_t pc)
         str(o, k_fp_cond[d->raw & 31u]);
         str(o, (d->size == 4u) ? "l " : " ");
         branch_target(o, pc + 2u, d->size);
+        break;
+    case M68K_OP_MOVE16:
+    case M68K_OP_CACHE:
+    case M68K_OP_PFLUSH_040:
+    case M68K_OP_PTEST_040:
+        own_040(o, d);
         break;
     default:
         str(o, (d->op == (uint8_t)M68K_OP_CP_SAVE) ? "fsave " : "frestore ");
@@ -1254,5 +1318,10 @@ size_t m68020_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn, unsig
 size_t m68030_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn, unsigned len)
 {
     return hooked(buf, buflen, pc, insn, len, M68K_MODEL_68030);
+}
+
+size_t m68040_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn, unsigned len)
+{
+    return hooked(buf, buflen, pc, insn, len, M68K_MODEL_68040);
 }
 #endif
