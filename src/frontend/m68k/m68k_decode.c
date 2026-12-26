@@ -706,6 +706,52 @@ uint32_t m68k_access_time(const m68k_insn_t *d, bool write, uint32_t nth)
     return write ? write_time(d, nth) : read_time(d, nth);
 }
 
+uint32_t m68k_words_held(const m68k_insn_t *d, bool low)
+{
+    switch ((m68k_op_t)d->op) {
+    case M68K_OP_MOVE:
+        if (M68K_EA_MODE(d->dst) == 4u) {
+            return 3u;
+        }
+        /* the address's second word is fetched after the store, and all
+         * there is behind it */
+        return (d->dst == M68K_EA_ABS_L && in_memory(d->src)) ? 0u : 1u;
+    case M68K_OP_PEA:
+        return (d->src == M68K_EA_ABS_W || d->src == M68K_EA_ABS_L) ? 1u : 3u;
+    case M68K_OP_ADDX:
+    case M68K_OP_SUBX:
+        return (d->size == 4u && low) ? 1u : 3u;
+    case M68K_OP_MOVEM_TO_MEM:
+    case M68K_OP_MOVEP_TO_MEM:
+    case M68K_OP_LINK:
+    case M68K_OP_TAS:
+        return 1u;
+    case M68K_OP_BSR:
+    case M68K_OP_JSR:
+        return 0u;
+    default: /* what was read, worked on: the last thing done */
+        return 3u;
+    }
+}
+
+bool m68k_fetches_anew(const m68k_insn_t *d)
+{
+    switch ((m68k_op_t)d->op) {
+    case M68K_OP_BRA:
+    case M68K_OP_BSR:
+    case M68K_OP_JMP:
+    case M68K_OP_JSR:
+    case M68K_OP_RTS:
+    case M68K_OP_RTR:
+    case M68K_OP_RTE:
+    case M68K_OP_MOVE_TO_CCR:
+    case M68K_OP_MOVE_TO_SR:
+        return true;
+    default:
+        return false;
+    }
+}
+
 void m68k_decode(uint16_t raw, m68k_insn_t *d)
 {
     const uint32_t w = raw;

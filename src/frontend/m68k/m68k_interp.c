@@ -173,6 +173,41 @@ static EMU_COLD_NOINLINE bool wr_refused(ex_t *x, uint32_t addr, uint32_t size,
     return raise0(x, addr, size, how, access, past, spent, raw);
 }
 
+/*
+ * A store to the four bytes after its instruction. The 68000 has fetched some
+ * of them: it runs what was there, once, and the store is seen by whoever
+ * reads or fetches them again. Programs that ask whether they are run by a
+ * 68000 at its own pace do this: Xenon 2 finds where to load itself so.
+ */
+#define NEAR_BYTES 15u /* one of ten, and four after it */
+static EMU_COLD_NOINLINE void hold(ex_t *x, uint32_t addr, uint32_t size)
+{
+    m68k_cpu_t *const c = x->c;
+    const uint32_t next = next_pc(x) & M68K_ADDR_MASK;
+
+    addr &= M68K_ADDR_MASK;
+    for (uint32_t i = 0u; i < 2u; i++) {
+        const uint32_t at = next + 2u * i;
+        uint16_t w;
+
+        if (addr >= at + 2u || addr + size <= at ||
+            ((m68k_words_held(x->d, size == 4u && at >= addr + 2u) >> i) & 1u) == 0u) {
+            continue;
+        }
+        if (c->attn.why.held == 0u) {
+            c->held[0].at = 1u;
+            c->held[1].at = 1u;
+            c->attn.why.held = 1u;
+        }
+        /* not if it is one already: this is the second store there */
+        if (c->held[(at >> 1) & 1u].at != at &&
+            emu_bus_fetch16_be(c->bus, at, &w) == EMU_FAULT_NONE) {
+            c->held[(at >> 1) & 1u].at = at;
+            c->held[(at >> 1) & 1u].w = w;
+        }
+    }
+}
+
 static EMU_ALWAYS_INLINE bool rd_in(ex_t *x, uint32_t addr, uint32_t size,
                                     uint32_t space, uint32_t ea, uint32_t how,
                                     uint32_t *v)
@@ -193,6 +228,10 @@ static EMU_ALWAYS_INLINE bool wr(ex_t *x, uint32_t addr, uint32_t size, uint32_t
 {
     if (EMU_UNLIKELY(size != 1u && (addr & 1u) != 0u)) {
         return wr_refused(x, addr, size, v, ea, how);
+    }
+    /* Near its instruction, whose length would be one more thing to read */
+    if (EMU_UNLIKELY(((addr + 1u - x->pc) & M68K_ADDR_MASK) < NEAR_BYTES)) {
+        hold(x, addr, size);
     }
     if (EMU_LIKELY(emu_bus_write_be_hit(x->c->bus, addr & M68K_ADDR_MASK, size, v)) ||
         ((size == 4u && (how & A_DOWN) != 0u)
@@ -1361,6 +1400,105 @@ static uint64_t hook_insn(const m68k_insn_t *d, const uint16_t *w)
 }
 #endif
 
+/*
+ * The words at `pc` that are not memory's any more, of the `n` in `w`; what
+ * they are is over once they have run. True if the next instruction still has
+ * one: this one is a word long, and does not make the processor fetch again.
+ */
+static bool from_held(m68k_cpu_t *c, uint32_t pc, uint16_t *w, uint32_t n)
+{
+    bool found = false;
+
+    pc &= M68K_ADDR_MASK;
+    for (uint32_t i = 0u; i < 2u; i++) {
+        if (c->held[((pc >> 1) + i) & 1u].at != pc + 2u * i) {
+            continue;
+        }
+        if (i < n) {
+            w[i] = c->held[((pc >> 1) + i) & 1u].w;
+        }
+        found = found || i == n;
+    }
+    return found;
+}
+
+/* One instruction, by the words there are; `held`: or by the ones there were
+ * (m68k_cpu_t's). */
+static EMU_ALWAYS_INLINE void one(m68k_cpu_t *c, bool traced, bool held)
+{
+    const m68k_insn_t *d;
+    const uint32_t pc = c->pc;
+    uint16_t w[5];
+    bool still = false;
+
+    if (EMU_UNLIKELY(emu_bus_fetch16_be(c->bus, pc & M68K_ADDR_MASK, &w[0]) !=
+                     EMU_FAULT_NONE)) {
+        fetch_fault(c, pc, 0u);
+        return;
+    }
+    if (held) {
+        (void)from_held(c, pc, w, 1u);
+    }
+    d = decoded(w[0]);
+    if (d->words > 1u) {
+        uint32_t i = 1u;
+
+        do {
+            if (EMU_UNLIKELY(emu_bus_fetch16_be(c->bus, (pc + 2u * i) & M68K_ADDR_MASK,
+                                                &w[i]) != EMU_FAULT_NONE)) {
+                break;
+            }
+            i++;
+        } while (i < d->words);
+        if (EMU_UNLIKELY(i != d->words)) {
+            fetch_fault(c, pc + 2u * i, w[0]);
+            return;
+        }
+    }
+    if (held) {
+        still = from_held(c, pc, w, d->words) && !m68k_fetches_anew(d);
+        c->attn.why.held = still ? 1u : 0u;
+    }
+
+#if EMU_ENABLE_TRACE
+    if (c->trace != NULL) {
+        c->trace((emu_cpu_t *)c, pc, hook_insn(d, w), 2u * d->words, c->trace_user);
+    }
+#endif
+#if EMU_PAIR_STATS
+    emu_pair_note(&m68k_pair_ops, pc, hook_insn(d, w), 2u * d->words);
+#endif
+
+    if (EMU_LIKELY(m68k_exec(c, d, w, pc))) {
+        c->retired++;
+        m68k_spend(c, d->cycles);
+        if (held && still && c->pc != pc + 2u) { /* a Bcc: it has gone */
+            c->attn.why.held = 0u;
+        }
+        if (EMU_UNLIKELY(traced)) {
+            /* STOP too: the trace is what ends the wait (PRM, STOP) */
+            if (c->state == EMU_STATE_WFI) {
+                c->state = EMU_STATE_RUNNING;
+                c->attn.why.state = 0u;
+            }
+            if (c->state == EMU_STATE_RUNNING) {
+                m68k_exception(c, M68K_VEC_TRACE, c->pc);
+            }
+        }
+    } else if (EMU_UNLIKELY(traced) && c->exc_group == 2u) {
+        /* a trap the instruction itself makes: first that, then this,
+         * so the trace's frame names the trap's handler */
+        m68k_exception(c, M68K_VEC_TRACE, c->pc);
+    }
+}
+
+/* The next instruction where there is something to it: out of the loop, whose
+ * own has nothing to ask. */
+static EMU_NOINLINE void one_more_to_it(m68k_cpu_t *c, bool traced)
+{
+    one(c, traced, c->attn.why.held != 0u);
+}
+
 static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budget,
                                                    uint32_t *retired, bool timed)
 {
@@ -1368,11 +1506,6 @@ static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budge
     uint32_t done = 0u;
 
     while (done < budget && (!timed || c->cycles < c->deadline)) {
-        const m68k_insn_t *d;
-        uint16_t w[5];
-        uint32_t pc;
-        bool traced = false;
-
         if (EMU_UNLIKELY(c->attn.any != 0u)) {
             const m68k_look_t l = m68k_look(c);
 
@@ -1380,65 +1513,11 @@ static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budge
                 reason = (c->state == EMU_STATE_WFI) ? EMU_RUN_WFI : EMU_RUN_HALTED;
                 break;
             }
-            if (l == M68K_LOOK_TOOK) {
-                done++;
-                continue;
+            if (l != M68K_LOOK_TOOK) {
+                one_more_to_it(c, l == M68K_LOOK_TRACE);
             }
-            traced = l == M68K_LOOK_TRACE;
-        }
-
-        pc = c->pc;
-        if (EMU_UNLIKELY(emu_bus_fetch16_be(c->bus, pc & M68K_ADDR_MASK, &w[0]) !=
-                         EMU_FAULT_NONE)) {
-            fetch_fault(c, pc, 0u);
-            done++;
-            continue;
-        }
-        d = decoded(w[0]);
-        if (d->words > 1u) {
-            uint32_t i = 1u;
-
-            do {
-                if (EMU_UNLIKELY(emu_bus_fetch16_be(c->bus,
-                                                    (pc + 2u * i) & M68K_ADDR_MASK,
-                                                    &w[i]) != EMU_FAULT_NONE)) {
-                    break;
-                }
-                i++;
-            } while (i < d->words);
-            if (EMU_UNLIKELY(i != d->words)) {
-                fetch_fault(c, pc + 2u * i, w[0]);
-                done++;
-                continue;
-            }
-        }
-
-#if EMU_ENABLE_TRACE
-        if (c->trace != NULL) {
-            c->trace((emu_cpu_t *)c, pc, hook_insn(d, w), 2u * d->words, c->trace_user);
-        }
-#endif
-#if EMU_PAIR_STATS
-        emu_pair_note(&m68k_pair_ops, pc, hook_insn(d, w), 2u * d->words);
-#endif
-
-        if (EMU_LIKELY(m68k_exec(c, d, w, pc))) {
-            c->retired++;
-            m68k_spend(c, d->cycles);
-            if (EMU_UNLIKELY(traced)) {
-                /* STOP too: the trace is what ends the wait (PRM, STOP) */
-                if (c->state == EMU_STATE_WFI) {
-                    c->state = EMU_STATE_RUNNING;
-                    c->attn.why.state = 0u;
-                }
-                if (c->state == EMU_STATE_RUNNING) {
-                    m68k_exception(c, M68K_VEC_TRACE, c->pc);
-                }
-            }
-        } else if (EMU_UNLIKELY(traced) && c->exc_group == 2u) {
-            /* a trap the instruction itself makes: first that, then this,
-             * so the trace's frame names the trap's handler */
-            m68k_exception(c, M68K_VEC_TRACE, c->pc);
+        } else {
+            one(c, false, false);
         }
         done++;
     }

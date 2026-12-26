@@ -183,6 +183,18 @@ static void test_map(void)
             CHECK_EQ(rb(at + 1u), want & 0xFFu);
         }
         CHECK_EQ(rw(ROM_SIZE), 0xFFFFu); /* and no chip memory */
+        /* what is written to it is lost, and nobody minds */
+        for (uint32_t n = 0u; n < 3u; n++) {
+            static const uint32_t k_at[] = {0u, ROM_AT, 0xF80000u};
+            const uint32_t at = k_at[n] + 0x1230u;
+            const uint32_t is = rw(at);
+
+            ww(at, ~is);
+            wb(at + 1u, ~is);
+            CHECK_EQ(rw(at), is);
+            CHECK_EQ(emu_bus_write_slow(&g_bus, at, 4u, 0u), EMU_FAULT_NONE);
+            CHECK_EQ(rw(at), is);
+        }
         low_memory();
         for (uint32_t n = 0u; n < 4000u; n++) {
             const uint32_t at = below(0x100000u) * 2u; /* and what there is again */
@@ -920,7 +932,7 @@ static void test_keyboard(void)
         {60, 0x51},  {61, 0x52},  {62, 0x53},  {63, 0x54},  {64, 0x55},  {65, 0x56},
         {66, 0x57},  {67, 0x58},  {68, 0x59},  {69, 0x5A},  {70, 0x5B},  {98, 0x5C},
         {55, 0x5D},  {78, 0x5E},  {87, 0x5F},  {102, 0x5F}, {42, 0x60},  {54, 0x61},
-        {29, 0x63},  {97, 0x63},  {56, 0x64},  {100, 0x65}, {125, 0x66}, {126, 0x67},
+        {29, 0x63},  {97, 0x63},  {56, 0x64},  {100, 0x65}, {125, 0x66}, {88, 0x66}, {126, 0x67},
         {127, 0x67}};
     uint8_t v = 0u;
     uint64_t from;

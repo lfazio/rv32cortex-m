@@ -270,12 +270,65 @@ static void test_bus_no_wrap(void)
     CHECK(emu_bus_dump(&bus, 0xFFFFFFC0u, got, sizeof(got)));
 }
 
+/* A ROM that hears what is written to it, and is what it was. */
+static uint32_t g_heard[3];
+
+static emu_fault_t hears(void *ctx, uint32_t off, uint32_t size, uint32_t v)
+{
+    CHECK(ctx == g_heard);
+    g_heard[0] = off;
+    g_heard[1] = size;
+    g_heard[2] = v;
+    return (off == 0x40u) ? EMU_FAULT_STORE : EMU_FAULT_NONE;
+}
+
+static void test_bus_heard_rom(void)
+{
+    static const emu_dev_ops_t k_hears = {.write = hears};
+    static uint8_t rom[256];
+    emu_region_t r = {.base = 0x1000u,
+                      .size = sizeof(rom),
+                      .host = rom,
+                      .ops = &k_hears,
+                      .ctx = g_heard,
+                      .name = "rom",
+                      .kind = EMU_MEM_ROM,
+                      .perm = EMU_PERM_RWX,
+                      .widths = EMU_WANY};
+    emu_bus_t bus;
+    uint32_t v;
+
+    emu_bus_init(&bus);
+    CHECK(emu_bus_add(&bus, &r));
+    for (uint32_t i = 0u; i < sizeof(rom); i++) {
+        rom[i] = (uint8_t)(i ^ 0x5Au);
+    }
+    for (uint32_t size = 1u; size <= 4u; size *= 2u) {
+        CHECK_EQ(emu_bus_read(&bus, 0x1010u, size, &v), EMU_FAULT_NONE);
+        CHECK_EQ(emu_bus_write(&bus, 0x1010u + size, size, 0x11u * size), EMU_FAULT_NONE);
+        CHECK_EQ(g_heard[0], 0x10u + size);
+        CHECK_EQ(g_heard[1], size);
+        CHECK_EQ(g_heard[2], 0x11u * size);
+        CHECK_EQ(emu_bus_write(&bus, 0x1040u, size, 0u), EMU_FAULT_STORE);
+    }
+    for (uint32_t i = 0u; i < sizeof(rom); i++) {
+        CHECK_EQ(rom[i], (uint8_t)(i ^ 0x5Au));
+    }
+    r.base = 0x2000u;
+    r.perm = EMU_PERM_RX; /* and none who may not */
+    CHECK(emu_bus_add(&bus, &r));
+    CHECK_EQ(emu_bus_write(&bus, 0x2010u, 4u, 0u), EMU_FAULT_STORE);
+    CHECK_EQ(emu_bus_read(&bus, 0x2010u, 1u, &v), EMU_FAULT_NONE);
+    CHECK_EQ(v, 0x4Au);
+}
+
 void test_bus(void)
 {
     emu_bus_t bus;
     uint32_t v;
 
     test_bus_no_wrap();
+    test_bus_heard_rom();
     emu_bus_init(&bus);
 
     CHECK(emu_bus_add_ram(&bus, "ram", 0x80000000u, ram_buf, sizeof(ram_buf)));

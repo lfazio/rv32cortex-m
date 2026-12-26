@@ -864,6 +864,31 @@ static void test_shares(void)
 }
 #endif
 
+/* A program that writes to the ROM goes on, and reads what was there. */
+static void test_rom_written(void)
+{
+    uint32_t n, is;
+
+    program("", MB);
+    is = rw(0xFC1230u);
+    put16(&a->chip[0x2000], 0xCB79u); /* and.w d5,$FC1230 */
+    put32(&a->chip[0x2002], 0xFC1230u);
+    put16(&a->chip[0x2006], 0x3039u); /* move.w $FC1230,d0 */
+    put32(&a->chip[0x2008], 0xFC1230u);
+    put16(&a->chip[0x200C], 0x5281u);
+    put16(&a->chip[0x200E], 0x60F0u);
+    c->pc = 0x2000u;
+    c->r[1] = 0u;
+    c->r[5] = 0u;
+    for (uint32_t did = 0u; did < 4000u; did += n) {
+        (void)run(4000u - did, &n);
+        CHECK(c->pc >= 0x2000u && c->pc <= 0x200Eu);
+    }
+    CHECK(c->r[1] >= 999u);
+    CHECK_EQ(c->r[0] & 0xFFFFu, is);
+    CHECK_EQ(rw(0xFC1230u), is);
+}
+
 /* A step is one instruction, whoever runs the others. */
 static void test_step(void)
 {
@@ -1028,6 +1053,7 @@ void test_amigarun(void)
         test_sound();
         test_rewritten();
         test_step();
+        test_rom_written();
     }
     g_jit = false;
     test_strides();

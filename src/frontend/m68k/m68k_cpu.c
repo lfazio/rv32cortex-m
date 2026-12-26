@@ -364,6 +364,7 @@ static void vector_to(m68k_cpu_t *c, uint32_t vector)
     const uint32_t at = 4u * vector;
     uint32_t pc;
 
+    c->attn.why.held = 0u;
     if (!exc_access(c, false, at, 4u, &pc, at)) {
         return;
     }

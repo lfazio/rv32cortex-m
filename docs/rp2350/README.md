@@ -124,7 +124,17 @@ it was if one differs.
 **Neither the interpreter nor the JIT's framework is worth moving to SRAM**
 (measured, `-DEMU_INTERP_TEXT_SECTION=.hot` and
 `-DEMU_HOT_TEXT_SECTION=.hot`): the interpreter is 2% slower there, and the
-framework 0.4% faster for 7 KB of guest RAM.
+framework 0.4% faster for 7 KB of guest RAM. **That 0.4% is of one link.** Two
+days later it was 3.8%, for ARMv7-M: what follows.
+
+**The JIT's figure moves 3.5% with what is next to what in the flash.**
+ARMv7-M's CoreMark went from 12.04 to 12.47 in one commit out of the sixteen
+measured (3f9efd2), which changed nothing that CoreMark runs: what a return
+that stops has loaded, and parts of system registers. Moving everything along
+by 256 to 2,048 bytes (`EMU_LAYOUT_PAD`) changes the earlier one's by 0.01 at
+most, so it is not where the code is but which of its functions share a set of
+the 16 KB cache. With the framework in SRAM they are 11.89 and 12.00. A figure from here is good to 4% unless it was taken that
+way; the interpreter's and the counters are not touched by it.
 
 ## Measured
 
@@ -134,7 +144,7 @@ valid by CoreMark's own rules unless said, and timed from the host too.
 | CoreMark | JIT, 128 KB | code, translations | interpreted |
 |---|---|---|---|
 | RV32 | **11.45** (x600, 11.5 s) | 64,956 bytes, 263 | 123.4 |
-| ARMv7-M | **12.04** (x400, 8.9 s) | 95,828, 539 | 176.2 |
+| ARMv7-M | **12.04** (x400, 8.9 s); 12.47 since 3f9efd2, [by its layout](#the-flash-is-what-matters) | 95,828, 539 | 176.2 |
 | ARMv8-M, this part's own core | **12.76** (x300, 7.1 s) | 94,128, 516 | 189.4 |
 | ARMv8-M with TrustZone | **13.74** (x300, 7.7 s) | 97,920, 516 | 207.1 |
 | PowerPC | **13.71** (x40, 1.1 s) | 75,416, 341 | 154.2 |

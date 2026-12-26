@@ -378,7 +378,12 @@ Each has cost more than one session, and every one recurred.
 - **A compiled guest finds what hand-assembled tests by the same author
   cannot**: one 90-line C guest found three G4MH defects in a row, and an
   expectation written from the shape of a number disagreed with a correct
-  divide.
+  divide. So does a real program: *Xenon 2* wrote to the ROM and over the words
+  a 68000 has fetched, and a test had counted our wrong answer as the right one.
+- **A column left out of a comparison is an answer nobody has read**: the two
+  words in each SingleStepTests' case's queue had said it for two days (`held`,
+  `m68k_sst.c`). And a program that ignores its input: read what it compares
+  before suspecting the device -- the pointer was two lines too high.
 - **A timing-dependent multicore test tests the scheduler.** Pass at
   quanta 1, 4 and 64; `tests/guest/same-at-any-quantum.py` requires the
   same output and retired count across slicings.
@@ -559,7 +564,9 @@ Each has cost more than one session, and every one recurred.
   made. A pad moves everything together and cannot see an *order*: the
   SPE put `ppc_run` in front of `ppc_load` in ITCM, the same code 1.4-1.9%
   slower at every `EMU_LAYOUT_PAD_ITCM`, until the helpers were placed
-  first by name (`.itcm.0helper`). On the host, callgrind is exact; under ~10%,
+  first by name (`.itcm.0helper`). On the RP2350 it is which functions share a
+  cache's set: 3.5% from a commit that changed nothing CoreMark runs, and no pad
+  moves it. On the host, callgrind is exact; under ~10%,
   best-of-five wall clock is not a measurement.
 - **Callgrind cannot see what an M7 charges for a loop's shape.** An
   interpreter change is measured on the board (PowerPC's `stretch()`:

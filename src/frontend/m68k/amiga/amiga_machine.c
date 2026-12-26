@@ -488,6 +488,35 @@ static void blitted(void *ctx, uint32_t addr)
 /* The map                                                             */
 /* ------------------------------------------------------------------ */
 
+/* A ROM is chosen by its address, and what is written to it is lost: nothing
+ * that a 68000 would call an error (Xenon 2 does, with an AND). */
+static emu_fault_t rom_write(void *ctx, uint32_t off, uint32_t size, uint32_t v)
+{
+    (void)ctx;
+    (void)off;
+    (void)size;
+    (void)v;
+    return EMU_FAULT_NONE;
+}
+
+static const emu_dev_ops_t k_rom = {.write = rom_write};
+
+static bool add_rom(amiga_t *a, const char *name, uint32_t base, uint32_t size)
+{
+    const emu_region_t r = {
+        .base = base,
+        .size = size,
+        .host = (void *)(uintptr_t)a->rom,
+        .ops = &k_rom,
+        .name = name,
+        .kind = EMU_MEM_ROM,
+        .perm = EMU_PERM_RWX,
+        .widths = EMU_WANY,
+    };
+
+    return emu_bus_add(a->bus, &r);
+}
+
 static bool remember(amiga_t *a, uint32_t base, bool ok)
 {
     a->mapped[a->nmapped++] = base;
@@ -552,8 +581,7 @@ static bool map(amiga_t *a)
                             (memory[i].host != NULL)
                                 ? emu_bus_add_ram(a->bus, memory[i].name, base,
                                                   memory[i].host, memory[i].size)
-                                : emu_bus_add_rom(a->bus, memory[i].name, base, a->rom,
-                                                  memory[i].size));
+                                : add_rom(a, memory[i].name, base, memory[i].size));
         at = base + memory[i].size;
     }
     return ok && ((!wide && at >= SPACE) || add_hole(a, at, wide ? 0u : SPACE));

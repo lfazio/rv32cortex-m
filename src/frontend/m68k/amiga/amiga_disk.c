@@ -577,7 +577,6 @@ void amiga_disk_reset(amiga_t *a)
 /* As it is switched on: what is in the drives is what the platform said. */
 void amiga_disk_start(amiga_t *a)
 {
-    memset(&a->disk, 0, sizeof(a->disk));
     a->disk.at = a->agnus.at;
     for (uint32_t i = 0u; i < AMIGA_DRIVES; i++) {
         amiga_drive_t *const d = &a->disk.drive[i];

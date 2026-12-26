@@ -10,7 +10,8 @@
  * Four region kinds:
  *
  *   EMU_MEM_RAM       backed by a host buffer, read/write
- *   EMU_MEM_ROM       backed by a host buffer, writes fault
+ *   EMU_MEM_ROM       backed by a host buffer, writes fault, unless a
+ *                     device's `write` was given to hear of them
  *   EMU_MEM_MMIO      handled by a device callback (virtual devices)
  *   EMU_MEM_PASSTHRU  translated onto real ARM addresses and accessed
  *                     directly, subject to the region's perm/width mask
@@ -190,8 +191,10 @@ typedef struct emu_region {
     uint32_t size; /* bytes; 0 disables the entry               */
     void *host; /* RAM/ROM: backing buffer                   */
     uintptr_t host_base; /* PASSTHRU: host address of guest `base`    */
-    const emu_dev_ops_t *ops; /* MMIO only                             */
-    void *ctx; /* MMIO only                             */
+    const emu_dev_ops_t *ops; /* MMIO; and a ROM's, whose `write` hears of the
+                               * writes to it, if it has EMU_PERM_W: some
+                               * machines refuse one and some do not mind */
+    void *ctx; /* the same                              */
     const char *name;
     uint8_t kind; /* emu_region_kind_t                          */
     uint8_t perm; /* EMU_PERM_*                                 */

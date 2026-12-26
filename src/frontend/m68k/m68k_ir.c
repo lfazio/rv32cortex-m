@@ -142,7 +142,8 @@ static void settle(m68k_cpu_t *c)
     c->jit_state = (c->timed && c->cycles >= c->deadline)
                        ? (uint8_t)EMU_STATE_WFI
                        : (uint8_t)EMU_STATE_RUNNING;
-    c->jit_blocked = c->attn.why.trace != 0u || c->state != EMU_STATE_RUNNING;
+    c->jit_blocked = c->attn.why.trace != 0u || c->attn.why.held != 0u ||
+                     c->state != EMU_STATE_RUNNING;
 #if EMU_ENABLE_TRACE
     c->jit_blocked = c->jit_blocked || c->trace != NULL;
 #endif
@@ -506,6 +507,7 @@ typedef struct {
     /* 0, or MEM_OTHERS: the interpreter makes more accesses than these, or
      * in another order, which only a device can tell. */
     uint8_t others;
+    bool stores; /* to memory, whatever it is */
 
     go_t go;
     uint32_t to;
@@ -890,6 +892,7 @@ static void store_at(T *t, const M *m, uint32_t size, uint32_t more,
 {
     const uint8_t aux = (uint8_t)(EMU_IR_MEM_AUX(size, 0u) | t->others);
 
+    t->stores = true;
     if (m->known) {
         (void)emu_ir_emit(t->b, EMU_IR_STORE, aux, K(t->b, m->k + more), raw,
                           0u, 0u);
@@ -1531,6 +1534,7 @@ static void movem_span(T *t, bool to_mem, uint32_t list)
         at = m_addr(b, &m);
     }
     /* to registers, one word more than they take: it has to be there */
+    t->stores = t->stores || to_mem;
     s = emu_ir_emit(b, EMU_IR_SPAN, 0u, at, NOT,
                     EMU_IR_SPAN_IMM(bytes + (to_mem ? 0u : 2u), 2u, to_mem), 0u);
     for (uint32_t i = 0u; i < M68K_NREGS; i++) {
@@ -2130,6 +2134,34 @@ static bool fetch(m68k_cpu_t *c, uint32_t pc, uint16_t w[5], I *d, bool *in_ram)
     return true;
 }
 
+/*
+ * What follows an instruction that stores, which the 68000 may have fetched
+ * by then (m68k_words_held): the store has to find its words marked, in this
+ * block or not, to be the interpreter's. False where they cannot be: they are
+ * written over all the time, which is what is not marked, or in another page,
+ * that is cleared of its marks with this block left as it is.
+ */
+static bool mark_next(m68k_cpu_t *c, uint32_t next)
+{
+    uint16_t w[5];
+    uint32_t n;
+    bool ram = false;
+    I d;
+
+    if (next > M68K_ADDR_MASK || !fetch(c, next, w, &d, &ram) || !ram) {
+        return true; /* a store changes nothing there */
+    }
+    /* a word behind a routine's end is as good as any a variable */
+    n = (d.words == 1u && m68k_fetches_anew(&d)) ? 1u : 2u;
+    if (((next + 2u * n - 1u) & ~M68K_DTLB_PAGE_MASK) !=
+            ((next - 1u) & ~M68K_DTLB_PAGE_MASK) ||
+        m68k_code_restless(next, n) != 0u) {
+        return false;
+    }
+    m68k_code_mark(c, next, next + 2u * n);
+    return true;
+}
+
 uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
 {
     m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
@@ -2199,7 +2231,9 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
         mark_temp = b->next_temp;
 
         t.restless = in_ram ? m68k_code_restless(cur, d.words) : 0u;
-        native = (t.restless & 1u) == 0u && lower_native(&t) && !t.fixed;
+        native = (t.restless & 1u) == 0u && lower_native(&t) && !t.fixed &&
+                 (!in_ram || !t.stores || m68k_words_held(&d, false) == 0u ||
+                  mark_next(c, cur + 2u * d.words));
         if (native) {
             g_stats.native++;
             if (in_ram) {

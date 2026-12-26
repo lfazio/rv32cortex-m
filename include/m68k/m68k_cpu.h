@@ -92,7 +92,7 @@ typedef struct m68k_cpu {
             uint8_t state; /* not running: stopped or halted       */
             uint8_t irq;   /* a line or the mask moved: look again */
             uint8_t trace; /* SR's T bit                           */
-            uint8_t pad;
+            uint8_t held;  /* the next words are not memory's now  */
         } why;
     } volatile attn;
 
@@ -171,6 +171,17 @@ typedef struct m68k_cpu {
      */
     volatile uint8_t line[8];
     volatile uint8_t nmi;
+    /*
+     * The words of what comes next that the 68000 had fetched before this
+     * instruction stored over them, which are what it runs (UM 1.3 calls it
+     * the prefetch, and says no more). Only while `attn.why.held`; an
+     * address that is odd is none's. A word is in the entry of its address's
+     * bit 1: the two there can be are side by side.
+     */
+    struct {
+        uint32_t at;
+        uint16_t w;
+    } held[2];
     /*
      * The interrupt acknowledge cycle: the vector number a device answers
      * with. NULL is a board that ties VPA, where every level takes its

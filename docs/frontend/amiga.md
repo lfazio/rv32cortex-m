@@ -74,6 +74,44 @@ A Kickstart is started without Workbench by a disk of one's own:
 `tests/guest/amiga/amigados.py` makes a floppy or a hard disk with the files it
 is given, and 2.04 and later have a shell and ECHO in the ROM.
 
+## Games
+
+With `model=500` and the Kickstart 1.3 that was in one, from their disks, each
+as far as it says (2026-12-26). The sound of three was recorded and measured,
+and nobody has listened to it: it begins with the title, and no more than one
+sample in 15,000 is cut at full scale.
+
+| | |
+|---|---|
+| *Xenon 2: Megablast* (Image Works, 1989), two disks | past its protection, the change of disk, the first level played |
+| *Rick Dangerous* (Firebird, 1989), one | played: the boulder |
+| *Rick Dangerous 2* (MicroStyle, 1990), one | played |
+| *Populous II* (Bullfrog, 1991), one | the Workbench it starts from, its menu, a conquest chosen, then the question out of the printed manual, which was not answered |
+| *PowerMonger* (Electronic Arts, 1990), one | its introduction, a name given, a new conquest: the map |
+
+```sh
+K="roms/Amiga/Kickstart/Kickstart v1.3 rev 34.5 (1987)(Commodore)(A500-A1000-A2000-CDTV).rom"
+build/play/emu-host --frontend amiga --jit --floppy-ro \
+  --floppy "roms/Amiga/Xenon 2" --machine model=500,joystick "$K"
+```
+
+- **Xenon 2, Rick Dangerous, Rick Dangerous 2** want `joystick`: the arrows,
+  and right Ctrl or right Alt to fire. Fire goes past every title.
+- *Xenon 2*: Page Down when it says INSERT GAME DISK and not before, then fire.
+- *Rick Dangerous 2*: the introduction that whoever copied it put in front ends
+  with a click.
+- **Populous II, PowerMonger** want the mouse and no `joystick`. A click ends
+  the credits. *Populous II* then leaves a Workbench: open the disk, then
+  `Populous.II`. *PowerMonger* wants a name and Return first.
+
+What they found that no test here had asked:
+
+- **A program writes to the ROM**, with an AND in *Xenon 2*, and nothing
+  happens: no bus error, as it was here. The machines with a Fat Gary, the
+  3000 and 4000, are taken to do the same; no document says.
+- **The 68000 runs what it had fetched**, not what a program has just written
+  there ([the 68000](m68k.md#a-store-over-what-comes-next)).
+
 ## What it has
 
 - **Agnus**, a slot at a time: refresh, disk, sound, sprites, planes, Copper,
@@ -108,6 +146,8 @@ is given, and 2.04 and later have a shell and ECHO in the ROM.
 - **The 68040** of most 4000s, for which there is an item in
   [TODO.md](../TODO.md#m68k). The 4000 here is the 4000/030; its 68EC030 had no
   MMU and this one has.
+- A blitter or a disk that writes over the two words the 68000 has fetched
+  already: it runs the new ones here.
 - The caches of the 68020 and 68030, and with them the time they save.
 - Cards: a PCMCIA one, or a Zorro board other than the memory. The slots read
   as empty.

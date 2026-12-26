@@ -508,8 +508,9 @@ emu_fault_t emu_bus_write_slow(emu_bus_t *bus, uint32_t addr, uint32_t size,
     case EMU_MEM_MMIO:
         return r->ops->write(r->ctx, off, size, val);
 
-    default: /* EMU_MEM_ROM: perm check above should have caught this */
-        return EMU_FAULT_STORE;
+    default: /* EMU_MEM_ROM: refused above, unless somebody hears of them */
+        return (r->ops != NULL) ? r->ops->write(r->ctx, off, size, val)
+                                : EMU_FAULT_STORE;
     }
 }
 

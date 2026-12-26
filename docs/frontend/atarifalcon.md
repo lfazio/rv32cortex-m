@@ -35,6 +35,34 @@ An image of an IDE disk is in the order the machine's memory has: a disk
 taken out of a Falcon and read by a PC has its bytes in pairs the other way
 about, and is turned first (`dd conv=swab`).
 
+## Programs tried
+
+The ten disks of the "Falcon 1 PD Collection", with TOS 4.04 (2026-12-26). Most
+of what is on them is of the ST's time and asks for 640 by 400 in black and
+white: `--machine monitor=mono`, or on a VGA monitor ST High among the
+desktop's video modes.
+
+| disk | |
+|---|---|
+| 1 | *Abbrevia*, *STZip*: work |
+| 3 | *ArcGSh*: works |
+| 4 | *Buggi-Paint*, *CalAppt*: work |
+| 6 | *Terminer*, *WF-Edit*: work |
+| 7 | *Same*, a game: its title and its choice of a board. **There is no board on the disk**: it looks for `BOARDS\*.BRD` |
+| 8 | ***Shift 3*, a game: played.** `SHIFT_NS.PRG` beside it ends in a bus error: the file lacks 8 of the 28 bytes of a program's header, so it would on a Falcon |
+| 9 | *Paula* 2.2a, a player of modules: its window; there is no module on the disk. *Petra* puts itself in memory |
+| 10 | *Ger2En*: works |
+
+Disks 2 and 5 have archives and icons and nothing to start; what is in an
+archive was not unpacked. *Shift 3*: `SHIFT.III\SHIFT.PRG`, "Ok" to "TOS 404 =>
+No Sound!", a language, "Start now!", then a file of levels out of `LEVEL`,
+twice Return for no name and no password, and once more for its options.
+
+A program starts with the machine if the disk has a `NEWDESK.INF` with a line
+`#Z 01 A:\DIR\PROGRAM.PRG@`. TOS 4.04 looks for it no further than an `#E` line
+that says no video mode, as an ST's does not; `#E 18 01 00 06 00 98` is ST High
+on a VGA monitor.
+
 ## What it has
 
 - **Memory**: RAM from 0 with its first 2 KB for the supervisor, the ROM at

@@ -223,6 +223,18 @@ uint32_t m68k_ea_cycles(uint32_t ea, uint32_t size);
  */
 uint32_t m68k_access_time(const m68k_insn_t *d, bool write, uint32_t nth);
 
+/*
+ * Which of the two words after the instruction it has fetched already when it
+ * stores: bit 0 the first of them, bit 1 the second. A store there does not
+ * change what runs next. `low` is for the low half of a long word, which ADDX
+ * and SUBX store on the other side of a fetch from the high one. What goes
+ * elsewhere holds nothing of what follows it. SingleStepTests' again.
+ */
+uint32_t m68k_words_held(const m68k_insn_t *d, bool low);
+/* An instruction of one word after which the next is fetched, though it was
+ * held: a jump's target, and what follows a change of SR or CCR. */
+bool m68k_fetches_anew(const m68k_insn_t *d);
+
 /* The op's name, for reports. */
 const char *m68k_op_name(uint32_t op);
 

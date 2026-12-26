@@ -7294,3 +7294,26 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   be: the window knew no Windows key. And a directory of disks was one of
   Atari's alone. Both work in every test there is, which hands the machine its
   keys and its disk by another way in.
+- **A real game finds what tests by the machine's author do not.** Five of
+  them, on the 500. *Xenon 2* stopped at once: its protection writes to the
+  ROM, which here was a bus error, and no test had written there. Then it
+  loaded itself over the vectors: the address comes out of an instruction it
+  overwrites just ahead of itself, and a 68000 runs what it had fetched. The
+  test of such stores existed (`test_writes_ahead`), had counted what the
+  emulator did, and called it right: 8 turns where a 68000 makes 6. The answer
+  had been in the building since 2026-12-24: SingleStepTests' cases end with
+  the two words in the queue, and the page said they were "left out of it".
+  **A column left out of a comparison is a question with an answer nobody has
+  read**; aimed at (`held`), it settled every kind of store.
+- **A click that does nothing is a pointer that is not there.** Two games of one
+  maker ignored the button in their menus while the pointer followed the
+  mouse, which looks like a defect of the port. A breakpoint on who reads the
+  button, then the game's own code, showed it read, noted, and dropped: the
+  arrow's tip was two lines above the box. And TOS 4.04 that "would not start
+  a program" had been given a desktop file with a short line. Read what the
+  program compares before touching the device.
+- **A slowdown of a commit that changes nothing executed is the link's**: 3.5%
+  on the RP2350, found by building sixteen commits. A uniform pad did not move
+  it, which had cleared "the layout" too early: what matters behind a cache is
+  which functions share a set, and a pad moves them all together
+  ([rp2350](rp2350/README.md#the-flash-is-what-matters)).

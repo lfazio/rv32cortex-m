@@ -1027,7 +1027,235 @@ static void test_writes_ahead(void)
         g_i.cpu.r[8] = g_j.cpu.r[8] = at + 2u + 2u * ahead;
         g_i.cpu.r[7] = g_j.cpu.r[7] = 3u;
         both("an instruction written ahead", 1000u);
-        CHECK_EQ(g_j.cpu.r[2], 0x01234567u * 5u + 8u);
+        /* the next one has been fetched, and runs as it was the first time */
+        CHECK_EQ(g_j.cpu.r[2], 0x01234567u * 5u + ((ahead == 0u) ? 6u : 8u));
+    }
+}
+
+/*
+ * The two words after a store, some of which the 68000 has fetched before it:
+ * which, for each kind of store, is SingleStepTests' order of the accesses.
+ * They run once as they were, and every time after as they are.
+ *
+ * What is written over is ADDQ.L #k,Dk, k one to five, and what comes of a
+ * store is another of them, or adds a register to itself: a model of so
+ * little says what the registers are to be.
+ */
+typedef enum { H_PUT, H_ADD, H_TAS, H_MOVEP } held_kind_t;
+
+typedef struct {
+    const char *what;
+    uint16_t w[3];
+    uint32_t n;
+    held_kind_t kind;
+    uint32_t bytes; /* that it stores */
+    uint32_t v;
+    bool down; /* its address register is left there, and starts past it */
+    uint32_t has; /* a bit a word: fetched when it stores */
+} held_t;
+
+static void held_store(const held_t *f, uint8_t *p)
+{
+    uint32_t v = f->v;
+
+    switch (f->kind) {
+    case H_TAS:
+        p[0] |= 0x80u;
+        break;
+    case H_MOVEP:
+        p[0] = (uint8_t)(v >> 8);
+        p[2] = (uint8_t)v;
+        break;
+    case H_ADD:
+        for (uint32_t i = f->bytes; i-- > 0u;) {
+            v += p[i];
+            p[i] = (uint8_t)v;
+            v >>= 8;
+        }
+        break;
+    case H_PUT:
+    default:
+        for (uint32_t i = 0u; i < f->bytes; i++) { /* 8: twice the same */
+            p[i] = (uint8_t)(v >> (8u * ((f->bytes - 1u - i) & 3u)));
+        }
+        break;
+    }
+}
+
+static void held_run(uint32_t r[8], uint32_t w)
+{
+    if (w == 0xD281u) { /* addl %d1,%d1 */
+        r[1] *= 2u;
+    } else { /* addql #k,%dn */
+        CHECK_EQ(w & 0xF1F8u, 0x5080u);
+        r[w & 7u] += (w >> 9) & 7u;
+    }
+}
+
+#define LONG_2 0x54825482u /* two of addql #2,%d2 */
+static void test_words_held(void)
+{
+    static const held_t k[] = {
+        {"moveb %d0,%a0@", {0x1080u}, 1u, H_PUT, 1u, 0x82u, false, 1u},
+        {"movew %d0,%a0@", {0x3080u}, 1u, H_PUT, 2u, 0x5482u, false, 1u},
+        {"movel %d0,%a0@", {0x2080u}, 1u, H_PUT, 4u, LONG_2, false, 1u},
+        {"movew %d0,%a0@-", {0x3100u}, 1u, H_PUT, 2u, 0x5482u, true, 3u},
+        {"movel %d0,%a0@-", {0x2100u}, 1u, H_PUT, 4u, LONG_2, true, 3u},
+        {"movew %d0,n.l", {0x33C0u, 0u, 1u}, 3u, H_PUT, 2u, 0x5482u, false, 1u},
+        {"movew %a4@,n.l", {0x33D4u, 0u, 1u}, 3u, H_PUT, 2u, 0x5482u, false, 0u},
+        {"movel %a4@,n.l", {0x23D4u, 0u, 1u}, 3u, H_PUT, 4u, LONG_2, false, 0u},
+        {"movew #n,%a0@", {0x30BCu, 0x5482u}, 2u, H_PUT, 2u, 0x5482u, false, 1u},
+        {"addw %d0,%a0@", {0xD150u}, 1u, H_ADD, 2u, 0x0201u, false, 3u},
+        {"addl %d0,%a0@", {0xD190u}, 1u, H_ADD, 4u, 0x02010201u, false, 3u},
+        {"addqb #1,%a0@", {0x5210u}, 1u, H_ADD, 1u, 1u, false, 3u},
+        {"addxl %a2@-,%a0@-", {0xD18Au}, 1u, H_ADD, 4u, 0x02010201u, true, 3u},
+        {"tas %a0@", {0x4AD0u}, 1u, H_TAS, 1u, 0u, false, 1u},
+        {"moveml %d0/%d6,%a0@", {0x48D0u, 0x0041u}, 2u, H_PUT, 8u, LONG_2, false, 1u},
+        {"movepw %d0,%a0@(0)", {0x0188u, 0u}, 2u, H_MOVEP, 1u, 0x5454u, false, 1u},
+        {"pea %a4@", {0x4854u}, 1u, H_PUT, 4u, LONG_2, true, 3u},
+        {"pea n.l", {0x4879u, 0x5482u, 0x5482u}, 3u, H_PUT, 4u, LONG_2, true, 1u},
+        {"link %a6,#0", {0x4E56u, 0u}, 2u, H_PUT, 4u, LONG_2, true, 1u},
+    };
+
+    for (uint32_t i = 0u; i < 5u * sizeof(k) / sizeof(k[0]); i++) {
+        const held_t *const f = &k[i / 5u];
+        const uint32_t byte = i % 5u; /* the first it stores */
+        const uint32_t at = RAM + 0x1000u;
+        const uint32_t next = at + 8u + 2u * f->n;
+        const bool addx = f->w[0] == 0xD18Au;
+        uint32_t base = next + byte + (f->down ? f->bytes : 0u);
+        uint32_t want[8] = {0u};
+        uint8_t mem[16];
+        uint16_t w[20];
+        uint32_t n = 0u;
+
+        if ((f->bytes != 1u || f->kind == H_MOVEP) && (byte & 1u) != 0u) {
+            continue;
+        }
+        if ((f->kind == H_TAS || f->kind == H_MOVEP) && (byte & 1u) != 0u) {
+            continue; /* it has that bit */
+        }
+        if (f->bytes == 1u && f->kind != H_TAS && f->kind != H_MOVEP &&
+            (byte & 1u) == 0u) {
+            continue; /* another instruction than those */
+        }
+        w[n++] = 0x2E4Du; /* movel %a5,%sp */
+        w[n++] = 0x2049u; /* moveal %a1,%a0 */
+        w[n++] = 0x244Bu; /* moveal %a3,%a2 */
+        w[n++] = 0x2C46u; /* moveal %d6,%a6 */
+        for (uint32_t j = 0u; j < f->n; j++) {
+            w[n++] = f->w[j];
+        }
+        if (f->w[1] == 0u && f->w[2] == 1u) { /* where, itself */
+            w[n - 2u] = (uint16_t)(base >> 16);
+            w[n - 1u] = (uint16_t)base;
+        }
+        for (uint32_t j = 0u; j < 8u; j++) {
+            w[n++] = 0x5281u; /* addql #1,%d1 */
+            put16(&mem[2u * j], 0x5281u);
+        }
+        w[n] = 0x51CFu; /* dbf %d7,at */
+        w[n + 1u] = (uint16_t)(0u - 2u * (n + 1u));
+        w[n + 2u] = STOP;
+        w[n + 3u] = 0x2700u;
+
+        for (uint32_t turn = 0u; turn < 5u; turn++) {
+            uint8_t was[16];
+
+            memcpy(was, mem, sizeof(was));
+            held_store(f, &mem[byte]);
+            for (uint32_t j = 0u; j < 8u; j++) {
+                /* ADDX stores the low half before it fetches */
+                const uint32_t has = (addx && 2u * j >= byte + 2u) ? 1u : f->has;
+                const uint8_t *const p =
+                    ((has >> j) & 1u) != 0u ? &was[2u * j] : &mem[2u * j];
+
+                held_run(want, ((uint32_t)p[0] << 8) | p[1]);
+            }
+        }
+
+        machines();
+        start(at);
+        ram_code(at, w, n + 4u);
+        put16(&g_i.ram[0x3000u], 0x5482u);
+        put16(&g_j.ram[0x3000u], 0x5482u);
+        put16(&g_i.ram[0x3002u], 0x5482u);
+        put16(&g_j.ram[0x3002u], 0x5482u);
+        for (uint32_t s = 0u; s < 2u; s++) {
+            m68k_cpu_t *const c = (s == 0u) ? &g_i.cpu : &g_j.cpu;
+
+            memset(c->r, 0, 6u * sizeof(c->r[0]));
+            c->r[0] = f->v;
+            c->r[6] = f->v;
+            c->r[7] = 4u;
+            c->r[9] = base;
+            c->r[11] = RAM + 0x3004u;
+            c->r[12] = (f->w[0] == 0x4854u) ? f->v : RAM + 0x3000u;
+            c->r[13] = f->down ? base : SSP;
+            c->r[14] = f->v;
+            if (addx) { /* what it adds */
+                uint8_t *const p = (s == 0u) ? g_i.ram : g_j.ram;
+
+                put16(&p[0x3000u], f->v >> 16);
+                put16(&p[0x3002u], f->v);
+            }
+        }
+        both(f->what, 1000u);
+        for (uint32_t r = 1u; r < 6u; r++) {
+            CHECK_EQ(g_i.cpu.r[r], want[r]);
+        }
+        if (memcmp(&g_i.cpu.r[1], &want[1], 20u) != 0) {
+            printf("    %s, the byte %u after it\n", f->what, (unsigned)byte);
+        }
+    }
+}
+
+/* The second word after a store, when the first is an instruction that has it
+ * fetched again or not, or when an operand of the first is the second. */
+static void test_held_past_one(void)
+{
+    static const struct {
+        const char *what;
+        uint16_t w;
+        bool again; /* the store is seen */
+    } k[] = {
+        {"nop", 0x4E71u, false},
+        {"addql #1,%d1", 0x5281u, false},
+        {"beqs, not taken", 0x6702u, false},
+        {"movew %d3,%a2@", 0x3483u, false},
+        {"jmp %a4@", 0x4ED4u, true},
+        {"movew %d3,%ccr", 0x44C3u, true},
+        {"movew %d5,%sr", 0x46C5u, true},
+        {"rts", 0x4E75u, true},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        const uint32_t at = RAM + 0x1000u;
+        const uint16_t w[] = {
+            0xD150u, /* addw %d0,%a0@ */
+            k[i].w,  0x5281u, /* and what it stores over: addql #1,%d1 */
+            0x5281u, STOP,    0x2700u,
+        };
+
+        machines();
+        start(at);
+        ram_code(at, w, 6u);
+        for (uint32_t s = 0u; s < 2u; s++) {
+            m68k_cpu_t *const c = (s == 0u) ? &g_i.cpu : &g_j.cpu;
+            uint8_t *const p = (s == 0u) ? g_i.ram : g_j.ram;
+
+            memset(c->r, 0, 7u * sizeof(c->r[0]));
+            c->r[0] = 0x0201u;
+            c->r[5] = 0x2700u;
+            c->r[8] = at + 4u;
+            c->r[12] = at + 4u;
+            put16(&p[SSP - 4u - RAM], (at + 4u) >> 16);
+            put16(&p[SSP - 2u - RAM], at + 4u);
+            c->r[M68K_SP] = SSP - 4u;
+        }
+        both(k[i].what, 100u);
+        CHECK_EQ(g_i.cpu.r[2], k[i].again ? 2u : 0u);
+        CHECK_EQ(get(&g_i, at + 4u, 2u), 0x5482u);
     }
 }
 
@@ -1657,6 +1885,8 @@ void test_m68k_jit(void)
     test_memory_past_the_bus();
     test_operand_rewritten();
     test_writes_ahead();
+    test_words_held();
+    test_held_past_one();
     test_step_writes_ahead();
     test_opcode_by_an_operand();
     test_page_before_code();

@@ -24,6 +24,8 @@
  *     time    the clock periods
  *     bus     the accesses, their order, size or data
  *     when    their starts, as m68k_access_time has them
+ *     held    the words after it that a write comes too late for, as
+ *             m68k_words_held has them
  *
  * `x` after a column is the same of the cases that end in an address
  * error, which are counted apart: what a 68000 has done by then, and what
@@ -333,9 +335,9 @@ static bool build(emu_bus_t *bus, uint32_t pc, uint32_t words, bool ram,
 /* A case                                                              */
 /* ------------------------------------------------------------------ */
 
-enum { D_REGS, D_FLAGS, D_MEM, D_TIME, D_BUS, D_WHEN, D_KINDS };
+enum { D_REGS, D_FLAGS, D_MEM, D_TIME, D_BUS, D_WHEN, D_HELD, D_KINDS };
 static const char *const k_kind[D_KINDS] = {"regs", "flags", "mem", "time",
-                                            "bus",  "when"};
+                                            "bus",  "when",  "held"};
 
 typedef struct {
     uint32_t ran;
@@ -401,6 +403,31 @@ static bool same_bus(const case_t *k, uint32_t from, uint32_t to)
         n++;
     }
     return n == g_nlog;
+}
+
+/* That m68k_words_held says which of the two words after the instruction had
+ * been fetched when it makes each write. */
+static bool same_held(const case_t *k, const m68k_insn_t *d, uint32_t pc,
+                      uint32_t to)
+{
+    uint32_t held = (to == pc + 2u) ? 1u : 0u; /* it starts with two */
+    uint32_t writes = 0u;
+
+    if (((k->to.v[S_PC] - 4u) & MEM_MASK) != to) {
+        return true; /* it has gone somewhere else */
+    }
+    for (uint32_t i = 0u; i < k->nbus; i++) {
+        const access_t *const a = &k->bus[i].a;
+
+        if (a->write) { /* a long that is read first goes low half first */
+            if (m68k_words_held(d, writes++ == 0u) != held) {
+                return false;
+            }
+        } else if (k->bus[i].program) {
+            held |= (a->at == to) ? 1u : (a->at == to + 2u) ? 2u : 0u;
+        }
+    }
+    return true;
 }
 
 /* That m68k_access_time says when each of them starts. */
@@ -593,6 +620,9 @@ static void run(const case_t *k, const emu_backend_t *by, bool ram,
     /* An exception's own accesses are nobody's. */
     if (!k->odd && c->retired != retired && !same_times(k, &d, from, to)) {
         kinds |= 1u << D_WHEN;
+    }
+    if (!k->odd && !same_held(k, &d, pc, to)) {
+        kinds |= 1u << D_HELD;
     }
     sum->ran++;
     sum->odd += x;
