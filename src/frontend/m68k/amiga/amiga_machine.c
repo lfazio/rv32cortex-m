@@ -614,7 +614,6 @@ static void instruction_reset(void *ctx)
 static void power_on(amiga_t *a)
 {
     a->agnus.at = a->cpu->cycles / a->cck;
-    a->agnus.frames = 0u;
     a->blit.chip = a->chip;
     a->blit.mask = a->mask;
     a->blit.wrote = blitted;
@@ -623,13 +622,12 @@ static void power_on(amiga_t *a)
     a->audio.pending = audio_pending;
     a->audio.out = audio_out;
     a->audio.ctx = a;
-    a->audio.clock_hz = a->pal ? 3546895u : 3579545u;
+    a->audio.clock_hz = a->pal_made ? 3546895u : 3579545u;
     a->audio.out_hz = (a->io.audio != NULL) ? a->io.audio_hz : 0u;
     amiga_denise_init(&a->denise, a->chips);
     for (uint32_t i = 0u; i < 2u; i++) {
         mos8520_t *const c = &a->cia[i];
 
-        memset(c, 0, sizeof(*c));
         c->clock = cia_clock;
         c->irq = cia_irq;
         c->port = (i == 0u) ? cia_a_port : cia_b_port;
@@ -637,16 +635,9 @@ static void power_on(amiga_t *a)
         c->ctx = a;
         mos8520_init(c);
     }
-    a->levels = 0u;
     amiga_disk_start(a);
     amiga_input_start(a);
     amiga_board_start(a);
-    a->serper = 0u;
-    a->host_known = false;
-    a->reset_asked = false;
-    a->drawn = false; /* the last machine's, whose picture is gone */
-    a->shown = false;
-    a->strange = 0u;
     reset_chips(a);
 }
 
@@ -718,7 +709,7 @@ static const char *amiga_attach(const emu_machine_io_t *io)
     a->board.scsi_here = k_model[which].disk == SCSI;
     a->want_chip = k_model[which].chip * KB;
     a->want_slow = k_model[which].slow * KB;
-    a->pal = !emu_machine_option(io->options, "ntsc", v, sizeof(v));
+    a->pal_made = !emu_machine_option(io->options, "ntsc", v, sizeof(v));
     a->input.stick_keys = emu_machine_option(io->options, "joystick", v, sizeof(v));
     a->drives = 1u;
     if (emu_machine_option(io->options, "drives", v, sizeof(v))) {
@@ -809,10 +800,6 @@ static bool amiga_add_devices(emu_cpu_t *cpu, emu_bus_t *bus, unsigned index)
     (void)index;
     a->cpu = c;
     a->bus = bus;
-    a->chip = NULL;
-    a->rom_size = 0u;
-    a->nmapped = 0u;
-    a->nholes = 0u;
     c->super_size = 0u;
     c->iack = NULL;
     c->reset_out = instruction_reset;
@@ -853,8 +840,18 @@ static void amiga_boot(emu_cpu_t *cpu, const emu_boot_info_t *info)
 {
     m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
     amiga_t *const a = &g_amiga;
-    const emu_region_t *r = emu_bus_find(a->bus, info->ram_base);
+    const emu_machine_io_t io = a->io;
+    const uint64_t host_now = a->host_now;
+    emu_bus_t *const bus = a->bus;
+    const emu_region_t *r;
 
+    /* nothing is left of the one that was here before */
+    memset(a, 0, sizeof(*a));
+    (void)amiga_attach(&io); /* what it is, which was good the first time */
+    a->cpu = c;
+    a->bus = bus;
+    a->host_now = host_now;
+    r = emu_bus_find(bus, info->ram_base);
     if (r == NULL || r->kind != EMU_MEM_RAM || !share(a, r->host, r->size)) {
         c->halt_why = "an Amiga needs RAM for its chip memory: --ram";
         m68k_ops_halt(cpu);

@@ -161,7 +161,6 @@ static void gayle_write(amiga_t *a, uint32_t addr, uint8_t v)
         break;
     case 0xDA9u: /* a nought takes back what has happened */
         b->change &= v;
-        amiga_interrupts(a);
         break;
     case 0xDAAu:
         b->enable = v;
@@ -301,9 +300,7 @@ bool amiga_board_read(amiga_t *a, uint32_t addr, uint32_t size, uint32_t *out)
         v = gayle_read(a, addr) * 0x101u;
         break;
     case CLOCK:
-        if (size == 2u || (addr & 1u) != 0u) {
-            v = 0xFFF0u | nibble_rtc_read(&b->rtc, addr >> 2 & 15u);
-        }
+        v = 0xFFF0u | nibble_rtc_read(&b->rtc, addr >> 2 & 15u);
         break;
     case IRQS:
         v = b->no_irqs ? 0x7FFFu : 0xFFFFu;
@@ -410,7 +407,6 @@ void amiga_board_start(amiga_t *a)
 {
     amiga_board_t *const b = &a->board;
 
-    memset(&b->ide, 0, sizeof(b->ide));
     if (b->ide_here) {
         b->ide.media = a->io.disk;
     }

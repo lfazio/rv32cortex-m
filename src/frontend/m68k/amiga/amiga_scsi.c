@@ -66,7 +66,7 @@ static void empty(amiga_t *a)
             *p = s->held[i];
         }
     }
-    if (s->nheld != 0u) {
+    if (s->nheld != 0u) { /* for a translator, which the 68030 has none of yet */
         amiga_wrote(a, from & ~3u);
         amiga_wrote(a, (from & ~3u) + 2u);
     }
@@ -112,9 +112,6 @@ static void moved(void *ctx)
     amiga_t *const a = ctx;
     amiga_scsi_t *const s = &a->scsi;
 
-    if (s->busy) {
-        return; /* once, at the burst's end */
-    }
     if (s->wd.wait_us != s->waits) { /* another wait, or none */
         s->waits = s->wd.wait_us;
         s->at = (s->waits != 0u) ? in_ns(a, (uint64_t)s->waits * 1000u) : AMIGA_NEVER;
@@ -136,13 +133,9 @@ void amiga_scsi_run(amiga_t *a)
     }
     s->at = AMIGA_NEVER;
     if (s->waits != 0u) {
-        s->waits = 0u;
-        s->busy = true; /* it may wait again, for as long */
+        s->waits = 0u; /* it may wait again, for as long */
         wd33c93_go(&s->wd);
-        s->busy = false;
     } else {
-        s->moves = false;
-        s->busy = true;
         for (uint32_t i = 0u; i < BURST && flows(s); i++) {
             if ((s->control & TO_SCSI) != 0u) {
                 wd33c93_give(&s->wd, out(a));
@@ -150,7 +143,7 @@ void amiga_scsi_run(amiga_t *a)
                 in(a, wd33c93_take(&s->wd));
             }
         }
-        s->busy = false;
+        s->moves = false; /* and another burst if there is more */
     }
     moved(a);
 }
@@ -300,7 +293,7 @@ void amiga_scsi_reset(amiga_t *a)
 
     s->control = 0u;
     s->nheld = 0u;
-    s->moves = s->busy = false;
+    s->moves = false;
     s->waits = 0u;
     s->at = AMIGA_NEVER;
     scsi_bus_reset(&s->bus);
@@ -311,7 +304,6 @@ void amiga_scsi_start(amiga_t *a)
 {
     amiga_scsi_t *const s = &a->scsi;
 
-    memset(s, 0, sizeof(*s));
     if (a->board.scsi_here) {
         s->bus.disk[DISK_ID].media = a->io.disk;
     }

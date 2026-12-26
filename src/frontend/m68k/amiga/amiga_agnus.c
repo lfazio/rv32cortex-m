@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * amiga_agnus.c - Agnus: the beam, and who has the chip memory in each of a
- * line's 227 slots.
+ * line's 227 slots, or 228 in every other line of an NTSC picture.
  *
  * From the Amiga Hardware Reference Manual, third edition: figure 6-9 for the
  * slots, chapters 2, 3 and 4 for the Copper, the planes and the sprites, and
@@ -19,6 +19,10 @@
  *   - a fetch of planes begins in the slot DDFSTRT says, and the unit of 8
  *     slots that begins at DDFSTOP or after it is the last (38h to D0h are 20
  *     words, and 3Ch to D4h 40, as the manual counts them);
+ *   - the processor's slots are the even ones, until it has missed one: then
+ *     it has the first that nobody has, for the A500's logic looks at DBR and
+ *     at nothing else (/RE and /RGAE in the A500 and A2000 Technical
+ *     Reference). A Copper that never waits has every even slot;
  *   - a sprite's words come from the end of the vertical blanking on: line 25,
  *     20 on an NTSC machine.
  */
@@ -316,7 +320,7 @@ static void line_begins(amiga_t *a)
         g->window = false;
     }
     g->fetching = false;
-    g->length = SLOTS;
+    g->length = SLOTS + (g->lol ? 1u : 0u);
     if (g->v == 0u) {
         amiga_raise(a, AMIGA_INT_VERTB);
         agnus_jump(a, 0u);
@@ -334,6 +338,7 @@ static void line_ends(amiga_t *a)
     a->cpu->cycles += (uint64_t)g->stolen * a->cck / 2u;
     g->stolen = 0u;
     g->h = 0u;
+    g->lol = !a->pal && !g->alike && !g->lol;
     if (++g->v >= agnus_lines(a)) {
         g->v = 0u;
         g->frames++;
@@ -381,7 +386,7 @@ static void slot(amiga_t *a)
         used = copper_slot(a);
     }
     if (a->blit.busy || used) {
-        const bool cpu = wanted(a);
+        const bool cpu = g->paying || wanted(a);
 
         if (!used) {
             used = blitter_slot(a, cpu);
@@ -400,6 +405,7 @@ static void slot(amiga_t *a)
         g->took = false;
         g->starved = 0u;
     }
+    g->had = used;
 }
 
 void agnus_run(amiga_t *a, uint64_t to)
@@ -419,13 +425,13 @@ uint32_t agnus_wait(amiga_t *a)
 {
     agnus_t *const g = &a->agnus;
     const uint64_t from = g->at;
-    bool even;
+    bool its = false; /* it may have an odd one */
 
     g->paying = true;
     do {
-        even = (g->h & 1u) == 0u;
+        its = its || (g->h & 1u) == 0u;
         agnus_run(a, g->at + 1u);
-    } while (!even || g->took);
+    } while (!its || g->had);
     g->paying = false;
     return (uint32_t)(g->at - from);
 }
@@ -520,6 +526,7 @@ void agnus_reset(amiga_t *a)
     const uint64_t at = g->at;
 
     memset(g, 0, sizeof(*g));
+    a->pal = a->pal_made;
     g->at = at;
     g->length = SLOTS;
     g->lof = true;

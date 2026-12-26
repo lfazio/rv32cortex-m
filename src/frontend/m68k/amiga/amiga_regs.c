@@ -132,7 +132,7 @@ static uint32_t agnus_id(const amiga_t *a)
     static const uint8_t k_id[] = {[AMIGA_OCS] = 0x00u, [AMIGA_ECS] = 0x20u,
                                    [AMIGA_AGA] = 0x23u};
 
-    return k_id[a->chips] | (a->pal ? 0u : 0x10u);
+    return k_id[a->chips] | (a->pal_made ? 0u : 0x10u);
 }
 
 uint16_t amiga_reg_read(amiga_t *a, uint32_t reg)
@@ -146,6 +146,7 @@ uint16_t amiga_reg_read(amiga_t *a, uint32_t reg)
                           (a->blit.zero ? 0x2000u : 0u));
     case 0x004u: /* VPOSR */
         return (uint16_t)((g->lof ? 0x8000u : 0u) | agnus_id(a) << 8 |
+                          ((g->lol && a->chips != AMIGA_OCS) ? 0x80u : 0u) |
                           (g->v >> 8 & ((a->chips == AMIGA_OCS) ? 1u : 7u)));
     case 0x006u: /* VHPOSR */
         return (uint16_t)((g->v & 0xFFu) << 8 | g->h);
@@ -384,6 +385,7 @@ void amiga_reg_write(amiga_t *a, uint32_t reg, uint16_t v)
     case 0x1DCu: /* BEAMCON0: 50 or 60 Hz, of it */
         if (a->chips != AMIGA_OCS) {
             a->pal = (v & 0x20u) != 0u;
+            g->alike = (v & 0x800u) != 0u;
         }
         return;
     case 0x1E4u:

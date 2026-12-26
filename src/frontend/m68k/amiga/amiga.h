@@ -86,6 +86,8 @@ typedef struct {
     uint32_t v;
     uint32_t length; /* of this line */
     bool lof;        /* a long frame */
+    bool lol;        /* and a long line, every other of an NTSC picture's */
+    bool alike;      /* LOLDIS: not so */
     uint64_t frames;
 
     /* planes */
@@ -111,6 +113,7 @@ typedef struct {
     uint32_t starved; /* slots that the blitter had while the processor waited */
     uint32_t stolen;  /* the processor's periods, in this line */
     bool took;        /* its last slot was another's */
+    bool had;         /* somebody had the last slot of all */
     bool paying;      /* it waits, and is told how long */
 } agnus_t;
 
@@ -205,7 +208,6 @@ typedef struct {
     uint16_t control;
     uint8_t held[4]; /* came in, and not yet a long word */
     uint32_t nheld;
-    bool busy; /* it is being moved: what it says is for later */
     bool moves; /* a burst is on its way */
     uint32_t waits; /* as wd.wait_us was */
     uint64_t at;
@@ -245,7 +247,8 @@ struct amiga {
     const char *model;
     amiga_chips_t chips;
     uint32_t drives;
-    bool pal;
+    bool pal;      /* the picture's, which BEAMCON0 may change */
+    bool pal_made; /* its crystal's, and Agnus's number says so */
     uint32_t cck; /* the processor's periods in a colour clock */
     uint8_t core; /* m68k_model_t */
     bool fpu;

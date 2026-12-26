@@ -408,14 +408,20 @@ static void test_registers(void)
             CHECK_EQ(a->blit.width, 9u);
         }
         amiga_blit_reset(&a->blit);
-        reg(0x1DCu, 0xFFDFu);
+        reg(0x1DCu, 0xF7DFu);
         CHECK_EQ(a->pal, chips == 0u);
-        CHECK_EQ(rw(CHIPS + 0x004u) >> 8 & 0x7Fu,
-                 (chips == 0u) ? 0x00u : (chips == 1u) ? 0x30u : 0x33u);
-        reg(0x1DCu, 0x20u);
-        CHECK(a->pal);
-        CHECK_EQ(rw(CHIPS + 0x004u) >> 8 & 0x7Fu,
-                 (chips == 0u) ? 0x00u : (chips == 1u) ? 0x20u : 0x23u);
+        /* its number is the chip's that it is, whatever it is told to do */
+        for (uint32_t n = 0u; n < 2u; n++) {
+            CHECK_EQ(rw(CHIPS + 0x004u) >> 8 & 0x7Fu,
+                     (chips == 0u) ? 0x00u : (chips == 1u) ? 0x20u : 0x23u);
+            reg(0x1DCu, 0x20u);
+            CHECK(a->pal);
+        }
+        /* bit 7 is for the long line, which the first chips do not say */
+        g->lol = true;
+        CHECK_EQ(rw(CHIPS + 0x004u) & 0xF8u, (chips == 0u) ? 0u : 0x80u);
+        g->lol = false;
+        CHECK_EQ(rw(CHIPS + 0x004u) & 0xF8u, 0u);
         g->fmode = 0u;
         reg(0x1FCu, 0x000Fu);
         CHECK_EQ(g->fmode, (chips == 2u) ? 0x000Fu : 0u);
@@ -568,16 +574,6 @@ static void test_registers(void)
     CHECK_EQ(rw(CHIPS + 0x180u), 0xFFFFu);
     CHECK_EQ(rw(CHIPS + 0x012u), 0u);
     CHECK_EQ(rw(CHIPS + 0x014u), 0u);
-}
-
-static uint32_t levels(void)
-{
-    uint32_t v = 0u;
-
-    for (uint32_t i = 1u; i < 8u; i++) {
-        v |= (c->line[i] != 0u) ? 1u << i : 0u;
-    }
-    return v;
 }
 
 /* Chapter 7's table: a request, by its bit, is one of six levels. */

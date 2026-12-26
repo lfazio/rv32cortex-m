@@ -475,7 +475,7 @@ static void test_sprites(void)
         CHECK_EQ(agnus_first_line(a), first);
         for (uint32_t l = 0u; l < lines; l++) {
             CHECK_EQ(g->v, l);
-            agnus_run(a, g->at + SLOTS);
+            agnus_run(a, g->at + SLOTS + ((first == 20u) ? l & 1u : 0u));
             CHECK_EQ(g->h, 0u);
             for (uint32_t n = 0u; n < 8u; n++) {
                 CHECK_EQ((g->sprpt[n] - base[n]) / 2u, want[n][l]);
@@ -926,6 +926,42 @@ static void test_sharing(void)
         CHECK(slots >= 300u && slots < 310u);
         CHECK_EQ(g->stolen, 0u); /* it is told, and does not pay twice */
     }
+    /* from a ROM it wants the bus as well, when it is after a register: the
+     * blitter lets it, after three */
+    for (uint32_t from = 0x40u; from < 0x48u; from++) {
+        still(AMIGA_OCS);
+        c->pc = 0xFC0020u;
+        g->h = from;
+        g->dmacon = AMIGA_DMA_ON | AMIGA_DMA_BLT;
+        a->blit.con0 = 0x0E00u;
+        amiga_blit_start(&a->blit, 64u, 100u);
+        agnus_run(a, g->at + 4u);
+        CHECK(agnus_wait(a) <= 5u);
+        CHECK(a->blit.busy);
+        CHECK_EQ(g->h & 1u, 1u); /* it was an even one */
+    }
+    /* a Copper that does nothing but move takes them all, for ever; but not
+     * the odd ones, of which some are free */
+    for (uint32_t from = 0u; from < SLOTS; from++) {
+        still(AMIGA_OCS);
+        for (uint32_t i = 0u; i < 0x2000u; i += 4u) {
+            put32(&a->chip[0x10000u + i], 0x01800123u);
+        }
+        c->pc = 0xFC0020u;
+        g->dmacon = AMIGA_DMA_ON | AMIGA_DMA_COP;
+        g->cop = AMIGA_COP_FIRST;
+        g->cop_pc = 0x10000u;
+        g->h = from;
+        {
+            const uint32_t slots = agnus_wait(a);
+            const uint32_t was = (from + slots - 1u) % SLOTS;
+
+            /* the last of a line is for refresh, and so are three of the next's */
+            CHECK((slots == 2u + (from & 1u) && was == from + slots - 1u && was % 2u == 1u &&
+                   was >= 7u) ||
+                  (from <= 5u && was == 7u) || (from >= 224u && was == 7u));
+        }
+    }
     /* six planes of low resolution take two of its four in eight slots, four
      * none; and four of high resolution all */
     for (uint32_t i = 0u; i < 3u; i++) {
@@ -1067,6 +1103,13 @@ static void test_next(void)
 /* Lines and frames                                                    */
 /* ------------------------------------------------------------------ */
 
+/* So many lines from the nth on, in slots: "All lines are not the same length
+ * in NTSC. Every other line is a long line (228 color clocks)". */
+static uint32_t slots(bool ntsc, uint32_t from, uint32_t lines)
+{
+    return lines * SLOTS + (ntsc ? (from + lines) / 2u - from / 2u : 0u);
+}
+
 static void test_frames(void)
 {
     static const struct {
@@ -1082,7 +1125,7 @@ static void test_frames(void)
         fresh(k[i].with);
         g = &a->agnus;
         UNTIL(g->frames == 1u, 80000u);
-        CHECK_EQ64(g->at, k[i].lines * SLOTS);
+        CHECK_EQ64(g->at, slots(i == 1u, 0u, k[i].lines));
         CHECK_EQ(g->v, 0u);
         /* it interrupts as a frame begins, and once */
         amiga_reg_write(a, 0x09Cu, 0x7FFFu);
@@ -1092,20 +1135,20 @@ static void test_frames(void)
         amiga_reg_write(a, 0x09Cu, 0x0020u);
         UNTIL(g->frames == 2u, 80000u);
         CHECK_EQ(amiga_reg_read(a, 0x01Eu), 0u);
-        CHECK_EQ(g->length, SLOTS);
         /* the same each time, or a long and a short one in turn */
         CHECK(g->lof);
         reg(0x100u, 0xFFFBu); /* every bit but the one */
         UNTIL(g->frames == 3u, 80000u);
         CHECK(g->lof);
         reg(0x100u, 4u);
-        at = g->at - g->v * SLOTS - g->h;
+        at = g->at - g->h; /* the write's own */
+        CHECK_EQ(g->v, 0u);
         UNTIL(g->frames == 4u, 80000u);
-        CHECK_EQ64(g->at - at, k[i].lines * SLOTS);
+        CHECK_EQ64(g->at - at, slots(i == 1u, 3u * k[i].lines, k[i].lines));
         CHECK(!g->lof);
         at = g->at;
         UNTIL(g->frames == 5u, 80000u);
-        CHECK_EQ64(g->at - at, (k[i].lines - 1u) * SLOTS);
+        CHECK_EQ64(g->at - at, slots(i == 1u, 4u * k[i].lines, k[i].lines - 1u));
         CHECK(g->lof);
         CHECK_EQ(g_high, k[i].rows);
         /* a program can say which */
@@ -1114,6 +1157,30 @@ static void test_frames(void)
         CHECK_EQ(rw(CHIPS + 0x004u) >> 15, 0u);
         reg(0x02Au, 0x8000u);
         CHECK_EQ(rw(CHIPS + 0x004u) >> 15, 1u);
+    }
+    /* the enhanced chips can be told to have every line alike, and the other
+     * picture; and with a reset it is what it was made for again */
+    for (uint32_t i = 0u; i < 3u; i++) {
+        static const uint16_t k_told[3] = {0x0800u, 0x0000u, 0x0820u};
+        static const uint32_t k_slots[3] = {263u * SLOTS, 0u, 313u * SLOTS};
+        uint64_t at;
+
+        fresh("ntsc,chips=ecs");
+        UNTIL(a->agnus.frames == 1u, 80000u);
+        CHECK(a->agnus.lol);
+        reg(0x1DCu, k_told[i]);
+        UNTIL(a->agnus.frames == 2u, 80000u);
+        at = a->agnus.at;
+        UNTIL(a->agnus.frames == 3u, 80000u);
+        CHECK_EQ64(a->agnus.at - at,
+                   (i == 1u) ? slots(true, 2u * 263u, 263u) : k_slots[i]);
+        agnus_reset(a);
+        CHECK(!a->pal);
+        CHECK(!a->agnus.lol);
+        a->agnus.frames = 0u;
+        at = a->agnus.at;
+        UNTIL(a->agnus.frames == 1u, 80000u);
+        CHECK_EQ64(a->agnus.at - at, slots(true, 0u, 263u));
     }
     /* where the beam is */
     fresh("");

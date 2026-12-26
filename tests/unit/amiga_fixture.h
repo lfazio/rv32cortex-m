@@ -33,7 +33,11 @@ extern const emu_cpu_ops_t amiga_frontend;
 #define MOST_HIGH 568u
 #define BEYOND 0x12345678u
 
-static uint8_t g_ram[12u * MB];
+#ifndef FIXTURE_MB
+#define FIXTURE_MB 12u
+#endif
+
+static uint8_t g_ram[FIXTURE_MB * MB];
 static uint8_t g_rom[ROM_SIZE];
 static uint32_t g_pixels[WIDE * MOST_HIGH + 1u];
 static uint32_t g_seen[WIDE * MOST_HIGH]; /* the last that was shown */
@@ -54,6 +58,7 @@ static uint32_t g_nsent;
 static const char *g_typed;
 static uint32_t g_told;
 static const uint8_t *g_told_of;
+static bool g_alone;          /* nothing is connected to it */
 static emu_media_t g_new;     /* a disk to put in, */
 static unsigned g_new_in = 9u; /* in which drive */
 
@@ -169,6 +174,9 @@ static const char *switch_on(uint32_t ram, const char *options)
     g_io.new_disk = new_disk;
     g_io.disk_written = disk_written;
     g_io.disk_ctx = &g_told;
+    if (g_alone) {
+        memset(&g_io, 0, sizeof(g_io));
+    }
     g_io.options = options;
 
     wrong = ops->attach(&g_io);
@@ -185,7 +193,7 @@ static const char *switch_on(uint32_t ram, const char *options)
     return (c->state == EMU_STATE_HALTED) ? c->halt_why : NULL;
 }
 
-static void fresh(const char *options)
+static inline void fresh(const char *options)
 {
     const char *const wrong = switch_on(MB, options);
 
@@ -241,6 +249,16 @@ static inline void pass(uint64_t clocks)
 {
     c->cycles += clocks * a->cck;
     amiga_catch_up(a, c->cycles / a->cck);
+}
+
+static inline uint32_t levels(void)
+{
+    uint32_t v = 0u;
+
+    for (uint32_t i = 1u; i < 8u; i++) {
+        v |= (c->line[i] != 0u) ? 1u << i : 0u;
+    }
+    return v;
 }
 
 static uint32_t g_seed = 1u;

@@ -68,8 +68,9 @@ typedef struct {
     uint8_t address;
     uint8_t data; /* the last byte that came */
     bool ignored;
-    bool advanced;
-    uint8_t divisor;
+    bool advanced; /* the three that a reset has from the own ID register, */
+    uint8_t divisor; /* which has another use after it */
+    uint8_t own;
 
     uint8_t command; /* the one of level II that runs, or 0 */
     uint8_t own_wait; /* what of its own wait_us is for */

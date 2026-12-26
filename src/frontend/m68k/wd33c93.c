@@ -323,19 +323,21 @@ static void one_less(wd33c93_t *w)
 
 static uint8_t take(wd33c93_t *w)
 {
+    uint8_t v = w->data;
+
     if (w->ready && (w->phase & SCSI_IO) != 0u) {
         const bool last = w->phase == SCSI_MESSAGE_IN && w->left == 1u;
 
         one_less(w);
-        (void)receive(w, last);
+        v = receive(w, last);
         if (last) { /* the host may want to refuse it */
             set_count(w, 0u);
             w->told = false;
             say(w, SAYS_MESSAGE_HELD);
         }
-        run(w);
+        run(w); /* which may have the status come, over it */
     }
-    return w->data;
+    return v;
 }
 
 static void give(wd33c93_t *w, uint8_t v)
@@ -364,7 +366,6 @@ static uint32_t timeout_us(const wd33c93_t *w)
 static void select_one(wd33c93_t *w, uint8_t command)
 {
     const uint8_t to = w->reg[WD33C93_TO] & 7u;
-    const uint8_t own = w->reg[WD33C93_OWN_ID] & 7u;
 
     w->command = command;
     w->atn = command == SELECT_ATN || command == SELECT_ATN_TRANSFER;
@@ -373,8 +374,8 @@ static void select_one(wd33c93_t *w, uint8_t command)
         return; /* the bus is never free; or this never happens */
     }
     if (command != RESELECT && command != RESELECT_RECEIVE && command != RESELECT_SEND &&
-        to != own) {
-        scsi_bus_select(w->bus, (uint8_t)(1u << to | 1u << own));
+        to != w->own) {
+        scsi_bus_select(w->bus, (uint8_t)(1u << to | 1u << w->own));
     }
     if (w->bus->bsy) {
         w->own_wait = AN_ANSWER;
@@ -391,6 +392,7 @@ static void software_reset(wd33c93_t *w)
     memset(&w->reg[1], 0, sizeof(w->reg) - 1u);
     w->advanced = (own & ADVANCED) != 0u;
     w->divisor = (uint8_t)(2u + (own >> 6 & 3u));
+    w->own = own & 7u;
     w->command = 0u;
     w->irq = false;
     w->ignored = false;

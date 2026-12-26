@@ -5,7 +5,7 @@ no unit test and no guest notices.
 
     scripts/mutate-file.py BUILD FILE [--lines A-B] [--guest IMAGE.elf]...
                            [--every N] [--jobs J] [--log OUT]
-                           [--test test_NAME] [--again LOG]
+                           [--test test_NAME]... [--again LOG]
                            [--emu-args "ARG..."] [--only REGEX]
                            [--tool TARGET "COMMAND..."]...
 
@@ -143,7 +143,9 @@ def main():
     ap.add_argument("--every", type=int, default=1)
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 4))
     ap.add_argument("--log")
-    ap.add_argument("--test", help="only this one of emu-unit's: test_NAME")
+    ap.add_argument("--test", action="append", default=[],
+                    help="only this one of emu-unit's, test_NAME; of several, "
+                    "until one notices")
     ap.add_argument("--emu-args", default="")
     ap.add_argument("--only", metavar="REGEX")
     ap.add_argument("--tool", nargs=2, action="append", default=[],
@@ -187,6 +189,15 @@ def main():
             out.append(None if r is None else (r.returncode, text))
         return out
 
+    def units(binary, limit):
+        """Its tests, up to the first that fails or takes too long."""
+        r = None
+        for t in a.test or [None]:
+            r = run([binary] + ([t] if t else []), limit=limit)
+            if r is None or r.returncode:
+                break
+        return r
+
     def try_one(text, d):
         """What became of a source: None if nothing noticed."""
         src, obj = d + "/m.c", d + "/m.o"
@@ -198,7 +209,7 @@ def main():
         r = link(unit, obj, d + "/unit")
         if r is None or r.returncode:
             return "link " + (r.stderr[-200:] if r else "")
-        r = run([d + "/unit"] + ([a.test] if a.test else []), limit=limit[0])
+        r = units(d + "/unit", limit[0])
         if r is None:
             return "late"
         if r.returncode:
@@ -231,11 +242,10 @@ def main():
         # beside it as there will be.
         with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
             began = time.time()
-            for r in ex.map(lambda _: run([d + "/unit"] + ([a.test] if a.test else []),
-                                          limit=600), range(a.jobs)):
+            for r in ex.map(lambda _: units(d + "/unit", 600), range(a.jobs)):
                 if r is None or r.returncode:
                     sys.exit("mutate-file: the unbroken file fails beside itself")
-            limit[0] = max(20, 5 * (time.time() - began))
+            limit[0] = max(5, 5 * (time.time() - began))
 
     def job(m):
         n, new, what = m

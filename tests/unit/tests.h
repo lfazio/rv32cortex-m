@@ -80,10 +80,13 @@ void test_falconsound(void);
 #if M68K_AMIGA
 void test_mos8520(void);
 void test_nibblertc(void);
+void test_wd33c93(void);
 void test_amigablit(void);
 void test_amigaaudio(void);
 void test_amigadenise(void);
 void test_amigaagnus(void);
+void test_amigaboard(void);
+void test_amigarun(void);
 void test_amiga(void);
 #endif
 #endif
