@@ -79,6 +79,7 @@ void test_falconsound(void);
 #endif
 #if M68K_AMIGA
 void test_mos8520(void);
+void test_nibblertc(void);
 void test_amigablit(void);
 void test_amigaaudio(void);
 void test_amigadenise(void);

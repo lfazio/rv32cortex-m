@@ -12,8 +12,13 @@
  *   E8_0000  a board that has not been placed
  *   F8_0000  the ROM, 512 KB, or 256 twice
  *
- * Nothing on this bus fails: where nothing answers a read is of all ones. The
- * platform's RAM is one piece, chip memory the front of it.
+ * The later ones have only the last quarter of the CIAs' place for them, no
+ * slow memory, and what amiga_board.c has from D8_0000 on. A 3000's and a
+ * 4000's fast memory ends at 0800_0000, where 24 bits do not reach.
+ *
+ * Nothing on this bus fails, except where a 3000's Gary has been told to: where
+ * nothing answers a read is of all ones. The platform's RAM is one piece, chip
+ * memory the front of it.
  */
 
 #include "amiga.h"
@@ -39,6 +44,7 @@
 #define ROM 0xF80000u
 #define ROM_256 0xFC0000u
 #define SPACE 0x1000000u
+#define NEAR_END 0x08000000u
 #define RAM_AT 0x08000000u /* where the platform's is until boot shares it out */
 
 #define E_CLOCK 5u /* colour clocks in a period of the CIAs' */
@@ -67,12 +73,13 @@ uint64_t amiga_now(const amiga_t *a)
 
 void amiga_catch_up(amiga_t *a, uint64_t now)
 {
-    if (now > a->agnus.at) {
-        agnus_run(a, now);
-        amiga_audio_run(&a->audio, a->agnus.at);
-        mos8520_run(&a->cia[0]);
-        mos8520_run(&a->cia[1]);
-    }
+    agnus_run(a, now);
+    /* The bus may be there already, a processor's access having waited for it,
+     * and something of these be due in the very slot. */
+    amiga_audio_run(&a->audio, a->agnus.at);
+    mos8520_run(&a->cia[0]);
+    mos8520_run(&a->cia[1]);
+    amiga_board_run(a);
 }
 
 static uint64_t sooner(uint64_t a, uint64_t b)
@@ -82,7 +89,7 @@ static uint64_t sooner(uint64_t a, uint64_t b)
 
 void amiga_plan(amiga_t *a)
 {
-    uint64_t next = agnus_next(a);
+    uint64_t next = sooner(agnus_next(a), amiga_board_next(a));
 
     if ((a->intena & 0xFu << AMIGA_INT_AUD0) != 0u) {
         next = sooner(next, amiga_audio_next(&a->audio));
@@ -345,11 +352,35 @@ static void config_write(amiga_t *a, uint32_t reg, uint32_t v)
     }
 }
 
-/* Is it the custom chips'? Their registers are all there is in the megabytes
- * from C0_0000 that memory or the clock does not have. */
-static bool chips_at(uint32_t addr)
+/* The board's own, in which amiga_board.c knows who is where. */
+static bool board_at(uint32_t addr)
 {
-    return addr >= SLOW_BASE && addr < 0xE00000u && (addr & 0xFF0000u) != CLOCK_BASE;
+    return addr >> 19 == 0xD80000u >> 19 || addr >> 19 == 0xF00000u >> 19;
+}
+
+/* Is it the custom chips'? On an early board their registers are all there is
+ * in the megabytes from C0_0000 that memory or the clock does not have. */
+static bool chips_at(const amiga_t *a, uint32_t addr)
+{
+    switch (a->board.kind) {
+    case AMIGA_GARY:
+        return addr >= SLOW_BASE && addr < 0xE00000u && (addr & 0xFF0000u) != CLOCK_BASE;
+    case AMIGA_GAYLE:
+        return addr >> 16 == 0xDFu;
+    default:
+        return addr >> 14 == 0xDFC000u >> 14;
+    }
+}
+
+static bool cias_at(const amiga_t *a, uint32_t addr)
+{
+    return (a->board.kind == AMIGA_GARY) ? addr >= CIA_SPACE && addr < SLOW_BASE
+                                         : addr >> 16 == 0xBFu;
+}
+
+static bool config_at(uint32_t addr)
+{
+    return addr >> 16 == CONFIG_BASE >> 16;
 }
 
 static emu_fault_t hole_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
@@ -359,20 +390,32 @@ static emu_fault_t hole_read(void *ctx, uint32_t off, uint32_t size, uint32_t *o
     const uint32_t addr = h->base + off;
     uint32_t v = 0xFFFFu;
 
-    if (chips_at(addr)) {
+    if (chips_at(a, addr)) {
         amiga_catch_up(a, amiga_now(a));
         v = amiga_reg_read(a, addr & 0x1FEu);
         on_the_bus(a);
-    } else if (addr >= CIA_SPACE && addr < SLOW_BASE) {
+    } else if (cias_at(a, addr)) {
         amiga_catch_up(a, amiga_now(a));
         v = cia_read(a, addr, size);
         amiga_plan(a);
-    } else if (addr >= CONFIG_BASE && addr < CONFIG_BASE + 0x10000u) {
+    } else if (config_at(addr)) {
         v = config_read(a, addr & 0xFEu) << 8 | 0xFFu;
     } else if (addr < CHIP_SPACE && !a->overlay) {
         v = amiga_get(a, addr); /* what there is, over and over */
-    } else {
-        a->strange++;
+    } else if (board_at(addr)) {
+        bool there;
+
+        amiga_catch_up(a, amiga_now(a));
+        there = amiga_board_read(a, addr, size, out);
+        amiga_plan(a);
+        if (there) {
+            return EMU_FAULT_NONE;
+        }
+        if (!amiga_board_nobody(a)) {
+            return EMU_FAULT_LOAD;
+        }
+    } else if (!amiga_board_nobody(a)) {
+        return EMU_FAULT_LOAD;
     }
     *out = (size == 2u) ? v : ((addr & 1u) != 0u) ? v & 0xFFu : v >> 8 & 0xFFu;
     return EMU_FAULT_NONE;
@@ -386,16 +429,16 @@ static emu_fault_t hole_write(void *ctx, uint32_t off, uint32_t size, uint32_t v
 
     /* a byte is on both halves of the bus */
     v = (size == 2u) ? v & 0xFFFFu : (v & 0xFFu) * 0x101u;
-    if (chips_at(addr)) {
+    if (chips_at(a, addr)) {
         amiga_catch_up(a, amiga_now(a));
         on_the_bus(a);
         amiga_reg_write(a, addr & 0x1FEu, (uint16_t)v);
         amiga_plan(a);
-    } else if (addr >= CIA_SPACE && addr < SLOW_BASE) {
+    } else if (cias_at(a, addr)) {
         amiga_catch_up(a, amiga_now(a));
         cia_write(a, addr, size, v);
         amiga_plan(a);
-    } else if (addr >= CONFIG_BASE && addr < CONFIG_BASE + 0x10000u) {
+    } else if (config_at(addr)) {
         config_write(a, addr & 0xFEu, v >> 8);
     } else if (addr < CHIP_SPACE && !a->overlay) {
         uint8_t *const p = a->chip + (addr & (a->mask | 1u));
@@ -407,8 +450,17 @@ static emu_fault_t hole_write(void *ctx, uint32_t off, uint32_t size, uint32_t v
             p[0] = (uint8_t)v;
         }
         amiga_wrote(a, addr & a->mask);
-    } else {
-        a->strange++;
+    } else if (board_at(addr)) {
+        bool there;
+
+        amiga_catch_up(a, amiga_now(a));
+        there = amiga_board_write(a, addr, size, v);
+        amiga_plan(a);
+        if (!there && !amiga_board_nobody(a)) {
+            return EMU_FAULT_STORE;
+        }
+    } else if (!amiga_board_nobody(a)) {
+        return EMU_FAULT_STORE;
     }
     return EMU_FAULT_NONE;
 }
@@ -442,6 +494,7 @@ static bool remember(amiga_t *a, uint32_t base, bool ok)
     return ok;
 }
 
+/* Up to `to`, where 0 is the end of 32 bits. */
 static bool add_hole(amiga_t *a, uint32_t from, uint32_t to)
 {
     struct amiga_hole *const h = &a->hole[a->nholes++];
@@ -476,7 +529,9 @@ static bool map(amiga_t *a)
         {"slow-ram", SLOW_BASE, a->slow_size, a->slow},
         {"rom-low", ROM, (a->rom_size == 256u * KB) ? a->rom_size : 0u, NULL},
         {"rom", (a->rom_size == 256u * KB) ? ROM_256 : ROM, a->rom_size, NULL},
+        {"near-ram", NEAR_END - a->near_size, a->near_size, a->near},
     };
+    const bool wide = a->board.kind == AMIGA_FAT_GARY;
     uint32_t at = 0u;
     bool ok = true;
 
@@ -501,7 +556,7 @@ static bool map(amiga_t *a)
                                                   memory[i].size));
         at = base + memory[i].size;
     }
-    return ok && (at >= SPACE || add_hole(a, at, SPACE));
+    return ok && ((!wide && at >= SPACE) || add_hole(a, at, wide ? 0u : SPACE));
 }
 
 /* ------------------------------------------------------------------ */
@@ -540,6 +595,7 @@ static void reset_chips(void *ctx)
     amiga_disk_reset(a);
     mos8520_reset(&a->cia[0]);
     mos8520_reset(&a->cia[1]);
+    amiga_board_reset(a);
     amiga_regs_reset(a);
     a->fast_at = 0u;
     a->overlay = true;
@@ -584,6 +640,7 @@ static void power_on(amiga_t *a)
     a->levels = 0u;
     amiga_disk_start(a);
     amiga_input_start(a);
+    amiga_board_start(a);
     a->serper = 0u;
     a->host_known = false;
     a->reset_asked = false;
@@ -594,16 +651,28 @@ static void power_on(amiga_t *a)
 }
 
 static const struct {
-    uint16_t number;
+    char name[8];
     uint8_t chips;
     uint8_t cck; /* the processor's periods in a colour clock */
-    uint8_t cpu;
+    uint8_t core;
+    uint8_t board;
+    uint8_t clock;
+    bool ide;
+    bool fpu;
     uint16_t chip; /* KB */
     uint16_t slow;
 } k_model[] = {
-    {500u, AMIGA_OCS, 2u, 0u, 512u, 512u},
-    {1000u, AMIGA_OCS, 2u, 0u, 512u, 0u},
-    {2000u, AMIGA_OCS, 2u, 0u, 512u, 512u},
+    {"500", AMIGA_OCS, 2u, M68K_MODEL_68000, AMIGA_GARY, AMIGA_OKI, false, false, 512u, 512u},
+    {"500+", AMIGA_ECS, 2u, M68K_MODEL_68000, AMIGA_GARY, AMIGA_OKI, false, false, 1024u, 0u},
+    {"600", AMIGA_ECS, 2u, M68K_MODEL_68000, AMIGA_GAYLE, AMIGA_NO_CLOCK, true, false, 1024u, 0u},
+    {"1000", AMIGA_OCS, 2u, M68K_MODEL_68000, AMIGA_GARY, AMIGA_NO_CLOCK, false, false, 512u, 0u},
+    {"2000", AMIGA_OCS, 2u, M68K_MODEL_68000, AMIGA_GARY, AMIGA_OKI, false, false, 512u, 512u},
+#if M68K_020
+    /* 14 MHz, and 25 as near as a whole number of them comes */
+    {"1200", AMIGA_AGA, 4u, M68K_MODEL_68EC020, AMIGA_GAYLE, AMIGA_NO_CLOCK, true, false, 2048u, 0u},
+    {"3000", AMIGA_ECS, 7u, M68K_MODEL_68030, AMIGA_FAT_GARY, AMIGA_RICOH, false, true, 2048u, 0u},
+    {"4000", AMIGA_AGA, 7u, M68K_MODEL_68030, AMIGA_FAT_GARY, AMIGA_RICOH, true, false, 2048u, 0u},
+#endif
 };
 
 static uint32_t number(const char *s)
@@ -625,16 +694,25 @@ static const char *amiga_attach(const emu_machine_io_t *io)
     a->io = *io;
     if (emu_machine_option(io->options, "model", v, sizeof(v))) {
         while (which < sizeof(k_model) / sizeof(k_model[0]) &&
-               number(v) != k_model[which].number) {
+               strcmp(v, k_model[which].name) != 0) {
             which++;
         }
         if (which == sizeof(k_model) / sizeof(k_model[0])) {
-            return "model is 500, 1000 or 2000";
+#if M68K_020
+            return "model is 500, 500+, 600, 1000, 1200, 2000, 3000 or 4000";
+#else
+            return "model is 500, 500+, 600, 1000 or 2000";
+#endif
         }
     }
-    a->model = k_model[which].number;
+    a->model = k_model[which].name;
     a->chips = (amiga_chips_t)k_model[which].chips;
     a->cck = k_model[which].cck;
+    a->core = k_model[which].core;
+    a->fpu = k_model[which].fpu;
+    a->board.kind = (amiga_gary_t)k_model[which].board;
+    a->board.clock = (amiga_clock_t)k_model[which].clock;
+    a->board.ide_here = k_model[which].ide;
     a->want_chip = k_model[which].chip * KB;
     a->want_slow = k_model[which].slow * KB;
     a->pal = !emu_machine_option(io->options, "ntsc", v, sizeof(v));
@@ -658,17 +736,38 @@ static const char *amiga_attach(const emu_machine_io_t *io)
         if (a->want_slow > SLOW_MOST || a->want_slow % (256u * KB) != 0u) {
             return "slow is up to 1536 KB, by 256";
         }
+        if (a->want_slow != 0u && a->board.kind != AMIGA_GARY) {
+            return "this Amiga has no slow memory";
+        }
     }
-    if (io->disk.data != NULL) {
+    if (emu_machine_option(io->options, "chips", v, sizeof(v))) {
+        if (a->board.kind != AMIGA_GARY || (strcmp(v, "ocs") != 0 && strcmp(v, "ecs") != 0)) {
+            return "chips is ocs or ecs, of a 500, 500+, 1000 or 2000";
+        }
+        a->chips = (v[0] == 'e') ? AMIGA_ECS : AMIGA_OCS;
+    }
+    if (emu_machine_option(io->options, "clock", v, sizeof(v)) &&
+        a->board.clock == AMIGA_NO_CLOCK) {
+        a->board.clock = AMIGA_OKI; /* on a board that a shop sold */
+    }
+    if (emu_machine_option(io->options, "fpu", v, sizeof(v))) {
+        if (a->core == M68K_MODEL_68000) {
+            return "this Amiga has no place for a coprocessor";
+        }
+        a->fpu = true;
+    }
+    if (io->disk.data != NULL && !a->board.ide_here) {
         return "this Amiga has no hard disk";
     }
     return NULL;
 }
 
-/* What the platform gives, shared out: chip memory first, then the slow, and
- * the largest board that the rest makes. */
+/* What the platform gives, shared out: chip memory first, then the slow or
+ * Ramsey's, of which it can have so many megabytes, and the largest board that
+ * the rest makes. */
 static bool share(amiga_t *a, uint8_t *ram, uint32_t given)
 {
+    static const uint8_t k_near[] = {16u, 12u, 8u, 4u, 3u, 2u, 1u};
     uint32_t rest;
 
     if (given < a->want_chip) {
@@ -681,7 +780,14 @@ static bool share(amiga_t *a, uint8_t *ram, uint32_t given)
     a->slow_size = (rest < a->want_slow) ? rest & ~(256u * KB - 1u) : a->want_slow;
     a->slow = ram + a->chip_size;
     rest -= a->slow_size;
-    a->fast = a->slow + a->slow_size;
+    a->near = a->slow + a->slow_size;
+    a->near_size = 0u;
+    for (uint32_t i = 0u; a->board.kind == AMIGA_FAT_GARY && a->near_size == 0u &&
+                          i < sizeof(k_near); i++) {
+        a->near_size = (k_near[i] * MB <= rest) ? k_near[i] * MB : 0u;
+    }
+    rest -= a->near_size;
+    a->fast = a->near + a->near_size;
     a->fast_size = 0u;
     for (uint32_t size = 8u * MB; size >= 64u * KB; size /= 2u) {
         if (size <= rest) {
@@ -708,10 +814,30 @@ static bool amiga_add_devices(emu_cpu_t *cpu, emu_bus_t *bus, unsigned index)
     c->iack = NULL;
     c->reset_out = instruction_reset;
     c->reset_ctx = a;
-    c->bus_round = 3u; /* a memory cycle begins on an even slot */
+    /* a 68000's memory cycle begins on an even slot */
+    c->bus_round = (a->core == M68K_MODEL_68000) ? 3u : 0u;
     c->timed = true;
     /* nothing is mapped before boot: the ROM and the RAM have to be there */
     return true;
+}
+
+static void amiga_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
+{
+    m68k_ops_init(cpu, bus, coreid);
+#if M68K_020
+    m68020_set_model((m68k_cpu_t *)(void *)cpu, (m68k_model_t)g_amiga.core,
+                     g_amiga.fpu ? M68K_FPU_68882 : M68K_FPU_NONE);
+#endif
+}
+
+static bool amiga_select_backend(emu_cpu_t *cpu, bool want_jit)
+{
+#if M68K_020
+    if (g_amiga.core != M68K_MODEL_68000) {
+        return m68020_ops_select_backend(cpu, want_jit);
+    }
+#endif
+    return m68k_ops_select_backend(cpu, want_jit);
 }
 
 static void amiga_reset(emu_cpu_t *cpu, uint32_t reset_pc)
@@ -741,7 +867,10 @@ static void amiga_boot(emu_cpu_t *cpu, const emu_boot_info_t *info)
     }
     a->rom = r->host;
     a->rom_size = r->size;
-    (void)emu_bus_remove(a->bus, ROM);
+    /* and whatever else the platform has put there is no part of an Amiga */
+    while (emu_bus_region_count(a->bus) != 0u) {
+        (void)emu_bus_remove(a->bus, a->bus->regions[0].base);
+    }
     a->overlay = true;
     if (!map(a)) {
         c->halt_why = "the bus has no room for an Amiga";
@@ -784,6 +913,11 @@ static void pace(amiga_t *a)
 
 static emu_run_reason_t go(emu_cpu_t *cpu, uint32_t budget, uint32_t *did, bool step)
 {
+#if M68K_020
+    if (g_amiga.core != M68K_MODEL_68000) {
+        return m68020_run_until((m68k_cpu_t *)(void *)cpu, budget, did);
+    }
+#endif
 #if EMU_HAVE_JIT
     if (!step && m68k_backend != &m68k_backend_interp) {
         return m68k_backend->run(cpu, budget, did);
@@ -862,13 +996,13 @@ static void amiga_report(emu_print_fn out, void *ctx)
         return;
     }
     out(ctx, "-- amiga ");
-    m68k_out_dec(out, ctx, a->model);
+    out(ctx, a->model);
     out(ctx, " --\n  chip ram ");
     m68k_out_dec(out, ctx, a->chip_size / KB);
     out(ctx, " KB, slow ");
     m68k_out_dec(out, ctx, a->slow_size / KB);
     out(ctx, ", fast ");
-    m68k_out_dec(out, ctx, a->fast_size / KB);
+    m68k_out_dec(out, ctx, (a->near_size + a->fast_size) / KB);
     out(ctx, "\n  frames ");
     m68k_out_dec(out, ctx, a->agnus.frames);
     out(ctx, ", accesses to nothing ");
@@ -884,6 +1018,21 @@ static void amiga_report(emu_print_fn out, void *ctx)
     out(ctx, "\n");
 }
 
+#if M68K_ENABLE_DISASM
+static size_t amiga_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
+                           unsigned len)
+{
+#if M68K_020
+    if (g_amiga.core != M68K_MODEL_68000) {
+        return (g_amiga.core == M68K_MODEL_68030)
+                   ? m68030_disasm(buf, buflen, pc, insn, len)
+                   : m68020_disasm(buf, buflen, pc, insn, len);
+    }
+#endif
+    return m68k_disasm(buf, buflen, pc, insn, len);
+}
+#endif
+
 static const emu_guest_map_t k_amiga_map = {
     .rom_base = ROM,
     .ram_base = RAM_AT,
@@ -892,20 +1041,20 @@ static const emu_guest_map_t k_amiga_map = {
 
 const emu_cpu_ops_t amiga_frontend = {
     .name = "amiga",
-    .desc = "Commodore Amiga (MC68000)",
+    .desc = "Commodore Amiga",
     .nregs = M68K_NREGS,
     .ncores = 1u,
     .elf_machine = M68K_EM_68K,
 
     .instance = m68k_ops_instance,
-    .init = m68k_ops_init,
+    .init = amiga_init,
     .reset = amiga_reset,
     .boot = amiga_boot,
     .run = amiga_run,
     .step = amiga_step,
     .halt = m68k_ops_halt,
     .status = m68k_ops_status,
-    .select_backend = m68k_ops_select_backend,
+    .select_backend = amiga_select_backend,
     .guest_map = &k_amiga_map,
     .attach = amiga_attach,
     .add_core_devices = amiga_add_devices,
@@ -914,7 +1063,7 @@ const emu_cpu_ops_t amiga_frontend = {
     .report = amiga_report,
     .dump = m68k_ops_dump,
 #if M68K_ENABLE_DISASM
-    .disasm = m68k_disasm,
+    .disasm = amiga_disasm,
 #endif
 
     .reg_name = m68k_ops_reg_name,

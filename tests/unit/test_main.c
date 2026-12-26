@@ -103,6 +103,7 @@ int main(int argc, char **argv)
 #endif
 #if M68K_AMIGA
     RUN(test_mos8520);
+    RUN(test_nibblertc);
     RUN(test_amigablit);
     RUN(test_amigaaudio);
     RUN(test_amigadenise);

@@ -1209,9 +1209,11 @@ if(EMU_GUEST_ARCH_M68K)
     if(M68K_AMIGA)
         target_sources(emucore PRIVATE
             src/frontend/m68k/mos8520.c
+            src/frontend/m68k/nibble_rtc.c
             src/frontend/m68k/amiga/amiga_agnus.c
             src/frontend/m68k/amiga/amiga_audio.c
             src/frontend/m68k/amiga/amiga_blit.c
+            src/frontend/m68k/amiga/amiga_board.c
             src/frontend/m68k/amiga/amiga_denise.c
             src/frontend/m68k/amiga/amiga_disk.c
             src/frontend/m68k/amiga/amiga_input.c

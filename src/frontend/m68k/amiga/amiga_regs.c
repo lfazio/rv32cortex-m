@@ -24,7 +24,10 @@ void amiga_interrupts(amiga_t *a)
             a->intreq |= (uint16_t)(1u << ((i == 0u) ? AMIGA_INT_PORTS : AMIGA_INT_EXTER));
         }
     }
-    if ((a->intena >> AMIGA_INT_INTEN & 1u) != 0u) {
+    if (amiga_board_asks(a)) {
+        a->intreq |= 1u << AMIGA_INT_PORTS;
+    }
+    if ((a->intena >> AMIGA_INT_INTEN & 1u) != 0u && !a->board.no_irqs) {
         const uint32_t on = a->intreq & a->intena;
 
         for (uint32_t i = 0u; i <= AMIGA_INT_INTEN; i++) {

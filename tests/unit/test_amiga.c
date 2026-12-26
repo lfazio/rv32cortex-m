@@ -35,30 +35,79 @@ static void test_options(void)
 {
     static const struct {
         const char *with;
-        uint32_t model;
-        uint32_t chip, slow;
-    } k[] = {{"", 500u, 512u, 512u},
-             {"model=500", 500u, 512u, 512u},
-             {"model=1000", 1000u, 512u, 0u},
-             {"model=2000", 2000u, 512u, 512u},
-             {"model=500,chip=256", 500u, 256u, 512u},
-             {"model=500,chip=1024,slow=0", 500u, 1024u, 0u},
-             {"chip=2048,slow=1536", 500u, 2048u, 1536u},
-             {"slow=256", 500u, 512u, 256u}};
+        const char *model;
+        amiga_chips_t chips;
+        uint32_t cck, core;
+        bool fpu, ide;
+        amiga_gary_t gary;
+        amiga_clock_t clock;
+        uint32_t chip, slow, near, fast; /* KB, of 12 MB in all */
+    } k[] = {
+#define OLD AMIGA_OCS, 2u, M68K_MODEL_68000, false, false, AMIGA_GARY
+        {"", "500", OLD, AMIGA_OKI, 512u, 512u, 0u, 8192u},
+        {"model=500", "500", OLD, AMIGA_OKI, 512u, 512u, 0u, 8192u},
+        {"model=1000", "1000", OLD, AMIGA_NO_CLOCK, 512u, 0u, 0u, 8192u},
+        {"model=1000,clock", "1000", OLD, AMIGA_OKI, 512u, 0u, 0u, 8192u},
+        {"model=2000", "2000", OLD, AMIGA_OKI, 512u, 512u, 0u, 8192u},
+        {"model=2000,chips=ocs", "2000", OLD, AMIGA_OKI, 512u, 512u, 0u, 8192u},
+        {"model=500,chip=256", "500", OLD, AMIGA_OKI, 256u, 512u, 0u, 8192u},
+        {"model=500,chip=1024,slow=0", "500", OLD, AMIGA_OKI, 1024u, 0u, 0u, 8192u},
+        {"chip=2048,slow=1536", "500", OLD, AMIGA_OKI, 2048u, 1536u, 0u, 8192u},
+        {"slow=256", "500", OLD, AMIGA_OKI, 512u, 256u, 0u, 8192u},
+#undef OLD
+        {"model=500+", "500+", AMIGA_ECS, 2u, M68K_MODEL_68000, false, false, AMIGA_GARY,
+         AMIGA_OKI, 1024u, 0u, 0u, 8192u},
+        {"model=500+,chips=ocs", "500+", AMIGA_OCS, 2u, M68K_MODEL_68000, false, false,
+         AMIGA_GARY, AMIGA_OKI, 1024u, 0u, 0u, 8192u},
+        {"model=2000,chips=ecs,chip=1024", "2000", AMIGA_ECS, 2u, M68K_MODEL_68000, false,
+         false, AMIGA_GARY, AMIGA_OKI, 1024u, 512u, 0u, 8192u},
+        {"model=600", "600", AMIGA_ECS, 2u, M68K_MODEL_68000, false, true, AMIGA_GAYLE,
+         AMIGA_NO_CLOCK, 1024u, 0u, 0u, 8192u},
+#if M68K_020
+        {"model=1200", "1200", AMIGA_AGA, 4u, M68K_MODEL_68EC020, false, true, AMIGA_GAYLE,
+         AMIGA_NO_CLOCK, 2048u, 0u, 0u, 8192u},
+        {"model=1200,clock,fpu", "1200", AMIGA_AGA, 4u, M68K_MODEL_68EC020, true, true,
+         AMIGA_GAYLE, AMIGA_OKI, 2048u, 0u, 0u, 8192u},
+        {"model=3000", "3000", AMIGA_ECS, 7u, M68K_MODEL_68030, true, false, AMIGA_FAT_GARY,
+         AMIGA_RICOH, 2048u, 0u, 8192u, 2048u},
+        {"model=3000,chip=1024,clock", "3000", AMIGA_ECS, 7u, M68K_MODEL_68030, true, false,
+         AMIGA_FAT_GARY, AMIGA_RICOH, 1024u, 0u, 8192u, 2048u},
+        {"model=4000", "4000", AMIGA_AGA, 7u, M68K_MODEL_68030, false, true, AMIGA_FAT_GARY,
+         AMIGA_RICOH, 2048u, 0u, 8192u, 2048u},
+        {"model=4000,fpu", "4000", AMIGA_AGA, 7u, M68K_MODEL_68030, true, true,
+         AMIGA_FAT_GARY, AMIGA_RICOH, 2048u, 0u, 8192u, 2048u},
+#endif
+    };
     static uint8_t image[1024];
 
     for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
         CHECK(switch_on(12u * MB, k[i].with) == NULL);
-        CHECK_EQ(a->model, k[i].model);
+        CHECK(strcmp(a->model, k[i].model) == 0);
         CHECK_EQ(a->chip_size, k[i].chip * KB);
         CHECK_EQ(a->slow_size, k[i].slow * KB);
-        CHECK_EQ(a->fast_size, 8u * MB);
+        CHECK_EQ(a->near_size, k[i].near * KB);
+        CHECK_EQ(a->fast_size, k[i].fast * KB);
         CHECK(a->pal);
-        CHECK_EQ(a->cck, 2u);
-        CHECK_EQ(a->chips, AMIGA_OCS);
+        CHECK_EQ(a->cck, k[i].cck);
+        CHECK_EQ(a->chips, k[i].chips);
+        CHECK_EQ(a->core, k[i].core);
+        CHECK_EQ(a->fpu, k[i].fpu);
+        CHECK_EQ(a->board.kind, k[i].gary);
+        CHECK_EQ(a->board.clock, k[i].clock);
+        CHECK_EQ(a->board.ide_here, k[i].ide);
     }
-    CHECK(refused(MB, "model=600", "model is"));
+    CHECK(refused(MB, "model=2500", "model is"));
     CHECK(refused(MB, "model=50", "model is"));
+    CHECK(refused(MB, "model=500 ", "model is"));
+    CHECK(refused(2u * MB, "model=600,slow=512", "no slow"));
+    CHECK(refused(2u * MB, "model=600,chips=ocs", "chips is"));
+    CHECK(refused(2u * MB, "chips=aga", "chips is"));
+    CHECK(refused(2u * MB, "model=600,fpu", "no place for a coprocessor"));
+#if M68K_020
+    CHECK(refused(4u * MB, "model=3000,slow=512", "no slow"));
+    CHECK(refused(4u * MB, "model=4000,chips=ecs", "chips is"));
+    CHECK(refused(MB, "model=1200", "chip memory"));
+#endif
     CHECK(refused(MB, "model=500x", "model is"));
     CHECK(refused(MB, "chip=128", "chip is"));
     CHECK(refused(MB, "chip=4096", "chip is"));
@@ -159,7 +208,12 @@ static void test_map(void)
 
             CHECK_EQ(rw(0x200000u), 0xFFFFu);
             CHECK_EQ(rw(0x9FFFFEu), 0xFFFFu);
-            CHECK_EQ(rb(0xDC0001u), 0xFFu); /* no clock */
+            if (a->board.clock == AMIGA_NO_CLOCK) {
+                CHECK_EQ(rb(0xDC0001u), 0xFFu);
+            } else { /* nibbles of a clock; the seconds' tens are up to 5 */
+                CHECK_EQ(rw(0xDC0004u) >> 3, 0xFFF0u >> 3);
+                a->strange++;
+            }
             CHECK_EQ(rw(0xE00000u), 0xFFFFu);
             CHECK_EQ(rw(0xF00000u), 0xFFFFu); /* a cartridge would be here */
             ww(0x200000u, 0u);

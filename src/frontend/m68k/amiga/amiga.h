@@ -17,8 +17,11 @@
 #include "emu/emu_bus.h"
 #include "emu/emu_dev.h"
 #include "emu/emu_machine.h"
+#include "m68k/ata.h"
+#include "m68k/m68020.h"
 #include "m68k/m68k_cpu.h"
 #include "m68k/mos8520.h"
+#include "m68k/nibble_rtc.h"
 
 #define AMIGA_NEVER UINT64_MAX
 #define AMIGA_HOLES 6u
@@ -183,17 +186,52 @@ typedef struct {
     int32_t rest[2];
 } amiga_input_t;
 
+/* Who decodes the addresses, and so what is where. */
+typedef enum {
+    AMIGA_GARY = 0, /* the 500's, and the 1000's and 2000's like it */
+    AMIGA_GAYLE,    /* the 600's and the 1200's */
+    AMIGA_FAT_GARY, /* the 3000's and the 4000's */
+} amiga_gary_t;
+
+typedef enum { AMIGA_NO_CLOCK = 0, AMIGA_OKI, AMIGA_RICOH } amiga_clock_t;
+
+/* What is on the board beside the chips. */
+typedef struct {
+    amiga_gary_t kind;
+    amiga_clock_t clock;
+    nibble_rtc_t rtc;
+    /* the IDE port, and the machine's hard disk on it */
+    bool ide_here;
+    bool ide_was; /* its interrupt line, when it was last looked at */
+    ata_disk_t ide;
+    uint64_t ide_at; /* it has done what it was busy with */
+    /* Gayle's */
+    uint8_t change;
+    uint8_t enable;
+    uint8_t timing;
+    uint32_t id_bit;
+    /* the large Gary's */
+    bool fails;          /* where nothing answers is a bus error */
+    bool waits_for_ever; /* or not even that: written, and no more */
+    bool timed_out;
+    bool cold;
+    bool no_irqs;
+    uint8_t ramsey;
+} amiga_board_t;
+
 struct amiga {
     m68k_cpu_t *cpu;
     emu_bus_t *bus;
     emu_machine_io_t io;
 
     /* which one it is */
-    uint32_t model;
+    const char *model;
     amiga_chips_t chips;
     uint32_t drives;
     bool pal;
     uint32_t cck; /* the processor's periods in a colour clock */
+    uint8_t core; /* m68k_model_t */
+    bool fpu;
 
     /* memory */
     uint8_t *chip;
@@ -203,6 +241,8 @@ struct amiga {
     uint32_t slow_size;
     uint8_t *fast;
     uint32_t fast_size;
+    uint8_t *near; /* Ramsey's, on the board and below 0800_0000 */
+    uint32_t near_size;
     const uint8_t *rom;
     uint32_t rom_size;
     bool overlay; /* and it is at 0 too */
@@ -225,6 +265,7 @@ struct amiga {
     mos8520_t cia[2];
     amiga_disk_t disk;
     amiga_input_t input;
+    amiga_board_t board;
 
     /* Paula's rest */
     uint16_t intreq;
@@ -303,6 +344,17 @@ uint16_t amiga_disk_byte(amiga_t *a);
 void amiga_disk_port(amiga_t *a, uint8_t pins);
 uint8_t amiga_disk_says(amiga_t *a);
 void amiga_disk_poll(amiga_t *a);
+
+/* amiga_board.c: false when nothing is at that address, or, of `nobody`, when
+ * that is a bus error. */
+bool amiga_board_read(amiga_t *a, uint32_t addr, uint32_t size, uint32_t *out);
+bool amiga_board_write(amiga_t *a, uint32_t addr, uint32_t size, uint32_t v);
+bool amiga_board_nobody(amiga_t *a);
+bool amiga_board_asks(const amiga_t *a);
+uint64_t amiga_board_next(const amiga_t *a);
+void amiga_board_run(amiga_t *a);
+void amiga_board_reset(amiga_t *a);
+void amiga_board_start(amiga_t *a);
 
 /* amiga_input.c */
 void amiga_input_start(amiga_t *a);
