@@ -771,6 +771,7 @@ VLE or Book E:
 | [docs/frontend/armv81m-tz.md](docs/frontend/armv81m-tz.md) | the Cortex-M55 with TrustZone: what ARMv8.1-M adds to it, and where the M55 does otherwise than the M33 |
 | [docs/frontend/m68k.md](docs/frontend/m68k.md) | the 68000: scope, choices where the manuals are silent, what holds it |
 | [docs/frontend/m68020.md](docs/frontend/m68020.md) | the 68020 and the 68030, its MMU, and how each is checked without one |
+| [docs/frontend/m68040.md](docs/frontend/m68040.md) | the 68040: its MMU, its floating-point unit and what that leaves to software, and what the manual leaves open |
 | [docs/frontend/m68881.md](docs/frontend/m68881.md) | the 68881 and 68882: the arithmetic, the interface registers, what the manual leaves open |
 | [docs/frontend/atarist.md](docs/frontend/atarist.md) | the Atari ST: running it, its keys and disks, what it has, the games played |
 | [docs/frontend/ataritt.md](docs/frontend/ataritt.md) | the Atari TT030: its picture, disk, clock and serial ports, and what the manual leaves open |

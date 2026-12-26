@@ -276,13 +276,21 @@ static void cia_write(amiga_t *a, uint32_t addr, uint32_t size, uint32_t v)
 /* Everything that is not memory                                       */
 /* ------------------------------------------------------------------ */
 
-/* The processor has the slot it wants, sooner or later. */
+/* The processor has the slot it wants, sooner or later. A 68000's instruction
+ * has two of them in its own time for each access. A later one counts as if
+ * it had what it wants beside it, and is done in less: it is where the bus is
+ * then, and not behind, where the chips would wait for it. */
 static void on_the_bus(amiga_t *a)
 {
+    m68k_cpu_t *const c = a->cpu;
     const uint32_t slots = agnus_wait(a);
 
-    if (slots > 2u) {
-        a->cpu->cycles += (uint64_t)(slots - 2u) * a->cck;
+    if (a->core != M68K_MODEL_68000) {
+        const uint64_t there = a->agnus.at * a->cck;
+
+        c->cycles = (c->cycles < there) ? there : c->cycles;
+    } else if (slots > 2u) {
+        c->cycles += (uint64_t)(slots - 2u) * a->cck;
     }
 }
 
@@ -672,7 +680,7 @@ static void power_on(amiga_t *a)
 enum { NO_DISK = 0, IDE, SCSI };
 
 static const struct {
-    char name[8];
+    char name[9];
     uint8_t chips;
     uint8_t cck; /* the processor's periods in a colour clock */
     uint8_t core;
@@ -693,6 +701,7 @@ static const struct {
     {"1200", AMIGA_AGA, 4u, M68K_MODEL_68EC020, AMIGA_GAYLE, AMIGA_NO_CLOCK, IDE, false, 2048u, 0u},
     {"3000", AMIGA_ECS, 7u, M68K_MODEL_68030, AMIGA_FAT_GARY, AMIGA_RICOH, SCSI, true, 2048u, 0u},
     {"4000", AMIGA_AGA, 7u, M68K_MODEL_68030, AMIGA_FAT_GARY, AMIGA_RICOH, IDE, false, 2048u, 0u},
+    {"4000/040", AMIGA_AGA, 7u, M68K_MODEL_68040, AMIGA_FAT_GARY, AMIGA_RICOH, IDE, true, 2048u, 0u},
 #endif
 };
 
@@ -720,7 +729,7 @@ static const char *amiga_attach(const emu_machine_io_t *io)
         }
         if (which == sizeof(k_model) / sizeof(k_model[0])) {
 #if M68K_020
-            return "model is 500, 500+, 600, 1000, 1200, 2000, 3000 or 4000";
+            return "model is 500, 500+, 600, 1000, 1200, 2000, 3000, 4000 or 4000/040";
 #else
             return "model is 500, 500+, 600, 1000 or 2000";
 #endif
@@ -844,7 +853,9 @@ static void amiga_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
     m68k_ops_init(cpu, bus, coreid);
 #if M68K_020
     m68020_set_model((m68k_cpu_t *)(void *)cpu, (m68k_model_t)g_amiga.core,
-                     g_amiga.fpu ? M68K_FPU_68882 : M68K_FPU_NONE);
+                     (g_amiga.core == M68K_MODEL_68040) ? M68K_FPU_68040
+                     : g_amiga.fpu                      ? M68K_FPU_68882
+                                                        : M68K_FPU_NONE);
 #endif
 }
 
@@ -1052,9 +1063,9 @@ static size_t amiga_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
 {
 #if M68K_020
     if (g_amiga.core != M68K_MODEL_68000) {
-        return (g_amiga.core == M68K_MODEL_68030)
-                   ? m68030_disasm(buf, buflen, pc, insn, len)
-                   : m68020_disasm(buf, buflen, pc, insn, len);
+        return (g_amiga.core == M68K_MODEL_68040)   ? m68040_disasm(buf, buflen, pc, insn, len)
+               : (g_amiga.core == M68K_MODEL_68030) ? m68030_disasm(buf, buflen, pc, insn, len)
+                                                    : m68020_disasm(buf, buflen, pc, insn, len);
     }
 #endif
     return m68k_disasm(buf, buflen, pc, insn, len);

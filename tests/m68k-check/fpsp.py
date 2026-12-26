@@ -272,7 +272,7 @@ def main():
     ap.add_argument("--show", type=int, default=3)
     a = ap.parse_args()
     sources = sorted((ROOT / "build" / "fpsp").glob("fpsp-*/fpsp.h"))
-    if not sources or not shutil.which(a.assembler):
+    if not a.image and (not sources or not shutil.which(a.assembler)):
         print("no sources of the package (scripts/fetch-fpsp.sh) or no assembler: skipped")
         return 77
     image = a.image or fpsp_build.build(sources[-1].parent, a.assembler[:-2], a.out)

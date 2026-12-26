@@ -700,6 +700,37 @@ static void test_reset(const char *options, uint32_t ram)
     CHECK_EQ64(c->deadline, (t + 1u) * a->cck);
 }
 
+/* The bus is a processor's that writes to the chips as fast as it can, and is
+ * never ahead of it: a 25 MHz one has written in less than a slot. */
+static void test_no_faster(const char *options)
+{
+    uint64_t at, cycles;
+    uint32_t n;
+    uint32_t done = 0u;
+
+    program(options, 4u * MB);
+    for (uint32_t i = 0u; i < 64u; i++) {
+        put16(&a->chip[0x1000u + 2u * i], 0x3080u); /* move.w d0,(a0) */
+    }
+    put16(&a->chip[0x1080u], 0x6000u); /* bra.w to the first */
+    put16(&a->chip[0x1082u], 0xFF7Eu);
+    c->r[M68K_A0] = CHIPS + 0x180u;
+    c->pc = 0x1000u;
+    (void)run(65u, &n);
+    at = a->agnus.at;
+    cycles = c->cycles;
+    while (done < 65000u) { /* each run is a frame at the most */
+        (void)run(65000u - done, &n);
+        done += n;
+    }
+    at = a->agnus.at - at;
+    cycles = c->cycles - cycles;
+    CHECK(at >= 64000u); /* each has had one at the least */
+    /* but for what an instruction has yet to pay */
+    CHECK(cycles / a->cck + 8u >= at);
+    CHECK(cycles / a->cck <= at + 40u);
+}
+
 /* A machine that is switched on after another is as if it were the first. */
 static void test_again(void)
 {
@@ -708,7 +739,7 @@ static void test_again(void)
         "", "ntsc,chips=ecs,drives=2",
         "model=600",
 #if defined(M68K_020) && M68K_020
-        "model=1200", "model=3000", "model=4000",
+        "model=1200", "model=3000", "model=4000", "model=4000/040",
 #endif
     };
     const uint32_t kinds = sizeof(k_with) / sizeof(k_with[0]);
@@ -822,16 +853,19 @@ static void test_rewritten(void)
 
 #if M68K_ENABLE_DISASM
 /* Each is taken apart as what it is. */
-static void test_disasm(const char *with, bool later, bool mmu)
+static void test_disasm(const char *with, bool later, bool mmu, bool mmu40)
 {
     char s[64];
 
     CHECK(switch_on(4u * MB, with) == NULL);
-    /* the ways of extb.l d0, which a 68000 has not, and pflusha */
+    /* the ways of extb.l d0, which a 68000 has not, and the pflusha
+     * of a 68030 and of a 68040 */
     CHECK(amiga_frontend.disasm(s, sizeof(s), 0u, 0x49C0u, 2u) != 0u);
     CHECK_EQ(strstr(s, "extb") != NULL, later);
     CHECK(amiga_frontend.disasm(s, sizeof(s), 0u, 0x2400F000u, 4u) != 0u);
     CHECK_EQ(strstr(s, "pflusha") != NULL, mmu);
+    CHECK(amiga_frontend.disasm(s, sizeof(s), 0u, 0xF518u, 2u) != 0u);
+    CHECK_EQ(strstr(s, "pflusha") != NULL, mmu40);
 }
 #endif
 
@@ -1061,13 +1095,19 @@ void test_amigarun(void)
     test_waits();
     test_pins();
     test_again();
+    test_no_faster("");
     test_run("model=600", 2u * MB);
     test_reset("model=600", 2u * MB);
 #if defined(M68K_020) && M68K_020
+    test_no_faster("model=1200");
+    test_no_faster("model=3000");
+    test_no_faster("model=4000/040");
     test_run("model=1200", 2u * MB);
     test_run("model=3000", 4u * MB);
     test_reset("model=1200", 3u * MB);
+    test_run("model=4000/040", 4u * MB);
     test_reset("model=4000", 7u * MB);
+    test_reset("model=4000/040", 7u * MB);
     test_shares();
 #endif
     test_pace();
@@ -1075,10 +1115,11 @@ void test_amigarun(void)
     test_alone();
     test_report();
 #if M68K_ENABLE_DISASM
-    test_disasm("", false, false);
+    test_disasm("", false, false, false);
 #if defined(M68K_020) && M68K_020
-    test_disasm("model=1200", true, false);
-    test_disasm("model=3000", true, true);
+    test_disasm("model=1200", true, false, false);
+    test_disasm("model=3000", true, true, false);
+    test_disasm("model=4000/040", true, false, true);
 #endif
 #endif
     memset(&g_io, 0, sizeof(g_io));

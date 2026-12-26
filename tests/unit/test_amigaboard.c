@@ -114,6 +114,7 @@ static void test_ranges(void)
         ranges("model=1200,clock=on", k_clock);
         ranges("model=3000", k_3000);
         ranges("model=4000", k_4000);
+        ranges("model=4000/040", k_4000);
         CHECK(answers(0xF00000u));
         CHECK(answers(0xF7FFFCu));
         CHECK(!answers(0xEFFFF0u));
@@ -970,6 +971,7 @@ void test_amigaboard(void)
     test_ide("model=4000", 0xDD2022u);
     test_gary("model=3000");
     test_gary("model=4000");
+    test_gary("model=4000/040");
     test_dmac();
     test_scsi_reads();
     test_scsi_edges();

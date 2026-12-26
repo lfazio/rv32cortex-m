@@ -52,8 +52,8 @@ include/armv7m/ src/frontend/armv7m/  ARMv7E-M: core, decoder, interpreter,
                                  ARMv8.1-M (MVE), each a frontend of its
                                  own over them
 include/m68k/  src/frontend/m68k/  MC68000: core, decoder, disassembler,
-                                 interpreter, IR translator; the 68020
-                                 and 68030, interpreted; st/, the Atari ST,
+                                 interpreter, IR translator; the 68020,
+                                 68030 and 68040, interpreted; st/, the Atari ST,
                                  TT and Falcon, and amiga/, the Commodore
                                  Amigas, each a frontend of its own
                src/platform/     host runner; common/, mcu/ (every
@@ -158,9 +158,12 @@ tests/m68k-check/sst.py BUILD/m68k-sst --jit  # the 68000 against 317,500
                                 # cases of a microcode model, both backends;
                                 # scripts/fetch-m68000-tests.sh first
 tests/m68k-check/later.py BUILD/m68k-later --cpu 68030 [--storm]  # the
-                                # 68020's and 68030's new instructions against
+                                # 68020's, 68030's and 68040's against
                                 # a model written apart; --storm: every page
                                 # comes and goes under them
+tests/m68k-check/fpsp.py BUILD/m68k-fpsp --as M68K-AS  # the 68040's FPU
+                                # with Motorola's own package as its guest;
+                                # scripts/fetch-fpsp.sh first
 tests/m68k-check/fpu.py BUILD/m68k-fpu  # the 68881 against exact integers
                                 # and mpmath, each case by the calls and
                                 # through its interface registers
@@ -407,6 +410,10 @@ Each has cost more than one session, and every one recurred.
 - **A test compiled only with another frontend's option has not run**: the
   decoder's agreement over the encodings, extended to TrustZone, sat in a file
   only ARMv7-M's build compiles: 201 differences the first time.
+- **Two clocks that push each other are asked which is ahead**: an access to an
+  Amiga's chips moved the bus two slots and charged a 25 MHz processor less, so
+  the chips stood still until it had caught up and a timer read 0 round 1,500
+  turns; the 68030 hid it, being slower (`test_no_faster`).
 - **A table folded into a rule is held to the whole table**: the 68881's
   times, a register's plus one number a format, passed three spot checks and
   were one period out in 152 of the manual's 190 entries (`test_periods`).
@@ -1164,6 +1171,8 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   a writeback through sp -- and only MSR's path masked them
   (`sp_write`, `wreg`; `spwrite.S`). Grep for every writer before
   modelling a register's rule at one.
+- **What is pushed is popped with the same table**: a 68020's format 9 frame
+  was pushed as 8 bytes and RTE took 20, and no test ended one with the other.
 - **What an instruction had already done is in the frame, or is done twice**:
   a 68030's instruction run again after a page fault read its operand after
   the write behind it (ADD's flags of the sum twice), took a handler's half
@@ -1547,6 +1556,10 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   timed on the machine is one too, and outranks a rule: MPP's overscan
   routine refused by 18,304 pixels a line the articles, the model and the
   tests had all agreed to remove (`mpp.py`).
+- **Software written for a part is an oracle that reads what it is told**:
+  Motorola's package on the emulated 68040, 376,000 cases, refused a frame's
+  size, its condition codes and four constants of the 68881's ROM that two
+  readings of the manuals had agreed on (`fpsp.py`).
 - **Two readings by one author agree on the author's mistakes**: the
   DSP56001's C and its model, 1.2 million cases, on a modulo moved by nought
   that the manual works out with numbers. A model finds slips, a manual's

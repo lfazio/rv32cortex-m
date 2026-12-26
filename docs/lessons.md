@@ -7330,3 +7330,47 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
 - **207 mutants of 309 left were the wrong test's**: the clocks have a test of
   their own, and the run named the default. 23 with it. A listing that long is
   the instrument until the test named in it is read.
+
+## The 68040 (2026-12-26)
+
+- **The software a part was made with is the best reader of what it says.** A
+  68040 hands a sine or a denormalized operand to a handler in a frame whose
+  fields its manual draws by halves. Motorola's package for that reads the
+  frame, changes it and gives it back, so it was made the guest: assembled from
+  NetBSD's copy, 376,000 cases, each answer against the 68881's exact ones. It
+  found what two readings of the manual, by one author, had agreed on: which
+  frame is the short one (the package grows it itself), the condition codes a
+  refused result leaves, a signalling NaN stored quiet; and in the 68881, four
+  constants of its ROM, which Motorola's own tables have by rounding mode, and
+  an FMOVECR that overflowed. The licence is in each file; it is fetched and
+  never in the tree.
+- **A new neighbour changes the draw, and old defects come up.** The checker
+  chooses among the instructions there are. With the 68040's added, the same
+  seed gave other cases: MOVEM whose displacement was on an absent page was gone
+  on from where it had never begun, and LINK, pushing over its own displacement,
+  read it again. Both were the 68020's and 68030's, 960,000 cases old. Change
+  the seed on purpose, now and then.
+- **What is pushed is popped with the same table.** Format 9 is 20 bytes; it was
+  pushed as 8 and RTE took 20. Every test of the exception looked at the frame,
+  every test of RTE built its own.
+- **A table nobody asks is wrong.** The 68040's times were a rule with
+  exceptions, and three spot checks passed. All 165 rows of the manual's tables
+  typed into the test: a dozen forms wrong (bit fields on a register, TAS, LEA
+  with a displacement, MOVE16, CAS).
+- **Mutants say which questions are missing, not that there are defects.** 693
+  of the floating-point unit, 48 left: the least and the greatest denormalized
+  operand, the sticky bit alone, an exponent of exactly 4000H, the low half of a
+  frame's first word, the package's own inexactness on FCMP. 25 of them were
+  such; asked, the unit had every one right, and what failed was one
+  expectation. The 23 that are left change nothing.
+- **Two clocks that push each other: ask which is ahead.** A CIA's timer read 0
+  round 1,500 turns of a loop on the 68040, and 606 on the 68030. The access to
+  a register moves the Amiga's bus on by a slot at least; the processor was
+  charged only what was over two slots, since a 68000's instruction has its four
+  periods in it already. A 25 MHz one has done with the instruction in one to
+  six of the fourteen. Each write put the chips further ahead, by 24,000 slots
+  in the ROM's test, and "now" is the later of the two: their time stood still
+  until the processor had caught up. The 1200, 3000 and 4000 had it since they
+  were made, and Kickstart, EmuTOS and the test ROM ran on it. The test writes
+  to the chips as fast as the processor can, and asks nothing but which is where
+  (`test_no_faster`).

@@ -154,7 +154,7 @@ cache, block table, chaining, compaction and dispatch for all of them.
 | PowerPC | `ppc_interp.c` | `ppc_ir.c` | x86-64, Thumb-2 (hardware) |
 | ARMv7-M, and ARMv8-M from the same sources | `armv7m_interp.c` | `armv7m_ir.c` | x86-64, Thumb-2 (hardware) |
 | 68000, and the Atari ST and the Amigas round it | `m68k_interp.c` | `m68k_ir.c` | x86-64, Thumb-2 (hardware; the 68000 alone) |
-| 68020 and 68030, and the Atari TT, the Falcon and the later Amigas | `m68020_interp.c` | none yet | |
+| 68020, 68030 and 68040, and the Atari TT, the Falcon and the later Amigas | `m68020_interp.c` | none yet | |
 
 **Every platform runs the backends under FreeRTOS**, one task per
 emulated core, the cores meeting at every quantum boundary

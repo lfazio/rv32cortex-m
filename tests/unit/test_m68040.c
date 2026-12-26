@@ -304,9 +304,17 @@ static void test_searches(void)
         c->ext.dfc = (uint8_t)fc;
         c->ext.mapped = false;
         m68020_directly(&c->ext);
-        (void)code(CODE, &k_ptest[write ? 1 : 0]);
+        {
+            const uint32_t reg = n & 7u; /* any of them, and no other's address */
+            insn_t ask = k_ptest[write ? 1 : 0];
+
+            ask.w[0] = (uint16_t)(ask.w[0] | reg);
+            (void)code(CODE, &ask);
+            for (uint32_t i = 0u; i < 8u; i++) {
+                c->r[8u + i] = addr ^ ((i == reg) ? 0u : 0x00FF0000u << i % 3u);
+            }
+        }
         c->pc = CODE;
-        c->r[8] = addr;
         c->r[0] = 0u;
         CHECK_EQ(go(1u), 1u);
         c->ext.mapped = true;
@@ -500,9 +508,16 @@ static void test_flushes(void)
             for (uint32_t i = 14u; i < 18u; i++) {
                 put(PAGE(i), 4u, 0x1000u | (get(PAGE(i), 4u) & 0x400u) | 1u);
             }
-            (void)code(CODE, &k[n].i);
+            insn_t i_at = k[n].i;
+            const uint32_t reg = (n < 2u) ? dfc : 0u; /* and in any register */
+            const uint32_t at = 0xFABCu + ((dfc & 1u) != 0u ? 0x1000u : 0u); /* one of two */
+
+            i_at.w[0] = (uint16_t)(i_at.w[0] | reg);
+            (void)code(CODE, &i_at);
             c->ext.dfc = (uint8_t)dfc;
-            c->r[8] = 0xFABCu + ((dfc & 1u) != 0u ? 0x1000u : 0u); /* one of two */
+            for (uint32_t i = 8u; i < 16u; i++) {
+                c->r[i] = (i == 8u + reg) ? at : 0xE000u;
+            }
             c->r[0] = ROOT;
             CHECK_EQ(go(1u), 1u);
             CHECK_EQ(c->pc, CODE + 2u * k[n].i.n);
@@ -512,7 +527,7 @@ static void test_flushes(void)
                 const bool global = i / 4u == 1u || i / 4u == 3u;
                 const bool gone =
                     n < 4u && (k[n].global || !global) &&
-                    (k[n].all || (page == (c->r[8] & ~0xFFFu) && (fc > 3u) == (dfc > 3u)));
+                    (k[n].all || (page == (at & ~0xFFFu) && (fc > 3u) == (dfc > 3u)));
 
                 CHECK(m68040_translate(c, page + 8u, fc, false, &phys));
                 CHECK_EQ(phys, gone ? 0x1008u : (i / 4u == 0u) ? ROM_AT + 8u : page + 8u);
@@ -1682,6 +1697,18 @@ static void test_times_running(void)
         {{"move.l (%a0),%d0", 1u, {0x2010u}}, ABSENT, 28u},
         {{"move.l %d0,(%a0)", 1u, {0x2080u}}, ABSENT, 29u},
         {{"jmp (%a0)", 1u, {0x4ED0u}}, CODE + 1u, 20u},
+        {{"reset", 1u, {0x4E70u}}, DATA, 521u},
+        {{"stop #0x2700", 2u, {0x4E72u, 0x2700u}}, DATA, 8u},
+        {{"move16 (%a0)+,(%a1)+", 2u, {0xF620u, 0x9000u}}, DATA, 8u},
+        /* a page of lines, or all there are, against one */
+        {{"cinvl %dc,(%a0)", 1u, {0xF448u}}, DATA, 9u},
+        {{"cinvp %dc,(%a0)", 1u, {0xF450u}}, DATA, 266u},
+        {{"cinva %dc", 1u, {0xF458u}}, DATA, 9u},
+        {{"cpushl %dc,(%a0)", 1u, {0xF468u}}, DATA, 6u},
+        {{"cpushp %dc,(%a0)", 1u, {0xF470u}}, DATA, 266u},
+        {{"cpusha %dc", 1u, {0xF478u}}, DATA, 266u},
+        {{"cinvp %ic,(%a1)", 1u, {0xF491u}}, DATA, 266u},
+        {{"cpusha %bc", 1u, {0xF4F8u}}, DATA, 266u},
     };
 
     for (unsigned n = 0u; n < sizeof(k) / sizeof(k[0]); n++) {
@@ -1689,12 +1716,27 @@ static void test_times_running(void)
 
         (void)code(CODE, &k[n].i);
         c->r[8] = k[n].at;
+        c->r[9] = DATA + 0x20u;
         c->cycles = 0u;
+        c->retired = 0u;
         CHECK_EQ(go(1u), 1u);
         CHECK_EQ64(c->cycles, k[n].clocks);
+        /* one that is refused has not happened, but for a store's */
+        CHECK_EQ(c->retired, (k[n].at == DATA || k[n].i.w[0] == 0x2080u) ? 1u : 0u);
         if (c->cycles != k[n].clocks) {
             printf("  `%s`\n", k[n].i.what);
         }
+    }
+    /* and which register it is, an instruction of its own does not mind */
+    for (uint32_t w = 0xF400u; w < 0xF640u; w++) {
+        m68k_insn_t d;
+        m68k_insn_t first;
+
+        m68020_decode((uint16_t)w, M68K_MODEL_68040, &d);
+        m68020_decode((uint16_t)(w & ~7u), M68K_MODEL_68040, &first);
+        CHECK_EQ(d.cycles, first.cycles);
+        CHECK_EQ(d.op, first.op);
+        CHECK_EQ(d.words, first.words);
     }
 }
 

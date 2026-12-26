@@ -39,8 +39,9 @@ MACHINES = [
     (r"kick\.a500\.4\d\.\d+(\.rom)?$", "500", 1, False), (r"kick\.a600\.4\d\.\d+(\.rom)?$", "600", 1, True),
     (r"kick\.a2000\.4\d\.\d+(\.rom)?$", "2000", 1, False), (r"kick\.a1200\.4\d\.\d+(\.rom)?$", "1200", 2, True),
     (r"kick\.a3000\.4\d\.\d+(\.rom)?$", "3000", 6, True), (r"kick\.a4000\.4\d\.\d+(\.rom)?$", "4000", 6, True),
+    (r"kick\.a4000\.4\d\.\d+(\.rom)?$", "4000/040", 6, True),
 ]
-LATER = "1200", "3000", "4000"  # whose processors nothing translates for
+LATER = "1200", "3000", "4000", "4000/040"  # whose processors nothing translates for
 # lines, remarks between them, and millions of instructions that both take
 LONG = {"floppy": (12, 200, 7), "disk": (60, 900, 13)}
 TYPED = 'echo >typed "It is 2 + 3"\n'
@@ -97,7 +98,7 @@ def start(runner, rom, model, ram, disk, how, options, keep):
         text = (p.stdout + p.stderr).decode("latin-1")
         picture = (tmp / "last.ppm").read_bytes() if (tmp / "last.ppm").exists() else b""
         if keep:
-            name = f"{model}-{rom.name[-20:]}-{disk}{how}".replace(" ", "_")
+            name = f"{model}-{rom.name[-20:]}-{disk}{how}".replace(" ", "_").replace("/", "-")
             (Path(keep) / (name + ".ppm")).write_bytes(picture)
         clock = re.search(r"clock periods (\d+)", text)
         bad = None

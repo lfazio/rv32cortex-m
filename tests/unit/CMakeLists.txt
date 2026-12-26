@@ -1199,10 +1199,11 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
         # A 1000 has no memory beside its chips' unless it is given some.
         set(_later "")
         if(M68K_020)
-            set(_later 1200 3000 4000)
+            set(_later 1200 3000 4000 4000/040)
         endif()
         foreach(_m 500 500+ 600 1000,slow=512 2000 ${_later})
             string(REGEX REPLACE ",.*" "" _n "${_m}")
+            string(REPLACE "/" "-" _n "${_n}")
             add_test(NAME amiga-rom-${_n}
                      COMMAND ${Python3_EXECUTABLE}
                              "${CMAKE_SOURCE_DIR}/tests/guest/amiga/romtest.py"
@@ -1215,20 +1216,21 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
     if(M68K_AMIGA AND TARGET emu-host AND Python3_FOUND)
         set(_em_models 500 600)
         if(M68K_020)
-            list(APPEND _em_models 1200 3000 4000)
+            list(APPEND _em_models 1200 3000 4000 4000/040)
         endif()
         foreach(_m ${_em_models})
             set(_prg "") # where EmuTOS knows the hard disk's port
             if(_m MATCHES "600|1200" AND TARGET guest-atarist-copyfile)
                 set(_prg "${CMAKE_BINARY_DIR}/guest/atarist-copyfile.prg")
             endif()
-            add_test(NAME amiga-emutos-${_m}
+            string(REPLACE "/" "-" _n "${_m}")
+            add_test(NAME amiga-emutos-${_n}
                      COMMAND ${Python3_EXECUTABLE}
                              "${CMAKE_SOURCE_DIR}/tests/guest/amiga/boot-emutos.py"
                              $<TARGET_FILE:emu-host>
                              "${CMAKE_SOURCE_DIR}/build/emutos/emutos-amiga-rom-1.4/emutos-amiga.rom"
                              ${_m} ${_prg} ${_no_jit})
-            set_tests_properties(amiga-emutos-${_m} PROPERTIES
+            set_tests_properties(amiga-emutos-${_n} PROPERTIES
                 LABELS fast SKIP_RETURN_CODE 77)
         endforeach()
         if(M68K_020) # and Commodore's own, for whoever has them

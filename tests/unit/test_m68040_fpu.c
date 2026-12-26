@@ -254,6 +254,21 @@ static void test_waiting(void)
          {{0x80000000u, 0u, 0u}}, ONE, 0x400u, {0u, 0u, 0u}, 50u, SHORT, 0x0A000410u, ONE,
          {.stag = ZERO, .cmd1 = 0x0520u, .dtag = SMALL, .e = E1,
           .etemp = {{0x80000000u, 0u, 0u}}, .fptemp = ONE}},
+        /* Where the third bit past the last place is the only one set: it is
+         * neither the guard nor the round. */
+        {{"fmul.x %fp1,%fp2", 2u, {0xF200u, 0x0523u}},
+         {{0x3FFF0000u, 0x80000000u, 1u}}, {{0x3FFF0000u, 0x90000000u, 0u}}, 0x200u,
+         {0u, 0u, 0u}, 49u, BUSY, 0x00000208u, {{0x3FFF0000u, 0x90000000u, 1u}},
+         {.cmd3 = 0x0113u, .stag = SMALL | STICKY, .cmd1 = 0x0523u, .dtag = SMALL | WB_SMALL,
+          .e = E3, .etemp = {{0x3FFF0000u, 0x80000000u, 1u}},
+          .fptemp = {{0x3FFF0000u, 0x90000000u, 0u}},
+          .wbtemp = {{0x3FFF0000u, 0x90000000u, 1u}}}},
+        /* 4000H is not below 4000H. */
+        {{"fadd.x %fp1,%fp2", 2u, {0xF200u, 0x0522u}},
+         {{0x3FB90000u, 0x80000000u, 0u}}, TWO, 0x200u, {0u, 0u, 0u},
+         49u, BUSY, 0x00000208u, TWO,
+         {.cmd3 = 0x0112u, .stag = SMALL | STICKY, .cmd1 = 0x0522u, .e = E3,
+          .etemp = {{0x3FB90000u, 0x80000000u, 0u}}, .fptemp = TWO, .wbtemp = TWO}},
         /* The types it does not take, asked for or not: of either operand,
          * from memory in its own format, and packed ones as they come. */
         {{"fadd.x %fp1,%fp2", 2u, {0xF200u, 0x0522u}},
@@ -272,6 +287,23 @@ static void test_waiting(void)
          ONE, ONE, 0u, {0x80012345u, 0x6789ABCDu, 0u}, 55u, BUSY, 0u, ONE,
          {.why = C_TYPE, .stag = DENORMAL_SD, .cmd1 = 0x5500u, .dtag = SMALL, .e = E1,
           .etemp = {{0x80000000u, 0x091A2B3Cu, 0x4D5E6800u}}, .fptemp = ONE}},
+        /* the greatest bit of a fraction alone, and the least */
+        {{"fmul.s (%a0),%fp2", 2u, {0xF210u, 0x4523u}},
+         ONE, ONE, 0u, {0x00400000u, 0u, 0u}, 55u, BUSY, 0u, ONE,
+         {.why = C_TYPE, .stag = DENORMAL_SD, .cmd1 = 0x4523u, .dtag = SMALL, .e = E1,
+          .etemp = {{0u, 0x40000000u, 0u}}, .fptemp = ONE}},
+        {{"fmul.s (%a0),%fp2", 2u, {0xF210u, 0x4523u}},
+         ONE, ONE, 0u, {0x80010001u, 0u, 0u}, 55u, BUSY, 0u, ONE,
+         {.why = C_TYPE, .stag = DENORMAL_SD, .cmd1 = 0x4523u, .dtag = SMALL, .e = E1,
+          .etemp = {{0x80000000u, 0x01000100u, 0u}}, .fptemp = ONE}},
+        {{"fmove.d (%a0),%fp2", 2u, {0xF210u, 0x5500u}},
+         ONE, ONE, 0u, {0x00080000u, 0u, 0u}, 55u, BUSY, 0u, ONE,
+         {.why = C_TYPE, .stag = DENORMAL_SD, .cmd1 = 0x5500u, .dtag = SMALL, .e = E1,
+          .etemp = {{0u, 0x40000000u, 0u}}, .fptemp = ONE}},
+        {{"fmove.d (%a0),%fp2", 2u, {0xF210u, 0x5500u}},
+         ONE, ONE, 0u, {0x80000000u, 1u, 0u}, 55u, BUSY, 0u, ONE,
+         {.why = C_TYPE, .stag = DENORMAL_SD, .cmd1 = 0x5500u, .dtag = SMALL, .e = E1,
+          .etemp = {{0x80000000u, 0u, 0x800u}}, .fptemp = ONE}},
         {{"fadd.p (%a0),%fp2", 2u, {0xF210u, 0x4D22u}},
          ONE, ONE, 0u, {0x40010003u, 0x12345678u, 0x9ABCDEF0u}, 55u, BUSY, 0u, ONE,
          {.why = C_TYPE, .cmd1 = 0x4D22u, .dtag = SMALL, .e = E1,
@@ -304,7 +336,9 @@ static void test_waiting(void)
         c->r[M68K_SP] = ISP;
         CHECK_EQ(go(1u), 1u);
         CHECK_EQ(c->pc, next + 6u);
-        /* given back, it is, and as it was */
+        /* given back, it is, and as it was: the low half of the first long
+         * word says nothing */
+        put(STATE + 2u, 2u, 0xFFFFu);
         make(&k_frestore);
         make(&k_fnop);
         check_exception(k[n].vector, 0u, next + 10u, 0u);
@@ -586,6 +620,8 @@ static void test_null(void)
             (!frame ? -1 : i == 0x4130u ? 12 : i == 0x4160u ? 24 : 0)) {
             CHECK_EQ(i, 0u);
         }
+        CHECK_EQ(m68k_fpu_frame_words(&c->ext.fpu, (i << 16) | 0x5555u),
+                 m68k_fpu_frame_words(&c->ext.fpu, i << 16));
     }
     /* An idle one takes away what waits, and leaves the registers. */
     c = with(max, max, 0x10u);
@@ -671,6 +707,158 @@ static void test_go_on(void)
     }
 }
 
+/* A busy frame to go on from, of these two. */
+static void go_on_with(uint32_t cmd, const x_t *src, uint32_t stag, const x_t *dst,
+                       uint32_t dtag)
+{
+    memset(&g_ram[STATE], 0, 100u);
+    put(STATE, 4u, 0x41600000u);
+    put(STATE + 0x08u, 4u, 0xFE000000u);
+    put(STATE + 0x40u, 2u, cmd);
+    put(STATE + 0x3Cu, 4u, stag);
+    put(STATE + 0x44u, 4u, dtag);
+    for (uint32_t i = 0u; i < 3u; i++) {
+        put(STATE + 0x4Cu + 4u * i, 4u, dst->w[i]);
+        put(STATE + 0x58u + 4u * i, 4u, src->w[i]);
+    }
+    make(&k_frestore);
+    memset(&g_ram[STATE], 0xA5, 0x100u);
+}
+
+/* What it goes on with may be past what a register holds: the sixteenth bit
+ * of the exponent says on which side. */
+static void test_go_on_far(void)
+{
+    static const x_t huge = {{0x00100000u, 0x80000000u, 0u}};  /* 2^16401 */
+    static const x_t tiny = {{0x40000000u, 0xC0000000u, 0u}};  /* 1.5 2^-32767 */
+    static const x_t small = {{0x3F9B0000u, 0xA0000000u, 0u}}; /* 1.25 2^-100 */
+    static const x_t large = {{0x7FFE0000u, 0x80000000u, 0u}}; /* 2^16383 */
+    static const x_t product = {{0x7FAC0000u, 0xA0000000u, 0u}};
+    const x_t one = ONE;
+    m68k_cpu_t *c = with(one, one, 0u);
+
+    go_on_with(0x0523u, &huge, 0u, &small, SMALL);
+    check_reg(2u, &product);
+    CHECK_EQ(m68k_fpu_get_control(&c->ext.fpu, 2u), 0u);
+    make(&k_fnop);
+    CHECK_EQ(c->r[M68K_SP], ISP);
+
+    c = with(one, one, 0u);
+    go_on_with(0x0523u, &tiny, SMALL, &large, 0u);
+    check_reg(2u, &one);
+    make(&k_fnop);
+    CHECK_EQ(c->pc, HANDLER(51u));
+    make(&k_fsave);
+    check_state(BUSY,
+                &(state_t){.cmd3 = 0x0113u, .why = N_UNFL, .stag = SMALL, .cmd1 = 0x0523u,
+                           .dtag = WB_SMALL, .e = E3, .etemp = tiny, .fptemp = large,
+                           .wbtemp = {{0x7FFF0000u, 0xC0000000u, 0u}}},
+                0x00000800u, 0u); /* a denormalized one has it exactly */
+}
+
+/* A packed operand's own inexactness, which the package has put in FPSR, is
+ * the instruction's, though it be one that rounds nothing. */
+static void test_go_on_inexact(void)
+{
+    static const x_t nan = {{0x7FFF0000u, 0xC0000000u, 0u}};
+    static const struct {
+        uint32_t cmd;
+        x_t src;
+        uint32_t stag;
+        uint32_t fpsr;
+        x_t after;
+    } k[] = {
+        {0x4D38u, ONE, SMALL, 0x04000100u, ONE},              /* fcmp */
+        {0x4D3Au, {{0xC0000000u, 0x80000000u, 0u}}, 0u, 0x08000100u, ONE}, /* ftst */
+        {0x4D22u, {{0x7FFF0000u, 0xC0000000u, 0u}}, NAN_TAG, 0x01000100u,
+         {{0x7FFF0000u, 0xC0000000u, 0u}}},
+        {0x4D38u, {{0x7FFF0000u, 0xC0000000u, 0u}}, NAN_TAG, 0x01000100u, ONE},
+    };
+    const x_t one = ONE;
+
+    CHECK_EQ(nan.w[0], k[2].src.w[0]);
+    for (unsigned n = 0u; n < sizeof(k) / sizeof(k[0]); n++) {
+        for (uint32_t asked = 0u; asked <= 0x100u; asked += 0x100u) {
+            m68k_cpu_t *const c = with(one, one, asked);
+
+            m68k_fpu_set_control(&c->ext.fpu, 2u, 0x100u);
+            go_on_with(k[n].cmd, &k[n].src, k[n].stag, &one, SMALL);
+            check_reg(2u, &k[n].after);
+            CHECK_EQ(m68k_fpu_get_control(&c->ext.fpu, 2u), k[n].fpsr);
+            make(&k_fnop);
+            CHECK_EQ(c->r[M68K_SP], (asked != 0u) ? ISP - 8u : ISP);
+            if (asked != 0u) {
+                CHECK_EQ(c->pc, HANDLER(49u));
+                make(&k_fsave);
+                check_state(SHORT,
+                            &(state_t){.stag = k[n].stag, .cmd1 = k[n].cmd, .dtag = SMALL,
+                                       .e = E1, .etemp = k[n].src, .fptemp = one},
+                            k[n].fpsr, 0u);
+            }
+        }
+    }
+}
+
+/* Frames as nobody but a program makes them. */
+static void test_odd_frames(void)
+{
+    const x_t one = ONE;
+    m68k_cpu_t *const c = with(one, one, 0x200u);
+    uint32_t w[25];
+
+    /* one that says there is something, and nothing that it is */
+    memset(&g_ram[STATE], 0, 52u);
+    put(STATE, 4u, 0x41300000u);
+    put(STATE + 0x18u, 4u, E1);
+    make(&k_frestore);
+    make(&k_fnop);
+    CHECK_EQ(c->r[M68K_SP], ISP);
+    make(&k_fsave);
+    CHECK_EQ(get(STATE, 4u), 0x41000000u);
+    /* an idle one is one word: what is behind it is somebody's */
+    for (uint32_t i = 0u; i < 25u; i++) {
+        w[i] = 0xFFFFFFFFu;
+    }
+    w[0] = 0x41000000u;
+    m68040_fpu_restore(&c->ext.fpu, w);
+    CHECK_EQ(m68040_fpu_report(&c->ext.fpu), 0u);
+    CHECK_EQ(m68040_fpu_save(&c->ext.fpu, w), 1u);
+    CHECK_EQ(w[0], 0x41000000u);
+}
+
+/* Each operation that says itself how it rounds gives what the other gives
+ * where FPCR says it; and that is not what an extended one is. */
+static void test_precisions(void)
+{
+    static const uint8_t k_as[][2] = {
+        {0x40u, 0x00u}, {0x41u, 0x04u}, {0x58u, 0x18u}, {0x5Au, 0x1Au},
+        {0x60u, 0x20u}, {0x62u, 0x22u}, {0x63u, 0x23u}, {0x68u, 0x28u},
+    };
+    const x_t fp1 = {{0x3FFD0000u, 0xAAAAAAAAu, 0xAAAAAAABu}};
+    const x_t fp2 = {{0x40000000u, 0x92492492u, 0x49249249u}};
+
+    for (unsigned n = 0u; n < sizeof(k_as) / sizeof(k_as[0]); n++) {
+        x_t got[5];
+
+        for (uint32_t i = 0u; i < 5u; i++) {
+            const uint32_t op = (i < 2u) ? k_as[n][0] | (i << 2) : k_as[n][1];
+            const uint32_t fpcr = (i < 2u) ? 0x00u : (i < 4u) ? 0x40u << (i - 2u) : 0u;
+            const insn_t f = {"f<op>.x %fp1,%fp2", 2u, {0xF200u, (uint16_t)(0x0500u | op)}};
+            m68k_cpu_t *const c = with(fp1, fp2, fpcr);
+
+            make(&f);
+            CHECK_EQ(c->pc, CODE + 4u);
+            make(&k_fnop);
+            CHECK_EQ(c->pc, CODE + 8u);
+            m68k_fpu_get_reg(&c->ext.fpu, 2u, got[i].w);
+        }
+        CHECK(memcmp(&got[0], &got[2], sizeof(got[0])) == 0);
+        CHECK(memcmp(&got[1], &got[3], sizeof(got[0])) == 0);
+        CHECK(memcmp(&got[0], &got[1], sizeof(got[0])) != 0);
+        CHECK(memcmp(&got[1], &got[4], sizeof(got[0])) != 0);
+    }
+}
+
 /* It is not traced over an exception of its own: the frame has the bit, and
  * the handler is to look (8.4.6.2). */
 static void test_traced(void)
@@ -723,6 +911,77 @@ static void test_clocks(void)
     }
 }
 
+/* And one clock more, as it is made: what fetches its operand. */
+static void test_charged(void)
+{
+    static const struct {
+        insn_t i;
+        uint32_t clocks;
+    } k[] = {
+        {{"fadd.x %fp1,%fp2", 2u, {0xF200u, 0x0522u}}, 4u},
+        {{"fsqrt.x %fp1,%fp2", 2u, {0xF200u, 0x0504u}}, 104u},
+        {{"fmove.l (%a0),%fp2", 2u, {0xF210u, 0x4100u}}, 12u},
+        {{"fmove.x %fp1,(%a0)", 2u, {0xF210u, 0x6880u}}, 5u},
+        {{"fmove.l %fp1,(%a0)", 2u, {0xF210u, 0x6080u}}, 10u},
+    };
+    const x_t one = ONE;
+
+    for (unsigned n = 0u; n < sizeof(k) / sizeof(k[0]); n++) {
+        m68k_cpu_t *const c = with(one, one, 0u);
+
+        c->cycles = 0u;
+        make(&k[n].i);
+        CHECK_EQ64(c->cycles, k[n].clocks);
+        if (c->cycles != k[n].clocks) {
+            printf("  `%s`\n", k[n].i.what);
+        }
+    }
+}
+
+/*
+ * What is no instruction of anybody's, which is not what the package is to
+ * do in its place: an F-line of four words, at its own address. The
+ * assembler has no name for them.
+ */
+static void test_no_such(void)
+{
+    static const struct {
+        uint16_t w[2];
+        const char *why;
+    } k[] = {
+        {{0xF200u, 0x2422u}, "opclass 1, which is nobody's"},
+        {{0xF200u, 0x057Fu}, "an operation there is none of"},
+        {{0xF201u, 0x5D32u}, "a constant, and an operand"},
+        {{0xF208u, 0x4422u}, "from an address register"},
+        {{0xF200u, 0x4822u}, "twelve bytes from a data register"},
+        {{0xF201u, 0x5422u}, "eight bytes from one"},
+        {{0xF208u, 0x6480u}, "to an address register"},
+        {{0xF200u, 0x6880u}, "twelve bytes to a data register"},
+        {{0xF23Au, 0x6480u}, "to where the program is"},
+        {{0xF23Cu, 0x6480u}, "to a constant"},
+        {{0xF23Du, 0x4422u}, "from the mode after a constant's"},
+    };
+    const x_t one = ONE;
+    const x_t two = TWO;
+
+    for (unsigned n = 0u; n < sizeof(k) / sizeof(k[0]); n++) {
+        const int before = g_failures;
+        m68k_cpu_t *const c = with(one, two, 0u);
+        const insn_t i = {k[n].why, 2u, {k[n].w[0], k[n].w[1]}};
+
+        make(&i);
+        check_exception(11u, 0u, CODE, 0u);
+        CHECK_EQ(c->r[M68K_A0], DATA);
+        check_reg(1u, &one);
+        check_reg(2u, &two);
+        make(&k_fsave);
+        CHECK_EQ(get(STATE, 1u), 0x41u); /* and the unit has not heard of it */
+        if (g_failures != before) {
+            printf("  %s\n", k[n].why);
+        }
+    }
+}
+
 void test_m68040_fpu(void)
 {
     test_waiting();
@@ -731,6 +990,12 @@ void test_m68040_fpu(void)
     test_who_takes_it();
     test_null();
     test_go_on();
+    test_go_on_far();
+    test_go_on_inexact();
+    test_odd_frames();
+    test_precisions();
     test_traced();
     test_clocks();
+    test_charged();
+    test_no_such();
 }

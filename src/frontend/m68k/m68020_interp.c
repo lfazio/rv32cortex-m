@@ -1135,7 +1135,7 @@ static EMU_NOINLINE bool system_op(ex_t *x)
         if (c->reset_out != NULL) {
             c->reset_out(c->reset_ctx);
         }
-        c->cycles += 512u - 255u;
+        c->cycles += (is_040(c) ? 521u : 512u) - 255u;
         c->pc = next_pc(x);
         return true;
     default: /* RTE */

@@ -76,6 +76,8 @@ static void test_options(void)
          AMIGA_RICOH, 2048u, 0u, 8192u, 2048u},
         {"model=4000,fpu", "4000", AMIGA_AGA, 7u, M68K_MODEL_68030, true, true,
          AMIGA_FAT_GARY, AMIGA_RICOH, 2048u, 0u, 8192u, 2048u},
+        {"model=4000/040", "4000/040", AMIGA_AGA, 7u, M68K_MODEL_68040, true, true,
+         AMIGA_FAT_GARY, AMIGA_RICOH, 2048u, 0u, 8192u, 2048u},
 #endif
     };
     static uint8_t image[1024];
@@ -92,6 +94,12 @@ static void test_options(void)
         CHECK_EQ(a->chips, k[i].chips);
         CHECK_EQ(a->core, k[i].core);
         CHECK_EQ(a->fpu, k[i].fpu);
+#if M68K_020
+        CHECK_EQ(c->ext.fpu.model, (k[i].core == M68K_MODEL_68040) ? M68K_FPU_68040
+                                   : k[i].fpu                      ? M68K_FPU_68882
+                                                                   : M68K_FPU_NONE);
+        CHECK_EQ(c->ext.model, k[i].core);
+#endif
         CHECK_EQ(a->board.kind, k[i].gary);
         CHECK_EQ(a->board.clock, k[i].clock);
         CHECK_EQ(a->board.ide_here, k[i].ide);

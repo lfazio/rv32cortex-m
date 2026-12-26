@@ -36,8 +36,9 @@ RUNS = {
 # MB, and millions of instructions to the desktop and to what is asked of it
 MODELS = {"500": (1, 9, 11), "500+": (1, 9, 11), "600": (1, 9, 11),
           "1000": (1, 9, 11), "2000": (1, 9, 11), "1200": (2, 16, 19),
-          "3000": (4, 20, 23), "4000": (4, 20, 23)}
-LATER = "1200", "3000", "4000"  # whose processors nothing translates for
+          "3000": (4, 20, 23), "4000": (4, 20, 23),
+          "4000/040": (4, 20, 23)}
+LATER = "1200", "3000", "4000", "4000/040"  # whose processors nothing translates for
 FILE = bytes((i * 167 + i // 251) & 0xFF for i in range(100001))
 
 

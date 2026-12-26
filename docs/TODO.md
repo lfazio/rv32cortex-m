@@ -100,14 +100,13 @@ that was neither.
 Every machine that was asked for is in, each with a page that says what it
 lacks: the [Atari ST](frontend/atarist.md), [TT](frontend/ataritt.md) and
 [Falcon](frontend/atarifalcon.md), and the [Amigas](frontend/amiga.md), with
-the [68881 and 68882](frontend/m68881.md).
+the [68881 and 68882](frontend/m68881.md) and the [68040](frontend/m68040.md).
 
 - [ ] **The Atari ST on a board**: a display, a disk and the RAM. The
       processor runs on all four
       ([frontend/m68k.md](frontend/m68k.md#the-translator)).
-- [ ] **The 68040**, for the Amiga 4000/040 (the 4000 that is in is the
-      4000/030): MOVE16, CINV and CPUSH, its own MMU, and the FPU's
-      instructions it leaves to software. Its manual is in `docs/motorola/`.
+- [ ] **A translator for the 68020, the 68030 and the 68040**, which are
+      interpreted: for the Atari TT and Falcon and the Amigas from the 1200 on.
 
 ## RH850 / G4MH
 

@@ -1,7 +1,8 @@
 # The Amiga
 
 A frontend of its own, `amiga`: eight of Commodore's machines, from the 1000
-of 1985 to the 4000 of 1992, each with its chips to the slot of the bus. All
+of 1985 to the 4000 of 1992, that one with either of its processors, each with
+its chips to the slot of the bus. All
 start their Kickstarts, from 1.3 to 3.2, read and write floppies, and those
 that had a hard disk read and write that. EmuTOS boots to its desktop on them.
 
@@ -32,6 +33,7 @@ build/play/emu-host --frontend amiga --machine model=1200 --ram 0xA00000 \
 | `1200` | 68EC020, 14.19 MHz | AGA | 2 MB | | IDE |
 | `3000` | 68030 and 68882, 24.8 MHz | ECS | 2 MB | a clock | SCSI, unit 6 |
 | `4000` | 68030, 24.8 MHz | AGA | 2 MB | a clock | IDE |
+| `4000/040` | [68040](m68040.md), 24.8 MHz | AGA | 2 MB | a clock | IDE |
 
 | option | |
 |---|---|
@@ -143,9 +145,10 @@ What they found that no test here had asked:
 
 **Not there**:
 
-- **The 68040** of most 4000s, for which there is an item in
-  [TODO.md](../TODO.md#m68k). The 4000 here is the 4000/030; its 68EC030 had no
-  MMU and this one has.
+- The 4000/030's processor is a 68EC030, which had no MMU, and this one has.
+- The 4000/040's leaves sines and logarithms to `68040.library`, which is on
+  the Workbench's disks: without it a program that asks for one stops
+  ([the 68040](m68040.md#what-it-leaves-to-software)).
 - A blitter or a disk that writes over the two words the 68000 has fetched
   already: it runs the new ones here.
 - The caches of the 68020 and 68030, and with them the time they save.
@@ -166,6 +169,7 @@ What they found that no test here had asked:
 | where a fetch of planes begins and ends | in the slot DDFSTRT says; the unit of 8 slots that begins at DDFSTOP or after it is the last |
 | which slots the processor has | the even ones, until it has missed one: then the first that nobody has. The A500's logic looks at one line, DBR, and at nothing else (its Technical Reference); without it a Copper that never waits stops the processor for ever |
 | how long a 68000's instruction takes | rounded up to 4 periods, for its memory cycles begin on even slots. In a ROM or on a board a real one is not held so |
+| what a later processor pays for the chips | for a register, the bus's time: it is where the bus is when that has served it. For their memory, what its cache would cost, and the slots that the planes and the blitter take |
 | a processor's periods in a slot | a whole number of them: 2, 4, and 7 for the 25 MHz machines, which so have 24.8 |
 | when sprites are read | from the end of the vertical blanking, line 25, or 20 of an NTSC picture; and a line has none until BPL1DAT is written in it. But in the border, where Lisa can be told to show them ("enables sprites outside the display window"), a line without planes has them too: most of what is outside has none |
 | a sprite whose size is changed in its middle | keeps the one it began with |

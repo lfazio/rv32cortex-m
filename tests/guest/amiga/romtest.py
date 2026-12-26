@@ -35,10 +35,10 @@ SLOW = {"with no planes": (5900, 6300), "with 4 of low resolution": (5900, 6300)
         "how far into one": (100, 125)}
 
 
-def faster(most, by, into):
+def faster(most, by, into, high=(1500, 5000)):
     """The same of a processor that takes 1/by of the time, to 1/most."""
     return {k: (lo // most, hi // by + 1) for k, (lo, hi) in SLOW.items()} | \
-        {"with 4 of high": (1500, 5000), "how far into one": into}
+        {"with 4 of high": high, "how far into one": into}
 
 
 MODELS = {
@@ -53,6 +53,7 @@ MODELS = {
     # where a Gayle would say what it is there is a register of Gary's, at nought
     "3000": (2048, 0, 0, False, 2, 0x20, 0xFC, 0x00, faster(14, 7, (12, 30))),
     "4000": (2048, 0, 0, False, 2, 0x23, 0xF8, 0x00, faster(14, 7, (12, 30))),
+    "4000/040": (2048, 0, 0, False, 2, 0x23, 0xF8, 0x00, faster(30, 18, (6, 20), (600, 2000))),
 }
 
 
@@ -132,7 +133,7 @@ def main():
         options.remove("--no-jit")
         how.pop()
     elif MODELS[model.split(",")[0]][-1] is not SLOW:
-        how.pop()  # nothing translates for a 68020 or a 68030
+        how.pop()  # nothing translates for a 68020 or a later one
     with ThreadPoolExecutor() as pool:
         runs = list(pool.map(lambda h: run(runner, rom, model, options + h), how))
     bad = []
