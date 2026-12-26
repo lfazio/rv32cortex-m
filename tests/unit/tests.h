@@ -77,6 +77,12 @@ void test_atarifalcon(void);
 void test_falconvideo(void);
 void test_falconsound(void);
 #endif
+#if M68K_AMIGA
+void test_mos8520(void);
+void test_amigablit(void);
+void test_amigaaudio(void);
+void test_amigadenise(void);
+#endif
 #endif
 #if EMU_GUEST_ARCH_PPC
 void test_ppc(void);

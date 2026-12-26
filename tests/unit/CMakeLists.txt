@@ -76,6 +76,10 @@ if(EMU_GUEST_ARCH_M68K)
                            test_falconvideo.c test_falconsound.c)
         endif()
     endif()
+    if(M68K_AMIGA)
+        target_sources(emu-unit PRIVATE test_mos8520.c test_amigablit.c
+                       test_amigaaudio.c test_amigadenise.c)
+    endif()
 endif()
 
 #

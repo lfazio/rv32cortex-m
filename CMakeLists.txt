@@ -734,6 +734,8 @@ else()
     set(_m68k_020_default OFF)
 endif()
 option(M68K_ATARI_ST "The Atari ST as a frontend, atari-st" ${_atari_st_default})
+# And the Commodore Amiga (docs/frontend/amiga.md), likewise.
+option(M68K_AMIGA "The Commodore Amiga as a frontend, amiga" ${_atari_st_default})
 # The 68020 and the 68030 beside the 68000, two more frontends over it
 # (docs/frontend/m68020.md).
 option(M68K_020 "The MC68020 and the MC68030 as frontends, m68020 and m68030"
@@ -810,6 +812,8 @@ set(_regions_armv81m_tz 7)
 set(_regions_m68k 7)
 if(M68K_ATARI_ST AND M68K_020) # a TT has its first 16 MB twice
     set(_regions_m68k 13)
+elseif(M68K_AMIGA) # its memories, and the holes between them
+    set(_regions_m68k 12)
 endif()
 set(_regions_frontend 0)
 foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M ARMV81M_TZ M68K)
@@ -1202,6 +1206,20 @@ if(EMU_GUEST_ARCH_M68K)
         )
     endif()
 
+    if(M68K_AMIGA)
+        target_sources(emucore PRIVATE
+            src/frontend/m68k/mos8520.c
+            src/frontend/m68k/amiga/amiga_agnus.c
+            src/frontend/m68k/amiga/amiga_audio.c
+            src/frontend/m68k/amiga/amiga_blit.c
+            src/frontend/m68k/amiga/amiga_denise.c
+            src/frontend/m68k/amiga/amiga_disk.c
+            src/frontend/m68k/amiga/amiga_input.c
+            src/frontend/m68k/amiga/amiga_machine.c
+            src/frontend/m68k/amiga/amiga_regs.c
+        )
+    endif()
+
     if(M68K_020)
         target_sources(emucore PRIVATE
             src/frontend/m68k/m68020_cpu.c
@@ -1230,6 +1248,7 @@ if(EMU_GUEST_ARCH_M68K)
         M68K_020=$<BOOL:${M68K_020}>
         M68K_ENABLE_DISASM=$<BOOL:${M68K_ENABLE_DISASM}>
         M68K_ATARI_ST=$<BOOL:${M68K_ATARI_ST}>
+        M68K_AMIGA=$<BOOL:${M68K_AMIGA}>
     )
 endif()
 

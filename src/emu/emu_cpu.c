@@ -49,6 +49,9 @@ extern const emu_cpu_ops_t atari_tt_frontend;
 extern const emu_cpu_ops_t atari_falcon_frontend;
 #endif
 #endif
+#if M68K_AMIGA
+extern const emu_cpu_ops_t amiga_frontend;
+#endif
 #endif
 
 /*
@@ -93,6 +96,9 @@ const emu_cpu_ops_t *const emu_frontends[] = {
     &atari_tt_frontend,
     &atari_falcon_frontend,
 #endif
+#endif
+#if M68K_AMIGA
+    &amiga_frontend,
 #endif
 #endif
     NULL,

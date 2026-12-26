@@ -101,6 +101,12 @@ int main(int argc, char **argv)
     RUN(test_falconsound);
 #endif
 #endif
+#if M68K_AMIGA
+    RUN(test_mos8520);
+    RUN(test_amigablit);
+    RUN(test_amigaaudio);
+    RUN(test_amigadenise);
+#endif
 #endif
 #if EMU_GUEST_ARCH_PPC
     RUN(test_ppc);
