@@ -124,7 +124,9 @@ first, the Atari TT and the Atari Falcon, which are in
       interpreted.
 - [ ] **The Amiga 500, 1000, 2000, 1200, 3000 and 4000**: the first three
       first, a 68000 with the original chips; then the 3000's ECS, and the
-      1200's and 4000's AGA.
+      1200's and 4000's AGA. The
+      [Workbench disks](https://www.planetemu.net/roms/commodore-amiga-operating-systems-workbench)
+      to start them with ([frontend/amiga.md](frontend/amiga.md)).
 
 ## RH850 / G4MH
 
