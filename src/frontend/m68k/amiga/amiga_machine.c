@@ -650,6 +650,8 @@ static void power_on(amiga_t *a)
     reset_chips(a);
 }
 
+enum { NO_DISK = 0, IDE, SCSI };
+
 static const struct {
     char name[8];
     uint8_t chips;
@@ -657,21 +659,21 @@ static const struct {
     uint8_t core;
     uint8_t board;
     uint8_t clock;
-    bool ide;
+    uint8_t disk;
     bool fpu;
     uint16_t chip; /* KB */
     uint16_t slow;
 } k_model[] = {
-    {"500", AMIGA_OCS, 2u, M68K_MODEL_68000, AMIGA_GARY, AMIGA_OKI, false, false, 512u, 512u},
-    {"500+", AMIGA_ECS, 2u, M68K_MODEL_68000, AMIGA_GARY, AMIGA_OKI, false, false, 1024u, 0u},
-    {"600", AMIGA_ECS, 2u, M68K_MODEL_68000, AMIGA_GAYLE, AMIGA_NO_CLOCK, true, false, 1024u, 0u},
-    {"1000", AMIGA_OCS, 2u, M68K_MODEL_68000, AMIGA_GARY, AMIGA_NO_CLOCK, false, false, 512u, 0u},
-    {"2000", AMIGA_OCS, 2u, M68K_MODEL_68000, AMIGA_GARY, AMIGA_OKI, false, false, 512u, 512u},
+    {"500", AMIGA_OCS, 2u, M68K_MODEL_68000, AMIGA_GARY, AMIGA_OKI, NO_DISK, false, 512u, 512u},
+    {"500+", AMIGA_ECS, 2u, M68K_MODEL_68000, AMIGA_GARY, AMIGA_OKI, NO_DISK, false, 1024u, 0u},
+    {"600", AMIGA_ECS, 2u, M68K_MODEL_68000, AMIGA_GAYLE, AMIGA_NO_CLOCK, IDE, false, 1024u, 0u},
+    {"1000", AMIGA_OCS, 2u, M68K_MODEL_68000, AMIGA_GARY, AMIGA_NO_CLOCK, NO_DISK, false, 512u, 0u},
+    {"2000", AMIGA_OCS, 2u, M68K_MODEL_68000, AMIGA_GARY, AMIGA_OKI, NO_DISK, false, 512u, 512u},
 #if M68K_020
     /* 14 MHz, and 25 as near as a whole number of them comes */
-    {"1200", AMIGA_AGA, 4u, M68K_MODEL_68EC020, AMIGA_GAYLE, AMIGA_NO_CLOCK, true, false, 2048u, 0u},
-    {"3000", AMIGA_ECS, 7u, M68K_MODEL_68030, AMIGA_FAT_GARY, AMIGA_RICOH, false, true, 2048u, 0u},
-    {"4000", AMIGA_AGA, 7u, M68K_MODEL_68030, AMIGA_FAT_GARY, AMIGA_RICOH, true, false, 2048u, 0u},
+    {"1200", AMIGA_AGA, 4u, M68K_MODEL_68EC020, AMIGA_GAYLE, AMIGA_NO_CLOCK, IDE, false, 2048u, 0u},
+    {"3000", AMIGA_ECS, 7u, M68K_MODEL_68030, AMIGA_FAT_GARY, AMIGA_RICOH, SCSI, true, 2048u, 0u},
+    {"4000", AMIGA_AGA, 7u, M68K_MODEL_68030, AMIGA_FAT_GARY, AMIGA_RICOH, IDE, false, 2048u, 0u},
 #endif
 };
 
@@ -712,7 +714,8 @@ static const char *amiga_attach(const emu_machine_io_t *io)
     a->fpu = k_model[which].fpu;
     a->board.kind = (amiga_gary_t)k_model[which].board;
     a->board.clock = (amiga_clock_t)k_model[which].clock;
-    a->board.ide_here = k_model[which].ide;
+    a->board.ide_here = k_model[which].disk == IDE;
+    a->board.scsi_here = k_model[which].disk == SCSI;
     a->want_chip = k_model[which].chip * KB;
     a->want_slow = k_model[which].slow * KB;
     a->pal = !emu_machine_option(io->options, "ntsc", v, sizeof(v));
@@ -756,7 +759,7 @@ static const char *amiga_attach(const emu_machine_io_t *io)
         }
         a->fpu = true;
     }
-    if (io->disk.data != NULL && !a->board.ide_here) {
+    if (io->disk.data != NULL && !a->board.ide_here && !a->board.scsi_here) {
         return "this Amiga has no hard disk";
     }
     return NULL;

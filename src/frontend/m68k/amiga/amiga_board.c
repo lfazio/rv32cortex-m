@@ -45,7 +45,7 @@ bool amiga_board_asks(const amiga_t *a)
     if (b->kind == AMIGA_GAYLE) {
         return (b->change & b->enable & GAYLE_IDE) != 0u;
     }
-    return b->ide_here && b->ide.irq;
+    return b->scsi_here ? amiga_scsi_asks(a) : b->ide_here && b->ide.irq;
 }
 
 /* ------------------------------------------------------------------ */
@@ -79,8 +79,15 @@ static void written(void *ctx, const emu_media_t *disk)
 }
 
 /* A long word has each register, in the upper byte of its second half, and
- * A12 is the drive's other select. The port's halves are the other way about
- * to a PC's, so that a sector is in memory as it is on the disk. */
+ * A12 is the drive's other select. Gayle does not look at which half: its own
+ * ROM takes the first, at DA_2000, and NetBSD the second, at DA_0002. The
+ * port's halves are the other way about to a PC's, so that a sector is in
+ * memory as it is on the disk. */
+static bool ide_half(const amiga_t *a, uint32_t addr)
+{
+    return a->board.kind == AMIGA_GAYLE || (addr & 2u) != 0u;
+}
+
 static uint32_t ide_reg(uint32_t addr)
 {
     return (addr >> 2 & 7u) | ((addr & 0x1000u) != 0u ? 8u : 0u);
@@ -102,7 +109,7 @@ static uint32_t ide_read(amiga_t *a, uint32_t addr)
     if (reg == 8u && b->kind == AMIGA_FAT_GARY) {
         return b->ide.irq ? 0xFFFFu : 0x7FFFu;
     }
-    if ((addr & 2u) == 0u || (reg > 7u && reg != 14u)) {
+    if (!ide_half(a, addr) || (reg > 7u && reg != 14u)) {
         return 0xFFFFu;
     }
     return (uint32_t)ata_read(&b->ide, (reg == 14u) ? (uint32_t)ATA_ALTERNATE : reg) << 8 |
@@ -116,7 +123,7 @@ static void ide_write(amiga_t *a, uint32_t addr, uint32_t v)
 
     if (reg == 0u) {
         ata_write_data(&b->ide, (uint16_t)swap(v));
-    } else if ((addr & 2u) != 0u && (reg < 8u || reg == 14u)) {
+    } else if (ide_half(a, addr) && (reg < 8u || reg == 14u)) {
         ata_write(&b->ide, (reg == 14u) ? (uint32_t)ATA_ALTERNATE : reg,
                   (uint8_t)(v >> 8));
     }
@@ -265,7 +272,7 @@ static who_t who(const amiga_t *a, uint32_t addr)
             return IRQS;
         }
         if (addr >> 16 == 0xDDu) {
-            return !b->ide_here ? SCSI : (addr >> 13 == 0xDD2000u >> 13) ? IDE : NOBODY;
+            return b->scsi_here ? SCSI : (addr >> 13 == 0xDD2000u >> 13) ? IDE : NOBODY;
         }
         /* Gary ends a cycle in a ROM's place whether there is a ROM or not:
          * both Kickstarts look for one at F0_0000 with the bus error on, and
@@ -304,7 +311,7 @@ bool amiga_board_read(amiga_t *a, uint32_t addr, uint32_t size, uint32_t *out)
     case ROM:
         break;
     case SCSI:
-        return false;
+        return amiga_scsi_read(a, addr, size, out);
     case GARY:
         *out = gary_read(a, addr);
         if (size == 2u) {
@@ -345,8 +352,9 @@ bool amiga_board_write(amiga_t *a, uint32_t addr, uint32_t size, uint32_t v)
         break;
     case ROM:
         break;
-    case NOBODY:
     case SCSI:
+        return amiga_scsi_write(a, addr, size, v);
+    case NOBODY:
         return false;
     }
     return true;
@@ -358,7 +366,7 @@ bool amiga_board_write(amiga_t *a, uint32_t addr, uint32_t size, uint32_t v)
 
 uint64_t amiga_board_next(const amiga_t *a)
 {
-    return a->board.ide_at;
+    return a->board.scsi_here ? a->scsi.at : a->board.ide_at;
 }
 
 void amiga_board_run(amiga_t *a)
@@ -368,6 +376,9 @@ void amiga_board_run(amiga_t *a)
     if (a->agnus.at >= b->ide_at) {
         b->ide_at = AMIGA_NEVER;
         ata_go(&b->ide);
+    }
+    if (b->scsi_here) {
+        amiga_scsi_run(a);
     }
 }
 
@@ -390,6 +401,9 @@ void amiga_board_reset(amiga_t *a)
     b->ide_was = false;
     b->ide_at = AMIGA_NEVER;
     ata_reset(&b->ide);
+    if (b->scsi_here) {
+        amiga_scsi_reset(a);
+    }
 }
 
 void amiga_board_start(amiga_t *a)
@@ -404,6 +418,9 @@ void amiga_board_start(amiga_t *a)
     b->ide.written = written;
     b->ide.ctx = a;
     b->cold = true;
+    if (b->scsi_here) {
+        amiga_scsi_start(a);
+    }
     b->rtc.clock = clock_now;
     b->rtc.ctx = a;
     b->rtc.hz = a->audio.clock_hz;

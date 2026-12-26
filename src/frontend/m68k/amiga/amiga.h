@@ -22,6 +22,7 @@
 #include "m68k/m68k_cpu.h"
 #include "m68k/mos8520.h"
 #include "m68k/nibble_rtc.h"
+#include "m68k/wd33c93.h"
 
 #define AMIGA_NEVER UINT64_MAX
 #define AMIGA_HOLES 6u
@@ -195,6 +196,21 @@ typedef enum {
 
 typedef enum { AMIGA_NO_CLOCK = 0, AMIGA_OKI, AMIGA_RICOH } amiga_clock_t;
 
+/* The 3000's SCSI port: the DMA controller, the chip and the bus behind it. */
+typedef struct {
+    scsi_bus_t bus;
+    wd33c93_t wd;
+    uint32_t words; /* a register, and no more */
+    uint32_t addr;
+    uint16_t control;
+    uint8_t held[4]; /* came in, and not yet a long word */
+    uint32_t nheld;
+    bool busy; /* it is being moved: what it says is for later */
+    bool moves; /* a burst is on its way */
+    uint32_t waits; /* as wd.wait_us was */
+    uint64_t at;
+} amiga_scsi_t;
+
 /* What is on the board beside the chips. */
 typedef struct {
     amiga_gary_t kind;
@@ -202,6 +218,7 @@ typedef struct {
     nibble_rtc_t rtc;
     /* the IDE port, and the machine's hard disk on it */
     bool ide_here;
+    bool scsi_here; /* amiga_scsi_t */
     bool ide_was; /* its interrupt line, when it was last looked at */
     ata_disk_t ide;
     uint64_t ide_at; /* it has done what it was busy with */
@@ -266,6 +283,7 @@ struct amiga {
     amiga_disk_t disk;
     amiga_input_t input;
     amiga_board_t board;
+    amiga_scsi_t scsi;
 
     /* Paula's rest */
     uint16_t intreq;
@@ -355,6 +373,14 @@ uint64_t amiga_board_next(const amiga_t *a);
 void amiga_board_run(amiga_t *a);
 void amiga_board_reset(amiga_t *a);
 void amiga_board_start(amiga_t *a);
+
+/* amiga_scsi.c */
+bool amiga_scsi_asks(const amiga_t *a);
+bool amiga_scsi_read(amiga_t *a, uint32_t addr, uint32_t size, uint32_t *out);
+bool amiga_scsi_write(amiga_t *a, uint32_t addr, uint32_t size, uint32_t v);
+void amiga_scsi_run(amiga_t *a);
+void amiga_scsi_reset(amiga_t *a);
+void amiga_scsi_start(amiga_t *a);
 
 /* amiga_input.c */
 void amiga_input_start(amiga_t *a);
