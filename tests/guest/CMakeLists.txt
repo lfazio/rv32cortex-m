@@ -89,6 +89,28 @@ if(EMU_GUEST_ARCH_M68K)
             add_custom_target(guest-atarist-${name} ALL DEPENDS "${_st_out}.prg")
         endfunction()
 
+        # An Amiga's whole ROM, which asks the machine about itself.
+        if(M68K_AMIGA)
+            set(_am_src "${CMAKE_CURRENT_SOURCE_DIR}/amiga")
+            set(_am_srcs "${_am_src}/rom_start.S" "${_am_src}/romtest.c"
+                         "${_m68k_src}/rt.S" "${_m68k_src}/rt.c")
+            set(_am_out "${_m68k_dir}/amiga-romtest")
+            add_custom_command(
+                OUTPUT "${_am_out}.rom"
+                COMMAND ${M68K_GCC} -m68000 -mstrict-align -O1 -g
+                        -ffreestanding -fno-pie -no-pie -nostdlib -fno-builtin
+                        -fno-common -fno-tree-loop-distribute-patterns
+                        -Wall -Wextra -Wa,--register-prefix-optional
+                        -Wl,--build-id=none -Wl,--no-warn-rwx-segments
+                        -T "${_am_src}/rom.ld" ${_am_srcs} -o "${_am_out}.elf"
+                COMMAND ${M68K_OBJCOPY} -O binary --gap-fill 0xff
+                        --pad-to 0x1000000 "${_am_out}.elf" "${_am_out}.rom"
+                DEPENDS ${_am_srcs} "${_am_src}/rom.ld"
+                COMMENT "Building the Amiga ROM amiga-romtest.rom"
+                VERBATIM)
+            add_custom_target(guest-amiga-romtest ALL DEPENDS "${_am_out}.rom")
+        endif()
+
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(M68K_ATARI_ST AND Python3_FOUND)
             add_atari_program(autotest)

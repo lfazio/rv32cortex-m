@@ -1164,6 +1164,36 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                 LABELS fast SKIP_RETURN_CODE 77)
         endforeach()
     endif()
+    # An Amiga: a ROM of this project's own, that asks the machine what the
+    # manual says of it, and EmuTOS's, used by its mouse and its keyboard.
+    # Both on both backends.
+    set(_no_jit "")
+    if(NOT EMU_JIT)
+        set(_no_jit --no-jit)
+    endif()
+    if(TARGET guest-amiga-romtest AND TARGET emu-host AND Python3_FOUND)
+        # A 1000 has no memory beside its chips' unless it is given some.
+        foreach(_m 500 1000,slow=512 2000)
+            string(REGEX REPLACE ",.*" "" _n "${_m}")
+            add_test(NAME amiga-rom-${_n}
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${CMAKE_SOURCE_DIR}/tests/guest/amiga/romtest.py"
+                             $<TARGET_FILE:emu-host>
+                             "${CMAKE_BINARY_DIR}/guest/amiga-romtest.rom"
+                             ${_no_jit} --machine model=${_m})
+            set_tests_properties(amiga-rom-${_n} PROPERTIES LABELS fast)
+        endforeach()
+    endif()
+    if(M68K_AMIGA AND TARGET emu-host AND Python3_FOUND)
+        add_test(NAME amiga-emutos
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/guest/amiga/boot-emutos.py"
+                         $<TARGET_FILE:emu-host>
+                         "${CMAKE_SOURCE_DIR}/build/emutos/emutos-amiga-rom-1.4/emutos-amiga.rom"
+                         ${_no_jit})
+        set_tests_properties(amiga-emutos PROPERTIES
+            LABELS fast SKIP_RETURN_CODE 77)
+    endif()
     # What --floppy makes of a directory.
     if(M68K_ATARI_ST AND TARGET emu-host AND Python3_FOUND)
         add_test(NAME atari-st-disk-directory

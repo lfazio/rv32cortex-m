@@ -83,25 +83,16 @@ static uint32_t get32(const uint8_t *p)
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
-/* The odd bits of `n` long words, and then their even ones. */
-static uint32_t put_block(pen_t *w, const uint8_t *data, uint32_t n)
+/* What a long word adds to a sum: its odd bits over its even ones. */
+static uint32_t folded(uint32_t v)
 {
-    uint32_t sum = 0u;
-
-    for (uint32_t i = 0u; i < n; i++) {
-        put_cells(w, get32(data + 4u * i) >> 1);
-        sum ^= get32(data + 4u * i) >> 1;
-    }
-    for (uint32_t i = 0u; i < n; i++) {
-        put_cells(w, get32(data + 4u * i));
-        sum ^= get32(data + 4u * i);
-    }
-    return sum & 0x55555555u;
+    return (v ^ v >> 1) & 0x55555555u;
 }
 
+/* A sum has no odd bits. */
 static void put_sum(pen_t *w, uint32_t sum)
 {
-    put_cells(w, sum >> 1);
+    put_cells(w, 0u);
     put_cells(w, sum);
 }
 
@@ -115,7 +106,6 @@ static uint32_t tracks_of(const emu_media_t *m)
 static void draw_track(amiga_drive_t *d, uint32_t track)
 {
     pen_t w = {d->track, 0u};
-    static const uint8_t k_label[16];
 
     if (track >= tracks_of(&d->disk)) {
         memset(d->track, 0xAA, AMIGA_TRACK_BYTES);
@@ -123,30 +113,32 @@ static void draw_track(amiga_drive_t *d, uint32_t track)
     }
     for (uint32_t s = 0u; s < SECTORS; s++) {
         const uint8_t *const data = d->disk.data + (track * SECTORS + s) * SECTOR;
-        const uint8_t info[4] = {0xFFu, (uint8_t)track, (uint8_t)s, (uint8_t)(SECTORS - s)};
-        uint8_t *sum_at;
-        pen_t later;
-        uint32_t sum;
+        const uint32_t info = 0xFF000000u | track << 16 | s << 8 | (SECTORS - s);
+        uint32_t sum = 0u;
 
         put_cells(&w, 0u);
         put16(w.p, 0x4489u);
         put16(w.p + 2, 0x4489u);
         w.p += 4;
         w.last = 0x4489u;
-        sum = put_block(&w, info, 1u);
-        sum ^= put_block(&w, k_label, 4u);
-        put_sum(&w, sum);
-        /* the data's sum is before it */
-        sum_at = w.p;
-        later = (pen_t){w.p + 8, 0u};
-        sum = 0u;
-        for (uint32_t i = 0u; i < SECTOR / 4u; i++) {
-            sum ^= get32(data + 4u * i) ^ get32(data + 4u * i) >> 1;
+        /* odd bits before even ones: which sector it is, a label of four long
+         * words with nothing in it, their sum, the data's, and the data */
+        put_cells(&w, info >> 1);
+        put_cells(&w, info);
+        for (uint32_t i = 0u; i < 8u; i++) {
+            put_cells(&w, 0u);
         }
-        put_sum(&w, sum & 0x55555555u);
-        later.last = get32(sum_at + 4);
-        (void)put_block(&later, data, SECTOR / 4u);
-        w = later;
+        put_sum(&w, folded(info));
+        for (uint32_t i = 0u; i < SECTOR / 4u; i++) {
+            sum ^= folded(get32(data + 4u * i));
+        }
+        put_sum(&w, sum);
+        for (uint32_t i = 0u; i < SECTOR / 4u; i++) {
+            put_cells(&w, get32(data + 4u * i) >> 1);
+        }
+        for (uint32_t i = 0u; i < SECTOR / 4u; i++) {
+            put_cells(&w, get32(data + 4u * i));
+        }
     }
     while (w.p < d->track + AMIGA_TRACK_BYTES) {
         put_cells(&w, 0u);

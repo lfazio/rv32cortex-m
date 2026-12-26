@@ -81,10 +81,16 @@ static void serial_tx(void *ctx, uint8_t byte)
     g_nsent++;
 }
 
+/* Of a string, which has no 0 in it: a 1 is one. */
 static int serial_rx(void *ctx)
 {
+    int c = -1;
+
     CHECK(ctx == &g_nsent);
-    return (g_typed != NULL && *g_typed != '\0') ? (uint8_t)*g_typed++ : -1;
+    if (g_typed != NULL && *g_typed != '\0') {
+        c = (uint8_t)*g_typed++;
+    }
+    return (c == 1) ? 0 : c;
 }
 
 static void disk_written(void *ctx, const emu_media_t *disk)
