@@ -133,8 +133,8 @@ Nothing is open here alone. This page's first list -- `PREPARE` and
 coprocessor bits, `ISPR` and `PMR`, the interrupt table, the register
 banks, a RAM per PE -- is all in, and
 [../../frontend/g4mh.md](../../frontend/g4mh.md) describes it; what is
-left, the debug level and the guest modes, is in
-[../../TODO.md](../../TODO.md#rh850--g4mh).
+left, the guest modes, is in [../../TODO.md](../../TODO.md#rh850--g4mh); the
+debug level waits for a document that describes it.
 
 ## Discarded
 

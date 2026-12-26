@@ -19,8 +19,8 @@ RH850 or an e200 could say
 [frontend/ppc.md](frontend/ppc.md#not-done)), and the room left on each
 board ([memory.md](memory.md#the-room-left-on-each-board)). An item goes on
 this list when someone wants it done, and comes off it when it is done or
-decided against; the round of 2026-12-24 took off everything that was
-neither.
+decided against; the rounds of 2026-12-24 and 2026-12-26 took off everything
+that was neither.
 
 ## Testing
 
@@ -64,16 +64,9 @@ neither.
       `misa` bit ([frontend/rv32-vector.md](frontend/rv32-vector.md)); the
       UDB and Sail configurations wait for an arch-test pin with vector
       suites.
-- [ ] **The RISC-V trace peripheral**: stages 1 and 2 are done
-      ([trace.md](trace.md)), a guest's instructions from the interpreter
-      and from translated code. Left:
-  - [ ] Stage 3, data trace (E-Trace chapter 8): the registers and the
-        accesses the request names.
-  - [ ] A source ID and a funnel, for more than one hart.
-  - [ ] The actions of the trigger types Sdtrig does not have here
-        (`icount`, `itrigger`, `etrigger`, `tmexttrigger`), and the TCI's
-        external trigger inputs and outputs
-        ([trace.md](trace.md#sdtrigs-trace-actions)).
+- [ ] **The RISC-V trace peripheral's data trace** (E-Trace chapter 8, stage 3
+      of [trace.md](trace.md#stages)): the registers and the accesses the
+      request names. The instruction trace is done, from both backends.
 
 ## PowerPC
 
@@ -104,25 +97,17 @@ neither.
 
 ## m68k
 
-The manuals are in `docs/motorola/` (the 68000's user's manual, the
-family's programmer's manual, and the 68020, 030, 040 and 060's). The
-machines asked for: [Atari ST](https://fr.wikipedia.org/wiki/Atari_ST)
-first, the Atari TT and the Atari Falcon, which are in
-([frontend/atarist.md](frontend/atarist.md),
-[frontend/ataritt.md](frontend/ataritt.md),
-[frontend/atarifalcon.md](frontend/atarifalcon.md)), then the Amiga 500,
-500+, 600, 1000, 1200, 2000, 3000 and 4000, which are in too
-([frontend/amiga.md](frontend/amiga.md)), with the [68881](https://fr.wikipedia.org/wiki/Motorola_68881) and the
-68882, which are in as the Atari ST's option
-([frontend/m68881.md](frontend/m68881.md)).
+Every machine that was asked for is in, each with a page that says what it
+lacks: the [Atari ST](frontend/atarist.md), [TT](frontend/ataritt.md) and
+[Falcon](frontend/atarifalcon.md), and the [Amigas](frontend/amiga.md), with
+the [68881 and 68882](frontend/m68881.md).
 
 - [ ] **The Atari ST on a board**: a display, a disk and the RAM. The
       processor runs on all four
       ([frontend/m68k.md](frontend/m68k.md#the-translator)).
-- [ ] **The 68040**, for the Amiga 4000: MOVE16, CINV and CPUSH, its own
-      MMU, and the FPU's instructions it leaves to software. The 68020
-      and the 68030 are in ([frontend/m68020.md](frontend/m68020.md)),
-      interpreted.
+- [ ] **The 68040**, for the Amiga 4000/040 (the 4000 that is in is the
+      4000/030): MOVE16, CINV and CPUSH, its own MMU, and the FPU's
+      instructions it leaves to software. Its manual is in `docs/motorola/`.
 
 ## RH850 / G4MH
 
@@ -134,15 +119,10 @@ first, the Atari TT and the Atari Falcon, which are in
   - [ ] GPIO/ON (section 2), emulated on top of the STM32 GPIO HAL, the
         state of each output sent over a UDP/IP connection.
   - [ ] The ECM (section 56), so a guest can configure what each error
-        does and a WDTB error can reach FENMI. FENC's external NMI has
-        a source now, `--nmi-at` and the F746's button.
+        does and a WDTB error can reach FENMI.
 - [ ] **TAUD on the RH850/U2B6**, built on the STM32 timers that remain
       free and plugged into the PCIe framework.
-- [ ] **The G4MH and RH850 CPU system** (section 3), what is left: the
-      guest modes and `GMCFG`, which the two virtualization manuals in
-      `docs/renesas/` do describe; and the debug level -- `DBTRAP`,
-      `DBRET`, `DBPC`, `DBPSW` -- which no manual there does, the E2
-      emulator manual (R20UT3538) included: it needs a description of the
-      G4MH's debug functions themselves.
+- [ ] **The G4MH's guest modes and `GMCFG`** (section 3, the CPU system),
+      which the two virtualization manuals in `docs/renesas/` describe.
 - [ ] **An emulated GTM** for the STM32F746ZG and the STM32N657, plugged
       into the PCIe framework.

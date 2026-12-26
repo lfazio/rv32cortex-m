@@ -668,7 +668,9 @@ counts and CRCs the same.
 Not done: the other trigger types that carry an action -- `icount`,
 `itrigger`, `etrigger`, `tmexttrigger`; Sdtrig here is `mcontrol`
 alone -- the TCI's external trigger inputs and outputs, and data trace's
-`trTeDataTrigEnable`. Action 1 waits for a debug module.
+`trTeDataTrigEnable`. Action 1 waits for a debug module. Nor is there a source
+ID or a funnel, which bring several harts' traces to one sink: RV32 here has
+one hart.
 
 ## ARMv7-M: the ETM
 

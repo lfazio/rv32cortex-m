@@ -1409,7 +1409,8 @@ have caught the bug above -- no single-backend run can see it.
   Sdtrig. No document in `docs/renesas/` describes them: the software
   manual never names them, and the E2 emulator manual (R20UT3538) is
   the probe's hardware -- connectors, setup, specifications -- and
-  defers to device supplements.
+  defers to device supplements. It waits for a description of the G4MH's
+  debug functions, and so is a limit and no item of [TODO.md](../TODO.md).
 - **The JIT's keys.** `g4mh_backend_jit` comes from the shared IR
   framework, on x86-64 (`emu-host --jit`) and on Thumb-2 alike. A block
   is keyed on PSW.UM and discarded on any MPU register write, and the
