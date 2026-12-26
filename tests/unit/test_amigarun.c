@@ -275,6 +275,158 @@ static void test_timers(void)
     }
 }
 
+/* The chips go on by a slot or by a hundred, and are the same: whoever is
+ * brought up late sees what is written meanwhile, by the Copper too, when it
+ * was written. And no level of the processor's moves before the moment for
+ * which it was told to stop. */
+static void noise(uint32_t trial)
+{
+    static const char *const k_with[] = {"slow=0,chip=256", "ntsc,chips=ecs,slow=0,chip=256",
+#if defined(M68K_020) && M68K_020
+                                         "model=1200,chip=256",
+#endif
+    };
+    static uint8_t image[8u * 11u * 512u];
+    uint32_t at = 0x10000u;
+
+    /* a disk that turns, if one is chosen; to be written to or not */
+    memset(&g_io, 0, sizeof(g_io));
+    for (uint32_t i = 0u; i < sizeof(image); i++) {
+        image[i] = (uint8_t)rnd();
+    }
+    g_io.floppy[0].data = image;
+    g_io.floppy[0].size = sizeof(image);
+    g_io.floppy[0].read_only = trial % 5u == 0u;
+    program(k_with[trial % (sizeof(k_with) / sizeof(k_with[0]))], MB);
+    for (uint32_t i = 0u; i < 256u * KB; i += 2u) {
+        put16(&a->chip[i], rnd());
+    }
+    for (uint32_t line = 0u; line < 250u; line++) {
+        for (uint32_t n = below(6u); n != 0u; n--) {
+            /* DSKLEN to the colours, but for what the Copper runs by */
+            const uint32_t r = (below(8u) == 0u) ? 0x09Cu : 0x024u + 2u * below(0x0C0u);
+            uint32_t v = rnd();
+
+            if (r >= 0x080u && r < 0x08Eu) {
+                continue;
+            }
+            if (r == 0x096u) {
+                v = below(4u) != 0u ? 0x8000u | (v & 0x7FFu) : v & 0x7Fu;
+            } else if (r == 0x09Au) {
+                v = (v & 0x3FFFu) | (below(8u) != 0u ? 0xC000u : 0u);
+            } else if (r == 0x058u || r == 0x05Eu) {
+                v = 0x0040u * (1u + below(8u)) + 1u + below(20u);
+            } else if (r == 0x05Cu) {
+                v = 1u + below(8u);
+            } else if (r >= 0x0A0u && r < 0x0E0u && (r & 0xEu) == 4u) {
+                v = 1u + below(8u);
+            } else if (r >= 0x0A0u && r < 0x0E0u && (r & 0xEu) == 6u) {
+                v = 100u + below(400u);
+            }
+            put16(&a->chip[at], r);
+            put16(&a->chip[at + 2u], v);
+            at += 4u;
+        }
+        put16(&a->chip[at], line << 8 | (rnd() & 0xFEu) | 1u);
+        put16(&a->chip[at + 2u], 0xFFFEu);
+        at += 4u;
+    }
+    put32(&a->chip[at], 0xFFFFFFFEu);
+    reg(0x02Eu, 2u);
+    regl(0x080u, 0x10000u);
+    for (uint32_t v = 0u; v < 4u; v++) {
+        reg(0x0A4u + 16u * v, 2u);
+        reg(0x0A6u + 16u * v, 200u + below(200u));
+    }
+    for (uint32_t i = 0u; i < 2u; i++) {
+        const uint32_t base = (i == 0u) ? CIA_A : CIA_B;
+
+        for (uint32_t t = 0u; t < 2u; t++) {
+            wb(base + 0x400u + 0x200u * t, rnd());
+            wb(base + 0x500u + 0x200u * t, below(4u));
+            wb(base + 0xE00u + 0x100u * t, 0x11u);
+        }
+        wb(base + 0xD00u, (trial & 1u << i) != 0u ? 0x83u : 0x03u);
+    }
+    wb(CIA_B + 0x300u, 0xFFu);
+    wb(CIA_B + 0x100u, 0x7Fu);
+    wb(CIA_B + 0x100u, (trial % 3u != 0u) ? 0x77u : 0x7Fu);
+    reg(0x07Eu, (trial % 4u != 0u) ? 0x4489u : 0u);
+    reg(0x09Eu, 0x8100u | (rnd() & 0x7600u));
+    reg(0x09Au, 0xC000u | rnd());
+    reg(0x096u, 0x8380u | (rnd() & 0x5Fu));
+    regl(0x020u, 0x30000u);
+    for (uint32_t i = 0u, v = rnd() | 0x8000u; i < 2u; i++) {
+        reg(0x024u, v);
+    }
+}
+
+static void test_strides(void)
+{
+    static amiga_t was, one;
+    static uint8_t was_mem[256u * KB], one_mem[256u * KB];
+    uint32_t asked[8] = {0u};
+
+    for (uint32_t trial = 0u; trial < 1000u; trial++) {
+        uint64_t cycles;
+        const uint32_t much = 1u + below(3u * 227u);
+        uint64_t one_cycles, when, end;
+        uint32_t early = 0u;
+
+        noise(trial);
+        pass(below(400u * 227u));
+        /* what was asked for is answered, so that it can be again */
+        (void)rb(CIA_A + 0xD00u);
+        (void)rb(CIA_B + 0xD00u);
+        reg(0x09Cu, 0x7FFFu);
+        a->blit.wrote = NULL;
+        amiga_plan(a);
+        when = c->deadline / a->cck;
+        cycles = c->cycles;
+        memcpy(&was, a, sizeof(was));
+        memcpy(was_mem, a->chip, sizeof(was_mem));
+        end = a->agnus.at + much;
+        while (a->agnus.at < end) {
+            amiga_catch_up(a, a->agnus.at + 1u);
+            if (a->levels != was.levels && a->agnus.at < when && !was.blit.busy) {
+                early++;
+            }
+        }
+        CHECK_EQ(early, 0u);
+        for (uint32_t i = 1u; i < 7u; i++) {
+            asked[i] += ((a->levels ^ was.levels) >> i & 1u) != 0u ? 1u : 0u;
+        }
+        memcpy(&one, a, sizeof(one));
+        memcpy(one_mem, a->chip, sizeof(one_mem));
+        one_cycles = c->cycles;
+
+        memcpy(a, &was, sizeof(was));
+        memcpy(a->chip, was_mem, sizeof(was_mem));
+        c->cycles = cycles;
+        while (a->agnus.at < end) {
+            const uint64_t far = a->agnus.at + 1u + below(300u);
+
+            amiga_catch_up(a, (far < end) ? far : end);
+        }
+        CHECK_EQ64(c->cycles, one_cycles);
+        CHECK_EQ(memcmp(a->chip, one_mem, sizeof(one_mem)), 0);
+        if (memcmp(a, &one, sizeof(one)) != 0) {
+            const uint8_t *const p = (const uint8_t *)a;
+            const uint8_t *const q = (const uint8_t *)&one;
+            uint32_t b = 0u;
+
+            while (p[b] == q[b]) {
+                b++;
+            }
+            printf("trial %u, %u slots: byte %u\n", trial, much, b);
+            CHECK(false);
+        }
+    }
+    for (uint32_t i = 1u; i < 7u; i++) {
+        CHECK(asked[i] > 5u);
+    }
+}
+
 /* Whatever is asked of a chip is asked of it as it is now, and when the
  * processor is to stop next is found again. */
 static void test_now(void)
@@ -615,12 +767,12 @@ static void test_again(void)
 }
 
 /* Code that something other than the processor has written over is not run as
- * it was: by where memory is there again, and by the blitter. */
+ * it was: by where memory is there again, by the blitter and by the disk. */
 static void test_rewritten(void)
 {
     /* a word written over too often is left to the interpreter
      * (m68k_code_restless): each way has a program of its own */
-    for (uint32_t way = 0u; way < 3u; way++) {
+    for (uint32_t way = 0u; way < 4u; way++) {
         uint32_t n;
 
         program("slow=0,chip=256", MB);
@@ -643,6 +795,16 @@ static void test_rewritten(void)
                 wb(0x40000u + 0x2001u, 9u);
             } else if (way == 1u) {
                 ww(0x1C0000u + 0x2000u, 0x7009u);
+            } else if (way == 2u) {
+                regl(0x020u, 0x2000u);
+                reg(0x096u, 0x8210u);
+                reg(0x024u, 0x4000u);
+                reg(0x024u, 0x8001u);
+                reg(0x024u, 0x8001u);
+                a->disk.fifo[0] = 0x7009u; /* the word that came from it */
+                a->disk.held = 1u;
+                pass(300u);
+                CHECK_EQ(a->disk.pt, 0x2002u);
             } else {
                 reg(0x040u, 0x09F0u);
                 reg(0x042u, 0u);
@@ -701,6 +863,23 @@ static void test_shares(void)
     }
 }
 #endif
+
+/* A step is one instruction, whoever runs the others. */
+static void test_step(void)
+{
+    program("", MB);
+    put16(&a->chip[0x2000], 0x7001u); /* moveq #1,d0; addq.l #1,d1; bra.s */
+    put16(&a->chip[0x2002], 0x5281u);
+    put16(&a->chip[0x2004], 0x60FAu);
+    c->pc = 0x2000u;
+    for (uint32_t i = 0u; i < 9000u; i++) { /* long enough to be translated */
+        const uint32_t was = c->pc;
+
+        CHECK_EQ(amiga_frontend.step(g_cpu), EMU_RUN_BUDGET);
+        CHECK_EQ(c->pc, (was == 0x2004u) ? 0x2000u : was + 2u);
+    }
+    CHECK_EQ(c->r[1], 3000u);
+}
 
 /* What it refuses to start with, and what of the platform's it leaves out. */
 static const char *boots(uint32_t rom, uint32_t ram, uint32_t ram_base)
@@ -848,8 +1027,10 @@ void test_amigarun(void)
         test_timers();
         test_sound();
         test_rewritten();
+        test_step();
     }
     g_jit = false;
+    test_strides();
     test_now();
     test_waits();
     test_pins();

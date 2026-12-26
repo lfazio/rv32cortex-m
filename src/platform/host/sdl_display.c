@@ -353,6 +353,8 @@ static uint32_t evdev_for(SDL_Scancode sc)
         {SDL_SCANCODE_KP_3, 81},         {SDL_SCANCODE_KP_0, 82},
         {SDL_SCANCODE_KP_PERIOD, 83},    {SDL_SCANCODE_KP_ENTER, 96},
         {SDL_SCANCODE_KP_DIVIDE, 98},    {SDL_SCANCODE_KP_MULTIPLY, 55},
+        {SDL_SCANCODE_LGUI, 125},        {SDL_SCANCODE_RGUI, 126},
+        {SDL_SCANCODE_APPLICATION, 127},
     };
 
     for (size_t i = 0; i < sizeof(k_map) / sizeof(k_map[0]); i++) {

@@ -366,6 +366,11 @@ void amiga_reg_write(amiga_t *a, uint32_t reg, uint16_t v)
         amiga_interrupts(a);
         return;
     case 0x09Cu:
+        /* what was asked for before it is what it answers: the Copper writes
+         * when these are where the last line left them */
+        amiga_audio_run(&a->audio, g->at);
+        mos8520_run(&a->cia[0]);
+        mos8520_run(&a->cia[1]);
         a->intreq = with(a->intreq, v);
         amiga_interrupts(a);
         return;

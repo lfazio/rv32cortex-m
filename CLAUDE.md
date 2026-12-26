@@ -52,8 +52,10 @@ include/armv7m/ src/frontend/armv7m/  ARMv7E-M: core, decoder, interpreter,
                                  ARMv8.1-M (MVE), each a frontend of its
                                  own over them
 include/m68k/  src/frontend/m68k/  MC68000: core, decoder, disassembler,
-                                 interpreter, IR translator; and st/,
-                                 the Atari ST, a frontend of its own
+                                 interpreter, IR translator; the 68020
+                                 and 68030, interpreted; st/, the Atari ST,
+                                 TT and Falcon, and amiga/, the Commodore
+                                 Amigas, each a frontend of its own
                src/platform/     host runner; common/, mcu/ (every
                                  microcontroller), stm32/ and one directory
                                  per board
@@ -132,7 +134,8 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # tests: a fix reverted, the failures named
 ./scripts/mutate-file.py BUILD FILE --guest G.elf  # every line of a
                                 # file broken in turn; what nothing noticed;
-                                # --test test_NAME: that unit test alone;
+                                # --test test_NAME: that unit test alone,
+                                # and the next when given again;
                                 # --again LOG: what survived before
 ./scripts/probe-mutant.sh BUILD FILE OLD NEW PROBE.S...  # and for the
                                 # probes, both backends: the registers named
@@ -163,6 +166,9 @@ tests/m68k-check/fpu.py BUILD/m68k-fpu  # the 68881 against exact integers
                                 # through its interface registers
 tests/m68k-check/dsp.py BUILD/m68k-dsp  # the Falcon's DSP56001 against a
                                 # second model, from the manual's tables
+tests/guest/amiga/boot-kickstart.py EMU roms/Amiga/Kickstart  # each
+                                # Kickstart there is, from a floppy and a hard
+                                # disk that it makes, with a command typed
 tests/m68k-check/mpp.py EMU --as M68K-AS --jit  # the Atari ST's picture by
                                 # the pixel, against routines timed on the
                                 # machines; scripts/fetch-mpp.sh first
@@ -451,6 +457,14 @@ Each has cost more than one session, and every one recurred.
   moments against stepping to what comes, it was wrong three ways, late in
   two. Late is a defect; early is allowed only where the answer may still
   change (`test_due`).
+- **An expectation from the manual's figures finds what two models share**:
+  an NTSC line was 227 slots in Agnus and in the test's own table, and the
+  frame's time in microseconds was 0.2% off (`test_pace`; every other line
+  has 228). And noise written to every register, to dirty a machine for
+  another test, found a Copper that stops the processor for ever.
+- **What is brought up to now when asked is the same whatever the stride**: a
+  slot at a time against 300 at once, the whole struct compared, found the
+  Copper answering an interrupt no voice had asked for yet (`test_strides`).
 - **A target that says no is tested by nobody**: Thumb-2's `VMINNM` was
   gated on a macro GCC defines for no M-profile core, so both boards
   declined it and 31,266 inputs, two guests and Spike's lines agreed --
@@ -1377,7 +1391,10 @@ image of no bytes, a division by zero (`stx-track-image-of-no-bytes`).
   `start_pc`, and a unit test's 0x1000 made the next test's exit a back
   edge that retired nothing and looped for ever. And three machines on one
   state: an ST's folded RAM was left to the Falcon's blitter (`aliased`),
-  which only the whole run of the unit tests shows.
+  which only the whole run of the unit tests shows. An Amiga kept three
+  things of the one before, one refusing to start for it, until each model was
+  started after each other and compared by the byte with one started first
+  (`test_again`): clear the lot, and there is no field to forget.
 - **A halt can arrive from outside the execute switch**: test the state
   at the top of the loop.
 - **Moving a value from link time to run time moves its readers into an

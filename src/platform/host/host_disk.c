@@ -236,7 +236,7 @@ static int is_disk(const struct dirent *d)
 
     return d->d_name[0] != '.' && dot != NULL &&
            (strcasecmp(dot, ".st") == 0 || strcasecmp(dot, ".stx") == 0 ||
-            strcasecmp(dot, ".msa") == 0);
+            strcasecmp(dot, ".msa") == 0 || strcasecmp(dot, ".adf") == 0);
 }
 
 bool host_disk_each(const char *path, bool (*each)(const char *path))
@@ -251,7 +251,7 @@ bool host_disk_each(const char *path, bool (*each)(const char *path))
     }
     n = scandir(path, &list, is_disk, by_number);
     if (n <= 0) {
-        fprintf(stderr, "emu: no .st, .stx or .msa in %s\n", path);
+        fprintf(stderr, "emu: no .st, .stx, .msa or .adf in %s\n", path);
         free(list);
         return false;
     }

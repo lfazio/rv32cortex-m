@@ -85,6 +85,8 @@ void amiga_audio_word(amiga_audio_t *a, uint32_t voice, uint16_t v);
 
 /* The first time at which it may ask for an interrupt, of the words it has. */
 uint64_t amiga_audio_next(const amiga_audio_t *a);
+/* The word that this voice waits for may bring one, or say when it is. */
+bool amiga_audio_turns(const amiga_audio_t *a, uint32_t voice);
 
 /* What was made is handed over. */
 void amiga_audio_flush(amiga_audio_t *a);

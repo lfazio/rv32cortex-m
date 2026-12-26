@@ -11,7 +11,8 @@ version and the model in their names are used, and with none the test is skipped
 
 The disks are amigados.py's. A Kickstart of 2.04 or later has a shell and its
 ECHO, so a Startup-Sequence makes it write a file on the disk that it started
-from, a line at a time, and what is in that file is looked at here.
+from, a line at a time, and what is in that file is looked at here. Then, at
+its prompt, a command is typed, which has to leave another.
 1.3 has neither: it is asked for the picture of a hand and a disk, by its
 colours. Both backends must do it in the same number of periods, but for the
 block that the JIT is in when the count of instructions is reached.
@@ -41,7 +42,9 @@ MACHINES = [
 ]
 LATER = "1200", "3000", "4000"  # whose processors nothing translates for
 # lines, remarks between them, and millions of instructions that both take
-LONG = {"floppy": (12, 200, 7), "disk": (60, 900, 11)}
+LONG = {"floppy": (12, 200, 7), "disk": (60, 900, 13)}
+TYPED = 'echo >typed "It is 2 + 3"\n'
+AT = 1500  # the frame in which it begins, when each has been waiting for a while
 
 
 def said(lines):
@@ -52,6 +55,22 @@ def script(lines, remarks):
     return ('echo >said "hello"\n' + "; a remark, so that this is a long file ......\n" * remarks +
             "".join(f'echo >>said "line {n} of what a Kickstart wrote"\n' for n in range(lines)) +
             "echo done\n")
+
+
+def keys(text, frame):
+    """What --keys takes for it, on a keyboard as an American has it."""
+    shifted = {">": ".", '"': "'", "+": "="}
+    named = {" ": "space", "\n": "enter"}
+    out = []
+    for c in text:
+        key = shifted.get(c, c.lower())
+        steps = [named.get(key, key)]
+        if key != c and c not in named:
+            steps = ["shift+", *steps, "shift-"]
+        for s in steps:
+            out.append(f"{frame}:{s}")
+            frame += 4
+    return ",".join(out)
 
 
 BLOCK = 1000  # periods that one may take
@@ -71,7 +90,7 @@ def start(runner, rom, model, ram, disk, how, options, keep):
             lines, remarks, insns = LONG[disk]
             files = {"S/Startup-Sequence": script(lines, remarks).encode()}
             (tmp / disk).write_bytes(make("Test", files))
-            args += ["--" + disk, str(tmp / disk)]
+            args += ["--" + disk, str(tmp / disk), "--keys", keys(TYPED, AT)]
         p = subprocess.run(args + ["--max-insn", str(insns * 1000000)] +
                            ([how] if how else []) + options + [str(rom)],
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=600)
@@ -93,10 +112,12 @@ def start(runner, rom, model, ram, disk, how, options, keep):
                 bad = f"not the picture of a hand and a disk: {sorted(colours)}"
         else:
             try:
-                got = amigados.read_file((tmp / disk).read_bytes(), "said", disk == "disk")
-                want = said(lines).encode()
-                if got != want:
-                    bad = f"it left {got if got is None else len(got)} of {len(want)} bytes"
+                left = (tmp / disk).read_bytes()
+                for name, want in ("said", said(lines)), ("typed", TYPED.split('"')[1] + "\n"):
+                    got = amigados.read_file(left, name, disk == "disk")
+                    if got != want.encode():
+                        bad = f"it left {got if got is None else len(got)} of {len(want)} bytes " \
+                              f"in {name}, {re.findall(r'frames [0-9]+', text)}"
             except ValueError as e:
                 bad = f"the volume it left: {e}"
     return what, bad, clock and clock[1]

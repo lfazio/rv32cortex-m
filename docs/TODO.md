@@ -111,7 +111,8 @@ first, the Atari TT and the Atari Falcon, which are in
 ([frontend/atarist.md](frontend/atarist.md),
 [frontend/ataritt.md](frontend/ataritt.md),
 [frontend/atarifalcon.md](frontend/atarifalcon.md)), then the Amiga 500,
-1000, 1200, 2000, 3000 and 4000, with the [68881](https://fr.wikipedia.org/wiki/Motorola_68881) and the
+500+, 600, 1000, 1200, 2000, 3000 and 4000, which are in too
+([frontend/amiga.md](frontend/amiga.md)), with the [68881](https://fr.wikipedia.org/wiki/Motorola_68881) and the
 68882, which are in as the Atari ST's option
 ([frontend/m68881.md](frontend/m68881.md)).
 
@@ -122,11 +123,6 @@ first, the Atari TT and the Atari Falcon, which are in
       MMU, and the FPU's instructions it leaves to software. The 68020
       and the 68030 are in ([frontend/m68020.md](frontend/m68020.md)),
       interpreted.
-- [ ] **The Amiga 500, 1000, 2000, 1200, 3000 and 4000**: the first three
-      first, a 68000 with the original chips; then the 3000's ECS, and the
-      1200's and 4000's AGA. The
-      [Workbench disks](https://www.planetemu.net/roms/commodore-amiga-operating-systems-workbench)
-      to start them with ([frontend/amiga.md](frontend/amiga.md)).
 
 ## RH850 / G4MH
 

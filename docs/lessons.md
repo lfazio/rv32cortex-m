@@ -7234,3 +7234,63 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   could have met it; the fixture leaves the field set now, as an ST can. In
   the same run `test_devices_fit_their_share` failed for a frontend that its
   table did not name, which is what that table is for.
+
+### 2026-12-26: the Commodore Amiga
+
+- **A machine that is one static struct remembers the one before.** Three
+  times: a picture half drawn (`shown`), the capacitor of the sound's filter,
+  and where the last system had put its memory board, with which the next
+  machine refused to start ("the bus has no room for an Amiga"). Each was one
+  more line that cleared one more field, until the test asked the whole
+  question: start each model after each other one, used, and compare the
+  struct a byte at a time with one started first (`test_again`). Booting
+  clears the lot now and says again what the machine is, and there is no
+  field to forget.
+- **A processor that may only have even slots can wait for ever.** The manual
+  gives the 68000 the even ones, and the Copper has any even one it asks for:
+  a list of random words that never waits had the emulator in a loop no
+  budget ends. The A500's logic, whose equations are printed, looks at one
+  line and at nothing else, so a processor that has missed its slot has the
+  first that nobody has. Found by a test that filled every register with
+  noise, to dirty a machine for something else.
+- **An expectation from the manual's figures finds what two models share.**
+  Every line of an NTSC picture was 227 slots, here and in the test's own
+  table. The test of the pace asked for the frame's time as the manual has it
+  in microseconds, and that was 0.2% off: every other line has 228.
+- **A driver that works asks only what it asks.** The 3000's Kickstarts, 2.04
+  and 3.2, read and wrote its disk through a WD33C93A that gave a combined command's status in place of the
+  last byte, and that read its own number from a register which by then held
+  something else. The chip's own test, from its data sheet, found both.
+- **A lazily run master of the bus stays close to the one it runs beside.** The
+  chips are brought up to now when they are asked something. A blitter that is
+  behind reads memory that the processor has written since, so what the
+  processor may write unseen is bounded by the next event, and the events have
+  to be on a cycle that the processor can stop at.
+- **A clock moved inside translated code is lost if the block has it in a
+  register.** The wait that a device adds is put in the state, and the block
+  wrote its own count over it at its end.
+- **What is brought up to now when it is asked is the same whatever the
+  stride.** The way to ask it: noise in every register and a Copper's list of
+  random writes, the whole struct compared after going on by a slot at a time
+  and by up to 300. The Copper cleared requests in INTREQ that a voice or a CIA
+  had not made yet, being where the last line had left it: the request then
+  came after the write that answered it. And beside it, no request may come
+  before the moment the processor was told to stop at: a voice's was up to a
+  line late, for the word that Agnus was still to bring (`test_strides`).
+- **What is due in the slot the bus is in already is still due.** An access that
+  waited for the bus had taken the chips past an event, which "run up to
+  there" then found nothing to do for.
+- **Every other frame of an interlaced picture is always the same field.** The
+  runner draws one frame in so many; with an even number the other field was
+  never seen. The one before the one shown is drawn too.
+- **A checker that allows more than the rule holds nothing.** The disks' cells
+  were asked for no more than four noughts in a row where the recording has
+  three at most, and one clock in the wrong place passed.
+- **A test's own waiting is what a mutation run costs.** One loop waited up to
+  4,000,000 turns for a chip that answers in a few; the test took 20 s, and
+  each mutant as long or five times that. With 40,000 it takes 0.4 s. Bound a
+  wait by what it waits for.
+- **Writing the page is a test.** How is the left Amiga key typed? It could not
+  be: the window knew no Windows key. And a directory of disks was one of
+  Atari's alone. Both work in every test there is, which hands the machine its
+  keys and its disk by another way in.

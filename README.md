@@ -91,13 +91,13 @@ the tool is missing.
 | ARMv7-M guests, and every firmware | `gcc-arm-none-eabi`, `picolibc-arm-none-eabi` |
 | PowerPC guests | `gcc-powerpc64-linux-gnu`; `clang` for the FP unit's builds |
 | 68000 guests | `gcc-m68k-linux-gnu`, or `scripts/fetch-m68k-tools.sh` |
-| the Atari ST's ROM | `scripts/fetch-emutos.sh`, which wants `curl` and `unzip` |
+| a ROM for the Ataris and the Amigas | `scripts/fetch-emutos.sh`, which wants `curl` and `unzip` |
 | the 68000's single-step tests | `scripts/fetch-m68000-tests.sh`, which wants `curl`; 132 MB, unpacked |
 | the Atari ST's colours by the pixel | `scripts/fetch-mpp.sh`, which wants `curl`, and the 68000's assembler |
 | flashing a Nucleo board | `probe-rs` (`cargo install probe-rs-tools`); the N6 also needs STM32CubeIDE |
 | flashing the RP2350 | a CMSIS-DAP probe, and Raspberry Pi's OpenOCD, which gdbtrace's `tools/build_openocd_rp.sh` builds |
 | DOOM's host stage | `gcc-multilib` (it runs `gcc -m32`) |
-| a window for DOOM, Quake and the Atari ST | `libsdl3-dev`; without it a run has no window, and `--fb-dump` writes the last frame |
+| a window for DOOM, Quake, the Ataris and the Amigas | `libsdl3-dev`; without it a run has no window, and `--fb-dump` writes the last frame |
 | Linux | `gcc-riscv64-linux-gnu`, `dtc`, `cpio` |
 | fuzzing | `clang` |
 | debugging | `gdb-multiarch` |
@@ -665,7 +665,8 @@ src/frontend/
                   (armv81m*.c)
   m68k/           core, decoder, disassembler, interpreter, translator,
                   MC68901
-    st/           the Atari ST round it, a frontend of its own
+    st/           the Atari ST, TT and Falcon round it, each a frontend
+    amiga/        the Commodore Amigas, one frontend
 src/platform/
   common/         the session and run loop every platform shares
   host/           native runner (frontend-neutral)
@@ -774,6 +775,7 @@ VLE or Book E:
 | [docs/frontend/atarist.md](docs/frontend/atarist.md) | the Atari ST: running it, its keys and disks, what it has, the games played |
 | [docs/frontend/ataritt.md](docs/frontend/ataritt.md) | the Atari TT030: its picture, disk, clock and serial ports, and what the manual leaves open |
 | [docs/frontend/atarifalcon.md](docs/frontend/atarifalcon.md) | the Atari Falcon030: its picture, sound matrix, DSP and disks, and by which document each is known |
+| [docs/frontend/amiga.md](docs/frontend/amiga.md) | the Commodore Amiga, from the 1000 to the 4000: running a Kickstart, its keys and disks, what each model has, what the manuals leave open |
 | [docs/frontend/dsp56001.md](docs/frontend/dsp56001.md) | the DSP56001: what it has, how it runs, what holds it |
 | [docs/backend/thumb2.md](docs/backend/thumb2.md) | the ARMv7E-M emitter, and what it measures on the board |
 | [docs/backend/x86_64.md](docs/backend/x86_64.md) | the x86-64 emitter, which exists for coverage |

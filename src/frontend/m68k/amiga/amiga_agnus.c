@@ -32,6 +32,7 @@
 
 #define SLOTS 227u
 #define LAST_SLOT (SLOTS - 1u)
+#define AUDIO_SLOT 0x0Du /* and every other one after it, a voice's each */
 #define FETCH_FIRST 0x18u
 #define FETCH_LAST 0xD8u
 
@@ -365,10 +366,10 @@ static void slot(amiga_t *a)
         if (!used && h < 0x35u) {
             if (h < 7u) {
                 used = true; /* refresh */
-            } else if (h < 0x0Du) {
+            } else if (h < AUDIO_SLOT) {
                 used = amiga_disk_slot(a);
-            } else if (h < 0x15u) {
-                const uint32_t n = (h - 0x0Du) / 2u;
+            } else if (h < AUDIO_SLOT + 2u * AMIGA_VOICES) {
+                const uint32_t n = (h - AUDIO_SLOT) / 2u;
                 uint32_t addr;
 
                 amiga_audio_run(&a->audio, g->at);
@@ -470,11 +471,16 @@ static uint64_t copper_next(const amiga_t *a)
             pc += 2u;
             state = AMIGA_COP_FIRST;
             if ((ir1 & 1u) == 0u) {
+                if ((ir1 & 0x1FEu) >= 0x0A0u && (ir1 & 0x1FEu) < 0x0E0u) {
+                    return g->at + (h - g->h) + 1u; /* a voice's */
+                }
                 switch (ir1 & 0x1FEu) {
                 case 0x058u: /* a blitter's start, whose end is one */
                 case 0x05Eu:
                 case 0x088u: /* another list */
                 case 0x08Au:
+                case 0x096u: /* who has DMA */
+                case 0x09Eu: /* which voice another moves */
                 case 0x09Au: /* an interrupt is asked for, or let through */
                 case 0x09Cu:
                     return g->at + (h - g->h) + 1u;
@@ -516,6 +522,14 @@ uint64_t agnus_next(const amiga_t *a)
         const uint64_t when = copper_next(a);
 
         next = (when < next) ? when : next;
+        for (uint32_t n = 0u; n < AMIGA_VOICES; n++) {
+            const uint32_t slot = AUDIO_SLOT + 2u * n;
+
+            if ((a->intena >> (AMIGA_INT_AUD0 + n) & 1u) != 0u && g->h <= slot &&
+                amiga_audio_turns(&a->audio, n) && next > g->at + (slot - g->h) + 1u) {
+                next = g->at + (slot - g->h) + 1u;
+            }
+        }
     }
     return next;
 }

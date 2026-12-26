@@ -22,7 +22,7 @@ from disk import to_msa, to_stx  # noqa: E402
 
 SIZE = 80 * 2 * 9 * 512
 WANT = ["b (Disk 1 of 10).st", "B (Disk 2 of 10).ST", "b (disk 10 of 10).stx",
-        "save 9.st", "Save 10.MSA"]
+        "save 9.st", "Save 10.MSA", "save 11.adf"]
 
 
 def msa(sectors=1, sides=0, first=0, last=1, tracks=(b"\xe5\0\2\0",) * 2):
@@ -84,7 +84,7 @@ def main():
         code, disks, text = run(games / WANT[0])
         ask("one disk", (code, disks), (0, []))
         code, disks, text = run(empty)
-        ask("no disk", (code != 0, "no .st, .stx or .msa in" in text), (True, True))
+        ask("no disk", (code != 0, "no .st, .stx, .msa or .adf in" in text), (True, True))
         code, disks, text = run(many)
         ask("33 disks", (code != 0, "32 disks are the most" in text), (True, True))
         code, disks, text = run(tmp / "nothing")

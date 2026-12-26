@@ -95,7 +95,19 @@ static void test_options(void)
         CHECK_EQ(a->board.kind, k[i].gary);
         CHECK_EQ(a->board.clock, k[i].clock);
         CHECK_EQ(a->board.ide_here, k[i].ide);
+        CHECK_EQ(a->drives, 1u);
+        CHECK_EQ(a->audio.clock_hz, 3546895u);
+        /* a 68000 alone has slots of its own; none keeps memory for the
+         * supervisor */
+        CHECK_EQ(c->bus_round, (k[i].core == M68K_MODEL_68000) ? 3u : 0u);
+        CHECK_EQ(c->super_size, 0u);
     }
+    CHECK(switch_on(MB, "ntsc,drives=1") == NULL);
+    CHECK_EQ(a->audio.clock_hz, 3579545u);
+    CHECK_EQ(a->drives, 1u);
+    CHECK(switch_on(MB, "drives=2") == NULL);
+    CHECK_EQ(a->drives, 2u);
+    CHECK(switch_on(MB, "model=600,slow=0") == NULL);
     CHECK(refused(MB, "model=2500", "model is"));
     CHECK(refused(MB, "model=50", "model is"));
     CHECK(refused(MB, "model=500 ", "model is"));
@@ -219,6 +231,13 @@ static void test_map(void)
             ww(0x200000u, 0u);
             wb(0xF00001u, 0u);
             CHECK_EQ64(a->strange, was + 7u);
+            if (a->slow_size == 0u) {
+                (void)rw(0xC00000u); /* the chips' first and last */
+            }
+            (void)rw(0xDFFFFEu);
+            (void)rw(0xA00000u); /* and the CIAs' */
+            (void)rw(0xBFFFFEu);
+            CHECK_EQ64(a->strange, was + 7u);
         }
         /* the chips' registers are wherever no memory answers from C0_0000 */
         reg(0x180u, 0u);
@@ -250,15 +269,24 @@ static uint32_t nibbles(uint32_t at)
 static void test_board(void)
 {
     /* size, and its number in the low three bits of the first byte */
-    static const uint8_t k_code[][2] = {{0u, 8u}, {5u, 1u}, {6u, 2u}, {7u, 4u}};
+    static const struct {
+        uint8_t code;
+        uint32_t size; /* KB */
+        uint32_t at;
+    } k_code[] = {{0u, 8192u, 0x200000u}, {5u, 1024u, 0x400000u}, {6u, 2048u, 0x400000u},
+                  {7u, 4096u, 0x400000u}, {1u, 64u, 0x2F0000u},   {2u, 128u, 0x9E0000u},
+                  {3u, 256u, 0x240000u},  {4u, 512u, 0x380000u},  {1u, 64u, 0x510000u}};
 
-    for (uint32_t i = 0u; i < 4u; i++) {
-        const uint32_t size = k_code[i][1] * MB;
-        const uint32_t at = (i == 0u) ? 0x200000u : 0x400000u;
+    for (uint32_t i = 0u; i < sizeof(k_code) / sizeof(k_code[0]); i++) {
+        const uint32_t size = k_code[i].size * KB;
+        const uint32_t at = k_code[i].at;
 
         CHECK(switch_on(MB + size, "") == NULL);
         CHECK_EQ(a->fast_size, size);
-        CHECK_EQ(nibbles(0u), 0xE0u | k_code[i][0]); /* Zorro II, memory */
+        CHECK_EQ(nibbles(0u), 0xE0u | k_code[i].code); /* Zorro II, memory */
+        CHECK_EQ(rb(0xE80000u) & 15u, 0u); /* four lines of the bus are all it has */
+        CHECK_EQ(rb(0xE80002u) & 15u, 0u);
+        CHECK_EQ(rb(0xE80004u) & 15u, 0u);
         CHECK_EQ(nibbles(4u) ^ 0xFFu, 1u);
         CHECK_EQ(nibbles(8u) ^ 0xFFu, 0u);
         CHECK_EQ((nibbles(0x10u) ^ 0xFFu) << 8 | (nibbles(0x14u) ^ 0xFFu), 2011u);
@@ -286,7 +314,7 @@ static void test_board(void)
         CHECK_EQ(a->fast_at, at);
         /* until the machine is reset */
         c->reset_out(c->reset_ctx);
-        CHECK_EQ(nibbles(0u), 0xE0u | k_code[i][0]);
+        CHECK_EQ(nibbles(0u), 0xE0u | k_code[i].code);
         CHECK_EQ(rw(at), 0xFFFFu);
         /* told to be quiet, it is */
         if (i == 1u) {
@@ -417,9 +445,13 @@ static void test_registers(void)
             reg(0x1DCu, 0x20u);
             CHECK(a->pal);
         }
+        a->pal_made = false;
+        CHECK_EQ(rw(CHIPS + 0x004u) >> 8 & 0x7Fu,
+                 (chips == 0u) ? 0x10u : (chips == 1u) ? 0x30u : 0x33u);
+        a->pal_made = true;
         /* bit 7 is for the long line, which the first chips do not say */
         g->lol = true;
-        CHECK_EQ(rw(CHIPS + 0x004u) & 0xF8u, (chips == 0u) ? 0u : 0x80u);
+        CHECK_EQ(rw(CHIPS + 0x004u) & 0xF9u, ((chips == 0u) ? 0u : 0x80u) | (g->v >> 8 & 1u));
         g->lol = false;
         CHECK_EQ(rw(CHIPS + 0x004u) & 0xF8u, 0u);
         g->fmode = 0u;
@@ -753,12 +785,12 @@ static void test_serial(void)
 
     for (uint32_t period = 100u; period < 1000u; period += 271u) {
         fresh("");
-        CHECK_EQ(rw(CHIPS + 0x018u) & 0x7000u, 0x3000u); /* empty, both */
+        CHECK_EQ(rw(CHIPS + 0x018u) & 0x7C00u, 0x3800u); /* empty, both */
         reg(0x032u, period);
         amiga_reg_write(a, 0x030u, 0x100u | 'x');
         from = a->agnus.at;
         CHECK_EQ(a->intreq & 1u, 1u); /* it has gone into the other */
-        CHECK_EQ(rw(CHIPS + 0x018u) & 0x7000u, 0x2000u);
+        CHECK_EQ(rw(CHIPS + 0x018u) & 0x7C00u, 0x2800u);
         reg(0x09Cu, 1u);
         amiga_reg_write(a, 0x030u, 0x100u | 'y');
         CHECK_EQ(a->intreq & 1u, 0u);
@@ -770,13 +802,13 @@ static void test_serial(void)
         CHECK_EQ(g_nsent, 1u);
         CHECK_EQ(g_sent[0], 'x');
         CHECK_EQ(a->intreq & 1u, 1u);
-        CHECK_EQ(rw(CHIPS + 0x018u) & 0x7000u, 0x2000u);
+        CHECK_EQ(rw(CHIPS + 0x018u) & 0x7C00u, 0x2800u);
         amiga_serial_run(a, from + 20u * (period + 1u) - 1u);
         CHECK_EQ(g_nsent, 1u);
         amiga_serial_run(a, from + 20u * (period + 1u));
         CHECK_EQ(g_nsent, 2u);
         CHECK_EQ(g_sent[1], 'y');
-        CHECK_EQ(rw(CHIPS + 0x018u) & 0x7000u, 0x3000u);
+        CHECK_EQ(rw(CHIPS + 0x018u) & 0x7C00u, 0x3800u);
         /* nine bits and two of stop are twelve */
         amiga_reg_write(a, 0x030u, 0x600u | 'z');
         from = a->agnus.at;
@@ -830,7 +862,7 @@ static void test_serial(void)
     amiga_reg_write(a, 0x030u, 0x155u);
     pass(20000u);
     CHECK_EQ(a->intreq & 0x0800u, 0u);
-    CHECK_EQ(rw(CHIPS + 0x018u) & 0x7000u, 0x3000u);
+    CHECK_EQ(rw(CHIPS + 0x018u) & 0x7C00u, 0x3800u);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1450,11 +1482,11 @@ static void test_reading(void)
     CHECK_EQ(g_told, 0u);
 
     /* past the last track there is nothing that was ever written */
-    while (a->disk.drive[0].cylinder < 81u) {
+    while (a->disk.drive[0].cylinder < 80u) {
         step(false);
     }
     CHECK(read_track(6400u, 0u));
-    for (uint32_t i = 0u; i < 6400u; i++) {
+    for (uint32_t i = 1u; i < 6400u; i++) { /* the first may have begun before */
         CHECK(chip_word(BUFFER + 2u * i) == 0xAAAAu || chip_word(BUFFER + 2u * i) == 0x5555u);
     }
     CHECK(!read_track(100u, 0x4489u)); /* and no sync word comes */
@@ -1474,7 +1506,7 @@ static void test_reading(void)
 
     /* byte by byte, without DMA */
     {
-        uint32_t bytes = 0u, syncs = 0u;
+        uint32_t bytes = 0u, syncs = 0u, equal = 0u, was = 0u;
         uint32_t last = 0u;
         const uint64_t from = a->agnus.at;
 
@@ -1483,6 +1515,9 @@ static void test_reading(void)
         while (a->agnus.at < from + 101344u * CELL) {
             const uint32_t v = rw(CHIPS + 0x01Au);
 
+            CHECK_EQ(v & 0x6F00u, 0x2000u); /* DSKLEN's, which says write */
+            equal += ((v & ~was & 0x1000u) != 0u) ? 1u : 0u;
+            was = v;
             pass(5u);
             if ((v & 0x8000u) != 0u) {
                 bytes++;
@@ -1493,6 +1528,7 @@ static void test_reading(void)
         }
         CHECK(bytes > 12600u && bytes < 12700u);
         CHECK(syncs >= 21u && syncs <= 23u);
+        CHECK(equal >= 21u && equal <= 23u); /* the word is there for a cell */
     }
 }
 
@@ -1922,6 +1958,11 @@ static void test_cells(void)
         reg(0x07Eu, 0u);
         reg(0x09Cu, 0x1000u);
         ask(0x0100u, 0x8000u | 40u, 0x8000u | 40u);
+        pass(2000u);
+        CHECK_EQ(rw(CHIPS + 0x01Eu) & 0x1000u, (i == 0u) ? 0x1000u : 0u);
+        reg(0x09Cu, 0x1000u);
+        pass(1000u);
+        CHECK_EQ(rw(CHIPS + 0x01Eu) & 0x1002u, 0u); /* it is still there */
         CHECK(over(40u * 112u + 1000u));
         for (uint32_t w = 1u; w < 40u; w++) {
             CHECK_EQ(chip_word(BUFFER + 2u * w), 0u);
@@ -1936,6 +1977,35 @@ static void test_cells(void)
         CHECK(over(40u * 112u + 1000u));
         CHECK(a->agnus.at - then >= 40u * 112u);
     }
+
+    /* whose slots of the line are taken: when there is a word for one */
+    ask(0x0100u, 0x8000u | 40u, 0x8000u | 40u);
+    a->disk.held = 1u;
+    a->disk.bits = 0u;
+    CHECK(amiga_disk_slot(a));
+    CHECK(!amiga_disk_slot(a));
+    ask(0x0100u, 0xC000u | 40u, 0xC000u | 40u);
+    a->disk.held = AMIGA_DISK_FIFO - 1u;
+    CHECK(amiga_disk_slot(a));
+    CHECK(!amiga_disk_slot(a));
+    a->disk.held = 0u;
+    a->disk.left = 0u;
+    CHECK(!amiga_disk_slot(a));
+
+    /* what goes by is of the side that was, until the other is asked for */
+    choose(0u, true);
+    while (a->disk.drive[0].cylinder != 80u) {
+        step(true);
+    }
+    reg(0x024u, 0x4000u);
+    pass(500u);
+    (void)rw(CHIPS + 0x01Au);
+    memset(a->disk.drive[0].track, 0xFF, AMIGA_TRACK_BYTES);
+    (void)rw(CHIPS + 0x01Au);
+    a->disk.shift = 0u;
+    pass(8u * CELL);
+    lines(g_lines & ~UP_SIDE);
+    CHECK_EQ(a->disk.shift & 0x7Fu, 0x7Fu);
 
     /* RESET: the drives are let go, and what was asked for is not */
     choose(0u, true);
@@ -2000,6 +2070,40 @@ static void test_swapping(void)
             break;
         }
     }
+
+    /* what was written is on the disk it was written to, though it is taken
+     * out while the next track is read */
+    {
+        uint8_t data[512];
+
+        for (uint32_t n = 0u; n < sizeof(data); n++) {
+            data[n] = (uint8_t)rnd();
+        }
+        g_told_of = g_adf[1];
+        g_cells = 0u;
+        g_prev = 0u;
+        for (uint32_t s = 0u; s < 11u; s++) {
+            put_sector(2u, s, data, 40u, 0u);
+        }
+        a->agnus.v = 2u; /* the frame does not end meanwhile */
+        while (a->disk.cell > 1000u || a->agnus.v > 20u) {
+            pass(100u);
+        }
+        write_track();
+        a->agnus.v = 100u;
+        CHECK(a->disk.drive[0].dirty || memcmp(&g_adf[1][22u * 512u], data, 512u) == 0);
+        a->disk.drive[0].dirty = true;
+        memset(&g_adf[1][22u * 512u], 0, 11u * 512u);
+        ask(0x0100u, 0x8000u | 0x3FFFu, 0x8000u | 0x3FFFu);
+        g_new.data = g_adf[0];
+        g_new_in = 0u;
+        pass(313u * 227u);
+        CHECK_EQ(says(), SAYS_CHANGE | SAYS_PROTECT);
+        for (uint32_t s = 0u; s < 11u; s++) {
+            CHECK(memcmp(&g_adf[1][(22u + s) * 512u], data, 512u) == 0);
+        }
+        CHECK(!a->disk.drive[0].dirty);
+    }
     memset(&g_io, 0, sizeof(g_io));
 }
 
@@ -2023,7 +2127,7 @@ static void test_picture(void)
     } k[] = {{"", 28u, 284u, 1u, false},     {"ntsc", 22u, 240u, 1u, false},
              {"", 28u, 284u, 1u, true},      {"ntsc", 22u, 240u, 1u, true},
              {"", 28u, 284u, 8u, true},      {"", 28u, 284u, 8u, false},
-             {"", 28u, 284u, 3u, true}};
+             {"", 28u, 284u, 3u, true},      {"ntsc", 22u, 240u, 2u, true}};
 
     for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
         const uint32_t lines_ = (k[i].top == 28u) ? 256u : 200u;

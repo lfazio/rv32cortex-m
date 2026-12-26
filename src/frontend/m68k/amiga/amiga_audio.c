@@ -289,6 +289,13 @@ uint64_t amiga_audio_next(const amiga_audio_t *a)
     return next;
 }
 
+bool amiga_audio_turns(const amiga_audio_t *a, uint32_t voice)
+{
+    const amiga_voice_t *const v = &a->voice[voice];
+
+    return v->request && (v->state == AMIGA_VOICE_FIRST || v->left == 1u);
+}
+
 /* ------------------------------------------------------------------ */
 /* What is written, and Agnus                                          */
 /* ------------------------------------------------------------------ */

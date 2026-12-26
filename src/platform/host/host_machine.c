@@ -138,6 +138,7 @@ static uint32_t key_named(const char *s, size_t n)
         {"f8", 66u},
         {"f9", 67u},
         {"f10", 68u},
+        {"f11", 87u},
         {"fire", 97u},
         {"up", 103u},
         {"pgup", 104u},
@@ -147,6 +148,8 @@ static uint32_t key_named(const char *s, size_t n)
         {"pgdn", 109u},
         {"insert", 110u},
         {"delete", 111u},
+        {"win", 125u},
+        {"menu", 127u},
         {"click", EMU_INPUT_BTN_LEFT},
         {"rclick", EMU_INPUT_BTN_RIGHT},
     };

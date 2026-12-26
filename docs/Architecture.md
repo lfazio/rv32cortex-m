@@ -10,7 +10,7 @@ independent of each other:
 | **backend** | how it executes | `EMU_JIT`, and `--jit` on the host | interpreter; JIT through the shared IR |
 
 Any platform can host any frontend, and every frontend has both
-backends. That is the whole point of the split: the bus, the passthrough
+backends, but for the 68020 and what is built on it. That is the whole point of the split: the bus, the passthrough
 window onto real peripherals, the console, the ELF loader, the IR and
 its two emitters, and every platform are written once and know nothing
 about which instruction set the guest runs.
@@ -153,7 +153,8 @@ cache, block table, chaining, compaction and dispatch for all of them.
 | G4MH | `g4mh_interp.c` | `g4mh_ir.c` | x86-64, Thumb-2 (hardware) |
 | PowerPC | `ppc_interp.c` | `ppc_ir.c` | x86-64, Thumb-2 (hardware) |
 | ARMv7-M, and ARMv8-M from the same sources | `armv7m_interp.c` | `armv7m_ir.c` | x86-64, Thumb-2 (hardware) |
-| 68000, and the Atari ST round it | `m68k_interp.c` | `m68k_ir.c` | x86-64, Thumb-2 (hardware; the 68000 alone) |
+| 68000, and the Atari ST and the Amigas round it | `m68k_interp.c` | `m68k_ir.c` | x86-64, Thumb-2 (hardware; the 68000 alone) |
+| 68020 and 68030, and the Atari TT, the Falcon and the later Amigas | `m68020_interp.c` | none yet | |
 
 **Every platform runs the backends under FreeRTOS**, one task per
 emulated core, the cores meeting at every quantum boundary

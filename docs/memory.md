@@ -212,7 +212,9 @@ the vectors are, and RAM at `0x800000`. The Atari ST takes the platform's
 one RAM region off the bus at start-up and maps it again in pieces: the
 first 2 KB for the supervisor, the rest as plain RAM, and what its memory
 controller has been told is there laid over both
-([frontend/atarist.md](frontend/atarist.md)). It owns no memory either.
+([frontend/atarist.md](frontend/atarist.md)). It owns no memory either. An
+Amiga shares the same region out: chip memory first, then the slow, a 3000's
+own, and a board of what is left ([frontend/amiga.md](frontend/amiga.md)).
 
 ## The room left on each board
 
