@@ -134,8 +134,9 @@ static void present(amiga_t *a)
 {
     emu_fb_t *const fb = a->io.display;
     const uint32_t each = (a->io.show_every != 0u) ? a->io.show_every : 1u;
+    const uint32_t n = (uint32_t)(a->agnus.frames % each);
 
-    if (a->drawn) {
+    if (a->shown) {
         emu_fb_frame_t f;
 
         memset(&f, 0, sizeof(f));
@@ -147,8 +148,11 @@ static void present(amiga_t *a)
         fb->frames++;
         fb->present(fb->ctx, &f);
     }
-    a->drawn = fb != NULL && fb->present != NULL && a->agnus.frames % each == 0u &&
+    a->shown = fb != NULL && fb->present != NULL && n == 0u &&
                fb->bytes >= PICTURE_WIDE * 2u * 284u * 4u;
+    /* and the one before it, which has the other lines if they interlace */
+    a->drawn = a->shown || (fb != NULL && fb->present != NULL && n + 1u == each &&
+                            fb->bytes >= PICTURE_WIDE * 2u * 284u * 4u);
 }
 
 void amiga_line_over(amiga_t *a, uint32_t line)
@@ -583,6 +587,8 @@ static void power_on(amiga_t *a)
     a->serper = 0u;
     a->host_known = false;
     a->reset_asked = false;
+    a->drawn = false; /* the last machine's, whose picture is gone */
+    a->shown = false;
     a->strange = 0u;
     reset_chips(a);
 }

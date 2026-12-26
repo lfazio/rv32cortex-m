@@ -82,6 +82,8 @@ void test_mos8520(void);
 void test_amigablit(void);
 void test_amigaaudio(void);
 void test_amigadenise(void);
+void test_amigaagnus(void);
+void test_amiga(void);
 #endif
 #endif
 #if EMU_GUEST_ARCH_PPC

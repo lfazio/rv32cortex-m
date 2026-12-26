@@ -78,7 +78,8 @@ if(EMU_GUEST_ARCH_M68K)
     endif()
     if(M68K_AMIGA)
         target_sources(emu-unit PRIVATE test_mos8520.c test_amigablit.c
-                       test_amigaaudio.c test_amigadenise.c)
+                       test_amigaaudio.c test_amigadenise.c
+                       test_amigaagnus.c test_amiga.c)
     endif()
 endif()
 

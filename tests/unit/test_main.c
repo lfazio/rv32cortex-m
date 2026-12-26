@@ -106,6 +106,8 @@ int main(int argc, char **argv)
     RUN(test_amigablit);
     RUN(test_amigaaudio);
     RUN(test_amigadenise);
+    RUN(test_amigaagnus);
+    RUN(test_amiga);
 #endif
 #endif
 #if EMU_GUEST_ARCH_PPC

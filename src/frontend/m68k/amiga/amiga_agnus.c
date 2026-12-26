@@ -26,6 +26,8 @@
 
 #include <string.h>
 
+#define SLOTS 227u
+#define LAST_SLOT (SLOTS - 1u)
 #define FETCH_FIRST 0x18u
 #define FETCH_LAST 0xD8u
 
@@ -86,7 +88,7 @@ static uint64_t fetch(const amiga_t *a, uint32_t addr, uint32_t words)
     return v;
 }
 
-/* The slot is the planes'. */
+/* The slot is the planes', in a line of the window. */
 static bool plane_slot(amiga_t *a)
 {
     /* the order in which they come, plane 1 last */
@@ -105,7 +107,7 @@ static bool plane_slot(amiga_t *a)
     if (!g->fetching) {
         const uint32_t from = (uint32_t)g->ddfstrt & 0xFCu;
 
-        if (!g->window || !dma(g, AMIGA_DMA_BPL) || planes_of(a) == 0u ||
+        if (!dma(g, AMIGA_DMA_BPL) || planes_of(a) == 0u ||
             g->h != ((from < FETCH_FIRST) ? FETCH_FIRST : from) || g->h >= FETCH_LAST) {
             return false;
         }
@@ -285,7 +287,6 @@ static bool blitter_slot(amiga_t *a, bool cpu)
      * blitter will release the bus for one cycle." */
     if (cpu && (g->h & 1u) == 0u && g->starved >= 3u &&
         (g->dmacon & AMIGA_DMA_NASTY) == 0u) {
-        g->starved = 0u;
         return false;
     }
     used = amiga_blit_slot(&a->blit);
@@ -315,7 +316,7 @@ static void line_begins(amiga_t *a)
         g->window = false;
     }
     g->fetching = false;
-    g->length = 227u;
+    g->length = SLOTS;
     if (g->v == 0u) {
         amiga_raise(a, AMIGA_INT_VERTB);
         agnus_jump(a, 0u);
@@ -374,6 +375,8 @@ static void slot(amiga_t *a)
                 used = sprite_slot(a, (h - 0x15u) / 4u, (h - 0x15u) / 2u & 1u);
             }
         }
+    } else if (h == LAST_SLOT) {
+        used = true; /* the first of the four for refresh */
     } else if (!used) {
         used = copper_slot(a);
     }
@@ -431,73 +434,64 @@ uint32_t agnus_wait(amiga_t *a)
 /* What will come                                                      */
 /* ------------------------------------------------------------------ */
 
-/* The slots to a place in this frame that is not behind the beam. */
-static uint64_t slots_to(const agnus_t *g, uint32_t v, uint32_t h)
-{
-    return (uint64_t)(v - g->v) * 227u + h - g->h;
-}
-
 /*
- * The Copper's next interrupt: its list is read as far as it says itself. A
- * wait is a place no earlier than which it goes on, and an instruction four
- * slots. The answer may be early, by what the others take, and after a list
- * that jumps or waits for the blitter it is where this stopped looking.
+ * When the Copper may next do what the processor hears of, in this line: its
+ * list is read as far as the line goes, an instruction two of the even slots
+ * and a wait as many as it takes. It is never late. It is early by what the
+ * planes take, where a move is skipped, and for a wait that is for the blitter
+ * as well.
  */
 static uint64_t copper_next(const amiga_t *a)
 {
     const agnus_t *const g = &a->agnus;
-    agnus_t t = *g;
-    uint64_t when = g->at;
+    uint32_t state = g->cop;
     uint32_t pc = g->cop_pc;
+    uint32_t ir1 = g->ir1;
+    uint32_t ir2 = g->ir2;
 
-    if (g->cop == AMIGA_COP_STOPPED || !dma(g, AMIGA_DMA_COP)) {
+    if (!dma(g, AMIGA_DMA_COP)) {
         return AMIGA_NEVER;
     }
-    for (uint32_t i = 0u; i < 64u; i++) {
-        uint16_t ir1 = t.ir1;
-        uint16_t ir2 = t.ir2;
-
-        if (i != 0u || g->cop == AMIGA_COP_FIRST) {
+    for (uint32_t h = (g->h + 1u) & ~1u; h < LAST_SLOT; h += 2u) {
+        switch (state) {
+        case AMIGA_COP_FIRST:
             ir1 = amiga_get(a, pc);
-            ir2 = amiga_get(a, pc + 2u);
-            pc += 4u;
-            when += 3u;
-        } else if (g->cop == AMIGA_COP_SECOND) {
+            pc += 2u;
+            state = AMIGA_COP_SECOND;
+            break;
+        case AMIGA_COP_SECOND:
             ir2 = amiga_get(a, pc);
             pc += 2u;
+            state = AMIGA_COP_FIRST;
+            if ((ir1 & 1u) == 0u) {
+                switch (ir1 & 0x1FEu) {
+                case 0x058u: /* a blitter's start, whose end is one */
+                case 0x05Eu:
+                case 0x088u: /* another list */
+                case 0x08Au:
+                case 0x09Au: /* an interrupt is asked for, or let through */
+                case 0x09Cu:
+                    return g->at + (h - g->h) + 1u;
+                default:
+                    break;
+                }
+            } else if ((ir2 & 1u) == 0u) {
+                state = AMIGA_COP_WAIT;
+                if ((ir2 & 0x7F00u) == 0x7F00u && (g->v & 0xFFu) < ir1 >> 8) {
+                    return AMIGA_NEVER; /* not in this line */
+                }
+            }
+            break;
+        case AMIGA_COP_WAIT:
+            if (reached(g->v, h, ir1, ir2)) {
+                state = AMIGA_COP_FIRST;
+            }
+            break;
+        default:
+            return AMIGA_NEVER;
         }
-        if ((ir1 & 1u) == 0u) {
-            const uint32_t reg = ir1 & 0x1FEu;
-
-            if (reg == 0x09Cu || reg == 0x088u || reg == 0x08Au) {
-                return when;
-            }
-        } else if ((ir2 & 1u) == 0u) {
-            uint32_t v = t.v;
-
-            if ((ir2 & 0xFFFEu) != 0xFFFEu || ir1 >= 0xFFDFu) {
-                /* by some of the bits, or for the line that has no number */
-                return (ir1 == 0xFFFFu) ? AMIGA_NEVER
-                                        : (when > g->at + 227u ? when : g->at + 227u);
-            }
-            if ((v & 0xFFu) < (uint32_t)(ir1 >> 8)) {
-                v = (v & 0x100u) | (uint32_t)(ir1 >> 8);
-            }
-            if (v >= t.v && v < agnus_lines(a)) {
-                const uint64_t there =
-                    g->at + ((v > g->v || (ir1 & 0xFEu) > g->h)
-                                 ? slots_to(g, v, (v > g->v || (ir1 & 0xFEu) > g->h)
-                                                      ? (uint32_t)ir1 & 0xFEu
-                                                      : g->h)
-                                 : 0u);
-
-                when = (there > when) ? there : when;
-                t.v = v;
-            }
-        }
-        when++;
     }
-    return when;
+    return AMIGA_NEVER;
 }
 
 uint64_t agnus_next(const amiga_t *a)
@@ -506,13 +500,16 @@ uint64_t agnus_next(const amiga_t *a)
     /* the line's end is always one: what the lines count, and the drives */
     uint64_t next = g->at + g->length - g->h;
 
+    if (g->v == 0u && g->h == 0u) {
+        return g->at + 1u; /* the frame's interrupt, and the Copper's list */
+    }
     if (a->blit.busy && next > g->at + WITH_BLITTER) {
         next = g->at + WITH_BLITTER;
     }
-    if ((a->intena & 1u << AMIGA_INT_COPER) != 0u) {
+    if ((a->intena & 1u << AMIGA_INT_INTEN) != 0u) {
         const uint64_t when = copper_next(a);
 
-        next = (when < next) ? ((when > g->at) ? when : g->at + 1u) : next;
+        next = (when < next) ? when : next;
     }
     return next;
 }
@@ -524,7 +521,7 @@ void agnus_reset(amiga_t *a)
 
     memset(g, 0, sizeof(*g));
     g->at = at;
-    g->length = 227u;
+    g->length = SLOTS;
     g->lof = true;
     amiga_blit_reset(&a->blit);
 }

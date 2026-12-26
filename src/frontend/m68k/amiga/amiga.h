@@ -241,7 +241,8 @@ struct amiga {
     uint16_t potgo;
     uint32_t levels; /* the processor's lines that are up */
 
-    bool drawn; /* this frame is one to show */
+    bool drawn; /* this frame is drawn, */
+    bool shown; /* and shown when it is over */
     bool leave;
     bool reset_asked;
     uint64_t host_now;
