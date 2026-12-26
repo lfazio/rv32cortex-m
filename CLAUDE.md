@@ -260,6 +260,8 @@ Each has cost more than one session, and every one recurred.
   faults in the M55's translator, weighted to loads, stores and lr all but
   one. One build with each fault behind an environment variable asks them
   all in parallel -- and what survives may break a line nothing reaches.
+  Nor is a small draw a verdict: 14 of the DSP's 89 survivors died of 60,000
+  cases in place of 2,000, in which LSL had been drawn three times.
 - **A harness must not be compiled into what it tests**: its copy loops had
   become DLS and LE, whose meaning LTPSIZE changes.
 - **A harness narrower than the value passes against the bug.**
@@ -1373,7 +1375,9 @@ image of no bytes, a division by zero (`stx-track-image-of-no-bytes`).
   `emu_core_status` clears it once for all frontends -- and a reset
   that leaves a field keeps the last user's: `emu_ir_reset` kept
   `start_pc`, and a unit test's 0x1000 made the next test's exit a back
-  edge that retired nothing and looped for ever.
+  edge that retired nothing and looped for ever. And three machines on one
+  state: an ST's folded RAM was left to the Falcon's blitter (`aliased`),
+  which only the whole run of the unit tests shows.
 - **A halt can arrive from outside the execute switch**: test the state
   at the top of the loop.
 - **Moving a value from link time to run time moves its readers into an

@@ -127,13 +127,20 @@ static void fetch(falcon_t *f)
     }
 }
 
+/* Whether there is a word to play: a frame of nothing may have got one. */
+static bool has_word(falcon_t *f)
+{
+    fetch(f);
+    return f->sound.play.have != 0u;
+}
+
 /* The next word to play, or silence. */
 static uint16_t take(falcon_t *f)
 {
     falcon_channel_t *const c = &f->sound.play;
     uint16_t v = 0u;
 
-    if (c->have != 0u) {
+    if (has_word(f)) {
         v = c->fifo[c->first];
         c->first = (c->first + 1u) % FALCON_FIFO;
         c->have--;
@@ -330,6 +337,19 @@ static void deliver(falcon_t *f, uint32_t source, uint32_t slot, uint16_t v)
     }
 }
 
+/* A clock's sources, each with its word for the slot. */
+static void load(falcon_t *f, uint32_t lane)
+{
+    falcon_lane_t *const l = &f->sound.lane[lane];
+
+    for (uint32_t i = 0u; i < SOURCES; i++) {
+        if (goes_by(&f->sound, i, lane)) {
+            l->word[i] = word_of(f, i, l->slot);
+            l->full |= (uint8_t)(1u << i);
+        }
+    }
+}
+
 /*
  * A slot of a clock's begins: its sources load the word for it, and the one
  * they had in the last has arrived, whole, unless it goes by another clock
@@ -341,24 +361,27 @@ static void slot_begins(falcon_t *f, uint32_t lane)
     falcon_sound_t *const d = &f->sound;
     falcon_lane_t *const l = &d->lane[lane];
     const falcon_lane_t was = *l;
-    const bool on = l->slot != 0u || needed(f, lane);
 
     l->full = 0u;
-    for (uint32_t i = 0u; i < SOURCES && on; i++) {
-        if (goes_by(d, i, lane)) {
-            l->word[i] = word_of(f, i, l->slot);
-            l->full |= (uint8_t)(1u << i);
-        }
+    if (l->slot != 0u || needed(f, lane)) {
+        load(f, lane);
     }
     for (uint32_t i = 0u; i < SOURCES; i++) {
         if (((was.full >> i) & 1u) != 0u && goes_by(d, i, lane)) {
             deliver(f, i, (was.slot - 1u) & 7u, was.word[i]);
         }
     }
+    if (l->full == 0u && needed(f, lane)) { /* by what has just arrived */
+        load(f, lane);
+    }
     if (((l->full >> source_of(d, PLAYING)) & 1u) != 0u && l->slot == 0u) {
         d->record_on = d->record.going; /* from a frame's first word */
     }
-    l->slot = on ? (l->slot + 1u) & 7u : 0u;
+    if (l->full != 0u) {
+        l->slot = (l->slot + 1u) & 7u;
+    } else { /* nobody would notice: it stands still from here on */
+        l->next = ST_NEVER;
+    }
 }
 
 /* A line of port C that the DSP drives itself says whether it is ready;
@@ -377,8 +400,10 @@ static void word_asked(falcon_t *f, uint32_t lane)
 {
     uint32_t v;
 
-    if (lane == PLAY_ASKED) {
-        if (f->sound.play.have != 0u && dsp_ready(f)) {
+    if (!needed(f, lane)) {
+        f->sound.lane[lane].next = ST_NEVER;
+    } else if (lane == PLAY_ASKED) {
+        if (dsp_ready(f) && has_word(f)) {
             dsp56001_ssi_receive(&f->dsp, (uint32_t)take(f) << 8, true);
         }
     } else if ((f->dsp.ssisr & SSI_EMPTY) == 0u && dsp56001_ssi_send(&f->dsp, &v, true)) {
@@ -443,30 +468,32 @@ static void start_clocks(falcon_t *f, uint64_t now)
     }
 }
 
-/* Every word up to `when`, and the DSP with them; not the DSP beyond. */
+/* Every word up to `when`, and the DSP. */
 static void run_to(falcon_t *f, uint64_t when)
 {
     falcon_sound_t *const d = &f->sound;
-    uint32_t who;
 
-    start_clocks(f, when);
-    while ((who = soonest(d)) != LANES && d->lane[who].next <= when) {
-        falcon_lane_t *const l = &d->lane[who];
-        const uint64_t now = l->next;
+    for (;;) {
+        const uint32_t who = soonest(d);
+        const uint64_t next = (who == LANES) ? ST_NEVER : d->lane[who].next;
+        const uint64_t to = (next < when) ? next : when;
 
-        falcon_dsp_to(f, now);
+        if (f->dsp.cycles < to) {
+            dsp56001_run(&f->dsp, to);
+            start_clocks(f, f->dsp.cycles); /* its port may be in use since */
+            continue;
+        }
+        if (next > when) {
+            return;
+        }
         if (who >= PLAY_ASKED) {
             word_asked(f, who);
         } else {
             slot_begins(f, who);
         }
-        /* one that nobody needs stops, with its last word delivered */
-        if (l->slot == 0u && l->full == 0u && !needed(f, who)) {
-            l->next = ST_NEVER;
-        } else {
-            step(d, l, who);
+        if (d->lane[who].next != ST_NEVER) {
+            step(d, &d->lane[who], who);
         }
-        start_clocks(f, now);
     }
 }
 
@@ -506,7 +533,6 @@ void falcon_sound_run(falcon_t *f)
 {
     st_psg_run(f->s);
     run_to(f, falcon_now(f));
-    falcon_dsp_to(f, falcon_now(f));
 }
 
 void falcon_sound_event(falcon_t *f)
@@ -532,8 +558,8 @@ static int32_t down(uint32_t steps)
 static int32_t up(uint32_t steps)
 {
     static const uint16_t k[16] = {4096u,  4868u,  5786u,  6876u,  8173u,  9713u,
-                                   11544u, 13720u, 16306u, 19380u, 23033u, 27375u,
-                                   32535u, 38667u, 45955u, 54617u};
+                                   11544u, 13720u, 16306u, 19380u, 23034u, 27375u,
+                                   32536u, 38669u, 45958u, 54621u};
 
     return k[steps & 15u];
 }
@@ -602,7 +628,6 @@ static void channel(falcon_t *f, falcon_channel_t *c)
     const bool on = (options(&f->sound, c) & ON) != 0u;
 
     if (on && !c->going) {
-        next_frame(c);
         c->going = true;
         wires(f); /* a frame can end at once, and is heard of all the same */
         if (c == &f->sound.play) {

@@ -34,7 +34,6 @@
 
 /* What can happen by itself, behind ST_EV_BOARD. */
 enum {
-    FALCON_EV_RTC,
     FALCON_EV_SCC,
     FALCON_EV_IDE,
     FALCON_EV_SCSI,
@@ -203,7 +202,6 @@ static inline uint64_t falcon_now(const falcon_t *f)
 {
     return 4u * st_now(f->s);
 }
-void falcon_dsp_to(falcon_t *f, uint64_t when);
 void falcon_at(falcon_t *f, uint32_t event, uint64_t when);
 
 void falcon_video_init(falcon_t *f);

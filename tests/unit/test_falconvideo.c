@@ -708,6 +708,13 @@ static void test_changes(void)
     CHECK_EQ(wrong_rows(&q, 0u, 101u), 0u);
     g_st_colour[3] = 0x0123u;
     CHECK_EQ(wrong_rows(&q, 101u, 400u), 0u);
+    start = field();
+    at(after_lines(&p, start, 0x8Fu / 2u, 203u));
+    ww(ST_COLOURS, g_st_colour[0] ^ 0x0777u); /* the first of them too */
+    (void)field();
+    CHECK_EQ(wrong_rows(&q, 0u, 203u), 0u);
+    g_st_colour[0] ^= 0x0777u;
+    CHECK_EQ(wrong_rows(&q, 203u, 400u), 0u);
 
     /* the bank, 8 bits' worth of which is nothing to 256 colours */
     p = show(MONITOR_VGA, 0x01Au, 0x40000u);
@@ -1004,7 +1011,9 @@ static void test_by_hand(void)
     ww(VIDEO + 0xA8u, 100u);
     ww(VIDEO + 0xAAu, 1060u);
     ww(VIDEO + 0xC2u, 0x000Au);
+    g_shown = 0u;
     fields(4u);
+    CHECK(g_shown >= 3u);
     shown_as(&p);
     ww(VIDEO + 0xAAu, 1062u);
     fields(1u);
@@ -1091,6 +1100,9 @@ static void test_platform(void)
     fields(9u);
     CHECK_EQ(g_shown, 3u);
     shown_as(&p);
+    s->leave = false; /* and each field's end is when it is asked for keys */
+    fields(1u);
+    CHECK(s->leave);
 }
 
 /* ------------------------------------------------------------------ */

@@ -73,13 +73,6 @@ void falcon_at(falcon_t *f, uint32_t event, uint64_t when)
 /* The DSP                                                             */
 /* ------------------------------------------------------------------ */
 
-void falcon_dsp_to(falcon_t *f, uint64_t when)
-{
-    if (f->dsp.cycles < when) {
-        dsp56001_run(&f->dsp, when);
-    }
-}
-
 /* When it is looked at again, if nobody asks before. */
 static void dsp_wait(falcon_t *f)
 {
@@ -264,7 +257,8 @@ static uint64_t rtc_clock(void *ctx)
     return st_now(f->s);
 }
 
-/* On a TT this is an input of the second MFP, which a Falcon has not. */
+/* On a TT this is an input of the second MFP, which a Falcon has not. So it
+ * is nobody's affair when it happens: it is told of when it is read. */
 static void rtc_irq(void *ctx, bool on)
 {
     (void)ctx;
@@ -273,9 +267,7 @@ static void rtc_irq(void *ctx, bool on)
 
 static void rtc_moved(void *ctx)
 {
-    falcon_t *const f = ctx;
-
-    falcon_at(f, FALCON_EV_RTC, mc146818_next(&f->rtc));
+    (void)ctx;
 }
 
 static void falcon_event(st_t *s, uint64_t when)
@@ -288,10 +280,6 @@ static void falcon_event(st_t *s, uint64_t when)
         }
         falcon_at(f, i, ST_NEVER);
         switch (i) {
-        case FALCON_EV_RTC:
-            mc146818_run(&f->rtc);
-            rtc_moved(f);
-            break;
         case FALCON_EV_SCC:
             z85c30_run(&f->scc);
             scc_moved(f);

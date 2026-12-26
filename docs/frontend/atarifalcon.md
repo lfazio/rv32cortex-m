@@ -111,7 +111,7 @@ names, no numbers for the line's clocks. What was read, by its weight:
   the switches, the order of the interrupts and their vectors, the DSP's
   memory, reset, time and how late its interrupt is, the clock, the serial
   ports, IDE by bytes and words, SCSI and its DMA.
-- `test_falconvideo.c`: 81 million checks. **Every mode TOS sets** with the
+- `test_falconvideo.c`: 76 million checks. **Every mode TOS sets** with the
   registers it wrote, read back from it
   ([falcon_modes.h](../../tests/unit/falcon_modes.h)), against what the
   mode's number says it is: each pixel, the time of ten fields to the
@@ -119,10 +119,12 @@ names, no numbers for the line's clocks. What was read, by its weight:
   2,300 moments. And colours, addresses and shapes changed on the way; rows
   of every length at the RAM's end; and what comes next, asked at 8,000
   moments.
-- `test_falconsound.c`: 38 rates by what was recorded in 20 ms; 240
-  arrangements of format, pairs and length, word by word from the DMA to the
-  DMA; when a program hears of a frame's end; the DSP's way both by the clock
-  and by asking; the attenuators to the 1.5 dB.
+- `test_falconsound.c`: 38 rates by what was recorded in 20 ms, and the
+  position at 400 moments with a new rate at each; 240 arrangements of
+  format, pairs and length, word by word from the DMA to the DMA; when a
+  program hears of a frame's end; the DSP's way by the clock, by asking, and
+  by each of the two with the other; the DSP that opens its port by itself;
+  one sample alone; every step of the two attenuators to the last figure.
 - `test_dsp56001.c` and `dsp.py`: [the DSP](dsp56001.md). `test_ata.c`,
   `test_scsi.c`, `test_z85c30.c`: the chips alone.
 - **The ROMs**: `tests/guest/atarist/falcon.c`, a program that goes through
@@ -133,7 +135,15 @@ names, no numbers for the line's clocks. What was read, by its weight:
   without the hard disk's part.
 - **No Falcon was asked.**
 
-MUTANTS
+**Each line of its four files broken in turn** (`mutate-file.py`): 1,910
+mutants. 7 do not compile and 151 are left: 98 of the picture's 788, 32 of
+the sound's 640 (one of them in translated code, which that build has not), 18
+of the machine's 375 and 3 of the disks' 107; what a file's own test let
+through was given to the others'. They were read one by one. What is left is
+an array one longer than it is, a loop's turn over nothing, `>=` where the
+two are equal by either way, an address's bit that is never set, a buffer
+larger than anything put in it, a pointer that nobody needs wired twice, and
+moments that are asked about sooner than something could happen.
 
 What the tests found once they were there, in what already ran both ROMs'
 desktops and both programs: a row whose last word is not whole read past the
@@ -142,3 +152,10 @@ sound shorter than the FIFO ended and said nothing; a mono sound started
 again began with the last one's half pair; a recording started again could
 begin in the middle of a sample; and one word of a clock that had just been
 changed came first.
+
+And what the mutants showed was not asked, once it was: a frame of nothing
+that was given an end never began, as nobody filled the FIFO any more; the
+last pair of a sound was heard for an eighth of a sample too long; a DSP that
+opens its serial port while nothing else goes waited up to 10 ms for
+somebody to look; and five of the sixteen gains were wrong in the last
+figure.

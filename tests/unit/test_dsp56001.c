@@ -1482,6 +1482,20 @@ static void test_ssi_frame(void)
                 }
             }
         }
+        /* in the normal mode it is a pause that is so many words long */
+        serial(0x3000u);
+        to_peripheral(CRA, 0x6000u | (k_words[i] - 1u) << 8);
+        for (uint32_t slot = 0u; slot < 80u; slot++) {
+            const bool ours = slot % 40u == 0u;
+
+            to_peripheral(SSIDATA, slot + 1u);
+            CHECK_EQ(sent(ours), ours ? slot + 1u : NOTHING);
+            dsp56001_ssi_receive(&g_d, slot + 1u, ours);
+            CHECK_EQ((g_d.ssisr & RDF) != 0u, ours);
+            if (ours) {
+                CHECK_EQ(from_peripheral(SSIDATA), slot + 1u);
+            }
+        }
     }
 }
 
@@ -2215,6 +2229,7 @@ static void test_waiting_loops(void)
             CHECK_EQ64(g_d.cycles, slow.cycles);
             CHECK_EQ64(g_d.retired, slow.retired);
             CHECK_EQ(g_d.pc, slow.pc);
+            slow.until = g_d.until; /* asked for by smaller steps */
             CHECK_EQ(memcmp(&g_d, &slow, sizeof(slow)), 0);
             if (odd == 0u && k_loop[i].skipped) { /* 16 seconds of its time */
                 const clock_t was = clock();
@@ -2235,6 +2250,18 @@ static void test_waiting_loops(void)
     dsp56001_run(&g_d, 1020u);
     CHECK_EQ(g_d.r[1], 1u);
     CHECK_EQ(g_d.pc, BASE + 3u);
+
+    fresh(); /* and where port C is given over, for the machine to look */
+    PROGRAM(BASE, UP(1u), 0x08F4A1u, 0x0001F8u, UP(2u), JMP(BASE + 4u));
+    g_d.pc = BASE;
+    dsp56001_run(&g_d, 1000u);
+    CHECK_EQ(g_d.pc, BASE + 3u);
+    CHECK_EQ(g_d.pcc, 0x1F8u);
+    CHECK_EQ(g_d.r[1], 1u);
+    CHECK(g_d.cycles < 40u);
+    dsp56001_run(&g_d, 1000u);
+    CHECK_EQ(g_d.r[2], 1u);
+    CHECK(g_d.cycles >= 1000u && g_d.cycles < 1010u);
 }
 
 /* The machine's own look at it moves nothing. */

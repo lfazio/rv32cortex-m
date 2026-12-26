@@ -105,6 +105,7 @@ typedef struct {
     void *ctx;
 
     uint64_t cycles; /* periods of the oscillator since it was made */
+    uint64_t until; /* what they go to, this time */
     uint64_t retired;
     dsp56001_state_t state;
 
@@ -185,7 +186,9 @@ typedef struct {
 void dsp56001_init(dsp56001_t *d);
 /* The reset line: held, and let go. */
 void dsp56001_reset(dsp56001_t *d, bool held);
-/* Until its clock is at `until` or past it by an instruction. */
+/* Until its clock is at `until` or past it by an instruction; or before, just
+ * after a program wrote port C's control register: the serial port's clocks
+ * are the machine's, which may have to start them. */
 void dsp56001_run(dsp56001_t *d, uint64_t until);
 
 uint8_t dsp56001_host_read(dsp56001_t *d, uint32_t reg);

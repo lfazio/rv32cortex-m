@@ -792,13 +792,6 @@ static void write_word(falcon_t *t, uint32_t off, uint32_t v, uint32_t which)
     shape_of(t, &d->next);
 }
 
-static void up_to_now(falcon_t *t)
-{
-    while (t->s->at[ST_EV_VIDEO] <= st_now(t->s)) {
-        falcon_video_run(t->s, st_now(t->s));
-    }
-}
-
 /* FF9800: a long word a colour. */
 static bool is_palette(uint32_t off)
 {
@@ -815,7 +808,6 @@ void falcon_video_read(falcon_t *t, uint32_t off, uint32_t size, uint32_t *out)
 
         v = ((off & 2u) != 0u) ? c & 0xFFFFu : c >> 16;
     } else {
-        up_to_now(t);
         v = read_word(t, off & 0xFEu);
     }
     *out = (size == 2u) ? v : ((off & 1u) != 0u) ? v & 0xFFu : v >> 8;
@@ -827,7 +819,6 @@ void falcon_video_write(falcon_t *t, uint32_t off, uint32_t size, uint32_t v)
     const uint32_t which = (size == 2u) ? 0xFFFFu : ((off & 1u) != 0u) ? 0xFFu : 0xFF00u;
     const uint32_t word = (which == 0xFF00u) ? (v & 0xFFu) << 8 : v & which;
 
-    up_to_now(t);
     if (is_palette(off)) {
         const uint32_t i = (off - 0x1800u) >> 2;
         const uint32_t shift = ((off & 2u) != 0u) ? 0u : 16u;

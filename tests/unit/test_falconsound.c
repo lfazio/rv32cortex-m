@@ -181,11 +181,37 @@ static void test_registers(void)
         CHECK_EQ(address(0x08u), 0x123456u + i * 0x111110u);
     }
     CHECK(f->at[FALCON_EV_SOUND] == ST_NEVER);
+
+    /* a reset stops what plays, and its wires say so */
+    for (uint32_t i = 0u; i < 2u; i++) {
+        fresh((i == 0u) ? NULL : "monitor=mono");
+        ww(FROM, DMA_CLOCKED | AT(THE_DMA, CLOCK_32M));
+        ww(PRESCALE, 1u);
+        set_frame(0u, PLAYED, 4000u);
+        ww(CONTROL, PLAY | AGAIN | FRAME_ENDS_7);
+        CHECK(f->at[FALCON_EV_SOUND] != ST_NEVER);
+        CHECK_EQ(rb(MFP) >> 7, i);
+        ww(CONTROL, PLAY | AGAIN | FRAME_ENDS_7 | FRAME_ENDS_A);
+        c->reset_out(c->reset_ctx);
+        CHECK(f->at[FALCON_EV_SOUND] == ST_NEVER);
+        CHECK_EQ(rb(MFP) >> 7, 1u - i);
+        wb(0xFFFA1Fu, 100u); /* nor does timer A see an end that was */
+        wb(0xFFFA19u, 8u);
+        ww(CONTROL, 0x0500u);
+        CHECK_EQ(rb(0xFFFA1Fu), 100u);
+        later(ST_MS(1u));
+        CHECK_EQ(rw(CONTROL), 0x0500u);
+    }
 }
 
 static double size_of(double v)
 {
     return (v < 0.0) ? -v : v;
+}
+
+static bool near_to(uint32_t v, uint32_t want)
+{
+    return v + 2u >= want && v <= want + 2u;
 }
 
 /* ------------------------------------------------------------------ */
@@ -243,6 +269,36 @@ static void test_rates(void)
         later(ST_MS(20u));
         CHECK_EQ(recorded_at(), RECORDED);
         CHECK(f->at[FALCON_EV_SOUND] == ST_NEVER);
+    }
+}
+
+/* Where it is, read and nothing written before, while its clock is changed
+ * again and again: what has gone is by the clock there was. */
+static void test_position(void)
+{
+    double pairs = 0.0;
+    double hz = 4.0 * ST_HZ / 512.0;
+
+    fresh(NULL);
+    loop_back(CLOCK_32M, 1u, STEREO_16);
+    set_frame(0u, PLAYED, 0x80000u);
+    ww(CONTROL, PLAY | AGAIN);
+    for (uint32_t i = 0u; i < 400u; i++) {
+        const uint32_t time = 1u + draw(3000u);
+        uint32_t by;
+
+        c->cycles += 2u * time; /* and no event is looked at */
+        pairs += hz * time / ST_HZ;
+        CHECK(size_of((address(0x08u) - PLAYED) / 4.0 - pairs - 8.0) <= 1.5);
+        set_address(0x08u, RECORDED); /* it is not moved */
+        CHECK(size_of((address(0x08u) - PLAYED) / 4.0 - pairs - 8.0) <= 1.5);
+        /* a clock's next word is when it was to be: half of one, at most */
+        by = 1u + draw(15u);
+        ww(PRESCALE, by);
+        pairs = (address(0x08u) - PLAYED) / 4.0 - 8.0;
+        hz = 4.0 * ST_HZ / 256.0 / (by + 1u);
+        events();
+        CHECK_EQ(address(0x02u), PLAYED);
     }
 }
 
@@ -323,10 +379,11 @@ static void test_words(void)
     set_frame(0u, PLAYED, 200u);
     set_frame(THE_RECORDING_ONES, RECORDED, 400u);
     memset(&g_ram[RECORDED], 0xEEu, 404u);
-    ww(CONTROL, PLAY | RECORD);
-    CHECK_EQ(rw(CONTROL), PLAY | RECORD);
+    ww(CONTROL, PLAY | RECORD | THE_RECORDING_ONES);
+    CHECK_EQ(rw(CONTROL), PLAY | RECORD | THE_RECORDING_ONES);
     later(ST_MS(5u));
-    CHECK_EQ(rw(CONTROL), 0u);
+    CHECK_EQ(rw(CONTROL), THE_RECORDING_ONES);
+    CHECK_EQ(address(0x08u), RECORDED);
     CHECK(memcmp(&g_ram[RECORDED], &g_ram[PLAYED], 200u) == 0);
     for (uint32_t i = 200u; i < 400u; i++) {
         wrong |= g_ram[RECORDED + i];
@@ -377,16 +434,74 @@ static void test_words(void)
     later(ST_MS(5u));
     CHECK_EQ(rw(CONTROL), PLAY | AGAIN);
     CHECK_EQ(played_at(), PLAYED + 0x1000u);
-    set_address(0x0Eu, PLAYED + 0x1010u);
-    later(ST_MS(1u));
-    CHECK_EQ(address(0x02u), PLAYED + 0x1000u);
+    {
+        const uint32_t frames = s->sound.frames;
+
+        set_address(0x0Eu, PLAYED + 0x1010u);
+        later(ST_MS(1u));
+        CHECK_EQ(address(0x02u), PLAYED + 0x1000u);
+        CHECK(s->sound.frames - frames >= 14u); /* four pairs each, of 62 */
+    }
     set_frame(THE_RECORDING_ONES, RECORDED, 0u);
     ww(CONTROL, PLAY | AGAIN | RECORD);
     later(ST_MS(5u));
     CHECK_EQ(rw(CONTROL), PLAY | AGAIN | RECORD);
     CHECK_EQ(recorded_at(), RECORDED);
+    set_address(0x0Eu, RECORDED + 0x10u);
+    later(ST_MS(1u));
+    CHECK_EQ(rw(CONTROL), PLAY | AGAIN | THE_RECORDING_ONES);
+    for (uint32_t i = 0u; i < 16u; i += 2u) {
+        CHECK(half(RECORDED + i) == half(PLAYED + 0x1000u + (i + 0u) % 16u) ||
+              half(RECORDED + i) == half(PLAYED + 0x1000u + (i + 4u) % 16u) ||
+              half(RECORDED + i) == half(PLAYED + 0x1000u + (i + 8u) % 16u) ||
+              half(RECORDED + i) == half(PLAYED + 0x1000u + (i + 12u) % 16u));
+    }
+    ww(CONTROL, 0u);
+
+    /* played to nobody it goes all the same, to its last word, and what is
+     * recorded later has none of it */
+    for (uint32_t i = 0u; i < 8u; i++) {
+        loop_back(CLOCK_32M, 1u, (i % 2u == 0u) ? STEREO_16 : MONO_8);
+        ww(TO, DMA_CLOCKED | AT(THE_DMA, THE_DMA) | AT(CONVERTER, OUTSIDE));
+        set_frame(0u, PLAYED, 2u + 2u * draw(40u));
+        set_frame(THE_RECORDING_ONES, RECORDED, 160u);
+        memset(&g_ram[RECORDED], 0xEEu, 160u);
+        ww(CONTROL, PLAY);
+        later(ST_MS(5u));
+        CHECK_EQ(rw(CONTROL), 0u);
+        CHECK_EQ(f->sound.play.have, 0u);
+        CHECK(f->at[FALCON_EV_SOUND] == ST_NEVER);
+        ww(CONTROL, RECORD);
+        later(ST_MS(5u));
+        wrong = 0u;
+        for (uint32_t j = 0u; j < 160u; j++) {
+            wrong |= g_ram[RECORDED + j];
+        }
+        CHECK_EQ(wrong, 0u);
+    }
+    /* stopped in the middle of a word of two samples: it is forgotten, also
+     * by who goes on recording */
+    for (uint32_t i = 0u; i < 32u; i++) {
+        loop_back(CLOCK_32M, 1u, MONO_8);
+        set_frame(0u, PLAYED, 400u);
+        set_frame(THE_RECORDING_ONES, RECORDED, 400u);
+        ww(CONTROL, PLAY | RECORD | RECORD_AGAIN);
+        later(400u + draw(512u));
+        ww(CONTROL, RECORD | RECORD_AGAIN);
+        CHECK(!f->sound.second);
+        ww(CONTROL, (i % 2u == 0u) ? 0u : RECORD | RECORD_AGAIN);
+        later(ST_MS(1u));
+        ww(CONTROL, 0u);
+        set_frame(THE_RECORDING_ONES, RECORDED, 80u);
+        ww(CONTROL, PLAY | RECORD);
+        later(ST_MS(5u));
+        for (uint32_t j = 0u; j < 20u; j++) {
+            CHECK_EQ(half(RECORDED + 4u * j), (uint32_t)g_ram[PLAYED + j] << 8);
+        }
+    }
 
     /* stopped, it forgets what it had, and begins again at the start */
+    loop_back(CLOCK_32M, 1u, STEREO_16);
     ww(CONTROL, 0u);
     set_frame(0u, PLAYED, 1600u);
     ww(CONTROL, PLAY);
@@ -428,6 +543,22 @@ static uint64_t fetched_by(uint32_t words, uint32_t period)
     return (uint64_t)((before + 1u) / 2u - (before != 0u ? 1u : 0u)) * period / 4u;
 }
 
+/* A choice: it looks again when the frame's last word could be there, a
+ * megabyte a second, and within 64 microseconds. */
+static void looked_at(void)
+{
+    const falcon_channel_t *const p = &f->sound.play;
+
+    ww(SOUND + 0x3Eu, 0u); /* nothing, and it looks */
+    if (p->going) {
+        const uint32_t left = (p->until - p->at) / 2u;
+        const uint32_t most = (left < 128u) ? 16u * left : 2048u;
+
+        CHECK(f->at[FALCON_EV_SOUND] >= st_now(s));
+        CHECK(f->at[FALCON_EV_SOUND] <= st_now(s) + most);
+    }
+}
+
 static void test_ends(void)
 {
     uint32_t late = 0u;
@@ -455,6 +586,7 @@ static void test_ends(void)
         ww(CONTROL, control | FRAME_ENDS_A | FRAME_ENDS_7);
         due = start + fetched_by(words, period);
         while ((rb(0xFFFA0Bu) & 0x20u) == 0u && st_now(s) < due + ST_MS(1u)) {
+            looked_at();
             if (words > 24u && st_now(s) + 200u < due) {
                 CHECK_EQ(input_7(), mono); /* turned over while it plays */
             }
@@ -629,6 +761,186 @@ static void test_through_dsp(void)
         /* a choice: 64 periods of 32 MHz a word, if the DSP is as fast */
         CHECK(took >= words * 16u && took < words * 16u + 128u);
     }
+
+    /* one of the two ways alone is asked for, and the other has its clock */
+    for (uint32_t i = 0u; i < 2u; i++) {
+        uint64_t took = 0u;
+
+        fresh(NULL);
+        random_words();
+        doubles();
+        ww(FROM, (i == 0u ? 0u : DMA_CLOCKED) | AT(THE_DMA, CLOCK_32M) |
+                     AT(DSP, CLOCK_32M) | DSP_CONNECTED);
+        ww(TO, (i == 0u ? DMA_CLOCKED : 0u) | AT(THE_DMA, DSP) | AT(DSP, THE_DMA) |
+                   DSP_CONNECTED | AT(CONVERTER, OUTSIDE));
+        ww(PRESCALE, 1u);
+        ww(MODE, STEREO_16);
+        later(ST_MS(1u));
+        set_frame(0u, PLAYED, 2u * words);
+        set_frame(THE_RECORDING_ONES, RECORDED, 2u * words);
+        ww(CONTROL, PLAY | AGAIN | RECORD);
+        while ((rw(CONTROL) & RECORD) != 0u && took < ST_MS(20u)) {
+            later(64u);
+            took += 64u;
+        }
+        CHECK(took + 128u >= words / 2u * 128u && took <= words / 2u * 128u + 512u);
+        { /* what was in the DSP before, or not the first of all; and then
+           * every one */
+            uint32_t n = 0u;
+            uint32_t late = 0u;
+
+            while (late < 6u && n != words - 6u) {
+                late++;
+                for (n = 0u; n < words - 6u; n++) {
+                    if (half(RECORDED + 2u * (n + 6u)) !=
+                        (2u * half(PLAYED + 2u * (n + 6u + 2u - late)) & 0xFFFFu)) {
+                        break;
+                    }
+                }
+            }
+            CHECK_EQ(n, words - 6u);
+        }
+        ww(CONTROL, 0u);
+        later(ST_MS(1u));
+    }
+}
+
+/* Whether the DMA gives the DSP a word when that asks: its port's lines and
+ * its receiver, one by one. */
+static void test_asked(void)
+{
+    static const struct {
+        uint16_t pcc, pcddr, pcd, crb;
+        uint8_t ssisr;
+        bool goes;
+    } k[] = {
+        {0x080u, 0x000u, 0x000u, 0x2000u, 0x40u, true},
+        {0x1F8u, 0x000u, 0x000u, 0x2000u, 0x40u, true},
+        {0x178u, 0x000u, 0x000u, 0x2000u, 0x40u, false}, /* not its line */
+        {0x080u, 0x000u, 0x000u, 0x0000u, 0x40u, false}, /* it does not listen */
+        {0x080u, 0x000u, 0x000u, 0xD000u, 0x40u, false},
+        {0x080u, 0x000u, 0x000u, 0x2000u, 0xC0u, false}, /* it has one yet */
+        {0x080u, 0x010u, 0x000u, 0x2000u, 0x40u, false}, /* by hand: not now */
+        {0x080u, 0x010u, 0x010u, 0x2000u, 0x40u, true},
+        {0x080u, 0x010u, 0x1EFu, 0x2000u, 0x40u, false},
+        {0x080u, 0x1EFu, 0x000u, 0x2000u, 0x40u, true},
+        {0x090u, 0x010u, 0x000u, 0x2000u, 0x40u, true}, /* the port's again */
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        static const uint32_t k_wait[1] = {0x0C0040u}; /* jmp $40 */
+
+        fresh(NULL);
+        random_words();
+        dsp_program(k_wait, 1u);
+        f->dsp.pcc = k[i].pcc;
+        f->dsp.pcddr = k[i].pcddr;
+        f->dsp.pcd = k[i].pcd;
+        f->dsp.cra = 0x4000u; /* 16 bits */
+        f->dsp.crb = k[i].crb;
+        f->dsp.ssisr = k[i].ssisr;
+        ww(FROM, AT(THE_DMA, CLOCK_32M) | DSP_CONNECTED);
+        ww(TO, DMA_CLOCKED | AT(DSP, THE_DMA) | DSP_CONNECTED | AT(THE_DMA, OUTSIDE) |
+                   AT(CONVERTER, OUTSIDE));
+        ww(MODE, STEREO_16);
+        set_frame(0u, PLAYED, 40u);
+        ww(CONTROL, PLAY);
+        later(ST_MS(1u));
+        CHECK_EQ(f->dsp.ssisr & 0x80u, k[i].goes ? 0x80u : k[i].ssisr & 0x80u);
+        CHECK_EQ(address(0x08u), PLAYED + (k[i].goes ? 34u : 32u)); /* one went */
+        CHECK_EQ(rw(CONTROL), PLAY);
+        if (k[i].goes) { /* and the others, once each is read */
+            for (uint32_t w = 0u; w < 20u; w++) {
+                CHECK_EQ(f->dsp.ssisr & 0x80u, 0x80u);
+                CHECK_EQ(f->dsp.ssi_rx >> 8, half(PLAYED + 2u * w));
+                f->dsp.ssisr &= 0x7Fu;
+                CHECK_EQ(rw(CONTROL), (w < 3u) ? PLAY : 0u);
+                later(ST_US(20u));
+            }
+            CHECK_EQ(f->dsp.ssisr & 0x80u, 0u);
+            f->dsp.pcc = 0u;
+            later(ST_MS(1u));
+            CHECK(f->at[FALCON_EV_SOUND] == ST_NEVER);
+        }
+        /* its other wire let go of, nothing of its is recorded, by the
+         * clock, and it may ask as it will */
+        ww(CONTROL, 0u);
+        f->dsp.pcc = 0x1F8u;
+        f->dsp.crb = 0x1000u;
+        f->dsp.ssi_tx = 0x123456u;
+        f->dsp.ssisr = 0u;
+        ww(FROM, AT(THE_DMA, CLOCK_32M) | AT(DSP, CLOCK_32M));
+        ww(TO, AT(DSP, THE_DMA) | DSP_CONNECTED | AT(THE_DMA, DSP) |
+                   AT(CONVERTER, OUTSIDE));
+        ww(PRESCALE, 1u);
+        set_frame(THE_RECORDING_ONES, RECORDED, 40u);
+        memset(&g_ram[RECORDED], 0xEEu, 40u);
+        ww(CONTROL, RECORD);
+        later(ST_US(10u));
+        CHECK_EQ(rw(CONTROL), RECORD); /* two words in 16 microseconds */
+        later(ST_MS(1u));
+        CHECK_EQ(rw(CONTROL), 0u);
+        for (uint32_t w = 0u; w < 20u; w++) {
+            CHECK_EQ(half(RECORDED + 2u * w), 0u);
+        }
+        f->dsp.pcc = k[i].pcc;
+        f->dsp.crb = k[i].crb;
+        f->dsp.ssisr = k[i].goes ? 0u : k[i].ssisr;
+        /* its wire let go of, they are played by the clock, to nobody */
+        ww(TO, rw(TO) & ~DSP_CONNECTED);
+        ww(CONTROL, 0u);
+        ww(CONTROL, PLAY);
+        later(ST_MS(2u));
+        CHECK_EQ(rw(CONTROL), 0u);
+        CHECK_EQ(f->dsp.ssisr & 0x80u, k[i].goes ? 0u : k[i].ssisr & 0x80u);
+    }
+}
+
+/* The DSP sends as fast as its clock goes, whoever listens, from when it has
+ * told its port to: how many words go in a time. */
+static void test_dsp_alone(void)
+{
+    static const uint32_t k[] = {
+        0x08F4ACu, 0x004100u, /* 40: movep #$4100,x:cra */
+        0x08F4ADu, 0x001800u, /* 42: movep #$1800,x:crb: it sends */
+        0x0AA984u, 0x000044u, /* 44: jclr #4,x:hsr,*: the host's flag 1 */
+        0x08F4A1u, 0x0001F8u, /* 46: movep #$1F8,x:pcc */
+        0x0AAE86u, 0x000048u, /* 48: jclr #6,x:ssisr,* */
+        0x08CC2Fu, /* 4A: movep a1,x:tx */
+        0x205800u, /* 4B: move (r0)+ */
+        0x0C0048u, /* 4C: jmp $48 */
+    };
+
+    for (uint32_t i = 0u; i < 24u; i++) {
+        const bool other = i % 2u != 0u; /* a clock that goes already */
+        const uint32_t by = 1u + i / 2u % 4u;
+        const uint32_t clock = (i / 8u % 2u != 0u) ? CLOCK_32M : CLOCK_25M;
+        const double hz = ((clock == CLOCK_25M) ? 25175000.0 : 4.0 * ST_HZ) / 32.0 /
+                          (by + 1u);
+        const uint32_t time = ST_US(500u) + draw(20000u);
+        double want;
+
+        fresh(NULL);
+        dsp_program(k, sizeof(k) / sizeof(k[0]));
+        /* the DSP by one of the clocks, and the DMA by the other */
+        ww(FROM, DMA_CLOCKED | AT(DSP, clock) | AT(THE_DMA, clock ^ CLOCK_32M) |
+                     AT(CONVERTER, clock ^ CLOCK_32M) | DSP_CONNECTED);
+        ww(TO, DMA_CLOCKED | AT(THE_DMA, OUTSIDE) | AT(CONVERTER, OUTSIDE));
+        ww(PRESCALE, by);
+        ww(MODE, STEREO_16);
+        set_frame(0u, PLAYED, 4000u);
+        ww(CONTROL, other ? PLAY | AGAIN : 0u);
+        later(ST_MS(1u) + draw(3000u));
+        CHECK_EQ(f->dsp.r[0], 0u);
+        CHECK_EQ(f->dsp.ssisr & 0x50u, 0x40u);
+        wb(DSP_PORT, 0x10u); /* its flag 1 */
+        later(time);
+        (void)rb(DSP_PORT);
+        /* two words of each frame's eight, and the first at once */
+        want = hz * time / ST_HZ / 4.0;
+        CHECK(size_of(f->dsp.r[0] - want) <= 3.0);
+        CHECK_EQ(f->dsp.ssisr & 0x10u, 0u); /* none twice */
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -645,6 +957,110 @@ static void audio(void *ctx, const int16_t *pairs, uint32_t n)
         g_heard[2u * g_nheard] = pairs[2u * i];
         g_heard[2u * g_nheard + 1u] = pairs[2u * i + 1u];
         g_nheard++;
+    }
+}
+
+/* The levels of a frame, and what comes after it. */
+static void test_levels(void)
+{
+    fresh(NULL);
+    /* one frame of one pair, of one of the sides or of both: it is heard for
+     * its time, and then nothing is, and nothing goes on */
+    for (uint32_t i = 0u; i < 32u; i++) {
+        const uint32_t clock = (i % 2u == 0u) ? CLOCK_25M : CLOCK_32M;
+        const uint32_t which = i / 2u % 4u; /* of the frame's pairs */
+        const uint32_t left = (i / 8u != 1u) ? 0x1234u + i : 0u;
+        const uint32_t right = (i / 8u != 0u) ? 0x9876u - i : 0u;
+        uint32_t heard_for = 0u;
+
+        /* everything else by the other clock */
+        ww(FROM, DMA_CLOCKED | AT(THE_DMA, clock) | AT(DSP, clock ^ CLOCK_32M) |
+                     AT(CONVERTER, clock ^ CLOCK_32M));
+        ww(TO, DMA_CLOCKED | AT(CONVERTER, THE_DMA) | AT(THE_DMA, OUTSIDE));
+        ww(PRESCALE, 1u);
+        ww(MODE, STEREO_16 | which << 8 | which << 12);
+        set_frame(0u, PLAYED, 4u * (which + 1u));
+        memset(&g_ram[PLAYED], 0x55u, 16u);
+        g_ram[PLAYED + 4u * which] = (uint8_t)(left >> 8);
+        g_ram[PLAYED + 4u * which + 1u] = (uint8_t)left;
+        g_ram[PLAYED + 4u * which + 2u] = (uint8_t)(right >> 8);
+        g_ram[PLAYED + 4u * which + 3u] = (uint8_t)right;
+        later(draw(1000u));
+        CHECK_EQ(f->sound.out[0] | f->sound.out[1], 0);
+        ww(CONTROL, PLAY);
+        CHECK_EQ(rw(CONTROL), 0u); /* it has it all */
+        for (uint32_t t = 0u; t < 800u; t++) {
+            const int32_t now[2] = {f->sound.out[0], f->sound.out[1]};
+
+            if ((now[0] | now[1]) != 0) { /* the two sides at once */
+                CHECK_EQ(now[0], (int16_t)left);
+                CHECK_EQ(now[1], (int16_t)right);
+                heard_for++;
+            }
+            c->cycles += 2u;
+            (void)rw(CONTROL);
+        }
+        /* 512 periods of the crystal, of 163 or 128 of the bus */
+        CHECK(near_to(heard_for, (clock == CLOCK_25M) ? 163u : 128u));
+        CHECK_EQ(f->sound.out[0] | f->sound.out[1], 0);
+        later(ST_MS(1u));
+        CHECK(f->at[FALCON_EV_SOUND] == ST_NEVER);
+    }
+
+    /* the last pair of what was played to nobody is not what is heard first */
+    loop_back(CLOCK_32M, 1u, STEREO_16 | 0x3300u);
+    ww(TO, DMA_CLOCKED | AT(CONVERTER, OUTSIDE) | AT(THE_DMA, OUTSIDE));
+    memset(&g_ram[PLAYED], 0x40u, 160u);
+    memset(&g_ram[PLAYED + 160u], 0x00u, 1600u);
+    set_frame(0u, PLAYED, 160u);
+    ww(CONTROL, PLAY);
+    later(ST_MS(5u));
+    ww(TO, DMA_CLOCKED | AT(CONVERTER, THE_DMA) | AT(THE_DMA, OUTSIDE));
+    set_frame(0u, PLAYED + 160u, 1600u);
+    ww(CONTROL, PLAY);
+    for (uint32_t t = 0u; t < 1000u; t++) {
+        CHECK_EQ(f->sound.out[0] | f->sound.out[1], 0);
+        c->cycles += 2u;
+        (void)rw(CONTROL);
+    }
+    ww(CONTROL, 0u);
+}
+
+/* What is recorded begins with a frame of its source's, whatever another
+ * clock is at. */
+static void test_first_word(void)
+{
+    static const uint32_t k_wait[1] = {0x0C0040u}; /* jmp $40 */
+
+    fresh(NULL);
+    dsp_program(k_wait, 1u);
+    f->dsp.pcc = 0x1F8u; /* its port goes, by the other clock */
+    for (uint32_t i = 0u; i < 0x2000u; i++) {
+        g_ram[PLAYED + 2u * i] = (uint8_t)(i % 8u);
+        g_ram[PLAYED + 2u * i + 1u] = (uint8_t)(i / 8u);
+    }
+    for (uint32_t i = 0u; i < 200u; i++) {
+        const uint32_t clock = (i % 2u == 0u) ? CLOCK_25M : CLOCK_32M;
+        uint32_t wrong = 0u;
+
+        ww(CONTROL, 0u);
+        ww(FROM, DMA_CLOCKED | AT(THE_DMA, clock) | AT(DSP, clock ^ CLOCK_32M) |
+                     AT(CONVERTER, clock ^ CLOCK_32M) | DSP_CONNECTED);
+        ww(TO, DMA_CLOCKED | AT(CONVERTER, OUTSIDE) | AT(THE_DMA, THE_DMA));
+        ww(PRESCALE, 1u + i % 5u);
+        ww(MODE, STEREO_16 | 0x300u);
+        ww(ADDER, 0x303u);
+        set_frame(0u, PLAYED, 0x4000u);
+        set_frame(THE_RECORDING_ONES, RECORDED, 64u);
+        ww(CONTROL, PLAY | AGAIN);
+        later(draw(1500u));
+        ww(CONTROL, PLAY | AGAIN | RECORD);
+        later(ST_MS(2u));
+        CHECK_EQ(rw(CONTROL), PLAY | AGAIN);
+        for (uint32_t w = 0u; w < 32u; w++) {
+            wrong += g_ram[RECORDED + 2u * w] != w % 8u;
+        }
+        CHECK_EQ(wrong, 0u);
     }
 }
 
@@ -734,6 +1150,7 @@ static void test_heard(void)
         /* 1000 pairs, half of them loud, of 49170 a second: 976 samples */
         uint32_t loud = 0u;
         uint32_t between = 0u;
+        uint32_t last = 0u;
 
         for (uint32_t i = 976u; i < 9u * 976u; i++) {
             const int32_t v = g_heard[2u * i];
@@ -742,7 +1159,16 @@ static void test_heard(void)
             CHECK(g_heard[2u * i + 1u] >= -1 && g_heard[2u * i + 1u] <= 1);
             loud += v >= 12286;
             between += v > 1 && v < 12286;
+            /* from one to the next, half of that time: none is early, and
+             * none late */
+            if (v < 12286 && g_heard[2u * i + 2u] >= 12286) {
+                CHECK(last == 0u || size_of(i - last - 976.2) <= 1.5);
+                last = i;
+            } else if (last != 0u && v >= 12286 && g_heard[2u * i + 2u] < 12286) {
+                CHECK(size_of(i - last - 488.1) <= 1.5);
+            }
         }
+        CHECK(last != 0u);
         CHECK(loud > 8u * 486u && loud < 8u * 490u);
         CHECK(between >= 8u && between <= 17u);
     }
@@ -795,6 +1221,38 @@ static void test_heard(void)
         }
     }
 
+    /* each of the two's steps, to the last figure: of 4096, rounded; and
+     * what there is no room for is the loudest there is */
+    ww(ADDER, 1u);
+    for (uint32_t i = 0u; i < 256u; i++) {
+        const uint32_t gain = i & 15u;
+        const uint32_t less = i >> 4;
+        const int64_t up = (int64_t)(4096.0 * decibels((int32_t)gain) + 0.5);
+        const int64_t middle = (int64_t)(4096.0 * decibels(8) + 0.5);
+        const int64_t down = (int64_t)(4096.0 * decibels(-(int32_t)less) + 0.5);
+
+        for (int32_t ym = -32768; ym < 32768; ym += (int32_t)(1u + draw(1500u))) {
+            int64_t want = ym * up / middle * down / 4096;
+
+            want = (want > 32767) ? 32767 : (want < -32768) ? -32768 : want;
+            ww(INPUT, 0x300u | gain << 4 | (15u - gain));
+            ww(VOLUME, less << 8);
+            falcon_digital.mix(s, ym, out);
+            CHECK_EQ(out[0], (int32_t)want);
+            ww(INPUT, 0x300u | (15u - gain) << 4 | gain);
+            ww(VOLUME, less << 4);
+            falcon_digital.mix(s, ym, out);
+            CHECK_EQ(out[1], (int32_t)want);
+        }
+    }
+    ww(INPUT, 0x088u); /* to neither side */
+    falcon_digital.mix(s, 20000, out);
+    CHECK_EQ(out[0] | out[1], 0);
+    ww(INPUT, 0x388u);
+    ww(ADDER, 0u); /* nor added */
+    falcon_digital.mix(s, 20000, out);
+    CHECK_EQ(out[0] | out[1], 0);
+
     /* and recorded, when it is that the DMA listens to */
     fresh(NULL);
     loop_back(CLOCK_32M, 1u, STEREO_16);
@@ -820,8 +1278,13 @@ void test_falconsound(void)
 {
     test_registers();
     test_rates();
+    test_position();
     test_words();
+    test_first_word();
     test_ends();
     test_through_dsp();
+    test_asked();
+    test_dsp_alone();
+    test_levels();
     test_heard();
 }

@@ -7199,7 +7199,38 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   beside others, so a busy machine could have reported every mutant dead.
   It has five times what the unbroken file takes there and then, and what
   runs out of it is counted apart ("late").
+- **A survivor of a random test may be a thin sample.** The DSP's mutants ran
+  against 2,000 cases of its second model, and 89 lived; LSL had been drawn
+  three times. With 60,000 cases 14 of the 89 died, without a line of test
+  written. Before calling a survivor a hole or a line that does nothing, ask
+  how often what it breaks was drawn.
+- **A write that brings everything up to date hides what a read alone would
+  show.** Every question about the sound's position came after a write, and
+  each write runs the matrix up to now, so a position that a read did not
+  bring up to date was never seen. The test that found it reads, and nothing
+  else, for 20 ms.
+- **What starts by itself is late by as long as nobody looks.** A DSP that
+  opens its serial port was noticed when something else happened: at once with
+  a sound playing, after up to 10 ms without. The tests all had a sound
+  playing. The DSP's run comes back at that write now, and the test measures
+  the first word's moment with everything else still.
+- **The last of a thing and the first are two cases each.** A frame of nothing
+  that is given an end while it is asked for, one pair alone, a slot that is
+  loaded because of what the last one delivered: the sound played right for
+  as long as there was more of it than fits the FIFO.
+- **A figure put together from pieces of logs is a figure nobody measured.**
+  The Falcon's mutants were added up from runs over parts of files, some of
+  them before the last change. The page says what one run over each file as it
+  is printed.
 - **A script is a module to its neighbours.** A scratch file named `dis.py`
   was imported by Python's own `inspect` from the script beside it, and ran:
   it edits sources. Its assertion stopped it. Scripts that change things do
   not have a standard module's name, and do so under `__main__`.
+- **What passes alone and fails in company has an inheritance.** The ST, the
+  TT and the Falcon are one `st_t`, and `aliased`, which says that an ST's
+  memory register folds its RAM, was cleared by the ST's own path and by no
+  other. The Falcon's blitter then read zeros, in the whole run of the unit
+  tests and not in its own. A user starts one machine a process, so nobody
+  could have met it; the fixture leaves the field set now, as an ST can. In
+  the same run `test_devices_fit_their_share` failed for a frontend that its
+  table did not name, which is what that table is for.

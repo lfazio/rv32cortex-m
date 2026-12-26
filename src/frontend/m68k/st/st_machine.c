@@ -920,6 +920,7 @@ void st_core_devices(st_t *s, m68k_cpu_t *c, emu_bus_t *bus)
     s->cpu = c;
     s->bus = bus;
     s->ram = NULL;
+    s->aliased = false; /* only an ST's memory register says otherwise */
     c->super_size = 0u;
     c->iack = iack;
     c->iack_ctx = s;

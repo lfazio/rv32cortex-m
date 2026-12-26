@@ -379,6 +379,7 @@ static void io_write(dsp56001_t *d, uint32_t a, uint32_t v)
         break;
     case 0xFFE1u:
         d->pcc = v & 0x1FFu;
+        d->until = 0u; /* somebody has to look */
         if ((v & PCC_SSI) == 0u) {
             ssi_reset(d);
         }
@@ -1928,7 +1929,8 @@ static void boot(dsp56001_t *d, uint64_t until)
 
 void dsp56001_run(dsp56001_t *d, uint64_t until)
 {
-    while (d->cycles < until) {
+    d->until = until;
+    while (d->cycles < d->until) {
         if (d->state == DSP56001_BOOTING) {
             boot(d, until);
             continue;

@@ -153,6 +153,9 @@ static bool switch_on(uint32_t ram, const char *options)
     g_io.disk_ctx = &g_told;
     g_io.options = options;
 
+    if (s != NULL) {
+        s->aliased = true; /* as an ST can leave the state they share */
+    }
     if (ops->attach(&g_io) != NULL) {
         return false;
     }
