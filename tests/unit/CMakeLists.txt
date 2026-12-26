@@ -1173,26 +1173,48 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
     endif()
     if(TARGET guest-amiga-romtest AND TARGET emu-host AND Python3_FOUND)
         # A 1000 has no memory beside its chips' unless it is given some.
-        foreach(_m 500 1000,slow=512 2000)
+        set(_later "")
+        if(M68K_020)
+            set(_later 1200 3000 4000)
+        endif()
+        foreach(_m 500 500+ 600 1000,slow=512 2000 ${_later})
             string(REGEX REPLACE ",.*" "" _n "${_m}")
             add_test(NAME amiga-rom-${_n}
                      COMMAND ${Python3_EXECUTABLE}
                              "${CMAKE_SOURCE_DIR}/tests/guest/amiga/romtest.py"
                              $<TARGET_FILE:emu-host>
                              "${CMAKE_BINARY_DIR}/guest/amiga-romtest.rom"
-                             ${_no_jit} --machine model=${_m})
+                             ${_m} ${_no_jit})
             set_tests_properties(amiga-rom-${_n} PROPERTIES LABELS fast)
         endforeach()
     endif()
     if(M68K_AMIGA AND TARGET emu-host AND Python3_FOUND)
-        add_test(NAME amiga-emutos
-                 COMMAND ${Python3_EXECUTABLE}
-                         "${CMAKE_SOURCE_DIR}/tests/guest/amiga/boot-emutos.py"
-                         $<TARGET_FILE:emu-host>
-                         "${CMAKE_SOURCE_DIR}/build/emutos/emutos-amiga-rom-1.4/emutos-amiga.rom"
-                         ${_no_jit})
-        set_tests_properties(amiga-emutos PROPERTIES
-            LABELS fast SKIP_RETURN_CODE 77)
+        set(_em_models 500 600)
+        if(M68K_020)
+            list(APPEND _em_models 1200 3000 4000)
+        endif()
+        foreach(_m ${_em_models})
+            set(_prg "") # where EmuTOS knows the hard disk's port
+            if(_m MATCHES "600|1200" AND TARGET guest-atarist-copyfile)
+                set(_prg "${CMAKE_BINARY_DIR}/guest/atarist-copyfile.prg")
+            endif()
+            add_test(NAME amiga-emutos-${_m}
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${CMAKE_SOURCE_DIR}/tests/guest/amiga/boot-emutos.py"
+                             $<TARGET_FILE:emu-host>
+                             "${CMAKE_SOURCE_DIR}/build/emutos/emutos-amiga-rom-1.4/emutos-amiga.rom"
+                             ${_m} ${_prg} ${_no_jit})
+            set_tests_properties(amiga-emutos-${_m} PROPERTIES
+                LABELS fast SKIP_RETURN_CODE 77)
+        endforeach()
+        if(M68K_020) # and Commodore's own, for whoever has them
+            add_test(NAME amiga-kickstarts
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${CMAKE_SOURCE_DIR}/tests/guest/amiga/boot-kickstart.py"
+                             $<TARGET_FILE:emu-host> "${M68K_KICKSTARTS}" ${_no_jit})
+            set_tests_properties(amiga-kickstarts PROPERTIES
+                SKIP_RETURN_CODE 77 PROCESSORS 8)
+        endif()
     endif()
     # What --floppy makes of a directory.
     if(M68K_ATARI_ST AND TARGET emu-host AND Python3_FOUND)

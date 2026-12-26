@@ -114,6 +114,7 @@ if(EMU_GUEST_ARCH_M68K)
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(M68K_ATARI_ST AND Python3_FOUND)
             add_atari_program(autotest)
+            add_atari_program(copyfile)
             if(M68K_020)
                 add_atari_program(falcon) # what only that machine has
             endif()

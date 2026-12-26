@@ -736,6 +736,8 @@ endif()
 option(M68K_ATARI_ST "The Atari ST as a frontend, atari-st" ${_atari_st_default})
 # And the Commodore Amiga (docs/frontend/amiga.md), likewise.
 option(M68K_AMIGA "The Commodore Amiga as a frontend, amiga" ${_atari_st_default})
+set(M68K_KICKSTARTS "${CMAKE_SOURCE_DIR}/roms/Amiga/Kickstart" CACHE PATH
+    "Where the test amiga-kickstarts looks for ROMs; none is in the repository")
 # The 68020 and the 68030 beside the 68000, two more frontends over it
 # (docs/frontend/m68020.md).
 option(M68K_020 "The MC68020 and the MC68030 as frontends, m68020 and m68030"

@@ -143,6 +143,16 @@ static uint32_t next(void) /* Marsaglia's, as romtest.py has it */
     return g_seed;
 }
 
+/* And one that depends on the model: romtest.py has what each should say. */
+static void says(const char *what, uint32_t v)
+{
+    print("  is ");
+    print(what);
+    print(": ");
+    number(v);
+    putch('\n');
+}
+
 /* ------------------------------------------------------------------ */
 /* Interrupts                                                          */
 /* ------------------------------------------------------------------ */
@@ -152,6 +162,7 @@ static volatile uint16_t g_beam[8];   /* where the beam was at the last */
 static volatile uint8_t g_icr[2];     /* what the CIAs said */
 static volatile uint8_t g_key[16];
 static volatile uint32_t g_keys;
+static volatile bool g_listen; /* to the keyboard, which is answered then */
 
 static uint32_t status(void)
 {
@@ -185,7 +196,7 @@ void level2_c(void)
     const uint8_t why = CIA_A(ICR);
 
     g_icr[0] |= why;
-    if ((why & 8u) != 0u) { /* a byte of the keyboard's */
+    if (g_listen && (why & 8u) != 0u) { /* a byte of the keyboard's */
         const uint8_t v = (uint8_t)~CIA_A(SDR);
         const uint8_t from = CIA_B(TODLO);
 
@@ -362,10 +373,30 @@ static void test_clocks(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Which chips                                                         */
+/* ------------------------------------------------------------------ */
+
+static void test_chips(void)
+{
+    uint32_t v = 0u;
+
+    says("Agnus", VPOSR >> 8 & 0x7Fu);
+    INTENA = 0x7FFFu; /* what a chip that does not answer leaves on the bus */
+    says("Denise", CUSTOM(0x07C) & 0xFFu);
+    *(volatile uint8_t *)0xDE1000u = 0u; /* Gayle's number, a bit a time */
+    for (uint32_t i = 0u; i < 8u; i++) {
+        v = v << 1 | *(volatile uint8_t *)0xDE1000u >> 7;
+    }
+    says("Gayle", v);
+}
+
+/* ------------------------------------------------------------------ */
 /* Memory                                                              */
 /* ------------------------------------------------------------------ */
 
 #define FREE 0x40000u /* chip memory that no variable is in */
+
+static uint32_t g_fast; /* memory that the chips have no part of, or 0 */
 
 static bool holds(uint32_t at)
 {
@@ -401,12 +432,15 @@ static void test_memory(void)
         }
         size <<= 1;
     }
-    about("KB of chip memory", size, 512u, 512u);
+    says("KB of chip memory", size);
     while (slow < 1536u && holds(0xC00000u + (slow << 10))) {
         slow += 256u;
     }
-    about("KB of the slow", slow, 512u, 512u);
-    check("the chips where there is no more", CUSTOM(0xC80000u - 0xDFF000u + 0x1C), INTENAR);
+    says("KB of the slow", slow);
+    INTENA = 0xAAAAu;
+    says("whether the chips are where there is no more of it",
+         CUSTOM(0xC80000u - 0xDFF000u + 0x1C) == 0x2AAAu);
+    INTENA = 0x7FFFu;
 
     /* the board that the expansion's chain offers */
     {
@@ -416,24 +450,36 @@ static void test_memory(void)
                                           ((uint32_t)(z[0x12] & 0xF0u) << 4) |
                                           (z[0x14] & 0xF0u) | z[0x16] >> 4);
 
-        check("a board of 2 MB", type, 0xE6u);
-        check("its maker", maker, 2011u);
-        *(volatile uint8_t *)0xE8004Au = 0x00u;
-        *(volatile uint8_t *)0xE80048u = 0x20u;
+        says("a board of memory", type);
+        says("its maker", maker);
+        if (type != 0xFFu) {
+            *(volatile uint8_t *)0xE8004Au = 0x00u;
+            *(volatile uint8_t *)0xE80048u = 0x20u;
+        }
         check("and none after it", z[0] & 0xF0u, 0xF0u);
     }
     board = 0u;
     while (board < 8u && holds(0x200000u + (board << 20)) && holds(0x2FFFFEu + (board << 20))) {
         board++;
     }
-    check("MB there", board, 2u);
-    g_seed = 1u;
-    for (uint32_t i = 0u; i < 0x20000u; i += 4u) {
-        *(volatile uint32_t *)(0x200000u + i) = next();
+    says("MB there", board);
+    /* and a 3000's or a 4000's own, down from the end of its place; with 24
+     * lines of address that is the ROM, which holds nothing */
+    size = 0u;
+    while (size < 16u && holds(0x07F00000u - (size << 20))) {
+        size++;
     }
-    g_seed = 1u;
-    for (uint32_t i = 0u; i < 0x20000u; i += 4u) {
-        bad += (*(volatile uint32_t *)(0x200000u + i) != next()) ? 1u : 0u;
+    says("MB by the processor", size);
+    g_fast = (board != 0u) ? 0x200000u : (size != 0u) ? 0x07F00000u : 0u;
+    if (g_fast != 0u) {
+        g_seed = 1u;
+        for (uint32_t i = 0u; i < 0x20000u; i += 4u) {
+            *(volatile uint32_t *)(g_fast + i) = next();
+        }
+        g_seed = 1u;
+        for (uint32_t i = 0u; i < 0x20000u; i += 4u) {
+            bad += (*(volatile uint32_t *)(g_fast + i) != next()) ? 1u : 0u;
+        }
     }
     check("128 KB of it", bad, 0u);
 }
@@ -487,7 +533,7 @@ static void test_copper(void)
     INTENA = 0x7FFFu;
     check("the Copper's lines", (seen[0] >> 8) << 16 | (seen[1] >> 8) << 8 | seen[2] >> 8,
           0x64C814u);
-    about("and how far into one", seen[0] & 0xFFu, 60u, 120u);
+    says("how far into one", seen[0] & 0xFFu);
 
     ADKCON = 0x00FFu;
     copper(k_skip, 10u);
@@ -645,7 +691,7 @@ static void test_bus(void)
         "with 6",                "with 2 of high",           "with 4 of high",
     };
     uint32_t (*const in_chip)(uint32_t) = (uint32_t (*)(uint32_t))(FREE + 0x100u);
-    uint32_t (*const in_fast)(uint32_t) = (uint32_t (*)(uint32_t))0x200100u;
+    uint32_t (*const in_fast)(uint32_t) = (uint32_t (*)(uint32_t))(g_fast + 0x100u);
     const uint8_t *from = (const uint8_t *)spin;
     uint32_t t[6];
     uint32_t f;
@@ -662,16 +708,16 @@ static void test_bus(void)
     for (uint32_t i = 0u; i < 6u; i++) {
         CUSTOM(0x100) = k_con[i];
         t[i] = timed_spin(in_chip);
-        about(k_name[i], t[i], 4000u, 20000u);
+        says(k_name[i], t[i]);
     }
     f = timed_spin(in_fast);
-    about("and from the board, with those", f, 4000u, 20000u);
+    says("from the other memory, with those", f);
     CUSTOM(0x100) = 0u;
     DMACON = 0x0100u;
     check("four planes are free", t[1], t[0]);
     check("five are not, nor six, nor high resolution's",
-          (t[2] > t[1]) + (t[3] > t[2]) + (t[5] > 2u * t[4] - 2000u && t[5] > t[3]), 3u);
-    check("and the board does not mind", f <= t[0], 1u);
+          (t[2] > t[1]) + (t[3] > t[2]) + (t[5] > 2u * t[4] && t[5] > t[3]), 3u);
+    check("and the other does not mind", f <= t[0], 1u);
 }
 
 /* ------------------------------------------------------------------ */
@@ -936,17 +982,23 @@ static void test_keyboard(void)
 {
     uint32_t n = 0u;
 
+    CIA_B(TODHI) = 0u; /* its lines are what the answer is timed by */
+    CIA_B(TODMID) = 0u;
+    CIA_B(TODLO) = 0u;
+
     (void)CIA_A(ICR);
     CIA_A(CRA) = 0u;
     CIA_A(ICR) = 0x88u;
     INTREQ = 0x7FFFu;
     INTENA = 0xC008u;
+    g_listen = true;
     mask(0u);
     for (uint32_t i = 0u; i < 100u && (g_keys == 0u || g_key[(g_keys - 1u) & 15u] != 0xFEu); i++) {
         wait_line(30u);
     }
     mask(7u);
     INTENA = 0x7FFFu;
+    g_listen = false;
     while (n + 3u < g_keys && g_key[n] == 0xFFu) {
         n++;
     }
@@ -965,6 +1017,7 @@ int main(void)
     }
     SERPER = 30u; /* 115,000 bits a second */
     print("AMIGA-ROM-TEST\n");
+    test_chips();
     test_memory();
     test_interrupts();
     test_clocks();
