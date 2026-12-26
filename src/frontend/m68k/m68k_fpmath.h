@@ -88,7 +88,10 @@ void fpw_sincos(fpw_t x, fpw_t *s, fpw_t *c);
 /* Packed decimal: 17 digits at `m`, d.dddd, by ten to the `e`. */
 fpw_t fpw_from_decimal(uint64_t digits, bool neg, int32_t e);
 /* The digits of |v|, k of them (1 to 17), or as many as go to -k places
- * after the point if k <= 0: `*n`, the exponent of the first to `*e`. */
+ * after the point if k <= 0: `*n`, the exponent of the first to `*e`. A
+ * number that comes to nothing at that place is 0 times ten to the 1, of k's
+ * sign: so Motorola's package for the 68040 has it, which was made to give
+ * what a 68882 did (bindec.sa, A15), and no manual says it. */
 uint64_t fpw_to_decimal(fpw_t v, int32_t k, fpw_round_t mode, int32_t *e,
                         uint32_t *n, bool *exact);
 

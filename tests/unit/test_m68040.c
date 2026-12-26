@@ -11,6 +11,8 @@
 
 #include "m68k_bench.h"
 
+#include "m68k/m68k_decode.h"
+
 /* A table of 64 pages of 4 KB, which is every one there is, for the user and
  * the supervisor alike; each page on itself but for the few that are named. */
 #define ROOT TREE
@@ -1253,6 +1255,80 @@ static void test_movem_again(void)
     }
 }
 
+/* One whose own words end on a page that is not there has no address yet, and
+ * its frame says nothing of one: it kept what it made of half of it. */
+static void test_movem_word_absent(void)
+{
+    static const struct {
+        insn_t i;
+        uint32_t missing; /* of its words */
+    } k[] = {
+        {{"movem.l 4(%a0),%d0-%d1", 3u, {0x4CE8u, 0x0003u, 0x0004u}}, 1u},
+        {{"movem.l %d1-%d2,4(%a0)", 3u, {0x48E8u, 0x0006u, 0x0004u}}, 1u},
+        {{"movem.l 0x12340(%a0,%d0.l),%d0-%d1",
+          5u,
+          {0x4CF0u, 0x0003u, 0x0930u, 0x0001u, 0x2340u}},
+         1u},
+        {{"movem.l 0xf010,%d0-%d1", 4u, {0x4CF9u, 0x0003u, 0x0000u, 0xF010u}}, 1u},
+        {{"movem.l (%a0),%d0-%d1", 2u, {0x4CD0u, 0x0003u}}, 1u},
+    };
+
+    for (unsigned n = 0u; n < sizeof(k) / sizeof(k[0]); n++) {
+        m68k_cpu_t *const c = paged();
+        const uint32_t from = ABSENT - 2u * (k[n].i.n - k[n].missing);
+        const uint32_t at = 0xF010u;
+
+        (void)code(from, &k[n].i);
+        c->pc = from;
+        c->r[0] = 0u;
+        c->r[1] = 0x1111u;
+        c->r[2] = 0x2222u;
+        c->r[8] = (n < 2u) ? at - 4u : (n == 2u) ? at - 0x12340u : at;
+        put(at, 4u, 0xF0000010u);
+        put(at + 4u, 4u, 0xF0000014u);
+        CHECK_EQ(go(1u), 1u);
+        check_frame(ISP, 0x2000u, &(frame_t){.pc = from, .ssw = 0x0506u, .fa = ABSENT});
+        CHECK_EQ(c->ext.redo.moved, 0u);
+        put(PAGE(9u), 4u, 0x9001u);
+        m68030_mmu_flush(&c->ext.mmu);
+        put(HANDLER(2u), 2u, 0x4E73u);
+        CHECK_EQ(go(2u), 2u);
+        CHECK_EQ(c->pc, from + 2u * k[n].i.n);
+        CHECK_EQ(c->r[M68K_SP], ISP);
+        if (n == 1u) {
+            CHECK_EQ(get(at, 4u), 0x1111u);
+            CHECK_EQ(get(at + 4u, 4u), 0x2222u);
+        } else {
+            CHECK_EQ(c->r[0], 0xF0000010u);
+            CHECK_EQ(c->r[1], 0xF0000014u);
+        }
+    }
+}
+
+/* What LINK writes may be over its own displacement, which it has read. */
+static void test_link_over_itself(void)
+{
+    static const insn_t k[] = {
+        {"link.w %a0,#-32", 2u, {0x4E50u, 0xFFE0u}},
+        {"link.l %a0,#-32", 3u, {0x4808u, 0xFFFFu, 0xFFE0u}},
+    };
+
+    for (unsigned n = 0u; n < sizeof(k) / sizeof(k[0]); n++) {
+        for (uint32_t model = M68K_MODEL_68020; model <= M68K_MODEL_68040; model++) {
+            m68k_cpu_t *const c = fresh((uint8_t)model);
+
+            (void)code(CODE, &k[n]);
+            c->r[8] = 0x12345678u;
+            c->r[M68K_SP] = CODE + 6u;
+            CHECK_EQ(go(1u), 1u);
+            CHECK_EQ(c->pc, CODE + 2u * k[n].n);
+            CHECK_EQ(c->r[8], CODE + 2u);
+            CHECK_EQ(c->r[M68K_SP], CODE + 2u - 32u);
+            CHECK_EQ(get(CODE + 2u, 4u), 0x12345678u);
+        }
+    }
+}
+
 /* RTE takes the frames there are, in whole, and refuses the rest. */
 static void test_rte_formats(void)
 {
@@ -1405,8 +1481,418 @@ static void test_ten_words(void)
     }
 }
 
+/* Sections 10.3 to 10.7.2: the longer of an instruction's two stages, where
+ * what is said here is what is said there. FNOP is a branch's two and one. */
+static void test_times(void)
+{
+    static const struct {
+        insn_t i;
+        uint32_t clocks;
+    } k[] = {
+        {{"move.l %d1,%d0", 1u, {0x2001u}}, 1u},
+        {{"move.l (%a0),%d0", 1u, {0x2010u}}, 1u},
+        {{"move.l %d0,(%a0)", 1u, {0x2080u}}, 1u},
+        {{"move.l (%a0)+,(%a1)+", 1u, {0x22D8u}}, 2u},
+        {{"move.l 4(%a0),8(%a1)", 3u, {0x2368u, 0x0004u, 0x0008u}}, 2u},
+        {{"move.l 8(%pc),%d0", 2u, {0x203Au, 0x0008u}}, 3u},
+        {{"move.l (8,%a0,%d1.l),%d0", 2u, {0x2030u, 0x1808u}}, 3u},
+        {{"move.l (8,%pc,%d1.l),%d0", 2u, {0x203Bu, 0x1808u}}, 5u},
+        {{"move.l %d0,(8,%a0,%d1.l)", 2u, {0x2180u, 0x1808u}}, 3u},
+        {{"move.l #5,(%a0)", 3u, {0x20BCu, 0x0000u, 0x0005u}}, 1u},
+        {{"moveq #1,%d0", 1u, {0x7001u}}, 1u},
+        {{"add.l %d1,%d0", 1u, {0xD081u}}, 1u},
+        {{"add.l (%a0),%d0", 1u, {0xD090u}}, 1u},
+        {{"add.l %d0,(%a0)", 1u, {0xD190u}}, 1u},
+        {{"addq.l #1,%d0", 1u, {0x5280u}}, 1u},
+        {{"cmp.l (%a0),%d0", 1u, {0xB090u}}, 1u},
+        {{"andi.l #1,(%a0)", 3u, {0x0290u, 0x0000u, 0x0001u}}, 1u},
+        {{"cmpi.l #1,(%a0)", 3u, {0x0C90u, 0x0000u, 0x0001u}}, 1u},
+        {{"cmpm.l (%a0)+,(%a1)+", 1u, {0xB388u}}, 3u},
+        {{"addx.l %d0,%d1", 1u, {0xD380u}}, 1u},
+        {{"addx.l -(%a0),-(%a1)", 1u, {0xD388u}}, 3u},
+        {{"subx.l %d0,%d1", 1u, {0x9380u}}, 1u},
+        {{"subx.l -(%a0),-(%a1)", 1u, {0x9388u}}, 3u},
+        {{"abcd %d0,%d1", 1u, {0xC300u}}, 3u},
+        {{"abcd -(%a0),-(%a1)", 1u, {0xC308u}}, 4u},
+        {{"sbcd %d0,%d1", 1u, {0x8300u}}, 3u},
+        {{"sbcd -(%a0),-(%a1)", 1u, {0x8308u}}, 4u},
+        {{"nbcd %d0", 1u, {0x4800u}}, 3u},
+        {{"nbcd (%a0)", 1u, {0x4810u}}, 2u},
+        {{"asl.l #1,%d0", 1u, {0xE380u}}, 3u},
+        {{"asr.l #1,%d0", 1u, {0xE280u}}, 2u},
+        {{"lsl.l #1,%d0", 1u, {0xE388u}}, 2u},
+        {{"lsr.l #1,%d0", 1u, {0xE288u}}, 2u},
+        {{"rol.l #1,%d0", 1u, {0xE398u}}, 3u},
+        {{"ror.l #1,%d0", 1u, {0xE298u}}, 3u},
+        {{"roxl.l #1,%d0", 1u, {0xE390u}}, 5u},
+        {{"roxr.l #1,%d0", 1u, {0xE290u}}, 5u},
+        {{"asl.w (%a0)", 1u, {0xE1D0u}}, 3u},
+        {{"asr.w (%a0)", 1u, {0xE0D0u}}, 2u},
+        {{"lsl.w (%a0)", 1u, {0xE3D0u}}, 2u},
+        {{"lsr.w (%a0)", 1u, {0xE2D0u}}, 2u},
+        {{"rol.w (%a0)", 1u, {0xE7D0u}}, 3u},
+        {{"ror.w (%a0)", 1u, {0xE6D0u}}, 3u},
+        {{"roxl.w (%a0)", 1u, {0xE5D0u}}, 2u},
+        {{"roxr.w (%a0)", 1u, {0xE4D0u}}, 2u},
+        {{"btst #1,%d0", 2u, {0x0800u, 0x0001u}}, 1u},
+        {{"bchg #1,%d0", 2u, {0x0840u, 0x0001u}}, 3u},
+        {{"bclr #1,(%a0)", 2u, {0x0890u, 0x0001u}}, 3u},
+        {{"bset #1,(%a0)", 2u, {0x08D0u, 0x0001u}}, 3u},
+        {{"bftst %d0{#1:#3}", 2u, {0xE8C0u, 0x0043u}}, 3u},
+        {{"bfextu %d0{#1:#3},%d1", 2u, {0xE9C0u, 0x1043u}}, 4u},
+        {{"bfexts %d0{#1:#3},%d1", 2u, {0xEBC0u, 0x1043u}}, 4u},
+        {{"bfins %d1,%d0{#1:#3}", 2u, {0xEFC0u, 0x1043u}}, 5u},
+        {{"bfffo %d0{#1:#3},%d1", 2u, {0xEDC0u, 0x1043u}}, 6u},
+        {{"bfchg %d0{#1:#3}", 2u, {0xEAC0u, 0x0043u}}, 6u},
+        {{"bfclr %d0{#1:#3}", 2u, {0xECC0u, 0x0043u}}, 6u},
+        {{"bfset %d0{#1:#3}", 2u, {0xEEC0u, 0x0043u}}, 6u},
+        {{"bftst (%a0){#1:#3}", 2u, {0xE8D0u, 0x0043u}}, 9u},
+        {{"bfextu (%a0){#1:#3},%d1", 2u, {0xE9D0u, 0x1043u}}, 9u},
+        {{"bfexts (%a0){#1:#3},%d1", 2u, {0xEBD0u, 0x1043u}}, 9u},
+        {{"bfins %d1,(%a0){#1:#3}", 2u, {0xEFD0u, 0x1043u}}, 9u},
+        {{"bfffo (%a0){#1:#3},%d1", 2u, {0xEDD0u, 0x1043u}}, 11u},
+        {{"bfchg (%a0){#1:#3}", 2u, {0xEAD0u, 0x0043u}}, 10u},
+        {{"bfclr (%a0){#1:#3}", 2u, {0xECD0u, 0x0043u}}, 10u},
+        {{"bfset (%a0){#1:#3}", 2u, {0xEED0u, 0x0043u}}, 10u},
+        {{"chk.w %d0,%d1", 1u, {0x4380u}}, 8u},
+        {{"chk2.l (%a0),%d1", 2u, {0x04D0u, 0x1800u}}, 11u},
+        {{"cas.l %d0,%d1,(%a0)", 2u, {0x0ED0u, 0x0040u}}, 37u},
+        {{"cas2.w %d0:%d0,%d1:%d1,(%a0):(%a0)", 3u, {0x0CFCu, 0x8040u, 0x8040u}}, 56u},
+        {{"clr.l (%a0)", 1u, {0x4290u}}, 1u},
+        {{"clr.l (8,%a0,%d1.l)", 2u, {0x42B0u, 0x1808u}}, 3u},
+        {{"divu.w %d0,%d1", 1u, {0x82C0u}}, 27u},
+        {{"divs.w %d0,%d1", 1u, {0x83C0u}}, 27u},
+        {{"divu.l %d0,%d1", 2u, {0x4C40u, 0x1001u}}, 44u},
+        {{"mulu.w %d0,%d1", 1u, {0xC2C0u}}, 14u},
+        {{"muls.w %d0,%d1", 1u, {0xC3C0u}}, 16u},
+        {{"mulu.l %d0,%d1", 2u, {0x4C00u, 0x1000u}}, 20u},
+        {{"jmp (%a0)", 1u, {0x4ED0u}}, 3u},
+        {{"jmp 4(%a0)", 2u, {0x4EE8u, 0x0004u}}, 4u},
+        {{"jmp 4(%pc)", 2u, {0x4EFAu, 0x0004u}}, 6u},
+        {{"jmp 0x3000", 2u, {0x4EF8u, 0x3000u}}, 3u},
+        {{"jmp (8,%a0,%d1.l)", 2u, {0x4EF0u, 0x1808u}}, 6u},
+        {{"jsr (%a0)", 1u, {0x4E90u}}, 3u},
+        {{"jsr 4(%a0)", 2u, {0x4EA8u, 0x0004u}}, 4u},
+        {{"jsr 4(%pc)", 2u, {0x4EBAu, 0x0004u}}, 6u},
+        {{"jsr 0x3000", 2u, {0x4EB8u, 0x3000u}}, 3u},
+        {{"jsr (8,%a0,%d1.l)", 2u, {0x4EB0u, 0x1808u}}, 6u},
+        {{"lea (%a0),%a1", 1u, {0x43D0u}}, 1u},
+        {{"lea 4(%a0),%a1", 2u, {0x43E8u, 0x0004u}}, 2u},
+        {{"lea 4(%pc),%a1", 2u, {0x43FAu, 0x0004u}}, 4u},
+        {{"lea 0x3000,%a1", 2u, {0x43F8u, 0x3000u}}, 1u},
+        {{"lea (8,%a0,%d1.l),%a1", 2u, {0x43F0u, 0x1808u}}, 4u},
+        {{"pea (%a0)", 1u, {0x4850u}}, 2u},
+        {{"pea 4(%a0)", 2u, {0x4868u, 0x0004u}}, 2u},
+        {{"pea 4(%pc)", 2u, {0x487Au, 0x0004u}}, 4u},
+        {{"pea (8,%a0,%d1.l)", 2u, {0x4870u, 0x1808u}}, 4u},
+        {{"pea (8,%pc,%d1.l)", 2u, {0x487Bu, 0x1808u}}, 6u},
+        {{"move.w %ccr,%d0", 1u, {0x42C0u}}, 2u},
+        {{"move.w %d0,%ccr", 1u, {0x44C0u}}, 2u},
+        {{"move.w %sr,%d0", 1u, {0x40C0u}}, 3u},
+        {{"move.w %d0,%sr", 1u, {0x46C0u}}, 9u},
+        {{"andi.b #1,%ccr", 2u, {0x023Cu, 0x0001u}}, 4u},
+        {{"ori.b #1,%ccr", 2u, {0x003Cu, 0x0001u}}, 4u},
+        {{"eori.b #1,%ccr", 2u, {0x0A3Cu, 0x0001u}}, 4u},
+        {{"andi.w #1,%sr", 2u, {0x027Cu, 0x0001u}}, 9u},
+        {{"ori.w #1,%sr", 2u, {0x007Cu, 0x0001u}}, 9u},
+        {{"eori.w #1,%sr", 2u, {0x0A7Cu, 0x0001u}}, 9u},
+        {{"movec %d0,%vbr", 2u, {0x4E7Bu, 0x0801u}}, 7u},
+        {{"movec %vbr,%d0", 2u, {0x4E7Au, 0x0801u}}, 11u},
+        {{"movep.w %d0,4(%a0)", 2u, {0x0188u, 0x0004u}}, 11u},
+        {{"movep.l %d0,4(%a0)", 2u, {0x01C8u, 0x0004u}}, 13u},
+        {{"movep.w 4(%a0),%d0", 2u, {0x0108u, 0x0004u}}, 7u},
+        {{"movep.l 4(%a0),%d0", 2u, {0x0148u, 0x0004u}}, 10u},
+        {{"moves.l %d0,(%a0)", 2u, {0x0E90u, 0x0800u}}, 13u},
+        {{"neg.l %d0", 1u, {0x4480u}}, 1u},
+        {{"neg.l (%a0)", 1u, {0x4490u}}, 1u},
+        {{"st %d0", 1u, {0x50C0u}}, 2u},
+        {{"tas %d0", 1u, {0x4AC0u}}, 2u},
+        {{"tas (%a0)", 1u, {0x4AD0u}}, 26u},
+        {{"swap %d0", 1u, {0x4840u}}, 2u},
+        {{"ext.w %d0", 1u, {0x4880u}}, 2u},
+        {{"ext.l %d0", 1u, {0x48C0u}}, 1u},
+        {{"extb.l %d0", 1u, {0x49C0u}}, 1u},
+        {{"exg %d0,%d1", 1u, {0xC141u}}, 1u},
+        {{"link.w %a0,#-4", 2u, {0x4E50u, 0xFFFCu}}, 3u},
+        {{"unlk %a0", 1u, {0x4E58u}}, 2u},
+        {{"move.l %usp,%a0", 1u, {0x4E68u}}, 3u},
+        {{"move.l %a0,%usp", 1u, {0x4E60u}}, 7u},
+        {{"move16 (%a0)+,(%a1)+", 2u, {0xF620u, 0x9000u}}, 8u},
+        {{"move16 (%a0)+,0x3000", 3u, {0xF600u, 0x0000u, 0x3000u}}, 7u},
+        {{"move16 0x3000,(%a0)+", 3u, {0xF608u, 0x0000u, 0x3000u}}, 8u},
+        {{"move16 (%a0),0x3000", 3u, {0xF610u, 0x0000u, 0x3000u}}, 7u},
+        {{"move16 0x3000,(%a0)", 3u, {0xF618u, 0x0000u, 0x3000u}}, 7u},
+        {{"pack %d0,%d1,#0", 2u, {0x8340u, 0x0000u}}, 3u},
+        {{"pack -(%a0),-(%a1),#0", 2u, {0x8348u, 0x0000u}}, 5u},
+        {{"unpk %d0,%d1,#0", 2u, {0x8380u, 0x0000u}}, 4u},
+        {{"unpk -(%a0),-(%a1),#0", 2u, {0x8388u, 0x0000u}}, 6u},
+        {{"pflusha", 1u, {0xF518u}}, 11u},
+        {{"pflushan", 1u, {0xF510u}}, 27u},
+        {{"pflush (%a0)", 1u, {0xF508u}}, 11u},
+        {{"pflushn (%a0)", 1u, {0xF500u}}, 11u},
+        {{"ptestr (%a0)", 1u, {0xF568u}}, 25u},
+        {{"ptestw (%a0)", 1u, {0xF548u}}, 25u},
+        {{"cinva %bc", 1u, {0xF4D8u}}, 9u},
+        {{"cinvl %bc,(%a0)", 1u, {0xF4C8u}}, 9u},
+        {{"cpushl %bc,(%a0)", 1u, {0xF4E8u}}, 6u},
+        {{"nop", 1u, {0x4E71u}}, 8u},
+        {{"rts", 1u, {0x4E75u}}, 5u},
+        {{"rtd #4", 2u, {0x4E74u, 0x0004u}}, 6u},
+        {{"rtr", 1u, {0x4E77u}}, 7u},
+        {{"rte", 1u, {0x4E73u}}, 13u},
+        {{"trapf", 1u, {0x51FCu}}, 5u},
+        {{"trapv", 1u, {0x4E76u}}, 5u},
+        {{"bra.s .+4", 1u, {0x6002u}}, 2u},
+        {{"bsr.s .+4", 1u, {0x6102u}}, 2u},
+        {{"bne.s .+4", 1u, {0x6602u}}, 2u},
+        {{"dbf %d0,.", 2u, {0x51C8u, 0xFFFEu}}, 3u},
+        {{"fnop", 2u, {0xF280u, 0x0000u}}, 7u},
+        {{"fdbf %d0,.", 3u, {0xF248u, 0x0000u, 0xFFFCu}}, 11u},
+        {{"ftrapf", 2u, {0xF27Cu, 0x0000u}}, 6u},
+        {{"fst %d0", 2u, {0xF240u, 0x000Fu}}, 6u},
+        {{"fsave (%a0)", 1u, {0xF310u}}, 12u},
+        {{"frestore (%a0)", 1u, {0xF350u}}, 13u},
+    };
+
+    for (unsigned n = 0u; n < sizeof(k) / sizeof(k[0]); n++) {
+        m68k_insn_t d;
+
+        m68020_decode(k[n].i.w[0], M68K_MODEL_68040, &d);
+        CHECK_EQ(d.cycles, k[n].clocks);
+        if (d.cycles != k[n].clocks) {
+            printf("  `%s`\n", k[n].i.what);
+        }
+    }
+}
+
+/* What is added as an instruction runs: a MOVEM's registers, FMOVEM's, and an
+ * access error's own time, after nothing or after an instruction. */
+static void test_times_running(void)
+{
+    static const struct {
+        insn_t i;
+        uint32_t at;
+        uint32_t clocks;
+    } k[] = {
+        {{"movem.l %d0-%d2,(%a0)", 2u, {0x48D0u, 0x0007u}}, DATA, 5u},
+        {{"movem.l (%a0)+,%d0-%d2", 2u, {0x4CD8u, 0x0007u}}, DATA, 6u},
+        {{"fmovem.x %fp0-%fp1,(%a0)", 2u, {0xF210u, 0xF0C0u}}, DATA, 20u},
+        {{"fmovem.x (%a0)+,%fp0", 2u, {0xF218u, 0xD080u}}, DATA, 17u},
+        {{"fmove.l %d0,%fpcr", 2u, {0xF200u, 0x9000u}}, DATA, 3u},
+        {{"move.l (%a0),%d0", 1u, {0x2010u}}, ABSENT, 28u},
+        {{"move.l %d0,(%a0)", 1u, {0x2080u}}, ABSENT, 29u},
+        {{"jmp (%a0)", 1u, {0x4ED0u}}, CODE + 1u, 20u},
+    };
+
+    for (unsigned n = 0u; n < sizeof(k) / sizeof(k[0]); n++) {
+        m68k_cpu_t *const c = paged();
+
+        (void)code(CODE, &k[n].i);
+        c->r[8] = k[n].at;
+        c->cycles = 0u;
+        CHECK_EQ(go(1u), 1u);
+        CHECK_EQ64(c->cycles, k[n].clocks);
+        if (c->cycles != k[n].clocks) {
+            printf("  `%s`\n", k[n].i.what);
+        }
+    }
+}
+
+/* What the unit does begins with the instruction after the one that says so,
+ * for data as for the program; and a page of the other size is another. */
+static void test_turned_on(void)
+{
+    static const insn_t on = {"movec %d2,%tc", 2u, {0x4E7Bu, 0x2003u}};
+    static const insn_t load = {"move.l (%a0),%d0", 1u, {0x2010u}};
+    m68k_cpu_t *c;
+    uint32_t v = 0u;
+
+    for (uint32_t to = 0u; to < 2u; to++) {
+        c = fresh(M68K_MODEL_68040);
+        tables(c);
+        put(PAGE(5u), 4u, 0x6001u);
+        put(0x5000u, 4u, 0x55555555u);
+        put(0x6000u, 4u, 0x66666666u);
+        CHECK(m68040_mmu_set(c, 3u, (to != 0u) ? 0u : 0x8000u));
+        (void)code(code(CODE, &on), &load);
+        c->r[2] = (to != 0u) ? 0x8000u : 0u;
+        c->r[8] = 0x5000u;
+        CHECK_EQ(go(2u), 2u);
+        CHECK_EQ(c->r[0], (to != 0u) ? 0x66666666u : 0x55555555u);
+    }
+    c = fresh(M68K_MODEL_68040);
+    tables(c);
+    CHECK(m68040_translate(c, 0x4000u, 5u, false, &v));
+    CHECK_EQ(v, 0x4000u);
+    CHECK(m68040_mmu_set(c, 3u, 0xC000u)); /* of which 4000 is the third */
+    CHECK(m68040_translate(c, 0x4000u, 5u, false, &v));
+    CHECK_EQ(v, 0x2000u);
+    CHECK(m68040_mmu_set(c, 3u, 0x8000u));
+    CHECK(m68040_translate(c, 0x4000u, 5u, false, &v));
+    CHECK_EQ(v, 0x4000u);
+    /* PTEST with the unit off finds nothing, and looks for nothing */
+    CHECK(m68040_mmu_set(c, 3u, 0u));
+    put(PAGE(5u), 4u, 0x5001u);
+    c->ext.dfc = 5u;
+    m68040_ptest(c, 0x5000u, true);
+    CHECK_EQ(c->ext.mmu40.mmusr, 0u);
+    CHECK_EQ(get(PAGE(5u), 4u), 0x5001u);
+}
+
+/* One that is made again on the same state has nothing of the last; and an
+ * access with the unit off is whole, though a register guards some. */
+static void test_started_again(void)
+{
+    static const uint32_t at[] = {3u, 4u, 5u, 6u, 7u, 0x805u, 0x806u, 0x807u};
+    static const insn_t load = {"move.l (%a0),%d0", 1u, {0x2010u}};
+    m68k_cpu_t *const c = fresh(M68K_MODEL_68040);
+    uint32_t v = 0u;
+
+    for (uint32_t i = 0u; i < 8u; i++) {
+        CHECK(m68040_mmu_set(c, at[i], (i == 0u) ? 0xC000u : 0x1234A364u));
+    }
+    m68020_set_model(c, M68K_MODEL_68040, M68K_FPU_68040);
+    for (uint32_t i = 0u; i < 8u; i++) {
+        CHECK(m68040_mmu_get(c, at[i], &v));
+        CHECK_EQ(v, 0u);
+    }
+    CHECK(!c->ext.mapped);
+    CHECK(emu_bus_add_mmio(&g_bus, "port", 0xFFE00000u, 0x100u, &k_port, NULL));
+    CHECK(m68040_mmu_set(c, 6u, 0x1200A004u)); /* no write of 12xxxxxx */
+    (void)code(CODE, &load);
+    c->r[8] = 0xFFE00020u;
+    g_ncycles = 0u;
+    CHECK_EQ(go(1u), 1u);
+    CHECK_EQ(c->r[0], 0x20212223u);
+    CHECK_EQ(g_ncycles, 1u);
+    CHECK_EQ(g_cycles[0], 0x04000020u);
+}
+
+/* The words of an instruction in the page behind, wherever that is: which is
+ * one that is not to be written, and is not marked as if it had been. */
+static void test_words_in_two_pages(void)
+{
+    static const insn_t i = {"move.l #0x12345678,%d0", 3u, {0x203Cu, 0x1234u, 0x5678u}};
+    m68k_cpu_t *const c = paged();
+
+    put(PAGE(5u), 4u, 0xF005u);
+    put(PAGE(6u), 4u, 0x3005u);
+    put(0xFFFCu, 2u, i.w[0]);
+    put(0xFFFEu, 2u, i.w[1]);
+    put(0x3000u, 2u, i.w[2]);
+    put(0x3002u, 2u, 0x7201u); /* moveq #1,d1 */
+    c->pc = 0x5FFCu;
+    CHECK_EQ(go(2u), 2u);
+    CHECK_EQ(c->pc, 0x6004u);
+    CHECK_EQ(c->r[0], 0x12345678u);
+    CHECK_EQ(c->r[1], 1u);
+    CHECK_EQ(get(PAGE(5u), 4u), 0xF00Du);
+    CHECK_EQ(get(PAGE(6u), 4u), 0x300Du);
+}
+
+/* The frame of a program far up, in a space of nobody's; and a vector in a
+ * page that is not to be written, which it is not. */
+static void test_far_frames(void)
+{
+    static const insn_t load = {"move.b (%a0),%d0", 1u, {0x1010u}};
+    static const insn_t store = {"moves.l %d1,(%a0)", 2u, {0x0E90u, 0x1800u}};
+    static const insn_t from = {"moves.w (%a0),%d2", 2u, {0x0E50u, 0x2000u}};
+    static const uint32_t k_fc[] = {0u, 3u, 4u, 7u};
+    m68k_cpu_t *c = paged();
+
+    (void)code(CODE, &load);
+    put(PAGE(1u), 4u, 0x1005u);
+    c->pc = 0x12340000u + CODE;
+    c->r[8] = ABSENT;
+    CHECK_EQ(go(1u), 1u);
+    check_frame(ISP, 0x2000u,
+                &(frame_t){.pc = 0x12340000u + CODE, .ssw = 0x0525u, .fa = ABSENT});
+    CHECK_EQ(get(PAGE(1u), 4u), 0x100Du);
+    for (uint32_t i = 0u; i < 4u; i++) {
+        const uint32_t fc = k_fc[i];
+
+        c = paged();
+        (void)code(CODE, &store);
+        c->r[8] = HOLE;
+        c->ext.dfc = (uint8_t)fc;
+        CHECK_EQ(go(1u), 1u);
+        check_frame(ISP, 0x2000u,
+                    &(frame_t){.pc = CODE + 4u,
+                               .ssw = 0x10u | fc,
+                               .wb1s = 0x90u | fc,
+                               .fa = HOLE,
+                               .wb1a = HOLE,
+                               .pd0 = 0x12345678u});
+        c = paged();
+        (void)code(CODE, &from);
+        c->r[8] = HOLE;
+        c->ext.sfc = (uint8_t)fc;
+        CHECK_EQ(go(1u), 1u);
+        check_frame(ISP, 0x2000u,
+                    &(frame_t){.pc = CODE, .ssw = 0x150u | fc, .fa = HOLE});
+    }
+}
+
+/* An operand in two pages that are nowhere near each other. */
+static void test_two_pages(void)
+{
+    static const insn_t k[] = {
+        {"move.l (%a0),%d0", 1u, {0x2010u}},
+        {"move.w (%a0),%d0", 1u, {0x3010u}},
+        {"move.l %d1,(%a0)", 1u, {0x2081u}},
+        {"move.w %d1,(%a0)", 1u, {0x3081u}},
+    };
+
+    for (unsigned n = 0u; n < sizeof(k) / sizeof(k[0]); n++) {
+        const uint32_t size = (n % 2u == 0u) ? 4u : 2u;
+
+        for (uint32_t first = 1u; first < size; first++) {
+            m68k_cpu_t *const c = paged();
+
+            put(PAGE(5u), 4u, 0xF001u);
+            put(PAGE(6u), 4u, 0x3001u);
+            put(0xFFF8u, 4u, 0xA0A1A2A3u);
+            put(0xFFFCu, 4u, 0xA4A5A6A7u);
+            put(0x3000u, 4u, 0xB0B1B2B3u);
+            (void)code(CODE, &k[n]);
+            c->r[8] = 0x6000u - first;
+            CHECK_EQ(go(1u), 1u);
+            CHECK_EQ(c->pc, CODE + 2u);
+            for (uint32_t i = 0u; i < 8u; i++) {
+                const bool in_first = i >= 8u - first;
+                const bool in_second = i < size - first;
+                const uint32_t v = 0x12345678u;
+
+                if (n < 2u) {
+                    continue;
+                }
+                CHECK_EQ(get(0xFFF8u + i, 1u),
+                         in_first ? (v >> (8u * (size - 1u - (i - (8u - first))))) & 0xFFu
+                                  : 0xA0u + i);
+                CHECK_EQ(get(0x3000u + i, 1u),
+                         in_second ? (v >> (8u * (size - 1u - first - i))) & 0xFFu
+                                   : (i < 4u) ? 0xB0u + i : 0u);
+            }
+            if (n >= 2u) {
+                continue;
+            }
+            for (uint32_t i = 0u; i < size; i++) {
+                CHECK_EQ((c->r[0] >> (8u * (size - 1u - i))) & 0xFFu,
+                         (i < first) ? 0xA8u - first + i : 0xB0u + i - first);
+            }
+        }
+    }
+}
+
 void test_m68040(void)
 {
+    test_times();
+    test_times_running();
+    test_turned_on();
+    test_started_again();
+    test_words_in_two_pages();
+    test_far_frames();
+    test_two_pages();
     test_registers();
     test_reset();
     test_searches();
@@ -1421,6 +1907,8 @@ void test_m68040(void)
     test_odd();
     test_double();
     test_movem_again();
+    test_movem_word_absent();
+    test_link_over_itself();
     test_rte_formats();
     test_move16();
     test_ten_words();

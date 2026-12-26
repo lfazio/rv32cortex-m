@@ -9,6 +9,8 @@
 
 #include "m68k/m68k_cpu.h"
 
+#include "m68040_fpu.h"
+
 #if M68K_020
 
 #define FC_SUPER_DATA (M68K_FC_SUPER | M68K_FC_DATA)
@@ -747,9 +749,11 @@ bool m68020_rte(m68k_cpu_t *c, uint32_t pc)
             return false;
         }
         /* the whole frame is there before any of it is taken; of a 68040's
-         * fault, what it looks at */
+         * fault, what it looks at: a frame for the exception it came before
+         * is what is left of this one */
         if (!pop16(c, sp + ((length == 60u) ? AT_SSW_040 : length - 2u), &last) ||
             (length == 60u && !pop32(c, sp + AT_EA_040, &ea)) ||
+            ((format >> 12) == M68040_FRAME_POST && !pop32(c, sp + 8u, &ea)) ||
             (length == 92u && !restore_fault(c, sp, &redo))) {
             return false;
         }
@@ -770,9 +774,17 @@ bool m68020_rte(m68k_cpu_t *c, uint32_t pc)
         m68k_set_sr(c, sr);
         c->pc = to;
         if ((ssw & M68040_SSW_CT) != 0u) {
-            /* the trace that the fault came before: its frame is what is
-             * left of this one */
             return m68020_exception(c, M68K_VEC_TRACE, to, M68020_FRAME_SIX, ea);
+        }
+        if ((ssw & M68040_SSW_CU) != 0u) {
+            return m68020_exception(c, M68K_VEC_LINE_F, to, M68020_FRAME_SIX, ea);
+        }
+        if ((ssw & M68040_SSW_CP) != 0u || (format >> 12) == M68040_FRAME_POST) {
+            const uint32_t vector = m68040_fpu_after(&c->ext.fpu);
+
+            if (vector != 0u) {
+                return m68020_exception(c, vector, to, M68040_FRAME_POST, ea);
+            }
         }
         if ((ssw & M68040_SSW_CM) != 0u) {
             redo.moved = 1u;

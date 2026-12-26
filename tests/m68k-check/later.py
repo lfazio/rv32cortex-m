@@ -145,17 +145,17 @@ class Machine:
         return bool([1, 0, not c and not z, c or z, not c, c, not z, z, not v, v, not ng, ng,
                      ng == v, ng != v, not z and ng == v, z or ng != v][n])
 
-    def exception(self, vector, pc, fmt):
+    def exception(self, vector, pc, fmt, at=None):
         old = self.sr
         self.sr = (self.sr | 0x2000) & ~0xC000
-        if fmt == 2:
-            self.push(4, self.start)
+        if fmt in (2, 3):
+            self.push(4, self.start if at is None else at)
         self.push(2, fmt << 12 | vector * 4)
         self.push(4, pc)
         self.push(2, old)
         self.pc = self.load(VBR + 4 * vector, 4)
-        if self.pc & 1:
-            raise Skip()
+        if self.pc & 1 or self.free and self.pc != 0x1000 + 32 * vector:
+            raise Skip()        # its SR, a flag undefined, is over the vector
 
 
 def rnd32(r):
@@ -731,7 +731,9 @@ def fcontrol(r):
 
 
 def fmove(r):
-    """Integers, which are exact on the way in, and the whole of a register."""
+    """Integers, which are exact on the way in, and the whole of a register.
+    A 68040 puts where it was in FPIAR each time, and leaves an integer there
+    is not to its handler, the least one there is with them."""
     n, k = r.randrange(8), r.randrange(4)
     size, code = [(1, 6), (2, 4), (4, 0), (12, 2)][k]
     if k == 3 or r.random() < .5:
@@ -748,7 +750,14 @@ def fmove(r):
                 top = 1 << (8 * size - 1)
                 fits = -top <= v < top
                 m.fp[10] = 0x208 if fits and part else 0 if fits else 0x2080
+                if CPU == "68040" and (v == -top or not fits):
+                    m.fp[9] = m.start
+                    at = 0 if ea.kind == "dn" else ea.address(m, m.start + 4)
+                    m.exception(52, m.start + 2 * len(m.words), 3, at)
+                    return
                 v = v if fits else -top if v < 0 else top - 1
+            if CPU == "68040":
+                m.fp[9] = m.start
             if ea.kind == "dn":
                 m.put(ea.reg, v, size)
             else:
@@ -761,6 +770,8 @@ def fmove(r):
         e = abs(v).bit_length() - 1
         m.fp[n] = (v < 0) << 95 | (0x3FFF + e) << 80 | abs(v) << (63 - e) if v else 0
         m.fp[10] = 0x04000000 if v == 0 else 0x08000000 if v < 0 else 0
+        if CPU == "68040":
+            m.fp[9] = m.start
     return [0xF200 | ea.bits, 0x4000 | code << 10 | n << 7] + ea.ext, load
 
 
@@ -775,6 +786,91 @@ def fscc(r):
         else:
             m.store(ea.address(m, m.start + 4), 1, 0xFF * yes)
     return [0xF240 | ea.bits, p] + ea.ext, do
+
+
+def fbranch(r):
+    """FBcc, FDBcc and FTRAPcc, on that same number."""
+    k, p, n = r.randrange(3), r.randrange(32), r.randrange(8)
+    yes = p & 15 in (2, 3, 6, 7, 10, 11, 14, 15)
+    long, by = r.randrange(2), r.choice([2, 4, 6, 0x40, -2, -0x200, 0x1234, -0x4322])
+    if k == 0:
+        def do(m):
+            if yes:
+                m.pc = (m.start + 2 + by) & M32
+        return [0xF280 | long << 6 | p] + ([by >> 16 & 0xFFFF] if long else []) + \
+            [by & 0xFFFF], do
+    if k == 1:
+        def do(m):
+            if not yes:
+                left = (m.get(n) - 1) & 0xFFFF
+                m.put(n, left, 2)
+                if left != 0xFFFF:
+                    m.pc = (m.start + 4 + by) & M32
+        return [0xF248 | n, p, by & 0xFFFF], do
+    more = r.randrange(3)
+
+    def do(m):
+        if yes:
+            m.exception(7, m.start + 2 * len(m.words), 2)
+    return [0xF278 | (4, 2, 3)[more], p] + [r.getrandbits(16) for _ in range(more)], do
+
+
+# A 68040 has these, and a rounding of its own of each but the last four.
+FP_NATIVE = {0x00, 0x04, 0x18, 0x1A, 0x20, 0x22, 0x23, 0x28, 0x24, 0x27, 0x38, 0x3A}
+FP_FORCED = {0x40, 0x41, 0x58, 0x5A, 0x60, 0x62, 0x63, 0x68}
+FP_MISSING = {0x01, 0x02, 0x03, 0x06, 0x08, 0x09, 0x0A, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11,
+              0x12, 0x14, 0x15, 0x16, 0x19, 0x1C, 0x1D, 0x1E, 0x1F, 0x21, 0x25, 0x26,
+              *range(0x30, 0x38)}
+
+
+def fmissing(r):
+    """A sine and the like, whose operand a 68040 fetches and no more, and
+    what is no instruction at all."""
+    size, code = r.choice([(1, 6), (2, 4), (4, 0), (4, 1), (8, 5), (12, 2)])
+    kinds = Ea.CTRL + ["post", "pre"] + (["dn"] if size < 8 else [])
+    ea, n = Ea(r, kinds, size), r.randrange(8)
+    op = r.randrange(0x80)
+    while op in FP_NATIVE or op & ~4 in FP_FORCED:
+        op = r.randrange(0x80)
+    reg = r.random() < .3
+
+    def do(m):
+        if op not in FP_MISSING:
+            m.exception(11, m.start, 0)
+            return
+        a = 0
+        if not reg and ea.kind != "dn":
+            a = ea.address(m, m.start + 4)
+            m.load(a, size)
+        m.fp[9] = m.start
+        m.exception(11, m.start + 2 * len(m.words), 2, a)
+    if reg:
+        return [0xF200, r.randrange(8) << 10 | n << 7 | op], do
+    return [0xF200 | ea.bits, 0x4000 | code << 10 | n << 7 | op] + ea.ext, do
+
+
+def fstate(r):
+    """FSAVE of a 68040 with nothing to say, and FRESTORE of what is there: no
+    frame, but where its first byte is nought."""
+    save = r.randrange(2)
+    ea = Ea(r, Ea.CTRL_ALT + ["pre"] * 2 if save else Ea.CTRL + ["post"] * 2, 4)
+    if not save and ea.kind == "absl" and r.random() < .8:
+        ea.ext[1] = r.choice([a for a in range(0xE000) if base_byte(a) == 0])
+
+    def do(m):
+        if not m.sr & 0x2000:
+            m.exception(8, m.start, 0)
+        elif save:
+            m.store(ea.address(m, m.start + 2), 4, 0x41000000)
+        else:
+            was = m.get(8 + ea.reg)
+            if m.load(ea.address(m, m.start + 2), 1) == 0:
+                m.fp = dict.fromkeys(range(8), 0x7FFF0000 << 64 | (1 << 64) - 1)
+                return
+            if ea.kind == "post":
+                m.put(8 + ea.reg, was)
+            m.exception(14, m.start, 0)
+    return [0xF300 | (not save) << 6 | ea.bits] + ea.ext, do
 
 
 def move16(r):
@@ -803,8 +899,9 @@ def move16(r):
 CPU = "68020"
 INTEGER = [move, move, lea, lea, add, tst, cmpi, mull, divl, bit_field, bit_field, bit_field,
            chk2, chk2, cas, cas2, pack, chkl, trapcc, small, small, movem, control]
-OPS = {cpu: [fmovem, fcontrol, fmove, fscc] + INTEGER for cpu in ("68020", "68030")}
-OPS["68040"] = [move16, move16] + INTEGER
+FLOATING = [fmovem, fcontrol, fmove, fscc, fbranch]
+OPS = {"68020": FLOATING + INTEGER, "68030": FLOATING + INTEGER,
+       "68040": [move16, move16, fmissing, fstate] + FLOATING + INTEGER}
 
 
 def make(r, only, storm):

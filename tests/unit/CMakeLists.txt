@@ -67,7 +67,8 @@ if(EMU_GUEST_ARCH_M68K)
                                            test_z85c30.c test_scsi.c test_ata.c
                                            test_dsp56001.c)
     if(M68K_020)
-        target_sources(emu-unit PRIVATE test_m68020.c test_m68040.c)
+        target_sources(emu-unit PRIVATE test_m68020.c test_m68040.c
+                                               test_m68040_fpu.c)
     endif()
     if(M68K_ATARI_ST)
         target_sources(emu-unit PRIVATE test_atarist.c)
@@ -1013,6 +1014,11 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                          "${CMAKE_CURRENT_SOURCE_DIR}/test_m68040.c" --as ${M68K_AS}
                          --cpu 68040 --least 80)
         set_tests_properties(m68040-unit-words PROPERTIES LABELS fast)
+        add_test(NAME m68040-fpu-unit-words
+                 COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/words.py"
+                         "${CMAKE_CURRENT_SOURCE_DIR}/test_m68040_fpu.c" --as ${M68K_AS}
+                         --cpu 68040 --least 44)
+        set_tests_properties(m68040-fpu-unit-words PROPERTIES LABELS fast)
     endif()
     # SingleStepTests' cases: skipped, and said to be, until
     # scripts/fetch-m68000-tests.sh has fetched them.
@@ -1056,6 +1062,17 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                          $<TARGET_FILE:m68k-fpu> --need-mpmath)
         set_tests_properties(m68k-fpu PROPERTIES
             LABELS "fast;oracle" SKIP_RETURN_CODE 77 PROCESSORS 4)
+        # A 68040 and Motorola's package for what it leaves to software: the
+        # 68881's answers again. Skipped until scripts/fetch-fpsp.sh has
+        # fetched it, and without a 68000 assembler.
+        if(M68K_020)
+            add_test(NAME m68040-fpsp
+                     COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/fpsp.py"
+                             $<TARGET_FILE:m68k-fpsp> --as "${M68K_AS}"
+                             --out "${CMAKE_CURRENT_BINARY_DIR}/fpsp")
+            set_tests_properties(m68040-fpsp PROPERTIES
+                LABELS "fast;oracle" SKIP_RETURN_CODE 77 PROCESSORS 4)
+        endif()
     endif()
     # The MPP viewer's routines on the Atari ST: skipped until
     # scripts/fetch-mpp.sh has fetched them.
@@ -1076,7 +1093,7 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                          $<TARGET_FILE:emu-host> --cc ${M68K_GCC} --rounds 8)
         set_tests_properties(m68k-compiled-c PROPERTIES LABELS fast)
         if(M68K_020)
-            foreach(_part 68020 68030)
+            foreach(_part 68020 68030 68040)
                 add_test(NAME m${_part}-compiled-c
                          COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/cdiff.py"
                                  $<TARGET_FILE:emu-host> --cc ${M68K_GCC} --rounds 8

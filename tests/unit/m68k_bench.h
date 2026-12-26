@@ -162,7 +162,7 @@ static inline m68k_cpu_t *fresh(m68k_model_t model)
     CHECK(emu_bus_add_mmio(&g_bus, "dev", DEV, 0x100u, &k_dev, NULL));
     memset(c, 0, sizeof(*c));
     m68k_cpu_init(c, &g_bus);
-    m68020_set_model(c, model, (model == M68K_MODEL_68040)   ? M68K_FPU_NONE
+    m68020_set_model(c, model, (model == M68K_MODEL_68040)   ? M68K_FPU_68040
                                : (model == M68K_MODEL_68030) ? M68K_FPU_68882
                                                              : M68K_FPU_68881);
     m68k_cpu_reset(c, CODE);

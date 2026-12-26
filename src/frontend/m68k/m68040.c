@@ -598,7 +598,6 @@ void m68040_take_fault(m68k_cpu_t *c, uint32_t pc)
 {
     m68020_t *const e = &c->ext;
 
-    m68k_spend(c, FAULT_CYCLES);
     e->posted_n = 0u; /* it is run again, and writes again */
     if (e->fault.kind == (uint8_t)M68020_FAULT_ODD) {
         const uint32_t to = e->fault.addr & ~1u;
@@ -614,6 +613,7 @@ void m68040_take_fault(m68k_cpu_t *c, uint32_t pc)
         }
         return;
     }
+    m68k_spend(c, FAULT_CYCLES);
     /* a MOVEM goes on from the address it had worked out */
     if (e->redo.moved != 0u) {
         take(c, pc, M68040_SSW_CM, e->redo.ea);

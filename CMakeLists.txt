@@ -1234,6 +1234,7 @@ if(EMU_GUEST_ARCH_M68K)
             src/frontend/m68k/m68020_interp.c
             src/frontend/m68k/m68030_mmu.c
             src/frontend/m68k/m68040.c
+            src/frontend/m68k/m68040_fpu.c
         )
     endif()
 
@@ -1675,6 +1676,11 @@ if(EMU_PLATFORM STREQUAL "host" AND EMU_GUEST_ARCH_M68K)
     if(M68K_020)
         add_executable(m68k-later tests/tools/m68k_later.c)
         target_link_libraries(m68k-later PRIVATE emucore)
+
+        # m68k-fpsp: a 68040 with Motorola's floating-point package in it,
+        # for tests/m68k-check/fpsp.py.
+        add_executable(m68k-fpsp tests/tools/m68k_fpsp.c)
+        target_link_libraries(m68k-fpsp PRIVATE emucore)
     endif()
 
     # m68k-fpu: the 68881, a command word a line, for

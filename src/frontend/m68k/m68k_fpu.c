@@ -9,7 +9,9 @@
  */
 #include "m68k/m68k_fpu.h"
 
+#include "m68040_fpu.h"
 #include "m68k_fpmath.h"
+#include "m68k_fpu_ops.h"
 
 #include "emu/emu_types.h"
 
@@ -19,9 +21,9 @@ const uint8_t m68k_fpu_bytes[8] = {4u, 4u, 12u, 12u, 2u, 8u, 1u, 12u};
 
 #define FPCR_WRITABLE 0x0000FFF0u
 #define FPSR_WRITABLE 0x0FFFFFF8u
-#define EXC_BYTE 0xFF00u
-#define QUIET (1ull << 62)
-#define INTEGER (1ull << 63)
+#define EXC_BYTE M68K_FPU_EXC_BYTE
+#define QUIET M68K_FPU_QUIET
+#define INTEGER M68K_FPU_INTEGER
 
 #define BSUN M68K_FPEXC_BSUN
 #define SNAN M68K_FPEXC_SNAN
@@ -60,7 +62,7 @@ static fpw_t special(uint64_t man, uint32_t neg)
     return v;
 }
 
-static fpw_t from_reg(m68k_fpreg_t r)
+fpw_t m68k_fpu_from_reg(m68k_fpreg_t r)
 {
     const uint32_t neg = r.se >> 15;
     const int32_t e = r.se & 0x7FFF;
@@ -69,8 +71,7 @@ static fpw_t from_reg(m68k_fpreg_t r)
                        : fpw_from_u64(r.man, neg != 0u, e - 16383 - 63);
 }
 
-/* A number that fpw_finish has passed for one of the extended formats. */
-static m68k_fpreg_t to_reg(fpw_t v)
+m68k_fpreg_t m68k_fpu_to_reg(fpw_t v)
 {
     m68k_fpreg_t r = {0u, (uint16_t)(v.neg << 15)};
 
@@ -99,7 +100,7 @@ static fpw_t from_extended(const uint32_t op[3])
     const m68k_fpreg_t r = {((uint64_t)op[1] << 32) | op[2],
                             (uint16_t)(op[0] >> 16)};
 
-    return from_reg(r);
+    return m68k_fpu_from_reg(r);
 }
 
 /* A single or a double: `man` its fraction at the top of 64 bits. */
@@ -145,7 +146,7 @@ static fpw_t from_packed(const uint32_t op[3], fpw_round_t mode, uint32_t *exc)
     return v;
 }
 
-static fpw_t from_memory(uint32_t fmt, const uint32_t op[3], fpw_round_t mode,
+fpw_t m68k_fpu_from_memory(uint32_t fmt, const uint32_t op[3], fpw_round_t mode,
                          uint32_t *exc)
 {
     switch (fmt) {
@@ -174,7 +175,7 @@ static fpw_t from_memory(uint32_t fmt, const uint32_t op[3], fpw_round_t mode,
 /* ------------------------------------------------------------------ */
 
 /* 6.1.10: what the standard's five are made of. */
-static void raise(m68k_fpu_t *f, uint32_t exc)
+void m68k_fpu_raise(m68k_fpu_t *f, uint32_t exc)
 {
     f->fpsr |= exc;
     if ((exc & (BSUN | SNAN | OPERR)) != 0u) {
@@ -196,7 +197,7 @@ static void raise(m68k_fpu_t *f, uint32_t exc)
 
 /* The first of the enabled ones, in 6.1.9's order, which is the bits' but
  * for the two inexacts'. */
-static uint32_t vector_of(const m68k_fpu_t *f)
+uint32_t m68k_fpu_vector_of(const m68k_fpu_t *f)
 {
     static const uint8_t vector[8] = {
         M68K_VEC_FP_BSUN, M68K_VEC_FP_SNAN, M68K_VEC_FP_OPERR,
@@ -212,22 +213,33 @@ static uint32_t vector_of(const m68k_fpu_t *f)
     return exc == 0u ? 0u : vector[__builtin_clz(exc) - 16];
 }
 
+#if M68K_020
+#define IS_040(f) ((f)->model == (uint8_t)M68K_FPU_68040)
+#else
+#define IS_040(f) false
+#endif
+
 uint32_t m68k_fpu_report(m68k_fpu_t *f)
 {
     uint32_t v;
 
+#if M68K_020
+    if (IS_040(f)) {
+        return m68040_fpu_report(f);
+    }
+#endif
     f->null = false;
     if (EMU_LIKELY(!f->pending)) {
         return 0u;
     }
-    v = vector_of(f);
+    v = m68k_fpu_vector_of(f);
     if (v == 0u || f->model == M68K_FPU_68881) {
         f->pending = false;
     }
     return v;
 }
 
-static uint32_t from_finish(uint32_t e)
+uint32_t m68k_fpu_from_finish(uint32_t e)
 {
     return ((e & FPW_OVFL) != 0u ? OVFL : 0u) | ((e & FPW_UNFL) != 0u ? UNFL : 0u) |
            ((e & FPW_INEX) != 0u ? INEX2 : 0u);
@@ -257,7 +269,7 @@ static m68k_fpreg_t wrapped(fpw_t v, fpw_round_t mode)
 /* Operations                                                          */
 /* ------------------------------------------------------------------ */
 
-static void set_cc(m68k_fpu_t *f, fpw_t v)
+void m68k_fpu_set_cc(m68k_fpu_t *f, fpw_t v)
 {
     uint32_t cc = v.neg != 0u ? M68K_FPSR_N : 0u;
 
@@ -309,7 +321,7 @@ static bool is_dyadic(uint32_t op)
     return op >= 0x20u && (op < 0x30u || op == 0x38u);
 }
 
-static fpw_t add(fpw_t a, fpw_t b, fpw_round_t mode, uint32_t *exc)
+fpw_t m68k_fpu_add(fpw_t a, fpw_t b, fpw_round_t mode, uint32_t *exc)
 {
     fpw_t r;
 
@@ -328,7 +340,7 @@ static fpw_t add(fpw_t a, fpw_t b, fpw_round_t mode, uint32_t *exc)
     return r;
 }
 
-static fpw_t multiply(fpw_t a, fpw_t b, uint32_t *exc)
+fpw_t m68k_fpu_multiply(fpw_t a, fpw_t b, uint32_t *exc)
 {
     if (a.cls == FPW_INF || b.cls == FPW_INF) {
         if (a.cls == FPW_ZERO || b.cls == FPW_ZERO) {
@@ -340,7 +352,7 @@ static fpw_t multiply(fpw_t a, fpw_t b, uint32_t *exc)
     return fpw_mul(a, b);
 }
 
-static fpw_t divide(fpw_t a, fpw_t b, uint32_t *exc)
+fpw_t m68k_fpu_divide(fpw_t a, fpw_t b, uint32_t *exc)
 {
     const uint32_t neg = a.neg ^ b.neg;
 
@@ -407,7 +419,7 @@ static fpw_t scale(fpw_t y, fpw_t x, uint32_t *exc)
 }
 
 /* 24 bits of a mantissa, for FSGLMUL and FSGLDIV. */
-static fpw_t cut24(fpw_t v)
+fpw_t m68k_fpu_cut24(fpw_t v)
 {
     if (v.cls == FPW_NUM) {
         v.hi &= ~0ull << 40;
@@ -417,7 +429,7 @@ static fpw_t cut24(fpw_t v)
 
 /* FCMP's own codes: the sign of the difference, but for two zeros or two
  * infinities the destination's; and never the infinity's bit. */
-static void compare(m68k_fpu_t *f, fpw_t y, fpw_t x)
+void m68k_fpu_compare(m68k_fpu_t *f, fpw_t y, fpw_t x)
 {
     fpw_t r = w_one;
     int c;
@@ -432,7 +444,7 @@ static void compare(m68k_fpu_t *f, fpw_t y, fpw_t x)
     if (c == 0) {
         r.cls = FPW_ZERO;
     }
-    set_cc(f, r);
+    m68k_fpu_set_cc(f, r);
 }
 
 /* What a function of one operand is where it is not a calculation. True if
@@ -577,6 +589,13 @@ static const int8_t function_of[0x20] = {
     -1, FPW_COSH, -1, -1, FPW_ACOS, FPW_COS, -1, -1,
 };
 
+fpw_t m68k_fpu_square_root(fpw_t a, uint32_t *exc)
+{
+    fpw_t r;
+
+    return monadic_special(0x04u, a, &r, exc) ? r : fpw_sqrt(a);
+}
+
 static fpw_t monadic(uint32_t op, fpw_t x, fpw_round_t mode, uint32_t *exc)
 {
     uint32_t inex = 0u;
@@ -587,7 +606,7 @@ static fpw_t monadic(uint32_t op, fpw_t x, fpw_round_t mode, uint32_t *exc)
     case 0x01u: /* FINT */
     case 0x03u: /* FINTRZ */
         r = fpw_rint(x, op == 0x01u ? mode : FPW_RZ, &inex);
-        *exc |= from_finish(inex);
+        *exc |= m68k_fpu_from_finish(inex);
         return r;
     case 0x18u: /* FABS */
         return signed_as(x, 0u);
@@ -618,7 +637,7 @@ static fpw_t monadic(uint32_t op, fpw_t x, fpw_round_t mode, uint32_t *exc)
     }
 }
 
-static const fpw_format_t *precision(const m68k_fpu_t *f)
+const fpw_format_t *m68k_fpu_precision(const m68k_fpu_t *f)
 {
     switch ((f->fpcr >> 6) & 3u) {
     case 1u:
@@ -638,21 +657,21 @@ static void finish(m68k_fpu_t *f, uint32_t n, fpw_t r, uint32_t exc,
     uint32_t e = 0u;
     const fpw_t v = fpw_finish(r, fmt, mode, &e);
 
-    exc |= from_finish(e);
-    raise(f, exc);
+    exc |= m68k_fpu_from_finish(e);
+    m68k_fpu_raise(f, exc);
     if (EMU_UNLIKELY((exc & (OVFL | UNFL)) != 0u) &&
         (exc & (SNAN | OPERR | DZ)) == 0u) {
         f->exceptional = wrapped(r, mode);
     } else if ((exc & (SNAN | OPERR | DZ)) != 0u) {
-        f->exceptional = to_reg(source);
+        f->exceptional = m68k_fpu_to_reg(source);
     }
     if (EMU_UNLIKELY((exc & f->fpcr & (SNAN | OPERR | DZ)) != 0u)) {
         f->pending = true; /* and the register is as it was */
         return;
     }
-    f->fp[n] = to_reg(v);
-    set_cc(f, v);
-    if (EMU_UNLIKELY(vector_of(f) != 0u)) {
+    f->fp[n] = m68k_fpu_to_reg(v);
+    m68k_fpu_set_cc(f, v);
+    if (EMU_UNLIKELY(m68k_fpu_vector_of(f) != 0u)) {
         f->pending = true;
     }
 }
@@ -662,7 +681,7 @@ uint32_t m68k_fpu_operate(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
     const fpw_round_t mode = (fpw_round_t)((f->fpcr >> 4) & 3u);
     const uint32_t n = (cmd >> 7) & 7u;
     const uint32_t from = (cmd >> 10) & 7u;
-    const fpw_format_t *fmt = precision(f);
+    const fpw_format_t *fmt = m68k_fpu_precision(f);
     uint32_t what = op_of(cmd);
     uint32_t exc = 0u;
     fpw_t x, y, r;
@@ -671,17 +690,20 @@ uint32_t m68k_fpu_operate(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
     f->command = (uint16_t)cmd;
     if (m68k_fpu_is_constant(cmd)) {
         f->fpsr &= ~EXC_BYTE;
+        /* The mantissa alone is rounded: "OVFL Cleared", though 10^4096 is
+         * asked for in single precision. */
         r = fpw_constant(cmd & 0x7Fu);
-        finish(f, n, r, 0u, fmt, r);
+        finish(f, n, r, 0u,
+               &(fpw_format_t){fmt->bits, fpw_extended.emin, fpw_extended.emax}, r);
         return 0u;
     }
     if ((cmd & 0x7Fu) >= 0x40u) {
         return M68K_VEC_FLINE;
     }
     f->fpsr &= ~EXC_BYTE;
-    x = (cmd & 0x4000u) == 0u ? from_reg(f->fp[from])
-                              : from_memory(from, op, mode, &exc);
-    y = is_dyadic(what) ? from_reg(f->fp[n]) : w_zero;
+    x = (cmd & 0x4000u) == 0u ? m68k_fpu_from_reg(f->fp[from])
+                              : m68k_fpu_from_memory(from, op, mode, &exc);
+    y = is_dyadic(what) ? m68k_fpu_from_reg(f->fp[n]) : w_zero;
 
     if (EMU_UNLIKELY(x.cls == FPW_NAN || y.cls == FPW_NAN)) {
         /* 4.5.4: the destination's if both are, and a quiet one. */
@@ -692,57 +714,57 @@ uint32_t m68k_fpu_operate(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
         r = y.cls == FPW_NAN ? y : x;
         r.hi |= QUIET;
         if (what >= 0x38u) {
-            raise(f, exc);
+            m68k_fpu_raise(f, exc);
             if ((exc & SNAN) != 0u) {
-                f->exceptional = to_reg(x);
+                f->exceptional = m68k_fpu_to_reg(x);
             }
-            set_cc(f, r);
-            f->pending = vector_of(f) != 0u;
+            m68k_fpu_set_cc(f, r);
+            f->pending = m68k_fpu_vector_of(f) != 0u;
             return 0u;
         }
         if ((what & 0x38u) == 0x30u && (exc & f->fpcr & SNAN) == 0u) {
-            f->fp[cmd & 7u] = to_reg(r);
+            f->fp[cmd & 7u] = m68k_fpu_to_reg(r);
         }
         finish(f, n, r, exc, fmt, x);
         return 0u;
     }
     switch (what) {
     case 0x20u:
-        r = divide(y, x, &exc);
+        r = m68k_fpu_divide(y, x, &exc);
         break;
     case 0x21u:
     case 0x25u:
         r = remainder_of(f, y, x, what == 0x25u, &exc);
         break;
     case 0x22u:
-        r = add(y, x, mode, &exc);
+        r = m68k_fpu_add(y, x, mode, &exc);
         break;
     case 0x23u:
-        r = multiply(y, x, &exc);
+        r = m68k_fpu_multiply(y, x, &exc);
         break;
     case 0x24u:
-        r = divide(cut24(y), cut24(x), &exc);
+        r = m68k_fpu_divide(m68k_fpu_cut24(y), m68k_fpu_cut24(x), &exc);
         fmt = &fpw_sgl;
         break;
     case 0x26u:
         r = scale(y, x, &exc);
         break;
     case 0x27u:
-        r = multiply(cut24(y), cut24(x), &exc);
+        r = m68k_fpu_multiply(m68k_fpu_cut24(y), m68k_fpu_cut24(x), &exc);
         fmt = &fpw_sgl;
         break;
     case 0x28u:
-        r = add(y, signed_as(x, x.neg ^ 1u), mode, &exc);
+        r = m68k_fpu_add(y, signed_as(x, x.neg ^ 1u), mode, &exc);
         break;
     case 0x38u:
     case 0x3Au:
-        raise(f, exc);
+        m68k_fpu_raise(f, exc);
         if (what == 0x38u) {
-            compare(f, y, x);
+            m68k_fpu_compare(f, y, x);
         } else {
-            set_cc(f, x);
+            m68k_fpu_set_cc(f, x);
         }
-        f->pending = vector_of(f) != 0u;
+        f->pending = m68k_fpu_vector_of(f) != 0u;
         return 0u;
     default:
         if ((what & 0x38u) == 0x30u) { /* FSINCOS: the cosine first */
@@ -762,8 +784,8 @@ uint32_t m68k_fpu_operate(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
                 c.lo |= 1u;
             }
             if ((exc & f->fpcr & OPERR) == 0u) {
-                f->fp[cmd & 7u] = to_reg(fpw_finish(c, fmt, mode, &e));
-                exc |= from_finish(e);
+                f->fp[cmd & 7u] = m68k_fpu_to_reg(fpw_finish(c, fmt, mode, &e));
+                exc |= m68k_fpu_from_finish(e);
             }
             break;
         }
@@ -778,7 +800,7 @@ uint32_t m68k_fpu_operate(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
 /* To memory                                                           */
 /* ------------------------------------------------------------------ */
 
-static uint32_t to_integer(fpw_t v, uint32_t bits, fpw_round_t mode,
+uint32_t m68k_fpu_to_integer(fpw_t v, uint32_t bits, fpw_round_t mode,
                            uint32_t *exc)
 {
     const uint64_t top = 1ull << (bits - 1u);
@@ -795,7 +817,7 @@ static uint32_t to_integer(fpw_t v, uint32_t bits, fpw_round_t mode,
     }
     v = fpw_rint(v, mode, &inex);
     if (v.cls == FPW_ZERO) {
-        *exc |= from_finish(inex);
+        *exc |= m68k_fpu_from_finish(inex);
         return 0u;
     }
     n = v.cls == FPW_INF || v.exp > 40 ? ~0ull : v.hi >> (63 - v.exp);
@@ -803,7 +825,7 @@ static uint32_t to_integer(fpw_t v, uint32_t bits, fpw_round_t mode,
         *exc |= OPERR;
         n = top - 1u + v.neg;
     } else {
-        *exc |= from_finish(inex);
+        *exc |= m68k_fpu_from_finish(inex);
     }
     return (uint32_t)(v.neg != 0u ? 0u - n : n);
 }
@@ -828,6 +850,24 @@ static uint64_t to_short(fpw_t v, int32_t bias, uint32_t field)
         }
     }
     return sign | (e << (63u - field)) | ((man << 1) >> (field + 1u));
+}
+
+void m68k_fpu_to_memory(uint32_t fmt, fpw_t v, uint32_t op[3])
+{
+    if (fmt == M68K_FPF_S) {
+        op[0] = (uint32_t)(to_short(v, 127, 8u) >> 32);
+    } else if (fmt == M68K_FPF_D) {
+        const uint64_t d = to_short(v, 1023, 11u);
+
+        op[0] = (uint32_t)(d >> 32);
+        op[1] = (uint32_t)d;
+    } else {
+        const m68k_fpreg_t r = m68k_fpu_to_reg(v);
+
+        op[0] = (uint32_t)r.se << 16;
+        op[1] = (uint32_t)(r.man >> 32);
+        op[2] = (uint32_t)r.man;
+    }
 }
 
 static void to_packed(fpw_t v, int32_t k, fpw_round_t mode, uint32_t op[3],
@@ -880,7 +920,7 @@ uint32_t m68k_fpu_store(m68k_fpu_t *f, uint32_t cmd, uint32_t k, uint32_t op[3])
 {
     const fpw_round_t mode = (fpw_round_t)((f->fpcr >> 4) & 3u);
     const uint32_t fmt = (cmd >> 10) & 7u;
-    fpw_t v = from_reg(f->fp[(cmd >> 7) & 7u]);
+    fpw_t v = m68k_fpu_from_reg(f->fp[(cmd >> 7) & 7u]);
     const fpw_t source = v;
     uint32_t exc = 0u;
     uint32_t e = 0u;
@@ -895,44 +935,30 @@ uint32_t m68k_fpu_store(m68k_fpu_t *f, uint32_t cmd, uint32_t k, uint32_t op[3])
     }
     switch (fmt) {
     case M68K_FPF_L:
-        op[0] = to_integer(v, 32u, mode, &exc);
+        op[0] = m68k_fpu_to_integer(v, 32u, mode, &exc);
         break;
     case M68K_FPF_W:
-        op[0] = to_integer(v, 16u, mode, &exc) & 0xFFFFu;
+        op[0] = m68k_fpu_to_integer(v, 16u, mode, &exc) & 0xFFFFu;
         break;
     case M68K_FPF_B:
-        op[0] = to_integer(v, 8u, mode, &exc) & 0xFFu;
+        op[0] = m68k_fpu_to_integer(v, 8u, mode, &exc) & 0xFFu;
         break;
     case M68K_FPF_S:
-        v = fpw_finish(v, &fpw_single, mode, &e);
-        op[0] = (uint32_t)(to_short(v, 127, 8u) >> 32);
+        m68k_fpu_to_memory(fmt, fpw_finish(v, &fpw_single, mode, &e), op);
         break;
-    case M68K_FPF_D: {
-        uint64_t d;
-
-        v = fpw_finish(v, &fpw_double, mode, &e);
-        d = to_short(v, 1023, 11u);
-        op[0] = (uint32_t)(d >> 32);
-        op[1] = (uint32_t)d;
+    case M68K_FPF_D:
+        m68k_fpu_to_memory(fmt, fpw_finish(v, &fpw_double, mode, &e), op);
         break;
-    }
-    case M68K_FPF_X: {
-        m68k_fpreg_t r;
-
-        v = fpw_finish(v, &fpw_extended, mode, &e);
-        r = to_reg(v);
-        op[0] = (uint32_t)r.se << 16;
-        op[1] = (uint32_t)(r.man >> 32);
-        op[2] = (uint32_t)r.man;
+    case M68K_FPF_X:
+        m68k_fpu_to_memory(fmt, fpw_finish(v, &fpw_extended, mode, &e), op);
         break;
-    }
     default:
         k = fmt == M68K_FPF_P ? cmd : k;
         to_packed(v, (int32_t)((k & 0x7Fu) ^ 0x40u) - 0x40, mode, op, &exc);
         break;
     }
-    exc |= from_finish(e);
-    raise(f, exc);
+    exc |= m68k_fpu_from_finish(e);
+    m68k_fpu_raise(f, exc);
     if ((exc & (OVFL | UNFL)) != 0u) {
         /* rounded as the destination is, with an exponent of 15 bits */
         fpw_format_t wide = fmt == M68K_FPF_S ? fpw_single
@@ -940,11 +966,11 @@ uint32_t m68k_fpu_store(m68k_fpu_t *f, uint32_t cmd, uint32_t k, uint32_t op[3])
 
         wide.emin = fpw_extended.emin - 64;
         wide.emax = fpw_extended.emax;
-        f->exceptional = to_reg(fpw_finish(source, &wide, mode, &e));
+        f->exceptional = m68k_fpu_to_reg(fpw_finish(source, &wide, mode, &e));
     } else if (exc != 0u) {
-        f->exceptional = to_reg(source);
+        f->exceptional = m68k_fpu_to_reg(source);
     }
-    return vector_of(f);
+    return m68k_fpu_vector_of(f);
 }
 
 /* ------------------------------------------------------------------ */
@@ -958,7 +984,9 @@ uint32_t m68k_fpu_condition(m68k_fpu_t *f, uint32_t predicate, bool *yes)
     const bool nan = (f->fpsr & M68K_FPSR_NAN) != 0u;
     bool r;
 
-    f->null = false;
+    if (!IS_040(f)) { /* whose manual says so, in 9.8 */
+        f->null = false;
+    }
     /* The upper eight are the lower eight's opposites, last to first. */
     switch ((predicate & 8u) != 0u ? ~predicate & 7u : predicate & 7u) {
     case 0u:
@@ -988,7 +1016,7 @@ uint32_t m68k_fpu_condition(m68k_fpu_t *f, uint32_t predicate, bool *yes)
     }
     *yes = r != ((predicate & 8u) != 0u);
     if ((predicate & 0x10u) != 0u && nan) {
-        raise(f, BSUN);
+        m68k_fpu_raise(f, BSUN);
         if ((f->fpcr & BSUN) != 0u) {
             return M68K_VEC_FP_BSUN;
         }
@@ -1035,7 +1063,7 @@ void m68k_fpu_reset(m68k_fpu_t *f)
     f->model = model;
     f->null = true;
     for (uint32_t n = 0u; n < 8u; n++) {
-        f->fp[n] = to_reg(w_nan);
+        f->fp[n] = m68k_fpu_to_reg(w_nan);
     }
 }
 
@@ -1055,6 +1083,11 @@ uint32_t m68k_fpu_save(m68k_fpu_t *f, uint32_t w[M68K_FPU_FRAME_WORDS])
     const uint32_t words = (format & 0xFFu) / 4u + 1u;
     uint32_t *top;
 
+#if M68K_020
+    if (IS_040(f)) {
+        return m68040_fpu_save(f, w);
+    }
+#endif
     (void)memset(w, 0, M68K_FPU_FRAME_WORDS * sizeof w[0]);
     if (f->null) {
         return 1u;
@@ -1074,6 +1107,11 @@ int32_t m68k_fpu_frame_words(const m68k_fpu_t *f, uint32_t first)
 {
     const uint32_t format = first >> 16;
 
+#if M68K_020
+    if (IS_040(f)) {
+        return m68040_fpu_frame_words(first);
+    }
+#endif
     if ((format >> 8) == 0u) {
         return 0;
     }
@@ -1089,6 +1127,12 @@ void m68k_fpu_restore(m68k_fpu_t *f, const uint32_t *w)
     const uint32_t words = (w[0] >> 16 & 0xFFu) / 4u + 1u;
     const uint32_t *top;
 
+#if M68K_020
+    if (IS_040(f)) {
+        m68040_fpu_restore(f, w);
+        return;
+    }
+#endif
     if ((w[0] >> 24) == 0u) {
         m68k_fpu_reset(f);
         return;

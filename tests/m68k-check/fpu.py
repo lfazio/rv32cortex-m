@@ -400,6 +400,12 @@ CONSTANTS = {0x00: lambda: mpmath.pi + 0, 0x0B: lambda: mpmath.log(2) / mpmath.l
              0x0E: lambda: 1 / mpmath.log(10), 0x0F: lambda: mpmath.mpf(0),
              0x30: lambda: mpmath.log(2), 0x31: lambda: mpmath.log(10)}
 
+# Where the chip's ROM is not the number to its last bit: 64 bits of it, the
+# exponent of the last and whether there is more. From the tables of
+# Motorola's package for the 68040 (get_op.sa), which fpsp.py asks directly.
+ROM = {0x0B: (0x9A209A84FBCFF798, -65, True), 0x0C: (0xADF85458A2BB4A9A, -62, True),
+       0x0E: (0xDE5BD8A937287195, -65, False), 0x3E: (0x9E8B3B5DC53D5DE5, 6740, True)}
+
 # ---------------------------------------------------------------------
 # A command: what FPSR and the register are after it
 # ---------------------------------------------------------------------
@@ -597,8 +603,10 @@ def packed(v, k, mode):
         ten -= 1
     while 10 ** max(ten + 1, 0) * bottom <= top * 10 ** max(-ten - 1, 0):
         ten += 1
+    if k <= 0:  # FORTRAN's F format: none beyond the k-th place
+        ten = max(ten, k)
     while True:
-        count = min(max(k if k > 0 else ten + 1 - k, 1), 17)
+        count = min(k if k > 0 else ten + 1 - k, 17)
         up = count - 1 - ten
         q, r = divmod(top * 10 ** max(up, 0), bottom * 10 ** max(-up, 0))
         half = bottom * 10 ** max(-up, 0)
@@ -607,6 +615,8 @@ def packed(v, k, mode):
         if q < 10 ** count:
             break
         ten += 1
+    if q == 0:
+        ten = -1 if k < 0 else 1
     text = str(q).ljust(17, "0")
     word = (s << 31) | (int(ten < 0) << 30) | int(text[0])
     exp = "%04d" % abs(ten)
@@ -885,11 +895,14 @@ def run_constant(case):
     off = cmd & 0x7F
     mode = (fpcr >> 4) & 3
     mpmath.mp.prec = 400
-    if off >= 0x32:
+    if off in ROM:
+        v = num(0, *ROM[off][:2]), ROM[off][2]
+    elif off >= 0x32:
         v = num(0, 10 ** (0 if off == 0x32 else 1 << (off - 0x33)), 0), False
     else:
         v = exactly(CONSTANTS[off]())
-    v, exc = rounded(v[0], v[1], precision(fpcr), mode)
+    # "rounds the mantissa to the precision", and "OVFL Cleared"
+    v, exc = rounded(v[0], v[1], (precision(fpcr)[0], *X[1:]), mode)
     fpsr = (fpsr & 0x00FF00F8) | exc | accrued(exc) | codes(v)
     return to_x(v), fpsr, None, int(vector(exc, fpcr) != 0), 0, None
 

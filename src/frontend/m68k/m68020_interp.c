@@ -18,6 +18,7 @@
 
 #include "m68k/m68k_fpcir.h"
 
+#include "m68040_fpu.h"
 #include "m68k_alu.h"
 
 #include <string.h>
@@ -767,6 +768,9 @@ static bool movem(ex_t *x, bool store)
     if (!down && M68K_EA_MODE(ea) != 3u && !ea_addr(x, ea, 0u, &space, &addr)) {
         return false;
     }
+    if (x->bad) {
+        return false; /* its own words are not all there: no address to keep */
+    }
     if (redo->moved != 0u && (!whole || M68K_EA_MODE(ea) == 6u || ea == M68K_EA_PC_DISP ||
                               ea == M68K_EA_PC_INDEX)) {
         addr = redo->ea;
@@ -1258,16 +1262,19 @@ static bool fp_address(ex_t *x, uint32_t ea, uint32_t bytes, uint32_t *space, ui
     return ea_addr(x, ea, (bytes == 1u) ? step_of(M68K_EA_REG(ea), 1u) : bytes, space, addr);
 }
 
-static bool fp_operand_in(ex_t *x, uint32_t ea, uint32_t bytes, uint32_t op[3])
+/* `*at` is its address, or zero for a register's. */
+static bool fp_operand_in(ex_t *x, uint32_t ea, uint32_t bytes, uint32_t op[3], uint32_t *at)
 {
     uint32_t space;
     uint32_t addr;
 
+    *at = 0u;
     if (M68K_EA_MODE(ea) == 0u) {
         op[0] = x->c->r[ea] & mask_of(bytes);
         return true;
     }
     if (ea == M68K_EA_IMM) {
+        *at = next_pc(x);
         for (uint32_t i = 0u; i < bytes; i += 4u) {
             op[i / 4u] = (bytes < 4u) ? ext16(x) & mask_of(bytes) : ext32(x);
         }
@@ -1281,20 +1288,31 @@ static bool fp_operand_in(ex_t *x, uint32_t ea, uint32_t bytes, uint32_t op[3])
             return false;
         }
     }
+    *at = addr;
     return true;
 }
 
-static bool fp_operand_out(ex_t *x, uint32_t ea, uint32_t bytes, const uint32_t op[3])
+/* The same the other way. With no operand there is an address all the same,
+ * and its register has moved. */
+static bool fp_operand_out(ex_t *x, uint32_t ea, uint32_t bytes, const uint32_t *op,
+                           uint32_t *at)
 {
     uint32_t space;
     uint32_t addr;
 
+    *at = 0u;
     if (M68K_EA_MODE(ea) == 0u) {
-        set_dn(x->c, ea, bytes, op[0]);
+        if (op != NULL) {
+            set_dn(x->c, ea, bytes, op[0]);
+        }
         return true;
     }
     if (!fp_address(x, ea, bytes, &space, &addr)) {
         return false;
+    }
+    *at = addr;
+    if (op == NULL) {
+        return true;
     }
     for (uint32_t i = 0u; i < bytes; i += 4u) {
         if (!wr(x, addr + i, (bytes < 4u) ? bytes : 4u, op[i / 4u])) {
@@ -1351,8 +1369,10 @@ static bool fp_movem(ex_t *x, uint32_t cmd)
             if (out ? !wr(x, addr + 4u * i, 4u, w[i])
                     : !rd(x, addr + 4u * i, 4u, space, &w[i])) {
                 c->r[an] = was;
-                redo->moved = (uint8_t)(moved - 1u);
-                redo->ea = addr;
+                if (!is_040(c)) { /* which begins it again (8.4.6.1) */
+                    redo->moved = (uint8_t)(moved - 1u);
+                    redo->ea = addr;
+                }
                 return false;
             }
         }
@@ -1360,7 +1380,10 @@ static bool fp_movem(ex_t *x, uint32_t cmd)
             m68k_fpu_set_reg(f, n, w);
         }
         addr += 12u;
-        c->cycles += 12u;
+        c->cycles += is_040(c) ? 3u : 12u;
+    }
+    if (is_040(c)) {
+        c->cycles += 13u; /* 17 for one, 3 for each other (10.7.2) */
     }
     return true;
 }
@@ -1377,7 +1400,11 @@ static bool fp_control(ex_t *x, uint32_t cmd)
     const uint32_t bytes = 4u * (uint32_t)__builtin_popcount(which);
     uint32_t w[3] = {0u, 0u, 0u};
     uint32_t n = 0u;
+    uint32_t at;
 
+    if (is_040(x->c)) {
+        x->c->cycles += bytes / 2u; /* 2 for each, and the instruction's 1 */
+    }
     if ((mode < 2u && bytes != 4u) || (mode == 1u && which != 1u) ||
         ea > (out ? M68K_EA_ABS_L : M68K_EA_IMM)) {
         return refuse(x, M68K_VEC_LINE_F);
@@ -1392,11 +1419,11 @@ static bool fp_control(ex_t *x, uint32_t cmd)
             x->c->r[ea] = w[0];
             return true;
         }
-        return fp_operand_out(x, ea, bytes, w);
+        return fp_operand_out(x, ea, bytes, w, &at);
     }
     if (mode < 2u) {
         w[0] = x->c->r[ea];
-    } else if (!fp_operand_in(x, ea, bytes, w)) {
+    } else if (!fp_operand_in(x, ea, bytes, w, &at)) {
         return false;
     }
     if (x->bad) {
@@ -1407,6 +1434,70 @@ static bool fp_control(ex_t *x, uint32_t cmd)
             m68k_fpu_set_control(f, bit, w[n++]);
         }
     }
+    return true;
+}
+
+/* After the instruction, in a 68040's frame that has its operand's address.
+ * It is not traced: that is the handler's to see to (8.4.6.2). */
+static EMU_COLD_NOINLINE bool trap_040(ex_t *x, uint32_t vector, uint32_t format, uint32_t at)
+{
+    x->c->exc_group = 1u;
+    (void)m68020_exception(x->c, vector, next_pc(x), format, at);
+    return false;
+}
+
+/* The same instructions in a 68040, which has its own unit and does the
+ * commoner ones (m68040_fpu.c). */
+static bool fp_arithmetic_040(ex_t *x, uint32_t cmd)
+{
+    m68k_cpu_t *const c = x->c;
+    m68k_fpu_t *const f = &c->ext.fpu;
+    const uint32_t ea = x->d->dst;
+    const bool store = (cmd >> 13) == M68K_FPC_STORE;
+    const bool constant = m68k_fpu_is_constant(cmd);
+    const uint32_t bytes = m68k_fpu_bytes[(cmd >> 10) & 7u];
+    const uint32_t vector = m68040_fpu_report(f);
+    m68040_fp_t has = M68040_FP_NATIVE;
+    uint32_t op[3] = {0u, 0u, 0u};
+    uint32_t at = 0u;
+
+    if (vector != 0u) {
+        return refuse(x, vector);
+    }
+    if (!store) {
+        has = ((cmd >> 13) == M68K_FPC_UNDEFINED) ? M68040_FP_ILLEGAL : m68040_fpu_has(cmd);
+    }
+    if (has == M68040_FP_ILLEGAL || (constant && ea != 0u) ||
+        ((store || (cmd >> 13) == M68K_FPC_EA) && !constant && !fp_modes(ea, store, bytes))) {
+        return refuse(x, M68K_VEC_LINE_F);
+    }
+    if (store) {
+        const m68k_fpu_t was = *f;
+        bool stored;
+        uint32_t after;
+
+        m68k_fpu_set_control(f, 1u, x->pc);
+        after = m68040_fpu_store(f, cmd, op, &stored);
+        if (!fp_operand_out(x, ea, bytes, stored ? op : NULL, &at) || x->bad) {
+            *f = was;
+            return false;
+        }
+        c->cycles += m68040_fpu_cycles(cmd);
+        return after == 0u || trap_040(x, after, M68040_FRAME_POST, at);
+    }
+    if ((cmd >> 13) == M68K_FPC_EA && !constant && !fp_operand_in(x, ea, bytes, op, &at)) {
+        return false;
+    }
+    if (x->bad) {
+        return false;
+    }
+    m68k_fpu_set_control(f, 1u, x->pc);
+    if (has == M68040_FP_MISSING) {
+        m68040_fpu_missing(f, cmd, op);
+        return trap_040(x, M68K_VEC_LINE_F, M68020_FRAME_SIX, at);
+    }
+    m68040_fpu_operate(f, cmd, op);
+    c->cycles += m68040_fpu_cycles(cmd);
     return true;
 }
 
@@ -1421,15 +1512,23 @@ static EMU_NOINLINE bool fp_general(ex_t *x)
     const uint32_t bytes = m68k_fpu_bytes[format];
     uint32_t op[3] = {0u, 0u, 0u};
     uint32_t vector;
+    uint32_t at;
 
     if (x->bad) {
         return false;
     }
-    if (class >= M68K_FPC_MOVEM_IN) {
-        return fp_movem(x, cmd);
-    }
     if (class >= M68K_FPC_CR_IN) {
-        return fp_control(x, cmd);
+        if (is_040(c)) {
+            c->ext.flow = true; /* which a 68040 traces with T0 (8.2.6) */
+        }
+        if (!((class >= M68K_FPC_MOVEM_IN) ? fp_movem(x, cmd) : fp_control(x, cmd))) {
+            return false;
+        }
+        f->null = false; /* a store of a register too: "nonconditional" (9.8) */
+        return true;
+    }
+    if (is_040(c)) {
+        return fp_arithmetic_040(x, cmd);
     }
     vector = m68k_fpu_report(f);
     if (vector != 0u) {
@@ -1451,7 +1550,7 @@ static EMU_NOINLINE bool fp_general(ex_t *x)
         }
         vector = m68k_fpu_store(f, cmd,
                                 (format == M68K_FPF_PD) ? c->r[(cmd >> 4) & 7u] : 0u, op);
-        if (!fp_operand_out(x, ea, bytes, op) || x->bad) {
+        if (!fp_operand_out(x, ea, bytes, op, &at) || x->bad) {
             *f = was;
             return false;
         }
@@ -1459,7 +1558,7 @@ static EMU_NOINLINE bool fp_general(ex_t *x)
         return (vector == 0u) || trap(x, vector, M68020_FRAME_MID);
     }
     if (class == M68K_FPC_EA && !m68k_fpu_is_constant(cmd) &&
-        !fp_operand_in(x, ea, bytes, op)) {
+        !fp_operand_in(x, ea, bytes, op, &at)) {
         return false;
     }
     if (x->bad) {
@@ -1689,13 +1788,15 @@ static EMU_ALWAYS_INLINE bool exec(ex_t *x)
         }
         break;
     case M68K_OP_LINK:
-        /* A7 is stored less four, when it is the register */
+        /* its displacement has been fetched before what is written may be
+         * over it; and A7 is stored less four, when it is the register */
+        v = (size == 4u) ? ext32(x) : (uint32_t)emu_sext(ext16(x), 16u);
         c->r[M68K_SP] -= 4u;
         if (!wr(x, c->r[M68K_SP], 4u, c->r[d->src])) {
             return false;
         }
         c->r[d->src] = c->r[M68K_SP];
-        c->r[M68K_SP] += (size == 4u) ? ext32(x) : (uint32_t)emu_sext(ext16(x), 16u);
+        c->r[M68K_SP] += v;
         break;
     case M68K_OP_UNLK:
         c->r[M68K_SP] = c->r[d->src];

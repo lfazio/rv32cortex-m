@@ -273,9 +273,9 @@ static uint32_t cycles_of(const m68k_insn_t *d)
 }
 
 /*
- * A 68040's (its User's Manual, section 10), of its two stages the one that
- * takes the longer, with what it asks for in the caches. A page of 256 lines
- * is more than there is room for here, and its instruction's to add.
+ * A 68040's (its User's Manual, sections 10.4 to 10.6), of its two stages the
+ * one that takes the longer, with what it asks for in the caches. A page of
+ * 256 lines is more than there is room for here, and its instruction's to add.
  */
 static uint32_t ea_040(uint32_t ea)
 {
@@ -286,7 +286,8 @@ static uint32_t ea_040(uint32_t ea)
     return (mode > 7u) ? 0u : (mode == 7u) ? k_seven[M68K_EA_REG(ea)] : k_mode[mode];
 }
 
-static uint32_t cycles_of_040(const m68k_insn_t *d)
+/* What is its own; its operands' addresses are beside. */
+static uint32_t own_040(const m68k_insn_t *d, bool memory)
 {
     static const uint8_t k_own[M68K_OP_COUNT] = {
         [M68K_OP_JMP] = 3u,        [M68K_OP_JSR] = 3u,         [M68K_OP_RTS] = 5u,
@@ -295,40 +296,88 @@ static uint32_t cycles_of_040(const m68k_insn_t *d)
         [M68K_OP_DBCC] = 3u,       [M68K_OP_LINK] = 3u,        [M68K_OP_UNLK] = 2u,
         [M68K_OP_MULU] = 14u,      [M68K_OP_MULS] = 16u,       [M68K_OP_MUL_L] = 20u,
         [M68K_OP_DIVU] = 27u,      [M68K_OP_DIVS] = 27u,       [M68K_OP_DIV_L] = 44u,
-        [M68K_OP_ABCD] = 3u,       [M68K_OP_SBCD] = 3u,        [M68K_OP_NBCD] = 3u,
-        [M68K_OP_EXT] = 2u,        [M68K_OP_SWAP] = 2u,        [M68K_OP_PACK] = 3u,
-        [M68K_OP_UNPK] = 4u,       [M68K_OP_ASL] = 3u,         [M68K_OP_ASR] = 2u,
-        [M68K_OP_LSL] = 2u,        [M68K_OP_LSR] = 2u,         [M68K_OP_ROL] = 3u,
-        [M68K_OP_ROR] = 3u,        [M68K_OP_ROXL] = 5u,        [M68K_OP_ROXR] = 5u,
+        [M68K_OP_ABCD] = 3u,       [M68K_OP_SBCD] = 3u,        [M68K_OP_LEA] = 1u,
+        [M68K_OP_SWAP] = 2u,       [M68K_OP_SCC] = 2u,         [M68K_OP_PEA] = 2u,
+        [M68K_OP_ASL] = 3u,        [M68K_OP_ASR] = 2u,         [M68K_OP_LSL] = 2u,
+        [M68K_OP_LSR] = 2u,        [M68K_OP_ROL] = 3u,         [M68K_OP_ROR] = 3u,
         [M68K_OP_BCHG] = 3u,       [M68K_OP_BCLR] = 3u,        [M68K_OP_BSET] = 3u,
-        [M68K_OP_BFTST] = 9u,      [M68K_OP_BFEXTU] = 9u,      [M68K_OP_BFEXTS] = 9u,
-        [M68K_OP_BFFFO] = 9u,      [M68K_OP_BFCHG] = 9u,       [M68K_OP_BFCLR] = 9u,
-        [M68K_OP_BFSET] = 9u,      [M68K_OP_BFINS] = 9u,       [M68K_OP_CHK] = 8u,
-        [M68K_OP_CHK2] = 11u,      [M68K_OP_CAS] = 36u,        [M68K_OP_CAS2] = 56u,
-        [M68K_OP_TAS] = 26u,       [M68K_OP_MOVES] = 13u,      [M68K_OP_MOVEC_TO] = 7u,
+        [M68K_OP_CHK] = 8u,        [M68K_OP_CHK2] = 11u,       [M68K_OP_CAS] = 37u,
+        [M68K_OP_CAS2] = 56u,      [M68K_OP_MOVES] = 13u,      [M68K_OP_MOVEC_TO] = 7u,
         [M68K_OP_TRAPCC] = 5u,     [M68K_OP_TRAPV] = 5u,       [M68K_OP_MOVEC_FROM] = 11u,
         [M68K_OP_MOVE_TO_SR] = 9u, [M68K_OP_ANDI_SR] = 9u,     [M68K_OP_ORI_SR] = 9u,
         [M68K_OP_EORI_SR] = 9u,    [M68K_OP_MOVE_TO_CCR] = 2u, [M68K_OP_ANDI_CCR] = 4u,
         [M68K_OP_ORI_CCR] = 4u,    [M68K_OP_EORI_CCR] = 4u,    [M68K_OP_MOVE_FROM_CCR] = 2u,
-        [M68K_OP_MOVE_FROM_SR] = 2u,                           [M68K_OP_MOVE_TO_USP] = 7u,
-        [M68K_OP_MOVE_FROM_USP] = 3u,                          [M68K_OP_MOVEP_TO_MEM] = 11u,
-        [M68K_OP_MOVEP_TO_REG] = 8u,                           [M68K_OP_MOVEM_TO_MEM] = 2u,
+        [M68K_OP_MOVE_FROM_SR] = 3u,                           [M68K_OP_MOVE_TO_USP] = 7u,
+        [M68K_OP_MOVE_FROM_USP] = 3u,                          [M68K_OP_MOVEM_TO_MEM] = 2u,
         [M68K_OP_MOVEM_TO_REG] = 3u,                           [M68K_OP_NOP] = 8u,
-        [M68K_OP_STOP] = 8u,       [M68K_OP_RESET] = 255u,     [M68K_OP_MOVE16] = 7u,
-        [M68K_OP_PFLUSH_040] = 11u,                            [M68K_OP_PTEST_040] = 25u,
-        [M68K_OP_CP_SCC] = 7u,     [M68K_OP_CP_DBCC] = 7u,     [M68K_OP_CP_TRAPCC] = 7u,
+        [M68K_OP_STOP] = 8u,       [M68K_OP_RESET] = 255u,     [M68K_OP_PTEST_040] = 25u,
+        [M68K_OP_CP_SCC] = 6u,     [M68K_OP_CP_DBCC] = 11u,    [M68K_OP_CP_TRAPCC] = 6u,
         [M68K_OP_CP_BCC] = 7u,     [M68K_OP_CP_SAVE] = 12u,    [M68K_OP_CP_RESTORE] = 13u,
     };
+
+    switch ((m68k_op_t)d->op) {
+    case M68K_OP_CACHE: /* the push of a line, and the rest */
+        return ((d->raw & 0x18u) == 0x08u && (d->raw & 0x20u) != 0u) ? 6u : 9u;
+    case M68K_OP_PFLUSH_040: /* of all that are not global */
+        return ((d->raw & 0x18u) == 0x10u) ? 27u : 11u;
+    case M68K_OP_MOVE16: /* with an address, both are said to be in memory */
+        return ((d->raw & 0x20u) != 0u) ? 8u : ((d->raw & 0x18u) == 0x08u) ? 7u : 6u;
+    case M68K_OP_BFTST:
+        return memory ? 9u : 3u;
+    case M68K_OP_BFEXTU:
+    case M68K_OP_BFEXTS:
+        return memory ? 9u : 4u;
+    case M68K_OP_BFINS:
+        return memory ? 9u : 5u;
+    case M68K_OP_BFFFO:
+        return memory ? 11u : 6u;
+    case M68K_OP_BFCHG:
+    case M68K_OP_BFCLR:
+    case M68K_OP_BFSET:
+        return memory ? 10u : 6u;
+    case M68K_OP_TAS:
+        return memory ? 26u : 2u;
+    case M68K_OP_NBCD:
+        return memory ? 2u : 3u;
+    case M68K_OP_ROXL:
+    case M68K_OP_ROXR:
+        return memory ? 2u : 5u;
+    case M68K_OP_EXT:
+        return (d->size == 4u) ? 1u : 2u;
+    case M68K_OP_ADDX:
+    case M68K_OP_SUBX:
+        return memory ? 2u : 1u;
+    case M68K_OP_PACK:
+        return memory ? 4u : 3u;
+    case M68K_OP_UNPK:
+        return memory ? 5u : 4u;
+    case M68K_OP_MOVEP_TO_MEM:
+        return (d->size == 4u) ? 13u : 11u;
+    case M68K_OP_MOVEP_TO_REG:
+        return (d->size == 4u) ? 10u : 7u;
+    default:
+        return (k_own[d->op] != 0u) ? k_own[d->op] : 1u;
+    }
+}
+
+static uint32_t cycles_of_040(const m68k_insn_t *d)
+{
     const bool from_memory = M68K_EA_MODE(d->src) >= 2u && d->src < M68K_EA_IMM;
     const bool to_memory = M68K_EA_MODE(d->dst) >= 2u && d->dst < M68K_EA_IMM;
-    uint32_t n = (k_own[d->op] != 0u) ? k_own[d->op] : 1u;
+    uint32_t n = own_040(d, from_memory || to_memory) + ea_040(d->src) + ea_040(d->dst);
 
-    if (d->op == (uint8_t)M68K_OP_CACHE) {
-        n = ((d->raw & 0x18u) == 0x08u && (d->raw & 0x20u) != 0u) ? 6u : 9u;
-    } else if (d->op == (uint8_t)M68K_OP_TAS && !to_memory) {
-        n = 1u;
+    if (from_memory && to_memory) {
+        n += (d->op == (uint8_t)M68K_OP_CMP) ? 2u : 1u; /* CMPM waits for both */
     }
-    return n + ea_040(d->src) + ea_040(d->dst) + ((from_memory && to_memory) ? 1u : 0u);
+    if (d->op == (uint8_t)M68K_OP_LEA || d->op == (uint8_t)M68K_OP_JMP ||
+        d->op == (uint8_t)M68K_OP_JSR) {
+        /* of what they go to nothing is read, and a displacement shows */
+        if (M68K_EA_MODE(d->src) == 5u || M68K_EA_MODE(d->src) == 6u ||
+            d->src == M68K_EA_PC_DISP || d->src == M68K_EA_PC_INDEX) {
+            n++;
+        }
+    }
+    return n;
 }
 
 void m68020_decode(uint16_t raw, m68k_model_t model, m68k_insn_t *d)

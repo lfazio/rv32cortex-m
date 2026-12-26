@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * m68k_fpu.h - the MC68881 and MC68882 floating-point coprocessors.
+ * m68k_fpu.h - the MC68881 and MC68882 floating-point coprocessors, and the
+ * registers of the unit a 68040 has instead (m68040_fpu.h).
  *
  * The part from its command word inwards: what it computes, its three
  * control registers, what it refuses and the frames it saves. How the word
@@ -15,6 +16,8 @@
 #ifndef M68K_FPU_H
 #define M68K_FPU_H
 
+#include "m68k/m68k_types.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -22,6 +25,7 @@ typedef enum {
     M68K_FPU_NONE,
     M68K_FPU_68881,
     M68K_FPU_68882,
+    M68K_FPU_68040,
 } m68k_fpu_model_t;
 
 /* FPSR: the condition codes, and the exceptions of the last instruction,
@@ -50,6 +54,7 @@ typedef enum {
 #define M68K_VEC_FP_OPERR 52u
 #define M68K_VEC_FP_OVFL 53u
 #define M68K_VEC_FP_SNAN 54u
+#define M68K_VEC_FP_UNSUPP 55u /* a data type, and a 68040's alone */
 
 /* A data register as FMOVEM has it: 80 bits, with the explicit one. */
 typedef struct {
@@ -65,6 +70,10 @@ typedef struct {
     bool pending;     /* an exception waits for the next one     */
     uint16_t command; /* the last command word, for FSAVE        */
     m68k_fpreg_t exceptional;
+#if M68K_020
+    uint8_t frame_kind; /* of a 68040: what FSAVE has to say, and says it  */
+    uint32_t frame[24]; /* with, but for the header                        */
+#endif
 } m68k_fpu_t;
 
 void m68k_fpu_reset(m68k_fpu_t *f);
@@ -127,7 +136,7 @@ void m68k_fpu_set_reg(m68k_fpu_t *f, uint32_t n, const uint32_t op[3]);
  * number. FSAVE leaves the part idle, a pending exception being in the
  * frame.
  */
-#define M68K_FPU_FRAME_WORDS 15u
+#define M68K_FPU_FRAME_WORDS 25u
 uint32_t m68k_fpu_save(m68k_fpu_t *f, uint32_t w[M68K_FPU_FRAME_WORDS]);
 /* The long words that follow a format word, or -1 for one that this part
  * never wrote. */

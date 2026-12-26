@@ -615,10 +615,8 @@ K(k_ln10, 1, 0x935D8DDDAAA8AC16ull, 0xEA56D62B82D30A29ull);
 K(k_1_ln2, 0, 0xB8AA3B295C17F0BBull, 0xBE87FED0691D3E89ull);
 K(k_1_ln10, -2, 0xDE5BD8A937287195ull, 0x355BAAAFAD33DC32ull);
 K(k_log2_10, 1, 0xD49A784BCD1B8AFEull, 0x492BF6FF4DAFDB4Dull);
-K(k_log10_2, -2, 0x9A209A84FBCFF798ull, 0x8F8959AC0B7C9178ull);
 K(k_pi, 1, 0xC90FDAA22168C234ull, 0xC4C6628B80DC1CD1ull);
 K(k_pi_2, 0, 0xC90FDAA22168C234ull, 0xC4C6628B80DC1CD1ull);
-K(k_e, 1, 0xADF85458A2BB4A9Aull, 0xAFDC5620273D3CF2ull);
 #undef K
 
 /* atan(i / 8), for i from 1 to 8. */
@@ -654,25 +652,38 @@ fpw_t fpw_pow10(int32_t k)
     return k < 0 ? quotient(one, r) : r;
 }
 
+/* As the chip's ROM has them, which Motorola's tables for the 68040 give in
+ * each rounding (get_op.sa, SMALRN and after): log10(2) and e are cut after
+ * 64 bits and what is left is no half, log10(e) has no more than 64, and
+ * 10^2048 is one more in the last place than it should be. */
 fpw_t fpw_constant(uint32_t offset)
 {
+    fpw_t r;
+
     switch (offset) {
     case 0x00u:
         return k_pi;
     case 0x0Bu:
-        return k_log10_2;
+        return (fpw_t){0x9A209A84FBCFF798ull, 1u, -2, FPW_NUM, 0u};
     case 0x0Cu:
-        return k_e;
+        return (fpw_t){0xADF85458A2BB4A9Aull, 1u, 1, FPW_NUM, 0u};
     case 0x0Du:
         return k_1_ln2;
     case 0x0Eu:
-        return k_1_ln10;
+        r = k_1_ln10;
+        r.lo = 0u;
+        return r;
     case 0x30u:
         return k_ln2;
     case 0x31u:
         return k_ln10;
     case 0x32u:
         return one;
+    case 0x3Eu:
+        r = fpw_pow10(2048);
+        r.hi++;
+        r.lo = 1u;
+        return r;
     default:
         return offset > 0x32u && offset <= 0x3Fu
                    ? fpw_pow10((int32_t)(1u << (offset - 0x33u)))
@@ -1243,19 +1254,26 @@ uint64_t fpw_to_decimal(fpw_t v, int32_t k, fpw_round_t mode, int32_t *e,
     if (fpw_cmp(v, fpw_pow10(ten + 1)) >= 0) {
         ten++;
     }
+    if (k <= 0 && ten < k) {
+        ten = k; /* less than the last place there is: one of them, or none */
+    }
     for (;;) {
         int32_t count = k > 0 ? k : ten + 1 - k;
         uint32_t exc = 0u;
         fpw_t y;
 
-        count = count < 1 ? 1 : count > 17 ? 17 : count;
+        count = count > 17 ? 17 : count;
         y = by_pow10(v, count - 1 - ten);
         y.neg = neg;
         y = fpw_rint(y, mode, &exc);
-        digits = y.hi >> (63 - y.exp); /* 1 at least, being 0.9 or more */
         *exact = exc == 0u;
         *n = (uint32_t)count;
         *e = ten;
+        if (y.cls == FPW_ZERO) {
+            *e = k < 0 ? -1 : 1;
+            return 0u;
+        }
+        digits = y.hi >> (63 - y.exp);
         {
             uint64_t limit = 1u;
 

@@ -470,7 +470,7 @@ static void m68030_board_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
 
 static void m68040_board_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
 {
-    later_board_init(cpu, bus, coreid, M68K_MODEL_68040, M68K_FPU_NONE);
+    later_board_init(cpu, bus, coreid, M68K_MODEL_68040, M68K_FPU_68040);
 }
 
 emu_run_reason_t m68020_ops_run(emu_cpu_t *cpu, uint32_t budget, uint32_t *retired)

@@ -456,7 +456,7 @@ int main(int argc, char **argv)
         return 2;
     }
     m68k_cpu_init(c, &g_bus);
-    m68020_set_model(c, model, (model == M68K_MODEL_68040)   ? M68K_FPU_NONE
+    m68020_set_model(c, model, (model == M68K_MODEL_68040)   ? M68K_FPU_68040
                                : (model == M68K_MODEL_68030) ? M68K_FPU_68882
                                                              : M68K_FPU_68881);
     c->ext.addr_mask = (seed != NULL) ? ALL - 1u : SIZE - 1u;
