@@ -814,6 +814,8 @@ static emu_run_reason_t run_by(emu_cpu_t *cpu, uint32_t budget, uint32_t *retire
         reason = EMU_RUN_BUDGET;
         if (c->cycles >= c->deadline) {
             amiga_catch_up(a, amiga_now(a));
+            /* what it waited for the bus is over on a memory cycle */
+            c->cycles = (c->cycles + c->bus_round) & ~(uint64_t)c->bus_round;
             amiga_plan(a);
         }
     }

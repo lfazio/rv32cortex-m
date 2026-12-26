@@ -47,6 +47,7 @@
 #define DEV_ZERO 0x98u /* a read here is 0, until the first of RAM is not */
 #define DEV_COPY 0xA0u /* ... or writes itself into RAM, at COPY_AT */
 #define DEV_MAP 0xB0u /* ... or puts other memory at address 0 */
+#define DEV_WAITS 0xC0u /* ... or keeps the processor waiting, a read too */
 #define COPY_AT (RAM + 0x1802u)
 #define OWN 0x7000u
 #define OWN_SIZE 0x800u
@@ -111,6 +112,9 @@ static emu_fault_t dev_read(void *ctx, uint32_t off, uint32_t size,
     if (off == DEV_ZERO) {
         *out = s->ram[0];
     }
+    if ((off & ~3u) == DEV_WAITS) {
+        s->cpu.cycles += 6u + (s->hash & 0x1Eu);
+    }
     return f;
 }
 
@@ -125,6 +129,9 @@ static emu_fault_t dev_write(void *ctx, uint32_t off, uint32_t size,
     }
     if (f == EMU_FAULT_NONE && (off & ~1u) == DEV_SOON) {
         s->cpu.deadline = s->cpu.cycles + (val & 0xFFu);
+    }
+    if (f == EMU_FAULT_NONE && (off & ~3u) == DEV_WAITS) {
+        s->cpu.cycles += 2u + (val & 0x3Eu);
     }
     if (f == EMU_FAULT_NONE && off == DEV_COPY) {
         put16(&s->ram[COPY_AT - RAM], val);
@@ -1301,6 +1308,53 @@ static void test_every_deadline(void)
     CHECK(fell > 700u && fell < 12000u);
 }
 
+/* A device that keeps the processor waiting, as a bus with others on it does:
+ * the time is the instruction's, at the first of two accesses and at the
+ * second, and what comes after it starts later. */
+static void test_device_waits(void)
+{
+    static const uint16_t k[] = {
+        0x2200u, /* movel %d0,%d1 */
+        0x3210u, /* movew %a0@,%d1 */
+        0x5283u, /* addql #1,%d3 */
+        0x2210u, /* movel %a0@,%d1: twice */
+        0xD681u, /* addl %d1,%d3 */
+        0x3081u, /* movew %d1,%a0@ */
+        0x5283u, 0x2081u, /* movel %d1,%a0@ */
+        0x5280u, 0x51CFu, 0xFFECu, /* dbf %d7,k */
+        STOP,    0x2700u,
+    };
+    uint64_t slow = 0u;
+
+    for (uint32_t round = 0u; round < 2u; round++) {
+        machines();
+        rom_code(CODE, k, 13u);
+        for (uint32_t first = 1u; first < 1200u; first += 1u + round) {
+            start(CODE);
+            g_i.cpu.timed = g_j.cpu.timed = true;
+            g_i.cpu.bus_round = g_j.cpu.bus_round = 3u * round;
+            g_i.cpu.r[7] = g_j.cpu.r[7] = 3u;
+            g_i.cpu.r[8] = g_j.cpu.r[8] = DEV + DEV_WAITS;
+            for (uint64_t d = first; d < 3000u; d += 397u) {
+                uint32_t did;
+
+                g_i.cpu.deadline = g_j.cpu.deadline = d;
+                (void)m68k_run_until(&g_i.cpu, 1000u, &did);
+                (void)m68k_backend_jit.run((emu_cpu_t *)(void *)&g_j.cpu, 1000u, &did);
+                CHECK(same());
+                if (!same()) {
+                    show("a device that waits", (uint32_t)d);
+                    return;
+                }
+            }
+            CHECK_EQ(g_j.asked, 4u * 6u);
+            slow = g_j.cpu.cycles;
+        }
+    }
+    CHECK_EQ(g_j.cpu.state, EMU_STATE_WFI);
+    CHECK(slow > 4u * 120u + 24u * 8u); /* the waits are in it */
+}
+
 /*
  * A loop that waits is made at once as far as the deadline (wait_turns),
  * and where that leaves the machine is where the interpreter's turns do:
@@ -1608,6 +1662,7 @@ void test_m68k_jit(void)
     test_page_before_code();
     test_movem_partly();
     test_every_deadline();
+    test_device_waits();
     test_waiting();
     test_longest();
     test_deadline_moved();

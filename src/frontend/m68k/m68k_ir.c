@@ -237,6 +237,13 @@ static EMU_NOINLINE uint32_t ask(m68k_cpu_t *c, uint32_t addr, uint32_t spec,
     ok = write ? m68k_bus_write(c, addr, size, v)
                : m68k_bus_read(c, addr, size, &v);
     g->noting = false;
+    if (EMU_UNLIKELY(c->cycles != g->at)) {
+        /* It kept the processor waiting: that is time the block has not
+         * reckoned with. */
+        c->until += c->cycles - g->at;
+        g->at = c->cycles;
+        return whole(c, 1u);
+    }
     if (!ok || c->attn.any != 0u || c->deadline != deadline || c->code.hit ||
         c->jit_gen != gen || c->bus->epoch != c->code.epoch) {
         return whole(c, 1u);
