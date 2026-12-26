@@ -802,11 +802,11 @@ static void test_serial(void)
         amiga_reg_write(a, 0x030u, 0x100u | 'x');
         from = a->agnus.at;
         CHECK_EQ(a->intreq & 1u, 1u); /* it has gone into the other */
-        CHECK_EQ(rw(CHIPS + 0x018u) & 0x7C00u, 0x2800u);
+        CHECK_EQ(rw(CHIPS + 0x018u) & 0x7CFFu, 0x2800u);
         reg(0x09Cu, 1u);
         amiga_reg_write(a, 0x030u, 0x100u | 'y');
         CHECK_EQ(a->intreq & 1u, 0u);
-        CHECK_EQ(rw(CHIPS + 0x018u) & 0x7000u, 0u);
+        CHECK_EQ(rw(CHIPS + 0x018u) & 0x70FFu, 0u);
         /* start, eight, stop: ten bits of period + 1, and seen as a line ends */
         amiga_serial_run(a, from + 10u * (period + 1u) - 1u);
         CHECK_EQ(g_nsent, 0u);
@@ -814,7 +814,7 @@ static void test_serial(void)
         CHECK_EQ(g_nsent, 1u);
         CHECK_EQ(g_sent[0], 'x');
         CHECK_EQ(a->intreq & 1u, 1u);
-        CHECK_EQ(rw(CHIPS + 0x018u) & 0x7C00u, 0x2800u);
+        CHECK_EQ(rw(CHIPS + 0x018u) & 0x7CFFu, 0x2800u);
         amiga_serial_run(a, from + 20u * (period + 1u) - 1u);
         CHECK_EQ(g_nsent, 1u);
         amiga_serial_run(a, from + 20u * (period + 1u));
@@ -1006,6 +1006,19 @@ static void test_keyboard(void)
     CHECK_EQ(v, 0xA0u);
     CHECK(!wait_key(&v, 700u));
 
+    /* eight bits of 60 us, from the line after, and the wire is high again */
+    press(30u, true);
+    amiga_input_poll(a);
+    from = a->agnus.at;
+    for (uint32_t i = 0u; i < 100u && (a->cia[0].icr & 8u) == 0u; i++) {
+        pass(50u);
+    }
+    CHECK(a->agnus.at - from >= 1700u && a->agnus.at - from <= 1700u + 228u + 50u);
+    CHECK(a->cia[0].sp_in);
+    CHECK(wait_key(&v, 1u));
+    press(30u, false);
+    CHECK(wait_key(&v, 700u));
+
     /* a pulse too short for it to see is no answer */
     press(31u, true);
     for (uint32_t i = 0u; i < 700u && (a->cia[0].icr & 8u) == 0u; i++) {
@@ -1156,6 +1169,7 @@ static void test_ports(void)
             emu_input_post(&g_mouse, k[i].code, 1u);
             pass(313u * 227u);
             CHECK_EQ(rb(CIA_A) & 0xC0u, 0xC0u ^ k[i].cia);
+            CHECK_EQ(amiga_input_fire(a), 0xC0u ^ k[i].cia); /* and no more */
             CHECK_EQ(rw(CHIPS + 0x016u), 0x5500u ^ k[i].pots);
             emu_input_post(&g_mouse, k[i].code, 0u);
             pass(313u * 227u);
@@ -1196,12 +1210,21 @@ static void test_ports(void)
             CHECK_EQ((joy >> 9 ^ joy >> 8) & 1u, m & 1u);
             CHECK_EQ(rb(CIA_A) & 0x80u, ((m >> 4 & 1u) != 0u) ? 0u : 0x80u);
             CHECK_EQ(rw(CHIPS + 0x016u) & 0x4000u, ((m >> 5 & 1u) != 0u) ? 0u : 0x4000u);
+            CHECK_EQ(amiga_input_fire(a) & 0x7Fu, 0x40u);
+            /* a key that is the joystick's is none of the keyboard's */
+            CHECK(!a->input.held[0x4C] && !a->input.held[0x4D] && !a->input.held[0x4E] &&
+                  !a->input.held[0x4F] && !a->input.held[0x63]);
         }
         for (uint32_t i = 0u; i < 6u; i++) {
             emu_input_post(&g_keyboard, k_code[keys][i], 0u);
         }
         pass(313u * 227u);
     }
+    emu_input_post(&g_keyboard, 100u, 1u); /* the right Alt fires as well */
+    pass(313u * 227u);
+    CHECK_EQ(a->input.stick, 16u);
+    CHECK(!a->input.held[0x65]);
+    emu_input_post(&g_keyboard, 100u, 0u);
     emu_input_post(&g_keyboard, 1u, 1u); /* the keyboard has its Escape */
     pass(313u * 227u);
     CHECK_EQ(a->input.stick, 0u);
@@ -1518,7 +1541,7 @@ static void test_reading(void)
 
     /* byte by byte, without DMA */
     {
-        uint32_t bytes = 0u, syncs = 0u, equal = 0u, was = 0u;
+        uint32_t bytes = 0u, syncs = 0u, equal = 0u, is = 0u, was = 0u;
         uint32_t last = 0u;
         const uint64_t from = a->agnus.at;
 
@@ -1529,6 +1552,7 @@ static void test_reading(void)
 
             CHECK_EQ(v & 0x6F00u, 0x2000u); /* DSKLEN's, which says write */
             equal += ((v & ~was & 0x1000u) != 0u) ? 1u : 0u;
+            is += v >> 12 & 1u;
             was = v;
             pass(5u);
             if ((v & 0x8000u) != 0u) {
@@ -1541,6 +1565,7 @@ static void test_reading(void)
         CHECK(bytes > 12600u && bytes < 12700u);
         CHECK(syncs >= 21u && syncs <= 23u);
         CHECK(equal >= 21u && equal <= 23u); /* the word is there for a cell */
+        CHECK(is <= 2u * equal);
     }
 }
 
@@ -2128,6 +2153,13 @@ static uint32_t rgb(uint32_t c12)
     return (c12 >> 8 & 15u) * 0x110000u | (c12 >> 4 & 15u) * 0x1100u | (c12 & 15u) * 0x11u;
 }
 
+/* What the platform is told: a processor, and room for no more than it has. */
+static void test_told(void)
+{
+    CHECK_EQ(amiga_frontend.ncores, 1u);
+    CHECK_EQ(amiga_frontend.guest_map->ram_max, 32u * MB);
+}
+
 static void test_picture(void)
 {
     static const struct {
@@ -2139,11 +2171,13 @@ static void test_picture(void)
     } k[] = {{"", 28u, 284u, 1u, false},     {"ntsc", 22u, 240u, 1u, false},
              {"", 28u, 284u, 1u, true},      {"ntsc", 22u, 240u, 1u, true},
              {"", 28u, 284u, 8u, true},      {"", 28u, 284u, 8u, false},
-             {"", 28u, 284u, 3u, true},      {"ntsc", 22u, 240u, 2u, true}};
+             {"", 28u, 284u, 3u, true},      {"ntsc", 22u, 240u, 2u, true},
+             {"", 28u, 284u, 0u, false}};    /* nobody said: each */
 
     for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
         const uint32_t lines_ = (k[i].top == 28u) ? 256u : 200u;
         const uint32_t each = k[i].lace ? 2u : 1u;
+        const uint32_t every = (k[i].every != 0u) ? k[i].every : 1u;
         uint32_t bad = 0u;
         uint64_t frames;
         uint32_t shows;
@@ -2161,10 +2195,10 @@ static void test_picture(void)
         reg(0x092u, 0x3Cu);
         reg(0x094u, 0xD4u);
         reg(0x108u, (each - 1u) * 80u);
-        reg(0x100u, 0x9200u | (k[i].lace ? 4u : 0u));
+        reg(0x100u, 0x9201u | (k[i].lace ? 4u : 0u)); /* ECSENA is no lace */
         /* its Copper puts the plane back, by the kind of the frame */
         reg(0x096u, 0x8300u);
-        for (uint32_t f = 0u; f < 2u * k[i].every + 3u; f++) {
+        for (uint32_t f = 0u; f < 2u * every + 3u; f++) {
             while (a->agnus.v == 0u) {
                 pass(100u);
             }
@@ -2175,8 +2209,8 @@ static void test_picture(void)
         }
         frames = a->agnus.frames;
         shows = g_shown;
-        CHECK(shows >= (uint32_t)frames / k[i].every - 1u);
-        CHECK(shows <= (uint32_t)frames / k[i].every + 1u);
+        CHECK(shows >= (uint32_t)frames / every - 1u);
+        CHECK(shows <= (uint32_t)frames / every + 1u);
         CHECK_EQ(g_wide, 720u);
         CHECK_EQ(g_high, 2u * k[i].rows);
         for (uint32_t y = 0u; y < 2u * k[i].rows; y++) {
@@ -2227,5 +2261,6 @@ void test_amiga(void)
     test_cells();
     test_swapping();
     test_picture();
+    test_told();
     memset(&g_io, 0, sizeof(g_io));
 }

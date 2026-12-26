@@ -167,7 +167,8 @@ What they found that no test here had asked:
 | which slots the processor has | the even ones, until it has missed one: then the first that nobody has. The A500's logic looks at one line, DBR, and at nothing else (its Technical Reference); without it a Copper that never waits stops the processor for ever |
 | how long a 68000's instruction takes | rounded up to 4 periods, for its memory cycles begin on even slots. In a ROM or on a board a real one is not held so |
 | a processor's periods in a slot | a whole number of them: 2, 4, and 7 for the 25 MHz machines, which so have 24.8 |
-| when sprites are read | from the end of the vertical blanking, line 25, or 20 of an NTSC picture; and a line has none until BPL1DAT is written in it |
+| when sprites are read | from the end of the vertical blanking, line 25, or 20 of an NTSC picture; and a line has none until BPL1DAT is written in it. But in the border, where Lisa can be told to show them ("enables sprites outside the display window"), a line without planes has them too: most of what is outside has none |
+| a sprite whose size is changed in its middle | keeps the one it began with |
 | a blit that fills | as long as one that does not |
 | a voice's first word | from wherever its pointer was, and the one after is the sound's first: "the first data word must be thrown away" |
 | Gayle | there is no document of Commodore's to be had. Where its registers are is what NetBSD's drivers know, and how they answer what the ROMs expect of them |
@@ -199,9 +200,17 @@ What they found that no test here had asked:
   prompt, and both are read back out of the image; 1.3 is asked for its hand
   and disk. The ROMs are looked for in `-DM68K_KICKSTARTS=DIR`, `roms/Amiga/Kickstart`
   when it is not given, and without any the test is skipped.
-- **Each line of its files broken in turn** (`scripts/mutate-file.py`), and
-  what nothing noticed read one by one: a case for it, or the line does
-  nothing.
+- **Each line of its thirteen files broken in turn** (`mutate-file.py`): 5,650
+  mutants, of which 403 are left, 70 of the machine's 764, 69 of the picture's
+  916, 41 of the disk's 557, 39 of the sound's 255, 38 of the SCSI board's 236,
+  31 of Agnus's 456, 29 of the WD33C93A's 408, 23 of the registers' 420, 17 of
+  the boards' 276, 14 of the 8520's 367, 14 of the keyboard's and ports' 386,
+  12 of the blitter's 303 and 6 of the clocks' 306. They were read one by one.
+  What is left is mostly a value that is cleared twice, an array one longer than
+  it is, a bit that no address has, `>=` where the two are equal by either
+  way, and a moment asked about sooner than something could happen. One is a
+  question that is not asked: how the three cycles are counted, after which the
+  blitter lets the processor in, when it left one of them free itself.
 - **No Amiga was asked.** Where two readings of one manual are wrong alike,
   nothing here says so.
 

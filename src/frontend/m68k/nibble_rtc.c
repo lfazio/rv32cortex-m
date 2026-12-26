@@ -48,7 +48,7 @@ static uint32_t pair(const nibble_rtc_t *r, uint32_t low)
 static void set_pair(nibble_rtc_t *r, uint32_t low, uint32_t v)
 {
     r->digit[low] = (uint8_t)(v % 10u);
-    r->digit[low + 1u] = (uint8_t)(v / 10u % 10u);
+    r->digit[low + 1u] = (uint8_t)(v / 10u);
 }
 
 /* Twelve hours are 0 to 11, with a bit for the afternoon in the ten's. */
@@ -164,7 +164,6 @@ void nibble_rtc_init(nibble_rtc_t *r, uint64_t wall)
     uint32_t month = 1u;
 
     r->by_24 = true;
-    memset(r->digit, 0, sizeof(r->digit));
     memset(r->page, 0, sizeof(r->page));
     r->control[0] = r->ricoh ? MODE_GOES : 0u;
     r->control[1] = 0u;

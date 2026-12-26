@@ -7317,3 +7317,16 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   it, which had cleared "the layout" too early: what matters behind a cache is
   which functions share a set, and a pad moves them all together
   ([rp2350](rp2350/README.md#the-flash-is-what-matters)).
+- **A test that brings the device up to now before it touches it cannot see that
+  the device does not.** The 8520's model ran the chip at the end of each pass
+  of time, and the write that no longer did so itself passed 160,000 steps: a
+  program writes long after anybody looked. One pass in three leaves the chip
+  late now (`pass`, `test_mos8520.c`).
+- **The prediction again.** Whether a voice's word will interrupt
+  (`amiga_audio_turns`) was held by its effect and let five of five mutants
+  live; asked at each word of the model it lets none. So was the 8520's timer B
+  counting an A that comes round once, "never" in place of its moment
+  (`test_told`).
+- **207 mutants of 309 left were the wrong test's**: the clocks have a test of
+  their own, and the run named the default. 23 with it. A listing that long is
+  the instrument until the test named in it is read.

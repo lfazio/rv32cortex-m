@@ -364,8 +364,9 @@ static void compare(void)
 }
 
 /* So many periods: the one ticks them, and the other is looked at only when
- * it said it would have something to say, or in the end. */
-static void pass(uint32_t n)
+ * it said it would have something to say, or in the end -- or not then either,
+ * and what is done to it next finds it as late as a program does. */
+static bool pass(uint32_t n)
 {
     while (n-- > 0u) {
         const bool was = t_irq();
@@ -381,8 +382,12 @@ static void pass(uint32_t n)
         }
         g_wrong += g_irq != t_irq();
     }
+    if (draw(3u) == 0u) {
+        return false;
+    }
     mos8520_run(&g_m);
     compare();
+    return true;
 }
 
 static void test_against_ticks(void)
@@ -398,7 +403,9 @@ static void test_against_ticks(void)
 
             switch (draw(8u)) {
             case 0u:
-                pass(draw((round % 4u == 0u) ? 3000u : 60u));
+                if (!pass(draw((round % 4u == 0u) ? 3000u : 60u))) {
+                    continue;
+                }
                 break;
             case 1u: {
                 const bool high = draw(4u) != 0u ? !g_t.cnt : g_t.cnt;
@@ -413,6 +420,7 @@ static void test_against_ticks(void)
                 break;
             }
             case 2u:
+                mos8520_run(&g_m); /* these two look at nothing else */
                 if (draw(2u) != 0u) {
                     mos8520_tod(&g_m);
                     g_t.tod = g_t.stopped ? g_t.tod : (g_t.tod + 1u) & 0xFFFFFFu;
@@ -429,6 +437,7 @@ static void test_against_ticks(void)
                 g_wrong += rd(reg) != t_read(reg);
                 break;
             case 5u:
+                mos8520_run(&g_m);
                 g_m.pins[v & 1u] = g_t.pins[v & 1u] = (uint8_t)draw(256u);
                 break;
             default:
@@ -626,8 +635,41 @@ static void test_examples(void)
     mos8520_reset(&g_m);
 }
 
+/* B counts how often A comes round, and A may do so once: when B's interrupt
+ * is told to come, and when it does. */
+static void test_told(void)
+{
+    uint32_t never = 0u;
+
+    for (uint32_t i = 0u; i < 2u * 4u * 3u; i++) {
+        const bool once = i % 2u != 0u;
+        const uint32_t b = i / 2u % 4u;
+        const uint32_t a = 7u + 13u * (i / 8u);
+        uint64_t told;
+
+        fresh();
+        wr(MOS8520_ICR, SET | 2u);
+        wr(MOS8520_TBLO, (uint8_t)b);
+        wr(MOS8520_TBHI, 0u);
+        wr(MOS8520_CRB, START | 0x40u);
+        wr(MOS8520_TALO, (uint8_t)a);
+        wr(MOS8520_TAHI, 0u);
+        wr(MOS8520_CRA, once ? START | ONCE : START);
+        told = mos8520_next(&g_m);
+        for (uint32_t t = 0u; t < 400u && !g_irq; t++) {
+            g_now++;
+            mos8520_run(&g_m);
+        }
+        CHECK_EQ(g_irq, !once || b == 0u);
+        CHECK_EQ64(told, g_irq ? g_now : MOS8520_NEVER);
+        never += !g_irq;
+    }
+    CHECK_EQ(never, 9u);
+}
+
 void test_mos8520(void)
 {
+    test_told();
     test_against_ticks();
     test_examples();
 }

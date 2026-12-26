@@ -291,6 +291,9 @@ static void test_ricoh(void)
             nibble_rtc_write(&g_r, i, (uint8_t)(3u * p + i));
         }
     }
+    nibble_rtc_write(&g_r, 13u, 9u);
+    nibble_rtc_write(&g_r, 15u, 2u); /* the part of a second, and no alarm */
+    CHECK_EQ(nibble_rtc_read(&g_r, 2u), 5u);
     nibble_rtc_write(&g_r, 15u, 1u);
     for (uint32_t p = 2u; p < 4u; p++) {
         nibble_rtc_write(&g_r, 13u, (uint8_t)(8u | p));
@@ -310,9 +313,55 @@ static void test_ricoh(void)
     CHECK(says(true, true, NOON + 4u));
 }
 
+/* A month that is none, which a program can write and no calendar has: 31
+ * days, and January comes after. And the Ricoh's count of years. */
+static void test_odd(void)
+{
+    static const uint8_t k_month[4] = {0u, 13u, 16u, 19u};
+
+    g_now = 0u;
+    for (uint32_t i = 0u; i < 4u; i++) {
+        start(false, NOON + 43199u); /* the last second of a day */
+        nibble_rtc_write(&g_r, 6u, 0u);
+        nibble_rtc_write(&g_r, 7u, 3u);
+        nibble_rtc_write(&g_r, 8u, k_month[i] % 10u);
+        nibble_rtc_write(&g_r, 9u, k_month[i] / 10u);
+        g_now += HZ;
+        CHECK_EQ(nibble_rtc_read(&g_r, 6u), 1u);
+        CHECK_EQ(nibble_rtc_read(&g_r, 7u), 3u);
+        CHECK_EQ(nibble_rtc_read(&g_r, 8u), k_month[i] % 10u);
+        g_now += 86400u * (uint64_t)HZ;
+        CHECK_EQ(nibble_rtc_read(&g_r, 6u), 1u);
+        CHECK_EQ(nibble_rtc_read(&g_r, 7u), 0u);
+        CHECK_EQ(nibble_rtc_read(&g_r, 8u), 1u);
+        CHECK_EQ(nibble_rtc_read(&g_r, 9u), 0u);
+    }
+    for (uint32_t year = 1992u; year < 1997u; year++) {
+        struct tm tm = {.tm_year = (int)year - 1900, .tm_mon = 11, .tm_mday = 31,
+                        .tm_hour = 23, .tm_min = 59, .tm_sec = 59};
+
+        start(true, (uint64_t)timegm(&tm));
+        nibble_rtc_write(&g_r, 13u, 9u);
+        CHECK_EQ(nibble_rtc_read(&g_r, 11u), year % 4u);
+        g_now += HZ;
+        CHECK_EQ(nibble_rtc_read(&g_r, 11u), (year + 1u) % 4u);
+    }
+    /* what is in the RAM of the pages when it is switched on */
+    for (uint32_t p = 1u; p < 4u; p++) {
+        start(true, NOON);
+        nibble_rtc_write(&g_r, 13u, (uint8_t)(8u | p));
+        for (uint32_t i = 0u; i < 10u; i++) {
+            CHECK_EQ(nibble_rtc_read(&g_r, i), 0u);
+        }
+    }
+    start(false, NOON);
+    CHECK_EQ(nibble_rtc_read(&g_r, 14u), 0u);
+}
+
 void test_nibblertc(void)
 {
     test_calendar();
+    test_odd();
     test_oki();
     test_ricoh();
     test_bits();

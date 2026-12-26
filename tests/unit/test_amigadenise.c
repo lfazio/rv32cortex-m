@@ -43,12 +43,15 @@ typedef struct {
         uint64_t dat[2], shift[2];
         uint32_t left; /* pixels of it, and of one the parts */
         uint32_t part;
+        uint32_t dot; /* a part's length, as it was when it began: what a change
+                       * in the middle of one does, no document says */
     } spr[8];
     bool open, begun;
     uint8_t held[3];
 } model_t;
 
 static model_t m;
+static uint32_t g_outside; /* sprites seen in the border */
 
 static uint32_t m_planes(void)
 {
@@ -134,6 +137,32 @@ static void m_colour(uint8_t c[3], uint32_t v)
     m_of(c, v ^ mask);
 }
 
+/* The sprite before the others, of those `seen`: its colour's number, 256 where
+ * there is none. `place` is the first pair that is behind the planes. */
+static uint32_t m_front(const uint32_t seen[8], uint32_t place)
+{
+    for (uint32_t n = 0u; n < 8u; n++) {
+        uint32_t bank = 1u;
+
+        if (seen[n] == 0u) {
+            continue;
+        }
+        if (place <= n / 2u) {
+            return 256u;
+        }
+        if (m.chips == AMIGA_AGA) {
+            bank = (n & 1u) != 0u || (m.spr[n | 1u].ctl & 0x80u) != 0u
+                       ? m.con[4] % 16u
+                       : m.con[4] / 16u % 16u;
+        }
+        if ((m.spr[n | 1u].ctl & 0x80u) != 0u) {
+            return 16u * bank + 4u * seen[n | 1u] + seen[n & 6u];
+        }
+        return 16u * bank + 4u * (n / 2u) + seen[n];
+    }
+    return 256u;
+}
+
 static bool m_bit(uint32_t con, uint32_t bit)
 {
     return (m.con[con] >> bit & 1u) != 0u;
@@ -155,7 +184,8 @@ static void m_quarter(uint32_t q, uint8_t c[3], uint32_t *planes_say)
     const uint32_t size = m_size();
     const uint32_t turn = m_width(m.fmode % 4u) * size;
     uint32_t v = 0u;
-    static uint32_t seen[8];
+    static uint32_t seen[8]; /* and before it is asked whether the line has planes */
+    uint32_t there[8];
     uint32_t group[4];
     uint32_t from = 4u * (m.strt % 256u);
     uint32_t to = 4u * (256u + m.stop % 256u);
@@ -206,25 +236,26 @@ static void m_quarter(uint32_t q, uint8_t c[3], uint32_t *planes_say)
 
     for (uint32_t n = 0u; n < 8u; n++) {
         const uint32_t say = (m.chips == AMIGA_AGA) ? m.con[3] >> 6 & 3u : 0u;
-        const uint32_t dot = (say != 0u) ? 8u >> say : (size == 1u) ? 2u : 4u;
+        const uint32_t now = (say != 0u) ? 8u >> say : (size == 1u) ? 2u : 4u;
 
         if (q >= 4u && m.spr[n].armed && q - 4u == m_sprite_place(n)) {
             m.spr[n].shift[0] = m.spr[n].dat[0];
             m.spr[n].shift[1] = m.spr[n].dat[1];
             m.spr[n].left = m_width(m.fmode >> 2 & 3u);
-            m.spr[n].part = dot;
+            m.spr[n].part = m.spr[n].dot = now;
         } else if (m.spr[n].left != 0u && --m.spr[n].part == 0u) {
             m.spr[n].shift[0] <<= 1;
             m.spr[n].shift[1] <<= 1;
-            m.spr[n].part = dot;
+            m.spr[n].part = m.spr[n].dot;
             m.spr[n].left--;
         }
         /* a sprite of the smallest pixels loses each second one */
-        seen[n] = (dot == 1u && (q & 1u) != 0u) ? seen[n]
-                  : (m.spr[n].left != 0u && m.begun)
+        seen[n] = (m.spr[n].dot == 1u && (q & 1u) != 0u) ? seen[n]
+                  : (m.spr[n].left != 0u)
                       ? (uint32_t)(m.spr[n].shift[0] >> 63) +
                             2u * (uint32_t)(m.spr[n].shift[1] >> 63)
                       : 0u;
+        there[n] = m.begun ? seen[n] : 0u;
     }
 
     if (!m.open) {
@@ -234,6 +265,12 @@ static void m_quarter(uint32_t q, uint8_t c[3], uint32_t *planes_say)
         m_of(m.held, 0u);
         if (more && m_bit(3u, 5u)) {
             c[0] = c[1] = c[2] = 0u;
+        }
+        /* Lisa's BRDRSPRT: they are seen there too, of a line without planes
+         * as well since most of what is outside has none, and touch nothing */
+        if (more && m.chips == AMIGA_AGA && m_bit(3u, 1u) && m_front(seen, 8u) < 256u) {
+            m_of(c, m_front(seen, 8u));
+            g_outside++;
         }
         return;
     }
@@ -251,8 +288,8 @@ static void m_quarter(uint32_t q, uint8_t c[3], uint32_t *planes_say)
         }
     }
     for (uint32_t g = 0u; g < 4u; g++) {
-        group[g] = seen[2u * g] != 0u ||
-                   (seen[2u * g + 1u] != 0u && (m.clxcon >> (12u + g) & 1u) != 0u);
+        group[g] = there[2u * g] != 0u ||
+                   (there[2u * g + 1u] != 0u && (m.clxcon >> (12u + g) & 1u) != 0u);
         m.clxdat |= (uint16_t)((odd && group[g]) << (1u + g));
         m.clxdat |= (uint16_t)((even && group[g]) << (5u + g));
     }
@@ -262,14 +299,10 @@ static void m_quarter(uint32_t q, uint8_t c[3], uint32_t *planes_say)
                            (group[1] && group[3]) << 13 | (group[2] && group[3]) << 14);
 
     /* who is in front */
-    for (uint32_t n = 0u; n < 8u; n++) {
+    {
         uint32_t place = m.con[2] >> 3 & 7u;
-        uint32_t bank = 1u;
-        uint32_t number;
+        uint32_t n;
 
-        if (seen[n] == 0u) {
-            continue;
-        }
         if (m_bit(0u, 10u)) {
             const bool has_one = (v & 0x55u) != 0u;
             const bool has_two = (v & 0xAAu) != 0u;
@@ -278,20 +311,10 @@ static void m_quarter(uint32_t q, uint8_t c[3], uint32_t *planes_say)
                 place = m.con[2] & 7u;
             }
         }
-        if (v != 0u && place <= n / 2u) {
-            return;
+        n = m_front(there, (v != 0u) ? place : 8u);
+        if (n < 256u) {
+            m_of(c, n);
         }
-        if (m.chips == AMIGA_AGA) {
-            bank = (n & 1u) != 0u || (m.spr[n | 1u].ctl & 0x80u) != 0u
-                       ? m.con[4] % 16u
-                       : m.con[4] / 16u % 16u;
-        }
-        number = 4u * (n / 2u) + seen[n];
-        if ((m.spr[n | 1u].ctl & 0x80u) != 0u) {
-            number = 4u * seen[n | 1u] + seen[n & 6u];
-        }
-        m_of(c, 16u * bank + number);
-        return;
     }
 }
 
@@ -474,6 +497,7 @@ static void both(uint32_t slot, uint32_t reg, uint32_t v)
 
 static void start(amiga_chips_t chips)
 {
+    memset(&g_d, 0xA5, sizeof(g_d)); /* nothing is left of this */
     amiga_denise_init(&g_d, chips);
     memset(&m, 0, sizeof(m));
     m.chips = chips;
@@ -526,7 +550,8 @@ static void test_lines(amiga_chips_t chips)
         both(1u, 0x102u, draw(3u) == 0u ? 0u : draw(65536u));
         both(1u, 0x104u, (draw(5u) | draw(5u) << 3 | draw(2u) << 6) |
                              (draw(4u) == 0u ? 0x200u : 0u));
-        both(1u, 0x106u, (draw(65536u) & 0xFCC0u) | (draw(3u) == 0u ? 0x20u : 0u));
+        both(1u, 0x106u, (draw(65536u) & 0xFCC0u) | (draw(3u) == 0u ? 0x20u : 0u) |
+                             (draw(3u) == 0u ? 2u : 0u));
         both(1u, 0x98u, draw(3u) == 0u ? 0u : draw(65536u));
         both(1u, 0x10Eu, draw(3u) == 0u ? 0u : draw(256u));
         both(1u, 0x8Eu, draw(3u) == 0u ? 0x2C81u : draw(256u));
@@ -586,6 +611,7 @@ static void test_lines(amiga_chips_t chips)
     CHECK_EQ(g_wrong, 0u);
     CHECK(g_kinds[0] > 100000u && g_kinds[1] > 100000u);
     CHECK(chips != AMIGA_AGA || g_kinds[2] > 50000u);
+    CHECK(chips != AMIGA_AGA || g_outside > 10000u);
     CHECK(g_kinds[3] > 500u);
 }
 
@@ -692,6 +718,7 @@ static void test_places(void)
     /* and Lisa's colours can be read */
     reg(0u, 0x106u, 0x4C00u);
     reg(0u, 0x182u, 0x0123u);
+    reg(0u, 0x180u, 0x0ABCu);
     reg(0u, 0x106u, 0x4E00u);
     reg(0u, 0x182u, 0x0456u);
     CHECK_EQ(g_d.rgb[65], 0x142536u);
@@ -703,6 +730,9 @@ static void test_places(void)
     reg(0u, 0x106u, 0x4C00u);
     CHECK(amiga_denise_read(&g_d, 0u, 0x182u, &v));
     CHECK_EQ(v, 0x0123u);
+    CHECK(amiga_denise_read(&g_d, 0u, 0x180u, &v));
+    CHECK_EQ(v, 0x0ABCu);
+    CHECK(!amiga_denise_read(&g_d, 0u, 0x1C0u, &v));
 }
 
 /* The ECS's superhires, whose colours come two a register: of the table, the
@@ -735,6 +765,36 @@ static void test_superhires(void)
     CHECK_EQ(g_d.out[259], (255u / 2u) << 16 | (170u + 255u) / 2u << 8 | 255u / 2u);
     CHECK_EQ(g_d.out[260], 0xFFFFFFu);
     CHECK_EQ(g_d.out[261], 0u);
+
+    /* a sprite there: 16 pixels of 70 ns, from an even or an odd one, and its
+     * colours from 16 on, twice the same; 1 is of the register 16 + 5 */
+    for (uint32_t i = 0u; i < 8u; i++) {
+        const uint32_t odd = i & 1u;
+        const bool before = (i & 2u) != 0u;
+        const bool planes = (i & 4u) != 0u;
+        const uint32_t behind = planes ? (85u / 2u) << 16 : 0u;
+        const uint32_t seen = (before || !planes) ? 0x00FF00u : behind;
+
+        amiga_denise_next(&g_d);
+        reg(0u, 0x104u, before ? 0x0024u : 0u);
+        reg(0u, 0x1AAu, 0x0F0u);
+        amiga_denise_sprite(&g_d, 2u, 0u, 0u, (uint64_t)0x0060u << 48);
+        amiga_denise_sprite(&g_d, 4u, 0u, 1u, (uint64_t)(odd << 4) << 48);
+        amiga_denise_sprite(&g_d, 6u, 0u, 3u, 0u);
+        amiga_denise_sprite(&g_d, 8u, 0u, 2u, (uint64_t)0x8001u << 48);
+        reg(0x3Fu, 0x110u, 0u);
+        for (uint32_t k = 15u; k < 20u; k++) { /* the second of each pair */
+            reg(0x3Eu + 2u * k, 0x112u, 0u);
+            reg(0x3Fu + 2u * k, 0x110u, planes ? 0x5555u : 0u);
+        }
+        amiga_denise_line(&g_d);
+        CHECK_EQ(g_d.out[385u + odd], behind);
+        CHECK_EQ(g_d.out[386u + odd], seen);
+        CHECK_EQ(g_d.out[387u + odd], behind);
+        CHECK_EQ(g_d.out[400u + odd], behind);
+        CHECK_EQ(g_d.out[401u + odd], seen);
+        CHECK_EQ(g_d.out[402u + odd], behind);
+    }
 }
 
 void test_amigadenise(void)

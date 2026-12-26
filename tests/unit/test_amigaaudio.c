@@ -216,6 +216,7 @@ static void test_against_figure(void)
     uint32_t irqs = 0u;
     uint32_t late = 0u;
     uint32_t loud = 0u;
+    uint32_t idle = 0u, turned = 0u;
 
     for (uint32_t round = 0u; round < 300u; round++) {
         uint64_t now = draw(1000u);
@@ -245,16 +246,30 @@ static void test_against_figure(void)
                 const uint32_t n = (h - 0x0Du) / 2u;
                 fig_t *const f = &g_f[n];
                 uint32_t addr = 0u;
+                /* Agnus is told before it whether the word will interrupt, or
+                 * make sooner the next one that is known */
+                const bool turns = amiga_audio_turns(&g_a, n);
                 const bool wants = amiga_audio_wants(&g_a, n, &addr);
 
                 wrong += wants != (f->dr && f->on);
+                wrong += turns && !wants && f->on;
                 if (wants) {
+                    const bool second = g_a.voice[n].state == AMIGA_VOICE_SECOND;
+                    const uint32_t came = g_irqs[n];
+                    const uint64_t due = amiga_audio_next(&g_a);
+                    bool did;
+
                     wrong += addr != f->pt;
                     f->pt = f->dsr ? f->lc : f->pt + 2u;
                     f->dr = false;
                     f_dat(n, memory(addr));
                     amiga_audio_word(&g_a, n, memory(addr));
                     asked = true;
+                    did = g_irqs[n] != came || amiga_audio_next(&g_a) < due;
+                    late += did && !turns;
+                    /* another voice's may still be the sooner */
+                    idle += !did && !g_a.voice[n].say && turns && !second;
+                    turned += did;
                 }
             }
             if (draw(round % 3u == 0u ? 40u : 400u) == 0u) {
@@ -325,6 +340,8 @@ static void test_against_figure(void)
     CHECK_EQ(wrong, 0u);
     CHECK_EQ(late, 0u);
     CHECK(irqs > 1000u);
+    CHECK(turned > 1000u);
+    CHECK_EQ(idle, 0u);
     CHECK(loud > 500000u);
 }
 
@@ -445,12 +462,16 @@ static int64_t g_energy[2];
 static int32_t g_most[2];
 static uint32_t g_pairs;
 static uint32_t g_skip;
+static int16_t g_left[400]; /* the first of them */
 
 static void out(void *ctx, const int16_t *pairs, uint32_t n)
 {
     CHECK(ctx == &g_a);
     CHECK(n > 0u && n <= AMIGA_AUDIO_OUT);
     for (uint32_t i = 0u; i < n; i++, g_pairs++) {
+        if (g_pairs < 400u) {
+            g_left[g_pairs] = pairs[2u * i];
+        }
         for (uint32_t side = 0u; side < 2u && g_pairs >= g_skip; side++) {
             const int32_t v = pairs[2u * i + side];
 
@@ -532,8 +553,101 @@ static void test_out(void)
     CHECK_EQ64(g_energy[0], 0u);
 }
 
+/* A level that begins and is held, for so many of its samples. */
+static void held(uint32_t hz, bool filter)
+{
+    fresh(0u);
+    g_a.out = out;
+    g_a.out_hz = hz;
+    g_a.filter = filter;
+    g_pairs = 0u;
+    amiga_audio_write(&g_a, 1u, 6u, 60000u);
+    amiga_audio_write(&g_a, 1u, 8u, 64u);
+    amiga_audio_write(&g_a, 1u, 10u, 0x4040u);
+}
+
+static void samples(uint64_t *t, uint32_t hz, uint32_t n)
+{
+    const uint64_t until = ((uint64_t)g_pairs + n) * 3546895u / hz + 1u;
+
+    while (*t < until) {
+        *t = (*t + 5000u < until) ? *t + 5000u : until;
+        amiga_audio_run(&g_a, *t);
+        g_pending = 0u;
+    }
+    amiga_audio_flush(&g_a);
+}
+
+/* 1 - e^-x, by its series: there is no libm here. */
+static double part_of(double x)
+{
+    double term = 1.0, sum = 0.0;
+
+    for (uint32_t i = 1u; i < 30u; i++) {
+        term *= -x / i;
+        sum -= term;
+    }
+    return sum;
+}
+
+/* Two stages of 5 kHz and the capacitor, by the formula, sample by sample; and
+ * neither turning the filter on nor off is heard by itself. */
+static void test_filter(void)
+{
+    static const uint32_t k_hz[] = {48000u, 44100u, 32000u, 22050u};
+
+    for (uint32_t i = 0u; i < 4u; i++) {
+        const double x = 2.0 * 3.14159265358979 * 5000.0 / k_hz[i];
+        const double part = part_of((x < 1.0) ? x : 1.0); /* no faster */
+        double one = 0.0, two = 0.0, all = 0.0;
+        double worst = 0.0, off;
+        uint64_t t = 0u;
+
+        held(k_hz[i], true);
+        samples(&t, k_hz[i], 300u);
+        CHECK_EQ(g_pairs, 300u);
+        for (uint32_t k = 0u; k < 300u; k++) {
+            one += (8192.0 - one) * part;
+            two += (one - two) * part;
+            all += two - all / 1024.0;
+            off = two - all / 1024.0 - g_left[k];
+            off = (off < 0.0) ? -off : off;
+            worst = (off > worst) ? off : worst;
+        }
+        /* of 8,192: its series is cut short, and best where a host plays */
+        CHECK(worst < ((i < 2u) ? 20.0 : 100.0));
+    }
+    {
+        uint64_t t = 0u;
+        int32_t most = 0;
+
+        held(48000u, false);
+        samples(&t, 48000u, 1u); /* a sample alone goes out too */
+        CHECK_EQ(g_pairs, 1u);
+        CHECK(g_left[0] > 8000);
+        samples(&t, 48000u, 100u);
+        g_a.filter = true;
+        samples(&t, 48000u, 100u);
+        g_a.filter = false;
+        samples(&t, 48000u, 100u);
+        for (uint32_t k = 1u; k < 300u; k++) {
+            most = (abs(g_left[k] - g_left[k - 1u]) > most) ? abs(g_left[k] - g_left[k - 1u])
+                                                            : most;
+        }
+        CHECK(most < 20);
+        /* and nobody need listen */
+        held(48000u, false);
+        g_a.out = NULL;
+        for (t = 1u; t < 3546895u; t += 50000u) {
+            amiga_audio_run(&g_a, t);
+        }
+        CHECK_EQ(g_a.have, 0u);
+    }
+}
+
 void test_amigaaudio(void)
 {
+    test_filter();
     test_against_figure();
     test_loop();
     test_by_hand();
