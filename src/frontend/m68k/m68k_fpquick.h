@@ -27,4 +27,9 @@ bool m68k_fpu_quick_store(m68k_fpu_t *f, uint32_t cmd, uint32_t op[3]);
 bool m68k_fpu_quick_operand(const m68k_fpu_t *f, uint32_t cmd, uint32_t op[3], bool *was_cut);
 void m68k_fpu_quick_stored(m68k_fpu_t *f, uint32_t cmd, bool was_cut);
 
+/* m68k_fpu_operate and m68k_fpu_store without it, for the test that holds one
+ * to the other. */
+uint32_t m68k_fpu_operate_long(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3]);
+uint32_t m68k_fpu_store_long(m68k_fpu_t *f, uint32_t cmd, uint32_t k, uint32_t op[3]);
+
 #endif /* M68K_FPQUICK_H */

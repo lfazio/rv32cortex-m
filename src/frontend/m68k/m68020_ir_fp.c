@@ -79,10 +79,10 @@ static void put_words(uint8_t *p, uint32_t bytes, const uint32_t op[3])
     }
 }
 
-/* FPIAR: a 68881's while something may be reported. */
+/* FPIAR: a 68881's while an operation may be reported. */
 static void note_address(const m68k_cpu_t *c, m68k_fpu_t *f)
 {
-    if (is_040(c) || (f->fpcr & M68K_FPU_EXC_BYTE) != 0u) {
+    if (is_040(c) || (f->fpcr & M68K_FPEXC_ARITHMETIC) != 0u) {
         f->fpiar = c->pc;
     }
 }

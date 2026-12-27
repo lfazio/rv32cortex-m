@@ -1488,6 +1488,8 @@ static void test_ten_words(void)
         CHECK_EQ(get(ISP - 18u, 4u), CODE + 4u);
         CHECK_EQ(get(ISP - 14u, 2u), 0x90D0u);
         CHECK_EQ(get(ISP - 12u, 4u), CODE);
+        CHECK_EQ(get(ISP - 8u, 4u), 0u); /* the processor's own business */
+        CHECK_EQ(get(ISP - 4u, 4u), 0u);
         CHECK_EQ(get(ISP - 24u, 4u), 0xA5A5A5A5u);
         CHECK_EQ(get(ISP, 4u), 0xA5A5A5A5u);
         CHECK_EQ(go(1u), 1u);

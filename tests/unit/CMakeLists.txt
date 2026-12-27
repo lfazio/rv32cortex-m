@@ -68,7 +68,7 @@ if(EMU_GUEST_ARCH_M68K)
                                            test_dsp56001.c)
     if(M68K_020)
         target_sources(emu-unit PRIVATE test_m68020.c test_m68040.c
-                                               test_m68040_fpu.c)
+                                               test_m68040_fpu.c test_m68020_ir.c)
     endif()
     if(M68K_ATARI_ST)
         target_sources(emu-unit PRIVATE test_atarist.c)
@@ -1019,6 +1019,11 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                          "${CMAKE_CURRENT_SOURCE_DIR}/test_m68040_fpu.c" --as ${M68K_AS}
                          --cpu 68040 --least 44)
         set_tests_properties(m68040-fpu-unit-words PROPERTIES LABELS fast)
+        add_test(NAME m68020-ordinary-words
+                 COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/words.py"
+                         "${CMAKE_CURRENT_SOURCE_DIR}/m68020_ordinary.h" --as ${M68K_AS}
+                         --cpu 68040 --least 383)
+        set_tests_properties(m68020-ordinary-words PROPERTIES LABELS fast)
     endif()
     # SingleStepTests' cases: skipped, and said to be, until
     # scripts/fetch-m68000-tests.sh has fetched them.

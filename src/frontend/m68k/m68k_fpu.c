@@ -677,7 +677,7 @@ static void finish(m68k_fpu_t *f, uint32_t n, fpw_t r, uint32_t exc,
     }
 }
 
-static EMU_NOINLINE uint32_t operate(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
+EMU_NOINLINE uint32_t m68k_fpu_operate_long(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
 {
     const fpw_round_t mode = (fpw_round_t)((f->fpcr >> 4) & 3u);
     const uint32_t n = (cmd >> 7) & 7u;
@@ -802,7 +802,7 @@ uint32_t m68k_fpu_operate(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
     if (EMU_LIKELY((cmd & 0x40u) == 0u && m68k_fpu_quick(f, cmd, op))) {
         return 0u;
     }
-    return operate(f, cmd, op);
+    return m68k_fpu_operate_long(f, cmd, op);
 }
 
 /* ------------------------------------------------------------------ */
@@ -925,7 +925,7 @@ static void to_packed(fpw_t v, int32_t k, fpw_round_t mode, uint32_t op[3],
     op[2] = (uint32_t)frac;
 }
 
-uint32_t m68k_fpu_store(m68k_fpu_t *f, uint32_t cmd, uint32_t k, uint32_t op[3])
+uint32_t m68k_fpu_store_long(m68k_fpu_t *f, uint32_t cmd, uint32_t k, uint32_t op[3])
 {
     const fpw_round_t mode = (fpw_round_t)((f->fpcr >> 4) & 3u);
     const uint32_t fmt = (cmd >> 10) & 7u;
@@ -934,10 +934,6 @@ uint32_t m68k_fpu_store(m68k_fpu_t *f, uint32_t cmd, uint32_t k, uint32_t op[3])
     uint32_t exc = 0u;
     uint32_t e = 0u;
 
-    f->null = false;
-    if (EMU_LIKELY(m68k_fpu_quick_store(f, cmd, op))) {
-        return 0u;
-    }
     f->command = (uint16_t)cmd;
     f->fpsr &= ~EXC_BYTE;
     if (v.cls == FPW_NAN && fmt != M68K_FPF_L && fmt != M68K_FPF_W &&
@@ -983,6 +979,15 @@ uint32_t m68k_fpu_store(m68k_fpu_t *f, uint32_t cmd, uint32_t k, uint32_t op[3])
         f->exceptional = m68k_fpu_to_reg(source);
     }
     return m68k_fpu_vector_of(f);
+}
+
+uint32_t m68k_fpu_store(m68k_fpu_t *f, uint32_t cmd, uint32_t k, uint32_t op[3])
+{
+    f->null = false;
+    if (EMU_LIKELY(m68k_fpu_quick_store(f, cmd, op))) {
+        return 0u;
+    }
+    return m68k_fpu_store_long(f, cmd, k, op);
 }
 
 /* ------------------------------------------------------------------ */

@@ -1856,6 +1856,27 @@ static void test_two_spaces(void)
     CHECK_EQ(c->r[1], 2u);
     CHECK_EQ(go(1u), 1u);
     CHECK_EQ(c->r[0], 1u);
+    /* and so are the numbers in it: 1.0 there, and 2.0 at the same addresses
+     * of the data's */
+    {
+        static const insn_t pc_relative = {"fmove.x (%pc,0x20),%fp0", 3u,
+                                           {0xF23Au, 0x4800u, 0x001Eu}};
+        static const insn_t immediate = {"fmove.d #0x3FF0000000000000,%fp1", 6u,
+                                         {0xF23Cu, 0x5480u, 0x3FF0u, 0u, 0u, 0u}};
+        const uint32_t next = code(0x6100u, &pc_relative) - 0x2000u;
+
+        (void)code(next + 0x2000u, &immediate);
+        put(0x6122u, 4u, 0x3FFF0000u);
+        put(0x6126u, 4u, 0x80000000u);
+        put(0x4122u, 4u, 0x40000000u);
+        put(0x4126u, 4u, 0x80000000u);
+        put(next + 4u, 4u, 0x40000000u);
+        c->pc = 0x4100u;
+        CHECK_EQ(go(2u), 2u);
+        CHECK_EQ(c->pc, next + 12u);
+        CHECK_EQ(c->ext.fpu.fp[0].se, 0x3FFFu);
+        CHECK_EQ(c->ext.fpu.fp[1].se, 0x3FFFu);
+    }
 }
 
 /* A memory smaller than a page, or one that begins and ends inside of it: a
@@ -1942,8 +1963,132 @@ static void test_bank_switch(void)
     CHECK_EQ(c->pc, 0x40004u);
 }
 
+/*
+ * FMOVE and FMOVEM of the control registers at each of the 64 addresses there
+ * are to be named (PRM, FMOVEM of control registers): one alone goes to a data
+ * register, FPIAR alone to an address register, any to memory, and nothing is
+ * stored where the program is. FPCR is the lowest in memory, whatever the mode.
+ */
+static void test_fp_controls(void)
+{
+    static const uint32_t k_value[3] = {0x0000F1F0u, 0x0A5512F8u, 0x12345679u};
+
+    for (uint32_t n = 0u; n < 3u * 2u * 8u * 64u; n++) {
+        const uint32_t ea = n & 63u;
+        const uint32_t which = (n >> 6) & 7u; /* none is FPIAR, as here */
+        const bool out = ((n >> 9) & 1u) != 0u;
+        const m68k_model_t model = (n >= 0x800u)   ? M68K_MODEL_68040
+                                   : (n >= 0x400u) ? M68K_MODEL_68030
+                                                   : M68K_MODEL_68020;
+        const uint32_t select = (which == 0u) ? 1u : which;
+        const uint32_t many = (select & 1u) + ((select >> 1) & 1u) + (select >> 2);
+        const uint32_t mode = ea >> 3;
+        const uint32_t reg = ea & 7u;
+        const uint32_t bytes = 4u * many;
+        const bool legal = (mode == 0u)   ? many == 1u
+                           : (mode == 1u) ? select == 1u
+                           : (mode != 7u) ? true
+                                          : reg <= (out ? 1u : 4u);
+        uint32_t words = 2u;
+        uint32_t at = DATA;
+        uint32_t want[16];
+        m68k_cpu_t *const c = fresh(model);
+        const int before = g_failures;
+
+        for (uint32_t r = 0u; r < 16u; r++) {
+            c->r[r] = (r < 8u) ? 0x11110000u * r : DATA + 0x100u * (r - 8u);
+        }
+        put(CODE, 2u, 0xF200u | ea);
+        put(CODE + 2u, 2u, 0x8000u | (out ? 0x2000u : 0u) | (which << 10));
+        at = c->r[8u + reg];
+        if (mode == 4u) {
+            at -= bytes;
+        } else if (mode == 5u) {
+            put(CODE + 4u, 2u, 0x0010u);
+            at += 0x10u;
+            words = 3u;
+        } else if (mode == 6u) {
+            put(CODE + 4u, 2u, 0x0820u); /* D0, which is 0, and 32 */
+            at += 0x20u;
+            words = 3u;
+        } else if (mode == 7u && reg == 0u) {
+            put(CODE + 4u, 2u, DATA + 0x40u);
+            at = DATA + 0x40u;
+            words = 3u;
+        } else if (mode == 7u && reg == 1u) {
+            put(CODE + 4u, 4u, DATA + 0x50u);
+            at = DATA + 0x50u;
+            words = 4u;
+        } else if (mode == 7u && reg == 2u) {
+            put(CODE + 4u, 2u, 0x0060u);
+            at = CODE + 4u + 0x60u;
+            words = 3u;
+        } else if (mode == 7u && reg == 3u) {
+            put(CODE + 4u, 2u, 0x0870u);
+            at = CODE + 4u + 0x70u;
+            words = 3u;
+        } else if (mode == 7u && reg == 4u) {
+            at = CODE + 4u;
+            words = 2u + 2u * many;
+        }
+        for (uint32_t i = 0u, m = 0u; i < 3u; i++) {
+            const uint32_t bit = 4u >> i;
+
+            if (out) {
+                m68k_fpu_set_control(&c->ext.fpu, bit, k_value[i]);
+            } else if (legal && (select & bit) != 0u) {
+                if (mode < 2u) {
+                    c->r[ea] = k_value[i];
+                } else {
+                    put(at + 4u * m++, 4u, k_value[i]);
+                }
+            }
+        }
+        memcpy(want, c->r, sizeof(want));
+        if (legal && mode == 3u) {
+            want[8u + reg] += bytes;
+        } else if (legal && mode == 4u) {
+            want[8u + reg] -= bytes;
+        }
+        CHECK_EQ(go(1u), 1u);
+        if (!legal) {
+            want[15] -= 8u;
+            CHECK_EQ(c->pc, HANDLER(11u));
+            CHECK_EQ(get(want[15] + 2u, 4u), CODE);
+        } else {
+            CHECK_EQ(c->pc, CODE + 2u * words);
+        }
+        for (uint32_t i = 0u, m = 0u; i < 3u; i++) {
+            const uint32_t bit = 4u >> i;
+            const bool named = legal && (select & bit) != 0u;
+
+            CHECK_EQ(m68k_fpu_get_control(&c->ext.fpu, bit),
+                     (out || named) ? k_value[i] : 0u);
+            if (out && named && mode < 2u) {
+                want[ea] = k_value[i];
+            } else if (out && named) {
+                CHECK_EQ(get(at + 4u * m++, 4u), k_value[i]);
+            }
+        }
+        if (out && legal && mode >= 2u) {
+            CHECK_EQ(get(at - 4u, 4u), 0u);
+            CHECK_EQ(get(at + bytes, 4u), 0u);
+        }
+        CHECK_EQ(memcmp(want, c->r, sizeof(want)), 0);
+        if (g_failures != before) {
+            printf("  FMOVEM of controls %u %s ea %02x of a %s\n", (unsigned)which,
+                   out ? "to" : "from", (unsigned)ea,
+                   (model == M68K_MODEL_68040)   ? "68040"
+                   : (model == M68K_MODEL_68030) ? "68030"
+                                                 : "68020");
+            return;
+        }
+    }
+}
+
 static void every_test(void)
 {
+    test_fp_controls();
     test_frames();
     test_interrupt_stacks();
     test_named_stacks();

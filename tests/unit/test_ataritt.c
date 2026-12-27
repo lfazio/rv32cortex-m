@@ -13,6 +13,7 @@
 
 #include "emu/emu_cpu.h"
 #include "emu/emu_dev.h"
+#include "emu/emu_jit.h"
 #include "emu/emu_machine.h"
 #include "m68k/m68k_cpu.h"
 
@@ -393,6 +394,7 @@ static void test_protection(void)
     CHECK_EQ(RUN_CODE(true, 0x1038u, 0x8001u), 0u); /* by a short address */
     CHECK_EQ(RUN_CODE(false, 0x1038u, 0x8001u), 2u);
 
+#if EMU_HAVE_JIT
     /* and a block finds them there, for the supervisor alone, without a call to
      * the interpreter: every other program looks at them all the time */
     {
@@ -409,6 +411,7 @@ static void test_protection(void)
         CHECK(m68k_code_plain(c, 0x800u, 4u, true, &r) == &g_ram[0x800u]);
         m68k_set_sr(c, M68K_SR_S | M68K_SR_I);
     }
+#endif
 
     /* MOVES asks in another's name */
     CHECK_EQ(RUN_CODE(true, 0x7001u, 0x4E7Bu, 0x0000u, /* movec d0,sfc */

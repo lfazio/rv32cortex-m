@@ -1571,7 +1571,7 @@ static EMU_NOINLINE bool fp_general(ex_t *x)
     if (class == M68K_FPC_STORE) {
         const m68k_fpu_t was = *f;
 
-        if ((f->fpcr & 0x7F00u) != 0u) {
+        if ((f->fpcr & M68K_FPEXC_ARITHMETIC) != 0u) {
             m68k_fpu_set_control(f, 1u, x->pc);
         }
         vector = m68k_fpu_store(f, cmd,
@@ -1590,7 +1590,7 @@ static EMU_NOINLINE bool fp_general(ex_t *x)
     if (x->bad) {
         return false;
     }
-    if ((f->fpcr & 0x7F00u) != 0u) {
+    if ((f->fpcr & M68K_FPEXC_ARITHMETIC) != 0u) {
         m68k_fpu_set_control(f, 1u, x->pc);
     }
     (void)m68k_fpu_operate(f, cmd, op);

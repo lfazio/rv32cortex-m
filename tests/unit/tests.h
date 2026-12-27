@@ -66,6 +66,7 @@ void test_m68k_fpu(void);
 void test_m68020(void);
 void test_m68040(void);
 void test_m68040_fpu(void);
+void test_m68020_ir(void);
 void test_m68k_jit(void);
 void test_mc68901(void);
 void test_z85c30(void);

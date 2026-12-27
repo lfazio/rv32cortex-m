@@ -111,7 +111,7 @@ static void expect(m68k_fpcir_t *c, uint32_t bytes, bool out)
 /* Whether an exception could come of it, so that the address is wanted. */
 static uint32_t wants_pc(const m68k_fpcir_t *c)
 {
-    return (c->fpu.fpcr & 0x7F00u) != 0u ? PASS_PC : 0u;
+    return (c->fpu.fpcr & M68K_FPEXC_ARITHMETIC) != 0u ? PASS_PC : 0u;
 }
 
 static uint32_t set_bits(uint32_t v)

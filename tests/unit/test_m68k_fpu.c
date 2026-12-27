@@ -11,6 +11,8 @@
 
 #include "m68k/m68k_fpcir.h"
 
+#include "../../src/frontend/m68k/m68k_fpquick.h"
+
 #include <string.h>
 
 static m68k_fpcir_t g_c;
@@ -767,8 +769,321 @@ static void test_k_factor(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* The short way                                                       */
+/* ------------------------------------------------------------------ */
+
+static uint32_t draw(uint32_t n)
+{
+    static uint32_t s = 1u;
+
+    s ^= s << 13;
+    s ^= s >> 17;
+    s ^= s << 5;
+    return (s >> 4) % n;
+}
+
+#define FIRST (1ull << 63)
+#define NOT_INEXACT (0xFF00u & ~(M68K_FPEXC_INEX2 | M68K_FPEXC_INEX1))
+
+/* The mantissas that a rounding to 24, 53 or 64 bits hesitates over: the ends,
+ * the halves, and those next to them. */
+static uint64_t mantissa(void)
+{
+    const uint64_t any = ((uint64_t)draw(1u << 28) << 40) ^ ((uint64_t)draw(1u << 28) << 20) ^
+                         draw(1u << 28) ^ FIRST;
+    const uint32_t cut = (draw(2u) != 0u) ? 40u : 11u;
+    const uint64_t whole = (any | FIRST) & ~((1ull << cut) - 1u);
+
+    switch (draw(10u)) {
+    case 0u:
+    case 1u:
+        return FIRST;
+    case 2u:
+        return FIRST | (1ull << draw(63u));
+    case 3u:
+        return ~0ull;
+    case 4u:
+        return ~0ull << draw(63u);
+    case 5u:
+        return whole;
+    case 6u:
+        return whole | (1ull << (cut - 1u));
+    case 7u:
+        return (whole | (1ull << (cut - 1u))) + 1u - 2u * draw(2u);
+    default:
+        return any | FIRST;
+    }
+}
+
+/* Exponents near the middle and near both ends of what each format has. */
+static int32_t exponent(void)
+{
+    static const int32_t k_near[] = {16383,       16383, 16383,        16383,       16383 - 126,
+                                     16383 + 127, 1,     16383 - 1022, 16383 + 1023, 0x7FFE,
+                                     8192,        24575, 16383 + 31,   16383 + 15};
+    const int32_t e = k_near[draw(sizeof k_near / sizeof k_near[0])] + (int32_t)draw(9u) - 4;
+
+    return (e < 0) ? 0 : (e > 0x7FFE) ? 0x7FFE : e;
+}
+
+static m68k_fpreg_t number(int32_t e)
+{
+    m68k_fpreg_t r = {mantissa(), (uint16_t)((draw(2u) << 15) | (uint32_t)e)};
+
+    if (draw(12u) == 0u) {
+        r.man = 0u;
+        r.se &= 0x8000u;
+    }
+    return r;
+}
+
+/* `r` as an operand of a format: cut, and with an exponent it has. */
+static void in_memory(uint32_t fmt, m68k_fpreg_t r, uint32_t op[3])
+{
+    const uint32_t sign = (uint32_t)(r.se & 0x8000u) << 16;
+    const int32_t e = (int32_t)(r.se & 0x7FFFu) - 16383;
+    static const uint32_t k_whole[] = {0u, 1u, 2u, 0x7Fu, 0x80u, 0x7FFFu, 0x8000u,
+                                       0x7FFFFFFFu, 0x80000000u};
+    const uint32_t n = (draw(2u) != 0u) ? k_whole[draw(9u)] : draw(1u << 28) >> draw(28u);
+
+    memset(op, 0, 3u * sizeof op[0]);
+    switch (fmt) {
+    case M68K_FPF_S:
+        op[0] = sign;
+        if (r.man != 0u) {
+            op[0] |= ((uint32_t)((e < -126) ? 1 : (e > 127) ? 254 : e + 127) << 23) |
+                     ((uint32_t)(r.man >> 40) & 0x7FFFFFu);
+        }
+        break;
+    case M68K_FPF_D:
+        op[0] = sign;
+        if (r.man != 0u) {
+            op[0] |= ((uint32_t)((e < -1022) ? 1 : (e > 1023) ? 2046 : e + 1023) << 20) |
+                     ((uint32_t)(r.man >> 43) & 0xFFFFFu);
+            op[1] = (uint32_t)(r.man >> 11);
+        }
+        break;
+    case M68K_FPF_X:
+        op[0] = ((uint32_t)r.se << 16) | draw(65536u); /* that half is nobody's */
+        op[1] = (uint32_t)(r.man >> 32);
+        op[2] = (uint32_t)r.man;
+        break;
+    default:
+        op[0] = ((sign != 0u) ? 0u - n : n) &
+                (0xFFFFFFFFu >> (32u - 8u * m68k_fpu_bytes[fmt]));
+        break;
+    }
+}
+
+static bool is_nought(m68k_fpreg_t r)
+{
+    return (r.se & 0x7FFFu) == 0u && r.man == 0u;
+}
+
+/*
+ * m68k_fpquick.c against the long way, whose results fpu.py has: where it says
+ * yes the unit is the same to the byte, and it says yes to all that is
+ * ordinary, or it would be right and of no use. A 68040's forms with their own
+ * precision are the 68881's with that in FPCR.
+ */
+static void test_quick(void)
+{
+    static const uint8_t k_op[] = {0x00u, 0x18u, 0x1Au, 0x20u, 0x22u, 0x23u, 0x28u, 0x38u, 0x3Au};
+    static const uint8_t k_own[] = {0x40u, 0x58u, 0x5Au, 0x60u, 0x62u, 0x63u, 0x68u};
+    static const uint8_t k_fmt[] = {M68K_FPF_L, M68K_FPF_S, M68K_FPF_X,
+                                    M68K_FPF_W, M68K_FPF_D, M68K_FPF_B};
+    uint32_t taken = 0u;
+
+    for (uint32_t n = 0u; n < 400000u && g_failures == 0; n++) {
+        const bool own = draw(4u) == 0u;
+        const uint32_t op_ = own ? k_own[draw(sizeof k_own)] : k_op[draw(sizeof k_op)];
+        const uint32_t twice = own ? 4u * draw(2u) : 0u; /* FDxxx */
+        const uint32_t base = op_ & ~0x40u;
+        const bool dyadic = base >= 0x20u && base <= 0x38u;
+        const bool memory = draw(2u) != 0u;
+        const uint32_t from = memory ? k_fmt[draw(6u)] : 2u;
+        const uint32_t cmd = (memory ? 0x4000u : 0u) | (from << 10) | (3u << 7);
+        const uint32_t enables = (draw(4u) == 0u) ? draw(256u) << 8 : 0u;
+        const uint32_t mode = draw(4u) << 4;
+        const uint32_t wide = draw(4u) << 6; /* the fourth is reserved: as the first */
+        const int32_t e = exponent();
+        const m68k_fpreg_t y = number(e);
+        const int32_t apart = (int32_t)draw(2u) * ((int32_t)draw(5u) - 2) +
+                              ((int32_t)draw(3u) - 1) * 32 * (int32_t)draw(6u);
+        const int32_t e2 = (draw(2u) != 0u)              ? exponent()
+                           : (e + apart < 0)             ? 0
+                           : (e + apart > 0x7FFE) ? 0x7FFE : e + apart;
+        m68k_fpreg_t x = number(e2);
+        m68k_fpu_t was;
+        m68k_fpu_t q;
+        m68k_fpu_t l;
+        uint32_t op[3];
+        uint32_t exc;
+        uint32_t vector;
+        bool yes;
+        bool must;
+
+        if (draw(16u) == 0u) {
+            x = y;
+        }
+        fresh(M68K_FPU_68881);
+        in_memory(memory ? from : (uint32_t)M68K_FPF_X, x, op);
+        was = g_c.fpu;
+        was.null = false;
+        was.fp[3] = y;
+        was.fp[2] = x;
+        was.fpcr = enables | mode | wide;
+        was.fpsr = (draw(256u) << 24 & 0x0F000000u) | draw(256u) << 16 | (draw(256u) << 8) |
+                   (draw(32u) << 3);
+        q = was;
+        l = was;
+        yes = m68k_fpu_quick(&q, cmd | op_ | twice, op);
+        if (own) {
+            l.fpcr = enables | mode | ((twice != 0u) ? 0x80u : 0x40u);
+        }
+        vector = m68k_fpu_operate_long(&l, cmd | base, op);
+        exc = l.fpsr & 0xFF00u;
+        if (yes) {
+            taken++;
+            CHECK_EQ(vector, 0u);
+            CHECK(!l.pending);
+            l.command = (uint16_t)(cmd | op_ | twice);
+            l.fpcr = was.fpcr;
+            l.exceptional = q.exceptional; /* below, once there is an exception */
+            CHECK_EQ(memcmp(&q, &l, sizeof q), 0);
+        } else {
+            CHECK_EQ(memcmp(&q, &was, sizeof q), 0);
+        }
+        /* and what it may refuse */
+        must = (exc & NOT_INEXACT) == 0u &&
+               !((exc & M68K_FPEXC_INEX2) != 0u &&
+                 (enables & (M68K_FPEXC_INEX2 | M68K_FPEXC_INEX1)) != 0u);
+        if ((x.se & 0x7FFFu) == 0u && !is_nought(x) && (!memory || from == M68K_FPF_X)) {
+            must = false; /* the least exponent there is */
+        }
+        if (dyadic && (y.se & 0x7FFFu) == 0u && !is_nought(y)) {
+            must = false;
+        }
+        if (base < 0x38u && (l.fp[3].se & 0x7FFFu) == 0u && l.fp[3].man != 0u) {
+            must = false;
+        }
+        if (base == 0x22u || base == 0x28u) {
+            /* nothing left of two, or next to it: the last of 64 bits */
+            const int32_t lost = (int32_t)(y.se & 0x7FFFu) - (int32_t)(l.fp[3].se & 0x7FFFu);
+
+            must = must && !is_nought(l.fp[3]) && lost < 62;
+        }
+        CHECK(yes || !must);
+        if (g_failures != 0) {
+            printf("  case %u: %04x fpcr %04x y %04x %08x%08x x %04x %08x%08x op %08x %08x %08x\n",
+                   (unsigned)n, (unsigned)(cmd | op_ | twice), (unsigned)was.fpcr, y.se,
+                   (unsigned)(y.man >> 32), (unsigned)y.man, x.se, (unsigned)(x.man >> 32),
+                   (unsigned)x.man, (unsigned)op[0], (unsigned)op[1], (unsigned)op[2]);
+        }
+    }
+    CHECK(taken > 200000u);
+}
+
+/* Two numbers any distance apart, of the mantissas for which a last bit far
+ * below is all that says a sum is not exact, or not a half. */
+static void test_quick_sums(void)
+{
+    static const uint64_t k_man[] = {FIRST, FIRST | 1u, FIRST | 2u, ~0ull, ~0ull - 1u};
+
+    for (uint32_t n = 0u; n < 5u * 5u * 2u * 2u * 3u * 4u * 132u && g_failures == 0; n++) {
+        const m68k_fpreg_t y = {k_man[n % 5u], 16383u};
+        const uint32_t minus = n / 25u % 2u;
+        const uint32_t cmd = (2u << 10) | (3u << 7) | ((n / 50u % 2u != 0u) ? 0x28u : 0x22u);
+        const uint32_t apart = n / 1200u;
+        const m68k_fpreg_t x = {k_man[n / 5u % 5u],
+                                (uint16_t)((minus << 15) | (16383u - apart))};
+        const uint32_t op[3] = {0u, 0u, 0u};
+        m68k_fpu_t q;
+        m68k_fpu_t l;
+
+        fresh(M68K_FPU_68881);
+        q = g_c.fpu;
+        q.null = false;
+        q.fp[3] = y;
+        q.fp[2] = x;
+        q.fpcr = (n / 100u % 3u << 6) | (n / 300u % 4u << 4);
+        l = q;
+        if (m68k_fpu_quick(&q, cmd, op)) {
+            (void)m68k_fpu_operate_long(&l, cmd, op);
+            l.exceptional = q.exceptional;
+            CHECK_EQ(memcmp(&q, &l, sizeof q), 0);
+        } else {
+            CHECK(apart < 2u); /* it goes, or nearly */
+        }
+        if (g_failures != 0) {
+            printf("  case %u: %04x fpcr %02x, %u apart\n", (unsigned)n, (unsigned)cmd,
+                   (unsigned)q.fpcr, (unsigned)apart);
+        }
+    }
+}
+
+/* And FMOVE to memory. */
+static void test_quick_stores(void)
+{
+    static const uint8_t k_fmt[] = {M68K_FPF_L, M68K_FPF_S, M68K_FPF_X,
+                                    M68K_FPF_W, M68K_FPF_D, M68K_FPF_B};
+    uint32_t taken = 0u;
+
+    for (uint32_t n = 0u; n < 200000u && g_failures == 0; n++) {
+        const uint32_t fmt = k_fmt[draw(6u)];
+        const uint32_t bits = 8u * m68k_fpu_bytes[fmt];
+        const bool whole = fmt == M68K_FPF_L || fmt == M68K_FPF_W || fmt == M68K_FPF_B;
+        const uint32_t cmd = STORE(fmt, 3u);
+        const m68k_fpreg_t x = number(whole ? 16383 + (int32_t)draw(bits + 6u) - 4 : exponent());
+        m68k_fpu_t was;
+        m68k_fpu_t q;
+        m68k_fpu_t l;
+        uint32_t a[3] = {0u, 0u, 0u};
+        uint32_t b[3] = {0u, 0u, 0u};
+        uint32_t exc;
+        bool yes;
+        bool must;
+
+        fresh(M68K_FPU_68881);
+        was = g_c.fpu;
+        was.null = false;
+        was.fp[3] = x;
+        was.fpcr = ((draw(4u) == 0u) ? draw(256u) << 8 : 0u) | (draw(16u) << 4);
+        was.fpsr = (draw(16u) << 24) | (draw(256u) << 16) | (draw(256u) << 8) | (draw(32u) << 3);
+        q = was;
+        l = was;
+        yes = m68k_fpu_quick_store(&q, cmd, a);
+        (void)m68k_fpu_store_long(&l, cmd, 0u, b);
+        exc = l.fpsr & 0xFF00u;
+        if (yes) {
+            taken++;
+            CHECK_EQ(memcmp(a, b, m68k_fpu_bytes[fmt] < 4u ? 4u : m68k_fpu_bytes[fmt]), 0);
+            CHECK_EQ(memcmp(&q, &l, sizeof q), 0);
+        } else {
+            CHECK_EQ(memcmp(&q, &was, sizeof q), 0);
+        }
+        must = (exc & NOT_INEXACT) == 0u &&
+               !((exc & M68K_FPEXC_INEX2) != 0u &&
+                 (was.fpcr & (M68K_FPEXC_INEX2 | M68K_FPEXC_INEX1)) != 0u) &&
+               ((x.se & 0x7FFFu) != 0u || is_nought(x)) &&
+               !(whole && b[0] == 1u << (bits - 1u)); /* which a 68040 takes for an error */
+        CHECK(yes || !must);
+        if (g_failures != 0) {
+            printf("  case %u: %04x fpcr %04x x %04x %08x%08x: %08x %08x %08x, %08x %08x %08x\n",
+                   (unsigned)n, (unsigned)cmd, (unsigned)was.fpcr, x.se, (unsigned)(x.man >> 32),
+                   (unsigned)x.man, (unsigned)a[0], (unsigned)a[1], (unsigned)a[2],
+                   (unsigned)b[0], (unsigned)b[1], (unsigned)b[2]);
+        }
+    }
+    CHECK(taken > 100000u);
+}
+
 void test_m68k_fpu(void)
 {
+    test_quick();
+    test_quick_sums();
+    test_quick_stores();
     test_dialogues();
     test_widths();
     test_violations();

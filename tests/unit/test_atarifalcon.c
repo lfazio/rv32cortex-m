@@ -12,6 +12,8 @@
 
 #include "falcon_fixture.h"
 
+#include "emu/emu_jit.h"
+
 #define RTC 0xFF8961u
 #define IDE 0xF00000u
 #define DMA_DATA 0xFF8604u
@@ -75,6 +77,7 @@ static void test_sizes(void)
     CHECK_EQ(load(IO + 6u, 1u, &v), EMU_FAULT_LOAD);
     c->ext.bus_fc = 5u;
 
+#if EMU_HAVE_JIT
     /* and a block finds them there, for the supervisor alone, without a call to
      * the interpreter: every other program looks at them all the time */
     {
@@ -91,6 +94,7 @@ static void test_sizes(void)
         CHECK(m68k_code_plain(c, 0x800u, 4u, true, &r) == &g_ram[0x800u]);
         m68k_set_sr(c, M68K_SR_S | M68K_SR_I);
     }
+#endif
 
     /* a processor with 24 address lines, at 16 MHz */
     CHECK_EQ(c->ext.addr_mask, 0xFFFFFFu);

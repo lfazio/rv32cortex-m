@@ -18,7 +18,9 @@
 
 #include <string.h>
 
+#ifndef RAM_SIZE /* or less, for who compares it often */
 #define RAM_SIZE 0x20000u
+#endif
 #define VBR 0x1000u
 #define CODE 0x2000u
 #define DATA 0x3000u

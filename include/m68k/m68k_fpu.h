@@ -42,6 +42,9 @@ typedef enum {
 #define M68K_FPEXC_DZ 0x0400u
 #define M68K_FPEXC_INEX2 0x0200u
 #define M68K_FPEXC_INEX1 0x0100u
+/* Enabled, one of these makes a 68881 keep an instruction's address: all but
+ * BSUN, which is a condition's. */
+#define M68K_FPEXC_ARITHMETIC 0x7F00u
 
 /* Vectors, of the exceptions a coprocessor reports. */
 #define M68K_VEC_FLINE 11u
