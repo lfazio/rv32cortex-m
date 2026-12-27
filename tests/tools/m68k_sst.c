@@ -52,6 +52,7 @@
  */
 
 #include "emu/emu_bus.h"
+#include "m68k/m68k_code.h"
 #include "m68k/m68k_cpu.h"
 #include "m68k_part.h"
 #include "m68k/m68k_decode.h"
@@ -657,6 +658,7 @@ static const char *const k_out[O_KINDS] = {"odd",  "other", "index", "rte",
 typedef struct {
     uint32_t ran, trapped, wrong;
     uint32_t out[O_KINDS];
+    uint32_t who[4];
 } later_t;
 
 /* The reason the two are not to agree, or O_KINDS. */
@@ -695,7 +697,8 @@ static uint32_t apart(const case_t *k, uint32_t pc, const m68k_insn_t *d,
     return O_KINDS;
 }
 
-static void run_later(const case_t *k, uint32_t *to_show, later_t *sum)
+static void run_later(const case_t *k, const emu_backend_t *by, uint32_t *to_show,
+                      later_t *sum)
 {
     m68k_cpu_t *const c = &g_cpu;
     const uint32_t pc = (k->from.v[S_PC] - 4u) & MEM_MASK;
@@ -704,7 +707,10 @@ static void run_later(const case_t *k, uint32_t *to_show, later_t *sum)
     uint32_t kinds = 0u;
     uint32_t why;
     uint32_t flags = 0xFFFFu;
+    uint32_t did = 0u;
     uint64_t retired;
+    uint64_t before[4];
+    uint64_t after[4];
     m68k_insn_t d;
     m68k_insn_t d2;
 
@@ -723,7 +729,26 @@ static void run_later(const case_t *k, uint32_t *to_show, later_t *sum)
         c->other_sp = k->from.v[(sr & M68K_SR_S) != 0u ? S_USP : S_SSP];
         c->attn.why.trace = 0u;
         retired = c->retired;
-        (void)m68020_run(c, 1u, NULL);
+#if EMU_HAVE_JIT
+        if (by != &m68k_backend_interp) {
+            c->cycles = 1000u; /* as run */
+            c->deadline = 1001u;
+            c->timed = true;
+            m68k_code_forget(c);
+            count(before);
+            (void)by->run((emu_cpu_t *)(void *)c, 1u, &did);
+            count(after);
+            for (uint32_t i = BY_NONE + 1u; i-- > 0u;) {
+                if (after[i] != before[i]) {
+                    sum->who[i]++;
+                    break;
+                }
+            }
+        } else
+#endif
+        {
+            (void)m68020_run(c, 1u, &did);
+        }
         if ((c->sr_sys & (M68020_SR_T0 | M68020_SR_M)) != 0u) {
             why = O_MASTER;
         }
@@ -833,7 +858,7 @@ static bool file(const char *path, const emu_backend_t *by, bool ram,
         }
 #if M68K_020
         if (g_later != M68K_MODEL_68000) {
-            run_later(&k, &to_show, &later);
+            run_later(&k, by, &to_show, &later);
             continue;
         }
 #endif
@@ -851,6 +876,9 @@ static bool file(const char *path, const emu_backend_t *by, bool ram,
                (unsigned)later.ran, (unsigned)later.wrong, (unsigned)later.trapped);
         for (uint32_t i = 0u; i < O_KINDS; i++) {
             printf(" %s %u", k_out[i], (unsigned)later.out[i]);
+        }
+        if (by != &m68k_backend_interp) {
+            printf(" lowered %u", (unsigned)later.who[BY_BLOCK]);
         }
         printf("\n");
         return true;
@@ -928,6 +956,9 @@ int main(int argc, char **argv)
         }
         m68020_set_model(&g_cpu, g_later, M68K_FPU_NONE);
         g_cpu.ext.addr_mask = MEM_MASK;
+#if EMU_HAVE_JIT
+        m68k_ir_set_block_most(1u);
+#endif
     }
 #endif
     if (by->init != NULL && !by->init((emu_cpu_t *)(void *)&g_cpu)) {

@@ -354,6 +354,17 @@ static bool read_part(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc, 
            refused(c, M68020_FAULT_DATA, addr, size, fc, false, locked, part, 0u);
 }
 
+/* A write after it may be refused and made by the handler, and then this is
+ * not what is there. */
+void m68020_was_read(m68k_cpu_t *c, uint32_t nth, uint32_t value)
+{
+    const uint32_t i = kept(&c->ext.redo, nth);
+
+    c->ext.redo.was[i].parts = 3u;
+    c->ext.redo.was[i].value = value;
+    c->ext.direct = false; /* so that it is forgotten at the end */
+}
+
 bool m68020_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc, bool locked,
                  uint32_t nth, uint32_t *out)
 {
@@ -381,13 +392,7 @@ bool m68020_read(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc, bool 
         v = (v << (8u * rest)) | low;
     }
     if (nth != 0u) {
-        /* A write after it may be refused and made by the handler, and then
-         * this is not what is there. */
-        const uint32_t i = kept(&c->ext.redo, nth);
-
-        c->ext.redo.was[i].parts = 3u;
-        c->ext.redo.was[i].value = v;
-        c->ext.direct = false; /* so that it is forgotten at the end */
+        m68020_was_read(c, nth, v);
     }
     *out = v;
     return true;

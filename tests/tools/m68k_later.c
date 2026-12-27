@@ -3,7 +3,7 @@
  * m68k_later.c - one instruction of a 68020, a 68030 or a 68040, a line at a
  * time.
  *
- *     m68k-later 68020|68030|68040 [SEED] < cases
+ *     m68k-later [--jit] 68020|68030|68040 [SEED] < cases
  *
  * Each input line is, in hex, SR, the user's, the interrupt's and the
  * master's stack pointers, D0-D7, A0-A6, the pc and the instruction's words.
@@ -24,11 +24,20 @@
  * must be the same, so the cases have to be a user's; the supervisor's stack
  * and its vectors are in memory of their own.
  *
+ * With --jit each is translated, in a block of its own, and what is printed is
+ * what that did; the interpreter has done it before, and a line begins with
+ * "time" where the two do not agree on the clock periods. The last line is then
+ * who ran them: `jit`, then how many in translated code alone, by a call of
+ * the interpreter from it, by the interpreter instead of it, and with none.
+ *
  * tests/m68k-check/later.py makes the cases and has the answers.
  */
 
 #include "emu/emu_bus.h"
+#include "emu/emu_jit.h"
+#include "m68k/m68k_code.h"
 #include "m68k/m68k_cpu.h"
+#include "m68k/m68k_ir.h"
 #include "m68k_part.h"
 
 #include <stdio.h>
@@ -72,14 +81,73 @@ static void put(uint32_t at, uint32_t size, uint32_t v)
     }
 }
 
+static uint32_t g_draw = 0x2545F491u;
+
 static uint32_t draw(void)
 {
-    static uint32_t s = 0x2545F491u;
+    g_draw ^= g_draw << 13;
+    g_draw ^= g_draw >> 17;
+    g_draw ^= g_draw << 5;
+    return g_draw >> 7;
+}
 
-    s ^= s << 13;
-    s ^= s >> 17;
-    s ^= s << 5;
-    return s >> 7;
+/* ------------------------------------------------------------------ */
+/* By whom                                                             */
+/* ------------------------------------------------------------------ */
+
+static bool g_jit;
+
+/* What is in memory, or where it is, has been written by nobody the core
+ * knows. */
+static void anew(m68k_cpu_t *c)
+{
+    m68030_mmu_flush(&c->ext.mmu);
+#if EMU_HAVE_JIT
+    if (g_jit) {
+        m68k_code_forget(c);
+    }
+#endif
+}
+
+#if EMU_HAVE_JIT
+static uint32_t g_who[4];
+
+static void count(uint64_t n[4])
+{
+    const m68k_ir_stats_t *const s = m68k_ir_get_stats();
+    emu_jit_stats_t j;
+
+    emu_jit_get_stats(&j);
+    n[0] = j.block_entries;
+    n[1] = s->steps;
+    n[2] = s->whole + s->short_blocks;
+    n[3] = j.interp_fallbacks;
+}
+#endif
+
+static void one(m68k_cpu_t *c)
+{
+    uint32_t did = 0u;
+
+#if EMU_HAVE_JIT
+    if (g_jit) {
+        uint64_t before[4];
+        uint64_t after[4];
+
+        count(before);
+        c->deadline = c->cycles + 1u;
+        (void)m68k_backend_jit.run((emu_cpu_t *)(void *)c, 1u, &did);
+        count(after);
+        for (uint32_t i = 4u; i-- > 0u;) {
+            if (after[i] != before[i]) {
+                g_who[i]++;
+                break;
+            }
+        }
+        return;
+    }
+#endif
+    (void)m68020_run(c, 1u, &did);
 }
 
 /* ------------------------------------------------------------------ */
@@ -199,7 +267,7 @@ static bool storm_handle(m68k_cpu_t *c, uint32_t *made)
     if (draw() % 8u == 0u) {
         storm_page(draw() & 0x1FFu); /* and another goes */
     }
-    m68030_mmu_flush(&c->ext.mmu);
+    anew(c);
     return ok;
 }
 
@@ -225,18 +293,18 @@ static void storm(m68k_cpu_t *c)
     if (!m68030_mmu_set(c, 0x4000u, 0x818F4500u)) {
         printf("tc ");
     }
-    (void)m68020_run(c, 1u, NULL);
+    one(c);
     while (in_handler(c) && faults < 400u) {
         faults++;
         if (!storm_handle(c, &made)) {
             break;
         }
-        (void)m68020_run(c, 1u, NULL); /* its RTE */
+        one(c); /* its RTE */
         if (c->pc != pc || m68k_get_sr(c) != sr) {
             printf("return ");
             break;
         }
-        (void)m68020_run(c, 1u, NULL);
+        one(c);
     }
     if (made > g_most) {
         g_most = made;
@@ -367,7 +435,7 @@ static bool storm_handle_040(m68k_cpu_t *c, bool *over)
     if (draw() % 8u == 0u) {
         storm_page_040(draw() & 63u);
     }
-    m68030_mmu_flush(&c->ext.mmu);
+    anew(c);
     return ok;
 }
 
@@ -386,14 +454,14 @@ static void storm_040(m68k_cpu_t *c)
     (void)m68040_mmu_set(c, 0x807u, AT_ROOT(1u));
     (void)m68040_mmu_set(c, 6u, ((uint32_t)TT_BYTE << 24) | 0xA000u); /* the supervisor's */
     (void)m68040_mmu_set(c, 3u, M68040_TC_E);
-    m68030_mmu_flush(&c->ext.mmu);
-    (void)m68020_run(c, 1u, NULL);
+    anew(c);
+    one(c);
     while (in_handler(c) && faults < 400u) {
         faults++;
         if (!storm_handle_040(c, &over)) {
             break;
         }
-        (void)m68020_run(c, 1u, NULL); /* its RTE */
+        one(c); /* its RTE */
         if ((m68k_get_sr(c) & ~31u) != (sr & ~31u)) {
             printf("return ");
             break;
@@ -401,7 +469,7 @@ static void storm_040(m68k_cpu_t *c)
         if (over) {
             break;
         }
-        (void)m68020_run(c, 1u, NULL);
+        one(c);
     }
     if (faults > g_most) {
         g_most = faults;
@@ -432,12 +500,51 @@ static void fp_before(const m68k_cpu_t *c, uint32_t n, uint32_t w[3])
     w[2] = c->r[M68K_A0 + n % 7u];
 }
 
+/* A case, from its line's `n` numbers; the periods it took. */
+static uint64_t run(m68k_cpu_t *c, m68k_model_t model, bool stormy, const uint32_t *v,
+                    uint32_t n, uint32_t fp[8][3])
+{
+    memcpy(g_mem, g_was, SIZE);
+    for (uint32_t i = 20u; i < n; i++) {
+        const uint32_t at = v[19] + 2u * (i - 20u);
+
+        g_mem[at & (SIZE - 1u)] = (uint8_t)(v[i] >> 8);
+        g_mem[(at + 1u) & (SIZE - 1u)] = (uint8_t)v[i];
+    }
+    m68k_cpu_reset(c, v[19]);
+    c->ext.vbr = VBR;
+    m68k_set_sr(c, M68K_SR_S);
+    m68k_set_usp(c, v[1]);
+    m68020_set_isp(c, v[2]);
+    m68020_set_msp(c, v[3]);
+    m68k_set_sr(c, v[0]);
+    memcpy(c->r, &v[4], 15u * sizeof(c->r[0]));
+    for (uint32_t i = 0u; i < 8u; i++) {
+        fp_before(c, i, fp[i]);
+        m68k_fpu_set_reg(&c->ext.fpu, i, fp[i]);
+    }
+
+    if (stormy) {
+        if (model == M68K_MODEL_68040) {
+            storm_040(c);
+        } else {
+            storm(c);
+        }
+        as_one_memory(c, ((v[0] & M68020_SR_M) != 0u) ? v[3] : v[2]);
+    } else {
+        one(c);
+    }
+    return c->cycles;
+}
+
 int main(int argc, char **argv)
 {
     static char line[1024];
     m68k_cpu_t *const c = &g_cpu;
-    const char *const seed = (argc > 2) ? argv[2] : NULL;
-    const m68k_model_t model = m68k_part((argc > 1) ? argv[1] : "68020");
+    const bool jit = argc > 1 && strcmp(argv[1], "--jit") == 0;
+    const int first = jit ? 2 : 1;
+    const char *const seed = (argc > first + 1) ? argv[first + 1] : NULL;
+    const m68k_model_t model = m68k_part((argc > first) ? argv[first] : "68020");
 
     for (uint32_t a = 0u; a < SIZE; a++) {
         g_was[a] = (uint8_t)(a * 167u + (a >> 8) * 13u + 91u);
@@ -460,6 +567,20 @@ int main(int argc, char **argv)
                                : (model == M68K_MODEL_68030) ? M68K_FPU_68882
                                                              : M68K_FPU_68881);
     c->ext.addr_mask = (seed != NULL) ? ALL - 1u : SIZE - 1u;
+#if EMU_HAVE_JIT
+    if (jit) {
+        c->timed = true; /* so that one instruction is all there is time for */
+        m68k_ir_set_block_most(1u);
+        if (!m68k_backend_jit.init((emu_cpu_t *)(void *)c)) {
+            return 2;
+        }
+    }
+#else
+    if (jit) {
+        fprintf(stderr, "m68k-later: there is no translator in this build\n");
+        return 2;
+    }
+#endif
     if (seed != NULL) {
         storm_tables((uint32_t)strtoul(seed, NULL, 0));
         if (model == M68K_MODEL_68040) {
@@ -486,35 +607,22 @@ int main(int argc, char **argv)
         if (n < 21u) {
             return 2;
         }
-        memcpy(g_mem, g_was, SIZE);
-        for (uint32_t i = 20u; i < n; i++) {
-            const uint32_t at = v[19] + 2u * (i - 20u);
+#if EMU_HAVE_JIT
+        if (jit) { /* the interpreter first, for what it takes */
+            const uint32_t drawn = g_draw;
+            uint64_t took;
 
-            g_mem[at & (SIZE - 1u)] = (uint8_t)(v[i] >> 8);
-            g_mem[(at + 1u) & (SIZE - 1u)] = (uint8_t)v[i];
-        }
-        m68k_cpu_reset(c, v[19]);
-        c->ext.vbr = VBR;
-        m68k_set_sr(c, M68K_SR_S);
-        m68k_set_usp(c, v[1]);
-        m68020_set_isp(c, v[2]);
-        m68020_set_msp(c, v[3]);
-        m68k_set_sr(c, v[0]);
-        memcpy(c->r, &v[4], 15u * sizeof(c->r[0]));
-        for (uint32_t i = 0u; i < 8u; i++) {
-            fp_before(c, i, fp[i]);
-            m68k_fpu_set_reg(&c->ext.fpu, i, fp[i]);
-        }
-
-        if (seed != NULL) {
-            if (model == M68K_MODEL_68040) {
-                storm_040(c);
-            } else {
-                storm(c);
+            g_jit = false;
+            took = run(c, model, seed != NULL, v, n, fp);
+            g_draw = drawn;
+            g_jit = true;
+            if (run(c, model, seed != NULL, v, n, fp) != took) {
+                printf("time ");
             }
-            as_one_memory(c, ((v[0] & M68020_SR_M) != 0u) ? v[3] : v[2]);
-        } else {
-            (void)m68020_run(c, 1u, NULL);
+        } else
+#endif
+        {
+            (void)run(c, model, seed != NULL, v, n, fp);
         }
 
         printf("%x %x %x %x", (unsigned)m68k_get_sr(c), (unsigned)m68k_get_usp(c),
@@ -562,5 +670,11 @@ int main(int argc, char **argv)
                (unsigned)g_made[0], (unsigned)g_made[1], (unsigned)g_fetched,
                (unsigned)g_parts, (unsigned)g_most);
     }
+#if EMU_HAVE_JIT
+    if (jit) {
+        printf("jit %u %u %u %u\n", (unsigned)g_who[0], (unsigned)g_who[1],
+               (unsigned)g_who[2], (unsigned)g_who[3]);
+    }
+#endif
     return 0;
 }

@@ -117,6 +117,9 @@ if(EMU_GUEST_ARCH_PPC)
 endif()
 if(EMU_GUEST_ARCH_M68K AND M68K_ATARI_ST) # which has the deadlines
     emu_fuzz_jit_target(m68k)
+    if(M68K_020)
+        emu_fuzz_jit_target(m68k-later)
+    endif()
 endif()
 
 #

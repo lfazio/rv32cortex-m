@@ -34,7 +34,16 @@ void m68k_ops_set_trace(emu_cpu_t *cpu, emu_trace_fn fn, void *user);
 #if M68K_020
 emu_run_reason_t m68020_ops_run(emu_cpu_t *cpu, uint32_t budget, uint32_t *retired);
 emu_run_reason_t m68020_ops_step(emu_cpu_t *cpu);
-bool m68020_ops_select_backend(emu_cpu_t *cpu, bool want_jit);
+#endif
+
+#if M68K_ATARI_ST || M68K_AMIGA
+/*
+ * For a machine that has a clock: as many as `budget`, by the interpreter or
+ * by translated code, and none that starts at the deadline or after it. Either
+ * comes back then, translated code saying it waits. `step` is the
+ * interpreter's, always.
+ */
+emu_run_reason_t m68k_ops_until(emu_cpu_t *cpu, uint32_t budget, uint32_t *did, bool step);
 #endif
 
 /* A number, for a report: there is no printf below the platform. */

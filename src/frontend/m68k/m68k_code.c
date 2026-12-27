@@ -182,11 +182,9 @@ uint8_t *m68k_code_plain(m68k_cpu_t *c, uint32_t a, uint32_t size, bool store,
 /* ------------------------------------------------------------------ */
 
 #if M68K_020
-#define LATER(c) ((c)->ext.model != M68K_MODEL_68000)
-#define ADDR_MASK(c) (LATER(c) ? (c)->ext.addr_mask : M68K_ADDR_MASK)
+#define ADDR_MASK(c) (m68k_is_later(c) ? (c)->ext.addr_mask : M68K_ADDR_MASK)
 #define MAPPED(c) ((c)->ext.mapped)
 #else
-#define LATER(c) ((void)(c), false)
 #define ADDR_MASK(c) ((void)(c), M68K_ADDR_MASK)
 #define MAPPED(c) ((void)(c), false)
 #endif
@@ -227,7 +225,7 @@ static bool ram_window(const m68k_cpu_t *c, emu_ir_fastmem_t *out)
 /* The user's pages, or the supervisor's. */
 static uint32_t table_of(const m68k_cpu_t *c)
 {
-    return (LATER(c) && (c->sr_sys & M68K_SR_S) != 0u) ? 1u : 0u;
+    return (m68k_is_later(c) && (c->sr_sys & M68K_SR_S) != 0u) ? 1u : 0u;
 }
 #endif
 
@@ -267,7 +265,7 @@ static void unreach(m68k_cpu_t *c, uint32_t page)
     const emu_region_t *r;
     uintptr_t host;
 
-    if (!LATER(c)) {
+    if (!m68k_is_later(c)) {
         c->code.dtlb[0][page & (M68K_DTLB_ENTRIES - 1u)].write = EMU_DTLB_NONE;
         return;
     }

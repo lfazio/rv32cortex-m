@@ -4,7 +4,7 @@
 # fuzz.sh - build the fuzz tree and run an interpreter-against-JIT
 # fuzzer.
 #
-#   scripts/fuzz.sh [SECONDS] [rv32|armv7m|armv8m|armv8m-tz|armv81m|armv81m-tz|g4mh|g4mh-smp|ppc|m68k|ir|rv32-mmu|g4mh-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|all] [libFuzzer options...]
+#   scripts/fuzz.sh [SECONDS] [rv32|armv7m|armv8m|armv8m-tz|armv81m|armv81m-tz|g4mh|g4mh-smp|ppc|m68k|m68k-later|ir|rv32-mmu|g4mh-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|all] [libFuzzer options...]
 #
 # Configures build/fuzz (FUZZ_BUILD overrides) with clang and
 # -DEMU_FUZZ=ON, which builds the whole tree under ASan and UBSan with
@@ -57,14 +57,14 @@ T=${1:-rv32}
 [ $# -gt 0 ] && shift
 
 case $T in
-rv32 | rv32-vec | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz | g4mh | g4mh-smp | ppc | m68k | ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | all) ;;
+rv32 | rv32-vec | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz | g4mh | g4mh-smp | ppc | m68k | m68k-later | ir | rv32-mmu | g4mh-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | all) ;;
 *)
-    echo "fuzz: no target '$T' (rv32, rv32-vec, armv7m, armv8m, armv8m-tz, armv81m, armv81m-tz, g4mh, g4mh-smp, ppc, m68k, ir, rv32-mmu, g4mh-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet or all)"
+    echo "fuzz: no target '$T' (rv32, rv32-vec, armv7m, armv8m, armv8m-tz, armv81m, armv81m-tz, g4mh, g4mh-smp, ppc, m68k, m68k-later, ir, rv32-mmu, g4mh-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet or all)"
     exit 2
     ;;
 esac
 if [ "$T" = all ]; then
-    for t in rv32 armv7m armv8m armv8m-tz armv81m armv81m-tz g4mh ppc m68k g4mh-smp ir rv32-mmu g4mh-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet; do
+    for t in rv32 armv7m armv8m armv8m-tz armv81m armv81m-tz g4mh ppc m68k m68k-later g4mh-smp ir rv32-mmu g4mh-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet; do
         "$0" "$SECS" "$t" "$@" || exit 1
     done
     exit 0
@@ -121,7 +121,7 @@ armv7m) GUESTS="guest-armv7m-coremark guest-armv7m-dhrystone guest-armv7m-crypto
 armv8m | armv8m-tz) GUESTS="guest-armv8m-coremark guest-armv8m-dhrystone guest-armv8m-crypto guest-armv8m-stklim" ;;
 armv81m | armv81m-tz) GUESTS="guest-armv81m-coremark guest-armv81m-crypto guest-armv81m-stklim guest-armv81m-vloops guest-armv81m-vloops-clang" ;;
 ppc) GUESTS="guest-ppc-coremark guest-ppc-dhrystone guest-ppc-alu" ;;
-m68k) GUESTS="guest-m68k-sys guest-m68k-coremark guest-m68k-crypto" ;;
+m68k | m68k-later) GUESTS="guest-m68k-sys guest-m68k-coremark guest-m68k-crypto" ;;
 *) GUESTS="" ;;
 esac
 JOBS=$(nproc 2>/dev/null || echo 4)
@@ -210,6 +210,10 @@ asm() {
         CC_SEED=$(grep -m1 '^M68K_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
         FLAGS="-m68000"
         ;;
+    m68k-later) # each part's own by .arch
+        CC_SEED=$(grep -m1 '^M68K_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
+        FLAGS="-m68020"
+        ;;
     *) return 1 ;;
     esac
     [ -n "$CC_SEED" ] || return 1
@@ -221,7 +225,7 @@ asm() {
     # Where the target runs its program: ARMv7-M's is the M7's flash.
     TEXT=0x20000000
     case $T in armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz) TEXT=0x08000000 ;; esac
-    [ "$T" = m68k ] && TEXT=0x10000
+    case $T in m68k | m68k-later) TEXT=0x10000 ;; esac
     # shellcheck disable=SC2086 # FLAGS and LD_EMU are word lists
     "$CC_SEED" $FLAGS -c -o "$2.o" "$1" &&
         "${CC_SEED%gcc}ld" $LD_EMU -Ttext=$TEXT -e $TEXT \
@@ -382,6 +386,29 @@ m68k)
     done
     seeds "$SEEDS" "$Z" "$SMC" '\200\000\000\000' '\200\100\000\000' \
         '\340\000\000\000' '\340\100\000\000'
+    ;;
+m68k-later)
+    # As the 68000's, and four bytes more: a 68020 on its own; a 68030 and a
+    # 68040 mapped, with the supervisor's tables apart, by the user (bit 0)
+    # and by the supervisor in the user's; and a 68030 whose program's pages
+    # are moved about, whose bus errors are mended.
+    O=$(grep -m1 '^M68K_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
+    O=${O%gcc}objcopy
+    L20="$Z$Z"
+    S30="$SMC"'\106\000\000\001'
+    U30='\001\100\000\000\106\000\000\001'
+    M30='\001\100\000\000\326\007\201\005'
+    U40='\301\000\000\000\107\000\000\002'
+    S40='\300\100\000\000\207\000\000\007'
+    for g in sys coremark crypto; do
+        [ -f "$B/guest/m68k-$g.elf" ] || continue
+        "$O" -O binary -j .text "$B/guest/m68k-$g.elf" "$B/corpus/m68k-$g.text" &&
+            seed "$B/corpus/m68k-$g.text" "$g" "$L20" "$U30" "$U40"
+    done
+    for d in "$SEEDS" m68k-jit; do
+        seeds "$d" "$L20" "$S30" "$U30" "$M30" "$U40" "$S40"
+    done
+    cp "$ROOT"/tests/fuzz/regressions/m68k-later-jit/* "$C"/ 2>/dev/null || true
     ;;
 virtio)
     # A driver's whole request, which random bytes seldom make.

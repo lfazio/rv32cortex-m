@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * m68k_ir.c - MC68000 to IR.
+ * m68k_ir.c - MC68000 to IR; and with m68020_ir.c, which has what is
+ * different, the parts after it.
  *
  * The frontend half of frontend -> IR -> optimisation -> backend; it knows
  * the guest and nothing about any host.
@@ -49,15 +50,7 @@
  * discards what was made of it (m68k_code.h).
  */
 
-#include "m68k/m68k_ir.h"
-
-#include "m68k/m68k_code.h"
-#include "m68k/m68k_cpu.h"
-#include "m68k/m68k_decode.h"
-
-#include "emu/emu_bus.h"
-#include "emu/emu_ir.h"
-#include "emu/emu_jit.h"
+#include "m68k_ir_build.h"
 
 #include <stddef.h>
 #include <string.h>
@@ -78,29 +71,18 @@
 #define IR_HEADROOM 112u
 #define TEMP_HEADROOM 92u
 
-/* Guest "registers" beyond D0-D7 and A0-A7. */
-#define R_X 16u
-#define R_FLAGS 17u
-#define R_LEFT 18u
-#define R_SYS 19u /* SR's T, S and mask: read, never put */
-#define R_OTHER_SP 20u
-
-/* The frontend's bits in an access: not one, but a way to call. */
-#define MEM_DUE (1u << 4) /* the block does not fit before the deadline */
-#define MEM_WHOLE (1u << 5) /* this instruction is the interpreter's      */
-#define MEM_OTHERS (1u << 6) /* ... if a device is what it asks            */
-#define MEM_IDLE (1u << 7) /* no access: the block has only waited       */
-
-#define NOT EMU_IR_NO_TEMP
-
-typedef emu_ir_block_t B;
-typedef m68k_insn_t I;
-
 static m68k_ir_stats_t g_stats;
 
 const m68k_ir_stats_t *m68k_ir_get_stats(void)
 {
     return &g_stats;
+}
+
+static uint32_t g_block_most = MAX_BLOCK_INSNS;
+
+void m68k_ir_set_block_most(uint32_t insns)
+{
+    g_block_most = (insns != 0u && insns < MAX_BLOCK_INSNS) ? insns : MAX_BLOCK_INSNS;
 }
 
 /* ------------------------------------------------------------------ */
@@ -128,6 +110,15 @@ static EMU_ALWAYS_INLINE void clock_in(m68k_cpu_t *c)
     c->left = (uint32_t)(until - c->cycles);
 }
 
+#if M68K_020
+/* What a block is for beside its address: a later part's mode, which its
+ * memory may depend on. */
+static uint64_t context_of(const m68k_cpu_t *c)
+{
+    return (m68k_is_later(c) && (c->sr_sys & M68K_SR_S) != 0u) ? 1u : 0u;
+}
+#endif
+
 /*
  * After anything but a block has run. `jit_state` is the dispatcher's
  * reason to go on, and a deadline that has come is a reason not to. A core
@@ -144,6 +135,11 @@ static void settle(m68k_cpu_t *c)
                        : (uint8_t)EMU_STATE_RUNNING;
     c->jit_blocked = c->attn.why.trace != 0u || c->attn.why.held != 0u ||
                      c->state != EMU_STATE_RUNNING;
+#if M68K_020
+    c->jit_ctx = context_of(c);
+    /* an instruction that is to be done again, and has some of it done */
+    c->jit_blocked = c->jit_blocked || m68020_redoing(&c->ext.redo);
+#endif
 #if EMU_ENABLE_TRACE
     c->jit_blocked = c->jit_blocked || c->trace != NULL;
 #endif
@@ -151,11 +147,19 @@ static void settle(m68k_cpu_t *c)
 
 static emu_run_reason_t interp_run(emu_cpu_t *cpu, uint32_t n, uint32_t *did)
 {
-#if M68K_ATARI_ST
-    if (((m68k_cpu_t *)(void *)cpu)->timed) {
-        return m68k_run_until((m68k_cpu_t *)(void *)cpu, n, did);
+    m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
+
+#if M68K_020
+    if (m68k_is_later(c)) {
+        return c->timed ? m68020_run_until(c, n, did) : m68020_run(c, n, did);
     }
 #endif
+#if M68K_ATARI_ST
+    if (c->timed) {
+        return m68k_run_until(c, n, did);
+    }
+#endif
+    (void)c;
     return m68k_backend_interp.run(cpu, n, did);
 }
 
@@ -266,11 +270,18 @@ static EMU_NOINLINE uint32_t ask(m68k_cpu_t *c, uint32_t addr, uint32_t spec,
  * another with the time alone, is made as it is written.
  */
 #define WAIT_MOST 1024u /* turns at once: a budget is only so far exceeded */
+/* Which loop: how many instructions, its periods, and how far back it goes
+ * from the branch. Odd, so that no block takes it for an access. */
+#define WAIT_LOOP(insns, period, back) \
+    (1u | ((insns) - 1u) << 1 | ((back) / 2u) << 3 | (period) << 16)
+#define WAIT_INSNS_MOST 4u
+#define WAIT_BACK_MOST 0x3FFEu
+#define WAIT_PERIOD_MOST 0xFFFFu
 
 static uint32_t wait_turns(m68k_cpu_t *c, uint32_t what)
 {
-    const uint32_t insns = ((what >> 24) & 3u) + 1u;
-    const uint32_t period = (what >> 26) * 2u;
+    const uint32_t insns = ((what >> 1) & 3u) + 1u;
+    const uint32_t period = what >> 16;
     uint32_t n;
 
     clock_out(c);
@@ -283,7 +294,7 @@ static uint32_t wait_turns(m68k_cpu_t *c, uint32_t what)
     clock_out(c);
     c->retired += n * insns;
     c->ir_charged += n * insns;
-    c->pc = what & M68K_ADDR_MASK & ~1u;
+    c->pc -= 2u * ((what >> 3) & 0x1FFFu);
     g_stats.waited += n * insns;
     return 1u; /* from the start of the loop */
 }
@@ -309,24 +320,52 @@ static EMU_NOINLINE uint32_t not_a_load(m68k_cpu_t *c, uint32_t addr,
     return ((spec & MEM_IDLE) != 0u) ? wait_turns(c, addr) : whole(c, 1u);
 }
 
+/* Plain memory at an address of the program's, or NULL; `*a` is where that is
+ * on the bus. */
+static EMU_ALWAYS_INLINE uint8_t *plain(m68k_cpu_t *c, uint32_t addr, uint32_t size,
+                                        bool store, uint32_t *a, const emu_region_t **r)
+{
+    *r = NULL;
+#if M68K_020
+    if (m68k_is_later(c)) {
+        return m68020_ir_plain(c, addr, size, store, a, r);
+    }
+#endif
+    *a = addr & M68K_ADDR_MASK;
+    return m68k_code_plain(c, *a, size, store, r);
+}
+
+/* An address that a 68000 has nothing at; a later part has. */
+static EMU_ALWAYS_INLINE bool odd(const m68k_cpu_t *c, uint32_t addr, uint32_t size)
+{
+    return size != 1u && (addr & 1u) != 0u && !m68k_is_later(c);
+}
+
+/* What is not plain memory: a later part's interpreter has more to say to a
+ * device than an address. */
+static uint32_t other(m68k_cpu_t *c, uint32_t addr, uint32_t spec, uint32_t *val, bool write)
+{
+    return m68k_is_later(c) ? whole(c, 1u) : ask(c, addr, spec, val, write);
+}
+
 /* The value as the host has it: the block turns it round. */
 static uint32_t m68k_ir_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
                              uint32_t *out)
 {
     m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
     const uint32_t size = EMU_IR_MEM_SIZE(spec);
-    const emu_region_t *r = NULL;
+    const emu_region_t *r;
     const uint8_t *p;
+    uint32_t a;
 
-    if ((spec & (MEM_DUE | MEM_IDLE | MEM_WHOLE)) != 0u ||
-        (size != 1u && (addr & 1u) != 0u)) {
+    if ((spec & (MEM_DUE | MEM_IDLE | MEM_WHOLE)) != 0u || odd(c, addr, size)) {
         return not_a_load(c, addr, spec);
     }
-    p = m68k_code_plain(c, addr & M68K_ADDR_MASK, size, false, &r);
+    p = plain(c, addr, size, false, &a, &r);
     if (p == NULL) {
-        return ask(c, addr, spec, out, false);
+        return other(c, addr, spec, out, false);
     }
-    m68k_code_reach(c, addr, addr & M68K_ADDR_MASK, false, r);
+    m68k_code_reach(c, addr, a, false, r);
     g_stats.called++;
     *out = (size == 1u)   ? *p
            : (size == 2u) ? emu_host_ld16(p)
@@ -339,16 +378,16 @@ static uint32_t m68k_ir_store(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
 {
     m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
     const uint32_t size = EMU_IR_MEM_SIZE(spec);
-    const uint32_t a = addr & M68K_ADDR_MASK;
-    const emu_region_t *r = NULL;
+    const emu_region_t *r;
+    uint32_t a;
     uint8_t *p;
 
-    if (size != 1u && (addr & 1u) != 0u) {
+    if (odd(c, addr, size)) {
         return whole(c, 1u);
     }
-    p = m68k_code_plain(c, a, size, true, &r);
+    p = plain(c, addr, size, true, &a, &r);
     if (p == NULL) {
-        return ask(c, addr, spec, &val, true);
+        return other(c, addr, spec, &val, true);
     }
     if (m68k_code_at(c, a, size)) {
         return whole(c, 1u); /* whose store says so to m68k_code_wrote */
@@ -371,10 +410,10 @@ static void *m68k_ir_span(emu_cpu_t *cpu, uint32_t addr, uint32_t imm)
     m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
     const uint32_t bytes = EMU_IR_SPAN_BYTES(imm);
     const bool store = EMU_IR_SPAN_STORE(imm);
-    const uint32_t a = addr & M68K_ADDR_MASK;
-    const emu_region_t *r = NULL;
+    const emu_region_t *r;
+    uint32_t a;
     uint8_t *const p =
-        ((addr & 1u) == 0u) ? m68k_code_plain(c, a, bytes, store, &r) : NULL;
+        odd(c, addr, bytes) ? NULL : plain(c, addr, bytes, store, &a, &r);
 
     if (p == NULL || (store && m68k_code_at(c, a, bytes))) {
         (void)whole(c, 1u);
@@ -382,6 +421,16 @@ static void *m68k_ir_span(emu_cpu_t *cpu, uint32_t addr, uint32_t imm)
     }
     m68k_code_reach(c, addr, a, store, r);
     return p;
+}
+
+static EMU_ALWAYS_INLINE bool same_context(const m68k_cpu_t *c)
+{
+#if M68K_020
+    return c->jit_ctx == context_of(c);
+#else
+    (void)c;
+    return true;
+#endif
 }
 
 /*
@@ -412,7 +461,8 @@ static uint32_t m68k_ir_step(emu_cpu_t *cpu, uint32_t next, uint32_t unused,
     if (EMU_LIKELY(
             c->retired != retired && c->pc == next && c->attn.any == 0u &&
             c->deadline == deadline && !c->code.hit && c->jit_gen == gen &&
-            c->cycles - from <= 4u * fours && c->bus->epoch == c->code.epoch)) {
+            c->cycles - from <= 4u * fours && c->bus->epoch == c->code.epoch &&
+            same_context(c))) {
         c->retired = retired; /* the block's to count */
         clock_in(c);
         return 0u;
@@ -465,584 +515,6 @@ const emu_ir_target_t m68k_ir_target = {
     .store = m68k_ir_store,
     .span = m68k_ir_span,
 };
-
-/* ------------------------------------------------------------------ */
-/* Building blocks                                                     */
-/* ------------------------------------------------------------------ */
-
-/* How an instruction leaves. */
-typedef enum {
-    GO_ON, /* to the one after it                       */
-    GO_CONST, /* to `to`                                   */
-    GO_VALUE, /* to `where`                                */
-    GO_IF, /* to `to` if `where` is not 0, else on      */
-    GO_STOPPED, /* the interpreter ran it, and the block ends */
-} go_t;
-
-typedef struct {
-    B *b;
-    const I *d;
-    const uint16_t *w; /* its words                          */
-    uint32_t at; /* the next extension word            */
-    /* The words that are written over again and again, a bit each: what an
-     * operand's says is read when the instruction runs. `fixed` is a
-     * lowering that wanted one as a constant, which there is not. */
-    uint32_t restless;
-    bool fixed;
-    uint32_t pc; /* of the instruction                 */
-
-    /* Registers given a value and not put yet: nothing is, before the
-     * last access. */
-    uint32_t nset;
-    uint8_t set[M68K_NREGS + 1u];
-    uint16_t val[M68K_NREGS + 1u];
-
-    /* Clock periods beside the table's: a constant, for the way on and for
-     * the way out of GO_IF; and what the data adds, at most `most`. */
-    uint32_t more;
-    uint32_t more_taken;
-    uint16_t dyn;
-    uint32_t most;
-
-    /* 0, or MEM_OTHERS: the interpreter makes more accesses than these, or
-     * in another order, which only a device can tell. */
-    uint8_t others;
-    bool stores; /* to memory, whatever it is */
-
-    go_t go;
-    uint32_t to;
-    uint16_t where;
-} T;
-
-static uint16_t K(B *b, uint32_t v)
-{
-    return emu_ir_const(b, v);
-}
-
-static uint16_t OP(B *b, emu_ir_op_t op, uint16_t x, uint16_t y)
-{
-    return emu_ir_alu(b, op, x, y);
-}
-
-static uint16_t OPI(B *b, emu_ir_op_t op, uint16_t x, uint32_t imm)
-{
-    return emu_ir_emit(b, op, 0u, x, NOT, imm, 0u);
-}
-
-static uint16_t U(B *b, emu_ir_op_t op, uint16_t x)
-{
-    return emu_ir_emit(b, op, 0u, x, NOT, 0u, 0u);
-}
-
-static uint16_t CC(B *b, emu_ir_cond_t cond, uint16_t x, uint16_t y)
-{
-    return emu_ir_emit(b, EMU_IR_SETCC, (uint8_t)cond, x, y, 0u, 0u);
-}
-
-/* Constants as operands: the fusion pass makes immediates of them where
- * the host has the form. */
-static uint16_t ANDK(B *b, uint16_t x, uint32_t k)
-{
-    return OP(b, EMU_IR_AND, x, K(b, k));
-}
-
-static uint16_t ADDK(B *b, uint16_t x, uint32_t k)
-{
-    return (k == 0u) ? x : OP(b, EMU_IR_ADD, x, K(b, k));
-}
-
-static uint16_t SHL(B *b, uint16_t x, uint32_t n)
-{
-    return (n == 0u) ? x : OPI(b, EMU_IR_SHLI, x, n);
-}
-
-static uint16_t SHR(B *b, uint16_t x, uint32_t n)
-{
-    return (n == 0u) ? x : OPI(b, EMU_IR_SHRI, x, n);
-}
-
-static uint16_t SAR(B *b, uint16_t x, uint32_t n)
-{
-    return (n == 0u) ? x : OPI(b, EMU_IR_SARI, x, n);
-}
-
-static uint32_t mask_of(uint32_t size)
-{
-    return 0xFFFFFFFFu >> (32u - 8u * size);
-}
-
-static uint32_t next_pc(const T *t)
-{
-    return t->pc + 2u * t->d->words;
-}
-
-static uint32_t word_at(T *t, uint32_t i)
-{
-    t->fixed = t->fixed || ((t->restless >> i) & 1u) != 0u;
-    return t->w[i];
-}
-
-static uint32_t ext16(T *t)
-{
-    return word_at(t, t->at++);
-}
-
-static uint32_t ext32(T *t)
-{
-    const uint32_t hi = ext16(t);
-
-    return (hi << 16) | ext16(t);
-}
-
-/* A register as this instruction has it so far. */
-static uint16_t R(const T *t, uint32_t n)
-{
-    for (uint32_t i = t->nset; i-- > 0u;) {
-        if (t->set[i] == n) {
-            return t->val[i];
-        }
-    }
-    return emu_ir_get(t->b, n);
-}
-
-static void W(T *t, uint32_t n, uint16_t v)
-{
-    for (uint32_t i = 0u; i < t->nset; i++) {
-        if (t->set[i] == n) {
-            t->val[i] = v;
-            return;
-        }
-    }
-    t->set[t->nset] = (uint8_t)n;
-    t->val[t->nset++] = v;
-}
-
-/* ------------------------------------------------------------------ */
-/* Operands                                                            */
-/* ------------------------------------------------------------------ */
-
-/*
- * A value of a byte, a word or a long, in the forms it is wanted in, each
- * made when it first is:
- *
- *   any   in the low bits, whatever is above it
- *   low   in the low bits, zeros above
- *   top   in the high bits, zeros below
- *   raw   as memory has it, the other way round, and zero above
- */
-typedef struct {
-    uint32_t size;
-    bool known; /* a constant, `k` */
-    uint32_t k;
-    uint16_t any;
-    uint16_t low;
-    uint16_t top;
-    uint16_t raw;
-} V;
-
-static V v_of(uint32_t size)
-{
-    const V v = {.size = size, .any = NOT, .low = NOT, .top = NOT, .raw = NOT};
-
-    return v;
-}
-
-static V v_any(uint32_t size, uint16_t x)
-{
-    V v = v_of(size);
-
-    v.any = x;
-    return v;
-}
-
-static V v_top(uint32_t size, uint16_t x)
-{
-    V v = v_of(size);
-
-    v.top = x;
-    return v;
-}
-
-static V v_raw(uint32_t size, uint16_t x)
-{
-    V v = v_of(size);
-
-    v.raw = x;
-    return v;
-}
-
-static V v_k(uint32_t size, uint32_t k)
-{
-    V v = v_of(size);
-
-    v.known = true;
-    v.k = k & mask_of(size);
-    return v;
-}
-
-static uint16_t low_of(B *b, V *v)
-{
-    if (v->low != NOT) {
-        return v->low;
-    }
-    if (v->known) {
-        v->low = K(b, v->k);
-    } else if (v->raw != NOT) {
-        /* a load's is zero above, and so is the swap of one */
-        v->low = (v->size == 4u)   ? U(b, EMU_IR_BSWAP32, v->raw)
-                 : (v->size == 2u) ? U(b, EMU_IR_BSWAP16, v->raw)
-                                   : v->raw;
-    } else if (v->top != NOT) {
-        v->low = SHR(b, v->top, 32u - 8u * v->size);
-    } else {
-        v->low = (v->size == 4u)   ? v->any
-                 : (v->size == 2u) ? U(b, EMU_IR_ZEXT16, v->any)
-                                   : U(b, EMU_IR_ZEXT8, v->any);
-    }
-    return v->low;
-}
-
-static uint16_t any_of(B *b, V *v)
-{
-    return (v->any != NOT) ? v->any : low_of(b, v);
-}
-
-static uint16_t top_of(B *b, V *v)
-{
-    if (v->top != NOT) {
-        return v->top;
-    }
-    if (v->known) {
-        v->top = K(b, v->k << (32u - 8u * v->size));
-    } else if (v->size == 4u) {
-        v->top = any_of(b, v);
-    } else if (v->raw != NOT && v->size == 2u) {
-        v->top = U(b, EMU_IR_BSWAP32, v->raw);
-    } else {
-        v->top = SHL(b, any_of(b, v), 32u - 8u * v->size);
-    }
-    return v->top;
-}
-
-/* What to store: only its low bytes are looked at. Not kept as `raw`,
- * which has nothing above them. */
-static uint16_t raw_of(B *b, V *v)
-{
-    if (v->raw != NOT) {
-        return v->raw;
-    }
-    if (v->known) {
-        return K(b, emu_bswap(v->k, v->size));
-    }
-    if (v->size == 1u) {
-        return any_of(b, v);
-    }
-    if (v->size == 2u && v->any == NOT && v->low == NOT) {
-        return U(b, EMU_IR_BSWAP32, v->top);
-    }
-    return U(b, (v->size == 4u) ? EMU_IR_BSWAP32 : EMU_IR_BSWAP16,
-             any_of(b, v));
-}
-
-/* Sign-extended to 32 bits. */
-static uint16_t sext_of(B *b, V *v)
-{
-    if (v->known) {
-        return K(b, (uint32_t)emu_sext(v->k, 8u * v->size));
-    }
-    return (v->size == 4u)   ? any_of(b, v)
-           : (v->size == 2u) ? U(b, EMU_IR_SEXT16, any_of(b, v))
-                             : U(b, EMU_IR_SEXT8, any_of(b, v));
-}
-
-/* The next extension word, or two, if they have to be read as they are:
- * the value in them, a byte's in the low half of its word. */
-static bool ext_now(T *t, uint32_t size, V *v)
-{
-    const uint32_t words = (size == 4u) ? 2u : 1u;
-    const uint32_t at = t->pc + 2u * t->at + ((size == 1u) ? 1u : 0u);
-
-    if (((t->restless >> t->at) & ((1u << words) - 1u)) == 0u) {
-        return false;
-    }
-    *v = v_raw(size, emu_ir_emit(t->b, EMU_IR_LOAD, EMU_IR_MEM_AUX(size, 0u),
-                                 K(t->b, at), NOT, 0u, 0u));
-    t->at += words;
-    return true;
-}
-
-/* A place in memory, and its address register afterwards. */
-typedef struct {
-    bool known;
-    uint32_t k; /* the address; or what to add to `base` */
-    uint16_t base;
-    uint32_t an; /* or M68K_NREGS */
-    uint16_t an_new;
-} M;
-
-static uint32_t step_of(uint32_t reg, uint32_t size)
-{
-    return (size == 1u && reg == 7u) ? 2u : size;
-}
-
-/* d8(..,Xn), beside the base. */
-static uint16_t index_of(T *t, uint32_t e)
-{
-    const uint16_t xn = R(t, e >> 12);
-
-    return ((e & 0x0800u) != 0u) ? xn : U(t->b, EMU_IR_SEXT16, xn);
-}
-
-static M ea_mem(T *t, uint32_t ea, uint32_t size)
-{
-    B *const b = t->b;
-    const uint32_t reg = M68K_EA_REG(ea);
-    const uint32_t an = M68K_A0 + reg;
-    M m = {
-        .known = false, .k = 0u, .base = NOT, .an = M68K_NREGS, .an_new = NOT};
-    V now;
-
-    switch (M68K_EA_MODE(ea)) {
-    case 2:
-        m.base = R(t, an);
-        break;
-    case 3:
-        m.base = R(t, an);
-        m.an = an;
-        m.an_new = ADDK(b, m.base, step_of(reg, size));
-        break;
-    case 4:
-        m.an = an;
-        m.an_new = ADDK(b, R(t, an), 0u - step_of(reg, size));
-        m.base = m.an_new;
-        break;
-    case 5:
-        m.base = R(t, an);
-        if (ext_now(t, 2u, &now)) {
-            m.base = OP(b, EMU_IR_ADD, m.base, sext_of(b, &now));
-        } else {
-            m.k = (uint32_t)emu_sext(ext16(t), 16u);
-        }
-        break;
-    case 6: {
-        const uint32_t e = ext16(t);
-
-        m.base = OP(b, EMU_IR_ADD, R(t, an), index_of(t, e));
-        m.k = (uint32_t)emu_sext(e & 0xFFu, 8u);
-        break;
-    }
-    default:
-        if (ea == M68K_EA_ABS_W || ea == M68K_EA_ABS_L) {
-            const uint32_t wide = (ea == M68K_EA_ABS_W) ? 2u : 4u;
-
-            if (ext_now(t, wide, &now)) {
-                m.base = sext_of(b, &now);
-                break;
-            }
-        }
-        if (ea == M68K_EA_ABS_W) {
-            m.known = true;
-            m.k = (uint32_t)emu_sext(ext16(t), 16u);
-        } else if (ea == M68K_EA_ABS_L) {
-            m.known = true;
-            m.k = ext32(t);
-        } else {
-            /* the pc a displacement is from is its own word's */
-            const uint32_t from = t->pc + 2u * t->at;
-            const uint32_t e = ext16(t);
-
-            if (ea == M68K_EA_PC_DISP) {
-                m.known = true;
-                m.k = from + (uint32_t)emu_sext(e, 16u);
-            } else {
-                m.base = index_of(t, e);
-                m.k = from + (uint32_t)emu_sext(e & 0xFFu, 8u);
-            }
-        }
-        break;
-    }
-    return m;
-}
-
-static uint16_t m_addr(B *b, const M *m)
-{
-    return m->known ? K(b, m->k) : ADDK(b, m->base, m->k);
-}
-
-static void m_done(T *t, const M *m)
-{
-    if (m->an != M68K_NREGS) {
-        W(t, m->an, m->an_new);
-    }
-}
-
-static uint16_t load_at(T *t, const M *m, uint32_t size, uint32_t more)
-{
-    const uint8_t aux = (uint8_t)(EMU_IR_MEM_AUX(size, 0u) | t->others);
-
-    if (m->known) {
-        return emu_ir_emit(t->b, EMU_IR_LOAD, aux, K(t->b, m->k + more), NOT,
-                           0u, 0u);
-    }
-    return emu_ir_emit(t->b, EMU_IR_LOAD, aux, m->base, NOT, m->k + more, 0u);
-}
-
-static void store_at(T *t, const M *m, uint32_t size, uint32_t more,
-                     uint16_t raw)
-{
-    const uint8_t aux = (uint8_t)(EMU_IR_MEM_AUX(size, 0u) | t->others);
-
-    t->stores = true;
-    if (m->known) {
-        (void)emu_ir_emit(t->b, EMU_IR_STORE, aux, K(t->b, m->k + more), raw,
-                          0u, 0u);
-        return;
-    }
-    (void)emu_ir_emit(t->b, EMU_IR_STORE, aux, m->base, raw, m->k + more, 0u);
-}
-
-/* If a 0/1 value is set, the interpreter runs this instruction. */
-static void whole_if(B *b, uint8_t why, uint16_t c01)
-{
-    (void)emu_ir_mem_if(b, EMU_IR_LOAD, (uint8_t)(EMU_IR_MEM_AUX(2u, 0u) | why),
-                        K(b, 1u), NOT, 0u, c01);
-}
-
-static V src(T *t, uint32_t ea, uint32_t size)
-{
-    if (M68K_EA_MODE(ea) < 2u) {
-        return v_any(size, R(t, ea));
-    }
-    if (ea == M68K_EA_IMM) {
-        V now;
-
-        if (ext_now(t, size, &now)) {
-            return now;
-        }
-        return v_k(size, (size == 4u) ? ext32(t) : ext16(t));
-    }
-    if (ea == M68K_EA_QUICK) {
-        return v_k(size, (uint32_t)(int32_t)t->d->quick);
-    }
-    {
-        const M m = ea_mem(t, ea, size);
-        const V v = v_raw(size, load_at(t, &m, size, 0u));
-
-        m_done(t, &m);
-        return v;
-    }
-}
-
-/* The low bits of a data register, the others as they were. */
-static void set_dn(T *t, uint32_t n, V *v)
-{
-    B *const b = t->b;
-
-    if (v->size == 4u) {
-        W(t, n, any_of(b, v));
-        return;
-    }
-    W(t, n,
-      OP(b, EMU_IR_OR, ANDK(b, R(t, n), ~mask_of(v->size)), low_of(b, v)));
-}
-
-/* A destination that is read first: where, for put_back. */
-static V rmw(T *t, uint32_t ea, uint32_t size, M *m)
-{
-    if (M68K_EA_MODE(ea) == 0u) {
-        return v_any(size, R(t, ea));
-    }
-    *m = ea_mem(t, ea, size);
-    return v_raw(size, load_at(t, m, size, 0u));
-}
-
-/* What was read goes back; a long's low word first, which is the
- * interpreter's if a device is to see it. */
-static void store_back(T *t, const M *m, uint32_t size, uint16_t raw)
-{
-    const uint8_t was = t->others;
-
-    if (size == 4u) {
-        t->others = MEM_OTHERS;
-    }
-    store_at(t, m, size, 0u, raw);
-    t->others = was;
-    m_done(t, m);
-}
-
-static void put_back(T *t, uint32_t ea, const M *m, V *v)
-{
-    if (M68K_EA_MODE(ea) == 0u) {
-        set_dn(t, ea, v);
-        return;
-    }
-    store_back(t, m, v->size, raw_of(t->b, v));
-}
-
-/* One that is only written -- or, with `others`, that the 68000 reads and
- * does not use. A long's high word is first, but for -(An). */
-static void put(T *t, uint32_t ea, V *v)
-{
-    M m = {.an = M68K_NREGS};
-
-    if (M68K_EA_MODE(ea) != 0u) {
-        m = ea_mem(t, ea, v->size);
-    }
-    if (M68K_EA_MODE(ea) == 0u || M68K_EA_MODE(ea) == 4u) {
-        put_back(t, ea, &m, v);
-        return;
-    }
-    store_at(t, &m, v->size, 0u, raw_of(t->b, v));
-    m_done(t, &m);
-}
-
-/* ------------------------------------------------------------------ */
-/* Condition codes                                                     */
-/* ------------------------------------------------------------------ */
-
-static void setf(B *b, emu_ir_flagsrc_t how, uint16_t x, uint16_t y,
-                 uint8_t defs)
-{
-    (void)emu_ir_emit(b, EMU_IR_SETF, (uint8_t)how, x, y, 0u, defs);
-}
-
-/* N and Z of a value, V and C clear. */
-static void flags_nz(B *b, V *v)
-{
-    if (v->known) {
-        const uint32_t top = v->k << (32u - 8u * v->size);
-
-        emu_ir_put(b, R_FLAGS,
-                   K(b, (top & M68K_F_N) | ((top == 0u) ? M68K_F_Z : 0u)));
-        return;
-    }
-    setf(b, EMU_IR_FS_LOGIC, top_of(b, v), NOT, EMU_IR_F_ALL);
-}
-
-/* The word from its parts: N of `top`, the others 0 or 1. */
-static void flags_word(B *b, uint16_t top, uint16_t z, uint16_t v, uint16_t c)
-{
-    uint16_t f = OP(b, EMU_IR_OR, ANDK(b, top, M68K_F_N), SHL(b, z, 30u));
-
-    f = OP(b, EMU_IR_OR, f, SHL(b, c, 29u));
-    emu_ir_put(b, R_FLAGS, OP(b, EMU_IR_OR, f, SHL(b, v, 28u)));
-}
-
-/* A condition of the flags as they are, 0 or 1. */
-static uint16_t cond01(B *b, uint32_t cc)
-{
-    static const uint8_t k[16] = {
-        EMU_IR_C_ALWAYS, EMU_IR_C_ALWAYS, EMU_IR_C_GTU, EMU_IR_C_LEU,
-        EMU_IR_C_GEU,    EMU_IR_C_LTU,    EMU_IR_C_NE,  EMU_IR_C_EQ,
-        EMU_IR_C_VC,     EMU_IR_C_VS,     EMU_IR_C_PL,  EMU_IR_C_MI,
-        EMU_IR_C_GE,     EMU_IR_C_LT,     EMU_IR_C_GT,  EMU_IR_C_LE,
-    };
-
-    if (cc < 2u) {
-        return K(b, 1u - cc);
-    }
-    return emu_ir_emit(b, EMU_IR_GETCOND, k[cc], NOT, NOT, 0u, 0u);
-}
 
 /* ------------------------------------------------------------------ */
 /* Arithmetic                                                          */
@@ -1210,7 +682,9 @@ static void lower_mul(T *t, bool sgn)
         bits = low_of(b, &s);
         res = v_any(4u, OP(b, EMU_IR_MUL, low_of(b, &v), bits));
     }
-    if (s.known) {
+    if (t->later) {
+        /* the table's */
+    } else if (s.known) {
         const uint32_t k = sgn ? ((s.k ^ (s.k << 1)) & 0xFFFFu) : s.k;
 
         t->more = 2u * (uint32_t)__builtin_popcount(k);
@@ -1627,23 +1101,14 @@ static void lower_movem(T *t, bool to_mem)
 /* Control flow                                                        */
 /* ------------------------------------------------------------------ */
 
-/* A long on the stack. */
-static void push32(T *t, uint16_t v)
-{
-    B *const b = t->b;
-    const uint16_t sp = ADDK(b, R(t, M68K_SP), 0u - 4u);
-    const M m = {.base = sp, .an = M68K_NREGS};
-    V x = v_any(4u, v);
-
-    store_at(t, &m, 4u, 0u, raw_of(b, &x));
-    W(t, M68K_SP, sp);
-}
-
 static uint32_t branch_to(T *t)
 {
+    const uint32_t size = t->d->size;
+
     return t->pc + 2u +
-           ((t->d->size == 1u) ? (uint32_t)(int32_t)t->d->quick
-                               : (uint32_t)emu_sext(word_at(t, 1u), 16u));
+           ((size == 1u)   ? (uint32_t)(int32_t)t->d->quick
+            : (size == 2u) ? (uint32_t)emu_sext(word_at(t, 1u), 16u)
+                           : (word_at(t, 1u) << 16) | word_at(t, 2u));
 }
 
 static bool lower_dbcc(T *t)
@@ -1945,7 +1410,11 @@ static bool goes_elsewhere(const I *d)
     case M68K_OP_LINE_F:
         return true;
     default:
+#if M68K_020
+        return m68020_ir_goes_elsewhere(d);
+#else
         return false;
+#endif
     }
 }
 
@@ -2092,19 +1561,17 @@ static bool waits(const B *b, uint32_t from)
 /*
  * Before a branch back to the start of the block, taken where `back` is not
  * 0, if a turn only waits and always takes the same time: the turns after
- * it, at once. The loop is in the address of an access that is none
- * (whole_if): where it starts, how many instructions it has, less one, and
- * half its periods.
+ * it, at once. Which loop it is, `bytes` back from here, is in the address of
+ * an access that is none (whole_if).
  */
-static void wait_out(B *b, bool same_time, uint32_t pc, uint32_t from,
+static void wait_out(B *b, bool same_time, uint32_t bytes, uint32_t from,
                      uint32_t insns, uint32_t period, uint16_t back)
 {
-    if (same_time && insns <= 4u && period < 128u && (period & 1u) == 0u &&
-        waits(b, from)) {
+    if (same_time && insns <= WAIT_INSNS_MOST && period <= WAIT_PERIOD_MOST &&
+        bytes <= WAIT_BACK_MOST && waits(b, from)) {
         (void)emu_ir_mem_if(b, EMU_IR_LOAD,
                             (uint8_t)(EMU_IR_MEM_AUX(2u, 0u) | MEM_IDLE),
-                            K(b, (period / 2u) << 26 | (insns - 1u) << 24 | pc | 1u),
-                            NOT, 0u, back);
+                            K(b, WAIT_LOOP(insns, period, bytes)), NOT, 0u, back);
     }
 }
 
@@ -2112,12 +1579,25 @@ static void wait_out(B *b, bool same_time, uint32_t pc, uint32_t from,
 /* A block                                                             */
 /* ------------------------------------------------------------------ */
 
-/* An instruction's words, from memory that is only memory. */
-static bool fetch(m68k_cpu_t *c, uint32_t pc, uint16_t w[5], I *d, bool *in_ram)
+/* An instruction's words, from memory that is only memory; how many, and
+ * where on the bus. */
+static bool fetch(m68k_cpu_t *c, uint32_t pc, uint16_t w[WORDS_MOST], I *d, uint32_t *words,
+                  uint32_t *phys, bool *in_ram)
 {
     const emu_region_t *r = NULL;
-    const uint8_t *const p = m68k_code_plain(c, pc, 2u, false, &r);
+    const uint8_t *p;
 
+#if M68K_020
+    if (m68k_is_later(c)) {
+        return m68020_ir_fetch(c, pc, w, d, words, phys, in_ram);
+    }
+#endif
+    /* A pc with something in its top eight bits would be the same code by
+     * another name, that a store to it would not find. */
+    if (pc > M68K_ADDR_MASK) {
+        return false;
+    }
+    p = m68k_code_plain(c, pc, 2u, false, &r);
     /* not the supervisor's: a block is for either mode */
     if (p == NULL || r == NULL || (r->perm & EMU_PERM_X) == 0u) {
         return false;
@@ -2131,6 +1611,8 @@ static bool fetch(m68k_cpu_t *c, uint32_t pc, uint16_t w[5], I *d, bool *in_ram)
     for (uint32_t i = 1u; i < d->words; i++) {
         w[i] = (uint16_t)emu_bswap(emu_host_ld16(p + 2u * i), 2u);
     }
+    *words = d->words;
+    *phys = pc;
     return true;
 }
 
@@ -2143,12 +1625,14 @@ static bool fetch(m68k_cpu_t *c, uint32_t pc, uint16_t w[5], I *d, bool *in_ram)
  */
 static bool mark_next(m68k_cpu_t *c, uint32_t next)
 {
-    uint16_t w[5];
+    uint16_t w[WORDS_MOST];
+    uint32_t words;
+    uint32_t phys;
     uint32_t n;
     bool ram = false;
     I d;
 
-    if (next > M68K_ADDR_MASK || !fetch(c, next, w, &d, &ram) || !ram) {
+    if (!fetch(c, next, w, &d, &words, &phys, &ram) || !ram) {
         return true; /* a store changes nothing there */
     }
     /* a word behind a routine's end is as good as any a variable */
@@ -2162,6 +1646,86 @@ static bool mark_next(m68k_cpu_t *c, uint32_t next)
     return true;
 }
 
+/* What an instruction's lowering starts from, `w` read at `pc`. */
+static T begin(const m68k_cpu_t *c, B *b, const I *d, const uint16_t *w, uint32_t words,
+               uint32_t pc)
+{
+    T t;
+
+    memset(&t, 0, sizeof(t));
+    t.b = b;
+    t.d = d;
+    t.w = w;
+    t.at = 1u;
+    t.pc = pc;
+    t.words = words;
+    t.dyn = NOT;
+    t.where = NOT;
+    t.go = GO_ON;
+#if M68K_020
+    if (m68k_is_later(c)) {
+        t.later = true;
+        t.super = (c->sr_sys & M68K_SR_S) != 0u;
+        t.mapped = c->ext.mapped;
+        t.apart = m68020_ir_apart(c);
+        t.model = c->ext.model;
+    }
+#else
+    (void)c;
+#endif
+    return t;
+}
+
+/* Its lowering, or false. A later part's takes the table's time and what it
+ * says beside, one way and the other. */
+static bool lower(T *t)
+{
+#if M68K_020
+    if (t->later) {
+        const mine_t mine = m68020_ir_lower(t);
+
+        if (mine == MINE_STEP || (mine == MINE_NOT && !lower_native(t))) {
+            return false;
+        }
+        t->more = t->spent;
+        t->more_taken = t->spent;
+        t->dyn = NOT;
+        return true;
+    }
+#endif
+    return lower_native(t);
+}
+
+/* The most periods an instruction may take that the interpreter runs, in
+ * fours: past its table a 68000's DIVS has 156. */
+static uint32_t fours_of(const T *t)
+{
+    uint32_t more = 156u;
+    uint32_t n;
+
+#if M68K_020
+    if (t->later) {
+        more = m68020_ir_most(t);
+    }
+#endif
+    n = (t->d->cycles + more + 3u) / 4u;
+    return (n < 255u) ? n : 255u;
+}
+
+/* Whether a block that starts at `pc` ends before `cur`: a memory management
+ * unit's next page may be anywhere. */
+static bool another_page(const m68k_cpu_t *c, uint32_t pc, uint32_t cur)
+{
+#if M68K_020
+    return m68k_is_later(c) && c->ext.mapped && ((pc ^ cur) & ~c->ext.mmu.offset) != 0u;
+#else
+    (void)c;
+    (void)pc;
+    (void)cur;
+    return false;
+#endif
+}
+
 uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
 {
     m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
@@ -2170,16 +1734,16 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
     uint32_t last = 0u; /* where the last instruction starts, in time */
     uint32_t due_at = 0u; /* the constant that says so, in the IR       */
     uint32_t body;
+    uint32_t words;
+    uint32_t phys;
     bool in_ram = false;
-    uint16_t w[5];
+    uint16_t w[WORDS_MOST];
     clk_t k;
     I d;
 
     emu_ir_reset(b);
     b->start_pc = pc;
-    /* A pc with something in its top eight bits would be the same code by
-     * another name, that a store to it would not find. */
-    if ((pc & (~M68K_ADDR_MASK | 1u)) != 0u || !fetch(c, pc, w, &d, &in_ram)) {
+    if ((pc & 1u) != 0u || !fetch(c, pc, w, &d, &words, &phys, &in_ram)) {
         return 0u;
     }
     if (in_ram) {
@@ -2199,7 +1763,7 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
     }
 
     body = b->count;
-    while (count < MAX_BLOCK_INSNS && !b->overflow &&
+    while (count < g_block_most && !b->overflow &&
            b->count + IR_HEADROOM <= EMU_IR_MAX_INSNS &&
            b->next_temp + TEMP_HEADROOM <= EMU_IR_MAX_TEMPS) {
         uint32_t mark;
@@ -2212,34 +1776,27 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
             (void)emu_ir_emit(b, EMU_IR_EXIT, 0u, NOT, NOT, cur, 0u);
             break;
         }
-        if (cur > M68K_ADDR_MASK || !fetch(c, cur, w, &d, &in_ram) ||
-            (in_ram && !c->code.in_ram)) {
+        if (count != 0u &&
+            (another_page(c, pc, cur) || !fetch(c, cur, w, &d, &words, &phys, &in_ram) ||
+             (in_ram && !c->code.in_ram))) {
             break; /* nothing there, or ROM that runs on into RAM */
         }
 
-        memset(&t, 0, sizeof(t));
-        t.b = b;
-        t.d = &d;
-        t.w = w;
-        t.at = 1u;
-        t.pc = cur;
-        t.dyn = NOT;
-        t.where = NOT;
-        t.go = GO_ON;
+        t = begin(c, b, &d, w, words, cur);
         last = k.most;
         mark = b->count;
         mark_temp = b->next_temp;
 
-        t.restless = in_ram ? m68k_code_restless(cur, d.words) : 0u;
-        native = (t.restless & 1u) == 0u && lower_native(&t) && !t.fixed &&
-                 (!in_ram || !t.stores || m68k_words_held(&d, false) == 0u ||
-                  mark_next(c, cur + 2u * d.words));
+        t.restless = in_ram ? m68k_code_restless(phys, words) : 0u;
+        native = (t.restless & 1u) == 0u && lower(&t) && !t.fixed &&
+                 (!in_ram || !t.stores || t.later || m68k_words_held(&d, false) == 0u ||
+                  mark_next(c, cur + 2u * words));
         if (native) {
             g_stats.native++;
             if (in_ram) {
-                for (uint32_t i = 0u; i < d.words; i++) {
+                for (uint32_t i = 0u; i < words; i++) {
                     if (((t.restless >> i) & 1u) == 0u) {
-                        m68k_code_mark(c, cur + 2u * i, cur + 2u * i + 2u, cur + 2u * i);
+                        m68k_code_mark(c, phys + 2u * i, phys + 2u * i + 2u, cur + 2u * i);
                     }
                 }
             }
@@ -2247,8 +1804,7 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
                 emu_ir_put(b, t.set[i], t.val[i]);
             }
         } else {
-            /* The most any takes past its table is a DIVS's 156. */
-            const uint32_t fours = (d.cycles + 156u + 3u) / 4u;
+            const uint32_t fours = fours_of(&t);
 
             /* Whatever the attempt emitted, discard: a half-lowered
              * instruction does not fail, it computes something else. */
@@ -2269,7 +1825,7 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
             k.most += 4u * fours;
         }
 
-        cur += 2u * d.words;
+        cur += 2u * words;
         count++;
         if (t.go == GO_STOPPED) {
             /* never reached: the helper said stop */
@@ -2280,7 +1836,7 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
             tick(b, &k, &t, t.more_taken, NOT, false);
             (void)emu_ir_emit(b, EMU_IR_RETIRE, 0u, NOT, NOT, 0u, 0u);
             if (c->timed && t.to == pc) {
-                wait_out(b, k.most == k.since, pc, body, count,
+                wait_out(b, k.most == k.since, t.pc - pc, body, count,
                          k.since + ((d.cycles + t.more_taken + k.round) & ~k.round),
                          t.where);
             }
@@ -2295,7 +1851,7 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
         }
         if (t.go == GO_CONST) {
             if (c->timed && t.to == pc) {
-                wait_out(b, k.most == k.since, pc, body, count, k.since,
+                wait_out(b, k.most == k.since, t.pc - pc, body, count, k.since,
                          K(b, 1u));
             }
             (void)emu_ir_emit(b, EMU_IR_EXIT, 0u, NOT, NOT, t.to, 0u);
@@ -2335,8 +1891,14 @@ static const emu_backend_t k_interp = {.name = "interp", .run = interp_run};
 static bool m68k_jit_take_irq(emu_cpu_t *cpu)
 {
     m68k_cpu_t *const c = (m68k_cpu_t *)(void *)cpu;
-    const bool took = m68k_look(c) == M68K_LOOK_TOOK;
+    bool took;
 
+#if M68K_020
+    if (m68k_is_later(c) && m68020_redoing(&c->ext.redo)) {
+        return false; /* what is half done goes before it, as interpreted */
+    }
+#endif
+    took = m68k_look(c) == M68K_LOOK_TOOK;
     settle(c);
     return took;
 }
@@ -2385,7 +1947,7 @@ const emu_ir_frontend_t m68k_ir_frontend = {
     .fault_not_charged = true,
     .count = m68k_jit_count,
     .after_interp = m68k_jit_after_interp,
-    .insn_bytes = 10u,
+    .insn_bytes = 2u * WORDS_MOST,
     .code_bytes = EMU_HOST_JIT_CODE_BYTES,
     /* D0-D7, A0-A7, pc, the flags, X and the clock */
     .diff_state_bytes = (uint32_t)offsetof(m68k_cpu_t, bus),

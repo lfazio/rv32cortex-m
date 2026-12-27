@@ -442,11 +442,6 @@ static void tt_power_on(st_t *s)
     tt_scsi_init(t);
 }
 
-static emu_run_reason_t tt_go(m68k_cpu_t *c, uint32_t budget, uint32_t *did)
-{
-    return m68020_run_until(c, budget, did);
-}
-
 static bool tt_serial_ready(const st_t *s)
 {
     return g_tt.modem2 ? z85c30_rx_ready(&g_tt.scc, Z85C30_B) : mc68901_rx_ready(&s->mfp);
@@ -474,7 +469,6 @@ static const st_board_t k_tt_board = {
     .video_run = tt_video_run,
     .video_due = tt_video_due,
     .dots = tt_video_dots,
-    .run = tt_go,
 };
 
 static const char *tt_attach(const emu_machine_io_t *io)
@@ -634,7 +628,7 @@ const emu_cpu_ops_t atari_tt_frontend = {
     .step = st_step,
     .halt = m68k_ops_halt,
     .status = m68k_ops_status,
-    .select_backend = m68020_ops_select_backend,
+    .select_backend = m68k_ops_select_backend,
     .guest_map = &k_tt_map,
     .attach = tt_attach,
     .add_core_devices = tt_add_devices,

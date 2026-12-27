@@ -145,7 +145,7 @@ typedef struct m68k_cpu {
     bool jit_blocked;    /* the interpreter's alone: stopped, or traced */
     uint32_t jit_gen;    /* what every block was made under             */
     uint32_t ir_charged; /* what blocks had the interpreter run         */
-    uint64_t jit_ctx;    /* nothing: every block is for every mode      */
+    uint64_t jit_ctx;    /* the mode, on a later part; else nothing     */
     uint64_t until;
     m68k_done_t done;
     m68k_code_t code;
@@ -206,6 +206,17 @@ typedef struct m68k_cpu {
     m68020_t ext;
 #endif
 } m68k_cpu_t;
+
+/* A 68020 or one after it. */
+static inline bool m68k_is_later(const m68k_cpu_t *c)
+{
+#if M68K_020
+    return c->ext.model != (uint8_t)M68K_MODEL_68000;
+#else
+    (void)c;
+    return false;
+#endif
+}
 
 /* ------------------------------------------------------------------ */
 /* Lifecycle                                                           */

@@ -526,11 +526,6 @@ static void power_on(st_t *s)
     falcon_disk_init(f);
 }
 
-static emu_run_reason_t go(m68k_cpu_t *c, uint32_t budget, uint32_t *did)
-{
-    return m68020_run_until(c, budget, did);
-}
-
 static const st_board_t k_board = {
     .read = falcon_read,
     .write = falcon_write,
@@ -544,7 +539,6 @@ static const st_board_t k_board = {
     .video_run = falcon_video_run,
     .video_due = falcon_video_due,
     .dots = falcon_video_dots,
-    .run = go,
     .sound = &falcon_digital,
     .port = port_a,
     .disk_read = falcon_scsi_read,
@@ -732,7 +726,7 @@ const emu_cpu_ops_t atari_falcon_frontend = {
     .step = st_step,
     .halt = m68k_ops_halt,
     .status = m68k_ops_status,
-    .select_backend = m68020_ops_select_backend,
+    .select_backend = m68k_ops_select_backend,
     .guest_map = &k_map,
     .attach = falcon_attach,
     .add_core_devices = falcon_add_devices,

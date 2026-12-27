@@ -859,16 +859,6 @@ static void amiga_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
 #endif
 }
 
-static bool amiga_select_backend(emu_cpu_t *cpu, bool want_jit)
-{
-#if M68K_020
-    if (g_amiga.core != M68K_MODEL_68000) {
-        return m68020_ops_select_backend(cpu, want_jit);
-    }
-#endif
-    return m68k_ops_select_backend(cpu, want_jit);
-}
-
 static void amiga_reset(emu_cpu_t *cpu, uint32_t reset_pc)
 {
     m68k_cpu_reset((m68k_cpu_t *)(void *)cpu, reset_pc);
@@ -950,22 +940,6 @@ static void pace(amiga_t *a)
     }
 }
 
-static emu_run_reason_t go(emu_cpu_t *cpu, uint32_t budget, uint32_t *did, bool step)
-{
-#if M68K_020
-    if (g_amiga.core != M68K_MODEL_68000) {
-        return m68020_run_until((m68k_cpu_t *)(void *)cpu, budget, did);
-    }
-#endif
-#if EMU_HAVE_JIT
-    if (!step && m68k_backend != &m68k_backend_interp) {
-        return m68k_backend->run(cpu, budget, did);
-    }
-#endif
-    (void)step;
-    return m68k_run_until((m68k_cpu_t *)(void *)cpu, budget, did);
-}
-
 static emu_run_reason_t run_by(emu_cpu_t *cpu, uint32_t budget, uint32_t *retired,
                                bool step)
 {
@@ -978,7 +952,7 @@ static emu_run_reason_t run_by(emu_cpu_t *cpu, uint32_t budget, uint32_t *retire
     while (done < budget && !a->leave) {
         uint32_t did = 0u;
 
-        reason = go(cpu, budget - done, &did, step);
+        reason = m68k_ops_until(cpu, budget - done, &did, step);
         done += did;
         if (reason == EMU_RUN_HALTED) {
             break;
@@ -1093,7 +1067,7 @@ const emu_cpu_ops_t amiga_frontend = {
     .step = amiga_step,
     .halt = m68k_ops_halt,
     .status = m68k_ops_status,
-    .select_backend = amiga_select_backend,
+    .select_backend = m68k_ops_select_backend,
     .guest_map = &k_amiga_map,
     .attach = amiga_attach,
     .add_core_devices = amiga_add_devices,

@@ -1926,7 +1926,7 @@ static void test_two_pages(void)
     }
 }
 
-void test_m68040(void)
+static void every_test(void)
 {
     test_times();
     test_times_running();
@@ -1954,4 +1954,9 @@ void test_m68040(void)
     test_rte_formats();
     test_move16();
     test_ten_words();
+}
+
+void test_m68040(void)
+{
+    by_both(every_test);
 }

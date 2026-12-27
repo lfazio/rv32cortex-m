@@ -1232,6 +1232,7 @@ if(EMU_GUEST_ARCH_M68K)
             src/frontend/m68k/m68020_cpu.c
             src/frontend/m68k/m68020_decode.c
             src/frontend/m68k/m68020_interp.c
+            src/frontend/m68k/m68020_ir.c
             src/frontend/m68k/m68030_mmu.c
             src/frontend/m68k/m68040.c
             src/frontend/m68k/m68040_fpu.c

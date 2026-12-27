@@ -982,7 +982,7 @@ static void test_no_such(void)
     }
 }
 
-void test_m68040_fpu(void)
+static void every_test(void)
 {
     test_waiting();
     test_missing();
@@ -998,4 +998,9 @@ void test_m68040_fpu(void)
     test_clocks();
     test_charged();
     test_no_such();
+}
+
+void test_m68040_fpu(void)
+{
+    by_both(every_test);
 }

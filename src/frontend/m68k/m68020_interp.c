@@ -32,6 +32,7 @@ typedef struct {
     uint32_t at;      /* the next extension word                   */
     uint32_t pc;      /* of the instruction                        */
     uint32_t nth;     /* accesses to data so far                   */
+    uint32_t brief;   /* of those, the reads made the short way, a bit each */
     bool bad;         /* a word of it was refused: nothing it does
                        * from here on is to count                  */
 } ex_t;
@@ -49,6 +50,20 @@ static EMU_ALWAYS_INLINE bool is_040(const m68k_cpu_t *c)
 /* ------------------------------------------------------------------ */
 /* The instruction's words                                             */
 /* ------------------------------------------------------------------ */
+
+/* The next access does not go the short way, and may be refused: what the
+ * reads before it were given is for the frame. */
+static EMU_NOINLINE void own_up(ex_t *x)
+{
+    m68k_cpu_t *const c = x->c;
+
+    for (uint32_t n = 1u; n <= x->nth && !is_040(c); n++) {
+        if (((x->brief >> n) & 1u) != 0u) {
+            m68020_was_read(c, n, c->ext.brief[n % M68020_REDO_MAX]);
+        }
+    }
+    x->brief = 0u;
+}
 
 /* Past the end of the window: one at a time, and the first that is refused
  * is the instruction's fault. */
@@ -91,8 +106,11 @@ static EMU_ALWAYS_INLINE bool rd(ex_t *x, uint32_t addr, uint32_t size, uint32_t
     x->nth++;
     if (EMU_LIKELY(c->ext.direct) &&
         EMU_LIKELY(emu_bus_read_be_hit(c->bus, addr & c->ext.addr_mask, size, v))) {
+        x->brief |= 1u << x->nth;
+        c->ext.brief[x->nth % M68020_REDO_MAX] = *v;
         return true;
     }
+    own_up(x);
     return !x->bad && m68020_read(c, addr, size, m68k_fc(c, space), false, x->nth, v);
 }
 
@@ -115,6 +133,7 @@ static EMU_COLD_NOINLINE bool leave(ex_t *x)
 static EMU_NOINLINE bool wr_as(ex_t *x, uint32_t addr, uint32_t size, uint32_t fc,
                                bool locked, uint32_t v)
 {
+    own_up(x);
     return !x->bad &&
            (m68020_write(x->c, addr, size, fc, locked, x->nth, v) || leave(x));
 }
@@ -140,6 +159,7 @@ static EMU_ALWAYS_INLINE bool wr(ex_t *x, uint32_t addr, uint32_t size, uint32_t
 static bool rd_locked(ex_t *x, uint32_t addr, uint32_t size, uint32_t *v)
 {
     x->nth++;
+    own_up(x);
     return !x->bad && m68020_read(x->c, addr, size, m68k_fc(x->c, M68K_FC_DATA), true,
                                   x->nth, v);
 }
@@ -1005,6 +1025,7 @@ static bool moves(ex_t *x)
         /* its own address register as it is after the step */
         return wr_as(x, addr, size, c->ext.dfc, false, c->r[rn] & mask_of(size));
     }
+    own_up(x);
     if (!m68020_read(c, addr, size, c->ext.sfc, false, x->nth, &v)) {
         return false;
     }
@@ -2460,6 +2481,7 @@ static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budge
                 }
             }
         } else if (e->fault.kind != (uint8_t)M68020_FAULT_NONE) {
+            own_up(&x); /* it may have been no access: an odd pc, a word */
             refused(c, &before, x.pc, e->redo.moved != 0u && !is_040(c));
         } else if (EMU_UNLIKELY(tracing != 0u) && c->exc_group == 2u) {
             traced(c, x.pc);

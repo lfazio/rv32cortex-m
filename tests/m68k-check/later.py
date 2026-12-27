@@ -926,18 +926,20 @@ def make(r, only, storm):
 
 def part(job):
     global CPU
-    tool, CPU, cases, seed, only, storm = job
+    tool, CPU, cases, seed, only, storm, jit = job
     cpu = CPU
     r = random.Random(seed)
     made = [make(r, only, storm and cpu) for _ in range(cases)]
-    out = subprocess.run([tool, cpu] + ([str(seed)] if storm else []),
+    out = subprocess.run([tool] + ["--jit"] * jit + [cpu] + ([str(seed)] if storm else []),
                          input="".join(a + "\n" for _, a, _ in made),
                          capture_output=True, text=True, check=True).stdout.splitlines()
-    faults = [0] * 7
+    faults, who = [0] * 7, [0] * 4
+    if jit:
+        who = [int(x) for x in out.pop().split()[1:]]
     if storm:
         faults = [int(x) for x in out.pop().split()[1:]]
     if len(out) != cases:
-        return {}, ["%d answers to %d cases" % (len(out), cases)], faults
+        return {}, ["%d answers to %d cases" % (len(out), cases)], faults, who
     count, wrong = {}, []
     for (name, asked, m), got in zip(made, out):
         count[name] = count.get(name, 0) + 1
@@ -972,7 +974,7 @@ def part(job):
             why.append("halted")
         if why:
             wrong.append("%s: %s\n    %s" % (name, "; ".join(why[:6]), asked))
-    return count, wrong, faults
+    return count, wrong, faults, who
 
 
 def main():
@@ -982,17 +984,21 @@ def main():
     p.add_argument("--cases", type=int, default=120000)
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--storm", action="store_true", help="with page faults; not a 68020's")
+    p.add_argument("--jit", action="store_true",
+                   help="translated, and in the interpreter's time")
     p.add_argument("--jobs", type=int, default=6)
     p.add_argument("--only", choices=sorted({o.__name__ for ops in OPS.values() for o in ops}))
     a = p.parse_args()
     if a.storm and a.cpu == "68020":
         a.cpu = "68030"
     each = max(1, a.cases // (4 * a.jobs))
-    jobs = [(a.tool, a.cpu, each, a.seed * 1000 + i, a.only, a.storm) for i in range(4 * a.jobs)]
-    total, wrong, storm = {}, [], [0] * 7
+    jobs = [(a.tool, a.cpu, each, a.seed * 1000 + i, a.only, a.storm, a.jit)
+            for i in range(4 * a.jobs)]
+    total, wrong, storm, by = {}, [], [0] * 7, [0] * 4
     with cf.ProcessPoolExecutor(a.jobs) as ex:
-        for count, bad, faults in ex.map(part, jobs):
+        for count, bad, faults, who in ex.map(part, jobs):
             wrong += bad
+            by = [x + y for x, y in zip(by, who)]
             storm = [x + y for x, y in zip(storm, faults)][:6] + [max(storm[6], faults[6])]
             for k, v in count.items():
                 total[k] = total.get(k, 0) + v
@@ -1001,6 +1007,11 @@ def main():
     print("later: %s, %d cases, %d wrong (%s)" % (
         a.cpu, sum(total.values()), len(wrong),
         ", ".join("%s %d" % kv for kv in sorted(total.items()))))
+    if a.jit:
+        print("later: %d runs of translated code, %d that called the interpreter, "
+              "%d that left it all to it, %d of no block" % tuple(by))
+        if by[0] == 0:
+            return 1
     if a.storm:
         print(("later: %d and %d pages mapped for a read and a write, " +
                ("%d write-backs 2 and %d 3 made, %d of a second page, "

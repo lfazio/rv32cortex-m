@@ -243,6 +243,7 @@ typedef struct {
      * had moved, and from where.
      */
     m68020_redo_t redo;
+    uint32_t brief[M68020_REDO_MAX]; /* what `direct` reads were given, by nth */
     /* a 68040's: writes that were refused, of an instruction that goes on */
     m68020_fault_t posted[M68040_POSTED_MAX];
     uint8_t posted_n;
@@ -293,6 +294,9 @@ bool m68020_read(struct m68k_cpu *c, uint32_t addr, uint32_t size, uint32_t fc,
                  bool locked, uint32_t nth, uint32_t *out);
 bool m68020_write(struct m68k_cpu *c, uint32_t addr, uint32_t size, uint32_t fc,
                   bool locked, uint32_t nth, uint32_t val);
+/* That the instruction's nth access was a read, and of what: for one that has
+ * been made without these. */
+void m68020_was_read(struct m68k_cpu *c, uint32_t nth, uint32_t value);
 /* The same at a physical address, of 1 to 4 bytes, for whom has translated
  * it: false when nothing answered. */
 bool m68020_phys_read(struct m68k_cpu *c, uint32_t addr, uint32_t size, uint32_t fc,

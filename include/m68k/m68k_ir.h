@@ -58,6 +58,10 @@ typedef struct m68k_ir_stats {
 
 const m68k_ir_stats_t *m68k_ir_get_stats(void);
 
+/* The most instructions a block may have, from here on: 1 for a test that
+ * asks what each does by itself. 0 is the usual. */
+void m68k_ir_set_block_most(uint32_t insns);
+
 /* Retire the blocks made of [lo, hi], inclusive (emu_ir_jit.c). */
 void m68k_jit_invalidate_range(uint32_t lo, uint32_t hi);
 

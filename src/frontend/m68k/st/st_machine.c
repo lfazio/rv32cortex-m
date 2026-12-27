@@ -1047,26 +1047,6 @@ static void pace(st_t *s)
     }
 }
 
-/*
- * As many as `budget`, by the interpreter or by translated code, and none
- * that starts after the next event: either comes back then, translated
- * code saying it waits.
- */
-static emu_run_reason_t st_go(emu_cpu_t *cpu, uint32_t budget, uint32_t *did,
-                              bool step)
-{
-    if (g_st.board != NULL) {
-        return g_st.board->run((m68k_cpu_t *)(void *)cpu, budget, did);
-    }
-#if EMU_HAVE_JIT
-    if (!step && m68k_backend != &m68k_backend_interp) {
-        return m68k_backend->run(cpu, budget, did);
-    }
-#endif
-    (void)step;
-    return m68k_run_until((m68k_cpu_t *)(void *)cpu, budget, did);
-}
-
 static emu_run_reason_t st_run_by(emu_cpu_t *cpu, uint32_t budget,
                                   uint32_t *retired, bool step)
 {
@@ -1079,7 +1059,7 @@ static emu_run_reason_t st_run_by(emu_cpu_t *cpu, uint32_t budget,
     while (done < budget && !s->leave) {
         uint32_t did = 0u;
 
-        reason = st_go(cpu, budget - done, &did, step);
+        reason = m68k_ops_until(cpu, budget - done, &did, step);
         done += did;
         if (reason == EMU_RUN_HALTED) {
             break;

@@ -42,6 +42,14 @@
  * supervisor alone, as the ST's first 2 KB does, with nothing between
  * them, so an access at an edge is half one and half the other.
  *
+ * With FUZZ_LATER (fuzz_m68k_later_jit.c) it is a 68020 or one after it, and
+ * four more bytes choose what a 68000 has not. Under a memory management unit
+ * the user's pages, and the supervisor's if it has no tables of its own, are
+ * each where they say, or another's place, guarded, or absent; so are the
+ * program's with LATER_SHUFFLE. The tables are compared as memory: which pages
+ * were used and written is in them. A fault comes to a STOP, or on a 68030
+ * with LATER_MEND to a handler that says the cycle was made.
+ *
  * Built only with -DEMU_FUZZ=ON; see scripts/fuzz.sh, docs/fuzzing.md
  * and fuzz_harness.h.
  */
@@ -60,8 +68,13 @@
 
 #include "fuzz_harness.h"
 
-#define LOW_SIZE 0xC00u /* the vectors, then eight bytes a handler */
-#define HANDLERS 0x400u
+#ifndef FUZZ_LATER
+#define FUZZ_LATER 0
+#endif
+
+#define HANDLERS 0x400u /* eight bytes each, after the vectors */
+#define MENDS 0xC00u    /* LATER_MEND's */
+#define LOW_SIZE (MENDS + (FUZZ_LATER ? 0x100u : 0u))
 #define CODE_BASE 0x10000u
 #define CODE_SIZE 0x1000u
 #define RAM_BASE (CODE_BASE + CODE_SIZE)
@@ -94,6 +107,21 @@
 #define CFG_FAR (1u << 15) /* deadlines a thousand periods apart, not 60 */
 #define CFG_SEED_SHIFT 16 /* of the deadlines */
 
+/* The later parts' own word, the next four bytes. */
+#define LATER_MODEL 3u /* 68020, 68EC020, 68030, 68040 */
+#define LATER_MAPPED (1u << 2)
+#define LATER_NO_FPU (1u << 3)
+#define LATER_MEND (1u << 4)
+#define LATER_WIDE (1u << 5) /* 32 address lines, not 24 */
+#define LATER_ROOTS (1u << 6) /* the supervisor has its own tables */
+#define LATER_SHUFFLE (1u << 7)
+#define LATER_TT_SHIFT 8 /* a transparent register's low half, and on */
+#define LATER_TT (1u << 23)
+#define LATER_SEED_SHIFT 24 /* of the tables */
+
+#define TABLES 0x18000u
+#define TABLES_SIZE 0x2000u /* 4 KB for each root */
+
 #define NOTES 512u
 
 /* The core at a deadline. */
@@ -117,6 +145,9 @@ typedef struct side {
     uint8_t ram[RAM_SIZE];
     uint8_t code[CODE_SIZE];
     uint8_t super[SUPER_SIZE];
+#if FUZZ_LATER
+    uint8_t tables[TABLES_SIZE];
+#endif
 } side_t;
 
 static uint8_t g_low[LOW_SIZE];
@@ -124,6 +155,9 @@ static uint8_t g_code[CODE_SIZE];
 static uint8_t g_ram_init[RAM_SIZE];
 static size_t g_len;
 static uint32_t g_cfg;
+#if FUZZ_LATER
+static uint32_t g_later;
+#endif
 
 static side_t g_interp;
 static side_t g_jit;
@@ -302,14 +336,27 @@ static emu_run_reason_t run_timed(emu_cpu_t *cpu, uint32_t budget,
 static emu_run_reason_t interp_until(emu_cpu_t *cpu, uint32_t budget,
                                      uint32_t *did)
 {
+#if FUZZ_LATER
+    return m68020_run_until((m68k_cpu_t *)(void *)cpu, budget, did);
+#else
     return m68k_run_until((m68k_cpu_t *)(void *)cpu, budget, did);
+#endif
+}
+
+static emu_run_reason_t interp_on(emu_cpu_t *cpu, uint32_t budget, uint32_t *did)
+{
+#if FUZZ_LATER
+    return m68020_run((m68k_cpu_t *)(void *)cpu, budget, did);
+#else
+    return m68k_backend_interp.run(cpu, budget, did);
+#endif
 }
 
 static emu_run_reason_t interp_run(emu_cpu_t *cpu, uint32_t budget,
                                    uint32_t *retired)
 {
     return (g_cfg & CFG_TIMED) ? run_timed(cpu, budget, retired, interp_until)
-                               : m68k_backend_interp.run(cpu, budget, retired);
+                               : interp_on(cpu, budget, retired);
 }
 
 static emu_run_reason_t jit_run(emu_cpu_t *cpu, uint32_t budget,
@@ -337,9 +384,9 @@ static side_t g_jit = {.run = {.name = "jit", .backend = &k_jit}};
 static void dump_program(void);
 
 static const fz_target_t g_target = {
-    .name = "fuzz-m68k-jit",
+    .name = FUZZ_LATER ? "fuzz-m68k-later-jit" : "fuzz-m68k-jit",
     .active = &m68k_backend,
-    .budget = 20000u,
+    .budget = FUZZ_LATER ? 5000u : 20000u, /* these take traps to pieces */
     .slice = 1024u,
     .dump = dump_program,
 };
@@ -384,11 +431,32 @@ static void handlers(void)
                     v == M68K_VEC_LINE_F)) {
             put32(p, 0x54AF0002u); /* addq.l #2,2(sp) */
             put16(p + 4, 0x4E73u);
+#if FUZZ_LATER
+        } else if ((g_later & LATER_MEND) != 0u && v == M68K_VEC_BUS_ERROR &&
+                   (g_later & LATER_MODEL) != 3u) {
+            put32(p, 0x4EF90000u); /* jmp MENDS */
+            put16(p + 4, MENDS);
+#endif
         } else {
             put32(p, (STOP_WORD << 16) | 0x2700u);
         }
     }
     put32(&g_low[0], SSP_INIT);
+#if FUZZ_LATER
+    {
+        static const uint16_t k_mend[] = {
+            0x082Fu, 0x0000u, 0x000Au, /* btst #0,10(sp): DF, of data */
+            0x6604u,                   /* bne.s 1f                    */
+            STOP_WORD, 0x2700u,        /* a word of the program's     */
+            0x08AFu, 0x0000u, 0x000Au, /* 1: bclr #0,10(sp)           */
+            0x4E73u,                   /* rte                         */
+        };
+
+        for (uint32_t i = 0u; i < sizeof(k_mend) / sizeof(k_mend[0]); i++) {
+            put16(&g_low[MENDS + 2u * i], k_mend[i]);
+        }
+    }
+#endif
 }
 
 static void once(void)
@@ -404,6 +472,130 @@ static void once(void)
     g_jit.run.cpu = (emu_cpu_t *)(void *)&g_jit.cpu;
     fz_start(&g_target, &m68k_backend_jit, g_jit.run.cpu);
 }
+
+#if FUZZ_LATER
+static bool is_040(void)
+{
+    return (g_later & LATER_MODEL) == 3u;
+}
+
+/* Where page `i` of 256 bytes or 4 KB is, and how, in the low bits of its
+ * descriptor. */
+static uint32_t page_of(uint32_t i, uint32_t size, bool plain, uint32_t *prng)
+{
+    const uint32_t at = i * size;
+    const uint32_t r = fz_prng(prng);
+    const bool code = at >= CODE_BASE && at < CODE_BASE + CODE_SIZE;
+    const bool ram = at >= SSP_INIT && at < RAM_BASE + 0x3000u;
+
+    if (at >= DEV_BASE + 0x1000u) {
+        return 0u; /* nobody's, and the tables' */
+    }
+    if (plain || !(ram || (code && (g_later & LATER_SHUFFLE) != 0u))) {
+        return at | 1u;
+    }
+    switch (r & 15u) {
+    case 0u:
+        return at; /* absent */
+    case 1u:
+    case 2u:
+        return at | 5u; /* not to be written */
+    case 3u:
+    case 4u:
+    case 5u:
+    case 6u: /* another's place, of the same kind */
+        return (code ? CODE_BASE + (r >> 8) % (CODE_SIZE / size) * size
+                     : SSP_INIT + (r >> 8) % (0x2000u / size) * size) | 1u;
+    case 7u: /* the program's */
+        return (CODE_BASE + (r >> 8) % (CODE_SIZE / size) * size) | 1u;
+    case 8u:
+        return at | (is_040() ? 0x81u : 1u); /* the supervisor's */
+    default:
+        return at | 1u;
+    }
+}
+
+/* Fifteen bits of an address ignored, nine for the one table, eight in a
+ * page; or a 68040's three levels, whose first two say nothing. */
+static void tables(side_t *sd)
+{
+    uint32_t prng = 0x2545F491u ^ (g_later >> LATER_SEED_SHIFT);
+
+    memset(sd->tables, 0, sizeof(sd->tables));
+    for (uint32_t s = 0u; s < 2u; s++) {
+        uint8_t *const t = sd->tables + 0x1000u * s;
+        const uint32_t base = TABLES + 0x1000u * s;
+
+        if (!is_040()) {
+            for (uint32_t i = 0u; i < 512u; i++) {
+                put32(t + 4u * i, page_of(i, 256u, s != 0u, &prng));
+            }
+            continue;
+        }
+        for (uint32_t i = 0u; i < 128u; i++) {
+            put32(t + 4u * i, (base + 0x200u) | 2u);
+            put32(t + 0x200u + 4u * i, (base + 0x400u) | 2u);
+        }
+        for (uint32_t i = 0u; i < 64u; i++) {
+            put32(t + 0x400u + 4u * i, page_of(i, 4096u, s != 0u, &prng));
+        }
+    }
+}
+
+static void build_later(side_t *sd)
+{
+    static const m68k_model_t k_model[4] = {M68K_MODEL_68020, M68K_MODEL_68EC020,
+                                            M68K_MODEL_68030, M68K_MODEL_68040};
+    static const uint32_t k_fp[8][3] = {
+        {0x3FFF0000u, 0x80000000u, 0u}, {0xC0000000u, 0xC90FDAA2u, 0x2168C235u},
+        {0u, 0u, 0u}, {0x7FFF0000u, 0u, 0u}, {0x40050000u, 0xC8000000u, 0u},
+        {0x7FFF0000u, 0xFFFFFFFFu, 0xFFFFFFFFu}, {0xBFFD0000u, 0xAAAAAAAAu, 0xAAAAAAABu},
+        {0x00010000u, 0x80000000u, 1u},
+    };
+    m68k_cpu_t *const c = &sd->cpu;
+    const m68k_model_t model = k_model[g_later & LATER_MODEL];
+    const uint32_t super = TABLES + ((g_later & LATER_ROOTS) != 0u ? 0x1000u : 0u);
+    const uint32_t tt = 0x5A000000u | ((g_later >> LATER_TT_SHIFT) & 0x7FFFu) | 0x8000u;
+
+    m68020_set_model(c, model,
+                     ((g_later & LATER_NO_FPU) != 0u) ? M68K_FPU_NONE
+                     : is_040()                       ? M68K_FPU_68040
+                     : (model == M68K_MODEL_68030)    ? M68K_FPU_68882
+                                                      : M68K_FPU_68881);
+    if ((g_later & LATER_WIDE) == 0u) {
+        c->ext.addr_mask = 0x00FFFFFFu;
+    }
+    m68k_cpu_reset(c, CODE_BASE);
+    for (uint32_t i = 0u; i < 8u; i++) {
+        m68k_fpu_set_reg(&c->ext.fpu, i, k_fp[i]);
+    }
+    tables(sd); /* which are memory to whom has no unit to read them */
+    if (model < M68K_MODEL_68030) {
+        return;
+    }
+    if (is_040()) {
+        (void)m68040_mmu_set(c, 0x806u, TABLES);
+        (void)m68040_mmu_set(c, 0x807u, super);
+        if ((g_later & LATER_TT) != 0u) {
+            (void)m68040_mmu_set(c, 6u, tt); /* for data alone */
+        }
+        if ((g_later & LATER_MAPPED) != 0u) {
+            (void)m68040_mmu_set(c, 3u, M68040_TC_E);
+        }
+        return;
+    }
+    (void)m68030_mmu_set(c, 0x13u << 10, ((uint64_t)0x7FFF0002u << 32) | TABLES);
+    (void)m68030_mmu_set(c, 0x12u << 10, ((uint64_t)0x7FFF0002u << 32) | super);
+    if ((g_later & LATER_TT) != 0u) {
+        (void)m68030_mmu_set(c, 2u << 10, tt);
+    }
+    if ((g_later & LATER_MAPPED) != 0u &&
+        !m68030_mmu_set(c, 0x4000u, 0x828F9000u)) { /* E, SRE, 8, 15, 9 */
+        fprintf(stderr, "%s: the tables are no tables\n", g_target.name);
+        abort();
+    }
+}
+#endif
 
 /* The same machine on each side, from the same state. */
 static void build(side_t *sd)
@@ -444,6 +636,9 @@ static void build(side_t *sd)
                                 CODE_SIZE)) ||
         !emu_bus_add_rom(&sd->bus, "low", 0u, g_low, LOW_SIZE) ||
         !emu_bus_add_mmio(&sd->bus, "dev", DEV_BASE, DEV_SIZE, &k_dev, sd) ||
+#if FUZZ_LATER
+        !emu_bus_add_ram(&sd->bus, "tables", TABLES, sd->tables, TABLES_SIZE) ||
+#endif
         !emu_bus_add_mmio(&sd->bus, "super", SUPER_BASE, SUPER_SIZE, &k_super,
                           sd)) {
         fprintf(stderr, "%s: could not build the bus\n", g_target.name);
@@ -456,7 +651,11 @@ static void build(side_t *sd)
     sd->prng = 0x9E3779B9u ^ (g_cfg >> CFG_SEED_SHIFT);
 
     m68k_cpu_init(c, &sd->bus);
+#if FUZZ_LATER
+    build_later(sd);
+#else
     m68k_cpu_reset(c, CODE_BASE);
+#endif
     c->iack = iack;
     c->iack_ctx = sd;
     c->bus_round = (g_cfg & CFG_ROUND) ? 3u : 0u;
@@ -474,6 +673,11 @@ static void build(side_t *sd)
      * carries. */
     c->r[8u + 3u] = DEV_BASE;
     c->r[8u + 4u] = 0x5A000000u | (DEV_BASE - 16u);
+#if FUZZ_LATER
+    if ((g_later & (LATER_WIDE | LATER_MAPPED)) == LATER_WIDE) {
+        c->r[8u + 4u] = DEV_BASE - 16u;
+    }
+#endif
     c->r[8u + 5u] = SUPER_BASE;
     if (smc) {
         c->r[8u + 0u] = CODE_BASE;
@@ -498,29 +702,41 @@ static void dump_program(void)
     fprintf(stderr, "  (ram[n] is the word at 0x%08x + 4n)\n", RAM_BASE);
     fprintf(stderr, "  config 0x%08x; program, %zu bytes at 0x%08x:\n", g_cfg,
             g_len, CODE_BASE);
+#if FUZZ_LATER
+    fprintf(stderr, "  a later part's 0x%08x\n", g_later);
+#endif
     for (size_t off = 0; off < g_len;) {
-        uint16_t w[5];
+        uint16_t w[11];
+        uint32_t words;
         m68k_insn_t d;
 
-        for (uint32_t i = 0u; i < 5u; i++) {
+        for (uint32_t i = 0u; i < 11u; i++) {
             w[i] = (off + 2u * i + 1u < CODE_SIZE)
                        ? (uint16_t)((g_code[off + 2u * i] << 8) |
                                     g_code[off + 2u * i + 1u])
                        : 0u;
         }
+#if FUZZ_LATER
+        m68020_decode(w[0], (m68k_model_t)g_jit.cpu.ext.model, &d);
+        words = m68020_length(&d, w);
+        m68020_disasm_words(buf, sizeof(buf), CODE_BASE + (uint32_t)off, w, words,
+                            (m68k_model_t)g_jit.cpu.ext.model);
+#else
         m68k_decode(w[0], &d);
+        words = d.words;
         m68k_disasm_words(buf, sizeof(buf), CODE_BASE + (uint32_t)off, w,
-                          d.words);
+                          words);
+#endif
         fprintf(stderr, "    %08x:", CODE_BASE + (unsigned)off);
-        for (uint32_t i = 0u; i < 5u; i++) {
-            if (i < d.words) {
+        for (uint32_t i = 0u; i < 5u || i < words; i++) {
+            if (i < words) {
                 fprintf(stderr, " %04x", w[i]);
             } else {
                 fprintf(stderr, "     ");
             }
         }
         fprintf(stderr, "  %s\n", buf);
-        off += 2u * d.words;
+        off += 2u * words;
     }
 }
 
@@ -556,6 +772,58 @@ static void compare_notes(void)
     }
 }
 
+#if FUZZ_LATER
+#define SAME_EXT(field)                                                        \
+    fz_diff(&g_target, #field, 0u, g_interp.cpu.ext.field, g_jit.cpu.ext.field)
+
+static void compare_later(void)
+{
+    const m68020_t *const a = &g_interp.cpu.ext;
+    const m68020_t *const b = &g_jit.cpu.ext;
+
+    SAME_EXT(third_sp);
+    SAME_EXT(vbr);
+    SAME_EXT(cacr);
+    SAME_EXT(caar);
+    SAME_EXT(sfc);
+    SAME_EXT(dfc);
+    SAME_EXT(posted_n);
+    SAME_EXT(mapped);
+    SAME_EXT(redo.n);
+    SAME_EXT(redo.moved);
+    SAME_EXT(redo.written);
+    SAME_EXT(mmu.crp);
+    SAME_EXT(mmu.srp);
+    SAME_EXT(mmu.tc);
+    SAME_EXT(mmu.tt0);
+    SAME_EXT(mmu.tt1);
+    SAME_EXT(mmu.mmusr);
+    SAME_EXT(mmu40.urp);
+    SAME_EXT(mmu40.srp);
+    SAME_EXT(mmu40.mmusr);
+    SAME_EXT(mmu40.tc);
+    for (uint32_t i = 0u; i < 2u; i++) {
+        fz_diff(&g_target, "dtt", i, a->mmu40.dtt[i], b->mmu40.dtt[i]);
+        fz_diff(&g_target, "itt", i, a->mmu40.itt[i], b->mmu40.itt[i]);
+    }
+    for (uint32_t i = 0u; i < 8u; i++) {
+        uint32_t x[3];
+        uint32_t y[3];
+
+        m68k_fpu_get_reg(&a->fpu, i, x);
+        m68k_fpu_get_reg(&b->fpu, i, y);
+        for (uint32_t k = 0u; k < 3u; k++) {
+            fz_diff(&g_target, "fp", 10u * i + k, x[k], y[k]);
+        }
+    }
+    for (uint32_t i = 1u; i <= 4u; i <<= 1) {
+        fz_diff(&g_target, "fpcr", i, m68k_fpu_get_control(&a->fpu, i),
+                m68k_fpu_get_control(&b->fpu, i));
+    }
+    fz_diff_mem(&g_target, "tables", g_interp.tables, g_jit.tables, TABLES_SIZE);
+}
+#endif
+
 static void compare(void)
 {
     fz_diff(&g_target, "reason", 0u, g_interp.run.reason, g_jit.run.reason);
@@ -585,10 +853,28 @@ static void compare(void)
     if (g_cfg & CFG_SMC) {
         fz_diff_mem(&g_target, "code", g_interp.code, g_jit.code, CODE_SIZE);
     }
+#if FUZZ_LATER
+    compare_later();
+#endif
     fz_verdict(&g_target, &g_interp.run, &g_jit.run);
     if (g_interp.irqs != 0u) {
         fz_took_interrupt();
     }
+}
+
+/* The next four bytes of the input, or 0 if there are none left. */
+static uint32_t word_of(const uint8_t **data, size_t *size)
+{
+    const uint8_t *const p = *data;
+
+    if (*size < 4u) {
+        *size = 0u;
+        return 0u;
+    }
+    *data += 4;
+    *size -= 4u;
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
 }
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
@@ -596,15 +882,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     bool finished;
 
     once();
-    g_cfg = 0u;
-    if (size >= 4u) {
-        g_cfg = (uint32_t)data[0] | ((uint32_t)data[1] << 8) |
-                ((uint32_t)data[2] << 16) | ((uint32_t)data[3] << 24);
-        data += 4;
-        size -= 4u;
-    } else {
-        size = 0u;
-    }
+    g_cfg = word_of(&data, &size);
+#if FUZZ_LATER
+    g_later = word_of(&data, &size);
+#endif
     g_len = (size < CODE_SIZE - 8u) ? size & ~(size_t)1 : CODE_SIZE - 8u;
     for (uint32_t i = 0; i < CODE_SIZE; i += 4u) {
         put32(&g_code[i], (STOP_WORD << 16) | 0x2700u);

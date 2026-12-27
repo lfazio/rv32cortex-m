@@ -180,6 +180,24 @@ bool m68k_ops_select_backend(emu_cpu_t *cpu, bool want_jit)
     return m68k_backend->init == NULL || m68k_backend->init(cpu);
 }
 
+#if M68K_ATARI_ST || M68K_AMIGA
+emu_run_reason_t m68k_ops_until(emu_cpu_t *cpu, uint32_t budget, uint32_t *did, bool step)
+{
+#if EMU_HAVE_JIT
+    if (!step && m68k_backend != &m68k_backend_interp) {
+        return m68k_backend->run(cpu, budget, did);
+    }
+#endif
+    (void)step;
+#if M68K_020
+    if (m68k_is_later(cpu_of(cpu))) {
+        return m68020_run_until(cpu_of(cpu), budget, did);
+    }
+#endif
+    return m68k_run_until(cpu_of(cpu), budget, did);
+}
+#endif
+
 void m68k_ops_halt(emu_cpu_t *cpu)
 {
     m68k_cpu_t *const c = cpu_of(cpu);
@@ -444,9 +462,10 @@ const emu_cpu_ops_t m68k_frontend = {
 
 #if M68K_020
 /*
- * The later parts, on the same board: their own loop and, so far, no
- * translator. Each has a unit for floating point: a 68881 beside the 68020,
- * a 68882 beside the 68030, and in the 68040 its own.
+ * The later parts, on the same board: their own loop, and the 68000's
+ * translator with what they add (m68020_ir.c). Each has a unit for floating
+ * point: a 68881 beside the 68020, a 68882 beside the 68030, and in the 68040
+ * its own.
  */
 static void later_board_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid,
                              m68k_model_t model, m68k_fpu_model_t fpu)
@@ -475,18 +494,17 @@ static void m68040_board_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
 
 emu_run_reason_t m68020_ops_run(emu_cpu_t *cpu, uint32_t budget, uint32_t *retired)
 {
+#if EMU_HAVE_JIT
+    if (m68k_backend == &m68k_backend_jit) {
+        return m68k_backend->run(cpu, budget, retired);
+    }
+#endif
     return m68020_run(cpu_of(cpu), budget, retired);
 }
 
 emu_run_reason_t m68020_ops_step(emu_cpu_t *cpu)
 {
     return m68020_run(cpu_of(cpu), 1u, NULL);
-}
-
-bool m68020_ops_select_backend(emu_cpu_t *cpu, bool want_jit)
-{
-    (void)want_jit;
-    return m68k_ops_select_backend(cpu, false);
 }
 
 const emu_cpu_ops_t m68020_frontend = {
@@ -497,7 +515,7 @@ const emu_cpu_ops_t m68020_frontend = {
     .init = m68020_board_init,
     .run = m68020_ops_run,
     .step = m68020_ops_step,
-    .select_backend = m68020_ops_select_backend,
+    .select_backend = m68k_ops_select_backend,
 };
 
 const emu_cpu_ops_t m68030_frontend = {
@@ -508,7 +526,7 @@ const emu_cpu_ops_t m68030_frontend = {
     .init = m68030_board_init,
     .run = m68020_ops_run,
     .step = m68020_ops_step,
-    .select_backend = m68020_ops_select_backend,
+    .select_backend = m68k_ops_select_backend,
 };
 
 const emu_cpu_ops_t m68040_frontend = {
@@ -519,6 +537,6 @@ const emu_cpu_ops_t m68040_frontend = {
     .init = m68040_board_init,
     .run = m68020_ops_run,
     .step = m68020_ops_step,
-    .select_backend = m68020_ops_select_backend,
+    .select_backend = m68k_ops_select_backend,
 };
 #endif

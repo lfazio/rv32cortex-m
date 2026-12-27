@@ -1041,11 +1041,17 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                          COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/later.py"
                                  $<TARGET_FILE:m68k-later> ${_args})
                 set_tests_properties(m680${_name}-instructions PROPERTIES LABELS fast)
+                if(EMU_JIT) # each case again, by the translator
+                    add_test(NAME m680${_name}-instructions-jit
+                             COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/later.py"
+                                     $<TARGET_FILE:m68k-later> ${_args} --jit)
+                    set_tests_properties(m680${_name}-instructions-jit PROPERTIES LABELS fast)
+                endif()
             endforeach()
             foreach(_part 68020 68030 68040)
                 add_test(NAME m${_part}-single-step
                          COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/sst.py"
-                                 $<TARGET_FILE:m68k-sst> --later ${_part})
+                                 $<TARGET_FILE:m68k-sst> --later ${_part} ${_sst_jit})
                 set_tests_properties(m${_part}-single-step PROPERTIES
                     LABELS "fast;oracle" SKIP_RETURN_CODE 77)
             endforeach()

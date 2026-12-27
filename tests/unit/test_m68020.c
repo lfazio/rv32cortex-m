@@ -771,6 +771,32 @@ static void test_device_once(void)
     CHECK_EQ(g_reads, 1u);
 }
 
+/* And so has memory, however it was reached: the pointer an address came from
+ * is not read again, whatever it is by then. */
+static void test_pointer_once(void)
+{
+    static const insn_t k[2] = {{"move.b (%a2),%d2", 1u, {0x1412u}},
+                                {"move.l %d1,([%a0])", 2u, {0x2181u, 0x0151u}}};
+
+    for (uint32_t device = 0u; device < 2u; device++) {
+        m68k_cpu_t *const c = fresh(M68K_MODEL_68030);
+        uint32_t at = CODE;
+
+        at = code(at, &k[0]);
+        (void)code(at, &k[1]);
+        put(DATA, 4u, HOLE);
+        c->r[8] = DATA;
+        c->r[10] = (device != 0u) ? DEV + 5u : DATA; /* what was read last */
+        CHECK_EQ(go(2u), 2u);
+        CHECK_EQ(c->pc, HANDLER(2u));
+        put(HANDLER(2u), 2u, 0x4E73u);
+        put(DATA, 4u, DATA + 0x40u);
+        CHECK_EQ(go(2u), 2u);
+        CHECK_EQ(c->pc, HANDLER(2u));
+        CHECK_EQ(get(c->r[M68K_SP] + 0x10u, 4u), HOLE);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* The memory management unit                                          */
 /* ------------------------------------------------------------------ */
@@ -1916,7 +1942,7 @@ static void test_bank_switch(void)
     CHECK_EQ(c->pc, 0x40004u);
 }
 
-void test_m68020(void)
+static void every_test(void)
 {
     test_frames();
     test_interrupt_stacks();
@@ -1932,6 +1958,7 @@ void test_m68020(void)
     test_rte_odd_and_traced();
     test_trap_fault();
     test_device_once();
+    test_pointer_once();
     test_searches();
     test_mmu_instructions();
     test_mmu_words();
@@ -1945,4 +1972,9 @@ void test_m68020(void)
     test_two_spaces();
     test_small_memories();
     test_bank_switch();
+}
+
+void test_m68020(void)
+{
+    by_both(every_test);
 }

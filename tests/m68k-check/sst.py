@@ -4,7 +4,7 @@
 The 68000 against SingleStepTests' cases, by both backends.
 
     tests/m68k-check/sst.py M68K-SST [--tests DIR] [--jit]
-    tests/m68k-check/sst.py M68K-SST [--tests DIR] --later 68020|68030|68040
+    tests/m68k-check/sst.py M68K-SST [--tests DIR] [--jit] --later 68020|68030|68040
 
 scripts/fetch-m68000-tests.sh fetches the cases: 127 files, 2,500 times an
 instruction in each, with the state before and after it, its clock periods
@@ -42,6 +42,7 @@ LOWERED = 160000
 # What is left for the later processors, of the 317,500: 237,850 when this was
 # written, the rest most of all address errors and indexes only a 68000 reads so.
 LATER = 237000
+LATER_LOWERED = 180000 # and of those, by a block alone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -115,9 +116,9 @@ def check(tool, options, files):
     return not bad
 
 
-def later(tool, cpu, files):
+def later(tool, how, cpu, files):
     """The cases a later processor is to answer as the 68000 does."""
-    options = ["--later", cpu]
+    options = [*how, "--later", cpu]
     lines = run(tool, options, files)
     total = {}
     bad = []
@@ -126,9 +127,9 @@ def later(tool, cpu, files):
         for key, v in n.items():
             total[key] = total.get(key, 0) + v
         if n["wrong"] or sum(v for k, v in n.items()
-                             if k not in ("wrong", "trapped")) != CASES:
+                             if k not in ("wrong", "trapped", "lowered")) != CASES:
             bad.append((name, line))
-    print(f"{cpu}: " + ", ".join(f"{v} {k}" for k, v in total.items()) +
+    print(" ".join([cpu, *how]) + ": " + ", ".join(f"{v} {k}" for k, v in total.items()) +
           f"; {len(bad)} files differ")
     for name, line in bad[:12]:
         print("  " + line)
@@ -136,6 +137,9 @@ def later(tool, cpu, files):
         shown = subprocess.run([tool, *options, "--show", "1", path],
                                stdout=subprocess.PIPE, text=True, check=False)
         print("\n".join("  " + s for s in shown.stdout.splitlines() if " ran " not in s))
+    if how and total["lowered"] < LATER_LOWERED:
+        print(f"  the translator has to run {LATER_LOWERED} of them")
+        return False
     return not bad and len(lines) == len(files) and total["ran"] >= LATER
 
 
@@ -155,7 +159,9 @@ def main(argv):
         print(f"sst: {len(files)} files in {where}, and there are {FILES}")
         return 1
     if "--later" in rest:
-        return 0 if later(tool, rest[rest.index("--later") + 1], files) else 1
+        cpu = rest[rest.index("--later") + 1]
+        good = [later(tool, how, cpu, files) for how in ([], ["--jit"])[:1 + ("--jit" in rest)]]
+        return 0 if all(good) else 1
     ways = [[]]
     if "--jit" in rest:
         ways += [["--jit"], ["--jit", "--ram"]]

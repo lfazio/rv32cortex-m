@@ -378,8 +378,6 @@ typedef struct {
     /* The platform's pixels in one of the picture's: across, down. */
     void (*dots)(const st_t *s, int32_t out[2]);
 
-    emu_run_reason_t (*run)(m68k_cpu_t *c, uint32_t budget, uint32_t *did);
-
     /* What follows may be NULL. In the place of an STE's sound: */
     const st_digital_t *sound;
     /* The YM2149's port A was written. */
