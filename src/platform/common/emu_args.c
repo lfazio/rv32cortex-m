@@ -70,6 +70,66 @@ static bool parse_u32(const char *s, uint32_t *out)
     return true;
 }
 
+/*
+ * --fb WxH[xBPP][@HZ]. One option because a mode is one decision: a run
+ * that set the width and forgot the height would get a mode the device does
+ * not have.
+ */
+static bool parse_fb(const char *v, emu_args_t *opt)
+{
+    char *end = NULL;
+    unsigned long bpp = 8u;
+    unsigned long hz = 0u;
+    unsigned long w;
+    unsigned long h;
+
+    w = strtoul(v, &end, 10);
+    if (end == v || *end != 'x') {
+        return false;
+    }
+    v = end + 1;
+    h = strtoul(v, &end, 10);
+    if (end == v) {
+        return false;
+    }
+    if (*end == 'x') {
+        v = end + 1;
+        bpp = strtoul(v, &end, 10);
+        if (end == v) {
+            return false;
+        }
+    }
+    if (*end == '@') {
+        v = end + 1;
+        hz = strtoul(v, &end, 10);
+        if (end == v || hz == 0u || hz > EMU_FB_REFRESH_MAX) {
+            return false;
+        }
+    }
+    if (*end != '\0') {
+        return false;
+    }
+    opt->fb_format = (bpp == 32u) ? EMU_FB_FMT_XRGB8888 : EMU_FB_FMT_IDX8;
+    if ((bpp != 8u && bpp != 32u) ||
+        !emu_fb_has_mode((uint32_t)w, (uint32_t)h,
+                         (emu_fb_format_t)opt->fb_format)) {
+        /*
+         * Named, not just refused. "800x600 is not a mode" leaves the
+         * reader guessing which ones are, and the list is short.
+         */
+        emu_console_printf("emu: --fb %lux%lux%lu is not a mode this device "
+                           "has\n",
+                           w, h, bpp);
+        emu_console_puts("emu: try 640x480, 800x600 or 1024x768, any of them "
+                         "x32, or 320x200 or 640x400\n");
+        return false;
+    }
+    opt->fb_width = (uint32_t)w;
+    opt->fb_height = (uint32_t)h;
+    opt->fb_refresh = (uint32_t)hz;
+    return true;
+}
+
 void emu_args_list_frontends(void)
 {
     for (const emu_cpu_ops_t *const *p = emu_frontends; *p != NULL; p++) {
@@ -198,12 +258,16 @@ void emu_args_usage(void)
     emu_console_printf("  --ram-base ADDR      where it is, for a guest linked "
                        "elsewhere than the\n"
                        "                       frontend has it\n");
-    emu_console_printf("  --fb WxH             framebuffer mode at reset "
+    emu_console_printf("  --fb WxH[x32][@HZ]   framebuffer mode at reset "
                        "(default %ux%u); one of\n",
                        (unsigned)DEFAULT_FB_WIDTH,
                        (unsigned)DEFAULT_FB_HEIGHT);
     emu_console_printf("                       320x200, 640x400, 640x480, "
-                       "800x600, 1024x768\n");
+                       "800x600, 1024x768,\n");
+    emu_console_printf("                       the last three with 32 bits a "
+                       "pixel too; @60 shows it\n");
+    emu_console_printf("                       60 times a second, for a guest "
+                       "that never asks\n");
     emu_console_printf("  --fb-dump FILE       write the last frame presented "
                        "as a PPM at exit\n");
 
@@ -397,54 +461,14 @@ bool emu_args_parse(int argc, char **argv, emu_args_t *opt, int *status)
                 }
                 continue;
             }
-            /*
-             * --fb WxH. Parsed here rather than as two options because
-             * a geometry is one decision: a run that set the width and
-             * forgot the height would get a mode the device does not
-             * have, and the point of rejecting those is that nobody
-             * should be able to ask for one by halves.
-             */
             if (strcmp(a, "--fb") == 0) {
-                const char *v = argv[++i];
-                char *end = NULL;
-                unsigned long w;
-                unsigned long h;
-
-                if (v == NULL) {
-                    emu_args_usage();
+                if (!parse_fb(argv[++i], opt)) {
+                    emu_console_printf("emu: --fb is WxH, WxHx32, and either "
+                                       "with @HZ, up to %u\n",
+                                       EMU_FB_REFRESH_MAX);
                     *status = 2;
                     return false;
                 }
-                w = strtoul(v, &end, 10);
-                if (end == v || *end != 'x') {
-                    emu_args_usage();
-                    *status = 2;
-                    return false;
-                }
-                v = end + 1;
-                h = strtoul(v, &end, 10);
-                if (end == v || *end != '\0') {
-                    emu_args_usage();
-                    *status = 2;
-                    return false;
-                }
-                if (!emu_fb_has_mode((uint32_t)w, (uint32_t)h,
-                                     EMU_FB_FMT_IDX8)) {
-                    /*
-                     * Named, not just refused. "800x600 is not a mode"
-                     * leaves the reader guessing which ones are, and
-                     * the list is four entries long.
-                     */
-                    emu_console_printf(
-                        "emu: --fb %lux%lu is not a mode this device has; "
-                        "try 320x200, 640x400, 640x480, 800x600 or "
-                        "1024x768\n",
-                        w, h);
-                    *status = 2;
-                    return false;
-                }
-                opt->fb_width = (uint32_t)w;
-                opt->fb_height = (uint32_t)h;
                 continue;
             }
             if (strcmp(a, "--fb-dump") == 0) {

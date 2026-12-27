@@ -21,6 +21,14 @@ bool host_machine_io(const emu_args_t *args, emu_machine_io_t *io);
 /* Whether there is one: its window grabs the mouse. */
 bool host_machine_running(void);
 
+/* --keys, for any guest there is a picture of: false, having said why, if
+ * that is not a list of them. */
+bool host_keys_start(const char *keys);
+
+/* What is to be typed by this frame: a machine's own count, or how many the
+ * framebuffer has shown. */
+void host_keys_frame(uint64_t frame);
+
 /* Whether --keys has come to its `quit`. */
 bool host_machine_enough(void);
 

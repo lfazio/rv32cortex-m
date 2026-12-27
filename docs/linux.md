@@ -489,7 +489,7 @@ first test to drive two queues at once.
 and which no unit test can make: `virtio_blk virtio0: [vda]
 32768 512-byte logical blocks (16.8 MB/16.0 MiB)`.
 
-Next is the display. And note what a *missing* device does:
+Note what a *missing* device does:
 every virtio node in the device tree needs one behind it, or
 virtio_mmio_probe reads the magic, the bus refuses an unmapped
 address, and the kernel takes a load access fault and panics
@@ -521,6 +521,52 @@ And the device tree has to name them: 0x1000_1000 upwards,
 0x1000 apart, interrupts from 1. Nothing checks that the tree
 and the emulator agree -- they are two descriptions of one
 machine, and the usual failure is a driver finding nothing.
+
+## The display
+
+**`LINUX_DISPLAY=1 scripts/run-linux.sh RUNNER`** gives the machine a
+screen, a keyboard and a mouse, and the kernel's console is on it as well
+as on the serial line. The CMake targets `linux` and `linux-shell` do so
+by themselves in a build with `-DEMU_SDL=ON`; a runner without a window
+boots the same machine, and `LINUX_EMU_ARGS="--fb-dump FILE"` keeps its
+last picture.
+
+The device is the framebuffer the games use ([games.md](games.md)), told
+to the kernel as a `simple-framebuffer`: 1024x768 in `x8r8g8b8`, since
+that binding has no format with a palette. No driver of ours is in the
+kernel, and that decided the one thing the device had to learn. A game
+says when its picture is finished (`EMU_FB_FLUSH`); that driver writes
+pixels and says nothing. So the device can show itself, so many times a
+second: `EMU_FB_REFRESH`, which a guest may write, and which
+`--fb 1024x768x32@60` sets before it starts. The keyboard and the mouse
+are the virtio pair of `--virtio-input`, which evdev has.
+
+`boot/rv32-emu-display.dtsi` describes the three, and is apart from
+`rv32-emu.dts` because a node promises a device: without `--fb …@60` and
+`--virtio-input` on the runner they are not there. The script gives both
+or neither. The kernel is one and the same: its configuration has the
+framebuffer console, the logo and evdev in either case.
+
+`console=tty0` goes in front of `console=ttyS0`, whose place is the last:
+the last one is `/dev/console`, and what is typed to init or to a login
+goes on being typed at the serial line. A distribution puts a login on
+the screen's terminal besides, if its inittab does.
+
+**What checks it** is init, which finds `/dev/fb0` and then asks that it
+be 1024x768 in 32 bits with red at bit 16; waits fifteen seconds for a
+line on `/dev/tty1`, which has to come from the window's keyboard through
+virtio, evdev's neighbour the console keyboard and the line discipline;
+and maps the framebuffer into a process, which draws a block of red,
+green and blue in the lower right corner. With no one there to type:
+
+```sh
+LINUX_DISPLAY=1 LINUX_EMU_ARGS="--keys 400:h,410:i,420:enter \
+    --fb-dump linux.ppm" scripts/run-linux.sh build/host/emu-host
+tests/guest/ppm-has.py linux.ppm 1024x768 832,672=ff0000 \
+    896,672=00ff00 1023,767=0000ff
+```
+
+`--keys` counts frames shown, sixty a second here.
 
 ## The descriptions of the machine
 

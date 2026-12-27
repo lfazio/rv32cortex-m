@@ -270,6 +270,90 @@ void test_fb(void)
     CHECK_EQ(v, 320u);
 }
 
+/* How many frames `fb` shows by itself from `from`, asked every `step` for
+ * `us` microseconds, on a clock of 32 bits that goes round. */
+static uint32_t shows(emu_fb_t *fb, uint32_t from, uint32_t us, uint32_t step)
+{
+    uint32_t n = 0u;
+
+    for (uint32_t t = step; t <= us; t += step) {
+        n += emu_fb_poll(fb, from + t) ? 1u : 0u;
+    }
+    return n;
+}
+
+/* EMU_FB_REFRESH: a framebuffer whose driver has never heard of FLUSH. */
+void test_fb_refresh(void)
+{
+    static uint8_t pixels[64u * 32u];
+    emu_fb_t fb;
+    int calls = 0;
+    uint32_t v;
+
+    memset(&fb, 0xA5, sizeof(fb)); /* what was there before is no answer */
+    CHECK(emu_fb_init(&fb, 64u, 32u, EMU_FB_FMT_IDX8, 0u, pixels, 0u,
+                      sizeof(pixels), record_present, &calls));
+
+    /* None, until it is asked for. */
+    CHECK_EQ(emu_fb_ops.read(&fb, EMU_FB_REFRESH, 4u, &v), EMU_FAULT_NONE);
+    CHECK_EQ(v, 0u);
+    CHECK_EQ(shows(&fb, 0u, 1000000u, 100u), 0u);
+    CHECK_EQ(calls, 0);
+
+    /* 50 in a second, whatever they are asked at; and a poll late by some of
+     * a frame each time does not make the next one later. */
+    CHECK_EQ(emu_fb_ops.write(&fb, EMU_FB_REFRESH, 4u, 50u), EMU_FAULT_NONE);
+    CHECK_EQ(emu_fb_ops.read(&fb, EMU_FB_REFRESH, 4u, &v), EMU_FAULT_NONE);
+    CHECK_EQ(v, 50u);
+    CHECK(!emu_fb_poll(&fb, 19999u));
+    CHECK(emu_fb_poll(&fb, 20000u));
+    CHECK(!emu_fb_poll(&fb, 39999u));
+    CHECK_EQ(calls, 1);
+    CHECK_EQ(shows(&fb, 20000u, 1000000u, 7000u), 49u); /* to 994 ms */
+    CHECK_EQ(calls, 50);
+
+    /* Nor where the clock goes round. */
+    fb.shown_at = 0xFFFFD8F0u; /* 10 ms before it does */
+    CHECK_EQ(shows(&fb, fb.shown_at, 1000000u, 1000u), 50u);
+
+    /* Held up for a second: one, and the next a frame after it. */
+    v = fb.shown_at;
+    CHECK(emu_fb_poll(&fb, v + 1000000u));
+    CHECK(!emu_fb_poll(&fb, v + 1000001u));
+    CHECK(!emu_fb_poll(&fb, v + 1019999u));
+    CHECK(emu_fb_poll(&fb, v + 1020000u));
+
+    /* So for two frames and a half; one and a half is a frame late, whose
+     * next is on time. */
+    v = fb.shown_at;
+    CHECK(emu_fb_poll(&fb, v + 50000u));
+    CHECK(!emu_fb_poll(&fb, v + 69999u));
+    CHECK(emu_fb_poll(&fb, v + 70000u));
+    CHECK(emu_fb_poll(&fb, v + 100000u));
+    CHECK(!emu_fb_poll(&fb, v + 109999u));
+    CHECK(emu_fb_poll(&fb, v + 110000u));
+
+    /* FRAMES has both kinds, and FLUSH is still answered at once. */
+    v = (uint32_t)fb.frames;
+    CHECK_EQ(v, (uint32_t)calls);
+    CHECK_EQ(emu_fb_ops.write(&fb, EMU_FB_FLUSH, 4u, 1u), EMU_FAULT_NONE);
+    CHECK_EQ(fb.frames, v + 1u);
+    CHECK_EQ((uint32_t)calls, v + 1u);
+
+    /* More than it can do is as many as it can. */
+    CHECK_EQ(emu_fb_ops.write(&fb, EMU_FB_REFRESH, 4u, 0xFFFFFFFFu),
+             EMU_FAULT_NONE);
+    CHECK_EQ(emu_fb_ops.read(&fb, EMU_FB_REFRESH, 4u, &v), EMU_FAULT_NONE);
+    CHECK_EQ(v, EMU_FB_REFRESH_MAX);
+    CHECK_EQ(emu_fb_ops.write(&fb, EMU_FB_REFRESH, 4u, EMU_FB_REFRESH_MAX),
+             EMU_FAULT_NONE);
+    CHECK_EQ(fb.refresh, EMU_FB_REFRESH_MAX);
+
+    /* And none again. */
+    CHECK_EQ(emu_fb_ops.write(&fb, EMU_FB_REFRESH, 4u, 0u), EMU_FAULT_NONE);
+    CHECK_EQ(shows(&fb, fb.shown_at, 1000000u, 1000u), 0u);
+}
+
 /*
  * The input devices.
  *

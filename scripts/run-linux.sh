@@ -40,6 +40,11 @@
 #
 #   scripts/run-linux.sh [emu-binary]
 #
+# LINUX_DISPLAY=1 gives the machine a screen, a keyboard and a mouse --
+# boot/rv32-emu-display.dtsi -- and makes them the kernel's console beside
+# the serial line: a -DEMU_SDL=ON runner shows it in a window.
+# LINUX_EMU_ARGS is more options for the runner.
+#
 # Needs gcc-riscv64-linux-gnu (the bare-metal riscv64-unknown-elf- one
 # will not do for OpenSBI: its linker cannot make PIEs), dtc and cpio.
 
@@ -299,6 +304,16 @@ else
 fi
 
 #
+# The display's driver, and evdev, through which a process has the keyboard
+# and the mouse. On whether or not there is a display to find: a kernel is a
+# kernel, and without a node in the tree this is a driver nothing binds to.
+#
+"$SRC/scripts/config" --file "$SRC/.config" \
+    --enable CONFIG_FB --enable CONFIG_FB_SIMPLE \
+    --enable CONFIG_FRAMEBUFFER_CONSOLE --enable CONFIG_LOGO \
+    --enable CONFIG_INPUT_EVDEV
+
+#
 # And settle what those edits made new: an initramfs source brings
 # INITRAMFS_ROOT_UID and _GID with it, and the build's own syncconfig
 # *asks* for a NEW symbol -- on a fresh tree it waited at the prompt
@@ -308,7 +323,10 @@ fi
 make -C "$SRC" ARCH=riscv CROSS_COMPILE="$CROSS" olddefconfig \
     </dev/null >>"$WORK/kbuild.log" 2>&1 ||
     { echo "error: kernel configure failed; see $WORK/kbuild.log" >&2; exit 1; }
-make -C "$SRC" ARCH=riscv CROSS_COMPILE="$CROSS" -j"$(nproc)" \
+# Image, and not everything: with no target the build goes on to every
+# module of rv32_defconfig, graphics cards and tuners, which nothing here
+# loads and which take several times as long as the kernel.
+make -C "$SRC" ARCH=riscv CROSS_COMPILE="$CROSS" -j"$(nproc)" Image \
     </dev/null >>"$WORK/kbuild.log" 2>&1 ||
     { echo "error: kernel build failed; see $WORK/kbuild.log" >&2; exit 1; }
 
@@ -340,14 +358,25 @@ DTB=$WORK/rv32-emu.dtb
 # guests: the initramfs above, which needs no root device, and a real
 # distribution on virtio-blk, which needs `root=/dev/vda`.
 #
-if [ -n "${LINUX_BOOTARGS:-}" ]; then
-    sed -e "s|bootargs = \"[^\"]*\";|bootargs = \"$LINUX_BOOTARGS\";|" \
-        "$ROOT/boot/rv32-emu.dts" > "$WORK/rv32-emu.dts"
-    echo "bootargs: $LINUX_BOOTARGS"
-    dtc -I dts -O dtb -o "$DTB" "$WORK/rv32-emu.dts" 2>/dev/null
-else
-    dtc -I dts -O dtb -o "$DTB" "$ROOT/boot/rv32-emu.dts" 2>/dev/null
+# **The last `console=` is /dev/console's**, and the others get the kernel's
+# lines alone. tty0 goes in front, so that init is still read and answered on
+# the serial line, which is where whoever runs this script is; a distribution
+# puts a login on the screen's terminal besides.
+#
+DISPLAY_ARGS=
+BOOTARGS=${LINUX_BOOTARGS:-earlycon=sbi console=ttyS0}
+if [ "${LINUX_DISPLAY:-0}" != "0" ]; then
+    DISPLAY_ARGS="--fb 1024x768x32@60 --virtio-input"
+    BOOTARGS="console=tty0 $BOOTARGS"
 fi
+sed -e "s|bootargs = \"[^\"]*\";|bootargs = \"$BOOTARGS\";|" \
+    "$ROOT/boot/rv32-emu.dts" > "$WORK/rv32-emu.dts"
+if [ -n "$DISPLAY_ARGS" ]; then
+    cat "$ROOT/boot/rv32-emu-display.dtsi" >> "$WORK/rv32-emu.dts"
+fi
+echo "bootargs: $BOOTARGS"
+dtc -I dts -O dtb -o "$DTB" "$WORK/rv32-emu.dts" 2>"$WORK/dtc.log" ||
+    { echo "error: the device tree does not compile; see $WORK/dtc.log" >&2; exit 1; }
 
 echo "payload: $FW ($(wc -c <"$FW") bytes)"
 echo
@@ -385,8 +414,11 @@ fi
 # and invisible to a kernel running in S-mode under OpenSBI. Without it
 # every virtio driver waits for ever on a queue that already completed.
 #
-# 256 MiB, matching the device tree's memory node.
+# 256 MiB, matching the device tree's memory node. The keyboard and the
+# mouse come after the console whatever the order here: virtio_attach's.
+# shellcheck disable=SC2086 # several options in each
 exec "$EMU" --ram 0x10000000 --load 0x80000000 --dtb "$DTB" \
      --supervisor $JITARG \
      --disk "$DISK" --net loop --virtio-console \
+     $DISPLAY_ARGS ${LINUX_EMU_ARGS:-} \
      --max-insn "$MAXINSN" "$FW"

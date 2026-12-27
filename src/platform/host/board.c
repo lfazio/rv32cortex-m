@@ -518,11 +518,13 @@ static void console_pump(void)
  * look like a property of the machine.
  */
 void host_display_poll(void);
+static void refresh_picture(void);
 
 void board_poll(void)
 {
     console_pump();
     host_display_poll(); /* the window's events, between frames too */
+    refresh_picture();
 }
 
 /* ------------------------------------------------------------------ */
@@ -819,11 +821,22 @@ static void host_present(void *ctx, const emu_fb_frame_t *frame)
     }
     g_frames++;
     host_display_present(ctx, frame);
+    if (!host_machine_running()) {
+        host_keys_frame(g_frames); /* a machine counts its own */
+    }
 }
 
 emu_fb_t *board_fb(void)
 {
     return g_fb_ready ? &g_fb : NULL;
+}
+
+/* The clock is read only for a framebuffer that shows itself. */
+static void refresh_picture(void)
+{
+    if (g_fb.refresh != 0u) {
+        (void)emu_fb_poll(&g_fb, board_cycles());
+    }
 }
 
 /*
@@ -1271,6 +1284,7 @@ static emu_args_t g_opt;
 bool board_machine_io(emu_machine_io_t *io)
 {
     g_fb.bytes = EMU_MACHINE_PICTURE; /* what there is, for a display of its own */
+    g_fb.refresh = 0u; /* which the machine shows */
     return host_machine_io(&g_opt, io);
 }
 
@@ -1284,6 +1298,9 @@ void host_fb_dump(void)
         return;
     }
     done = true;
+    if (g_fb.refresh != 0u) {
+        emu_fb_show(&g_fb); /* as it is now, and not as at the last one */
+    }
     if (g_frames == 0u || f->pixels == NULL) {
         fprintf(stderr, "emu: --fb-dump: the guest presented no frame\n");
         return;
@@ -1359,6 +1376,9 @@ bool board_init(const emu_args_t *args, emu_session_cfg_t *cfg,
         emu_args_usage();
         return false;
     }
+    if (!host_keys_start(g_opt.keys)) {
+        return false;
+    }
 
     size_t len = 0;
     uint8_t *const image = host_read_file(g_opt.path, &len);
@@ -1414,9 +1434,11 @@ bool board_init(const emu_args_t *args, emu_session_cfg_t *cfg,
          * fail.
          */
         g_fb_ready = emu_fb_init(&g_fb, g_opt.fb_width, g_opt.fb_height,
-                                 EMU_FB_FMT_IDX8, 0u, g_fb_pixels,
-                                 EMU_GUEST_FB_PIXELS, fb_bytes,
+                                 (emu_fb_format_t)g_opt.fb_format, 0u,
+                                 g_fb_pixels, EMU_GUEST_FB_PIXELS, fb_bytes,
                                  host_present, NULL);
+        g_fb.refresh = g_opt.fb_refresh;
+        g_fb.shown_at = board_cycles();
         g_keep_frame = g_opt.fb_dump != NULL;
         if (g_fb_ready && g_opt.fb_dump != NULL) {
             (void)atexit(host_fb_dump);

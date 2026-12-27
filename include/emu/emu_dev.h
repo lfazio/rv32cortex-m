@@ -227,6 +227,17 @@ void emu_uart_poll(emu_uart_t *u);
 #define EMU_FB_MODE_SET 0x40u /* W: a VBE number; R: the current */
 #define EMU_FB_MODE_OK 0x44u /* R: 1 if the last SET was taken  */
 
+/*
+ * R/W: frames a second presented without being asked, 0 for none, which is
+ * what a guest finds unless the platform says otherwise. A driver written
+ * for a plain linear framebuffer has never heard of FLUSH -- Linux's
+ * `simple-framebuffer` is one -- and a screen that is only drawn when told to
+ * stays black under it. FLUSH works beside it, and FRAMES counts both, so
+ * waiting for FRAMES to move is waiting for the picture to be shown.
+ */
+#define EMU_FB_REFRESH 0x48u
+#define EMU_FB_REFRESH_MAX 240u /* more is taken as this many */
+
 #define EMU_FB_PALETTE 0x400u /* R/W: 256 entries, 0x00RRGGBB       */
 
 /*
@@ -316,6 +327,9 @@ typedef struct emu_fb {
     uint32_t mode_index;
     uint32_t mode_number;
     uint32_t mode_ok;
+
+    uint32_t refresh; /* EMU_FB_REFRESH */
+    uint32_t shown_at; /* emu_fb_poll's clock at the last one of those */
 } emu_fb_t;
 
 /* One row of the mode table, in the order a guest enumerates them. */
@@ -343,6 +357,16 @@ bool emu_fb_init(emu_fb_t *fb, uint32_t width, uint32_t height,
                  uint32_t base, uint32_t bytes,
                  void (*present)(void *ctx, const emu_fb_frame_t *frame),
                  void *ctx);
+
+/*
+ * Between slices, for EMU_FB_REFRESH: `now` in microseconds, which may wrap.
+ * True if a frame was due and has been presented. A platform that never
+ * calls it has a device that presents when told to, and no other way.
+ */
+bool emu_fb_poll(emu_fb_t *fb, uint32_t now);
+
+/* Present what the pixels hold now, as FLUSH does. */
+void emu_fb_show(emu_fb_t *fb);
 
 /* Bytes per pixel for a format; 0 if the format is not one. */
 uint32_t emu_fb_bpp(emu_fb_format_t format);

@@ -1697,6 +1697,50 @@ if(TARGET guest-fbtest AND EMU_GUEST_ARCH_RV32)
         PASS_REGULAR_EXPRESSION
             "--fb-dump: ${FBTEST_FRAMES} frames presented; the last, 800x600")
 
+    # A driver that never asks: the device shows the pixels by itself, --keys
+    # counts by the frames it has shown, and the picture written is as it was
+    # at the end.
+    add_test(NAME guest-fbscan
+             COMMAND emu-host --fb 640x480x32@50 --keys 20:a,40:click
+                     --fb-dump "${CMAKE_CURRENT_BINARY_DIR}/fbscan.ppm"
+                     "${CMAKE_BINARY_DIR}/guest/fbscan.bin")
+    set_tests_properties(guest-fbscan PROPERTIES
+        LABELS fast
+        FIXTURES_SETUP fbscan-picture
+        PASS_REGULAR_EXPRESSION "FBSCAN-PASS"
+        FAIL_REGULAR_EXPRESSION "FAIL")
+    add_test(NAME guest-fbscan-picture
+             COMMAND "${Python3_EXECUTABLE}"
+                     "${CMAKE_SOURCE_DIR}/tests/guest/ppm-has.py"
+                     "${CMAKE_CURRENT_BINARY_DIR}/fbscan.ppm" 640x480
+                     0,0=123456 1,0=404040 639,239=404040 0,240=ff0000
+                     199,479=ff0000 200,240=00ff00 399,479=00ff00
+                     400,240=0000ff 639,479=0000ff)
+    set_tests_properties(guest-fbscan-picture PROPERTIES
+        LABELS fast
+        FIXTURES_REQUIRED fbscan-picture
+        PASS_REGULAR_EXPRESSION "9 pixels are as they should be")
+
+    # What --fb refuses, and says why: bits it has not, a size it has only in
+    # eight of them, none a second, more than it can, and half of one.
+    foreach(bad 640x480x16 320x200x32 640x480@0 640x480@241 640x480x32@ 640)
+        string(MAKE_C_IDENTIFIER "${bad}" name)
+        add_test(NAME fb-refused-${name}
+                 COMMAND emu-host --fb ${bad}
+                         "${CMAKE_BINARY_DIR}/guest/fbscan.bin")
+        set_tests_properties(fb-refused-${name} PROPERTIES
+            LABELS fast
+            PASS_REGULAR_EXPRESSION "emu: --fb is WxH"
+            FAIL_REGULAR_EXPRESSION "FBSCAN")
+    endforeach()
+    add_test(NAME keys-refused
+             COMMAND emu-host --keys 20:nokey
+                     "${CMAKE_BINARY_DIR}/guest/fbscan.bin")
+    set_tests_properties(keys-refused PROPERTIES
+        LABELS fast
+        PASS_REGULAR_EXPRESSION "emu: --keys is FRAME:WHAT"
+        FAIL_REGULAR_EXPRESSION "FBSCAN")
+
     if(EMU_JIT)
         add_test(NAME guest-fbtest-jit
                  COMMAND emu-host --jit

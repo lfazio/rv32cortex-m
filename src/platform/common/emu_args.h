@@ -43,7 +43,9 @@ typedef struct emu_args {
     uint32_t ram_base;
 
     /*
-     * The framebuffer geometry the device comes up in, as --fb WxH.
+     * The framebuffer mode the device comes up in, as --fb WxH[xBPP][@HZ]:
+     * 8 bits a pixel, which are a palette's, unless it says 32, and shown
+     * when the guest asks for it, unless it says how often.
      *
      * Only the *starting* mode. The buffer is always allocated for the
      * largest mode in the table, so a guest that sets a different one
@@ -58,6 +60,8 @@ typedef struct emu_args {
      */
     uint32_t fb_width;
     uint32_t fb_height;
+    uint32_t fb_format; /* emu_fb_format_t */
+    uint32_t fb_refresh; /* EMU_FB_REFRESH */
 
     /*
      * --fb-dump FILE: the last frame the guest presented, written as a

@@ -438,8 +438,14 @@ builds, and that pairing is the one that reaches a shell.
 Both targets go through [`scripts/run-linux.sh`](scripts/run-linux.sh),
 which builds init, the kernel and OpenSBI before it runs anything;
 `LINUX_SRC`, `LINUX_BOOTARGS`, `LINUX_DISK`, `LINUX_MAXINSN`,
-`LINUX_JIT` and `LINUX_ZBB` override the pieces. Ctrl-C ends the emulator; it does not
-reach the guest.
+`LINUX_JIT` and `LINUX_ZBB` override the pieces, and `LINUX_EMU_ARGS` is
+more options for the runner. Ctrl-C ends the emulator; it does not reach
+the guest.
+
+In a build with `-DEMU_SDL=ON` the machine has a screen, a keyboard and a
+mouse, and the kernel's console is in a window as well as in the terminal
+([docs/linux.md](docs/linux.md#the-display)). `LINUX_DISPLAY=1` or `0`
+says so to the script by hand.
 
 Expect under a minute: **44 s to the login prompt**, translated, on
 an x86-64 host. It was 109 s, then 64 as other work landed; the data

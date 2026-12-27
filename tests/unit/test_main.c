@@ -59,6 +59,7 @@ int main(int argc, char **argv)
     RUN(test_ecall);
 #endif
     RUN(test_fb);
+    RUN(test_fb_refresh);
 #if EMU_GUEST_ARCH_RV32
     RUN(test_aplic);
 #endif

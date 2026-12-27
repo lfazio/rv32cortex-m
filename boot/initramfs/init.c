@@ -13,7 +13,8 @@
  * The RISC-V Linux syscall convention: a7 is the number, a0-a5 the
  * arguments, `ecall` the trap, a0 the result. rv32 uses the generic
  * numbering, so write is 64, exit_group 94 and reboot 142 -- and clone
- * 220, execve 221, waitid 95 and faccessat 48 for the benchmarks.
+ * 220, execve 221, waitid 95 and faccessat 48 for the benchmarks, ioctl
+ * 29, read 63 and ppoll_time64 414 for the display.
  */
 
 static long sys(long n, long a, long b, long c)
@@ -305,6 +306,90 @@ static void test_extensions(void)
 }
 
 /*
+ * The display, if the device tree has one (LINUX_DISPLAY=1): a boot whose
+ * console is the window's as well as the serial line's.
+ *
+ * What is asked, in this order, because each needs the one before. A line
+ * typed at the window comes back through the virtio keyboard, the kernel's
+ * terminal and its line discipline; whoever is not there to type it is waited
+ * for, not for ever. Then /dev/fb0 says it is what the tree says, and takes
+ * pixels from a process: a block of colours in the lower right corner, after
+ * the terminal has been told to draw no more, which is what keeps the kernel's
+ * own lines above it for --fb-dump to show.
+ *
+ * Without a display there is no /dev/fb0 and none of this happens.
+ */
+#define DISPLAY_WAIT_S 15
+
+static void put_to(long fd, const char *s)
+{
+    long n = 0;
+
+    while (s[n] != '\0') {
+        n++;
+    }
+    (void)sys(64, fd, (long)s, n);
+}
+
+static void test_display(void)
+{
+    static unsigned int var[40]; /* struct fb_var_screeninfo */
+    static unsigned int fix[17]; /* struct fb_fix_screeninfo */
+    static char line[64];
+    const long fb = sys5(56, -100, (long)"/dev/fb0", 2 /* O_RDWR */, 0, 0);
+    long tty, n;
+    unsigned int *px;
+
+    if (fb < 0) {
+        return;
+    }
+    put("RV32-LINUX-FB: /dev/fb0\n");
+    expect("vscreeninfo", (unsigned long)sys(29, fb, 0x4600, (long)var), 0ul);
+    expect("xres", var[0], 1024ul);
+    expect("yres", var[1], 768ul);
+    expect("bits", var[6], 32ul);
+    expect("red-at", var[8], 16ul);
+    expect("blue-at", var[14], 0ul);
+    expect("fscreeninfo", (unsigned long)sys(29, fb, 0x4602, (long)fix), 0ul);
+    expect("line_length", fix[11], 4096ul);
+
+    tty = sys5(56, -100, (long)"/dev/tty1", 2, 0, 0);
+    expect("tty1", (tty >= 0) ? 1ul : 0ul, 1ul);
+    if (tty >= 0) {
+        /* ppoll(&{tty, POLLIN}, 1, &{seconds, nanoseconds}, NULL, 0) */
+        struct {
+            int fd;
+            short events, revents;
+        } p = {(int)tty, 1, 0};
+        long long until[2] = {DISPLAY_WAIT_S, 0};
+
+        put_to(tty, "\nType a line here, or wait: ");
+        if (sys5(414, (long)&p, 1, (long)until, 0, 0) > 0) {
+            n = sys(63, tty, (long)line, (long)sizeof(line) - 1);
+            line[(n > 0) ? n : 0] = '\0';
+            put("RV32-LINUX-FB: typed ");
+            put(line);
+        } else {
+            put("RV32-LINUX-FB: nothing typed\n");
+        }
+        /* ioctl(tty, KDSETMODE, KD_GRAPHICS) */
+        expect("kd-graphics", (unsigned long)sys(29, tty, 0x4B3A, 1), 0ul);
+    }
+
+    /* mmap2(NULL, the frame, PROT_READ|PROT_WRITE, MAP_SHARED, fb, 0) */
+    px = (unsigned int *)sys6(222, 0, 1024l * 768 * 4, 3, 1, fb, 0);
+    expect("fb-mmap", (unsigned long)px & 0xFFFul, 0ul);
+    if (((unsigned long)px & 0xFFFul) == 0ul) {
+        for (unsigned y = 0; y < 96u; y++) {
+            for (unsigned x = 0; x < 192u; x++) {
+                px[(768u - 96u + y) * 1024u + (1024u - 192u + x)] =
+                    0xFFu << (8u * (2u - x / 64u)); /* red, green, blue */
+            }
+        }
+    }
+}
+
+/*
  * A benchmark, if the initramfs carries it (scripts/run-linux.sh with
  * LINUX_BENCH): an ordinary process -- forked, exec'd and waited for --
  * so it runs in U-mode, under Sv32, with the kernel's tick and its
@@ -379,6 +464,7 @@ void _start(void)
     put("\n");
     put("RV32-LINUX-INIT: userspace is running\n");
     test_extensions();
+    test_display();
     run_bench("/bench/coremark");
     put("RV32-LINUX-INIT: done\n");
 

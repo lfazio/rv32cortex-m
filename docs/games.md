@@ -67,7 +67,12 @@ the geometry registers would report a size MODE_GET matches
 nothing for, and a guest enumerating modes could not find the
 one it is already in. It only moves the *starting* mode: the
 buffer is sized for the largest either way, so a guest that sets
-its own through the mode registers is unaffected.
+its own through the mode registers is unaffected. `--fb WxHx32` starts
+it in `x8r8g8b8` instead of the palette's eight bits, and `@HZ` after
+either has the device show itself that many times a second, for a guest
+that never writes `EMU_FB_FLUSH`: Linux's `simple-framebuffer`
+([linux.md](linux.md#the-display)). It is the register `EMU_FB_REFRESH`,
+0 out of reset, which a guest may write as well; `guest-fbscan` does.
 
 **An SDL host backend** to present it. `src/platform/host/
 sdl_display.c`, behind `-DEMU_SDL=ON`, against **sdl3** rather
@@ -96,7 +101,9 @@ descriptor claiming both is not what any driver expects. There
 are now two *pairs* -- these simple polled rings, which DOOM and
 Quake use, and the virtio pair an operating system's driver
 binds to. Both are fed from the same converted evdev codes, so
-they cannot disagree about what a key is.
+they cannot disagree about what a key is. `--keys FRAME:WHAT,...`
+presses them with nobody there, for any guest that shows a picture and
+not only for the Ataris and the Amigas ([frontend/atarist.md](frontend/atarist.md)).
 
 ## DOOM on RV32
 

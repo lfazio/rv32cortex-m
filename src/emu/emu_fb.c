@@ -166,6 +166,8 @@ bool emu_fb_init(emu_fb_t *fb, uint32_t width, uint32_t height,
     fb->frames = 0u;
     fb->mode_index = 0u;
     fb->mode_ok = 1u;
+    fb->refresh = 0u;
+    fb->shown_at = 0u;
 
     /*
      * The VBE number for the geometry the platform asked for, if it is
@@ -193,6 +195,53 @@ bool emu_fb_init(emu_fb_t *fb, uint32_t width, uint32_t height,
     for (uint32_t i = 0; i < EMU_FB_PALETTE_ENTRIES; i++) {
         fb->palette[i] = (i << 16) | (i << 8) | i;
     }
+    return true;
+}
+
+/*
+ * The count moves whether or not anything is displayed. It is the guest's
+ * own measure of frames drawn -- a frame rate is read from here -- and
+ * making it depend on the platform having a window would mean a headless
+ * run reporting that it rendered nothing.
+ */
+void emu_fb_show(emu_fb_t *fb)
+{
+    fb->frames++;
+
+    if (fb->present != NULL) {
+        const emu_fb_frame_t frame = {
+            .pixels = fb->pixels,
+            .width = fb->width,
+            .height = fb->height,
+            .stride = fb->stride,
+            .format = fb->format,
+            .palette = fb->palette,
+        };
+
+        fb->present(fb->ctx, &frame);
+    }
+}
+
+/*
+ * From one frame's time to the next's, and not from when this was called:
+ * slices end where they end, and a millisecond late each time would be 57
+ * frames in the second and not 60. A run that was held up for longer than a
+ * frame has missed it, and does not owe it.
+ */
+bool emu_fb_poll(emu_fb_t *fb, uint32_t now)
+{
+    const uint32_t late = now - fb->shown_at;
+    uint32_t period;
+
+    if (fb->refresh == 0u) {
+        return false;
+    }
+    period = 1000000u / fb->refresh;
+    if (late < period) {
+        return false;
+    }
+    fb->shown_at = (late < 2u * period) ? fb->shown_at + period : now;
+    emu_fb_show(fb);
     return true;
 }
 
@@ -274,6 +323,9 @@ static emu_fault_t fb_read(void *ctx, uint32_t off, uint32_t size,
     case EMU_FB_MODE_OK:
         *out = fb->mode_ok;
         break;
+    case EMU_FB_REFRESH:
+        *out = fb->refresh;
+        break;
     default:
         /*
          * Reads of unassigned registers are zero rather than a fault.
@@ -303,27 +355,12 @@ static emu_fault_t fb_write(void *ctx, uint32_t off, uint32_t size,
     }
 
     if (off == EMU_FB_FLUSH) {
-        /*
-         * The count moves whether or not anything is displayed. It is
-         * the guest's own measure of frames drawn -- a frame rate is
-         * read from here -- and making it depend on the platform having
-         * a window would mean a headless run reporting that it rendered
-         * nothing.
-         */
-        fb->frames++;
+        emu_fb_show(fb);
+        return EMU_FAULT_NONE;
+    }
 
-        if (fb->present != NULL) {
-            const emu_fb_frame_t frame = {
-                .pixels = fb->pixels,
-                .width = fb->width,
-                .height = fb->height,
-                .stride = fb->stride,
-                .format = fb->format,
-                .palette = fb->palette,
-            };
-
-            fb->present(fb->ctx, &frame);
-        }
+    if (off == EMU_FB_REFRESH) {
+        fb->refresh = (val < EMU_FB_REFRESH_MAX) ? val : EMU_FB_REFRESH_MAX;
         return EMU_FAULT_NONE;
     }
 

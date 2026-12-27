@@ -168,8 +168,11 @@ set_target_properties(emu-host PROPERTIES
 set(EMU_LINUX_ROOTFS "" CACHE PATH
     "Root filesystem image for the linux-shell target (ext4)")
 
+# A runner with a window gets a machine with a screen
+# (boot/rv32-emu-display.dtsi).
 add_custom_target(linux
     COMMAND ${CMAKE_COMMAND} -E env
+            LINUX_DISPLAY=$<BOOL:${EMU_SDL}>
             "${CMAKE_SOURCE_DIR}/scripts/run-linux.sh"
             $<TARGET_FILE:emu-host>
     DEPENDS emu-host
@@ -179,6 +182,7 @@ add_custom_target(linux
 add_custom_target(linux-shell
     COMMAND ${CMAKE_COMMAND} -E env
             LINUX_INITRAMFS=0
+            LINUX_DISPLAY=$<BOOL:${EMU_SDL}>
             "LINUX_BOOTARGS=earlycon=sbi console=ttyS0 root=/dev/vda rw rootwait"
             "LINUX_DISK=${EMU_LINUX_ROOTFS}"
             "${CMAKE_SOURCE_DIR}/scripts/run-linux.sh"

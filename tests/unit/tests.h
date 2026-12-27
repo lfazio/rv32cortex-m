@@ -45,6 +45,7 @@ void test_ecall(void);
 void test_virtio(void);
 #endif
 void test_fb(void);
+void test_fb_refresh(void);
 void test_input(void);
 void test_ir(void);
 void test_jit(void);

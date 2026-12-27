@@ -221,6 +221,7 @@ static const char *next_typed(const char *k, typed_t *t)
 }
 
 static const char *g_keys;
+static unsigned g_buttons; /* virtio's, which has all of them each time */
 static bool g_enough;
 static uint32_t g_held;
 static uint64_t g_release;
@@ -238,13 +239,29 @@ static bool keys_ok(const char *k)
 static void press(uint32_t code, bool down)
 {
     if (code == EMU_INPUT_BTN_LEFT || code == EMU_INPUT_BTN_RIGHT) {
+        const unsigned bit = 1u << (code - EMU_INPUT_BTN_LEFT);
+
         emu_input_post(board_mouse(), code, down ? 1u : 0u);
+        g_buttons = down ? (g_buttons | bit) : (g_buttons & ~bit);
+        emu_virtio_mouse_event(0, 0, 0, g_buttons);
     } else {
         host_key(code, down);
     }
 }
 
-static void type_keys(uint64_t frame)
+bool host_keys_start(const char *keys)
+{
+    if (keys != NULL && !keys_ok(keys)) {
+        fprintf(stderr, "emu: --keys is FRAME:WHAT,... where WHAT is KEY, "
+                        "KEY+, KEY-, click, "
+                        "rclick, @XxY or quit\n");
+        return false;
+    }
+    g_keys = keys;
+    return true;
+}
+
+void host_keys_frame(uint64_t frame)
 {
     if (g_held != 0u && frame >= g_release) {
         press(g_held, false);
@@ -270,6 +287,7 @@ static void type_keys(uint64_t frame)
             /* past an edge it goes round, and is still so much travel */
             emu_input_motion(m, m->abs_x + (uint32_t)t.dx,
                              m->abs_y + (uint32_t)t.dy);
+            emu_virtio_mouse_event(t.dx, t.dy, 0, g_buttons);
             continue;
         }
         press(t.code, t.how != '-');
@@ -290,7 +308,7 @@ static bool new_disk(void *ctx, uint64_t frame, unsigned *drive,
                      emu_media_t *disk)
 {
     (void)ctx;
-    type_keys(frame);
+    host_keys_frame(frame);
     if (!g_change) {
         return false;
     }
@@ -408,13 +426,6 @@ bool host_machine_io(const emu_args_t *args, emu_machine_io_t *io)
         return false;
     }
     io->disk = g_hard.media;
-    if (args->keys != NULL && !keys_ok(args->keys)) {
-        fprintf(stderr, "emu: --keys is FRAME:WHAT,... where WHAT is KEY, "
-                        "KEY+, KEY-, click, "
-                        "rclick, @XxY or quit\n");
-        return false;
-    }
-    g_keys = args->keys;
     io->new_disk = new_disk;
     io->disk_written = disk_written;
 

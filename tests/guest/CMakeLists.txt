@@ -633,6 +633,8 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/quake.cmake)
 set(FBTEST_FRAMES "60" CACHE STRING "frames the fbtest guest draws")
 add_guest_image(fbtest   SOURCES start.S fbtest.c
     FLAGS -DFBTEST_FRAMES=${FBTEST_FRAMES}u)
+# And one that never asks for a frame, as Linux's driver never does.
+add_guest_image(fbscan   SOURCES start.S fbscan.c)
 
 #
 # The A extension, as a guest the JIT actually sees.
