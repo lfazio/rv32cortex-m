@@ -276,7 +276,8 @@ Useful flags: `--dump` (register file on exit), `--max-insn N`,
 `--trace-skip`/`--trace-count` (with `-DEMU_ENABLE_TRACE=ON`), `--gdb`
 (RSP stub on :1234, waits for a client), `--fb-dump FILE` (the last
 frame a guest presented, as a PPM at exit -- the picture from a run
-with no window), `--nmi-at N` (assert the NMI pin once N instructions
+with no window), `--pins-udp HOST:PORT` (what a G4MH guest puts on its
+part's port pins, a datagram a change: docs/network.md), `--nmi-at N` (assert the NMI pin once N instructions
 have retired: G4MH's FENMI, ARMv7-M's NMI; a frontend without the pin
 says so). On the F746, `-DEMU_NMI_BUTTON=ON` makes the user button the
 pin, and `-DEMU_WFI_CHECK=ON` times a WFI from inside the firmware on

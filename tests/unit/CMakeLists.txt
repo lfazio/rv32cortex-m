@@ -3,6 +3,7 @@
 add_executable(emu-unit
     test_main.c
     test_bus.c
+    test_emupins.c
     test_uart.c
     test_fb.c
     #
@@ -54,7 +55,8 @@ if(EMU_GUEST_ARCH_RV32)
 endif()
 if(EMU_GUEST_ARCH_G4MH)
     target_sources(emu-unit PRIVATE test_g4mh.c test_g4mh_ecm.c
-                                            test_g4mh_clock.c test_g4mh_tptm.c test_g4mh_timers.c)
+                                            test_g4mh_clock.c test_g4mh_tptm.c test_g4mh_timers.c
+                                            test_g4mh_port.c)
 endif()
 if(EMU_GUEST_ARCH_PPC)
     target_sources(emu-unit PRIVATE test_ppc.c test_ppc_soc.c)
@@ -2220,6 +2222,20 @@ endif()
 # line is tests/guest/g4mh/smp_want.py's, and g4mh-smp-want checks that
 # the copy below is still what the script computes.
 #
+if(EMU_GUEST_ARCH_G4MH)
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_FOUND)
+        # The ports, from a guest, and what of them --pins-udp reports.
+        add_test(NAME guest-g4mh-pins
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/guest/g4mh/pins-check.py"
+                         $<TARGET_FILE:emu-host>
+                         "${CMAKE_SOURCE_DIR}/tests/guest/g4mh/pins.bin"
+                         $<IF:$<BOOL:${EMU_JIT}>,both,interp>)
+        set_tests_properties(guest-g4mh-pins PROPERTIES LABELS fast TIMEOUT 60
+            PASS_REGULAR_EXPRESSION "PINS-CHECK PASS")
+    endif()
+endif()
 if(EMU_GUEST_ARCH_G4MH AND G4MH_PE_COUNT EQUAL 3)
     set(_g4 "${CMAKE_SOURCE_DIR}/tests/guest/g4mh")
     set(_smp_want "g4mh smp: lock=60000 llsc=60000 bits=7,7 sum=00af4a57,d87dee1e,b82ba4d7")

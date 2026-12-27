@@ -438,6 +438,9 @@ Each has cost more than one session, and every one recurred.
   the arithmetic's check goes through the interface registers too now
   (`m68k_fpu.c`, `talk`), which left 70 -- and 8 of those were holes still,
   under a commit that said 28 were left, from a listing cut short.
+- **A mutant is judged by the test as it was last built**: nine of 60 survivors
+  were caught already, by tests written for them and linked from an object made
+  before those (`mutate-file.py` builds first now).
 - **A guest's figure is about the commit that ran it**: ARMv7-M's
   mmiobench read 0 failures at 7223b08 and 96 from the next commit, which
   made stores' bus errors imprecise, until a sibling guest was run
@@ -1525,6 +1528,11 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
 
 ### Performance costs and where they land
 
+- **What is done once a slice is measured too**: G4MH's devices told the time
+  every 4,096 instructions, ten 64-bit divisions among it, were 1,100 cycles
+  and 2.3% of CoreMark, committed in three parts and found by the last one's
+  A/B. Told only while a timer runs that would speak by itself, 0.9% better
+  than before there were any (`something_counts`, `test_what_counts`).
 - **Anything on the fetch path is paid by every guest**: give the
   features one branch (`fetch_guard`, 9.3% to 2.7%), and measure a
   feature's cost by compiling it out (Sdtrig 14.8 host cycles an

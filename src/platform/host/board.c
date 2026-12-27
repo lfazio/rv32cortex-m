@@ -18,6 +18,7 @@
 
 /* This platform: its own header, and the contract it implements. */
 #include "host_perf.h"
+#include "host_pins.h"
 #include "emu/emu_jit.h"
 #include "board.h"
 
@@ -1462,6 +1463,12 @@ bool board_init(const emu_args_t *args, emu_session_cfg_t *cfg,
     cfg->dtb_size = g_dtb_size;
 
     board_gdb_configure(g_opt.gdb_port);
+    if (g_opt.pins_udp != NULL && !host_pins_open(g_opt.pins_udp)) {
+        emu_console_printf("emu: --pins-udp %s: nowhere to send\n",
+                           g_opt.pins_udp);
+        free(image);
+        return false;
+    }
     cfg->ram_host = NULL;
     env->advance_time = advance_guest_time;
     env->enough = host_machine_enough;

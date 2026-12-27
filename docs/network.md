@@ -66,8 +66,7 @@ not touch, and was not run: `pppd` wants the real root.
 
 ```sh
 cmake -B build/f746 -DEMU_PLATFORM=stm32f746 \
-      -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
-      -DCMAKE_BUILD_TYPE=Release
+      -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake
 cmake --build build/f746 --target flash
 
 ./scripts/ppp-up.sh              # *after* the board prints "net ... on this port"
@@ -85,6 +84,7 @@ connects is held in a 4 KiB ring and delivered on connect.
 | board | `192.168.7.2` | `EMU_NET_ADDR` |
 | host | `192.168.7.1` | `EMU_NET_PEER` |
 | mask | `255.255.255.0` | `EMU_NET_MASK` |
+| the pins' port | `5850` | `EMU_PINS_PORT` |
 
 ### The same stack on the host runner
 
@@ -155,6 +155,9 @@ file, so each half had been arriving as an image of its own.
 | 23 | telnet | the console: banner, guest output, traces, results |
 | 1234 | gdb RSP | `target remote 192.168.7.2:1234` — debugs the **guest** |
 | 69/udp | TFTP | upload a guest image and run it without reflashing |
+
+and one thing is sent without being asked for, to the peer's port 5850/udp:
+[what the guest's part has on its pins](#the-pins--udp-5850).
 
 ### Traces and console — telnet
 
@@ -247,6 +250,47 @@ What makes it fragile, and what each costs:
   the arena -- one of nothing at a large offset had set the image's
   length past it, and on the F746 the arena ends where flash does -- and
   a gdb load into a full arena is erased and retried, as TFTP's is.
+
+### The pins — UDP 5850
+
+A frontend whose part has ports (G4MH's U2B6:
+[frontend/g4mh.md](frontend/g4mh.md#the-ports)) reports every output's state
+to the host end of the link, `EMU_NET_PEER`, port `EMU_PINS_PORT` (5850). The
+host runner does without a link: `--pins-udp HOST:PORT`, a socket of the
+process's own, an IPv6 address in brackets.
+
+```sh
+scripts/pins-watch.py                   # what changed, pin by pin
+nc -kul 5850                            # or the datagrams as they are
+./build/host-all/emu-host --frontend g4mh --load 0x80000000 \
+    --pins-udp 127.0.0.1:5850 tests/guest/g4mh/pins.bin
+```
+
+One datagram is the whole state, in ASCII, so that a lost one costs nothing
+that the next does not have:
+
+```
+pins 30 1449
+P02 -----1.0....0... 62
+P27 ---------------0 1
+P32 ---------...1.1. 12
+```
+
+Its number and the milliseconds since the firmware or the runner started; then a line for each
+bank that has ever had an output: sixteen characters from pin 15 to pin 0 --
+`0` and `1` driven, `z` an output that has let go (open drain, or turned off
+by an error), `.` not an output, `-` no such pin -- and how many times one of
+them has changed since the guest was started.
+
+A change is sent between two of the run's slices, and no sooner than 20 ms
+after the one before: a program that toggles a pin at a megahertz is not a
+megahertz of datagrams, and its count says what was not shown. With nothing
+changing, one a second, so that who starts listening late sees the state. The
+last is sent when the guest stops.
+
+`tests/guest/g4mh/pins-check.py --listen 5850` is the check of it over the
+link, on the runner and on a board (`scripts/check-host-net.sh`'s header has
+the command), and ctest `guest-g4mh-pins` that of `--pins-udp`.
 
 ## Costs, measured
 

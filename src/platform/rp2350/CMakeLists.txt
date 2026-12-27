@@ -28,6 +28,7 @@ target_sources(${_t} PRIVATE
     # The runner as FreeRTOS tasks, one per emulated core -- emu_os.h.
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_os.c"
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_debug.c"
+    "${CMAKE_SOURCE_DIR}/src/platform/common/emu_pinout.c"
     "${CMAKE_SOURCE_DIR}/src/platform/mcu/board.c"
     "${CMAKE_SOURCE_DIR}/src/platform/mcu/cache.c"
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_console.c"

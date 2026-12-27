@@ -1562,6 +1562,7 @@ it has a clock, and none is a host passthrough.
 
 | section | device | units on the U2B6 | where |
 |---|---|---|---|
+| 2 | the ports | 17 groups with pins, 15 inside the part | `0xFFD9_0000`, and `0xFFDA_0000` for JP0 |
 | 15 | the clock controller | 1 | `0xFF98_0000`, and `0xFF98_8000` for the always-on area |
 | 33 | WDTB, the window watchdog | 3, one per PE | `0xFFBF_1000`, `0xFF89_9000`, `0xFFBF_1200`; channel 22 on its PE's INTC1 |
 | 34 | OSTM, the OS timer | 3 | `0xFFBF_0000`, `0xFF89_A100`, `0xFFBF_0200`; INTC2 channels 360, 361, 841 |
@@ -1569,6 +1570,61 @@ it has a clock, and none is a host passthrough.
 | 56 | ECM, the Error Control Module | 1, of two halves | `0xFFCC_D000`, `E000`, `F000`; channels 8 and 9 on each PE's INTC1, or FEINT |
 | 57 | KCRC, the data CRC unit | 4 | `0xFFD4_0000` + 0x200 n for even n, `0xFFD8_E000` + 0x200 n for odd |
 | 63.12 | the option bytes | 96 words | `0xFF32_0B00` |
+
+### The ports
+
+`g4mh_port.c`, section 2, with the pins and registers that the manual's
+attachment gives the U2B6 in its 292 pin package. Every register is there --
+the level, the direction, the function and its number, the pulls, open drain,
+the inversion, and `PCRn_m`, which is the same bits a pin at a time -- behind
+`PKCPROT` and `PWE`, and `PPRn` reads what is on the pin by the figures' own
+gates: the port's register of an output unless `PBDC` has its input on, and
+nothing of a pin given to a function that is not here.
+
+**A pin goes out through `emu_pins.h`**, which knows no RH850: 16 pins a bank,
+what is driven, and what a board says is on them. A frontend with pins has the
+hook `emu_cpu_ops_t::pins`; two things are at the other end of it.
+
+*A Nucleo's own pins*, through the STM32 HAL (`src/platform/stm32/pins.c`), at
+the guest's store. They are those of Renesas's starter kit, so a program for
+its lamp and its button has both:
+
+| the U2B6's | F746 | F446 | N6 |
+|---|---|---|---|
+| P02_3, red | PB14, LD3 | | PG10, LD2 |
+| P02_8, green | PB0, LD1 | PA5, LD2 | PG0, LD3 |
+| P02_10, blue | PB7, LD2 | | PG8, LD1 |
+| P14_0, the button | PC13 | PC13, low when pressed | PC13 |
+
+The lamps are the link's activity lights until a guest makes one of those pins
+an output. The button stays the NMI pin's in a `-DEMU_NMI_BUTTON=ON` build, and
+the RP2350 board has nothing wired to be any of them. A guest that sets the
+host's pins itself, through the passthrough window, does so as before: the two
+are different programs' business, and nothing arbitrates between them.
+
+*A datagram a change* over UDP, from any board with its link up and from
+`emu-host --pins-udp HOST:PORT`: [network.md](../network.md#the-pins--udp-5850),
+and `scripts/pins-watch.py` to read them.
+
+**An error can turn an output off** without the program: `PSFC` names the
+pins, `PSFTS`, `PSFTSE` and `PSFTSAE` which of the ECM's three triggers each
+goes by. And `ERROROUT_C`, the checker's error output, is the one alternative
+function with a source here, on P11_2, P12_8, P22_5 and P32_3.
+
+Not modelled: every other alternative function; the noise filters and edge
+detection of 2.7, and the external interrupts and `ERRORIN` inputs behind
+them. The LVDS buffers' controls, the drive strength, the input type and the
+pulls' voltage are kept and read back, and change nothing. A group that this
+package does not have reads its reset values and ignores writes.
+
+What it was held to: every register of every group against the attachment's
+list, by script; 602 mutants of the file, of which those left change nothing; the pins against a second model written a pin at a time from
+the same figures, 60,000 random steps with every register compared
+(`test_g4mh_port`); a guest that asks its own pins (`tests/guest/g4mh/pins.c`,
+ctest `guest-g4mh-pins`, both backends and the reports they make); and the
+three Nucleos, where the F746's `MODER`, `ODR` and the N6's, read by the probe,
+were the guest's, and the F746's PC13 driven by the probe was the guest's
+button going down and up. The first two are one reading of the manual twice.
 
 ### The clocks
 
@@ -1585,6 +1641,18 @@ frequency:
 | CLKC_HSB | 20 MHz | 80 | OSTM, LTSC |
 | CLK_WDTB | 312.5 kHz | what `CKS_WDTC` selects: 10 MHz, 312.5 or 250 kHz | WDTB |
 | CLK_ECMCNT | 10 MHz | the same | the ECM's delay timer |
+
+**They are brought to the time only while one of them counts.** The platform
+says the time once a slice, 4,096 instructions, and telling it to ten devices
+by four clocks was 1,100 cycles of an M7: 2.3% of CoreMark translated, a guest
+that has no timer running. Now the time is kept, and the devices are brought
+to it when one is next read or written -- unless something runs that would
+speak by itself: an OSTM, an interval or up timer of the TPTM, a watchdog, the
+ECM's delay timer. The LTSC, the TPTM's free-running timer and an oscillator
+that is starting are right whenever they are asked, and are asked by nobody
+else (`something_counts`, `test_what_counts`). CoreMark on the F746 under the
+JIT is 11.73 host cycles an instruction, against 11.84 before the ECM, the
+clocks and the ports, and 12.01 with them told each time.
 
 **The part starts from its internal oscillator**, and everything counts a
 quarter as fast as a driver is written for until a program does figure 15.11:
@@ -1766,8 +1834,9 @@ differ.
 **The error output** is low out of reset, and software clears it. After that
 it is low while a flag that `ECMEMKj` lets through is set, and stays low when
 the flag has gone until `ECLR` -- which `ECMEOCCFG` can hold off until so many
-counts after the last error. The pin itself goes nowhere here: a guest reads
-it in bit 0 of `ESSTR0`, which is what the part's own loop back is for.
+counts after the last error. A guest reads the master's in bit 0 of `ESSTR0`,
+which is what the part's own loop back is for, and the checker's on whichever
+of its [port pins](#the-ports) it has been given.
 
 **The delay timer** counts CLK_ECMCNT, 10 MHz, from an interrupt of an error
 that `ECMDTMCFGj` names, or from software, and at its compare value raises
@@ -1779,8 +1848,9 @@ What reports to it: the three watchdogs, OSTM1 and OSTM2, and software by the
 pseudo error registers. The other monitors are of things that do not fail in
 an emulator -- lock step, ECC, the clocks.
 
-Not modelled: the ports' safe state and the PIC's Hi-Z control, whose triggers
-are kept and compared and reach nothing; the external error inputs; the
+The three error triggers turn off the outputs that ask for it in `PSFC`
+([the ports](#the-ports)). Not modelled: the PIC's Hi-Z control, which has the
+same triggers; the external error inputs; the
 software alarms 192 to 194, which a PE raises by registers of its own; the
 data access errors, 255 and its like, which here are a SYSERR to the core that
 made the access and no more.

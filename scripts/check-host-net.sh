@@ -23,6 +23,13 @@
 #   scripts/check-host-net.sh --board DEV build/f746slip -- \
 #       env EMU_HOST=scripts/emu-board scripts/run-riscv-tests.sh
 #
+# The host runner is started on build/guest/hello.bin, or on what
+# EMU_NET_GUEST says, a guest with the options it needs:
+#
+#   EMU_NET_GUEST='--frontend g4mh --load 0x80000000 tests/guest/g4mh/pins.bin' \
+#       scripts/check-host-net.sh build/hnet -- \
+#       tests/guest/g4mh/pins-check.py --listen 5850
+#
 # Why this exists
 # ---------------
 # docs/network.md said the host's copy of the stack was built by the
@@ -126,7 +133,7 @@ else
     fi
     # shellcheck disable=SC2086
     "$BUILD/emu-host" --ppp --dump --max-insn 100000000 $virtio \
-        "$BUILD/guest/hello.bin" \
+        ${EMU_NET_GUEST:-"$BUILD/guest/hello.bin"} \
         >"$work/emu.out" 2>"$work/emu.err" &
     emu_pid=$!
 

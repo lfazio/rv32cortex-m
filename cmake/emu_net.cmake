@@ -46,6 +46,8 @@ set_property(CACHE EMU_NET_LINK PROPERTY STRINGS ppp slip)
 set(EMU_NET_ADDR "192.168.7.2"   CACHE STRING "Board IP address")
 set(EMU_NET_PEER "192.168.7.1"   CACHE STRING "Host IP address")
 set(EMU_NET_MASK "255.255.255.0" CACHE STRING "Netmask")
+set(EMU_PINS_PORT "5850" CACHE STRING
+    "UDP port of the host that a guest part's outputs are reported to")
 
 function(emu_net_attach tgt)
     include(${CMAKE_SOURCE_DIR}/cmake/lwip.cmake)
@@ -57,7 +59,8 @@ function(emu_net_attach tgt)
         "${CMAKE_SOURCE_DIR}/src/net/net_sio.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_telnet.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_tftp.c"
-        "${CMAKE_SOURCE_DIR}/src/net/net_gdb.c")
+        "${CMAKE_SOURCE_DIR}/src/net/net_gdb.c"
+        "${CMAKE_SOURCE_DIR}/src/net/net_pins.c")
 
     # emu_gdb.c and the frontends' register maps are already in emucore,
     # which this links: naming them again compiled a second copy and tied
@@ -74,5 +77,6 @@ function(emu_net_attach tgt)
         EMU_NET=1
         EMU_NET_ADDR="${EMU_NET_ADDR}"
         EMU_NET_PEER="${EMU_NET_PEER}"
-        EMU_NET_MASK="${EMU_NET_MASK}")
+        EMU_NET_MASK="${EMU_NET_MASK}"
+        EMU_PINS_PORT=${EMU_PINS_PORT})
 endfunction()

@@ -236,6 +236,9 @@ links.
 Two are walls: the next thing placed in the F746's ITCM may not fit, and a
 build with the network off, some 1 KB lighter there, does not show it; and
 the N6 with the vector unit and the network has 2,336 bytes of ROM left. The
+F746's is a wall for a build type too: all of these are the default's,
+`RelWithDebInfo`, and at `Release`'s `-O3` what goes in ITCM is 20,400 bytes
+with RV32 and 17,008 with G4MH, which do not link (2026-12-28). The
 line between its ROM and RAM is the build's to move (`EMU_N6_ROM_KIB`).
 
 ## The rule

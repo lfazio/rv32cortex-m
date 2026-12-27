@@ -166,6 +166,7 @@ typedef struct emu_args {
     bool serial; /* cores in order on one thread, never in parallel */
 
     int gdb_port; /* 0: no stub                          */
+    const char *pins_udp; /* HOST:PORT for the pins' reports, or NULL */
     bool ppp; /* the IP stack, over a pty            */
     const char *ppp_dev; /* an existing device instead          */
 

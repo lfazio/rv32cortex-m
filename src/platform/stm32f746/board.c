@@ -623,6 +623,10 @@ void board_led_toggle(board_led_t led)
 {
     const uint32_t pin = (led == BOARD_LED_RX) ? LED_RX_PIN : LED_TX_PIN;
 
+    if (board_pins_have_leds()) {
+        return;
+    }
+
     /*
      * BSRR rather than a read-modify-write of ODR: the toggle is one
      * store and cannot race the other LED's toggle, which matters

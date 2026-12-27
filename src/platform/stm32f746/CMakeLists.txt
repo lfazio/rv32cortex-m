@@ -80,7 +80,9 @@ add_executable(emu-stm32f746
     # The runner as FreeRTOS tasks, one per emulated core -- emu_os.h.
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_os.c"
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_debug.c"
+    "${CMAKE_SOURCE_DIR}/src/platform/common/emu_pinout.c"
     "${CMAKE_SOURCE_DIR}/src/platform/stm32/board.c"
+    "${CMAKE_SOURCE_DIR}/src/platform/stm32/pins.c"
     "${CMAKE_SOURCE_DIR}/src/platform/mcu/board.c"
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_console.c"
     "${CMAKE_SOURCE_DIR}/src/platform/mcu/cache.c"

@@ -97,6 +97,10 @@ static void rates(g4mh_clock_t *c)
     c->out[G4MH_CLK_HSB].hz = clean / 10u; /* table 15.9 */
     c->out[G4MH_CLK_WDTB].hz = EMG_HZ / k_wdt_div[c->act[SEL_WDT]];
     c->out[G4MH_CLK_ECMCNT].hz = EMG_HZ;
+    for (unsigned i = 0u; i < G4MH_CLK_COUNT; i++) {
+        c->out[i].whole = c->out[i].hz / G4MH_CLK_PLATFORM_HZ;
+        c->out[i].odd = c->out[i].hz % G4MH_CLK_PLATFORM_HZ;
+    }
 }
 
 /*
@@ -130,18 +134,36 @@ static void settle(g4mh_clock_t *c)
 /* Time                                                                */
 /* ------------------------------------------------------------------ */
 
-/* Every clock goes on by `us` at the rate it has. */
+/*
+ * Every clock goes on by `us` at the rate it has. Once a slice of the run,
+ * so a rate of so many counts a microsecond -- all but the watchdog's slow
+ * ones -- is a product, and the rest a division of 32 bits: ten of 64 here
+ * were 200 cycles a slice on an M7, 0.4% of CoreMark under the JIT.
+ */
+#define SHORT 4000u /* times a million, and one more, is under 2^32 */
+
 static void count(g4mh_clock_t *c, uint64_t us)
 {
-    const uint64_t whole = us / G4MH_CLK_PLATFORM_HZ;
-    const uint32_t rest = (uint32_t)(us % G4MH_CLK_PLATFORM_HZ);
-
     for (unsigned i = 0u; i < G4MH_CLK_COUNT; i++) {
-        const uint64_t more = (uint64_t)rest * c->out[i].hz + c->out[i].part;
+        const uint32_t odd = c->out[i].odd;
 
-        c->out[i].counts +=
-            whole * c->out[i].hz + more / G4MH_CLK_PLATFORM_HZ;
-        c->out[i].part = (uint32_t)(more % G4MH_CLK_PLATFORM_HZ);
+        c->out[i].counts += us * c->out[i].whole;
+        if (odd == 0u) {
+            continue; /* and what part there is stays */
+        }
+        if (us <= SHORT) {
+            const uint32_t more = (uint32_t)us * odd + c->out[i].part;
+
+            c->out[i].counts += more / G4MH_CLK_PLATFORM_HZ;
+            c->out[i].part = more % G4MH_CLK_PLATFORM_HZ;
+        } else {
+            const uint64_t more =
+                us % G4MH_CLK_PLATFORM_HZ * odd + c->out[i].part;
+
+            c->out[i].counts +=
+                us / G4MH_CLK_PLATFORM_HZ * odd + more / G4MH_CLK_PLATFORM_HZ;
+            c->out[i].part = (uint32_t)(more % G4MH_CLK_PLATFORM_HZ);
+        }
     }
     c->now += us;
 }

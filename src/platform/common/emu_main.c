@@ -27,6 +27,7 @@
 #include "emu_board.h"
 #include "emu_console.h"
 #include "emu_debug.h"
+#include "emu_pinout.h"
 #include "emu_args.h"
 
 void host_rate_init(bool quiet, bool force);
@@ -650,6 +651,7 @@ static int emu_main_body(int argc, char **argv)
 
     board_irqs_init();
     emu_debug_start(&g_sys, g_cfg.ops);
+    emu_pinout_start(g_cfg.ops);
 
     /*
      * One run of one guest, and an uploaded image comes back to it. The

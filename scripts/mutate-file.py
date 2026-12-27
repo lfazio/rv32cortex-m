@@ -17,8 +17,9 @@ mutant the unit tests pass is linked into an emu-host as well and each
 guest is run on it: its output and exit status must be the unbroken
 build's. The sources are never touched, so mutants run side by side.
 
-BUILD is a configured, built tree **without LTO**, with only FILE's
-frontend, or each link costs seconds:
+BUILD is a configured tree **without LTO**, with only FILE's frontend, or each
+link costs seconds. It is built first: a mutant is linked with BUILD's object
+of the test, and one made before the test was changed asks the old questions.
 
     cmake -S . -B build/mut -DCMAKE_BUILD_TYPE=Debug
           -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=OFF -DEMU_JIT=OFF
@@ -171,6 +172,12 @@ def main():
         todo = [m for m in todo if entry(*m) in was]
         if len({entry(*m) for m in todo}) != len(was):
             sys.exit("mutate-file: %s is not of this file as it is" % a.again)
+    targets = (["emu-unit"] + (["emu-host"] if a.guest else []) +
+               [os.path.basename(target) for target, _ in a.tool])
+    r = run(["cmake", "--build", a.build, "-j", str(a.jobs), "--target"] +
+            targets, limit=1800)
+    if r is None or r.returncode:
+        sys.exit("mutate-file: %s does not build" % a.build)
     cc = flags_of(a.build, "emucore", a.file)
     unit = link_of(a.build, "tests/unit", "emu-unit")
     host = link_of(a.build, "src/platform/host", "emu-host")

@@ -103,6 +103,12 @@ void board_ram_init(void);
 void board_nmi_button_init(void);
 bool board_nmi_pending(void);
 
+/*
+ * The guest drives one of the board's lamps, as a pin of its own part's
+ * (stm32/pins.c): the link shows nothing on them from then on.
+ */
+bool board_pins_have_leds(void);
+
 /* ------------------------------------------------------------------ */
 /* Cache maintenance -- two of them, and they are not the same           */
 /* ------------------------------------------------------------------ */

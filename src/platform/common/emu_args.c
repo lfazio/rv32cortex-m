@@ -230,6 +230,8 @@ void emu_args_usage(void)
         "                       evicted N times; 0 never gives up",
 #endif
         "  --gdb [port]         serve a gdb stub on localhost (default 1234)",
+        "  --pins-udp HOST:PORT report what the guest's part puts on its",
+        "                       pins, a datagram a change (docs/network.md)",
 #if EMU_NET
         "  --ppp[=DEV]          the IP stack a board runs -- telnet, TFTP",
         "                       and gdb -- over a new pty, or DEV",
@@ -474,6 +476,15 @@ bool emu_args_parse(int argc, char **argv, emu_args_t *opt, int *status)
             if (strcmp(a, "--fb-dump") == 0) {
                 opt->fb_dump = argv[++i];
                 if (opt->fb_dump == NULL) {
+                    emu_args_usage();
+                    *status = 2;
+                    return false;
+                }
+                continue;
+            }
+            if (strcmp(a, "--pins-udp") == 0) {
+                opt->pins_udp = argv[++i];
+                if (opt->pins_udp == NULL) {
                     emu_args_usage();
                     *status = 2;
                     return false;

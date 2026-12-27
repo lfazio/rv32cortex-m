@@ -7595,3 +7595,25 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   models found the watchdog closing its window before the first trigger, in the
   one start mode that nothing could ask for until the option bytes were there,
   and an interrupt due after the overflow raised by a stride that passed both.
+- **What is done once a slice is measured too.** The ECM, the clock tree and the
+  ports each came with their tests, their mutants and a firmware that linked, and
+  the A/B on the board was left for the last of them. It said +1.5% on G4MH
+  CoreMark under the JIT, at both layouts. The first explanation was arithmetic
+  and fitted to the cycle: 0.18 cycles an instruction, 4,096 instructions a
+  slice, 740 cycles, and `count` had ten 64-bit divisions in it. Taking them out
+  gave back 0.05 of the 0.18. Only then were the commits measured one by one --
+  0.02 the ECM, 0.09 the clocks, 0.07 the ports -- which said that no line was at
+  fault: every device was brought to the time at every slice, for a guest that
+  has no timer. The question that mattered was which of them could say something
+  by itself, and the answer is four kinds of timer; for the rest the time is
+  kept, and applied when somebody looks. 11.73, where it had been 11.84 before
+  any of the three. A sum that fits to the cycle is still a hypothesis: the
+  bisection took four minutes.
+- **A mutant is judged by the test as it was last built.** The ports' first 56
+  survivors had real holes among them, and tests were written for those. The
+  second run had 60, some in the very lines that the tests were for, among them a
+  comparison turned round whose register the test wrote and read
+  back. `mutate-file.py` compiles its mutant and links it with the build's own
+  objects, and the build's object of the test was from before. It builds the tree
+  first now, and nine of the 60 died of it. What gave it away was a mutant that
+  could not have lived.

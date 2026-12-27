@@ -75,6 +75,13 @@ bool emu_net_wants_poll(void);
 void emu_net_console_putc(uint8_t c);
 int emu_net_console_getc(void);
 
+/*
+ * The guest part's outputs, as emu_pins_text has them, a datagram to the
+ * peer's EMU_PINS_PORT. On the stack's task.
+ */
+struct emu_pins;
+void emu_net_pins_send(const struct emu_pins *pins, uint32_t seq, uint32_t ms);
+
 /* The board's address, as dotted quad, for the banner. */
 const char *emu_net_addr_str(void);
 

@@ -190,6 +190,16 @@ static void tptm_advance_pe(g4mh_tptm_t *t, unsigned pe, uint32_t ticks)
     }
 }
 
+bool g4mh_tptm_counts(const g4mh_tptm_t *t)
+{
+    unsigned run = 0u;
+
+    for (unsigned pe = 0; pe < G4MH_PE_COUNT; pe++) {
+        run |= (unsigned)t->pe[pe].irun | t->pe[pe].urun;
+    }
+    return run != 0u;
+}
+
 /*
  * In steps of 32 bits, which is ten seconds of a 400 MHz clock: the up
  * timers' comparison is of an interval that wraps at most once.

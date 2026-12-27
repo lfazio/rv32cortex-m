@@ -224,6 +224,9 @@ void g4mh_tptm_bind(g4mh_tptm_t *t, unsigned pe, struct g4mh_intc *ic);
 /* Up to `now`, in periods of cpu_clk since the reset (g4mh_clock.h). */
 void g4mh_tptm_set_time(g4mh_tptm_t *t, uint64_t now);
 
+/* A timer runs that has something to say; the free-running one never does. */
+bool g4mh_tptm_counts(const g4mh_tptm_t *t);
+
 /* ------------------------------------------------------------------ */
 /* Devices                                                             */
 /* ------------------------------------------------------------------ */

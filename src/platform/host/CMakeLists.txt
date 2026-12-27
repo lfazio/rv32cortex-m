@@ -39,6 +39,7 @@ add_executable(emu-host
     # The gdb stub's transport. The protocol and the register map are in
     # emucore; only the sockets are platform.
     host_gdb.c
+    host_pins.c
 
     # The guest execution loop, shared with the firmware -- see
     # src/platform/common/emu_run.c. What a CLI and a board differ in is
@@ -65,6 +66,7 @@ add_executable(emu-host
     # The runner as FreeRTOS tasks, one per emulated core -- emu_os.h.
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_os.c"
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_debug.c"
+    "${CMAKE_SOURCE_DIR}/src/platform/common/emu_pinout.c"
     "${CMAKE_SOURCE_DIR}/src/platform/common/emu_console.c"
 
     # The newlib write(64)/exit(93) pair, also shared. This file had its

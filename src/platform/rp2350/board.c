@@ -609,6 +609,12 @@ void board_led_toggle(board_led_t led)
     (void)led;
 }
 
+/* And so there is no pin to be one of an RH850's. */
+void board_pins_start(struct emu_pins *pins)
+{
+    (void)pins;
+}
+
 void board_wfi(void)
 {
     __WFI();

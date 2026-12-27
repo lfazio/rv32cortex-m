@@ -551,6 +551,13 @@ bool g4mh_any_reservation(void);
 /* Register a core with the reservation tracker at init. */
 void g4mh_ll_register(g4mh_cpu_t *c);
 
+/*
+ * Whether the part's devices are brought to the time each time it is told:
+ * a timer runs that would say something by itself (g4mh_frontend.c). For the
+ * tests, as nothing that a guest reads depends on it.
+ */
+bool g4mh_counting(void);
+
 /* LDL.W takes a reservation; STC.W, CLL and every exception drop one. */
 void g4mh_ll_take(g4mh_cpu_t *c, uint32_t addr);
 void g4mh_ll_drop(g4mh_cpu_t *c);

@@ -15,12 +15,14 @@
 #include "g4mh/g4mh_boot.h"
 #include "g4mh/g4mh_clock.h"
 #include "g4mh/g4mh_cpu.h"
+#include "g4mh/g4mh_ecm.h"
 #include "g4mh/g4mh_intc.h"
 #include "g4mh/g4mh_intercpu.h"
 #include "g4mh/g4mh_ltsc.h"
 #include "g4mh/g4mh_memmap.h"
 #include "g4mh/g4mh_option.h"
 #include "g4mh/g4mh_ostm.h"
+#include "g4mh/g4mh_port.h"
 #include "g4mh/g4mh_wdtb.h"
 
 /* ------------------------------------------------------------------ */
@@ -542,7 +544,7 @@ static void test_against_model(void)
             model_settle(&m);
             stopped -= (m.pll_runs ? 1u : 0u);
 
-            us = draw(3u) == 0u ? draw(4000u) : draw(230u);
+            us = draw(3u) == 0u ? draw(8000u) : draw(230u); /* SHORT's 4,000 */
             for (uint32_t i = 0u; i < us; i++) {
                 model_step(&m);
             }
@@ -978,6 +980,129 @@ static void test_reset_of_devices(void)
     CHECK(g_unmasked);
 }
 
+/*
+ * The devices are brought to the time while something counts that would say
+ * so by itself, each such alone, and otherwise when they are looked at.
+ */
+static void test_what_counts(void)
+{
+    const uint32_t tptm = G4MH_TPTM_BASE;
+    const uint32_t eic = G4MH_INTC2_BASE + G4MH_INTC2_EEIC + 4u * G4MH_OSTM_CHANNEL(0u);
+    uint64_t us = 100u;
+
+    if (!machine()) {
+        CHECK(false);
+        return;
+    }
+    CHECK(!g4mh_counting());
+    again(FLASH_PC);
+    CHECK(!g4mh_counting());
+
+    /* Oscillators that start, the counter that is only read and the TPTM's
+     * free-running timer: right when it is asked, and nobody waited for. */
+    out(G4MH_LTSC_BASE + G4MH_LTSC_TCS, 1u);
+    out(tptm + G4MH_TPTM_SELF + G4MH_TPTM_FRUN, 1u);
+    CHECK(!g4mh_counting());
+    for (; us <= 6000u; us += 100u) {
+        at(us);
+    }
+    CHECK(!g4mh_counting());
+    CHECK_EQ(in(LTSC_CNTL), 5900u * 20u + 100u * 20u);
+    CHECK_EQ(in(tptm + G4MH_TPTM_SELF + G4MH_TPTM_FCNT), 6000u * 100u);
+    CHECK_EQ(in(0xFF980004u), 3u);
+
+    /* A reset is at the time that was last told, looked at or not. */
+    at(us = 7000u);
+    again(RAM_PC);
+    out(G4MH_LTSC_BASE + G4MH_LTSC_TCS, 1u);
+    at(us += 10u);
+    CHECK_EQ(in(LTSC_CNTL), 800u);
+
+    for (unsigned n = 0u; n < G4MH_OSTM_COUNT; n++) {
+        out(G4MH_OSTM_BASE(n) + G4MH_OSTM_CMP, 799u);
+        CHECK(!g4mh_counting());
+        if (n == 0u) {
+            out8(G4MH_OSTM_BASE(n) + G4MH_OSTM_CTL, G4MH_OSTM_CTL_IE);
+        }
+        out8(G4MH_OSTM_BASE(n) + G4MH_OSTM_TS, 1u);
+        CHECK(g4mh_counting());
+        at(us += 9u);
+        CHECK((in(eic) & G4MH_EEIC_EIRF) == 0u || n != 0u);
+        at(us += 1u);
+        CHECK((in(eic) & G4MH_EEIC_EIRF) != 0u);
+        CHECK(g4mh_counting());
+        out8(G4MH_OSTM_BASE(n) + G4MH_OSTM_TT, 1u);
+        CHECK(!g4mh_counting());
+    }
+    for (unsigned pe = 0u; pe < G4MH_PE_COUNT; pe++) {
+        const uint32_t base = tptm + G4MH_TPTM_PE(pe);
+
+        for (unsigned m = 0u; m < 2u; m++) {
+            out(base + G4MH_TPTM_IRUN, 1u << m);
+            CHECK(g4mh_counting());
+            out(base + G4MH_TPTM_ISTP, 1u << m);
+            CHECK(!g4mh_counting());
+            out(base + G4MH_TPTM_URUN, 1u << m);
+            CHECK(g4mh_counting());
+            out(base + G4MH_TPTM_USTP, 1u << m);
+            CHECK(!g4mh_counting());
+        }
+    }
+
+    /* ERROROUT_C on P32_3 as OSTM0's wave: the pin turns when the wave does,
+     * with nothing looked at. */
+    const emu_pins_t *const pins = g_sys.ops->pins();
+    const emu_pin_bank_t *const p32 = &pins->bank[emu_pins_find(pins, "P32")];
+
+    out(G4MH_PORT_BASE + G4MH_PORT_PKCPROT, 0xA5A5A501u);
+    out(G4MH_PORT_BASE + G4MH_PORT_PWE, 0xFFFFFFFFu);
+    out(G4MH_PORT_BASE + G4MH_PORT_PCR + 32u * 0x40u + 4u * 3u, 0x45u);
+    out(G4MH_ECM_BASE + G4MH_ECM_KCPROT, 0xA5A5A501u);
+    out(G4MH_ECM_BASE + G4MH_ECM_PEM, 3u); /* the halves will differ */
+    out(G4MH_ECM_BASE + G4MH_ECM_EPCFG, 1u);
+    for (unsigned j = 0u; j < G4MH_ECM_WORDS; j++) {
+        out(G4MH_ECM_BASE + G4MH_ECM_ESSTC(j), 0xFFFFFFFFu);
+    }
+    out(G4MH_ECM_BASE + G4MH_ECMC + G4MH_ECM_ECLR, 1u);
+    out8(G4MH_OSTM_BASE(0u) + G4MH_OSTM_TOE, 1u);
+    out8(G4MH_OSTM_BASE(0u) + G4MH_OSTM_TS, 1u);
+    for (unsigned i = 0u; i < 4u; i++) {
+        const uint32_t was = p32->now.level;
+
+        at(us += 9u);
+        CHECK_EQ(p32->now.level, was);
+        at(us += 1u);
+        CHECK_EQ(p32->now.level, was ^ 8u);
+    }
+    out8(G4MH_OSTM_BASE(0u) + G4MH_OSTM_TT, 1u);
+    out(G4MH_ECM_BASE + G4MH_ECM_EPCFG, 0u);
+
+    /* The delay timer, of 200 counts at 10 MHz, until it has said so. */
+    out(G4MH_ECM_BASE + G4MH_ECM_DTMCMP, 200u);
+    CHECK(!g4mh_counting());
+    out(G4MH_ECM_BASE + G4MH_ECM_DTMCTL, 1u);
+    CHECK(g4mh_counting());
+    at(us += 19u);
+    CHECK(g4mh_counting());
+    at(us += 1u);
+    CHECK(!g4mh_counting());
+    CHECK_EQ(in(G4MH_ECM_BASE + G4MH_ECMM + G4MH_ECM_ESSTR(0u)) & 1u << 11, 1u << 11);
+
+    /* A watchdog, until it has failed: here by a wrong code. */
+    for (unsigned n = 0u; n < G4MH_WDTB_COUNT; n++) {
+        CHECK(!g4mh_counting());
+        out8(G4MH_WDTB_BASE(n) + G4MH_WDTB_WDTE, G4MH_WDTB_CODE);
+        CHECK(g4mh_counting());
+        out8(G4MH_WDTB_BASE(n) + G4MH_WDTB_WDTE, 0x55u);
+    }
+    CHECK(!g4mh_counting());
+
+    /* One that counts from the reset. */
+    option(1u, 0x01000000u);
+    again(RAM_PC);
+    CHECK(g4mh_counting());
+}
+
 /* An image with a segment for its option bytes, both ways it is placed. */
 static void put(uint8_t *p, uint32_t v)
 {
@@ -1050,5 +1175,6 @@ void test_g4mh_clock(void)
     test_gear_up();
     test_machine_options();
     test_reset_of_devices();
+    test_what_counts();
     test_image_with_options();
 }

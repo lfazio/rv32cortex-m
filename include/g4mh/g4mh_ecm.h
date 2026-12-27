@@ -21,8 +21,10 @@
  *
  * Who reports here: the window watchdogs (228, 260, 292), OSTM1 and OSTM2
  * (80, 81), software through the pseudo error registers, and the ECM itself
- * (2 to 5, 11, 20). The ports are not modelled, so a trigger is only a state
- * and a comparison, and the error output is what ECMmSSE0_0 reads.
+ * (2 to 5, 11, 20). A trigger is told to the ports, which turn off the
+ * outputs that ask for it, and the checker's error output is on a pin where
+ * a program puts it (g4mh_port.h); the master's has a pin of its own, which
+ * ECMmSSE0_0 reads.
  */
 #ifndef G4MH_ECM_H
 #define G4MH_ECM_H
@@ -95,6 +97,10 @@ struct g4mh_ostm;
 /* An error whose internal reset is enabled. */
 typedef void (*g4mh_ecm_reset_fn)(void *ctx, unsigned error);
 
+/* A trigger, or an error output, may not be what it was. The dynamic mode's
+ * wave is not told of: it is OSTM0's, and is there to be asked for. */
+typedef void (*g4mh_ecm_told_fn)(void *ctx);
+
 /* The master's half or the checker's. */
 typedef struct g4mh_ecm_half {
     uint32_t sse[G4MH_ECM_WORDS]; /* ECMmESSTRj, bit 0_0 apart */
@@ -107,6 +113,8 @@ typedef struct g4mh_ecm {
     const struct g4mh_ostm *ostm0;      /* the dynamic mode's wave, or NULL */
     g4mh_ecm_reset_fn reset;
     void *reset_ctx;
+    g4mh_ecm_told_fn told; /* the ports, or NULL */
+    void *told_ctx;
 
     g4mh_ecm_half_t half[2]; /* the master, the checker */
 
@@ -141,6 +149,15 @@ typedef struct g4mh_ecm {
 void g4mh_ecm_init(g4mh_ecm_t *e, const struct g4mh_ostm *ostm0,
                    g4mh_ecm_reset_fn reset, void *reset_ctx);
 void g4mh_ecm_attach(g4mh_ecm_t *e, unsigned pe, struct g4mh_intc *intc);
+
+/* Who hears of its triggers and outputs, until the next g4mh_ecm_init. */
+void g4mh_ecm_tell(g4mh_ecm_t *e, g4mh_ecm_told_fn told, void *ctx);
+
+/* ERROROUTnZ at its error level: either half's trigger does it. */
+bool g4mh_ecm_trigger(const g4mh_ecm_t *e, unsigned n);
+
+/* ERROROUT_C's level: false is an error. */
+bool g4mh_ecm_errorout_c(const g4mh_ecm_t *e);
 
 /* Error `number` has occurred: one the part does not have is no error. */
 void g4mh_ecm_error(g4mh_ecm_t *e, unsigned number);

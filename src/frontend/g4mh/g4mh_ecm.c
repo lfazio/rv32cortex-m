@@ -220,6 +220,24 @@ void g4mh_ecm_attach(g4mh_ecm_t *e, unsigned pe, struct g4mh_intc *intc)
     }
 }
 
+void g4mh_ecm_tell(g4mh_ecm_t *e, g4mh_ecm_told_fn told, void *ctx)
+{
+    e->told = told;
+    e->told_ctx = ctx;
+}
+
+static void tell(const g4mh_ecm_t *e)
+{
+    if (e->told != NULL) {
+        e->told(e->told_ctx);
+    }
+}
+
+bool g4mh_ecm_trigger(const g4mh_ecm_t *e, unsigned n)
+{
+    return n < G4MH_ECM_TRIGGERS && (e->half[0].trig[n] || e->half[1].trig[n]);
+}
+
 void g4mh_ecm_error(g4mh_ecm_t *e, unsigned number)
 {
     const unsigned j = number / 32u;
@@ -228,6 +246,7 @@ void g4mh_ecm_error(g4mh_ecm_t *e, unsigned number)
         ((k_errors[j] | silent(j)) & (1u << (number % 32u))) != 0u) {
         emu_lock(&g4mh_sys_lock);
         occur(e, number, 3u);
+        tell(e);
         emu_unlock(&g4mh_sys_lock);
     }
 }
@@ -311,13 +330,19 @@ static uint32_t *stored(g4mh_ecm_t *e, uint32_t off, uint32_t *writable)
     return NULL;
 }
 
-/* ERROROUT_M's level, which bit 0 of either half's first word reads. */
-static bool pin(const g4mh_ecm_t *e)
+/* A half's error output: low while there is an error, else high, or in the
+ * dynamic mode OSTM0's wave. */
+static bool pin(const g4mh_ecm_t *e, unsigned half)
 {
-    if (e->half[0].out) {
+    if (e->half[half].out) {
         return false;
     }
     return !e->dynamic || e->ostm0 == NULL || e->ostm0->to != 0u;
+}
+
+bool g4mh_ecm_errorout_c(const g4mh_ecm_t *e)
+{
+    return pin(e, 1u);
 }
 
 static uint32_t half_read(const g4mh_ecm_t *e, const g4mh_ecm_half_t *h,
@@ -328,7 +353,8 @@ static uint32_t half_read(const g4mh_ecm_t *e, const g4mh_ecm_half_t *h,
     if (j == G4MH_ECM_WORDS) {
         return 0u; /* the triggers "always read as 0000 0000H" */
     }
-    return h->sse[j] | (j == 0u && pin(e) ? 1u : 0u);
+    /* ERROROUT_M's level, which bit 0 of either half's first word reads. */
+    return h->sse[j] | (j == 0u && pin(e, 0u) ? 1u : 0u);
 }
 
 /* Is a clear still held off: `cfg` its register, `at` the last error? */
@@ -461,6 +487,7 @@ static emu_fault_t ecm_write(void *ctx, uint32_t off, uint32_t size,
     } else {
         common_write(e, off, val);
     }
+    tell(e);
     return EMU_FAULT_NONE;
 }
 

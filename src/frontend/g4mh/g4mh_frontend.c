@@ -29,6 +29,7 @@
 #include "g4mh/g4mh_ltsc.h"
 #include "g4mh/g4mh_option.h"
 #include "g4mh/g4mh_ostm.h"
+#include "g4mh/g4mh_port.h"
 #include "g4mh/g4mh_wdtb.h"
 
 #include <string.h>
@@ -67,6 +68,7 @@ static g4mh_kcrc_t g_kcrc[G4MH_KCRC_COUNT];
 static g4mh_ostm_t g_ostm[G4MH_OSTM_COUNT];
 static g4mh_wdtb_t g_wdtb[G4MH_WDTB_COUNT];
 static g4mh_ecm_t g_ecm;
+static g4mh_port_t g_port;
 /* What each of those counts, and the words a reset starts them by. */
 static g4mh_clock_t g_clock;
 static uint32_t g_option[G4MH_OPTION_WORDS];
@@ -114,52 +116,109 @@ static void g4mh_ecm_reset(void *ctx, unsigned error)
                          __ATOMIC_RELEASE);
     }
 }
+
+static void g4mh_ecm_to_port(void *ctx)
+{
+    (void)ctx;
+    g4mh_port_ecm(&g_port);
+}
+
 static g4mh_intercpu_port_t g_barr_port[G4MH_PE_COUNT];
 static g4mh_intercpu_port_t g_ipir_port[G4MH_PE_COUNT];
 static g4mh_intercpu_port_t g_tptm_port[G4MH_PE_COUNT];
 
 /*
- * Every shared device is reached through a twin of its ops that holds
- * g4mh_sys_lock for the access: here, once, rather than inside each
- * device's two handlers. Only an SMP host has twins; otherwise they are
- * the originals and nothing changes.
+ * What time it is, and whether a timer runs that would say something by
+ * itself: an interrupt, an error, OSTM0's wave.
+ *
+ * With none running the devices are brought to the time when one of them is
+ * next looked at, and not before. The platform says the time once a slice,
+ * and ten devices and their four clocks were 1,100 cycles of it on an M7,
+ * 2.3% of CoreMark translated, for a guest that runs no timer or only the
+ * one it reads.
  */
-#if EMU_SMP
-#define G4MH_LOCKED_OPS(inner)                                                 \
-    static emu_fault_t inner##_lrd(void *ctx, uint32_t off, uint32_t size,     \
-                                   uint32_t *out)                              \
+static uint64_t g_told;
+static bool g_counting;
+
+static void devices_to(uint64_t now);
+
+static bool something_counts(void)
+{
+    bool counts =
+        g4mh_tptm_counts(&g_tptm) || (g_ecm.delay && !g_ecm.delay_done);
+
+    for (unsigned i = 0u; i < G4MH_OSTM_COUNT; i++) {
+        counts = counts || g_ostm[i].running;
+    }
+    for (unsigned i = 0u; i < G4MH_WDTB_COUNT; i++) {
+        counts = counts || (g_wdtb[i].running && !g_wdtb[i].failed);
+    }
+    return counts;
+}
+
+bool g4mh_counting(void)
+{
+    return g_counting;
+}
+
+static void devices_now(void)
+{
+    if (g_clock.now != g_told) {
+        devices_to(g_told);
+    }
+}
+
+/*
+ * Every shared device is reached through a twin of its ops, here, once,
+ * rather than inside each device's two handlers: one that holds
+ * g4mh_sys_lock for the access, which only an SMP host has, and for those
+ * that count, one that has first brought them to the time.
+ */
+#define G4MH_TWIN_OPS(inner, BEFORE, AFTER)                                    \
+    static emu_fault_t inner##_twin_rd(void *ctx, uint32_t off, uint32_t size, \
+                                       uint32_t *out)                          \
     {                                                                          \
         emu_lock(&g4mh_sys_lock);                                              \
+        BEFORE;                                                                \
         const emu_fault_t f = inner.read(ctx, off, size, out);                 \
         emu_unlock(&g4mh_sys_lock);                                            \
         return f;                                                              \
     }                                                                          \
-    static emu_fault_t inner##_lwr(void *ctx, uint32_t off, uint32_t size,     \
-                                   uint32_t val)                               \
+    static emu_fault_t inner##_twin_wr(void *ctx, uint32_t off, uint32_t size, \
+                                       uint32_t val)                           \
     {                                                                          \
         emu_lock(&g4mh_sys_lock);                                              \
+        BEFORE;                                                                \
         const emu_fault_t f = inner.write(ctx, off, size, val);                \
+        AFTER;                                                                 \
         emu_unlock(&g4mh_sys_lock);                                            \
         return f;                                                              \
     }                                                                          \
-    static const emu_dev_ops_t inner##_locked = {inner##_lrd, inner##_lwr,     \
-                                                 NULL};
+    static const emu_dev_ops_t inner##_twin = {inner##_twin_rd,                \
+                                               inner##_twin_wr, NULL};
+#define G4MH_TIMED_OPS(inner)                                                  \
+    G4MH_TWIN_OPS(inner, devices_now(), g_counting = something_counts())
+G4MH_TIMED_OPS(g4mh_ostm_ops)
+G4MH_TIMED_OPS(g4mh_tptm_ops)
+G4MH_TIMED_OPS(g4mh_ltsc_ops)
+G4MH_TIMED_OPS(g4mh_wdtb_ops)
+G4MH_TIMED_OPS(g4mh_ecm_ops)
+G4MH_TIMED_OPS(g4mh_clock_iso_ops)
+G4MH_TIMED_OPS(g4mh_clock_awo_ops)
+#define TIMED_OPS(ops) (&ops##_twin)
+#if EMU_SMP
+#define G4MH_LOCKED_OPS(inner) G4MH_TWIN_OPS(inner, (void)0, (void)0)
 G4MH_LOCKED_OPS(g4mh_intc1_ops)
 G4MH_LOCKED_OPS(g4mh_intc2_ops)
-G4MH_LOCKED_OPS(g4mh_ostm_ops)
 G4MH_LOCKED_OPS(g4mh_intif_ops)
 G4MH_LOCKED_OPS(g4mh_boot_ops)
 G4MH_LOCKED_OPS(g4mh_barrier_ops)
 G4MH_LOCKED_OPS(g4mh_ipir_ops)
-G4MH_LOCKED_OPS(g4mh_tptm_ops)
-G4MH_LOCKED_OPS(g4mh_ltsc_ops)
 G4MH_LOCKED_OPS(g4mh_kcrc_ops)
-G4MH_LOCKED_OPS(g4mh_wdtb_ops)
-G4MH_LOCKED_OPS(g4mh_ecm_ops)
 G4MH_LOCKED_OPS(g4mh_fenc_ops)
-G4MH_LOCKED_OPS(g4mh_clock_iso_ops)
-G4MH_LOCKED_OPS(g4mh_clock_awo_ops)
-#define SHARED_OPS(ops) (&ops##_locked)
+G4MH_LOCKED_OPS(g4mh_port_ops)
+G4MH_LOCKED_OPS(g4mh_jport_ops)
+#define SHARED_OPS(ops) (&ops##_twin)
 #else
 #define SHARED_OPS(ops) (&ops)
 #endif
@@ -205,6 +264,7 @@ static void devices_reset(uint32_t coreid, uint32_t reset_pc)
     if (coreid == 0u) {
         g4mh_options_t opts;
 
+        devices_now(); /* a reset is at a time too */
         g4mh_option_read(g_option, &opts);
         opts.clock.geared_up = reset_pc - G4MH_FLASH_BASE >= G4MH_FLASH_SIZE;
         g4mh_clock_reset(&g_clock, &opts.clock);
@@ -223,6 +283,8 @@ static void devices_reset(uint32_t coreid, uint32_t reset_pc)
             g4mh_ostm_init(&g_ostm[i], &g_intc[0], G4MH_OSTM_CHANNEL(i));
         }
         g4mh_ecm_init(&g_ecm, &g_ostm[0], g4mh_ecm_reset, NULL);
+        g4mh_ecm_tell(&g_ecm, g4mh_ecm_to_port, NULL);
+        g4mh_port_reset(&g_port);
         for (unsigned i = 1u; i < G4MH_OSTM_COUNT; i++) {
             g4mh_ostm_set_ecm(&g_ostm[i], &g_ecm, G4MH_ECM_ERR_OSTM(i));
         }
@@ -233,6 +295,7 @@ static void devices_reset(uint32_t coreid, uint32_t reset_pc)
                            &opts.wdtb[i], g4mh_wdtb_to_ecm, NULL);
         }
         g4mh_boot_init(&g_boot, opts.disabled);
+        g_counting = something_counts();
     }
     /*
      * BOOTCTRL needs every core, because PE0 writing it is what takes
@@ -268,7 +331,9 @@ static void g4mh_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
     g4mh_cpu_init(c, bus, coreid);
     if (coreid == 0u) {
         memset(&g_clock, 0, sizeof(g_clock));
+        g_told = 0u;
         g4mh_option_ship(g_option);
+        g4mh_port_init(&g_port, &g_ecm);
     }
     g4mh_intc_set_unmask(&g_intc[coreid], NULL, NULL);
     devices_reset(coreid, EMU_GUEST_RAM_BASE);
@@ -507,29 +572,34 @@ static bool g4mh_ops_add_shared_devices(emu_bus_t *bus)
                            (uint32_t)sizeof(g_cram)) &&
            /* The clock controller, half of it in the always-on area. */
            emu_bus_add_mmio(bus, "clock", G4MH_CLK_ISO_BASE, G4MH_CLK_ISO_SIZE,
-                            SHARED_OPS(g4mh_clock_iso_ops), &g_clock) &&
+                            TIMED_OPS(g4mh_clock_iso_ops), &g_clock) &&
            emu_bus_add_mmio(bus, "clock-awo", G4MH_CLK_AWO_BASE,
-                            G4MH_CLK_AWO_SIZE, SHARED_OPS(g4mh_clock_awo_ops),
+                            G4MH_CLK_AWO_SIZE, TIMED_OPS(g4mh_clock_awo_ops),
                             &g_clock) &&
            emu_bus_add_mmio(bus, "intc2", G4MH_INTC2_BASE, G4MH_INTC2_SIZE,
                             SHARED_OPS(g4mh_intc2_ops), &g_intc[0]) &&
            /* OSTM0..2, at the manual's addresses in two bus groups. */
            emu_bus_add_mmio(bus, "ostm0", G4MH_OSTM_BASE(0u), G4MH_OSTM_SIZE,
-                            SHARED_OPS(g4mh_ostm_ops), &g_ostm[0]) &&
+                            TIMED_OPS(g4mh_ostm_ops), &g_ostm[0]) &&
            emu_bus_add_mmio(bus, "ostm1", G4MH_OSTM_BASE(1u), G4MH_OSTM_SIZE,
-                            SHARED_OPS(g4mh_ostm_ops), &g_ostm[1]) &&
+                            TIMED_OPS(g4mh_ostm_ops), &g_ostm[1]) &&
            emu_bus_add_mmio(bus, "ostm2", G4MH_OSTM_BASE(2u), G4MH_OSTM_SIZE,
-                            SHARED_OPS(g4mh_ostm_ops), &g_ostm[2]) &&
+                            TIMED_OPS(g4mh_ostm_ops), &g_ostm[2]) &&
            /* WDTB0..2: one per PE, shared regions like the timers. */
            emu_bus_add_mmio(bus, "wdtb0", G4MH_WDTB_BASE(0u), G4MH_WDTB_SIZE,
-                            SHARED_OPS(g4mh_wdtb_ops), &g_wdtb[0]) &&
+                            TIMED_OPS(g4mh_wdtb_ops), &g_wdtb[0]) &&
            emu_bus_add_mmio(bus, "wdtb1", G4MH_WDTB_BASE(1u), G4MH_WDTB_SIZE,
-                            SHARED_OPS(g4mh_wdtb_ops), &g_wdtb[1]) &&
+                            TIMED_OPS(g4mh_wdtb_ops), &g_wdtb[1]) &&
            emu_bus_add_mmio(bus, "wdtb2", G4MH_WDTB_BASE(2u), G4MH_WDTB_SIZE,
-                            SHARED_OPS(g4mh_wdtb_ops), &g_wdtb[2]) &&
+                            TIMED_OPS(g4mh_wdtb_ops), &g_wdtb[2]) &&
            /* What the watchdogs report to, and what it does of it. */
            emu_bus_add_mmio(bus, "ecm", G4MH_ECM_BASE, G4MH_ECM_SIZE,
-                            SHARED_OPS(g4mh_ecm_ops), &g_ecm) &&
+                            TIMED_OPS(g4mh_ecm_ops), &g_ecm) &&
+           /* The ports, and the debug interface's. */
+           emu_bus_add_mmio(bus, "port", G4MH_PORT_BASE, G4MH_PORT_SIZE,
+                            SHARED_OPS(g4mh_port_ops), &g_port) &&
+           emu_bus_add_mmio(bus, "jport", G4MH_JPORT_BASE, G4MH_JPORT_SIZE,
+                            SHARED_OPS(g4mh_jport_ops), &g_port) &&
            /*
             * INTIF, for TPTMSEL. One register for the whole system, so
             * it binds to the global INTC instance like INTC2 does.
@@ -637,7 +707,7 @@ static bool g4mh_ops_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
            emu_bus_add_mmio(bus, "ipir", G4MH_IPIR_BASE, G4MH_IPIR_SIZE,
                             SHARED_OPS(g4mh_ipir_ops), &g_ipir_port[index]) &&
            emu_bus_add_mmio(bus, "tptm", G4MH_TPTM_BASE, G4MH_TPTM_SIZE,
-                            SHARED_OPS(g4mh_tptm_ops), &g_tptm_port[index]) &&
+                            TIMED_OPS(g4mh_tptm_ops), &g_tptm_port[index]) &&
            /*
             * No port wrapper, unlike its three neighbours: those answer
             * differently depending on which PE is asking, and a system
@@ -645,7 +715,7 @@ static bool g4mh_ops_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
             * same counter, which is the entire purpose.
             */
            emu_bus_add_mmio(bus, "ltsc", G4MH_LTSC_BASE, G4MH_LTSC_SIZE,
-                            SHARED_OPS(g4mh_ltsc_ops), &g_ltsc);
+                            TIMED_OPS(g4mh_ltsc_ops), &g_ltsc);
 }
 
 static void g4mh_ops_set_irq(emu_cpu_t *cpu, uint32_t source, bool level)
@@ -666,6 +736,11 @@ static void g4mh_ops_set_nmi(emu_cpu_t *cpu)
 {
     (void)cpu;
     g4mh_intc_raise_nmi(&g_intc[0]);
+}
+
+static struct emu_pins *g4mh_ops_pins(void)
+{
+    return &g_port.pins;
 }
 
 static void g4mh_ops_set_unmask_hook(emu_cpu_t *cpu, emu_unmask_fn fn,
@@ -689,7 +764,6 @@ static void g4mh_ops_set_unmask_hook(emu_cpu_t *cpu, emu_unmask_fn fn,
  */
 static void devices_to(uint64_t now)
 {
-    emu_lock(&g4mh_sys_lock);
     g4mh_clock_set_time(&g_clock, now);
 
     const uint64_t hsb = g4mh_clock_counts(&g_clock, G4MH_CLK_HSB);
@@ -704,19 +778,33 @@ static void devices_to(uint64_t now)
     }
     g4mh_tptm_set_time(&g_tptm, g4mh_clock_counts(&g_clock, G4MH_CLK_CPU));
     g4mh_ltsc_set_time(&g_ltsc, hsb);
+    /* ERROROUT_C can be OSTM0's wave, which nothing says has turned. */
+    g4mh_port_ecm(&g_port);
+    g_counting = something_counts();
+}
+
+static void say_time(uint64_t now)
+{
+    emu_lock(&g4mh_sys_lock);
+    if (now > g_told) {
+        g_told = now;
+        if (g_counting) {
+            devices_to(now);
+        }
+    }
     emu_unlock(&g4mh_sys_lock);
 }
 
 static void g4mh_ops_advance_time(emu_cpu_t *cpu, uint32_t ticks)
 {
     (void)cpu;
-    devices_to(g_clock.now + ticks);
+    say_time(g_told + ticks);
 }
 
 static void g4mh_ops_set_time(emu_cpu_t *cpu, uint64_t now)
 {
     (void)cpu;
-    devices_to(now);
+    say_time(now);
 }
 
 /* ------------------------------------------------------------------ */
@@ -963,6 +1051,7 @@ const emu_cpu_ops_t g4mh_frontend = {
     .add_core_devices = g4mh_ops_add_core_devices,
     .set_irq = g4mh_ops_set_irq,
     .set_nmi = g4mh_ops_set_nmi,
+    .pins = g4mh_ops_pins,
     .set_unmask_hook = g4mh_ops_set_unmask_hook,
     .advance_time = g4mh_ops_advance_time,
     .set_time = g4mh_ops_set_time,

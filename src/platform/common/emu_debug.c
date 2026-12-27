@@ -29,6 +29,7 @@
 #include "emu_console.h"
 
 #include "emu_image.h"
+#include "emu_pinout.h"
 #include "emu_session.h"
 
 #if EMU_NET
@@ -310,6 +311,7 @@ void emu_board_poll(void)
         emu_os_net_call(net_poll_job, NULL);
     }
 #endif
+    emu_pinout_poll();
     /*
      * The console's receive line. The transport is polled, so this is
      * the only thing that ever notices a byte has arrived -- without it
@@ -363,6 +365,7 @@ bool emu_board_after_run(const emu_guest_exit_t *exit, bool capped,
                          uint32_t slice, int *status)
 {
     (void)capped;
+    emu_pinout_end();
 
     if (!board_parks_after_run() && !emu_board_link_up()) {
         *status = exit->exited ? (int)exit->code : 0;

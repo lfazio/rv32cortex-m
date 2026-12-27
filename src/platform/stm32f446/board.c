@@ -291,6 +291,9 @@ void board_led_toggle(board_led_t led)
     static bool inited;
 
     (void)led;
+    if (board_pins_have_leds()) {
+        return;
+    }
 
     if (!inited) {
         GPIO_InitTypeDef gpio = {0};

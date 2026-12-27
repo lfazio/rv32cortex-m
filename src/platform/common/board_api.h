@@ -421,6 +421,25 @@ typedef enum { BOARD_LED_RX, BOARD_LED_TX } board_led_t;
 void board_led_toggle(board_led_t led);
 
 /* ------------------------------------------------------------------ */
+/* board_pins_ -- the guest part's pins                                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Connect the pins of the part that the guest is written for (emu_pins.h) to
+ * whatever this platform has to be them, once, at start-up: a Nucleo's lamps
+ * and its button, through the HAL. One with nothing to offer does nothing.
+ */
+struct emu_pins;
+void board_pins_start(struct emu_pins *pins);
+
+/*
+ * Whether the platform has somewhere of its own to report their state, apart
+ * from the link, and the report: emu_pinout.c says when one is due.
+ */
+bool board_pins_listened(void);
+void board_pins_report(const struct emu_pins *pins, uint32_t seq, uint32_t ms);
+
+/* ------------------------------------------------------------------ */
 /* board_gdb_ -- the transport a debugger is served over               */
 /* ------------------------------------------------------------------ */
 

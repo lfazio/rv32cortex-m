@@ -402,6 +402,9 @@ static void cycles_init(void)
 
 void board_led_toggle(board_led_t led)
 {
+    if (board_pins_have_leds()) {
+        return;
+    }
     HAL_GPIO_TogglePin(GPIOG, (led == BOARD_LED_TX) ? GPIO_PIN_10 : GPIO_PIN_8);
 }
 

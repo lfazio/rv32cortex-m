@@ -132,6 +132,8 @@ typedef struct g4mh_clock {
         uint64_t counts;
         uint32_t part; /* in millionths */
         uint32_t hz;
+        uint32_t whole; /* hz, counts a microsecond and millionths of one */
+        uint32_t odd;
     } out[G4MH_CLK_COUNT];
 
     g4mh_clk_osc_t mosc;

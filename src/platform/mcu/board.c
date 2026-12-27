@@ -84,6 +84,19 @@ uint32_t board_gdb_run(uint32_t budget, uint32_t *retired)
     return 0u;
 }
 
+/* Reports go over the link, which is not the board's. */
+bool board_pins_listened(void)
+{
+    return false;
+}
+
+void board_pins_report(const struct emu_pins *pins, uint32_t seq, uint32_t ms)
+{
+    (void)pins;
+    (void)seq;
+    (void)ms;
+}
+
 /*
  * Nothing of the board's own between slices. The IP stack is polled by
  * emu_board_poll, which every platform shares.

@@ -67,6 +67,7 @@ int main(int argc, char **argv)
     RUN(test_virtio);
 #endif
     RUN(test_input);
+    RUN(test_emupins);
     RUN(test_ir);
     RUN(test_jit);
     RUN(test_cycles);
@@ -81,6 +82,7 @@ int main(int argc, char **argv)
     RUN(test_g4mh_clock);
     RUN(test_g4mh_tptm);
     RUN(test_g4mh_timers);
+    RUN(test_g4mh_port);
 #endif
 #if EMU_GUEST_ARCH_ARMV7M
     RUN(test_armv7m);

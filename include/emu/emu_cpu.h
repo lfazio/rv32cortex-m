@@ -428,6 +428,14 @@ typedef struct emu_cpu_ops {
      */
     void (*set_nmi)(emu_cpu_t *cpu);
 
+    /*
+     * The pins of the part this frontend is, for the platform to connect to
+     * what it has (emu_pins.h). Optional: NULL for a frontend that is a core
+     * and no part, whose guests drive the host's own pins. The same object
+     * for as long as the process lives.
+     */
+    struct emu_pins *(*pins)(void);
+
     /* Called when the guest enables a source. May be left uninstalled. */
     void (*set_unmask_hook)(emu_cpu_t *cpu, emu_unmask_fn fn, void *ctx);
 
