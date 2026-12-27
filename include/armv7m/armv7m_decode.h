@@ -29,6 +29,9 @@
 
 #include "emu/emu_types.h"
 
+#ifndef EMU_GUEST_ARCH_ARMV6M
+#define EMU_GUEST_ARCH_ARMV6M 0
+#endif
 #ifndef EMU_GUEST_ARCH_ARMV8M
 #define EMU_GUEST_ARCH_ARMV8M 0
 #endif
@@ -46,6 +49,7 @@
 #define ARMV81M_ANY (EMU_GUEST_ARCH_ARMV81M || EMU_GUEST_ARCH_ARMV81M_TZ)
 #define ARMV8M_TZ_ANY (EMU_GUEST_ARCH_ARMV8M_TZ || EMU_GUEST_ARCH_ARMV81M_TZ)
 #define ARMV8M_ANY (EMU_GUEST_ARCH_ARMV8M || ARMV81M_ANY || ARMV8M_TZ_ANY)
+#define ARMV6M_ANY EMU_GUEST_ARCH_ARMV6M
 
 #ifdef __cplusplus
 extern "C" {
@@ -231,6 +235,60 @@ static inline bool armv7m_sysm_valid(uint32_t sysm)
     return sysm <= 3u || (sysm >= 5u && sysm <= 9u) ||
            (sysm >= 16u && sysm <= 20u);
 }
+
+#if ARMV6M_ANY
+/* ------------------------------------------------------------------ */
+/* What ARMv6-M has of all this                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A Cortex-M0+ runs what ARMv7-M runs, less what these two leave out, and
+ * nothing means one thing to one and another to the other. So each is the
+ * list of what there is (ARM DDI 0419E A5.2, A5.3), asked in front of the
+ * interpreter's and the other decoder's own.
+ *
+ * Of the sixteen-bit ones all but three, which are in one group (1011
+ * xxxx): CBZ and CBNZ; IT, whose place with a mask of zero is the hints';
+ * and CPS of anything but PRIMASK, there being no FAULTMASK.
+ *
+ * Asked of that group alone.
+ */
+static EMU_ALWAYS_INLINE bool armv6m_has16(uint16_t w)
+{
+    if ((w & 0xFF00u) == 0xBF00u) {
+        return (w & 0x0Fu) == 0u;
+    }
+    if ((w & 0xFFE0u) == 0xB660u) {
+        return (w & 0x0Fu) == 2u;
+    }
+    return (w & 0xF500u) != 0xB100u;
+}
+
+/*
+ * Of the others six: BL, MSR, MRS, DSB, DMB and ISB. Their should-be bits
+ * are held to, as an M7 does (armv7m-diff); what an M0+ does with one that
+ * is wrong is UNPREDICTABLE, and nobody has asked one.
+ */
+static inline bool armv6m_has32(uint16_t w0, uint16_t w1)
+{
+    const uint32_t sysm = w1 & 0xFFu;
+    const bool special = sysm <= 3u || (sysm >= 5u && sysm <= 9u) ||
+                         sysm == 16u || sysm == 20u;
+
+    if ((w0 & 0xF800u) == 0xF000u && (w1 & 0xD000u) == 0xD000u) {
+        return true; /* BL */
+    }
+    if ((w0 & 0xFFF0u) == 0xF380u && (w1 & 0xFF00u) == 0x8800u) {
+        return special && ((w0 & 15u) | 2u) != 15u; /* MSR, not of sp or pc */
+    }
+    if (w0 == 0xF3EFu && (w1 & 0xF000u) == 0x8000u) {
+        return special && (((w1 >> 8) & 15u) | 2u) != 15u; /* MRS */
+    }
+    return w0 == 0xF3BFu && ((w1 & 0xFFF0u) == 0x8F40u ||
+                             (w1 & 0xFFF0u) == 0x8F50u ||
+                             (w1 & 0xFFF0u) == 0x8F60u);
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /* sp and pc as operands                                               */
@@ -546,6 +604,11 @@ typedef struct armv7m_insn {
  * fails: an encoding with no meaning comes back as ARMV7M_OP_UNDEF.
  */
 void armv7m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *out);
+
+#if ARMV6M_ANY
+/* And as a Cortex-M0+ does: ARMV7M_OP_UNDEF for what ARMv6-M is without. */
+void armv6m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *out);
+#endif
 
 #if ARMV8M_ANY
 /* The same for an ARMv8-M Mainline core: ARMv7-M's encodings, and the

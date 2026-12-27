@@ -51,6 +51,7 @@
 #define SHCSR_USGFAULTENA (1u << 18)
 
 #define CCR_NONBASETHRDENA (1u << 0) /* one, and reserved, on ARMv8-M */
+#define CCR_UNALIGN_TRP (1u << 3)
 #define CCR_BFHFNMIGN (1u << 8)
 #define CCR_STKALIGN (1u << 9)
 #define CCR_STKOFHFNMIGN (1u << 10) /* ARMv8-M */

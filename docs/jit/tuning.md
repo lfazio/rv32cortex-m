@@ -547,12 +547,30 @@ See [README.md](README.md).
 ## Framework table sizes
 
 `EMU_JIT_MAX_BLOCKS`, `EMU_JIT_HASH_SIZE` and `EMU_JIT_BLOCK_RESERVE`
-follow the target, keyed on `EMU_HOST_JIT_THUMB2`: 256, 256 and 512
-bytes there; 65,536, 65,536 and 8 KB on a host, where 8192 blocks once
-filled while the code buffer was a fifth used.
+follow the target, keyed on `EMU_HOST_JIT_THUMB2`: `-DEMU_JIT_BLOCKS` of
+the first two, 256 by default, and 512 bytes there; 65,536, 65,536 and 8 KB
+on a host, where 8192 blocks once filled while the code buffer was a fifth
+used.
 
-**The block table is not the limit on the board**, and that was checked
-rather than assumed. PowerPC CoreMark at 96 KB ends with 68,668 of
+**The block table is the limit on the board for ARMv6-M alone**, whose
+blocks are short: at 112 KB of buffer its CoreMark compacted 18 times with
+84 KB in use and 246 blocks, and at 128 KB the same to the digit -- which
+is how a full table reads. So its default is 512 where the buffer is over
+64 KB (`emu-host` has no use for the option):
+
+| F746, CoreMark, host cycles an instruction | 256 blocks | 512 |
+|---|---|---|
+| ARMv6-M, 96 KB | 11.99 | 9.33 |
+| ARMv6-M, 112 KB | 9.72 | 9.37 |
+| RV32, 64 KB | 8.44 | 8.48 |
+| ARMv7-M, 96 KB | 9.85 | 9.77 |
+| PowerPC, 96 KB | 9.83 | 10.38 |
+| G4MH, 64 KB | 11.83 | 11.80 |
+
+One layout each: the 19 KB of tables move what is behind them, and
+PowerPC's 5.6% was not looked into further than not to change it.
+
+For the others that was checked before, too, rather than assumed. PowerPC CoreMark at 96 KB ends with 68,668 of
 98,304 bytes in use and 15,309 translations behind it, which reads as a
 full table; with 1024 blocks and buckets the translation and compaction
 counts were *identical to the digit*, for that run and two others. It

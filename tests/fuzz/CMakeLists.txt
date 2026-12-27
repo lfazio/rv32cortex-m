@@ -97,6 +97,9 @@ endif()
 if(EMU_GUEST_ARCH_ARMV7M)
     emu_fuzz_jit_target(armv7m)
 endif()
+if(EMU_GUEST_ARCH_ARMV6M)
+    emu_fuzz_jit_target(armv6m)
+endif()
 if(EMU_GUEST_ARCH_ARMV8M)
     emu_fuzz_jit_target(armv8m)
 endif()
@@ -219,13 +222,14 @@ endif()
 
 #
 # ARMv7-M's MPU against ValidateAddress(), CheckPermission() and MemU[]
-# from the architecture manual, and ARMv8-M's against MPUCheck(), with what the board answered where they
+# from the architecture manual, ARMv6-M's against the same of its own, and
+# ARMv8-M's against MPUCheck(), with what the board answered where they
 # leave room (fuzz_armv7m_mpu.c); with the Security Extension, whose an
 # address is and which of two MPUs answers (fuzz_armv8m_tz_mpu.c). The smoke test must show instructions
 # completed, refused on fetch and on data, a fault escalated, an
 # unaligned access across a region's end, and blocks translated.
 #
-foreach(_m armv7m armv8m armv8m-tz armv81m armv81m-tz) # PMSAv7, then PMSAv8
+foreach(_m armv6m armv7m armv8m armv8m-tz armv81m armv81m-tz) # PMSAv6, v7, v8
     string(TOUPPER ${_m} _M)
     string(REPLACE - _ _M ${_M})
     string(REPLACE - _ _f ${_m})
@@ -240,9 +244,13 @@ foreach(_m armv7m armv8m armv8m-tz armv81m armv81m-tz) # PMSAv7, then PMSAv8
              COMMAND ${CMAKE_COMMAND} -E env FUZZ_STATS=1
                      $<TARGET_FILE:fuzz-${_m}-mpu> -runs=20000 -seed=1
                      -max_len=512 -timeout=10)
+    set(_mm "[1-9][0-9]*")
+    if(_m STREQUAL armv6m) # every one of them a HardFault
+        set(_mm 0)
+    endif()
     set_tests_properties(fuzz-${_m}-mpu-smoke PROPERTIES
         PASS_REGULAR_EXPRESSION
-            "[1-9][0-9]* completed, [1-9][0-9]* MemManage \\([1-9][0-9]* IACCVIOL, [1-9][0-9]* DACCVIOL\\).*[1-9][0-9]* forced\\); [1-9][0-9]* unaligned.*jit [1-9][0-9]* translations"
+            "[1-9][0-9]* completed, ${_mm} MemManage \\([1-9][0-9]* IACCVIOL, [1-9][0-9]* DACCVIOL\\).*[1-9][0-9]* forced\\); [1-9][0-9]* unaligned.*jit [1-9][0-9]* translations"
         LABELS fuzz)
     file(GLOB _mpu_saved ${CMAKE_CURRENT_SOURCE_DIR}/regressions/${_m}-mpu/*)
     if(_mpu_saved)

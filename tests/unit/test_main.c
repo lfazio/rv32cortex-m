@@ -81,6 +81,9 @@ int main(int argc, char **argv)
 #if EMU_GUEST_ARCH_ARMV7M
     RUN(test_armv7m);
 #endif
+#if EMU_GUEST_ARCH_ARMV6M
+    RUN(test_armv6m);
+#endif
 #if EMU_GUEST_ARCH_M68K
     RUN(test_m68k);
     RUN(test_m68k_fpu);

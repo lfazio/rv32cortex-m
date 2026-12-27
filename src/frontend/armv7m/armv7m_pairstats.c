@@ -63,6 +63,8 @@ static void decode(uint64_t insn, armv7m_insn_t *d)
     /* Which core ran it is not said, and does not matter: what both have
      * is one instruction to both, and only what ran is counted. */
     armv8m_decode(w0, w1, d);
+#elif !EMU_GUEST_ARCH_ARMV7M
+    armv6m_decode(w0, w1, d);
 #else
     armv7m_decode(w0, w1, d);
 #endif

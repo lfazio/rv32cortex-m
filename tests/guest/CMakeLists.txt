@@ -183,12 +183,17 @@ endif()
 # armv8m-tz's too, and the armv81m ones armv81m-tz's: a program that never
 # leaves the Secure state is one of the core without the extension.
 #
+# And a fourth time as armv6m-NAME, for a Cortex-M0+, which has no divide
+# and takes libgcc's: all of them but those, and NO_V6, which is for one
+# that has an instruction or a fault register of ARMv7-M's in it. V6_ONLY,
+# the other way, asks what it refuses.
+#
 # Of vloops.c, built for RV32 and for ARMv8.1-M. 4 is a test; a figure of
 # translated code wants enough to outlast the translator.
 set(VLOOPS_ROUNDS "4" CACHE STRING "vloops rounds of each loop")
 if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
    EMU_GUEST_ARCH_ARMV8M_TZ OR EMU_GUEST_ARCH_ARMV81M OR
-   EMU_GUEST_ARCH_ARMV81M_TZ)
+   EMU_GUEST_ARCH_ARMV81M_TZ OR EMU_GUEST_ARCH_ARMV6M)
     find_program(ARM_GCC arm-none-eabi-gcc)
     find_program(ARM_OBJCOPY arm-none-eabi-objcopy)
     if(ARM_GCC AND ARM_OBJCOPY)
@@ -204,7 +209,7 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
         # benchmark wants what a product would ship.
         #
         function(add_armv7m_guest name)
-            cmake_parse_arguments(A "V7_ONLY;V8_ONLY;V81_ONLY" "OPT"
+            cmake_parse_arguments(A "V7_ONLY;V8_ONLY;V81_ONLY;NO_V6;V6_ONLY" "OPT"
                                   "SOURCES;EXTRA_SOURCES;FLAGS;LIBS" ${ARGN})
             set(srcs "")
             foreach(f IN LISTS A_SOURCES)
@@ -214,7 +219,7 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
             if(NOT A_OPT)
                 set(A_OPT "-O1")
             endif()
-            foreach(_arch armv7m armv8m armv81m)
+            foreach(_arch armv6m armv7m armv8m armv81m)
                 string(TOUPPER "${_arch}" _on)
                 set(_built ${EMU_GUEST_ARCH_${_on}})
                 if(EMU_GUEST_ARCH_${_on}_TZ)
@@ -223,23 +228,31 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
                 if(NOT _built OR
                    (A_V7_ONLY AND NOT _arch STREQUAL "armv7m") OR
                    (A_V8_ONLY AND _arch STREQUAL "armv7m") OR
+                   (_arch STREQUAL "armv6m" AND (A_NO_V6 OR A_V8_ONLY)) OR
+                   (A_V6_ONLY AND NOT _arch STREQUAL "armv6m") OR
                    (A_V81_ONLY AND NOT _arch STREQUAL "armv81m"))
                     continue()
                 endif()
                 set(_cpu cortex-m4)
+                set(_libs ${A_LIBS})
                 if(_arch STREQUAL "armv8m")
                     set(_cpu cortex-m33)
                 elseif(_arch STREQUAL "armv81m")
                     # With its vector unit and its registers, as a product
                     # would be: every guest is one that has an FP context.
                     set(_cpu cortex-m55 -mfloat-abi=hard)
+                elseif(_arch STREQUAL "armv6m")
+                    # GCC reads a Cortex-M0+'s inline assembly in the old
+                    # syntax unless it is told not to.
+                    set(_cpu cortex-m0plus -masm-syntax-unified)
+                    list(APPEND _libs -lgcc)
                 endif()
                 add_custom_command(
                     OUTPUT "${_m7_dir}/${_arch}-${name}.bin"
                     COMMAND ${ARM_GCC} -mthumb -mcpu=${_cpu} ${A_OPT} -g
                             -ffreestanding -nostdlib -fno-builtin -fno-common
                             -Wall -Wextra -I "${_m7_src}" ${A_FLAGS}
-                            -T "${_m7_src}/guest.ld" ${srcs} ${A_LIBS}
+                            -T "${_m7_src}/guest.ld" ${srcs} ${_libs}
                             -o "${_m7_dir}/${_arch}-${name}.elf"
                     COMMAND ${ARM_OBJCOPY} -O binary
                             "${_m7_dir}/${_arch}-${name}.elf"
@@ -254,10 +267,10 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
 
         add_armv7m_guest(hello SOURCES hello.S)
         add_armv7m_guest(alu   SOURCES start.S alu.c)
-        add_armv7m_guest(itblock SOURCES start.S itblock.c)
+        add_armv7m_guest(itblock NO_V6 SOURCES start.S itblock.c)
         add_armv7m_guest(nvic  SOURCES start.S nvic.c frame.S)
         # The driver-shaped workload: the peripheral window, against RAM.
-        add_armv7m_guest(mmiobench SOURCES start.S mmiobench.c)
+        add_armv7m_guest(mmiobench NO_V6 SOURCES start.S mmiobench.c)
         # An imprecise store's BusFault, 100 times: same-on-both-backends.py.
         add_armv7m_guest(stepover V7_ONLY SOURCES stepover.S)
         # A fault at a block's first instruction, then a lockup.
@@ -270,7 +283,9 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
         add_armv7m_guest(isbpend SOURCES isbpend.S)
         # An execute-never function, called where the MPU applies and at
         # the priorities where it does not.
-        add_armv7m_guest(execprio SOURCES start.S execprio.c)
+        add_armv7m_guest(execprio NO_V6 SOURCES start.S execprio.c)
+        # What a Cortex-M0+ refuses, faults and masks, execprio's among it.
+        add_armv7m_guest(v6m V6_ONLY SOURCES start.S v6m.c)
         # ARMv8-M's stack limits: every way sp moves down, one address
         # under no limit, one it meets and one it breaks.
         add_armv7m_guest(stklim V8_ONLY SOURCES start.S stklim.c stklim.S)
@@ -371,7 +386,7 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
         # deliberate: a copy would be a second encoder and would agree
         # with itself.
         #
-        add_armv7m_guest(t2exec
+        add_armv7m_guest(t2exec NO_V6
             SOURCES start.S t2exec.c
             EXTRA_SOURCES "${CMAKE_SOURCE_DIR}/src/backend/thumb2/encode.c"
             FLAGS -I "${CMAKE_SOURCE_DIR}/include" -DEMU_HOST_JIT_THUMB2=1)

@@ -45,6 +45,13 @@
  * (armv8m_tz.c, armv8m_tz_scs.c), behind armv7m_is_tz. What
  * `armv8m` is, it is in either state; the frontends differ in that one
  * starts in the Secure state and the other has none.
+ *
+ * **And, the other way, `armv6m`**: a Cortex-M0+, which has less of
+ * everything -- no thirty-two-bit instructions but six, no IT, no FPU, one
+ * fault, thirty-two interrupts of four priorities, and no access that is
+ * not aligned. What it is without is refused in front of the code that
+ * would do it (armv6m_has16, armv6m_has32, armv6m.c), behind armv7m_is_v6.
+ * It has no board to ask: the manual alone.
  */
 #ifndef ARMV7M_CPU_H
 #define ARMV7M_CPU_H
@@ -168,6 +175,8 @@ static inline bool armv7m_in_it(uint32_t xpsr)
  * banks, because that is the register's granularity.
  */
 #define ARMV7M_NIRQ_IMPL 98u
+/* ARMv6-M has one bank of them, and no more. */
+#define ARMV6M_NIRQ_IMPL 32u
 /* ...and the RP2350 52 of 64, which is what its ICTR says. */
 #define ARMV8M_NIRQ_IMPL 52u
 /* ...and the STM32N6's Cortex-M55 208, of which 195 are wired. */
@@ -523,6 +532,11 @@ typedef struct armv7m_cpu {
      */
     uint32_t ir_charged;
 
+#if ARMV6M_ANY
+    /* A Cortex-M0+, where a build has another (armv7m_is_v6); set by init
+     * and kept by a reset. */
+    bool v6;
+#endif
 #if ARMV8M_ANY
     /*
      * ---- ARMv8-M alone ----
@@ -612,7 +626,7 @@ typedef struct armv7m_cpu {
  * nothing in it changed. Compiled without ARMv8-M, the frontend is the
  * code it was before there was one.
  */
-#if ARMV8M_ANY && EMU_GUEST_ARCH_ARMV7M
+#if ARMV8M_ANY && (EMU_GUEST_ARCH_ARMV7M || ARMV6M_ANY)
 static inline bool armv7m_is_v8(const armv7m_cpu_t *c)
 {
     return c->v8;
@@ -623,7 +637,8 @@ static inline bool armv7m_is_v8(const armv7m_cpu_t *c)
 
 /* ARMv8.1-M, a Cortex-M55? The same way, and it implies the other. */
 #if ARMV81M_ANY &&                                                             \
-    (EMU_GUEST_ARCH_ARMV7M || EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV8M_TZ)
+    (EMU_GUEST_ARCH_ARMV7M || EMU_GUEST_ARCH_ARMV8M ||                         \
+     EMU_GUEST_ARCH_ARMV8M_TZ || ARMV6M_ANY)
 static inline bool armv7m_is_v81(const armv7m_cpu_t *c)
 {
     return c->v81;
@@ -634,7 +649,8 @@ static inline bool armv7m_is_v81(const armv7m_cpu_t *c)
 
 /* With the Security Extension? It implies ARMv8-M, of either version. */
 #if ARMV8M_TZ_ANY &&                                                           \
-    (EMU_GUEST_ARCH_ARMV7M || EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV81M)
+    (EMU_GUEST_ARCH_ARMV7M || EMU_GUEST_ARCH_ARMV8M ||                         \
+     EMU_GUEST_ARCH_ARMV81M || ARMV6M_ANY)
 static inline bool armv7m_is_tz(const armv7m_cpu_t *c)
 {
     return c->tz;
@@ -642,6 +658,19 @@ static inline bool armv7m_is_tz(const armv7m_cpu_t *c)
 #else
 #define armv7m_is_tz(c) (ARMV8M_TZ_ANY != 0)
 #endif
+
+/* ARMv6-M, a Cortex-M0+? The same way; it excludes the three above. */
+#if ARMV6M_ANY && (EMU_GUEST_ARCH_ARMV7M || ARMV8M_ANY)
+static inline bool armv7m_is_v6(const armv7m_cpu_t *c)
+{
+    return c->v6;
+}
+#else
+#define armv7m_is_v6(c) (ARMV6M_ANY != 0)
+#endif
+
+/* The bits an ARMv6-M xPSR has: NZCV, T, and six of exception number. */
+#define ARMV6M_XPSR 0xF100003Fu
 
 /* ------------------------------------------------------------------ */
 /* Decoding                                                            */

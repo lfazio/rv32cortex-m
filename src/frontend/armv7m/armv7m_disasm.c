@@ -238,14 +238,27 @@ static void undefined(out_t *o, uint32_t w0, uint32_t w1, unsigned len)
  * call: the state armv7m_disasm keeps is one stream's already. */
 #if ARMV8M_ANY
 static bool s_v8;
+#endif
+#if ARMV6M_ANY
+static bool s_v6;
+#endif
 
 static void decode(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
 {
-    (s_v8 ? armv8m_decode : armv7m_decode)(w0, w1, d);
-}
-#else
-#define decode armv7m_decode
+#if ARMV6M_ANY
+    if (s_v6) {
+        armv6m_decode(w0, w1, d);
+        return;
+    }
 #endif
+#if ARMV8M_ANY
+    if (s_v8) {
+        armv8m_decode(w0, w1, d);
+        return;
+    }
+#endif
+    armv7m_decode(w0, w1, d);
+}
 
 size_t armv7m_disasm_it(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
                         unsigned len, uint32_t itstate)
@@ -970,6 +983,19 @@ size_t armv8m_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
     s_v8 = true;
     n = armv7m_disasm(buf, buflen, pc, insn, len);
     s_v8 = false;
+    return n;
+}
+#endif
+
+#if ARMV6M_ANY
+size_t armv6m_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
+                     unsigned len)
+{
+    size_t n;
+
+    s_v6 = true;
+    n = armv7m_disasm(buf, buflen, pc, insn, len);
+    s_v6 = false;
     return n;
 }
 #endif

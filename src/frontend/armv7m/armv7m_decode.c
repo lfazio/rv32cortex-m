@@ -1526,6 +1526,22 @@ void armv7m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *out)
     }
 }
 
+#if ARMV6M_ANY
+void armv6m_decode(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
+{
+    const uint32_t len = armv7m_insn_len(w0);
+
+    if (len == 4u ? armv6m_has32(w0, w1)
+                  : (w0 & 0xF000u) != 0xB000u || armv6m_has16(w0)) {
+        armv7m_decode(w0, w1, d);
+        return;
+    }
+    armv7m_decode(0xDE00u, 0u, d);
+    d->len = (uint8_t)len;
+    set(d, ARMV7M_OP_UNDEF);
+}
+#endif
+
 #if ARMV8M_ANY
 /*
  * **The M7 refuses a wrong should-be bit and the M33 mostly does not look

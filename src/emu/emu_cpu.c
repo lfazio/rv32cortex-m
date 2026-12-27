@@ -24,6 +24,9 @@ extern const emu_cpu_ops_t ppc_frontend;
 #if EMU_GUEST_ARCH_ARMV7M
 extern const emu_cpu_ops_t armv7m_frontend;
 #endif
+#if EMU_GUEST_ARCH_ARMV6M
+extern const emu_cpu_ops_t armv6m_frontend;
+#endif
 #if EMU_GUEST_ARCH_ARMV8M
 extern const emu_cpu_ops_t armv8m_frontend;
 #endif
@@ -77,13 +80,16 @@ const emu_cpu_ops_t *const emu_frontends[] = {
     &armv8m_frontend, /* after it: the same ELF machine number */
 #endif
 #if EMU_GUEST_ARCH_ARMV8M_TZ
-    &armv8m_tz_frontend, /* and these three */
+    &armv8m_tz_frontend, /* and these four */
 #endif
 #if EMU_GUEST_ARCH_ARMV81M
     &armv81m_frontend,
 #endif
 #if EMU_GUEST_ARCH_ARMV81M_TZ
     &armv81m_tz_frontend,
+#endif
+#if EMU_GUEST_ARCH_ARMV6M
+    &armv6m_frontend, /* last: it runs the least of the others' images */
 #endif
 #if EMU_GUEST_ARCH_M68K
     &m68k_frontend,

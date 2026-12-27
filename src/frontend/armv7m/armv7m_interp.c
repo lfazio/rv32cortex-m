@@ -625,7 +625,12 @@ static X msr(armv7m_cpu_t *c, uint32_t sysm, uint32_t mask, uint32_t v)
                 c->xpsr = (c->xpsr & ~ARMV7M_GE_MASK) | (v & ARMV7M_GE_MASK);
             }
             if ((mask & 2u) != 0u) {
-                c->xpsr = (c->xpsr & ~0xF8000000u) | (v & 0xF8000000u);
+                /* No Q in ARMv6-M's (B1.4.2), whose pseudocode writes the
+                 * reserved bit all the same. */
+                const uint32_t nzcvq =
+                    armv7m_is_v6(c) ? 0xF0000000u : 0xF8000000u;
+
+                c->xpsr = (c->xpsr & ~nzcvq) | (v & nzcvq);
             }
         }
         return OK;
@@ -673,7 +678,7 @@ static X msr(armv7m_cpu_t *c, uint32_t sysm, uint32_t mask, uint32_t v)
             }
             return OK;
         case 4u:
-            armv7m_write_control(c, v);
+            armv7m_write_control(c, armv7m_is_v6(c) ? v & 3u : v);
             return OK;
         default:
             return OK;
@@ -954,6 +959,11 @@ static X t16_ldst(armv7m_cpu_t *c, uint16_t insn, uint32_t pc)
 /* Miscellaneous 16-bit instructions: 1011. Inlined, forced: t32_ldst. */
 static EMU_ALWAYS_INLINE X t16_misc(armv7m_cpu_t *c, uint16_t insn, uint32_t pc)
 {
+#if ARMV6M_ANY
+    if (armv7m_is_v6(c) && !armv6m_has16(insn)) {
+        return ARMV7M_X_UNDEF;
+    }
+#endif
     const uint32_t op = (insn >> 5) & 0x7Fu;
 
     if (op == 0x33u) { /* CPS: 1011 0110 011 im 0 0 I F */
@@ -2509,6 +2519,12 @@ static EMU_ALWAYS_INLINE X exec32(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uin
     const uint32_t op1 = (w0 >> 11) & 3u;
     const uint32_t op2 = (w0 >> 4) & 0x7Fu;
 
+#if ARMV6M_ANY
+    if (armv7m_is_v6(c)) { /* six there are, and all of them there */
+        return armv6m_has32(w0, w1) ? t32_branch_misc(c, w0, w1, pc)
+                                    : ARMV7M_X_UNDEF;
+    }
+#endif
     if (op1 == 1u) {
         if ((op2 & 0x64u) == 0x00u) { /* 00xx0xx: LDM/STM */
             const uint32_t op = (w0 >> 7) & 3u;

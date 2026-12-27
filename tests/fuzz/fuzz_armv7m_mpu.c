@@ -48,6 +48,13 @@
  * sixteen regions, RLAR.PXN, and stores whose bus error is imprecise once
  * more (sys.c on an STM32N6).
  *
+ * **fuzz_armv6m_mpu.c is it for a Cortex-M0+** (FUZZ_ARMV6M), from the
+ * ARMv6-M ARM (DDI 0419E, B3.5): no region under 256 bytes, an unaligned
+ * access refused before the MPU is asked, a store's bus error precise, and
+ * every one of them HardFault, with no register to say which it was. Its
+ * instructions are the sixteen-bit ones, and DMB for one of 32 bits to
+ * fetch across a region's end.
+ *
  * Built only with -DEMU_FUZZ=ON; see docs/fuzzing.md.
  */
 
@@ -65,6 +72,9 @@
 #include "emu/emu_bus.h"
 #include "emu/emu_jit.h"
 
+#ifndef FUZZ_ARMV6M
+#define FUZZ_ARMV6M 0
+#endif
 #ifndef FUZZ_ARMV8M
 #define FUZZ_ARMV8M 0
 #endif
@@ -75,6 +85,9 @@
 #define NAME "fuzz-armv81m-mpu"
 #elif FUZZ_ARMV8M
 #define NAME "fuzz-armv8m-mpu"
+#elif FUZZ_ARMV6M
+#define NAME "fuzz-armv6m-mpu"
+#include "../../src/frontend/armv7m/armv6m.h"
 #else
 #define NAME "fuzz-armv7m-mpu"
 #endif
@@ -119,8 +132,9 @@
 
 #define SENT_FAR 0x0BAD0BADu
 
-/* Normal memory, TEX 001 C 0 B 0: an unaligned access is defined. */
-#define RASR_NORMAL (1u << 19)
+/* Normal memory, TEX 001 C 0 B 0: an unaligned access is defined. ARMv6-M
+ * has no TEX, and C 1 B 0 is its. */
+#define RASR_NORMAL (FUZZ_ARMV6M ? 1u << 17 : 1u << 19)
 
 typedef struct side {
     const char *name;
@@ -387,7 +401,7 @@ static void ref_take(uint32_t exc, uint32_t pc)
                          : (exc == 6u) ? SHCSR_USGFAULTENA
                                        : 0u;
 
-    if (ena != 0u && (R.shcsr & ena) == 0u) {
+    if (FUZZ_ARMV6M || (ena != 0u && (R.shcsr & ena) == 0u)) {
         R.hfsr |= HFSR_FORCED;
         exc = 3u;
         g_st.forced++;
@@ -421,7 +435,7 @@ static bool ref_mema(uint32_t pc, uint32_t addr, uint32_t size, acc_t acc,
     }
     if (ref_byte(addr, acc == A_WRITE) == NULL ||
         ref_byte(addr + size - 1u, acc == A_WRITE) == NULL) {
-        if (acc == A_WRITE &&
+        if (acc == A_WRITE && !FUZZ_ARMV6M &&
             (!FUZZ_ARMV8M || (FUZZ_ARMV81M && (addr >> 20) != 0xE00u))) {
             /*
              * Imprecise, as the F746 and the N6's M55 have it -- the M55 but
@@ -469,6 +483,11 @@ static bool ref_memu(uint32_t pc, uint32_t addr, uint32_t size, acc_t acc,
 {
     if ((addr & (size - 1u)) == 0u) {
         return ref_mema(pc, addr, size, acc, unpriv, val);
+    }
+    if (FUZZ_ARMV6M) { /* AlignmentFault */
+        g_st.split += (addr >> 5) != ((addr + size - 1u) >> 5);
+        ref_take(6u, pc);
+        return false;
     }
     uint32_t v = 0u;
 
@@ -550,9 +569,55 @@ static const char *const k_name[K_COUNT] = {
 #endif
 };
 
+#if FUZZ_ARMV6M
+/* The ones it has, each in its only encoding: by register where the others'
+ * are immediate or signed, r3 the offset, and LDM and STM write r0 back. */
+static const uint8_t k_v6[] = {K_LDR,   K_LDRH, K_LDRB, K_STR,  K_STRH,
+                               K_STRB,  K_LDRSH, K_LDRW, K_STRW, K_LDM,
+                               K_STM,   K_NOP,  K_NOPW, K_LDRLIT};
+
+#define BY_REGISTER(k) ((k) == K_LDRSH || (k) == K_LDRW || (k) == K_STRW)
+
+static bool encode_v6(unsigned k, uint16_t *hw, unsigned *n)
+{
+    *n = 1u;
+    switch (k) {
+    case K_LDRSH:
+        hw[0] = 0x5EC2u; /* ldrsh r2, [r0, r3] */
+        return true;
+    case K_LDRW:
+        hw[0] = 0x58C2u; /* ldr r2, [r0, r3] */
+        return true;
+    case K_STRW:
+        hw[0] = 0x50C1u; /* str r1, [r0, r3] */
+        return true;
+    case K_LDM:
+        hw[0] = 0xC83Cu; /* ldm r0!, {r2-r5} */
+        return true;
+    case K_STM:
+        hw[0] = 0xC01Eu; /* stm r0!, {r1-r4} */
+        return true;
+    case K_NOPW:
+        hw[0] = 0xF3BFu; /* dmb */
+        hw[1] = 0x8F5Fu;
+        *n = 2u;
+        return true;
+    default:
+        return false;
+    }
+}
+#endif
+
 /* r0 the address, r1 the value stored, r2.. the results. */
 static unsigned encode(unsigned k, uint32_t imm, uint16_t *hw)
 {
+#if FUZZ_ARMV6M
+    unsigned n;
+
+    if (encode_v6(k, hw, &n)) {
+        return n;
+    }
+#endif
     static const uint16_t k16[] = {
         [K_LDR] = 0x6802u, [K_LDRH] = 0x8802u, [K_LDRB] = 0x7802u,
         [K_STR] = 0x6001u, [K_STRH] = 0x8001u, [K_STRB] = 0x7001u,
@@ -645,7 +710,9 @@ static bool ref_exec(unsigned k, uint32_t pc, uint32_t imm)
         const uint32_t size = (k == K_LDRB)                   ? 1u
                               : (k == K_LDRH || k == K_LDRSH) ? 2u
                                                               : 4u;
-        const uint32_t addr = a + ((k == K_LDRW) ? (imm & 0xFFFu) : 0u);
+        const uint32_t addr =
+            a + ((k == K_LDRW || (FUZZ_ARMV6M && k == K_LDRSH)) ? imm & 0xFFFu
+                                                                : 0u);
 
         if (!ref_memu(pc, addr, size, A_READ, k == K_LDRT, &v)) {
             return false;
@@ -688,6 +755,7 @@ static bool ref_exec(unsigned k, uint32_t pc, uint32_t imm)
         for (unsigned i = 0; i < n; i++) {
             R.r[2u + i] = got[i];
         }
+        R.r[0] += FUZZ_ARMV6M ? 4u * n : 0u;
         return true;
     }
     case K_STRD:
@@ -704,6 +772,7 @@ static bool ref_exec(unsigned k, uint32_t pc, uint32_t imm)
                 return false;
             }
         }
+        R.r[0] += FUZZ_ARMV6M ? 4u * n : 0u;
         return true;
     }
 #if FUZZ_ARMV8M
@@ -900,7 +969,12 @@ static void build_side(side_t *sd)
         !emu_bus_add_rom(&sd->bus, "code", CODE_BASE, sd->code, CODE_SIZE) ||
         !emu_bus_add_rom(&sd->bus, "vectors", VEC_BASE, g_vec, VEC_SIZE) ||
         !emu_bus_add_mmio(&sd->bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,
-                          &armv7m_scs_ops, c)) {
+#if FUZZ_ARMV6M
+                          &armv6m_scs_ops,
+#else
+                          &armv7m_scs_ops,
+#endif
+                          c)) {
         fprintf(stderr, NAME ": could not build the bus\n");
         abort();
     }
@@ -911,6 +985,9 @@ static void build_side(side_t *sd)
 #endif
 #if FUZZ_ARMV81M
     c->v81 = true;
+#endif
+#if FUZZ_ARMV6M
+    c->v6 = true;
 #endif
     armv7m_reset_state(c);
     c->access_priv = true;
@@ -926,7 +1003,7 @@ static void dump(void)
 
     armv7m_disasm(buf, sizeof(buf), g_cur.pc,
                   (uint64_t)g_cur.hw[0] | ((uint64_t)g_cur.hw[1] << 16),
-                  2u * g_cur.nhw);
+                  2u * g_cur.nhw); /* the superset's: it names them all */
     fprintf(stderr, "  step %u: %s at 0x%08x (%s), Thread %s, SHCSR 0x%08x\n",
             g_cur.step, g_cur.what, g_cur.pc, buf,
             R.npriv ? "unprivileged" : "privileged", R.shcsr);
@@ -976,7 +1053,7 @@ static void run_side(side_t *sd, uint32_t pc, const uint32_t *regs)
     memset(c->active, 0, sizeof(c->active));
     memset(c->pending, 0, sizeof(c->pending));
     c->primask = c->faultmask = c->basepri = 0u;
-    c->shcsr = R.shcsr;
+    c->shcsr = FUZZ_ARMV6M ? 0u : R.shcsr;
     c->cfsr = 0u;
     c->hfsr = 0u;
     c->far = SENT_FAR;
@@ -1014,10 +1091,12 @@ static void compare(const side_t *sd)
     expect(sd, "exc", 0u, exc, R.exc);
     expect(sd, "pc", 0u, c->r[ARMV7M_PC],
            R.exc ? VEC_BASE + VEC_STUB : g_cur.pc + 2u * g_cur.nhw);
-    expect(sd, "cfsr", 0u, c->cfsr, R.cfsr);
-    expect(sd, "hfsr", 0u, c->hfsr, R.hfsr);
-    expect(sd, "far", 0u, c->far,
-           (R.cfsr & (CFSR_MMARVALID | CFSR_BFARVALID)) ? R.far : SENT_FAR);
+    if (!FUZZ_ARMV6M) { /* which has none of the three to read */
+        expect(sd, "cfsr", 0u, c->cfsr, R.cfsr);
+        expect(sd, "hfsr", 0u, c->hfsr, R.hfsr);
+        expect(sd, "far", 0u, c->far,
+               (R.cfsr & (CFSR_MMARVALID | CFSR_BFARVALID)) ? R.far : SENT_FAR);
+    }
     if (R.exc != 0u) {
         uint32_t ret = 0u;
         const uint32_t sp = c->r[ARMV7M_SP];
@@ -1092,9 +1171,20 @@ static void do_insn(in_t *in, unsigned k, const uint32_t *at)
     for (unsigned i = 0; i < 13u; i++) {
         R.r[i] = 0x9E3779B9u * (i + 13u * (unsigned)g_cur.step);
     }
+#if FUZZ_ARMV6M
+    R.r[0] = (at != NULL) ? *at : pick_near(in);
+    if (at == NULL && (byte(in) & 7u) != 0u) { /* or most fault before the MPU is asked */
+        R.r[0] &= ~3u;
+    }
+    if (BY_REGISTER(k)) {
+        R.r[3] = imm;
+        R.r[0] -= imm;
+    }
+#else
     R.r[0] = (at != NULL) ? *at
                           : pick_near(in) -
                                 ((k == K_LDRW || k == K_STRW) ? imm : 0u);
+#endif
 #if FUZZ_ARMV8M
     /* An end cut short of the harness's memory is beside it, and ref_byte
      * has none of what is there. */
@@ -1216,7 +1306,8 @@ static void do_step(in_t *in)
                     pxn | ((attr & 0x80u) ? 0u : 1u));
 #else
         /* 32 bytes to 4 KB, mostly; sometimes everything. */
-        const uint32_t sz = (sel & 0x80u) ? 31u : 4u + (sel & 7u);
+        const uint32_t least = FUZZ_ARMV6M ? 7u : 4u; /* 256 */
+        const uint32_t sz = (sel & 0x80u) ? 31u : least + (sel & 7u);
         static const uint8_t k_ap[7] = {0u, 1u, 2u, 3u, 5u, 6u, 7u};
         const uint32_t attr = byte(in);
         const uint32_t srd = (sz >= 7u) ? byte(in) : 0u;
@@ -1265,9 +1356,30 @@ static void do_step(in_t *in)
         do_insn(in, k_kinds[sel & 3u], &at);
         break;
     }
+#elif FUZZ_ARMV6M
+    case 5: { /* the same: a byte at one of a region's ends, or of one of its
+               * eighths', the MPU on, by either and with a background or not */
+        const uint32_t sel = byte(in);
+        const uint32_t r = byte(in);
+        const uint32_t base = region_base(r % 6u);
+        const uint32_t size = region_size(r % 6u);
+        const uint32_t at = base +
+                            ((sel & 4u) ? size : (size / 8u) * (r >> 5)) -
+                            ((sel >> 3) & 1u);
+
+        R.npriv = (sel & 0x10u) != 0u;
+        scs_write(MPU_CTRL, (sel & 0x20u) ? 5u : 1u);
+        read_back();
+        do_insn(in, (sel & 1u) ? K_LDRB : K_STRB, &at);
+        break;
+    }
 #endif
     default:
+#if FUZZ_ARMV6M
+        do_insn(in, k_v6[byte(in) % sizeof(k_v6)], NULL);
+#else
         do_insn(in, byte(in) % K_COUNT, NULL);
+#endif
         break;
     }
 }

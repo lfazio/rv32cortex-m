@@ -19,6 +19,10 @@
  * whose exit went back to the dispatcher, which took PendSV there: the
  * ISB's exit decided nothing, and the mutant above passed.
  *
+ * ARMv6-M has no IT, so there every round stores, the bit to be set
+ * worked out without a branch and nought in the others, which ICSR
+ * ignores.
+ *
  * The handler checks r3 against r6, the ADDs counted before the pend,
  * and counts the entries that agreed in r5. Prints ISBPEND-OK if all
  * four did, ISBPEND-BAD if any did not.
@@ -51,10 +55,18 @@ _start:
     movs    r5, #0              /* PendSV entries that found r3 == r6 */
     movs    r2, #16
 loop:
+#if __ARM_ARCH >= 7
     cmp     r2, #4
     itt     ls
     movls   r6, r3
     strls   r1, [r0]            /* pended: the last four rounds */
+#else
+    mov     r6, r3
+    subs    r7, r2, #5
+    asrs    r7, r7, #31
+    ands    r7, r1
+    str     r7, [r0]
+#endif
     dsb
     isb
     adds    r3, #1              /* after PendSV, the rounds it is pended */
@@ -67,7 +79,8 @@ loop:
     ldr     r1, =badmsg
 2:  ldr     r2, =0x10000000     /* the UART's transmit register */
 3:  ldrb    r3, [r1]
-    cbz     r3, 4f
+    cmp     r3, #0
+    beq     4f
     strb    r3, [r2]
     adds    r1, #1
     b       3b

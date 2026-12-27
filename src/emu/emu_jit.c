@@ -45,14 +45,13 @@
  * Microcontroller sizes. These tables are .bss, and on a target every byte
  * of them is a byte the guest does not get: at the host figures below they
  * are 192 KB, which is more RAM than the part this runs on has to spare.
- * 256 of each is what the Thumb-2 backend used before the framework
- * existed, and the cache it manages is 12 KB.
+ * The build says how many (CMakeLists.txt, EMU_JIT_BLOCKS).
  */
 #ifndef EMU_JIT_MAX_BLOCKS
-#define EMU_JIT_MAX_BLOCKS 256u
+#define EMU_JIT_MAX_BLOCKS EMU_JIT_BLOCKS
 #endif
 #ifndef EMU_JIT_HASH_SIZE
-#define EMU_JIT_HASH_SIZE 256u
+#define EMU_JIT_HASH_SIZE EMU_JIT_BLOCKS
 #endif
 #ifndef EMU_JIT_BLOCK_RESERVE
 #define EMU_JIT_BLOCK_RESERVE 512u

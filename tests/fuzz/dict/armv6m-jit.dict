@@ -1,0 +1,52 @@
+# fuzz-armv6m-jit's dictionary: ARMv7-M's (armv7m-jit.dict, which says what
+# the lines mean), in what a Cortex-M0+ has -- no MOVW, so an address is
+# shifted into place, and nothing but words to the System Control Space.
+#
+# The registers are its seeds': r0 the address, r1 the value, r7 an offset.
+# r1 starts at 0x20002020: IRQs 5, 13 and 29. IPSR counts them in six bits.
+#!taken cfg_primask nvic_iser store_r1 nvic_ispr cpsie_i_then_add
+
+# The configuration word with PRIMASK set (CFG_PRIMASK), so a pended
+# interrupt waits for CPSIE. Not assembly: the input's first four bytes.
+cfg_primask="\x00\x04\x00\x00"
+
+# NVIC_ISER, and the SCB's ICSR.
+#: movs r0, #0xE0 | lsls r0, r0, #16 | adds r0, #0xE1 | lsls r0, r0, #8
+nvic_iser="\xe0\x20\x00\x04\xe1\x30\x00\x02"
+#: movs r0, #0xE0 | lsls r0, r0, #16 | adds r0, #0xED | lsls r0, r0, #8 | adds r0, #4
+scb_icsr="\xe0\x20\x00\x04\xed\x30\x00\x02\x04\x30"
+
+# Enable, pend and clear-pending, relative to ISER.
+#: str r1, [r0]
+store_r1="\x01\x60"
+#: movs r7, #0x80 | lsls r7, r7, #1 | str r1, [r0, r7]
+nvic_ispr="\x80\x27\x7f\x00\xc1\x51"
+#: movs r7, #0xC0 | lsls r7, r7, #1 | str r1, [r0, r7]
+nvic_icpr="\xc0\x27\x7f\x00\xc1\x51"
+# ICSR's PENDSVSET and PENDSTSET.
+#: movs r1, #0x10 | lsls r1, r1, #24
+pendsvset="\x10\x21\x09\x06"
+#: movs r1, #4 | lsls r1, r1, #24
+pendstset="\x04\x21\x09\x06"
+
+# The masks: the enables are declined, so taken at the same boundary.
+#: cpsid i
+cpsid_i="\x72\xb6"
+#: cpsie i | adds r5, #1
+cpsie_i_then_add="\x62\xb6\x01\x35"
+#: cpsie i
+cpsie_i="\x62\xb6"
+#: movs r2, #0
+zero_r2="\x00\x22"
+#: msr primask, r2
+primask_r2="\x82\xf3\x10\x88"
+#: msr control, r1 | isb
+control_r1="\x81\xf3\x14\x88\xbf\xf3\x6f\x8f"
+#: mrs r3, xpsr
+xpsr_r3="\xef\xf3\x03\x83"
+#: isb
+isb="\xbf\xf3\x6f\x8f"
+#: wfi
+wfi="\x30\xbf"
+#: svc #0
+svc="\x00\xdf"

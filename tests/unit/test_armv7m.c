@@ -294,7 +294,8 @@ static bool ua_apart(unsigned core, uint16_t w0, uint16_t w1)
 
 static void decode_agrees(unsigned core)
 {
-    static const char *const k_core[4] = {"7", "8", "8.1", "8 with TrustZone"};
+    static const char *const k_core[] = {"7", "8", "8.1", "8 with TrustZone",
+                                         "8.1 with TrustZone"};
     /*
      * Every 16-bit encoding, and for each of the 6144 first halfwords of
      * a 32-bit one a spread of second halfwords -- or all 65536 of them

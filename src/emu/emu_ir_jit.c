@@ -993,7 +993,7 @@ EMU_IR_DEFINE_X86_BACKEND(g4mh_backend_jit, g4mh_ir_frontend, g4mh);
 
 #if EMU_GUEST_ARCH_ARMV7M || EMU_GUEST_ARCH_ARMV8M ||                         \
     EMU_GUEST_ARCH_ARMV8M_TZ || EMU_GUEST_ARCH_ARMV81M ||                    \
-    EMU_GUEST_ARCH_ARMV81M_TZ
+    EMU_GUEST_ARCH_ARMV81M_TZ || EMU_GUEST_ARCH_ARMV6M
 #include "armv7m/armv7m_ir.h"
 /* `a7m`, not `armv7m`: the macro names a static run function after its
  * prefix, and armv7m_run is the interpreter's. */

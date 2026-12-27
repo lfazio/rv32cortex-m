@@ -34,7 +34,9 @@ MEMORY {
 
 SECTIONS {
     .vectors : { KEEP(*(.vectors)) } > ROM
-    .text    : { *(.text*) *(.rodata*) } > ROM
+    /* To a word: start.S copies .data from right behind it by words, and
+     * an ARMv6-M core refuses one that is not aligned. */
+    .text    : { *(.text*) *(.rodata*) . = ALIGN(4); } > ROM
 
     /*
      * AT> ROM is what makes this work: the run addresses accumulate in

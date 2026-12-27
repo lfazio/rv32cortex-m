@@ -23,6 +23,14 @@
     .syntax unified
     .thumb
 
+#if __ARM_ARCH >= 7
+#define LOAD ldr.w r8, [r4]
+#define LOAD_LEN 4
+#else /* ARMv6-M's is the narrow one */
+#define LOAD ldr r5, [r4]
+#define LOAD_LEN 2
+#endif
+
     .section .vectors, "a"
     .word   0x20010000          /* initial SP: the DTCM's top */
     .word   _start + 1
@@ -38,7 +46,7 @@ _start:
     movs    r7, #100
     b       loop
 loop:
-    ldr.w   r8, [r4]            /* precise BusFault: the block's first */
+    LOAD                        /* precise BusFault: the block's first */
     adds    r6, #1
     cmp     r6, r7
     blt     loop
@@ -46,7 +54,8 @@ loop:
     ldr     r1, =okmsg
     ldr     r2, =0x10000000     /* the UART's transmit register */
 1:  ldrb    r3, [r1]
-    cbz     r3, 2f
+    cmp     r3, #0
+    beq     2f
     strb    r3, [r2]
     adds    r1, #1
     b       1b
@@ -64,14 +73,14 @@ loop:
     str     r0, [r1]
     dsb
     isb
-    ldr.w   r8, [r4]            /* locks up */
+    LOAD                        /* locks up */
     bkpt    #0                  /* not reached */
 
-    /* Step over the load: ldr.w is four bytes. */
+    /* Step over the load. */
     .thumb_func
 fault:
     ldr     r1, [sp, #24]
-    adds    r1, #4
+    adds    r1, #LOAD_LEN
     str     r1, [sp, #24]
     bx      lr
 

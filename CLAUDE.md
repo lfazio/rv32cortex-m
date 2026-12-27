@@ -31,7 +31,7 @@ Three axes, independent of each other:
 | axis | what it decides | selected by |
 |---|---|---|
 | platform | where it runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6\|rp2350` |
-| frontend | what it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,ARMV8M_TZ,ARMV81M,ARMV81M_TZ,M68K}` |
+| frontend | what it emulates | `EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,ARMV8M_TZ,ARMV81M,ARMV81M_TZ,ARMV6M,M68K}` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`; `--jit` on the host runner |
 
 ```
@@ -47,10 +47,10 @@ include/g4mh/  src/frontend/g4mh/  Renesas RH850 G4MH: core, decoder,
 include/ppc/   src/frontend/ppc/   NXP e200z7: core, decoder, disassembler,
                                  interpreter, IR translator, EFPU2
 include/armv7m/ src/frontend/armv7m/  ARMv7E-M: core, decoder, interpreter,
-                                 IR translator, NVIC; and ARMv8-M, the
-                                 same with TrustZone (armv8m_tz*.c) and
-                                 ARMv8.1-M (MVE), each a frontend of its
-                                 own over them
+                                 IR translator, NVIC; and ARMv6-M
+                                 (armv6m.c), ARMv8-M, the same with
+                                 TrustZone (armv8m_tz*.c) and ARMv8.1-M
+                                 (MVE), each a frontend of its own over them
 include/m68k/  src/frontend/m68k/  MC68000: core, decoder, disassembler,
                                  interpreter, IR translator; the 68020's,
                                  68030's and 68040's (m68020_*.c); st/, the Atari
@@ -117,7 +117,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
+./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -338,6 +338,11 @@ Each has cost more than one session, and every one recurred.
   clear, and 504 replayed inputs had it nowhere (fuzz-ir's kind 25). And
   what a generator repeats hides an offset: masks of period 8, in sectors of
   multiples of 8, read right from the wrong sector (`fuzz-floppy`).
+- **A count of runs is not a count of questions**: a fuzzer's first 12,000 from
+  an empty corpus are a few bytes each, and passed an MPU whose regions were
+  twice their size; 500 files of 700 random bytes find it in five seconds
+  (`fuzz-armv6m-mpu`). And what faults first hides what is behind it: 59% of
+  its instructions faulted, unaligned or in no memory, before the MPU was asked.
 - **State a harness leaves at nought is a question it never asks**: 385
   instructions ran by both with FPCR 0, and with any in it translated code
   noted FPIAR for BSUN, which the interpreter does not (`any_unit`).
@@ -705,7 +710,9 @@ Each has cost more than one session, and every one recurred.
   symbol first.
 - **When the ratios of two binaries agree to two decimals, read the raw
   counts.** And a null result tests a hypothesis too: identical counts
-  at 1024 table entries said the table was never the limit.
+  at 1024 table entries said the table was never the limit -- for that
+  frontend: ARMv6-M's, identical at 112 and 128 KB of buffer, said that the
+  table was (`EMU_JIT_BLOCKS`, 11.99 to 9.33 cycles an instruction).
 
 ### Stale artefacts, flags and the build
 
@@ -1404,6 +1411,10 @@ image of no bytes, a division by zero (`stx-track-image-of-no-bytes`).
   JIT the RP2350's next alarm was past before it was written, the handler
   still being translated, and 2 interrupts of 100 came (`rp2350drv`, `arm`).
   And time the second pass: the first is the translator's (4.8 ms for 2.3).
+- **The stricter sibling runs what the others forgave**: `.data` ended at an odd
+  halfword of the image, and `start.S`'s copy by words went from it on three
+  Cortex-Ms; the M0+ has no unaligned access, and stopped at its eighth
+  instruction (`guest.ld`, `ALIGN(4)`).
 - **`&&label` is not a resume address** -- emit it inside the asm -- and
   entering S-mode by `mret` and leaving by `ecall` loses the frame.
 - **A program with no C runtime has no `gp`**; print a line before each

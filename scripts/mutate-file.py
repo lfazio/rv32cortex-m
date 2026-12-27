@@ -39,6 +39,14 @@ unbroken one, with 0:
           --test test_m68k_fpu
           --tool m68k-fpu "tests/m68k-check/fpu.py {} --count 300 --jobs 1"
 
+A TARGET of a subdirectory is said with it, which is how a fuzzer is asked
+what it would notice (docs/fuzzing.md):
+
+    scripts/mutate-file.py build/fuzz src/frontend/armv7m/armv7m_exc.c
+          --lines 418-477 --test test_cpu
+          --tool tests/fuzz/fuzz-armv6m-mpu
+                 "{} -runs=12000 -seed=5 -artifact_prefix=/tmp/"
+
 Prints each survivor with its line. A survivor is a hole in the tests or a
 line that does nothing (CLAUDE.md): read it before writing the test.
 """
@@ -166,7 +174,8 @@ def main():
     cc = flags_of(a.build, "emucore", a.file)
     unit = link_of(a.build, "tests/unit", "emu-unit")
     host = link_of(a.build, "src/platform/host", "emu-host")
-    tools = [(link_of(a.build, "", target), command) for target, command in a.tool]
+    tools = [(link_of(a.build, *os.path.split(target)), command)
+             for target, command in a.tool]
 
     def link(how, obj, out):
         d, args = how
@@ -203,7 +212,8 @@ def main():
         src, obj = d + "/m.c", d + "/m.o"
         with open(src, "w", encoding="utf-8") as f:
             f.write(text)
-        r = run(["cc", *cc, "-w", "-c", src, "-o", obj], limit=120)
+        # the compiler that links it: clang, for a fuzz tree's flags
+        r = run([unit[1][0], *cc, "-w", "-c", src, "-o", obj], limit=120)
         if r is None or r.returncode:
             return "compile"
         r = link(unit, obj, d + "/unit")

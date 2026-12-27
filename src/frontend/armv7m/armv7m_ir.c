@@ -513,6 +513,13 @@ const emu_ir_target_t armv7m_ir_target = {
  *   the MPU on          every access needs a permission check
  *   CCR.UNALIGN_TRP     an unaligned access has to fault
  *
+ * -- but on ARMv6-M, where that is no switch but the rule, and saying no
+ * for it would be saying no for ever. Nor is it needed: what a backend
+ * inlines is the aligned access, and any other goes to the two functions
+ * above, which refuse it (emu_ir.h; the loop kernels take an aligned run
+ * or none). The other cores keep the test, for a guest that turns the trap
+ * on is looking for these and not for speed.
+ *
  * Both move jit_gen when they are written, so such a block does not
  * survive the change. Privilege needs nothing: with the MPU off the
  * default map lets unprivileged code at RAM, and the System Control
@@ -570,8 +577,8 @@ static bool a7_fast_mem(armv7m_cpu_t *c, emu_ir_fastmem_t *out)
 {
     emu_region_t *r;
 
-    if ((c->mpu_ctrl & 1u) != 0u || (c->ccr & (1u << 3)) != 0u ||
-        c->bus == NULL) {
+    if ((c->mpu_ctrl & 1u) != 0u ||
+        ((c->ccr & (1u << 3)) != 0u && !armv7m_is_v6(c)) || c->bus == NULL) {
         return false;
     }
     r = emu_bus_find(c->bus, c->r[13] - 4u);
@@ -601,6 +608,12 @@ static void decode(const armv7m_cpu_t *c, uint16_t w0, uint16_t w1, I *d)
 #if ARMV8M_ANY
     if (armv7m_is_v8(c)) {
         armv8m_decode(w0, w1, d);
+        return;
+    }
+#endif
+#if ARMV6M_ANY
+    if (armv7m_is_v6(c)) {
+        armv6m_decode(w0, w1, d);
         return;
     }
 #endif

@@ -100,6 +100,7 @@
 #define NIRQ(c)                                \
     (armv7m_is_v81(c)  ? ARMV81M_NIRQ_IMPL     \
      : armv7m_is_v8(c) ? ARMV8M_NIRQ_IMPL      \
+     : armv7m_is_v6(c) ? ARMV6M_NIRQ_IMPL      \
                        : ARMV7M_NIRQ_IMPL)
 #define PRIO_RESERVED(c, exc)                                       \
     (((exc) >= 7u && (exc) <= 10u) || (exc) == 13u ||               \

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """fuzz-dict.py - assemble the fuzz dictionaries' tokens.
 
-    scripts/fuzz-dict.py [--check] [rv32|armv7m|g4mh|ppc|m68k ...]
+    scripts/fuzz-dict.py [--check] [rv32|armv7m|armv6m|g4mh|ppc|m68k ...]
 
 tests/fuzz/dict/<ISA>-jit.dict is a libFuzzer dictionary in which every
 token is written as assembly on the `#:` line above it, instructions
@@ -14,7 +14,7 @@ separated by ` | `:
 This assembles each `#:` line with the toolchain scripts/fuzz.sh builds
 that target's seeds with -- CC-RH, in its docker image, for G4MH -- and
 rewrites the token below it. A token with no `#:` line (a configuration
-word) is kept as written. With no ISA, all five. --check rewrites
+word) is kept as written. With no ISA, all six. --check rewrites
 nothing and fails if any token differs from what its assembly gives.
 
     scripts/fuzz-dict.py --compose DIR ISA
@@ -47,7 +47,7 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DICT_DIR = os.path.join(ROOT, "tests", "fuzz", "dict")
-ISAS = ["rv32", "armv7m", "g4mh", "ppc", "m68k"]
+ISAS = ["rv32", "armv7m", "armv6m", "g4mh", "ppc", "m68k"]
 TOKEN = re.compile(r'^([A-Za-z0-9_]+)="(.*)"\s*$')
 
 
@@ -75,6 +75,10 @@ def gnu(isa):
     if isa == "armv7m":
         return (shutil.which("arm-none-eabi-gcc"),
                 ["-mcpu=cortex-m7", "-mthumb"], ".syntax unified\n.thumb\n")
+    if isa == "armv6m":
+        return (shutil.which("arm-none-eabi-gcc"),
+                ["-mcpu=cortex-m0plus", "-mthumb"],
+                ".syntax unified\n.thumb\n")
     if isa == "ppc":
         gcc = (os.environ.get("PPC_GCC") or cache_var("PPC_GCC")
                or shutil.which("powerpc64-linux-gnu-gcc"))

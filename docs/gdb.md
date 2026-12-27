@@ -79,6 +79,7 @@ Every frontend has one:
 | RV32 | `src/frontend/rv32/rv_gdb.c` | 33: x0..x31, pc | 32 | `org.gnu.gdb.riscv.cpu` |
 | G4MH | `src/frontend/g4mh/g4mh_gdb.c` | 66: r0..r31, sr0..sr31, pc, fp | 64 | gdb's built-in v850 numbering |
 | ARMv7-M | `src/frontend/armv7m/armv7m_gdb.c` | 34: r0..r12, sp, lr, pc, xpsr, d0..d15, fpscr | 15 | `org.gnu.gdb.arm.m-profile`, `org.gnu.gdb.arm.vfp` |
+| ARMv6-M | the same file | 17: r0..r12, sp, lr, pc, xpsr | 15 | `org.gnu.gdb.arm.m-profile`; `armv6s-m` |
 | PowerPC | `src/frontend/ppc/ppc_gdb.c` | 72: r0..r31, pc, msr, cr, lr, ctr, xer, ev0h..ev31h, acc, spefscr | 32 | `org.gnu.gdb.power.core`, `org.gnu.gdb.power.spe`; `powerpc:e500` |
 
 ARMv7-M's d<n> is s<2n+1>:s<2n>, and gdb builds s0..s31 from them --

@@ -21,6 +21,7 @@
 #include "armv7m/armv7m_ir.h"
 #include "armv7m/armv7m_memmap.h"
 
+#include "armv6m.h"
 #include "armv8m_tz.h"
 #include "emu/emu_cpu.h"
 #include "emu/emu_gdb.h"
@@ -29,6 +30,9 @@
 #include <string.h>
 
 const emu_gdb_target_t *armv7m_gdb_target(void);
+#if ARMV6M_ANY
+const emu_gdb_target_t *armv6m_gdb_target(void);
+#endif
 
 static armv7m_cpu_t g_cpu EMU_HOT_DATA;
 
@@ -98,11 +102,20 @@ static void armv7m_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
     c->state = EMU_STATE_RUNNING;
 }
 
+#if EMU_GUEST_ARCH_ARMV6M
+static void armv6m_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
+{
+    armv7m_ops_init(cpu, bus, coreid);
+    /* Then the reset again: its values are the model's. */
+    cpu_of(cpu)->v6 = true;
+    armv7m_reset_state(cpu_of(cpu));
+}
+#endif
+
 #if EMU_GUEST_ARCH_ARMV8M
 static void armv8m_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
 {
     armv7m_ops_init(cpu, bus, coreid);
-    /* Then the reset again: its values are the model's. */
     cpu_of(cpu)->v8 = true;
     armv7m_reset_state(cpu_of(cpu));
 }
@@ -325,6 +338,12 @@ static bool armv7m_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
                emu_bus_add_mmio(bus, "scs-ns", ARMV8M_SCS_NS_BASE,
                                 ARMV7M_SCS_SIZE, &armv8m_tz_scs_ns_ops,
                                 cpu_of(cpu));
+    }
+#endif
+#if ARMV6M_ANY
+    if (armv7m_is_v6(cpu_of(cpu))) {
+        return emu_bus_add_mmio(bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,
+                                &armv6m_scs_ops, cpu_of(cpu));
     }
 #endif
     return emu_bus_add_mmio(bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,
@@ -658,7 +677,7 @@ static void armv7m_report(emu_print_fn out, void *ctx)
  * in the entry point's low bit and in attributes, not in e_machine --
  * and nor is the architecture's version, so an ELF for an M33 is given
  * to the first of the two and `--frontend armv8m` says otherwise. */
-#define ARMVXM_FRONTEND(a_name, a_desc, a_map, a_init, a_disasm)              \
+#define ARMVXM_FRONTEND(a_name, a_desc, a_map, a_init, a_disasm, a_gdb)       \
     {                                                                         \
         .name = a_name, .desc = a_desc, .nregs = ARMV7M_NREGS, .ncores = 1u,  \
         .elf_machine = 40u, .guest_map = a_map, .instance = armv7m_instance,  \
@@ -671,7 +690,7 @@ static void armv7m_report(emu_print_fn out, void *ctx)
         .set_irq = armv7m_ops_set_irq, .set_nmi = armv7m_ops_set_nmi,         \
         .dump = armv7m_dump, .reg_name = armv7m_reg_name,                     \
         .reg_read = armv7m_reg_read, .reg_write = armv7m_reg_write,           \
-        .gdb_target = armv7m_gdb_target, .disasm = A_DISASM(a_disasm),        \
+        .gdb_target = a_gdb, .disasm = A_DISASM(a_disasm),                    \
         A_REPORT                                                              \
     }
 
@@ -686,7 +705,20 @@ static const emu_guest_map_t k_armv7m_map = {
 
 const emu_cpu_ops_t armv7m_frontend =
     ARMVXM_FRONTEND("armv7m", "ARM Cortex-M (ARMv7E-M, Thumb-2)",
-                    &k_armv7m_map, armv7m_ops_init, armv7m_disasm);
+                    &k_armv7m_map, armv7m_ops_init, armv7m_disasm,
+                    armv7m_gdb_target);
+#endif
+
+#if EMU_GUEST_ARCH_ARMV6M
+/* An STM32G0's, and every small STM32's: the same two addresses again. */
+static const emu_guest_map_t k_armv6m_map = {
+    .rom_base = ARMV7M_GUEST_FLASH_BASE,
+    .ram_base = ARMV7M_GUEST_RAM_BASE,
+};
+
+const emu_cpu_ops_t armv6m_frontend =
+    ARMVXM_FRONTEND("armv6m", "ARM Cortex-M0+ (ARMv6-M)", &k_armv6m_map,
+                    armv6m_ops_init, armv6m_disasm, armv6m_gdb_target);
 #endif
 
 #if EMU_GUEST_ARCH_ARMV8M
@@ -698,7 +730,8 @@ static const emu_guest_map_t k_armv8m_map = {
 
 const emu_cpu_ops_t armv8m_frontend =
     ARMVXM_FRONTEND("armv8m", "ARM Cortex-M33 (ARMv8-M Mainline)",
-                    &k_armv8m_map, armv8m_ops_init, armv8m_disasm);
+                    &k_armv8m_map, armv8m_ops_init, armv8m_disasm,
+                    armv7m_gdb_target);
 #endif
 
 #if EMU_GUEST_ARCH_ARMV8M_TZ
@@ -711,7 +744,8 @@ static const emu_guest_map_t k_armv8m_tz_map = {
 
 const emu_cpu_ops_t armv8m_tz_frontend =
     ARMVXM_FRONTEND("armv8m-tz", "ARM Cortex-M33 with TrustZone",
-                    &k_armv8m_tz_map, armv8m_tz_ops_init, armv8m_disasm);
+                    &k_armv8m_tz_map, armv8m_tz_ops_init, armv8m_disasm,
+                    armv7m_gdb_target);
 #endif
 
 #if EMU_GUEST_ARCH_ARMV81M
@@ -724,7 +758,8 @@ static const emu_guest_map_t k_armv81m_map = {
 
 const emu_cpu_ops_t armv81m_frontend =
     ARMVXM_FRONTEND("armv81m", "ARM Cortex-M55 (ARMv8.1-M, MVE)",
-                    &k_armv81m_map, armv81m_ops_init, armv81m_disasm);
+                    &k_armv81m_map, armv81m_ops_init, armv81m_disasm,
+                    armv7m_gdb_target);
 #endif
 
 #if EMU_GUEST_ARCH_ARMV81M_TZ
@@ -736,5 +771,6 @@ static const emu_guest_map_t k_armv81m_tz_map = {
 
 const emu_cpu_ops_t armv81m_tz_frontend =
     ARMVXM_FRONTEND("armv81m-tz", "ARM Cortex-M55 with TrustZone",
-                    &k_armv81m_tz_map, armv81m_tz_ops_init, armv81m_disasm);
+                    &k_armv81m_tz_map, armv81m_tz_ops_init, armv81m_disasm,
+                    armv7m_gdb_target);
 #endif

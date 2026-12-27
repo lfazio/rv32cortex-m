@@ -7,7 +7,7 @@
 #   platform    where it runs        EMU_PLATFORM=host|stm32f446|stm32f746|stm32n6|
 #                                    rp2350
 #   frontend    what it emulates     EMU_GUEST_ARCH_{RV32,G4MH,PPC,ARMV7M,ARMV8M,
-#                                    ARMV8M_TZ,ARMV81M,ARMV81M_TZ,M68K}
+#                                    ARMV8M_TZ,ARMV81M,ARMV81M_TZ,ARMV6M,M68K}
 #   backend     how it executes      EMU_JIT=ON|OFF, per frontend
 #
 # The ISA-agnostic runtime (src/emu) owns the bus, the passthrough window,
@@ -101,6 +101,10 @@ option(EMU_GUEST_ARCH_ARMV81M "ARM Cortex-M55 frontend (ARMv8.1-M, MVE)"
 option(EMU_GUEST_ARCH_ARMV81M_TZ
        "ARM Cortex-M55 frontend with TrustZone (ARMv8.1-M, MVE)"
        ${_fe_default})
+# ARMv6-M, a Cortex-M0+: the other way, a core model over the same sources
+# that has less of everything (docs/frontend/armv6m.md).
+option(EMU_GUEST_ARCH_ARMV6M "ARM Cortex-M0+ frontend (ARMv6-M)"
+       ${_fe_default})
 # The MC68000, the plain one: a 24-bit bus and no part of what the 68010
 # and the 68020 added. Big-endian. See docs/frontend/m68k.md.
 option(EMU_GUEST_ARCH_M68K "Motorola MC68000 frontend (big-endian)"
@@ -114,7 +118,7 @@ option(EMU_GUEST_ARCH_M68K "Motorola MC68000 frontend (big-endian)"
 # `default:` cases that silently decline.
 #
 set(_frontend_count 0)
-foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M ARMV81M_TZ M68K)
+foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M ARMV81M_TZ ARMV6M M68K)
     if(EMU_GUEST_ARCH_${_fe})
         math(EXPR _frontend_count "${_frontend_count} + 1")
     endif()
@@ -122,7 +126,7 @@ endforeach()
 if(_frontend_count EQUAL 0)
     message(FATAL_ERROR "at least one EMU_GUEST_ARCH_* must be enabled")
 endif()
-# The Cortex-M models, which share their sources: any of the five, and
+# The Cortex-M models, which share their sources: any of the six, and
 # what some of them have that others do not.
 set(_any_armv81m OFF)
 if(EMU_GUEST_ARCH_ARMV81M OR EMU_GUEST_ARCH_ARMV81M_TZ)
@@ -137,7 +141,7 @@ if(EMU_GUEST_ARCH_ARMV8M OR _any_armv81m OR _any_armv8m_tz)
     set(_any_armv8m ON)
 endif()
 set(_any_cortex_m OFF)
-if(EMU_GUEST_ARCH_ARMV7M OR _any_armv8m)
+if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV6M OR _any_armv8m)
     set(_any_cortex_m ON)
 endif()
 
@@ -369,6 +373,22 @@ else()
 endif()
 set(EMU_JIT_CODE_BYTES "${_jit_bytes_default}" CACHE STRING
     "JIT code cache size in bytes")
+
+# How many blocks a microcontroller's framework keeps track of, and a hash
+# of the same size: 76 bytes of RAM each, which the guest does not get.
+#
+# 256 holds more than the buffer does for every frontend but ARMv6-M, whose
+# blocks are shorter: sixteen-bit instructions, and a branch where the
+# others have an IT block. Its CoreMark filled the table with 84 KB of code
+# in 112. On the F746 with 96 KB, 512 is 9.33 host cycles an instruction
+# for 11.99, and 19 KB less for the guest; the others' did not follow (RV32
+# +0.5%, ARMv7-M -0.8%, G4MH -0.3%, PowerPC +5.6%).
+set(_jit_blocks_default 256)
+if(EMU_GUEST_ARCH_ARMV6M AND EMU_JIT_CODE_BYTES GREATER 65536)
+    set(_jit_blocks_default 512)
+endif()
+set(EMU_JIT_BLOCKS "${_jit_blocks_default}" CACHE STRING
+    "JIT block table size on a microcontroller")
 
 #
 # Which linker section the JIT's code buffer lands in.
@@ -814,6 +834,7 @@ set(_regions_armv8m 6)
 set(_regions_armv8m_tz 7)
 set(_regions_armv81m 6)
 set(_regions_armv81m_tz 7)
+set(_regions_armv6m 6)
 set(_regions_m68k 7)
 if(M68K_ATARI_ST AND M68K_020) # a TT has its first 16 MB twice
     set(_regions_m68k 13)
@@ -821,7 +842,7 @@ elseif(M68K_AMIGA) # its memories, and the holes between them
     set(_regions_m68k 12)
 endif()
 set(_regions_frontend 0)
-foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M ARMV81M_TZ M68K)
+foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M ARMV81M_TZ ARMV6M M68K)
     string(TOLOWER "${_fe}" _fe_l)
     if(EMU_GUEST_ARCH_${_fe} AND _regions_${_fe_l} GREATER _regions_frontend)
         set(_regions_frontend ${_regions_${_fe_l}})
@@ -1014,6 +1035,7 @@ target_compile_definitions(emucore PUBLIC
     EMU_GUEST_ARCH_ARMV8M_TZ=$<BOOL:${EMU_GUEST_ARCH_ARMV8M_TZ}>
     EMU_GUEST_ARCH_ARMV81M=$<BOOL:${EMU_GUEST_ARCH_ARMV81M}>
     EMU_GUEST_ARCH_ARMV81M_TZ=$<BOOL:${EMU_GUEST_ARCH_ARMV81M_TZ}>
+    EMU_GUEST_ARCH_ARMV6M=$<BOOL:${EMU_GUEST_ARCH_ARMV6M}>
     EMU_GUEST_ARCH_M68K=$<BOOL:${EMU_GUEST_ARCH_M68K}>
     EMU_MAX_REGIONS=${EMU_MAX_REGIONS}
     EMU_REGIONS_FRONTEND=${_regions_frontend}
@@ -1035,6 +1057,7 @@ target_compile_definitions(emucore PUBLIC
     # nothing: -DEMU_JIT_CODE_BYTES=32768 still reported `code 1728/12288`
     # and produced figures identical to the digit.
     EMU_IR_JIT_STATIC_BYTES=${EMU_JIT_CODE_BYTES}u
+    EMU_JIT_BLOCKS=${EMU_JIT_BLOCKS}u # a microcontroller's
     #
     # And where it lives. Quoted twice on purpose: the C source uses the
     # macro as a string literal in __attribute__((section(...))), so the
@@ -1267,7 +1290,7 @@ if(EMU_GUEST_ARCH_M68K)
 endif()
 
 # ---------------------------------------------------------------------
-# Frontend: ARM Cortex-M (ARMv7E-M, ARMv8-M Mainline and ARMv8.1-M)
+# Frontend: ARM Cortex-M (ARMv6-M, ARMv7E-M, ARMv8-M Mainline, ARMv8.1-M)
 # ---------------------------------------------------------------------
 
 if(_any_cortex_m)
@@ -1281,6 +1304,7 @@ if(_any_cortex_m)
         src/frontend/armv7m/armv7m_exc.c
         src/frontend/armv7m/armv7m_fpu.c
         src/frontend/armv7m/armv7m_nvic.c
+        $<$<BOOL:${EMU_GUEST_ARCH_ARMV6M}>:src/frontend/armv7m/armv6m.c>
         $<$<BOOL:${_any_armv8m}>:src/frontend/armv7m/armv8m_exc.c>
         $<$<BOOL:${_any_armv8m_tz}>:src/frontend/armv7m/armv8m_tz.c>
         $<$<BOOL:${_any_armv8m_tz}>:src/frontend/armv7m/armv8m_tz_mem.c>
@@ -1715,7 +1739,8 @@ if(EMU_PLATFORM STREQUAL "host" AND _any_cortex_m)
         EMU_GUEST_ARCH_ARMV8M=$<BOOL:${EMU_GUEST_ARCH_ARMV8M}>
         EMU_GUEST_ARCH_ARMV8M_TZ=$<BOOL:${EMU_GUEST_ARCH_ARMV8M_TZ}>
         EMU_GUEST_ARCH_ARMV81M=$<BOOL:${EMU_GUEST_ARCH_ARMV81M}>
-        EMU_GUEST_ARCH_ARMV81M_TZ=$<BOOL:${EMU_GUEST_ARCH_ARMV81M_TZ}>)
+        EMU_GUEST_ARCH_ARMV81M_TZ=$<BOOL:${EMU_GUEST_ARCH_ARMV81M_TZ}>
+        EMU_GUEST_ARCH_ARMV6M=$<BOOL:${EMU_GUEST_ARCH_ARMV6M}>)
 endif()
 
 # ---------------------------------------------------------------------
@@ -1841,6 +1866,9 @@ if(EMU_GUEST_ARCH_ARMV81M)
 endif()
 if(EMU_GUEST_ARCH_ARMV81M_TZ)
     list(APPEND _frontends "armv81m-tz (Cortex-M55 with TrustZone)")
+endif()
+if(EMU_GUEST_ARCH_ARMV6M)
+    list(APPEND _frontends "armv6m (Cortex-M0+, ARMv6-M)")
 endif()
 if(EMU_GUEST_ARCH_M68K)
     list(APPEND _frontends "m68k (MC68000, big-endian)")

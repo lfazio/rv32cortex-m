@@ -79,7 +79,10 @@ that was neither.
 
 ## armvX-m
 
-- [ ] **ARMv6-M in the ARMv7-M frontend**, which becomes armvX-m.
+ARMv6-M, ARMv7-M, ARMv8-M and ARMv8.1-M are in, the last two with TrustZone
+too: [armv6m.md](frontend/armv6m.md), [armv7m.md](frontend/armv7m.md),
+[armv8m.md](frontend/armv8m.md), [armv81m.md](frontend/armv81m.md).
+
 - [ ] **The ETMv3/v4 trace unit, and the trace buffer in the JIT**:
       capture a guest's execution -- its instructions, the values of its
       registers, its memory accesses -- with the BPU's and the trace

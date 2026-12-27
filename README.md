@@ -33,7 +33,9 @@ same way: [docs/frontend/armv8m.md](docs/frontend/armv8m.md) -- and with
 TrustZone, both states: [docs/frontend/armv8m-tz.md](docs/frontend/armv8m-tz.md). So does a
 Cortex-M55 (ARMv8.1-M with Helium), held to an STM32N6's:
 [docs/frontend/armv81m.md](docs/frontend/armv81m.md), and its TrustZone:
-[docs/frontend/armv81m-tz.md](docs/frontend/armv81m-tz.md).
+[docs/frontend/armv81m-tz.md](docs/frontend/armv81m-tz.md). And a
+Cortex-M0+ (ARMv6-M), with no part here to hold it to:
+[docs/frontend/armv6m.md](docs/frontend/armv6m.md).
 
 ---
 
@@ -71,7 +73,7 @@ Three axes, independent of each other:
 | axis | what it decides | selected by |
 |---|---|---|
 | platform | where it runs | `EMU_PLATFORM=host\|stm32f446\|stm32f746\|stm32n6\|rp2350` |
-| frontend | what it emulates | `EMU_GUEST_ARCH_RV32`, `EMU_GUEST_ARCH_G4MH`, `EMU_GUEST_ARCH_PPC`, `EMU_GUEST_ARCH_ARMV7M`, `EMU_GUEST_ARCH_ARMV8M`, `EMU_GUEST_ARCH_ARMV8M_TZ`, `EMU_GUEST_ARCH_ARMV81M`, `EMU_GUEST_ARCH_ARMV81M_TZ`, `EMU_GUEST_ARCH_M68K` |
+| frontend | what it emulates | `EMU_GUEST_ARCH_RV32`, `EMU_GUEST_ARCH_G4MH`, `EMU_GUEST_ARCH_PPC`, `EMU_GUEST_ARCH_ARMV7M`, `EMU_GUEST_ARCH_ARMV8M`, `EMU_GUEST_ARCH_ARMV8M_TZ`, `EMU_GUEST_ARCH_ARMV81M`, `EMU_GUEST_ARCH_ARMV81M_TZ`, `EMU_GUEST_ARCH_ARMV6M`, `EMU_GUEST_ARCH_M68K` |
 | backend | how it executes | `EMU_JIT=ON\|OFF`, `--jit` on the host runner |
 
 ---
@@ -115,9 +117,9 @@ ctest --test-dir build/host -L fast
 ```
 
 **The host builds every frontend**: one `emu-host` runs an RV32, G4MH,
-PowerPC, ARMv7-M, ARMv8-M or 68000 guest, choosing from the image's ELF
-header or `--frontend NAME` -- which ARMv8-M always needs, its ELF being an
-ARMv7-M one to look at. A flat `.bin` carries no architecture and runs as
+PowerPC, Cortex-M or 68000 guest, choosing from the image's ELF
+header or `--frontend NAME` -- which ARMv6-M and ARMv8-M always need, their
+ELFs being ARMv7-M ones to look at. A flat `.bin` carries no architecture and runs as
 RV32 unless `--frontend` says otherwise. Turn one off by name --
 `-DEMU_GUEST_ARCH_PPC=OFF`, and likewise for the others; a build
 directory configured before this
@@ -199,6 +201,7 @@ and the boards do not. A PowerPC firmware takes `-DPPC_GUEST=` instead
 |---|---|---|
 | `EMU_JIT` | `ON`; `OFF` on an F446 with G4MH | The JIT. `OFF` is smaller, and is how a suspected JIT bug is isolated. |
 | `EMU_JIT_CODE_BYTES` | per board | Code cache, on a microcontroller: on the F746 64 KB, or 96 KB with PowerPC or ARMv7-M compiled in (and 64 again with G4MH); 128 on the N6; 32 on the F446. **The dominant performance term, and a threshold rather than a dial**: below a guest's translated working set the JIT is *slower* than the interpreter -- see [docs/jit/tuning.md](docs/jit/tuning.md). A host has 64 MB. |
+| `EMU_JIT_BLOCKS` | 256 | Blocks a microcontroller's JIT keeps track of, 76 bytes of RAM each; 512 with ARMv6-M compiled in and a buffer over 64 KB ([tuning.md](docs/jit/tuning.md#framework-table-sizes)) |
 | `EMU_JIT_LOOP_CAP` | `128` | Guest instructions per block entry: an interrupt-latency knob, not a throughput one. |
 | `EMU_NET` | `ON` on the F746, `OFF` elsewhere | lwIP over PPP (or SLIP, `EMU_NET_LINK`) on the console UART: telnet, gdb and TFTP. **The UART stops being a console** -- `OFF` gets it back. |
 | `EMU_ENABLE_TRACE` | `OFF` | Per-instruction trace hook. Slow, and the fastest way to find where execution diverges. |
@@ -674,7 +677,7 @@ src/frontend/
   ppc/            core, decoder, disassembler, interpreter, translator,
                   the embedded FP unit, the MMU
   armv7m/         core, decoder, disassembler, interpreter, translator,
-                  exceptions, NVIC; and ARMv8-M's (armv8m_exc.c),
+                  exceptions, NVIC; ARMv6-M's (armv6m.c), ARMv8-M's (armv8m_exc.c),
                   TrustZone's (armv8m_tz*.c) and ARMv8.1-M's, with MVE
                   (armv81m*.c)
   m68k/           core, decoder, disassembler, interpreter, translator,
@@ -743,7 +746,10 @@ armv81m`, with `vloops` besides: RV32's vectorised loops, for Helium. The
 Cortex-M33's run on `--frontend armv8m-tz` as well, in the Secure state all
 along, and `armv8m-tzone` on it alone: a Secure program with gates and a
 Non-secure one that calls them, in one image. The Cortex-M55's do the same
-on `--frontend armv81m-tz`, with `armv81m-tzone`.
+on `--frontend armv81m-tz`, with `armv81m-tzone`. For a Cortex-M0+ they are
+`armv6m-*`, for `--frontend armv6m`, less the four that need an
+instruction or a fault register of ARMv7-M's, and
+with `v6m`: what that core does otherwise.
 
 Instruction-level conformance is not a guest: it is
 `tests/armv7m-diff/run.py`, which runs generated instructions, raw
@@ -779,6 +785,7 @@ VLE or Book E:
 | [docs/frontend/g4mh.md](docs/frontend/g4mh.md) | G4MH scope, and what is *not* verified |
 | [docs/frontend/ppc.md](docs/frontend/ppc.md) | e200z7 scope, the decoder, FP unit, MMU and JIT, and how each is checked without an e200 |
 | [docs/frontend/armv7m.md](docs/frontend/armv7m.md) | ARMv7-M scope, the board-differential suites, the JIT |
+| [docs/frontend/armv6m.md](docs/frontend/armv6m.md) | ARMv6-M: the Cortex-M0+, what holds it with no part to ask, and where its manual leaves a choice |
 | [docs/frontend/armv8m.md](docs/frontend/armv8m.md) | ARMv8-M: what a Cortex-M33 does that a Cortex-M7 does not, and how it was asked |
 | [docs/frontend/armv8m-tz.md](docs/frontend/armv8m-tz.md) | the same with TrustZone: the two states, the attribution unit, the gates, what an RP2350's answered in its Secure state |
 | [docs/frontend/armv81m.md](docs/frontend/armv81m.md) | ARMv8.1-M: the Cortex-M55 with Helium, what an STM32N6's answered, its JIT |

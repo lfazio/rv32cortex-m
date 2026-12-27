@@ -39,7 +39,8 @@ armv7m_frame_check:
     push    {r4, r5, r6, r7, lr}
 
     mov     r7, r0              /* remember the bias to undo it     */
-    sub     sp, sp, r0          /* and apply it                      */
+    rsbs    r0, r0, #0          /* and apply it, in what ARMv6-M has */
+    add     sp, r0
     mov     r4, sp              /* the sp an exception must preserve */
 
     ldr     r6, =g_ticks
@@ -63,20 +64,20 @@ armv7m_frame_check:
 
     cmp     r0, #0x11
     beq     2f
-    orr     r5, r5, #1
+    adds    r5, #1
 2:  cmp     r1, #0x22
     beq     3f
-    orr     r5, r5, #2
+    adds    r5, #2
 3:  cmp     r2, #0x33
     beq     4f
-    orr     r5, r5, #4
+    adds    r5, #4
 4:  cmp     r3, #0x44
     beq     5f
-    orr     r5, r5, #8
+    adds    r5, #8
 5:  mov     r0, r12
     cmp     r0, #0x55
     beq     6f
-    orr     r5, r5, #16
+    adds    r5, #16
 
     /*
      * And the stack pointer, which is what the alignment bit is about:
@@ -86,7 +87,7 @@ armv7m_frame_check:
 6:  mov     r0, sp
     cmp     r0, r4
     beq     7f
-    orr     r5, r5, #32
+    adds    r5, #32
 
 7:  mov     r0, r5
     add     sp, sp, r7

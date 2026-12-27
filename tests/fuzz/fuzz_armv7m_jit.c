@@ -71,6 +71,11 @@
  * fuzz_armv81m_tz_jit.c is both, and has two configuration words: the first
  * is fuzz_armv8m_tz_jit.c's, the second what only fuzz_armv81m_jit.c's has.
  *
+ * fuzz_armv6m_jit.c is it for a Cortex-M0+ (FUZZ_ARMV6M), which has none of
+ * what most of the word sets: no trap to turn on or off in CCR, no FPU, no
+ * FAULTMASK, BASEPRI or SHCSR. An unaligned access always faults there, and
+ * every fault is HardFault.
+ *
  * Built only with -DEMU_FUZZ=ON; see scripts/fuzz.sh, docs/fuzzing.md
  * and fuzz_harness.h.
  */
@@ -89,6 +94,9 @@
 
 #include "fuzz_harness.h"
 
+#ifndef FUZZ_ARMV6M
+#define FUZZ_ARMV6M 0
+#endif
 #ifndef FUZZ_ARMV8M
 #define FUZZ_ARMV8M 0
 #endif
@@ -103,6 +111,9 @@
 #endif
 #if FUZZ_ARMV81M
 #include "../../src/frontend/armv7m/armv81m.h"
+#endif
+#if FUZZ_ARMV6M
+#include "../../src/frontend/armv7m/armv6m.h"
 #endif
 
 /*
@@ -223,6 +234,7 @@ static const fz_target_t g_target = {
             : FUZZ_ARMV81M   ? "fuzz-armv81m-jit"
             : FUZZ_ARMV8M_TZ ? "fuzz-armv8m-tz-jit"
             : FUZZ_ARMV8M    ? "fuzz-armv8m-jit"
+            : FUZZ_ARMV6M    ? "fuzz-armv6m-jit"
                              : "fuzz-armv7m-jit",
     .active = &armv7m_backend,
     .budget = 20000u,
@@ -439,6 +451,9 @@ static void build(side_t *sd)
 #if FUZZ_ARMV8M_TZ
     c->tz = true;
 #endif
+#if FUZZ_ARMV6M
+    c->v6 = true;
+#endif
     armv7m_reset_state(c);
     c->access_priv = true;
     c->state = EMU_STATE_RUNNING;
@@ -454,6 +469,9 @@ static void build(side_t *sd)
     sd->scs_ns_dev = sd->scs_dev;
     sd->scs_dev.ops = &armv8m_tz_scs_ops;
     sd->scs_ns_dev.ops = &armv8m_tz_scs_ns_ops;
+#endif
+#if FUZZ_ARMV6M
+    sd->scs_dev.ops = &armv6m_scs_ops;
 #endif
 
     for (uint32_t i = 0; i < 13u; i++) {
@@ -553,7 +571,10 @@ static void dump_program(void)
             (n == 4u) ? (uint16_t)(g_code[off + 2] | (g_code[off + 3] << 8))
                       : 0u;
 
-#if FUZZ_ARMV81M
+#if FUZZ_ARMV6M
+        armv6m_disasm(buf, sizeof(buf), CODE_BASE + (uint32_t)off,
+                      (uint64_t)hw | ((uint64_t)w1 << 16), n);
+#elif FUZZ_ARMV81M
         armv81m_disasm(buf, sizeof(buf), CODE_BASE + (uint32_t)off,
                        (uint64_t)hw | ((uint64_t)w1 << 16), n);
 #else
@@ -802,6 +823,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             size = 0u;
         }
     }
+#if FUZZ_ARMV6M /* what the core has of it */
+    g_cfg = (g_cfg & (CFG_NPRIV | CFG_SPSEL | CFG_HANDLER | CFG_PRIMASK |
+                      CFG_SMC)) |
+            CFG_NOFPU;
+#endif
     g_len = (size < CODE_SIZE - 4u) ? size & ~(size_t)1 : CODE_SIZE - 4u;
     for (uint32_t i = 0; i < CODE_SIZE; i += 2u) {
         put16(&g_code[i], BKPT);

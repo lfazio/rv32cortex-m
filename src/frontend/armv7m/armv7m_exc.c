@@ -122,6 +122,9 @@ void armv7m_reset_state(armv7m_cpu_t *c)
     c->scr = 0u;
     /* STKALIGN and BP read as one and ignore writes on the M7: 0x00040200. */
     c->ccr = CCR_STKALIGN | (armv7m_is_v8(c) ? CCR_NONBASETHRDENA : CCR_BP);
+    if (armv7m_is_v6(c)) { /* the two it has, and neither can be written */
+        c->ccr = CCR_STKALIGN | CCR_UNALIGN_TRP;
+    }
     c->shcsr = 0u;
     c->cfsr = 0u;
     c->hfsr = 0u;
@@ -433,7 +436,8 @@ static bool mpu_permits(const armv7m_cpu_t *c, uint32_t addr, bool priv,
         const uint32_t rasr = c->mpu_rasr[r];
         const uint32_t sz = (rasr >> 1) & 31u;
 
-        if ((rasr & 1u) == 0u || sz < 4u) {
+        /* 32 bytes, or on ARMv6-M 256, at the least. */
+        if ((rasr & 1u) == 0u || sz < (armv7m_is_v6(c) ? 7u : 4u)) {
             continue;
         }
         const uint64_t size = (uint64_t)1 << (sz + 1u);
@@ -599,11 +603,13 @@ armv7m_exc_t armv7m_mem_write_checked(armv7m_cpu_t *c, uint32_t addr,
     c->access_priv = priv;
     if (emu_bus_write(c->bus, addr, size, v) != EMU_FAULT_NONE) {
         c->access_priv = true;
-        if (armv7m_is_v8(c) &&
-            (!armv7m_is_v81(c) || (addr >> 20) == 0xE00u)) {
+        if (armv7m_is_v6(c) ||
+            (armv7m_is_v8(c) &&
+             (!armv7m_is_v81(c) || (addr >> 20) == 0xE00u))) {
             /* Precise on the M33, as a load's: sys.c `bus-*`. The M55 is
              * the M7 again, but for a register of its own that it may not
-             * write (sysret.h `stir-unpriv`). */
+             * write (sysret.h `stir-unpriv`). ARMv6-M allows either (Table
+             * B1-6), and the M0+ has no buffer for a store to wait in. */
             fault_at(c, BFSR_PRECISERR, BFSR_BFARVALID, addr);
             return bus_error_ignored(c) ? OK : ARMV7M_X_BUSFAULT;
         }
@@ -665,7 +671,7 @@ A7_SHARED void lockup(armv7m_cpu_t *c, uint32_t pc)
     c->faulted = true;
     c->fault_pc = pc;
     c->state = EMU_STATE_HALTED;
-    c->r[ARMV7M_PC] = 0xEFFFFFFEu;
+    c->r[ARMV7M_PC] = armv7m_is_v6(c) ? 0xFFFFFFFEu : 0xEFFFFFFEu;
 }
 
 /* ------------------------------------------------------------------ */
@@ -687,6 +693,10 @@ static bool push_word(armv7m_cpu_t *c, uint32_t addr, uint32_t v, bool priv)
         return false;
     }
     if (emu_bus_write(c->bus, addr, 4u, v) != EMU_FAULT_NONE) {
+        if (armv7m_is_v6(c)) {
+            c->cfsr |= BFSR_STKERR; /* precise, as its stores are */
+            return false;
+        }
         pend_imprecise(c);
         return true;
     }
@@ -895,8 +905,10 @@ static bool exception_taken(armv7m_cpu_t *c, uint32_t exc)
 {
     uint32_t vec = 0u;
     /* A table not aligned to its size repeats: the exception's bits are put
-     * into the address, not added to it (sysret.h `vect-bus`). */
-    const uint32_t at = (c->vtor & ~0x7Fu) | (4u * exc);
+     * into the address, not added to it (sysret.h `vect-bus`). ARMv6-M's are
+     * added, as every manual has it: no M0+ has been asked. */
+    const uint32_t at = armv7m_is_v6(c) ? (c->vtor & ~0x7Fu) + 4u * exc
+                                        : (c->vtor & ~0x7Fu) | (4u * exc);
 
     if (emu_bus_read(c->bus, at, 4u, &vec) != EMU_FAULT_NONE) {
         return false;
@@ -1206,6 +1218,12 @@ A7_SHARED EMU_NOINLINE bool tail_chain(armv7m_cpu_t *c, uint32_t excret)
 /* Which fault an unstacking fault is, and the tail-chain to it. */
 static EMU_NOINLINE void unstack_fault(armv7m_cpu_t *c, uint32_t excret)
 {
+    if (armv7m_is_v6(c) && (excret & 4u) == 0u) {
+        /* The main stack is the one a handler would use: "a lockup at
+         * HardFault priority occurs" (DDI 0419E B1.5.8). */
+        lockup(c, excret);
+        return;
+    }
     if ((c->cfsr & MMFSR_MUNSTKERR) != 0u) {
         return_chain(c, ARMV7M_EXC_MEMMANAGE, SHCSR_MEMFAULTENA, excret);
     } else {
@@ -1255,8 +1273,11 @@ armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
     for (uint32_t w = 0u; w < ARMV7M_NEXC_WORDS; w++) {
         nested += (uint32_t)__builtin_popcount(c->active[w]);
     }
-    /* Bits 27:5 must be ones; bit 4 is the frame type. */
-    if ((excret & 0x0FFFFFE0u) != 0x0FFFFFE0u || !bit_get(c->active, ret_exc)) {
+    /* Bits 27:5 must be ones; bit 4 is the frame type, of which ARMv6-M has
+     * one, without FP state. */
+    const uint32_t ones = armv7m_is_v6(c) ? 0x0FFFFFF0u : 0x0FFFFFE0u;
+
+    if ((excret & ones) != ones || !bit_get(c->active, ret_exc)) {
         return_fault(c, ret_exc, excret);
         return OK;
     }
@@ -1314,6 +1335,12 @@ armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
             !pop_word(c, frame + 0x1Cu, &w[7], priv)) {
             unstack_fault(c, excret);
             return OK;
+        }
+        if (armv7m_is_v6(c)) {
+            w[7] &= ARMV6M_XPSR | (1u << 9);
+            if (!priv) { /* the frame's exception number is not believed */
+                w[7] &= ~ARMV7M_IPSR_MASK;
+            }
         }
         c->xpsr = (c->xpsr & ~ARMV7M_APSR_MASK) | (w[7] & ARMV7M_APSR_MASK);
         if (to_thread != ((w[7] & ARMV7M_IPSR_MASK) == 0u)) {

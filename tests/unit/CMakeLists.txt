@@ -61,6 +61,9 @@ endif()
 if(EMU_GUEST_ARCH_ARMV7M)
     target_sources(emu-unit PRIVATE test_armv7m.c)
 endif()
+if(EMU_GUEST_ARCH_ARMV6M)
+    target_sources(emu-unit PRIVATE test_armv6m.c)
+endif()
 if(EMU_GUEST_ARCH_M68K)
     target_sources(emu-unit PRIVATE test_m68k.c test_m68k_fpu.c
                                            test_m68k_jit.c test_mc68901.c
@@ -768,9 +771,9 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     endif()
 endif()
 
-# The same guests as a Cortex-M33 runs them, built for one, and as a
-# Cortex-M55 does.
-foreach(_core armv8m armv8m-tz armv81m armv81m-tz)
+# The same guests as a Cortex-M33 runs them, built for one, as a
+# Cortex-M55 does, and as a Cortex-M0+.
+foreach(_core armv8m armv8m-tz armv81m armv81m-tz armv6m)
     string(TOUPPER "${_core}" _on)
     string(REPLACE "-" "_" _on "${_on}")
     if(NOT EMU_GUEST_ARCH_${_on})
@@ -786,6 +789,7 @@ foreach(_core armv8m armv8m-tz armv81m armv81m-tz)
                execprio:EXECPRIO-OK:100000
                stklim:STKLIM-OK:1000000
                tzone:TZONE-OK:2000000
+               v6m:V6M-OK:100000
                coremark:Correct\ operation\ validated:400000000
                dhrystone:Dhrystones\ per\ Second:400000000
                crypto:failures\ 0x00000000:400000000)
@@ -1347,7 +1351,8 @@ target_compile_definitions(emu-unit PRIVATE
     EMU_REGIONS_M68K=${_regions_m68k} EMU_REGIONS_ARMV8M=${_regions_armv8m}
     EMU_REGIONS_ARMV8M_TZ=${_regions_armv8m_tz}
     EMU_REGIONS_ARMV81M=${_regions_armv81m}
-    EMU_REGIONS_ARMV81M_TZ=${_regions_armv81m_tz})
+    EMU_REGIONS_ARMV81M_TZ=${_regions_armv81m_tz}
+    EMU_REGIONS_ARMV6M=${_regions_armv6m})
 target_include_directories(emu-unit PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 # -Wundef with the rest, and it earns its place here rather than being
 # tidiness: it is the warning that catches a capability macro read

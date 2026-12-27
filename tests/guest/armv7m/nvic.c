@@ -150,10 +150,10 @@ void IRQ0_Handler(void)
  *
  * The deadline is moved by one write in the middle of a chain: `warm`
  * iterations of a two-instruction loop, then the store, then a
- * six-instruction wait storing its count to g_iter; the handler keeps
- * that count. The tick is due R + 1 instructions after the store (the
- * first reloads from zero), so it was taken about 6 * g_lat_iter -
- * (R + 1) late, give or take an iteration. `warm` steps 46 instructions
+ * six-instruction wait (seven on ARMv6-M, which has no CBNZ) storing its
+ * count to g_iter; the handler keeps that count. The tick is due R + 1
+ * instructions after the store (the first reloads from zero), so it was
+ * taken about 6 * g_lat_iter - (R + 1) late, give or take an iteration. `warm` steps 46 instructions
  * a trial, which puts the store at every phase of a 512-instruction
  * window over 24 trials.
  *
@@ -170,6 +170,13 @@ void IRQ0_Handler(void)
 #define LAT_TRIALS 24u
 #define LAT_BOUND 256 /* two of the cap's checks */
 #define LAT_ITERS 100000u
+#if __ARM_ARCH >= 7
+#define LAT_WAIT 6u
+#define CBNZ(r, to) "    cbnz  " r ", " to "\n\t"
+#else
+#define LAT_WAIT 7u
+#define CBNZ(r, to) "    cmp   " r ", #0\n\t    bne   " to "\n\t"
+#endif
 
 static unsigned lat_run(unsigned warm, volatile unsigned *reg, unsigned val)
 {
@@ -182,13 +189,13 @@ static unsigned lat_run(unsigned warm, volatile unsigned *reg, unsigned val)
                      "2:  adds  %[n], %[n], #1\n\t"
                      "    str   %[n], [%[it]]\n\t"
                      "    ldr   %[t], [%[tk]]\n\t"
-                     "    cbnz  %[t], 3f\n\t"
+                     CBNZ("%[t]", "3f")
                      "    cmp   %[n], %[lim]\n\t"
                      "    blo   2b\n\t"
                      "3:\n\t"
-                     : [w] "+r"(warm), [n] "+r"(n), [t] "=&l"(t)
-                     : [v] "r"(val), [reg] "r"(reg), [it] "r"(&g_iter),
-                       [tk] "r"(&g_ticks), [lim] "r"(LAT_ITERS)
+                     : [w] "+l"(warm), [n] "+l"(n), [t] "=&l"(t)
+                     : [v] "l"(val), [reg] "l"(reg), [it] "l"(&g_iter),
+                       [tk] "l"(&g_ticks), [lim] "r"(LAT_ITERS)
                      : "cc", "memory");
     return n;
 }
@@ -225,7 +232,7 @@ static int lat_trial(unsigned warm, bool by_csr)
     if (g_lat_iter == 0u) {
         return 0x7FFFFFFF; /* never taken */
     }
-    return (int)(6u * g_lat_iter) - (int)(LAT_R + 1u);
+    return (int)(LAT_WAIT * g_lat_iter) - (int)(LAT_R + 1u);
 }
 
 static void lat_check(void)
@@ -337,6 +344,7 @@ int main(void)
     SYST_CSR = 0u;
     want("primask-releases", g_ticks != 0u, 1u);
 
+#if __ARM_ARCH >= 7
     /*
      * An exception taken inside an IT block must resume with the block
      * intact -- which is why ITSTATE lives in xPSR, where the frame
@@ -429,6 +437,7 @@ int main(void)
     SYST_CSR = 0u;
     want("it-false-skipped", acc_false, 0u);
     want("it-false-ticked", g_ticks != 0u, 1u);
+#endif
 
     /*
      * A deadline moved **sooner from inside translated code**. Under the

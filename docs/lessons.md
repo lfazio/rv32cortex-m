@@ -7522,3 +7522,31 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
 - **A count expected from the code alone is one short.** Three discards were
   due and four came: the first block after a reset is made for a new bus as well
   as for new RAM. The counter was right; it is read from the second block on.
+- **A stricter core is an audit of what the others forgave.** The first guest on
+  the Cortex-M0+ frontend that was compiled C stopped after eight instructions,
+  a HardFault in its own start-up: `.data`'s copy in flash began where `.text`
+  happened to end, at a halfword, and `start.S` copies by words. ARMv7-M and
+  ARMv8-M do that access, slower, and nobody had seen it.
+  `guest.ld` aligns the end of `.text` now. The same core found nothing wrong in
+  the decoder or the interpreter, which three boards had been through.
+- **A count of runs is not a count of questions.** `fuzz-armv6m-mpu` agreed with
+  its reference over 454,084 instructions, and then every line of the MPU's
+  check was broken in turn and the fuzzer asked to notice, 12,000 runs each from
+  an empty corpus: 27 of 86 lived, among them one that made every region twice
+  its size. libFuzzer begins with inputs of a few bytes: 12,000 are 18,000 steps
+  and, with a step added that aims at a region's end, 16 to 37 refused data
+  accesses. 500 files of 700 random bytes, a corpus that costs nothing to make,
+  are 32,000 steps with 854 and take five seconds; 17 lived, and each is a line
+  of another core's, an address with no memory behind it, or the priority's,
+  which other tests hold. Print what the run did beside how often it ran. And of
+  the instructions fetched in the first long run, 59% ended in a HardFault that
+  was not the MPU's: an access that is not aligned faults first on that core.
+- **Two sizes and one set of counters: the limit is somewhere else.** ARMv6-M's
+  CoreMark on the F746 compacted its code buffer 44 times at 96 KB, 18 at 112 and
+  18 at 128, with 729 translations both times and 84 KB in use. That is what a
+  buffer looks like that is not what is full: the block table was, at 256
+  entries, because sixteen-bit code has shorter blocks. The page on tuning had
+  said "the block table is not the limit on the board", which had been measured,
+  on three other frontends. With 512 it is 9.33 host cycles an instruction for
+  11.99 -- and PowerPC 5.6% slower, so the default is that frontend's alone
+  (`EMU_JIT_BLOCKS`).

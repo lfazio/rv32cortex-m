@@ -95,6 +95,7 @@ int main(void)
      *     literal pool, and which were masked with a bit their pattern
      *     does not contain -- so neither ever decoded.
      */
+#if __ARM_ARCH >= 7 /* ARMv6-M has none of these */
     {
         unsigned t;
 
@@ -111,6 +112,7 @@ int main(void)
         __asm__ volatile("movw %0, #0x1234\n\tmovt %0, #0x5678" : "=r"(t));
         want("K", t, 0x56781234u);
     }
+#endif
 
     want("A", x, WANT_A);
     want("B", y, WANT_B);

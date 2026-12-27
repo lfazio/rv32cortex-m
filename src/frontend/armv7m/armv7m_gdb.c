@@ -106,7 +106,7 @@ static void a7_gdb_reg_set(emu_cpu_t *cpu, unsigned n, uint64_t v64)
          * selects different blocks rather than reusing stale ones.
          */
         armv7m_flags_pack(c);
-        c->xpsr = v;
+        c->xpsr = armv7m_is_v6(c) ? v & ARMV6M_XPSR : v;
     } else if (n >= A7_GDB_D0 && n < A7_GDB_FPSCR) {
         const unsigned d = n - A7_GDB_D0;
 
@@ -134,30 +134,34 @@ static void a7_gdb_pc_set(emu_cpu_t *cpu, uint32_t pc)
  * which is its *internal* number and would leave eight empty slots in
  * the `g` packet if copied here.
  */
-static const char k_armv7m_xml[] =
-    "<?xml version=\"1.0\"?>"
-    "<!DOCTYPE target SYSTEM \"gdb-target.dtd\">"
-    "<target version=\"1.0\">"
-    "<architecture>armv7e-m</architecture>"
-    "<feature name=\"org.gnu.gdb.arm.m-profile\">"
-    "<reg name=\"r0\" bitsize=\"32\"/>"
-    "<reg name=\"r1\" bitsize=\"32\"/>"
-    "<reg name=\"r2\" bitsize=\"32\"/>"
-    "<reg name=\"r3\" bitsize=\"32\"/>"
-    "<reg name=\"r4\" bitsize=\"32\"/>"
-    "<reg name=\"r5\" bitsize=\"32\"/>"
-    "<reg name=\"r6\" bitsize=\"32\"/>"
-    "<reg name=\"r7\" bitsize=\"32\"/>"
-    "<reg name=\"r8\" bitsize=\"32\"/>"
-    "<reg name=\"r9\" bitsize=\"32\"/>"
-    "<reg name=\"r10\" bitsize=\"32\"/>"
-    "<reg name=\"r11\" bitsize=\"32\"/>"
-    "<reg name=\"r12\" bitsize=\"32\"/>"
-    "<reg name=\"sp\" bitsize=\"32\" type=\"data_ptr\"/>"
-    "<reg name=\"lr\" bitsize=\"32\"/>"
-    "<reg name=\"pc\" bitsize=\"32\" type=\"code_ptr\"/>"
-    "<reg name=\"xpsr\" bitsize=\"32\"/>"
+#define XML_HEAD(arch)                                            \
+    "<?xml version=\"1.0\"?>"                                     \
+    "<!DOCTYPE target SYSTEM \"gdb-target.dtd\">"                 \
+    "<target version=\"1.0\">"                                    \
+    "<architecture>" arch "</architecture>"
+#define XML_CORE                                                  \
+    "<feature name=\"org.gnu.gdb.arm.m-profile\">"                \
+    "<reg name=\"r0\" bitsize=\"32\"/>"                           \
+    "<reg name=\"r1\" bitsize=\"32\"/>"                           \
+    "<reg name=\"r2\" bitsize=\"32\"/>"                           \
+    "<reg name=\"r3\" bitsize=\"32\"/>"                           \
+    "<reg name=\"r4\" bitsize=\"32\"/>"                           \
+    "<reg name=\"r5\" bitsize=\"32\"/>"                           \
+    "<reg name=\"r6\" bitsize=\"32\"/>"                           \
+    "<reg name=\"r7\" bitsize=\"32\"/>"                           \
+    "<reg name=\"r8\" bitsize=\"32\"/>"                           \
+    "<reg name=\"r9\" bitsize=\"32\"/>"                           \
+    "<reg name=\"r10\" bitsize=\"32\"/>"                          \
+    "<reg name=\"r11\" bitsize=\"32\"/>"                          \
+    "<reg name=\"r12\" bitsize=\"32\"/>"                          \
+    "<reg name=\"sp\" bitsize=\"32\" type=\"data_ptr\"/>"         \
+    "<reg name=\"lr\" bitsize=\"32\"/>"                           \
+    "<reg name=\"pc\" bitsize=\"32\" type=\"code_ptr\"/>"         \
+    "<reg name=\"xpsr\" bitsize=\"32\"/>"                         \
     "</feature>"
+
+static const char k_armv7m_xml[] =
+    XML_HEAD("armv7e-m") XML_CORE
     "<feature name=\"org.gnu.gdb.arm.vfp\">"
     "<reg name=\"d0\" bitsize=\"64\" type=\"ieee_double\"/>"
     "<reg name=\"d1\" bitsize=\"64\" type=\"ieee_double\"/>"
@@ -204,3 +208,28 @@ const emu_gdb_target_t *armv7m_gdb_target(void)
 {
     return &k_armv7m_gdb_target;
 }
+
+#if ARMV6M_ANY
+/* The first seventeen, for a core with no FPU: told of one, gdb passes
+ * floats in registers that are not there. */
+static const char k_armv6m_xml[] = XML_HEAD("armv6s-m") XML_CORE "</target>";
+
+static const emu_gdb_target_t k_armv6m_gdb_target = {
+    .nregs = A7_GDB_D0,
+    .reg_bytes = 4u,
+    .pc_regno = A7_GDB_PC,
+    .reg_get = a7_gdb_reg_get,
+    .reg_set = a7_gdb_reg_set,
+    .pc_get = a7_gdb_pc_get,
+    .pc_set = a7_gdb_pc_set,
+    .stop_signal = 5,
+    .arch = "armv6s-m",
+    .target_xml = k_armv6m_xml,
+};
+
+const emu_gdb_target_t *armv6m_gdb_target(void);
+const emu_gdb_target_t *armv6m_gdb_target(void)
+{
+    return &k_armv6m_gdb_target;
+}
+#endif

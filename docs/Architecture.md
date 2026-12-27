@@ -6,7 +6,7 @@ independent of each other:
 | axis | what it decides | selected by | values |
 |---|---|---|---|
 | **platform** | where the emulator runs | `EMU_PLATFORM` | `host`, `stm32f446`, `stm32f746`, `stm32n6`, `rp2350` |
-| **frontend** | what it emulates | `EMU_GUEST_ARCH_*` | `RV32`, `G4MH`, `PPC`, `ARMV7M`, `ARMV8M`, `ARMV81M`, `M68K` |
+| **frontend** | what it emulates | `EMU_GUEST_ARCH_*` | `RV32`, `G4MH`, `PPC`, `ARMV7M`, `ARMV8M`, `ARMV8M_TZ`, `ARMV81M`, `ARMV81M_TZ`, `ARMV6M`, `M68K` |
 | **backend** | how it executes | `EMU_JIT`, and `--jit` on the host | interpreter; JIT through the shared IR |
 
 Any platform can host any frontend, and every frontend has both
@@ -20,7 +20,7 @@ about which instruction set the guest runs.
 │  platform    host runner | STM32F446 | F746 | N6 | RP2350            │
 ├──────────────────────────────────────────────────────────────────────┤
 │  frontend    emu_cpu_ops_t ──▶ rv32 | g4mh | ppc | m68k | armv7m,    │
-│                                    armv8m[-tz], armv81m[-tz]         │
+│                                    armv6m, armv8m[-tz], armv81m[-tz] │
 ├──────────────────────────────────────────────────────────────────────┤
 │  backend     emu_backend_t ──▶ interpreter                           │
 │                              | translator ─▶ IR ─▶ Thumb-2 | x86-64  │
@@ -51,7 +51,8 @@ src/frontend/
   ppc/            core, decoder, disassembler, interpreter, IR translator,
                   the embedded FP unit
   armv7m/         core, decoder, disassembler, interpreter, IR translator,
-                  exceptions, NVIC and SysTick, FP unit; and ARMv8-M's
+                  exceptions, NVIC and SysTick, FP unit; ARMv6-M's System
+                  Control Space (armv6m.c); and ARMv8-M's
                   exceptions, stack limits, MPU and TT (armv8m_exc.c), its
                   Security Extension (armv8m_tz*.c), and ARMv8.1-M's loops,
                   vectors and FP unit (armv81m*.c)
@@ -152,7 +153,7 @@ cache, block table, chaining, compaction and dispatch for all of them.
 | RV32 | `rv_interp.c` | `rv_ir.c` | x86-64, Thumb-2 (hardware) |
 | G4MH | `g4mh_interp.c` | `g4mh_ir.c` | x86-64, Thumb-2 (hardware) |
 | PowerPC | `ppc_interp.c` | `ppc_ir.c` | x86-64, Thumb-2 (hardware) |
-| ARMv7-M, and ARMv8-M from the same sources | `armv7m_interp.c` | `armv7m_ir.c` | x86-64, Thumb-2 (hardware) |
+| ARMv7-M, and ARMv6-M and ARMv8-M from the same sources | `armv7m_interp.c` | `armv7m_ir.c` | x86-64, Thumb-2 (hardware) |
 | 68000, and the Atari ST and the Amigas round it | `m68k_interp.c` | `m68k_ir.c` | x86-64, Thumb-2 (hardware; the 68000 alone) |
 | 68020, 68030 and 68040, and the Atari TT, the Falcon and the later Amigas | `m68020_interp.c` | `m68k_ir.c` and `m68020_ir.c` | x86-64 |
 

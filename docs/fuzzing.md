@@ -1,13 +1,13 @@
 # Fuzzing
 
-Eighteen targets: one per frontend, and a second for the 68020, 68030 and
+Twenty-eight targets: one per frontend, and a second for the 68020, 68030 and
 68040, each the interpreter against the
 x86-64 JIT on whatever bytes libFuzzer produces; one for the IR itself,
 with no frontend ([below](#the-ir-with-no-frontend)); RV32's
 translation and protection against a walk written from the spec, from
 M-mode ([below](#translation-and-protection-rv32)) and in running code
 ([below](#fetch-and-the-jits-data-tlb-rv32)); one each for G4MH's
-and ARMv7-M's MPUs and PowerPC's TLB, against references written from
+and the Cortex-Ms' MPUs and PowerPC's TLB, against references written from
 their manuals ([G4MH](#protection-g4mh),
 [ARMv7-M and ARMv8-M](#protection-armv7-m-and-armv8-m), [PowerPC](#translation-powerpc)); and
 six for what arrives from outside the guest -- an image, a disk, a
@@ -31,6 +31,7 @@ both backends shared it.
 |---|---|
 | `fuzz-rv32-jit` | the interpreter; Sail and Spike for what it might have wrong (`scripts/run-probe.py`) |
 | `fuzz-armv7m-jit` | the interpreter; the Nucleo-F746ZG for what it might have wrong (`tests/armv7m-diff/`) |
+| `fuzz-armv6m-jit` | the interpreter, and the manual: no Cortex-M0+ is attached |
 | `fuzz-armv8m-jit` | the interpreter; an RP2350's Cortex-M33 for what it might have wrong (`run.py --board rp2350`) |
 | `fuzz-armv8m-tz-jit` | the interpreter; the same RP2350, in its Secure state (`run.py --suite tz`) |
 | `fuzz-armv81m-jit` | the interpreter; an STM32N6's Cortex-M55 for what it might have wrong (`run.py --board n6`) |
@@ -43,6 +44,7 @@ both backends shared it.
 | `fuzz-rv32-mmu` | a Sv32 walk and PMP written from the privileged spec, sharing nothing with `rv_mmu.c`; Sail and Spike, through a probe, for what it might have wrong |
 | `fuzz-g4mh-mpu` | the MPU's check, the cause codes and the instructions' pages, written from the U2B and G4MH manuals; the manual and nothing else |
 | `fuzz-armv7m-mpu` | the architecture's MPU pseudocode, with the F746's answers where it leaves room (`tests/armv7m-diff/sys.c`) |
+| `fuzz-armv6m-mpu` | ARMv6-M's of the same, the manual and nothing else |
 | `fuzz-armv8m-mpu` | the same for PMSAv8 and for TT, from `MPUCheck()` and `TTResp()` |
 | `fuzz-armv8m-tz-mpu` | whose an address is and which of the two MPUs answers for it, from `SecurityCheck()`, `FetchInstr()` and `TTResp()`, with the RP2350's answers where the manual leaves room |
 | `fuzz-armv81m-mpu` | the same, with sixteen regions, PXN, and a store's bus error imprecise, as the STM32N6 answered (`sys81.h`) |
@@ -1181,6 +1183,26 @@ not at first, a limit taken as exclusive and TT's answer for an address in
 two regions: each wants the MPU on, code still allowed to run and one
 address in 32, which bytes drawn apart do not spell. A step draws the whole
 relation now, and a region is laid over another's end on purpose.
+
+**`fuzz-armv6m-mpu` is the same file for a Cortex-M0+** (`FUZZ_ARMV6M`), its
+reference from the ARMv6-M manual (DDI 0419E, B3.5): regions of 256 bytes and
+up, a store's bus error at the store, and every refusal a HardFault with no
+register that says why, so it is held to the address stacked, the registers
+and the RAM. Its instructions are the sixteen-bit ones, with DMB for one of
+32 bits to fetch across a region's end. An access that is not aligned faults
+before the MPU is asked, and with r0 drawn as for the others 59% of the
+instructions fetched ended in a HardFault that was not the MPU's: seven in
+eight are aligned now.
+
+It found nothing in 454,084 instructions (2026-12-27). Asked what it would
+have found (`mutate-file.py --tool tests/fuzz/fuzz-armv6m-mpu`, the 86 mutants
+of `mpu_permits` that compile): **as first written, 59 in 12,000 runs from an
+empty corpus, and every region twice its size was not one of them.** Those runs
+are inputs of a few bytes. A step that puts a byte at a region's end was added,
+and with it they are 18,000 steps and 16 to 37 data accesses refused; 500 files
+of 700 random bytes are 32,000 steps with 854, in five seconds. The 17 mutants
+that live those are ARMv7-M's lines, the edges of the core's own registers,
+where no memory is, and the priority's, which `v6m.c` and `test_armv6m` have.
 
 **`fuzz-armv81m-mpu` is that again for a Cortex-M55** (`FUZZ_ARMV81M`):
 sixteen regions, RLAR's PXN, and stores whose bus error comes after them.
