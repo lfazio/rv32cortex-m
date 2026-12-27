@@ -270,11 +270,14 @@ uint32_t m68020_get_isp(const struct m68k_cpu *c);
 void m68020_set_msp(struct m68k_cpu *c, uint32_t v);
 void m68020_set_isp(struct m68k_cpu *c, uint32_t v);
 
-/* Whatever says where code is has moved: S, the MMU, the bus. */
+/* Whatever says where code is has moved: S, the MMU, the bus. The second is
+ * what every translated block was made under too (m68020_remapped). */
 static inline void m68020_code_moved(m68020_t *e)
 {
     e->code_span = 0u;
 }
+
+void m68020_remapped(struct m68k_cpu *c);
 
 static inline void m68020_directly(m68020_t *e)
 {

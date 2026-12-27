@@ -40,7 +40,7 @@ void m68030_mmu_flush(m68030_mmu_t *m)
 
 static void moved(m68k_cpu_t *c)
 {
-    m68020_code_moved(&c->ext);
+    m68020_remapped(c);
 }
 
 void m68030_mmu_reset(m68k_cpu_t *c)
@@ -85,6 +85,19 @@ typedef struct {
 static bool table_read(m68k_cpu_t *c, uint32_t at, uint32_t *v)
 {
     return emu_bus_read_be(c->bus, at, 4u, v) == EMU_FAULT_NONE;
+}
+
+static bool table_write(m68k_cpu_t *c, uint32_t at, uint32_t v)
+{
+    if (emu_bus_write_be(c->bus, at, 4u, v) != EMU_FAULT_NONE) {
+        return false;
+    }
+#if EMU_HAVE_JIT
+    if (c->code.on) {
+        m68k_code_wrote(c, at, 4u);
+    }
+#endif
+    return true;
 }
 
 /* An index against the limit of the long descriptor in front of its table. */
@@ -188,7 +201,7 @@ static walk_t search(m68k_cpu_t *c, uint32_t addr, uint32_t fc, bool write, bool
                 now |= DESC_M;
                 w.status |= M68030_MMUSR_M;
             }
-            if (now != d && emu_bus_write_be(c->bus, w.last, 4u, now) != EMU_FAULT_NONE) {
+            if (now != d && !table_write(c, w.last, now)) {
                 w.status |= M68030_MMUSR_B | M68030_MMUSR_I;
                 break;
             }

@@ -236,8 +236,21 @@ bool m68020_phys_write(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint32_t fc,
 
     c->ext.bus_fc = (uint8_t)fc;
     ok = cycles_write(c, addr & c->ext.addr_mask, size, v);
+#if EMU_HAVE_JIT
+    if (c->code.on && ok) {
+        m68k_code_wrote(c, addr, size);
+    }
+#endif
     after_device(c);
     return ok;
+}
+
+void m68020_remapped(m68k_cpu_t *c)
+{
+    m68020_code_moved(&c->ext);
+#if EMU_HAVE_JIT
+    m68k_code_remapped(c);
+#endif
 }
 
 static bool refused(m68k_cpu_t *c, uint32_t kind, uint32_t addr, uint32_t size, uint32_t fc,

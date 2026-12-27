@@ -14,15 +14,14 @@
 #if EMU_HAVE_JIT
 
 /*
- * A bit for each LINE bytes of SPAN. On a host that is every word of the
- * bus's 16 MB, a megabyte of which only what is touched exists. On a board
- * it is less than the address space, and two addresses can share a bit:
- * the store that hits for the other's sake costs a translation, not a
- * wrong answer.
+ * A bit for each LINE bytes of SPAN. On a host that is every word of a
+ * 68000's 16 MB, a megabyte of which only what is touched exists. On a board,
+ * and with 32 bits of address, it is less than there is, and two pages can
+ * share their bits: so beside them is which page's they are.
  */
 #if M68K_DTLB
 #define M68K_CODE_LINE_SHIFT 1u
-#define M68K_CODE_SPAN_SHIFT 24u
+#define M68K_CODE_SPAN_SHIFT (M68K_020 ? 26u : 24u)
 #else
 #define M68K_CODE_LINE_SHIFT 4u
 #define M68K_CODE_SPAN_SHIFT 18u
@@ -35,7 +34,21 @@
 #define LINES_A_PAGE (PAGE_BYTES >> M68K_CODE_LINE_SHIFT)
 
 static uint32_t g_line[LINES / 32u];
-static uint8_t g_page[PAGES]; /* whether any of a page's is set */
+
+/* The number of a page, plus one: 0 is none, and MANY is of more than one. */
+#if M68K_020
+typedef uint32_t page_t;
+#else
+typedef uint16_t page_t;
+#endif
+#define MANY ((page_t)~(page_t)0u)
+
+/* Whose bits are set there, and where in the program's addresses that was
+ * translated -- which is the same to a 68000. */
+static page_t g_page[PAGES];
+#if M68K_020
+static page_t g_from[PAGES];
+#endif
 
 /*
  * How often a line was written over: the ones that matter are a handful,
@@ -64,42 +77,81 @@ static uint32_t line_of(uint32_t a)
     return (a >> M68K_CODE_LINE_SHIFT) & (LINES - 1u);
 }
 
-static uint32_t page_of(uint32_t a)
+static uint32_t slot_of_page(uint32_t page)
 {
-    return (a >> PAGE_SHIFT) & (PAGES - 1u);
+    return page & (PAGES - 1u);
 }
 
-static bool marked(uint32_t line)
+/* Whether any of a page's is set, or may be. */
+static bool has_code(uint32_t page)
 {
-    return ((g_line[line / 32u] >> (line % 32u)) & 1u) != 0u;
+    const page_t of = g_page[slot_of_page(page)];
+
+    return of == (page_t)(page + 1u) || of == MANY;
 }
 
-static void clear_page(uint32_t page)
+static bool marked(uint32_t a)
 {
-    if (g_page[page] != 0u) {
-        g_page[page] = 0u;
-        memset(&g_line[page * (LINES_A_PAGE / 32u)], 0, LINES_A_PAGE / 8u);
+    const uint32_t line = line_of(a);
+
+    return ((g_line[line / 32u] >> (line % 32u)) & 1u) != 0u && has_code(a >> PAGE_SHIFT);
+}
+
+static void clear_page(uint32_t slot)
+{
+    if (g_page[slot] != 0u) {
+        g_page[slot] = 0u;
+#if M68K_020
+        g_from[slot] = 0u;
+#endif
+        memset(&g_line[slot * (LINES_A_PAGE / 32u)], 0, LINES_A_PAGE / 8u);
     }
 }
+
+/* Every block, and the marks that were for them. */
+static void discard(m68k_cpu_t *c)
+{
+    if (c->code.on) {
+        for (uint32_t s = 0u; s < PAGES; s++) {
+            clear_page(s);
+        }
+        c->code.on = false;
+    }
+    c->jit_gen++;
+}
+
+static void reach_nothing(m68k_cpu_t *c)
+{
+#if M68K_DTLB
+    for (uint32_t t = 0u; t < M68K_DTLB_TABLES; t++) {
+        for (uint32_t i = 0u; i < M68K_DTLB_ENTRIES; i++) {
+            c->code.dtlb[t][i].read = EMU_DTLB_NONE;
+            c->code.dtlb[t][i].write = EMU_DTLB_NONE;
+        }
+    }
+#else
+    (void)c;
+#endif
+}
+
+#if M68K_020
+void m68k_code_remapped(m68k_cpu_t *c)
+{
+    reach_nothing(c);
+    discard(c);
+}
+#endif
 
 void m68k_code_forget(m68k_cpu_t *c)
 {
-    for (uint32_t p = 0u; p < PAGES; p++) {
-        clear_page(p);
-    }
+    c->code.on = true; /* whoever's the marks are: all of them */
+    reach_nothing(c);
+    discard(c);
     memset(g_often, 0, sizeof(g_often));
-#if M68K_DTLB
-    for (uint32_t i = 0u; i < M68K_DTLB_ENTRIES; i++) {
-        c->code.dtlb[i].read = EMU_DTLB_NONE;
-        c->code.dtlb[i].write = EMU_DTLB_NONE;
-    }
-#endif
-    c->code.on = false;
     c->code.hit = false;
     c->code.in_ram = false;
     c->code.guard = 0u;
     c->code.epoch = c->bus->epoch;
-    c->jit_gen++;
 }
 
 uint8_t *m68k_code_plain(m68k_cpu_t *c, uint32_t a, uint32_t size, bool store,
@@ -129,22 +181,32 @@ uint8_t *m68k_code_plain(m68k_cpu_t *c, uint32_t a, uint32_t size, bool store,
 /* What a block may reach                                              */
 /* ------------------------------------------------------------------ */
 
+#if M68K_020
+#define LATER(c) ((c)->ext.model != M68K_MODEL_68000)
+#define ADDR_MASK(c) (LATER(c) ? (c)->ext.addr_mask : M68K_ADDR_MASK)
+#define MAPPED(c) ((c)->ext.mapped)
+#else
+#define LATER(c) ((void)(c), false)
+#define ADDR_MASK(c) ((void)(c), M68K_ADDR_MASK)
+#define MAPPED(c) ((void)(c), false)
+#endif
+
 /*
- * The largest RAM a 68000 can address, as one window. What is past its 24
- * bits is some other core's, and there may be more of that than of the
- * guest's own: the host runner's picture is 3 MB, and for a while it was
+ * The largest RAM the core can address, as one window. What is past the 24
+ * bits of a 68000 is some other core's, and there may be more of that than of
+ * the guest's own: the host runner's picture is 3 MB, and for a while it was
  * the window, with every access to RAM a call.
  */
 static bool ram_window(const m68k_cpu_t *c, emu_ir_fastmem_t *out)
 {
+    const uint32_t top = ADDR_MASK(c);
     const emu_region_t *best = NULL;
 
     for (uint32_t i = 0u; i < c->bus->count; i++) {
         const emu_region_t *const r = &c->bus->regions[i];
 
         if (r->kind == (uint8_t)EMU_MEM_RAM && r->host != NULL &&
-            r->widths == EMU_WANY && r->base <= M68K_ADDR_MASK &&
-            r->size - 1u <= M68K_ADDR_MASK - r->base &&
+            r->widths == EMU_WANY && r->base <= top && r->size - 1u <= top - r->base &&
             (r->perm & (EMU_PERM_R | EMU_PERM_W)) ==
                 (EMU_PERM_R | EMU_PERM_W) &&
             r->size >= 4u && (best == NULL || r->size > best->size)) {
@@ -161,17 +223,31 @@ static bool ram_window(const m68k_cpu_t *c, emu_ir_fastmem_t *out)
     return true;
 }
 
+#if M68K_DTLB
+/* The user's pages, or the supervisor's. */
+static uint32_t table_of(const m68k_cpu_t *c)
+{
+    return (LATER(c) && (c->sr_sys & M68K_SR_S) != 0u) ? 1u : 0u;
+}
+#endif
+
 void m68k_code_window(m68k_cpu_t *c, emu_ir_block_t *b)
 {
 #if M68K_DTLB
-    if (c->code.in_ram) {
+    if (c->code.in_ram || MAPPED(c)) {
         b->has_dtlb = true;
-        b->dtlb.table_offset = (uint32_t)offsetof(m68k_cpu_t, code.dtlb);
+        b->dtlb.table_offset =
+            (uint32_t)(offsetof(m68k_cpu_t, code.dtlb) +
+                       table_of(c) * M68K_DTLB_ENTRIES * sizeof(emu_dtlb_entry_t));
         b->dtlb.index_mask = M68K_DTLB_ENTRIES - 1u;
         b->dtlb.store_guard_offset = EMU_IR_NO_GUARD;
+        b->dtlb.within = MAPPED(c);
         return;
     }
 #endif
+    if (MAPPED(c)) {
+        return; /* no window is where it was */
+    }
     b->has_fast = ram_window(c, &b->fast);
     if (b->has_fast && c->code.in_ram) {
         b->fast.store_guard_offset = (uint32_t)offsetof(m68k_cpu_t, code.guard);
@@ -180,14 +256,36 @@ void m68k_code_window(m68k_cpu_t *c, emu_ir_block_t *b)
 
 #if M68K_DTLB
 /*
- * The entry for a page is at its number's low eight bits whatever is in
- * the top byte of the address, which the bus does not have and the tag
- * does: a program that keeps something there has an entry of its own for
- * the same page, in the same place.
+ * No block may write to a page by itself any more. The 68000's entry for one
+ * is at its number's low eight bits whatever is in the top byte of the
+ * address, which the bus does not have and the tag does: a program that keeps
+ * something there has an entry of its own for the same page, in the same
+ * place. A later part's can be anywhere, and is known by where it goes.
  */
 static void unreach(m68k_cpu_t *c, uint32_t page)
 {
-    c->code.dtlb[page & (M68K_DTLB_ENTRIES - 1u)].write = EMU_DTLB_NONE;
+    const emu_region_t *r;
+    uintptr_t host;
+
+    if (!LATER(c)) {
+        c->code.dtlb[0][page & (M68K_DTLB_ENTRIES - 1u)].write = EMU_DTLB_NONE;
+        return;
+    }
+    r = emu_bus_find(c->bus, page << PAGE_SHIFT);
+    if (r == NULL || r->host == NULL) {
+        return;
+    }
+    host = (uintptr_t)r->host + ((page << PAGE_SHIFT) - r->base);
+    for (uint32_t t = 0u; t < M68K_DTLB_TABLES; t++) {
+        for (uint32_t i = 0u; i < M68K_DTLB_ENTRIES; i++) {
+            emu_dtlb_entry_t *const e = &c->code.dtlb[t][i];
+
+            if (e->write != EMU_DTLB_NONE &&
+                (uintptr_t)(e->write << PAGE_SHIFT) + e->addend == host) {
+                e->write = EMU_DTLB_NONE;
+            }
+        }
+    }
 }
 
 /*
@@ -195,32 +293,46 @@ static void unreach(m68k_cpu_t *c, uint32_t page)
  * has to be even and no more, so one can start in a page's last two bytes
  * and end in the next page. So there is none for the last page of a
  * region, and none to write where the next page begins with code.
+ *
+ * With a memory management unit on, the next page is somewhere else and the
+ * promise cannot be made; a block's own test keeps the two bytes inside
+ * (emu_ir_dtlb_t::within), and an entry is for what is one page to the unit
+ * too. One that lets a block write is made by a write alone, which has been
+ * allowed and has set the page's M.
  */
-void m68k_code_reach(m68k_cpu_t *c, uint32_t addr, const emu_region_t *r)
+void m68k_code_reach(m68k_cpu_t *c, uint32_t addr, uint32_t phys, bool store,
+                     const emu_region_t *r)
 {
     const uint32_t vpn = addr >> PAGE_SHIFT;
-    const uint32_t at = (addr & M68K_ADDR_MASK) & ~M68K_DTLB_PAGE_MASK;
-    const uint32_t page = at >> PAGE_SHIFT;
-    emu_dtlb_entry_t *const e = &c->code.dtlb[vpn & (M68K_DTLB_ENTRIES - 1u)];
+    const uint32_t at = phys & ~M68K_DTLB_PAGE_MASK;
+    const uint32_t bytes = PAGE_BYTES + (MAPPED(c) ? 0u : 2u);
+    emu_dtlb_entry_t *const e = &c->code.dtlb[table_of(c)][vpn & (M68K_DTLB_ENTRIES - 1u)];
+    const bool wrote = store || !MAPPED(c) || (e->read == vpn && e->write == vpn);
 
-    if (r == NULL || at < r->base || r->size < PAGE_BYTES + 2u ||
-        at - r->base > r->size - (PAGE_BYTES + 2u)) {
+    if (r == NULL || at < r->base || r->size < bytes || at - r->base > r->size - bytes) {
         return;
     }
+#if M68K_020
+    if (MAPPED(c) && c->ext.mmu.offset < PAGE_BYTES - 1u) {
+        return;
+    }
+#endif
     e->read = vpn; /* m68k_code_plain asked whether it can be */
-    e->write =
-        (r->kind == (uint8_t)EMU_MEM_RAM && (r->perm & EMU_PERM_W) != 0u &&
-         g_page[page] == 0u && !marked(line_of(at + PAGE_BYTES)))
-            ? vpn
-            : EMU_DTLB_NONE;
+    e->write = (wrote && r->kind == (uint8_t)EMU_MEM_RAM && (r->perm & EMU_PERM_W) != 0u &&
+                !has_code(at >> PAGE_SHIFT) && (MAPPED(c) || !marked(at + PAGE_BYTES)))
+                   ? vpn
+                   : EMU_DTLB_NONE;
     e->addend = (uintptr_t)r->host + (at - r->base) -
                 (uintptr_t)(addr & ~M68K_DTLB_PAGE_MASK);
 }
 #else
-void m68k_code_reach(m68k_cpu_t *c, uint32_t addr, const emu_region_t *r)
+void m68k_code_reach(m68k_cpu_t *c, uint32_t addr, uint32_t phys, bool store,
+                     const emu_region_t *r)
 {
     (void)c;
     (void)addr;
+    (void)phys;
+    (void)store;
     (void)r;
 }
 #endif
@@ -238,37 +350,50 @@ void m68k_code_in_ram(m68k_cpu_t *c)
     }
 }
 
-void m68k_code_mark(m68k_cpu_t *c, uint32_t lo, uint32_t hi)
+/* One more page for a place, or the one that is there. */
+static page_t with(page_t was, uint32_t page)
+{
+    const page_t one = (page_t)(page + 1u);
+
+    return (was == 0u || was == one) ? one : MANY;
+}
+
+void m68k_code_mark(m68k_cpu_t *c, uint32_t lo, uint32_t hi, uint32_t pc)
 {
     c->code.on = true;
     for (uint32_t a = line_start(lo); a < hi; a += 1u << M68K_CODE_LINE_SHIFT) {
         const uint32_t line = line_of(a);
+        const uint32_t page = a >> PAGE_SHIFT;
+        const uint32_t slot = slot_of_page(page);
 
-        if (marked(line)) {
+#if M68K_020
+        g_from[slot] = with(g_from[slot], (pc + (a - lo)) >> PAGE_SHIFT);
+#endif
+        if (g_page[slot] == (page_t)(page + 1u) &&
+            ((g_line[line / 32u] >> (line % 32u)) & 1u) != 0u) {
             continue;
         }
-        g_line[line / 32u] |= 1u << (line % 32u);
 #if M68K_DTLB
-        if (g_page[page_of(a)] == 0u) {
-            unreach(c, a >> PAGE_SHIFT);
+        if (g_page[slot] != (page_t)(page + 1u)) {
+            unreach(c, page);
         }
         if ((a & M68K_DTLB_PAGE_MASK) == 0u) {
-            unreach(c, (a >> PAGE_SHIFT) - 1u); /* its last long */
+            unreach(c, page - 1u); /* its last long */
         }
 #endif
-        g_page[page_of(a)] = 1u;
+        g_line[line / 32u] |= 1u << (line % 32u);
+        g_page[slot] = with(g_page[slot], page);
     }
+    (void)pc;
 }
 
 bool m68k_code_at(const m68k_cpu_t *c, uint32_t a, uint32_t size)
 {
-    const uint32_t last = (a + size - 1u) >> M68K_CODE_LINE_SHIFT;
-
     if (!c->code.on) {
         return false;
     }
-    for (uint32_t l = a >> M68K_CODE_LINE_SHIFT; l <= last; l++) {
-        if (marked(l & (LINES - 1u))) {
+    for (uint32_t l = line_start(a); l < a + size; l += 1u << M68K_CODE_LINE_SHIFT) {
+        if (marked(l)) {
             return true;
         }
     }
@@ -277,14 +402,14 @@ bool m68k_code_at(const m68k_cpu_t *c, uint32_t a, uint32_t size)
 
 EMU_NOINLINE void m68k_code_wrote(m68k_cpu_t *c, uint32_t a, uint32_t size)
 {
-    a &= M68K_ADDR_MASK;
+    a &= ADDR_MASK(c);
     if (!m68k_code_at(c, a, size)) {
         return;
     }
     c->code.hit = true;
     for (uint32_t l = line_start(a); l < a + size;
          l += 1u << M68K_CODE_LINE_SHIFT) {
-        if (marked(line_of(l))) {
+        if (marked(l)) {
             const uint32_t k = slot_of(l);
 
             if (g_often[k].at != l) {
@@ -295,20 +420,33 @@ EMU_NOINLINE void m68k_code_wrote(m68k_cpu_t *c, uint32_t a, uint32_t size)
         }
     }
     /* What was made of those pages goes, and their marks with it. */
-    m68k_jit_invalidate_range(a & ~M68K_DTLB_PAGE_MASK,
-                              (a + size - 1u) | M68K_DTLB_PAGE_MASK);
     for (uint32_t p = a >> PAGE_SHIFT; p <= (a + size - 1u) >> PAGE_SHIFT;
          p++) {
-        clear_page(p & (PAGES - 1u));
+        const uint32_t slot = slot_of_page(p);
+        uint32_t from = p;
+
+        if (!has_code(p)) {
+            continue;
+        }
+#if M68K_020
+        from = (g_from[slot] == MANY) ? UINT32_MAX : g_from[slot] - 1u;
+#endif
+        if (g_page[slot] == MANY || from == UINT32_MAX) {
+            discard(c); /* there is no saying where they are */
+            return;
+        }
+        m68k_jit_invalidate_range(from << PAGE_SHIFT,
+                                  (from << PAGE_SHIFT) | M68K_DTLB_PAGE_MASK);
+        clear_page(slot);
     }
 }
 
-uint32_t m68k_code_restless(uint32_t pc, uint32_t words)
+uint32_t m68k_code_restless(uint32_t at, uint32_t words)
 {
     uint32_t which = 0u;
 
     for (uint32_t i = 0u; i < words; i++) {
-        const uint32_t l = line_start(pc + 2u * i);
+        const uint32_t l = line_start(at + 2u * i);
         const uint32_t k = slot_of(l);
 
         if (g_often[k].at == l && g_often[k].n >= RESTLESS_AT) {

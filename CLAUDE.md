@@ -860,7 +860,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
 - **Where nothing says that code changed, the store has to** (the
   68000): mark the words a block came from, take back the inline store to
   their page -- and to the page before, whose last long word reaches them
-  -- and leave out of the block an operand written over each turn.
+  -- and leave out of the block an operand written over each turn. A mark two
+  addresses share says whose it is, or the store that clears it for one leaves
+  the other's block unwatched (`test_same_mark_twice`).
 - **An instruction made twice asks its devices once**: a block that must
   stop halfway hands the interpreter the answers it had; matched in order
   they are wrong, since memory may answer from a cache the second time and

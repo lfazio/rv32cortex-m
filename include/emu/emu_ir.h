@@ -1595,12 +1595,15 @@ typedef struct emu_ir_fastmem {
  * two block entries is a miss at the next access.
  *
  * An entry is for a page, and for emu_ir_target_t::align_max bytes past
- * it where that is less than an access can be.
+ * it where that is less than an access can be -- or, `within`, for its page
+ * and no more, as where the next one is somewhere else: then an access that
+ * ends past it is a miss.
  */
 typedef struct emu_ir_dtlb {
     uint32_t table_offset; /* of entry 0, from the emu_cpu_t pointer */
     uint32_t index_mask;   /* entries - 1; entries a power of two    */
     uint32_t store_guard_offset;
+    bool within;
 } emu_ir_dtlb_t;
 
 /*

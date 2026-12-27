@@ -1398,6 +1398,54 @@ static void test_page_before_code(void)
 }
 
 /*
+ * Two routines so far apart that a board, whose marks are for less than the
+ * address space, has one bit for both. A store over the first takes that
+ * back; the second, stored over then, has to be found out all the same.
+ */
+static void test_same_mark_twice(void)
+{
+    static uint8_t far_ram[2][0x1000];
+    static const uint16_t f[] = {
+        0x5281u, /* addql #1,%d1 */
+        0x4E75u, /* rts          */
+    };
+    static const uint16_t k[] = {
+        0x4E91u, /* k: jsr %a1@          */
+        0x4E92u, /* jsr %a2@             */
+        0x3280u, /* movew %d0,%a1@       */
+        0x3480u, /* movew %d0,%a2@       */
+        0x4E91u, 0x4E92u,
+        0x3283u, /* movew %d3,%a1@       */
+        0x3483u, /* movew %d3,%a2@       */
+        0x51CFu, 0xFFEEu, /* dbf %d7,k   */
+        STOP,    0x2700u,
+    };
+    side_t *const s[2] = {&g_i, &g_j};
+    const uint32_t near = RAM + 0x1000u;
+    const uint32_t far = near + 0x40000u;
+
+    machines();
+    rom_code(CODE, k, 12u);
+    start(CODE);
+    ram_code(near, f, 2u);
+    for (uint32_t i = 0u; i < 2u; i++) {
+        m68k_cpu_t *const c = &s[i]->cpu;
+
+        CHECK(emu_bus_add_ram(&s[i]->bus, "far", far, far_ram[i], 0x1000u));
+        put16(far_ram[i], f[0]);
+        put16(far_ram[i] + 2u, f[1]);
+        c->r[0] = 0x5481u; /* addql #2,%d1 */
+        c->r[1] = 0u;
+        c->r[3] = 0x5281u;
+        c->r[7] = 9u;
+        c->r[9] = near;
+        c->r[10] = far;
+    }
+    both("two routines with one mark", 1000u);
+    CHECK_EQ(g_j.cpu.r[1], 10u * 6u);
+}
+
+/*
  * A MOVEM whose memory is not all alike: its first word or its last in
  * translated code -- its own block's, or a routine's that is then run
  * again -- in a device, or past the end; and the word MOVEM reads too many
@@ -1890,6 +1938,7 @@ void test_m68k_jit(void)
     test_step_writes_ahead();
     test_opcode_by_an_operand();
     test_page_before_code();
+    test_same_mark_twice();
     test_movem_partly();
     test_every_deadline();
     test_device_waits();

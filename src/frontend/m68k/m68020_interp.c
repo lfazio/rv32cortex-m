@@ -126,6 +126,11 @@ static EMU_ALWAYS_INLINE bool wr(ex_t *x, uint32_t addr, uint32_t size, uint32_t
     x->nth++;
     if (EMU_LIKELY(c->ext.direct) &&
         EMU_LIKELY(emu_bus_write_be_hit(c->bus, addr & c->ext.addr_mask, size, v))) {
+#if EMU_HAVE_JIT
+        if (EMU_UNLIKELY(c->code.on)) {
+            m68k_code_wrote(c, addr, size);
+        }
+#endif
         return true;
     }
     return wr_as(x, addr, size, m68k_fc(c, M68K_FC_DATA), false, v);
@@ -1212,7 +1217,7 @@ static bool mmu_op(ex_t *x)
         break;
     case M68030_MMU_PFLUSHA:
         m68030_mmu_flush(&c->ext.mmu);
-        m68020_code_moved(&c->ext);
+        m68020_remapped(c);
         break;
     case M68030_MMU_PFLUSH:
         m68030_pflush(c, e, named_fc(c, e), addr);

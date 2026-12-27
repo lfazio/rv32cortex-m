@@ -52,7 +52,7 @@ static void see_mapped(m68k_cpu_t *c)
     c->ext.mapped = (m->tc & M68040_TC_E) != 0u || (m->dtt[0] & guards) == guards ||
                     (m->dtt[1] & guards) == guards;
     m68020_directly(&c->ext);
-    m68020_code_moved(&c->ext);
+    m68020_remapped(c);
 }
 
 static void see_size(m68k_cpu_t *c)
@@ -295,7 +295,7 @@ void m68040_pflush(m68k_cpu_t *c, uint32_t how, uint32_t addr)
             t->page = M68030_ATC_NONE;
         }
     }
-    m68020_code_moved(&c->ext);
+    m68020_remapped(c);
 }
 
 /* With the unit off, and for a space that is neither data's nor a
@@ -313,7 +313,7 @@ void m68040_ptest(m68k_cpu_t *c, uint32_t addr, bool write)
         m->mmusr = M68040_MMUSR_T | M68040_MMUSR_R;
     } else if ((m->tc & M68040_TC_E) != 0u) {
         (void)load(c, addr, fc, write, &m->mmusr);
-        m68020_code_moved(&c->ext);
+        m68020_remapped(c);
     }
 }
 

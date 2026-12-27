@@ -326,7 +326,7 @@ static uint32_t m68k_ir_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
     if (p == NULL) {
         return ask(c, addr, spec, out, false);
     }
-    m68k_code_reach(c, addr, r);
+    m68k_code_reach(c, addr, addr & M68K_ADDR_MASK, false, r);
     g_stats.called++;
     *out = (size == 1u)   ? *p
            : (size == 2u) ? emu_host_ld16(p)
@@ -353,7 +353,7 @@ static uint32_t m68k_ir_store(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
     if (m68k_code_at(c, a, size)) {
         return whole(c, 1u); /* whose store says so to m68k_code_wrote */
     }
-    m68k_code_reach(c, addr, r);
+    m68k_code_reach(c, addr, a, true, r);
     g_stats.called++;
     if (size == 1u) {
         *p = (uint8_t)val;
@@ -380,7 +380,7 @@ static void *m68k_ir_span(emu_cpu_t *cpu, uint32_t addr, uint32_t imm)
         (void)whole(c, 1u);
         return NULL;
     }
-    m68k_code_reach(c, addr, r);
+    m68k_code_reach(c, addr, a, store, r);
     return p;
 }
 
@@ -2158,7 +2158,7 @@ static bool mark_next(m68k_cpu_t *c, uint32_t next)
         m68k_code_restless(next, n) != 0u) {
         return false;
     }
-    m68k_code_mark(c, next, next + 2u * n);
+    m68k_code_mark(c, next, next + 2u * n, next);
     return true;
 }
 
@@ -2239,7 +2239,7 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
             if (in_ram) {
                 for (uint32_t i = 0u; i < d.words; i++) {
                     if (((t.restless >> i) & 1u) == 0u) {
-                        m68k_code_mark(c, cur + 2u * i, cur + 2u * i + 2u);
+                        m68k_code_mark(c, cur + 2u * i, cur + 2u * i + 2u, cur + 2u * i);
                     }
                 }
             }

@@ -1271,7 +1271,7 @@ static uint32_t emit_fast_guard(int addr_reg, uint32_t size, uint8_t **out)
  * to index by. The reservation guard is a byte compare in place for
  * the window as well.
  */
-static uint8_t *emit_dtlb_probe(int addr_reg, bool store);
+static uint8_t *emit_dtlb_probe(int addr_reg, uint32_t size, bool store);
 
 static uint32_t emit_inline_guard(int addr_reg, uint32_t size, bool store,
                                   uint8_t **out, int *index)
@@ -1309,18 +1309,30 @@ static uint32_t emit_inline_guard(int addr_reg, uint32_t size, bool store,
         x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)g_fast.host);
         return n;
     }
-    out[n++] = emit_dtlb_probe(addr_reg, store);
+    out[n++] = emit_dtlb_probe(addr_reg, size, store);
     return n;
 }
 
 /* rax = the addend of the page `addr_reg` is in, or the branch returned. */
-static uint8_t *emit_dtlb_probe(int addr_reg, bool store)
+static uint8_t *emit_dtlb_probe(int addr_reg, uint32_t size, bool store)
 {
+    /* What an address that may be this misaligned has past its page. */
+    const uint32_t past = g_dtlb.within ? size - align_of(size) : 0u;
     uint8_t *miss;
 
     x86_mov_rr(X86_EDX, addr_reg);
+    if (past != 0u) {
+        /* The entry of the first byte's page, and the last one's number:
+         * a crossing finds neither its own nor another that fits. */
+        x86_mov_rr(X86_EAX, addr_reg);
+        x86_shift_imm(X86_EAX, X86_SHR, EMU_DTLB_PAGE_SHIFT);
+        x86_alu_imm32(X86_X_AND, X86_EAX, g_dtlb.index_mask);
+        x86_alu_imm32(X86_X_ADD, X86_EDX, past);
+    }
     x86_shift_imm(X86_EDX, X86_SHR, EMU_DTLB_PAGE_SHIFT);
-    if (g_dtlb.index_mask == 0xFFu) {
+    if (past != 0u) {
+        /* already */
+    } else if (g_dtlb.index_mask == 0xFFu) {
         x86_movzx8(X86_EAX, X86_EDX); /* the mask, in three bytes */
     } else {
         x86_mov_rr(X86_EAX, X86_EDX);
@@ -1381,7 +1393,7 @@ static void lower_span(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)g_fast.host);
             x86_add64_rr(X86_EAX, X86_EDX);
         } else {
-            slow[n++] = emit_dtlb_probe(X86_ESI, store);
+            slow[n++] = emit_dtlb_probe(X86_ESI, 1u, store); /* it ends here */
             x86_add64_rr(X86_EAX, X86_ESI);
         }
         done = x86_jmp8();

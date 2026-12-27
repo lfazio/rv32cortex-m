@@ -1614,7 +1614,7 @@ static void test_swap_undone_folded(void)
  * Its own mmap rather than the framework's buffer: that one belongs to
  * the dispatch loop, and this test has no block cache behind it.
  */
-static bool lower_and_run(fake_cpu_t *cpu)
+static bool lower_and_run_on(fake_cpu_t *cpu, const emu_ir_target_t *t)
 {
     static uint8_t *exec;
 
@@ -1628,7 +1628,7 @@ static bool lower_and_run(fake_cpu_t *cpu)
         exec = (uint8_t *)p;
     }
 
-    emu_ir_optimise(&g_b, &g_fake_target, EMU_IR_F_ALL, NULL);
+    emu_ir_optimise(&g_b, t, EMU_IR_F_ALL, NULL);
 
     /*
      * No prologue or epilogue here: emu_ir_lower emits the whole block
@@ -1636,13 +1636,18 @@ static bool lower_and_run(fake_cpu_t *cpu)
      * Emitting them here as well pushed twice and popped once.
      */
     emu_jit_emit_begin(exec, IR_TEST_CODE_BYTES);
-    const bool ok = emu_ir_lower(&g_b, &g_fake_target);
+    const bool ok = emu_ir_lower(&g_b, t);
     if (!ok || emu_jit_overflowed()) {
         return false;
     }
 
     ((uint32_t (*)(void *))(void *)exec)(cpu);
     return true;
+}
+
+static bool lower_and_run(fake_cpu_t *cpu)
+{
+    return lower_and_run_on(cpu, &g_fake_target);
 }
 
 /*
@@ -5649,6 +5654,82 @@ static void test_lower_dtlb_probe(void)
 #endif /* EMU_HOST_JIT_X86_64 -- needs the lowering */
 
 /*
+ * And a long word that is aligned to two bytes, which is all a 68000 asks:
+ * from the last two of a page it is one that hits, since an entry is a
+ * promise for as many past it -- or a miss where it is not
+ * (emu_ir_dtlb_t::within), though the entry of the page after be there. A
+ * word there has nothing past the page, and hits both ways.
+ */
+#if defined(EMU_HOST_JIT_X86_64)
+static void test_lower_dtlb_past_page(void)
+{
+    static fake_cpu_t cpu;
+    emu_ir_target_t t = g_fake_target;
+
+    t.align_max = 2u;
+    for (uint32_t k = 0u; k < 3u * 2u * 2u * 2u * 3u; k++) {
+        static const uint32_t k_mask[] = {3u, 0xFFu, 0x1FFu};
+        const uint32_t mask = k_mask[k / 24u];
+        const bool within = (k & 1u) != 0u;
+        const uint32_t size = ((k & 2u) != 0u) ? 4u : 2u;
+        const bool next = (k & 4u) != 0u;
+        const uint32_t off = (k / 8u % 3u == 0u) ? 0xFFEu : (k / 8u % 3u == 1u) ? 0xFFCu : 0x7FEu;
+        const uint32_t vpn = 5u;
+        const bool miss = within && size == 4u && off == 0xFFEu;
+        uint32_t want = 0u;
+
+        memset(&cpu, 0, sizeof(cpu));
+        memset(cpu.tlb, 0xFF, sizeof(cpu.tlb));
+        for (uint32_t i = 0u; i < sizeof(g_mem); i++) {
+            g_mem[i] = (uint8_t)(3u * i + 1u);
+        }
+        for (uint32_t i = 0u; i < size; i++) {
+            want |= (uint32_t)g_mem[0x10u + i] << (8u * i);
+        }
+        cpu.tlb[vpn & mask].read = vpn;
+        cpu.tlb[vpn & mask].write = vpn;
+        cpu.tlb[vpn & mask].addend = (uintptr_t)&g_mem[0x10] - ((vpn << 12) | off);
+        if (next) {
+            cpu.tlb[(vpn + 1u) & mask].read = vpn + 1u;
+            cpu.tlb[(vpn + 1u) & mask].write = vpn + 1u;
+            cpu.tlb[(vpn + 1u) & mask].addend = (uintptr_t)&g_mem[0x80] - ((vpn << 12) | off);
+        }
+        emu_ir_reset(&g_b);
+        g_b.has_dtlb = true;
+        g_b.dtlb.table_offset = (uint32_t)offsetof(fake_cpu_t, tlb);
+        g_b.dtlb.index_mask = mask;
+        g_b.dtlb.store_guard_offset = EMU_IR_NO_GUARD;
+        g_b.dtlb.within = within;
+        {
+            const uint16_t at = emu_ir_get(&g_b, 1u);
+
+            emu_ir_put(&g_b, 2u,
+                       emu_ir_emit(&g_b, EMU_IR_LOAD, EMU_IR_MEM_AUX(size, 0u), at,
+                                   EMU_IR_NO_TEMP, 0u, 0u));
+            (void)emu_ir_emit(&g_b, EMU_IR_STORE, EMU_IR_MEM_AUX(size, 0u), at,
+                              emu_ir_get(&g_b, 3u), 0u, 0u);
+            emu_ir_put(&g_b, 4u, emu_ir_const(&g_b, 0xABCDu));
+        }
+        cpu.r[1] = (vpn << 12) | off;
+        cpu.r[3] = 0xCAFEF00Du;
+        g_fake_loads = 0u;
+        g_fake_stores = 0u;
+        if (!lower_and_run_on(&cpu, &t)) {
+            CHECK(false);
+            continue;
+        }
+        /* the helper knows no such address, and stops the block */
+        CHECK_EQ(g_fake_loads, miss ? 1u : 0u);
+        CHECK_EQ(g_fake_stores, 0u);
+        CHECK_EQ(cpu.r[2], miss ? 0u : want);
+        CHECK_EQ(cpu.r[4], miss ? 0u : 0xABCDu);
+        CHECK_EQ(g_mem[0x10], miss ? 0x31u : 0x0Du);
+        CHECK_EQ(g_mem[0x80], 0x81u);
+    }
+}
+#endif
+
+/*
  * The bit ops on memory, both encodings' worth of behaviour: Z reports
  * the bit before the change, TST does not write back, and the bits of
  * the flag word outside Z are left alone.
@@ -6584,6 +6665,7 @@ void test_ir(void)
     test_lower_memory_trap();
     test_lower_predicated_memory();
     test_lower_dtlb_probe();
+    test_lower_dtlb_past_page();
     test_lower_span();
     test_lower_rom_window();
     test_lower_sunk();

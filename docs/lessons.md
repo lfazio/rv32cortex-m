@@ -7374,3 +7374,12 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   were made, and Kickstart, EmuTOS and the test ROM ran on it. The test writes
   to the chips as fast as the processor can, and asks nothing but which is where
   (`test_no_faster`).
+- **"A collision costs a translation, not a wrong answer" is two claims.** The
+  68000's marks of translated code on a board are for 256 KB of 16 MB, and the
+  comment over them said what a store that hits for another address costs. It
+  did not say what it takes away: the page's marks are cleared once its blocks
+  are gone, and the blocks that went were the store's address's alone. The
+  other's stayed, unmarked, and the next store over them changed nothing. No
+  board here has two pieces of RAM that far apart and nothing failed; it was
+  read while moving the marks to physical addresses for the 68040, and the test
+  takes ten turns of two routines (`test_same_mark_twice`, 50 for 60).

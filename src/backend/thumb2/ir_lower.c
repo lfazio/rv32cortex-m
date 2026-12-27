@@ -923,6 +923,8 @@ static uint32_t emit_fast_guard(uint32_t addr_reg, uint32_t size, uint8_t **out)
 static uint32_t emit_dtlb_probe(uint32_t addr, uint32_t size, bool store,
                                 uint8_t **out)
 {
+    /* What an address that may be this misaligned has past its page. */
+    const uint32_t past = g_dtlb.within ? size - align_of(size) : 0u;
     uint32_t n = 0u;
     uint32_t off = g_dtlb.table_offset;
     uint16_t enc;
@@ -947,6 +949,11 @@ static uint32_t emit_dtlb_probe(uint32_t addr, uint32_t size, bool store,
 
         t2_shift_imm(T2_LSL, T2_R0, T2_R2, bits);
         t2_shift_imm(T2_LSR, T2_R0, T2_R0, bits);
+    }
+    if (past != 0u) {
+        /* The entry of the first byte's page, and the last one's number. */
+        t2_addw(T2_R2, addr, (uint16_t)past);
+        t2_shift_imm(T2_LSR, T2_R2, T2_R2, EMU_DTLB_PAGE_SHIFT);
     }
     t2_add_lsl(T2_R0, T2_CPU, T2_R0, 4u); /* sizeof(emu_dtlb_entry_t) */
     /* LDR.W reaches 4095; past that, move the base instead. */

@@ -558,6 +558,7 @@ void emu_ir_reset(emu_ir_block_t *b)
     /* A frontend that says nothing gets the helpers, which always work. */
     b->has_fast = false;
     b->has_dtlb = false;
+    b->dtlb.within = false;
     b->has_pt = false;
     b->has_rom = false;
 }
