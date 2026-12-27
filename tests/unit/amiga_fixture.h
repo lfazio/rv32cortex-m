@@ -44,6 +44,7 @@ static uint32_t g_seen[WIDE * MOST_HIGH]; /* the last that was shown */
 static uint32_t g_wide;
 static uint32_t g_high;
 static uint32_t g_shown;
+static uint8_t g_lit[EMU_FB_DRIVES]; /* what each drive did in it */
 
 static emu_bus_t g_bus;
 static emu_fb_t g_fb;
@@ -74,6 +75,7 @@ static void shown(void *ctx, const emu_fb_frame_t *p)
     g_wide = p->width;
     g_high = p->height;
     memcpy(g_seen, p->pixels, (size_t)p->stride * p->height);
+    memcpy(g_lit, p->drive, sizeof(g_lit));
     g_shown++;
 }
 

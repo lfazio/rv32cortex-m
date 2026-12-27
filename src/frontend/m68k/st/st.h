@@ -190,6 +190,7 @@ typedef struct {
     uint32_t head;
     bool present; /* the drive, not the disk */
     bool told; /* the platform, that this disk is written on */
+    uint8_t did; /* emu_fb_drive_t, since the last picture */
 
     emu_media_t next; /* the disk being put in, and when it will be */
     uint64_t in_at;
@@ -531,6 +532,8 @@ void st_fdc_reset(st_t *s);
 void st_fdc_event(st_t *s, uint64_t when);
 /* Once a frame: a disk that has been put in a drive. */
 void st_fdc_poll(st_t *s);
+/* What each drive has done since this was last asked. */
+void st_fdc_lights(st_t *s, uint8_t drive[EMU_FB_DRIVES]);
 /* The DMA chip, for a hard disk's controller: whether it is set to move
  * bytes that way, out of memory or into it; one of them; and that
  * controller's interrupt, on the line it shares with the floppy's. */

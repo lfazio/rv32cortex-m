@@ -238,6 +238,7 @@ static void present(tt_t *t)
     out.height = (uint32_t)f->rows * f->down;
     out.stride = out.width * 4u;
     out.format = EMU_FB_FMT_XRGB8888;
+    st_fdc_lights(t->s, out.drive);
     fb->frames++;
     fb->present(fb->ctx, &out);
 }

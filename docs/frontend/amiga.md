@@ -46,7 +46,8 @@ build/play/emu-host --frontend amiga --machine model=1200 --ram 0xA00000 \
 
 In the window, a click gives the mouse to the machine and the middle button
 takes it back; Page Down and Page Up change the disk; Alt + Enter is full
-screen. Keys are taken by where they are, so the Kickstart's keymap says what
+screen; and the lower right corner has [a light for each floppy
+drive](atarist.md#the-drives-light). Keys are taken by where they are, so the Kickstart's keymap says what
 is on them:
 
 | the Amiga's | here |

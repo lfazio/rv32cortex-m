@@ -351,8 +351,10 @@ static void test_modes(void)
         }
         fields(3u); /* the rest of this one, and both of an interlaced one */
         g_shown = 0u;
+        s->fdc.drive[0].did = EMU_FB_DRIVE_WRITES; /* for its light */
         (void)field();
         CHECK_EQ(g_shown, 1u);
+        CHECK_EQ(g_lit[0], EMU_FB_DRIVE_WRITES);
         shown_as(&p);
 
         /* what a mouse's step is on the platform's */

@@ -152,6 +152,7 @@ static void present(amiga_t *a)
         f.height = 2u * rows_shown(a);
         f.stride = f.width * 4u;
         f.format = EMU_FB_FMT_XRGB8888;
+        amiga_disk_lights(a, f.drive);
         fb->frames++;
         fb->present(fb->ctx, &f);
     }

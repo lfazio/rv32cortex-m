@@ -109,6 +109,9 @@ static struct {
     SDL_Gamepad *pad;
     uint8_t stick; /* which way it leans: up 1, down 2, left 4, right 8 */
     uint64_t pumped_ns; /* SDL_GetTicksNS at the last drain of the queue */
+    /* A light for each drive, and for how many more frames. */
+    uint8_t lit[EMU_FB_DRIVES];
+    uint8_t lit_for[EMU_FB_DRIVES];
 } g_disp;
 
 /*
@@ -651,6 +654,50 @@ static void pump_events(void)
     }
 }
 
+/*
+ * The drives' lights, over the lower right corner: a machine's own were on its
+ * case, and it could be heard. Dark green is a motor that turns, green is a
+ * drive that reads or steps, red is one that writes on the file. A sector goes
+ * by within a frame, which nobody sees, so each stays for LIT frames.
+ *
+ * In the frame's own pixels, which SDL scales: a hundredth of its height, and
+ * three times as wide.
+ */
+#define LIT 5u
+
+static void draw_lights(const emu_fb_frame_t *f)
+{
+    static const uint8_t k_colour[4][3] = {
+        [EMU_FB_DRIVE_TURNS] = {0x18u, 0x60u, 0x18u},
+        [EMU_FB_DRIVE_READS] = {0x30u, 0xFFu, 0x30u},
+        [EMU_FB_DRIVE_WRITES] = {0xFFu, 0x30u, 0x20u},
+    };
+    const float h = (float)((f->height >= 200u) ? f->height / 100u : 2u);
+    const float w = 3.0f * h;
+
+    for (uint32_t i = 0u; i < EMU_FB_DRIVES; i++) {
+        SDL_FRect r = {(float)f->width - (float)(EMU_FB_DRIVES - i) * (w + h),
+                       (float)f->height - 2.0f * h, w, h};
+        const SDL_FRect edge = {r.x - 1.0f, r.y - 1.0f, w + 2.0f, h + 2.0f};
+        const uint8_t *c;
+
+        if (f->drive[i] >= g_disp.lit[i] || --g_disp.lit_for[i] == 0u) {
+            g_disp.lit[i] = f->drive[i];
+            g_disp.lit_for[i] = LIT;
+        }
+        if (g_disp.lit[i] == EMU_FB_DRIVE_IDLE) {
+            continue;
+        }
+        c = k_colour[g_disp.lit[i] & 3u];
+        SDL_SetRenderDrawColor(g_disp.renderer, 0u, 0u, 0u, 0xFFu);
+        SDL_RenderFillRect(g_disp.renderer, &edge);
+        SDL_SetRenderDrawColor(g_disp.renderer, c[0], c[1], c[2], 0xFFu);
+        SDL_RenderFillRect(g_disp.renderer, &r);
+    }
+    /* which is what SDL_RenderClear fills the window's edges with */
+    SDL_SetRenderDrawColor(g_disp.renderer, 0u, 0u, 0u, 0xFFu);
+}
+
 static void present(const emu_fb_frame_t *f)
 {
     if (!ensure_window(f)) {
@@ -670,6 +717,7 @@ static void present(const emu_fb_frame_t *f)
     }
     SDL_RenderClear(g_disp.renderer);
     SDL_RenderTexture(g_disp.renderer, g_disp.texture, NULL, NULL);
+    draw_lights(f);
     SDL_RenderPresent(g_disp.renderer);
 }
 

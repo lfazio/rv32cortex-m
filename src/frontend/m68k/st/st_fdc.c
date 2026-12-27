@@ -546,10 +546,50 @@ static void then(st_t *s, uint8_t step, uint64_t when)
     st_at(s, ST_EV_FDC, when);
 }
 
+static bool protected_disk(const st_drive_t *d)
+{
+    /* The sensor sees the light through the hole of a protected disk, and
+     * where there is no disk: which is how a change of one is noticed. */
+    return d->disk.data == NULL || d->disk.read_only;
+}
+
+/* The drive that is selected has done some of what the command says. */
+static void lit(st_t *s)
+{
+    const uint32_t v = s->fdc.command;
+    const bool writes = (v & 0xE0u) == 0xA0u || (v & 0xF0u) == 0xF0u;
+    uint32_t side;
+    st_drive_t *const d = st_psg_drive(s, &side);
+
+    if (d != NULL && d->did != EMU_FB_DRIVE_WRITES) {
+        d->did = (writes && !protected_disk(d)) ? EMU_FB_DRIVE_WRITES : EMU_FB_DRIVE_READS;
+    }
+}
+
+void st_fdc_lights(st_t *s, uint8_t drive[EMU_FB_DRIVES])
+{
+    uint32_t side;
+    const st_drive_t *const selected = st_psg_drive(s, &side);
+
+    if ((s->fdc.status & S_BUSY) != 0u && s->fdc.step != SPIN_UP) {
+        lit(s);
+    }
+    for (uint32_t i = 0u; i < EMU_FB_DRIVES; i++) {
+        st_drive_t *const d = &s->fdc.drive[i];
+
+        if (d->did == EMU_FB_DRIVE_IDLE && d == selected && motor(s)) {
+            d->did = EMU_FB_DRIVE_TURNS;
+        }
+        drive[i] = d->present ? d->did : EMU_FB_DRIVE_IDLE;
+        d->did = EMU_FB_DRIVE_IDLE;
+    }
+}
+
 static void finish(st_t *s, uint32_t status, uint64_t when)
 {
     st_fdc_t *const f = &s->fdc;
 
+    lit(s);
     f->status = (uint8_t)((f->status & ~S_BUSY) | status);
     f->step = NOTHING;
     f->motor_until = when + 10u * (uint64_t)TURN;
@@ -889,13 +929,6 @@ static void step_head(st_t *s, uint64_t when)
     then(s, SEEK, when + ST_MS(k_ms[f->command & 3u]) * steps + ST_US(100u));
 }
 
-static bool protected_disk(const st_drive_t *d)
-{
-    /* The sensor sees the light through the hole of a protected disk, and
-     * where there is no disk: which is how a change of one is noticed. */
-    return d->disk.data == NULL || d->disk.read_only;
-}
-
 static void start(st_t *s, uint64_t when)
 {
     st_fdc_t *const f = &s->fdc;
@@ -943,6 +976,7 @@ static void force_interrupt(st_t *s)
     const uint64_t now = st_now(s);
 
     if ((f->status & S_BUSY) != 0u) {
+        lit(s);
         f->status &= (uint8_t)~S_BUSY;
         f->motor_until = now + 10u * (uint64_t)TURN;
         /* and the status stays the interrupted command's */

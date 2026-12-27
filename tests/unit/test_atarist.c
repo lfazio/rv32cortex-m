@@ -49,6 +49,7 @@ static emu_input_t g_keys;
 static emu_input_t g_mouse;
 static emu_machine_io_t g_io;
 static uint32_t g_shown;
+static uint32_t g_lit[EMU_FB_DRIVES][4]; /* pictures that each drive did each in */
 static m68k_cpu_t *c;
 static st_t *s;
 
@@ -64,6 +65,10 @@ static void shown(void *ctx, const emu_fb_frame_t *f)
     CHECK_EQ(f->height, g_high);
     CHECK_EQ(f->stride, 4u * g_wide);
     CHECK_EQ(f->format, EMU_FB_FMT_XRGB8888);
+    for (uint32_t i = 0u; i < EMU_FB_DRIVES; i++) {
+        CHECK(f->drive[i] <= EMU_FB_DRIVE_WRITES);
+        g_lit[i][f->drive[i] & 3u]++;
+    }
     g_shown++;
 }
 
@@ -4314,6 +4319,105 @@ static void write_two(uint32_t v)
     (void)command_dma(0xA0u, true);
 }
 
+/* What goes out with the pictures, for a light, since the last time. */
+static uint32_t lit(uint32_t which)
+{
+    const uint32_t n = g_shown;
+    uint32_t did = 0u;
+
+    while (g_shown == n) {
+        later(1000u);
+    }
+    for (uint32_t i = EMU_FB_DRIVE_TURNS; i <= EMU_FB_DRIVE_WRITES; i++) {
+        did |= (g_lit[which][i] != 0u) ? 1u << i : 0u;
+    }
+    CHECK_EQ(g_lit[which ^ 1u][EMU_FB_DRIVE_IDLE], g_shown);
+    g_shown = 0u;
+    memset(g_lit, 0, sizeof(g_lit));
+    return did;
+}
+
+#define TURNED (1u << EMU_FB_DRIVE_TURNS)
+#define READ (1u << EMU_FB_DRIVE_READS)
+#define WROTE (1u << EMU_FB_DRIVE_WRITES)
+
+static void test_drive_lights(void)
+{
+    static const uint32_t k_port[2] = {0x05u, 0x03u};
+
+    for (uint32_t d = 0u; d < 2u; d++) {
+        drive(false);
+        later(1000u);
+        g_shown = 0u;
+        memset(g_lit, 0, sizeof(g_lit));
+        wb(0xFF8802u, k_port[d]);
+        CHECK_EQ(lit(d), 0u);
+        s->fdc.drive[d].head = 5u;
+        /* up to speed first, which is six turns: 60 pictures */
+        start_command(0x03u, false);
+        later(6u * (uint64_t)TURN - 1000u);
+        CHECK(g_lit[d][EMU_FB_DRIVE_TURNS] >= 59u);
+        CHECK_EQ(lit(d), TURNED | READ);
+        later(ST_MS(40u));
+        CHECK_EQ(lit(d), TURNED);
+        /* a step, which is over before the picture is */
+        (void)command(0x53u);
+        CHECK_EQ(lit(d), READ);
+        (void)command(0x73u);
+        (void)command(0x03u);
+        CHECK_EQ(lit(d), READ);
+        CHECK_EQ(lit(d), TURNED);
+        /* a sector and an address; and nine sectors, in each picture of two turns */
+        CHECK_EQ(read_one(3u), 0u);
+        CHECK(g_lit[d][EMU_FB_DRIVE_READS] > 0u);
+        CHECK_EQ(g_lit[d][EMU_FB_DRIVE_TURNS], 0u);
+        CHECK_EQ(lit(d), READ);
+        dma(0x10000u, 9u, false);
+        set(2u, 1u);
+        (void)index_pulse();
+        CHECK_EQ(lit(d), TURNED);
+        start_command(0x90u, false);
+        later((uint64_t)TURN - 1000u);
+        CHECK(g_shown >= 9u);
+        CHECK_EQ(lit(d), READ);
+        CHECK_EQ(done(), false);
+        set(0u, 0xD0u); /* in the middle of a picture */
+        CHECK_EQ(lit(d), READ);
+        CHECK_EQ(lit(d), TURNED);
+        /* what changes the file: a sector, one marked as deleted, a track */
+        write_two(0x5Au);
+        CHECK_EQ(lit(d), WROTE);
+        dma(0x11000u, 1u, true);
+        (void)command_dma(0xA1u, true);
+        CHECK_EQ(lit(d), WROTE);
+        dma(0x10000u, 13u, true);
+        (void)command_dma(0xF0u, true);
+        CHECK_EQ(lit(d), WROTE);
+        /* what the disk refuses is not one */
+        s->fdc.drive[d].disk.read_only = true;
+        CHECK_EQ(lit(d), TURNED);
+        write_two(0xA5u);
+        CHECK_EQ(lit(d), READ);
+        /* ten turns later the motor stops; and it is the drive that is chosen
+         * which is told of */
+        later(9u * (uint64_t)TURN);
+        CHECK_EQ(lit(d), TURNED);
+        later(2u * (uint64_t)TURN);
+        CHECK_EQ(lit(d), TURNED);
+        CHECK_EQ(lit(d), 0u);
+        wb(0xFF8802u, 0x07u);
+        (void)command(0x0Bu);
+        CHECK_EQ(lit(d), 0u);
+        CHECK_EQ(lit(d ^ 1u), 0u);
+        /* nor is there a light on a drive that is not there */
+        s->fdc.drive[d].present = false;
+        wb(0xFF8802u, k_port[d]);
+        (void)command(0x0Bu);
+        CHECK_EQ(lit(d), 0u);
+    }
+    memset(g_io.floppy, 0, sizeof(g_io.floppy));
+}
+
 static void test_told_of_writing(void)
 {
     g_io.new_disk = new_disk;
@@ -6260,6 +6364,7 @@ void test_atarist(void)
     test_stx_damaged();
     test_change_disk();
     test_told_of_writing();
+    test_drive_lights();
 
     test_tones();
     test_samples();

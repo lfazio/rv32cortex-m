@@ -307,6 +307,7 @@ static void present(st_t *s)
         (void)plain(row_of(s, from),
                     (uint32_t)(row_of(s, d->bottom) - row_of(s, from)), 0u);
     }
+    st_fdc_lights(s, f.drive);
     fb->frames++;
     fb->present(fb->ctx, &f);
 }

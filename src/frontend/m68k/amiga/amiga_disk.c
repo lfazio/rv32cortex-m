@@ -237,6 +237,24 @@ static const uint8_t *under(amiga_t *a, amiga_drive_t *d)
 /* The drives' lines                                                   */
 /* ------------------------------------------------------------------ */
 
+static void lit(amiga_drive_t *d, uint8_t what)
+{
+    d->did = (d->did < what) ? what : d->did;
+}
+
+void amiga_disk_lights(amiga_t *a, uint8_t drive[EMU_FB_DRIVES])
+{
+    for (uint32_t i = 0u; i < EMU_FB_DRIVES; i++) {
+        amiga_drive_t *const d = &a->disk.drive[i];
+
+        if (d->motor) {
+            lit(d, EMU_FB_DRIVE_TURNS);
+        }
+        drive[i] = d->here ? d->did : EMU_FB_DRIVE_IDLE;
+        d->did = EMU_FB_DRIVE_IDLE;
+    }
+}
+
 void amiga_disk_port(amiga_t *a, uint8_t pins)
 {
     amiga_disk_t *const f = &a->disk;
@@ -260,6 +278,7 @@ void amiga_disk_port(amiga_t *a, uint8_t pins)
         d->selected = selected;
         /* the head moves as the pulse ends */
         if (selected && (pins & PB_STEP) != 0u && (was & PB_STEP) == 0u) {
+            lit(d, EMU_FB_DRIVE_READS);
             if ((pins & PB_OUTWARDS) != 0u) {
                 d->cylinder -= (d->cylinder != 0u) ? 1u : 0u;
             } else if (d->cylinder < CYLINDERS - 1u) {
@@ -487,6 +506,10 @@ void amiga_disk_run(amiga_t *a, uint64_t to)
     }
     (void)under(a, d);
     cells = d->track;
+    if (dma_on(a)) {
+        lit(d, ((f->len & LEN_WRITE) != 0u && !d->disk.read_only) ? EMU_FB_DRIVE_WRITES
+                                                                  : EMU_FB_DRIVE_READS);
+    }
     while (f->at + CELL <= to) {
         const uint32_t bit = 0x80u >> (f->cell & 7u);
         bool one;

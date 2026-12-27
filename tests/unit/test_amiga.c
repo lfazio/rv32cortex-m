@@ -1398,6 +1398,83 @@ static uint32_t chip_word(uint32_t at)
     return (uint32_t)a->chip[at] << 8 | a->chip[at + 1u];
 }
 
+/* What goes out with the next picture, for a light: drive 1's above. */
+static uint32_t lit(void)
+{
+    const uint32_t n = g_shown;
+
+    while (g_shown == n) {
+        pass(1000u);
+    }
+    return (uint32_t)g_lit[1] << 4 | g_lit[0];
+}
+
+/* So many words by the disk's DMA, from here on. */
+static void disk_dma(uint32_t words, bool write)
+{
+    reg(0x09Eu, 0x0400u);
+    reg(0x096u, 0x8210u);
+    regl(0x020u, BUFFER);
+    reg(0x024u, 0x4000u);
+    for (uint32_t i = 0u; i < 2u; i++) {
+        reg(0x024u, 0x8000u | (write ? 0x4000u : 0u) | words);
+    }
+}
+
+static void test_drive_lights(void)
+{
+    with_disks("drives=2", 2u);
+    choose(0u, false);
+    choose(1u, false);
+    (void)lit();
+    CHECK_EQ(lit(), 0u);
+    for (uint32_t d = 0u; d < 2u; d++) {
+        const uint32_t at = 4u * d;
+
+        choose(d, true);
+        CHECK_EQ(lit(), (uint32_t)EMU_FB_DRIVE_TURNS << at);
+        CHECK_EQ(lit(), (uint32_t)EMU_FB_DRIVE_TURNS << at);
+        pass(1500000u);
+        (void)lit();
+        step(false);
+        CHECK_EQ(lit(), (uint32_t)EMU_FB_DRIVE_READS << at);
+        CHECK_EQ(lit(), (uint32_t)EMU_FB_DRIVE_TURNS << at);
+        disk_dma(20u, false); /* a few lines, and over before the picture is */
+        CHECK_EQ(lit(), (uint32_t)EMU_FB_DRIVE_READS << at);
+        CHECK_EQ(lit(), (uint32_t)EMU_FB_DRIVE_TURNS << at);
+        disk_dma(6400u, false); /* a turn, which is ten of them */
+        for (uint32_t i = 0u; i < 9u; i++) {
+            CHECK_EQ(lit(), (uint32_t)EMU_FB_DRIVE_READS << at);
+        }
+        pass(200000u);
+        (void)lit();
+        CHECK_EQ(lit(), (uint32_t)EMU_FB_DRIVE_TURNS << at);
+        g_told_of = g_adf[d];
+        disk_dma(20u, true);
+        CHECK_EQ(lit(), (uint32_t)EMU_FB_DRIVE_WRITES << at);
+        CHECK_EQ(lit(), (uint32_t)EMU_FB_DRIVE_TURNS << at);
+        /* a disk that is not to be written is not */
+        a->disk.drive[d].disk.read_only = true;
+        disk_dma(20u, true);
+        CHECK_EQ(lit(), (uint32_t)EMU_FB_DRIVE_READS << at);
+        (void)lit();
+        choose(d, false);
+        (void)lit();
+        CHECK_EQ(lit(), 0u);
+        /* its head can be heard with the motor off; and not another's */
+        step(false);
+        CHECK_EQ(lit(), (uint32_t)EMU_FB_DRIVE_READS << at);
+        CHECK_EQ(lit(), 0u);
+        choose(2u, false);
+        step(false);
+        CHECK_EQ(lit(), 0u);
+    }
+    /* nor one's that is not there */
+    a->disk.drive[1].here = false;
+    choose(1u, true);
+    CHECK_EQ(lit(), 0u);
+}
+
 static uint32_t half(uint32_t at) /* 32 cells that a program has read */
 {
     return chip_word(at) << 16 | chip_word(at + 2u);
@@ -2264,6 +2341,7 @@ void test_amiga(void)
     test_three_keys();
     test_ports();
     test_drive_lines();
+    test_drive_lights();
     test_reading();
     test_writing();
     test_cells();

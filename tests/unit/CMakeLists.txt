@@ -1022,7 +1022,7 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
         add_test(NAME m68020-ordinary-words
                  COMMAND ${Python3_EXECUTABLE} "${_m68k_check}/words.py"
                          "${CMAKE_CURRENT_SOURCE_DIR}/m68020_ordinary.h" --as ${M68K_AS}
-                         --cpu 68040 --least 383)
+                         --cpu 68040 --least 385)
         set_tests_properties(m68020-ordinary-words PROPERTIES LABELS fast)
     endif()
     # SingleStepTests' cases: skipped, and said to be, until
@@ -1273,6 +1273,11 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                          "${CMAKE_SOURCE_DIR}/tests/guest/atarist/window-ends.py"
                          $<TARGET_FILE:emu-host>)
         set_tests_properties(window-ends PROPERTIES LABELS fast)
+        # Its corner, which says when a floppy drive is at work.
+        add_test(NAME window-drive-lights
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/guest/atarist/drive-lights.py"
+                         $<TARGET_FILE:emu-host>)
     endif()
 endif()
 

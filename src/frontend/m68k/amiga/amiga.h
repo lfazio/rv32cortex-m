@@ -132,6 +132,7 @@ typedef struct {
     bool changed; /* no disk, or one that no step has been made with */
     bool dirty;
     bool told; /* the platform, that it is written on */
+    uint8_t did; /* emu_fb_drive_t, since the last picture */
     uint32_t cylinder;
     uint32_t loaded;   /* the track that `track` is */
     uint64_t spins_at; /* the motor is up to speed */
@@ -365,6 +366,8 @@ uint16_t amiga_disk_byte(amiga_t *a);
 void amiga_disk_port(amiga_t *a, uint8_t pins);
 uint8_t amiga_disk_says(amiga_t *a);
 void amiga_disk_poll(amiga_t *a);
+/* What each drive has done since this was last asked. */
+void amiga_disk_lights(amiga_t *a, uint8_t drive[EMU_FB_DRIVES]);
 
 /* amiga_board.c: false when nothing is at that address, or, of `nobody`, when
  * that is a bus error. */

@@ -80,6 +80,25 @@ In the window:
 Keys are taken by where they are, as an ST has them, so the ROM's country
 decides what they type.
 
+### The drive's light
+
+A drive could be heard, and here cannot. In its place the lower right corner
+of the window has a light for each floppy drive, A and then B, on an Atari and
+on an Amiga alike:
+
+| | |
+|---|---|
+| nothing | the motor is off |
+| dark green | it turns, and nothing is asked of it |
+| bright green | the head moves or the disk is read |
+| red | the disk is written: its file changes. Wait for the end of it before leaving |
+
+A light stays for five pictures at least, so that a step of a few milliseconds
+is seen. It is the window's and not the machine's: `--fb-dump` does not have
+it, and what a program can read back does not either. What a drive did in a
+picture goes with the picture (`emu_fb_frame_t::drive`), so a platform with
+LEDs could show it there. The hard disks have none.
+
 ## What it has
 
 - **Time** is the processor's count of clock periods, rounded up to four

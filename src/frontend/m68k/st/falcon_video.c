@@ -394,6 +394,7 @@ static void present(falcon_t *t)
     out.height = height_of(&d->as);
     out.stride = out.width * 4u;
     out.format = EMU_FB_FMT_XRGB8888;
+    st_fdc_lights(t->s, out.drive);
     fb->frames++;
     fb->present(fb->ctx, &out);
 }

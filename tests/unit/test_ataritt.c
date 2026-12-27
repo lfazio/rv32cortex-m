@@ -53,6 +53,7 @@ static uint8_t g_disk[256u * 512u];
 static uint32_t g_wide;
 static uint32_t g_high;
 static uint32_t g_shown;
+static uint8_t g_lit[EMU_FB_DRIVES]; /* what each drive did */
 
 static emu_bus_t g_bus;
 static emu_fb_t g_fb;
@@ -81,6 +82,7 @@ static void shown(void *ctx, const emu_fb_frame_t *f)
     g_wide = f->width;
     g_high = f->height;
     memcpy(g_seen, f->pixels, (size_t)f->stride * f->height);
+    memcpy(g_lit, f->drive, sizeof(g_lit));
     g_shown++;
 }
 
@@ -1523,6 +1525,13 @@ static void test_pictures(void)
             CHECK_EQ(g_seen[y * 640u], 0x00FFFFu);
         }
     }
+
+    /* what a drive did goes out with one */
+    s->fdc.drive[0].did = EMU_FB_DRIVE_WRITES;
+    (void)frame_start();
+    CHECK_EQ(g_lit[0], EMU_FB_DRIVE_WRITES);
+    (void)frame_start();
+    CHECK_EQ(g_lit[0], EMU_FB_DRIVE_IDLE);
 
     /* every other frame, and a display too small for one */
     g_io.show_every = 2u;

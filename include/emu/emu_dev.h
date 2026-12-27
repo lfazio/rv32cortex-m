@@ -262,6 +262,18 @@ typedef enum emu_fb_format {
     EMU_FB_FMT_XRGB8888 = 1,
 } emu_fb_format_t;
 
+/* What a floppy drive has done since the last frame: for a light, since nobody
+ * can hear it. It is beside the picture and no part of it, which is the
+ * machine's; who shows the one may show the other. */
+typedef enum emu_fb_drive {
+    EMU_FB_DRIVE_IDLE = 0,
+    EMU_FB_DRIVE_TURNS, /* and no more than that */
+    EMU_FB_DRIVE_READS, /* or moves its head */
+    EMU_FB_DRIVE_WRITES,
+} emu_fb_drive_t;
+
+#define EMU_FB_DRIVES 2u
+
 /* What `present` is handed. Borrowed for the duration of the call. */
 typedef struct emu_fb_frame {
     const void *pixels;
@@ -271,6 +283,7 @@ typedef struct emu_fb_frame {
     uint32_t format; /* emu_fb_format_t                            */
     /* 256 entries of 0x00RRGGBB. Meaningful for IDX8 only. */
     const uint32_t *palette;
+    uint8_t drive[EMU_FB_DRIVES]; /* emu_fb_drive_t, of a machine with any */
 } emu_fb_frame_t;
 
 typedef struct emu_fb {
