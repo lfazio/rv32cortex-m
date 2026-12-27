@@ -108,7 +108,8 @@ def main():
         run = subprocess.run(
             [runner, "--frontend", *which, "--warp", "--floppy", str(image),
              "--max-insn", "400000000", *options, rom],
-            stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
+            stdin=subprocess.DEVNULL, capture_output=True,
+            timeout=600)  # a TT's is three minutes of a build with no -O
         os.chmod(tmp, 0o755)
         after = unkeep(changed.read_bytes()) if changed.exists() else b""
         same = kind == "st" or image.read_bytes() == given

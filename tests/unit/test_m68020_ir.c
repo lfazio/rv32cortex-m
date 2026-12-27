@@ -13,6 +13,9 @@
 
 #if EMU_HAVE_JIT
 
+#define put ir_put /* the bench has one */
+#include "../../src/frontend/m68k/m68k_ir_build.h"
+#undef put
 #include "m68k/m68k_fpu.h"
 
 #define M020 1u
@@ -183,7 +186,7 @@ static void test_ordinary(void)
                 CHECK_EQ(memcmp(g_ram, g_want, sizeof g_want), 0);
                 CHECK_EQ(entered() - blocks, 1u);
                 CHECK_EQ(handed_back() - back, 0u);
-                if (turn != 0u) {
+                if (M68K_DTLB && turn != 0u) { /* a board's stores are calls */
                     CHECK_EQ(m68k_ir_get_stats()->called - called, 0u);
                 }
                 if (g_failures != 0) {
@@ -249,6 +252,22 @@ static void from(const state_t *s, uint32_t at)
     g_cpu.pc = at;
 }
 
+/* Whether it was done in the time that a block leaves for it, which is what
+ * tells the block whether a deadline may come before its end. An exception's is
+ * its own, and RESET ends its block. */
+static bool in_its_time(uint32_t at, const uint16_t *w, uint64_t periods)
+{
+    uint16_t all[WORDS_MOST] = {0u};
+    I d;
+    T t = {.d = &d, .w = all};
+
+    memcpy(all, w, 6u * sizeof w[0]);
+    m68020_decode(w[0], (m68k_model_t)g_cpu.ext.model, &d);
+    t.model = g_cpu.ext.model;
+    return g_cpu.pc - at > 2u * WORDS_MOST || w[0] == 0x4E70u ||
+           periods <= d.cycles + m68020_ir_most(&t);
+}
+
 /* One instruction by each, from the same state. */
 static bool by_each(uint32_t at, const uint16_t *w, const state_t *s)
 {
@@ -261,6 +280,10 @@ static bool by_each(uint32_t at, const uint16_t *w, const state_t *s)
     from(s, at);
     (void)m68020_run(&g_cpu, 1u, &did[0]);
     look(&want);
+    if (!in_its_time(at, w, want.cycles)) {
+        printf("  %04x %04x: %u periods\n", w[0], w[1], (unsigned)want.cycles);
+        CHECK(false);
+    }
     wrote = memcmp(g_ram, g_was, sizeof g_ram) != 0;
     if (wrote) {
         memcpy(g_want, g_ram, sizeof g_want);
@@ -708,7 +731,7 @@ static void test_one_way(void)
             for (uint32_t i = 0u; i < 3u; i++) {
                 CHECK(alike(CODE + 2u * i));
             }
-            if (turn == 2u) {
+            if (M68K_DTLB && turn == 2u) {
                 CHECK_EQ(m68k_ir_get_stats()->called - called, 0u);
             }
         }

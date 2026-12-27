@@ -7383,3 +7383,116 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   board here has two pieces of RAM that far apart and nothing failed; it was
   read while moving the marks to physical addresses for the 68040, and the test
   takes ten turns of two routines (`test_same_mark_twice`, 50 for 60).
+
+## The 68020, the 68030 and the 68040, translated (2026-12-27)
+
+- **What a block gives back is right, slow, and heard of by nobody.** Every
+  instruction can be handed to the interpreter from inside a block, so a
+  translator that hands back everything passes every case of the model, the
+  storms of page faults and the fuzzer. Of 731 mutants of `m68020_ir.c` and `m68020_ir_fp.c`
+  355 lived, most of them that: a condition the wrong way round, and the bit
+  field was the interpreter's. `m68020_ordinary.h` names 385 instructions that a
+  program is made of, held to the assembler, and `test_m68020_ir` asks of each,
+  on each part, that a block ran it, that nothing was handed back, and that the
+  second time no access was a call. The arithmetic's short way the same: 120 of
+  705, all but a few a number refused that need not be. The test has both what
+  the short way must say when it says yes -- the long way's result, to the byte
+  of the unit -- and a list of what it may refuse. 32 left, which change nothing.
+- **A table that is filled by a tool is empty when the tool fails.** The first
+  run of that list said `0 failures`: the assembler had refused two lines, so
+  no words were written, and `ORI.B #0,D0` was translated a thousand times
+  without a fault. The test counts each one's words now.
+- **A read made the short way still has to be said to have been made.** The
+  frame of a refused write holds what the instruction's reads were given, for
+  the second time round. The interpreter's quick path to RAM left the note out,
+  and a bit field that ran over the end of memory was changed twice. Found by the fuzzer, in its first
+  hour (`read-before-a-refused-write`).
+- **Asking for a page is something a page can tell.** A floating-point store
+  asked for its page, then found that it had to report and store nothing. The
+  page was marked used and modified for a write that never was, in translated
+  code alone. What is asked is asked once there is something to put there
+  (`fp-store-that-reports-touched-its-page`).
+- **Memory that a device model answers for is memory to a block that knows.**
+  On a TT and a Falcon the first 2 KB are the supervisor's, a device on the bus
+  that asks who is there. The 68000's translator had been told of it for the ST
+  and the later parts' machines had not told theirs: 11.6 M of 40 M instructions
+  of TOS left translated code for a variable at `$4BA`. Every picture was right.
+- **Clearing a core restarts its count of what is stale.** The unit tests' bench
+  clears the whole processor before a case. The generation went back to 0 with
+  it, equal to one a block of the case before had been made under, and that
+  block ran. A test that puts a state back keeps the generation
+  (`as_it_was`, `m68k_bench.h`).
+- **Decode before the call, not in it.** Floating point stepped by the
+  interpreter from a block ran at 10 M instructions a second, against 13
+  interpreted with no block at all: the entry and the decoding cost more than
+  the addition. Decoded at translation, with the operand found by the block, 23;
+  with a short way for ordinary numbers, 39 to 46.
+- **Two roundings of a last bit.** Of what a sum shifts out only whether it was
+  anything matters, so it is kept as a bit; that bit added in the wrong place is
+  one unit in the last place of the other operand, and a tie is no longer one.
+  Random numbers do not do this: a power of two less half a unit of itself does,
+  65 places apart, every mantissa of all ones or a single one (`test_quick_sums`).
+  And a result is told to be too small before it is rounded and not after.
+- **Machines that are not made alike are asked about one by one.** The TT and the
+  Falcon went to the interpreter by a line of their own each, `m68020_run_until`,
+  while the ST and the Amigas asked which backend there was. One function answers
+  for all four now (`m68k_ops_until`).
+- **A control register at 0 is one of its values.** The ordinary instructions
+  ran by both backends with FPCR 0, and agreed. Every command of the unit's with
+  any FPCR did not: translated code noted where an instruction was (FPIAR) when
+  only the branch on unordered was enabled, the interpreter and the
+  coprocessor's dialogue only for the arithmetic's exceptions. Three places had
+  the mask written out, one of them otherwise; it has a name now
+  (`M68K_FPEXC_ARITHMETIC`).
+- **Random words behind an instruction hide what two of them have to be
+  together.** CHK of a bound, a divide that just overflows, a list with the
+  base in it, a field whose last byte is over the page: written down as
+  relations, with pages that come and go and a deadline in the middle of a
+  block, they took the 176 mutants that every operation word with random
+  words behind it had left to 101.
+- **`memcmp` of a structure compares what nobody wrote.** A register of the
+  68881's is ten bytes in sixteen. Two tests passed in every Release build and
+  failed in the Debug one that the mutants are made in: the other six were the
+  stack's. Which is also how `mutate-file.py` refuses to begin ("the unbroken
+  file fails"), and a pass over 176 mutants had asked nothing.
+- **A test of staleness may have been made fresh by something else.** A store of
+  the unit's over the instruction behind it is a call, and the block has to stop
+  there. The test passed with the check for it taken out: the program's first
+  block in RAM empties the table, so the second block was made after the store
+  and was right. It runs both until nothing more is translated now, and only then
+  writes (`test_store_ahead`; the mutant fails six checks).
+- **A block that is left at every turn costs more than the turn.** Four games on
+  an Amiga 1200, 5,000 pictures each, `--jit` against interpreted: one took 22.4
+  seconds for 18.9, another 26.3 for 23.8. Every picture, period and
+  count was right. 44.6 M of 143 M instructions of one were an access to a chip that
+  ended its block: three instructions that wait for the blitter, translated, and
+  the way out and in again was the cost. The interpreter goes on with such a loop
+  for twice as many instructions each time it comes back (`to_a_device`).
+- **What says "a few instructions ago" has to be a count that is kept.** That
+  shortcut knew a waiting loop by `retired`, which inside a chain of blocks is
+  what it was at the chain's start; so a loop of 300 instructions that touches a
+  chip once a turn was taken for one now and then. The pictures were right and
+  the games faster. The test that asks how many instructions the interpreter was
+  given said 210 where 163 were due (`test_waiting`). The clock is exact there,
+  and is what it goes by.
+- **The cause that fits is a hypothesis too, and the knob is what tells.** With
+  that shortcut a Falcon's start was 9% slower, and the wrong count explained it
+  so well that it was put right first: 12.5 seconds after, 12.7 before, 11.6
+  without the shortcut. How long a turn may be was the answer: its loop is
+  between 12 and 20 periods, and dearer interpreted than left at each turn; the
+  games' are shorter. At 16 the Falcon loses nothing and the games keep what
+  they had gained.
+- **What is written down at the end of a run is what is there at the end.**
+  `--fb-dump` kept where the last picture's pixels were, and a TT clears them for
+  its next one: a dump at any multiple of eight pictures was black, and a TOS
+  3.06 that was at its desktop looked dead, interpreted and translated alike. The
+  runner copies a picture when it is shown now (`high-resolution.py`). Beside it,
+  one picture in eight being shown under `--warp`, an interlaced one always had
+  the same field, and every other line black: it is one in seven.
+- **An estimate that only has to be large enough is asked whether it is.** A
+  block leaves room before a deadline for the longest an instruction may take
+  that the interpreter runs (`m68020_ir_most`). Seven of its mutants made that
+  too short and lived, FMOVEM taken for another command among them: ten
+  instructions had been run against each deadline, and in no one of them did it
+  matter. Every instruction that the sweep makes is held to its estimate now
+  (`in_its_time`), and none was over it. What is left makes it longer.

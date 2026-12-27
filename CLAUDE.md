@@ -483,7 +483,9 @@ Each has cost more than one session, and every one recurred.
   two. Late is a defect; early is allowed only where the answer may still
   change (`test_due`). Twice more in the Amiga (`amiga_audio_turns`, `test_told`);
   and a test that brings a device up to now before each write cannot see that
-  the write does not (`pass`, `test_mos8520.c`).
+  the write does not (`pass`, `test_mos8520.c`). An estimate that has to be large
+  enough is held to every case there is, not to a deadline here and there: FMOVEM's
+  could be anything (`m68020_ir_most`, `in_its_time`).
 - **An expectation from the manual's figures finds what two models share**:
   an NTSC line was 227 slots in Agnus and in the test's own table, and the
   frame's time in microseconds was 0.2% off (`test_pace`; every other line
