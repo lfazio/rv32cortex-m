@@ -171,6 +171,7 @@ typedef struct {
     uint64_t at[FALCON_EV_COUNT];
 
     falcon_monitor_t monitor;
+    uint16_t mode; /* option: what it comes on with, VsetMode's word; 0 is the ROM's own */
     bool scsi_disk; /* option: the hard disk is on that cable */
     bool coprocessor; /* option */
 

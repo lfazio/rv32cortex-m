@@ -9,8 +9,9 @@ date and a second serial chip. It boots EmuTOS and TOS 4.04 to their
 desktops.
 
 It is there where both `-DM68K_020=ON` and `-DM68K_ATARI_ST=ON` are, the
-host's defaults. **It is interpreted**, as [the TT](ataritt.md) is: `--jit`
-changes nothing for it.
+host's defaults. Interpreted, and [translated](m68020.md#translated) with
+`--jit`: 300 million instructions of TOS 4.04 are 11.6 s of the host's for
+27.1, and the same picture. The DSP56001 is interpreted either way.
 
 ## Running it
 
@@ -21,7 +22,10 @@ build/play/emu-host --frontend atari-falcon --ram 4194304 \
   build/emutos/emutos-512k-1.4/etos512us.img
 ```
 
-A TOS 4.04 of 524,288 bytes from a machine you own is given the same way.
+A TOS 4.04 of 524,288 bytes from a machine you own is given the same way. TOS
+4.92 came on a floppy, which a ROM of 4.04 loads: `--floppy` for that one, and
+the ROM as here. In the ROM's place it would show nothing, ever, so an image
+that says it is a disk is refused there, on an ST and a TT too.
 
 The options are [the ST's](atarist.md#running-it), and these:
 
@@ -29,11 +33,32 @@ The options are [the ST's](atarist.md#running-it), and these:
 |---|---|
 | `--ram N` | 1, 4 or 14 MB: the largest that fits, and no less than 1 |
 | `--disk FILE`, `--disk-ro FILE` | the hard disk: an image of whole blocks of 512 bytes, partitioned as the machine has it. EmuTOS has the driver in the ROM; TOS 4.04 wants one on the disk, as it did |
-| `--machine LIST` | `monitor=vga` (the default), `colour`, `tv` or `mono`; `disk=ide` (the default) or `scsi`, which cable that disk is on; `fpu`, a 68882 in the socket; `pad` and `joystick` |
+| `--machine LIST` | `monitor=vga` (the default), `colour`, `tv` or `mono`; `disk=ide` (the default) or `scsi`, which cable that disk is on; `mode=640x480x256`, [what it comes on with](#its-video-mode); `fpu`, a 68882 in the socket; `pad` and `joystick` |
 
 An image of an IDE disk is in the order the machine's memory has: a disk
 taken out of a Falcon and read by a PC has its bytes in pairs the other way
 about, and is turned first (`dd conv=swab`).
+
+### Its video mode
+
+`--machine mode=WIDTHxHEIGHTxCOLOURS` is the mode the battery's memory keeps
+for the machine to start in:
+
+| monitor | sizes | colours |
+|---|---|---|
+| `vga` | 640 by 480 or 240 | 2, 4, 16, 256 |
+| | 320 by 480 or 240 | 4, 16, 256, 65536 |
+| | an ST's: 640 by 400, 640 by 200, 320 by 200 | 2; 4; 16 |
+| `colour`, `tv` | 640 by 200 or 400, 768 by 240 or 480 | 2 to 65536 |
+| | 320 by 200 or 400, 384 by 240 or 480 | 4 to 65536 |
+
+EmuTOS's desktop is in that mode. **TOS 4.04's is not**: the ROM starts in it,
+and its desktop then takes the one its own settings name, 320 by 200 in 16
+colours unless a disk says otherwise. There, "Set Video..." in the Options
+menu: 256 colours, 80 columns and "Double Line" off are 640 by 480, "ST High"
+is among the compatibility modes, and "Save Desktop" (the V key) writes the
+choice to the disk in drive A, from which the machine then starts in it. That
+disk is one to be written: not with `--floppy-ro`, nor a game's.
 
 ## Programs tried
 
@@ -89,7 +114,8 @@ on a VGA monitor.
   ([ata.c](../../src/frontend/m68k/ata.c)). **SCSI**: the TT's NCR 5380,
   behind the ST's DMA chip.
 - **MC146818A** with the date from 1968, as TOS has it, and 50 bytes that
-  are kept while the runner runs and no longer. **Z85C30**: both channels as
+  are kept while the runner runs and no longer: bytes 14 and 15 are the mode
+  to start in, as TOS 4.04 was asked, there being no document that says. **Z85C30**: both channels as
   on the TT; the console is on port B, the one the back has.
 - An STE's floppies, keyboard, pads, blitter and first MFP.
 

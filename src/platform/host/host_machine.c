@@ -430,8 +430,9 @@ bool host_machine_io(const emu_args_t *args, emu_machine_io_t *io)
     }
     if (args->warp) {
         /* As fast as it goes, and so the same every time: no clock, and
-         * fewer pictures, which cost a third of an idle desktop. */
-        io->show_every = 8u;
+         * fewer pictures, which cost a third of an idle desktop: an odd
+         * number, so that an interlaced one has both its fields. */
+        io->show_every = 7u;
     } else {
         io->sleep_us = machine_sleep;
         if (localtime_r(&now, &tm) != NULL) {

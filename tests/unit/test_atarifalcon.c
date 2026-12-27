@@ -11,6 +11,7 @@
  */
 
 #include "falcon_fixture.h"
+#include "falcon_modes.h"
 
 #include "emu/emu_jit.h"
 
@@ -141,6 +142,62 @@ static void test_options(void)
                  "monitor is vga, colour, tv or mono") == 0);
     g_io.options = "disk=floppy";
     CHECK(strcmp(atari_falcon_frontend.attach(&g_io), "disk is ide or scsi") == 0);
+}
+
+/*
+ * The picture it comes on with is a word that the battery keeps, and its
+ * checksum with it. Each of TOS's modes on a VGA monitor and, at 50 Hz, on a
+ * television, asked for by the size and the colours that the Compendium says
+ * its bits are; TOS's own size of it in bytes agrees.
+ */
+static void test_mode(void)
+{
+    static const char *const k_no[] = {
+        "mode=", "mode=640", "mode=640x480", "mode=640x480x", "mode=640x480x255",
+        "mode=640x480x256x", "mode=640x480x256 ", "mode=x480x256", "mode=640,480,256",
+        "mode=640x480x65536", "mode=320x480x2", "mode=768x480x16", "mode=640x400x4",
+        "mode=640x200x2", "mode=320x200x4", "mode=4294967936x480x16",
+        "monitor=colour,mode=640x480x16", "monitor=tv,mode=320x200x2",
+        "monitor=mono,mode=640x400x2", "monitor=mono,mode=640x480x16"};
+    uint32_t asked = 0u;
+
+    fresh(NULL);
+    CHECK_EQ(f->rtc.reg[14u + 14u] << 8 | f->rtc.reg[14u + 15u], 0u);
+    CHECK_EQ(f->rtc.reg[62] << 8 | f->rtc.reg[63], 0xFF00u);
+    for (uint32_t i = 0u; i < sizeof(k_tos_mode) / sizeof(k_tos_mode[0]); i++) {
+        const uint32_t m = k_tos_mode[i].mode;
+        const bool vga = k_tos_mode[i].monitor == MONITOR_VGA;
+        const bool st = (m & 0x80u) != 0u;
+        const bool twice = (m & 0x100u) != 0u; /* a line on a VGA; or fields */
+        const uint32_t bits = 1u << (m & 7u);
+        uint32_t wide = ((m & 8u) != 0u) ? 640u : 320u;
+        uint32_t high = vga ? (st ? 400u : 480u) >> twice : 200u << twice;
+        char v[48];
+
+        if (!vga && ((m & 0x20u) == 0u || st)) {
+            continue; /* at 60 Hz, and an ST's: as large as another */
+        }
+        if ((m & 0x40u) != 0u) { /* as far as the borders */
+            wide = wide * 6u / 5u;
+            high = high * 6u / 5u;
+        }
+        CHECK_EQ(k_tos_mode[i].bytes, wide * high * bits / 8u);
+        (void)snprintf(v, sizeof(v), "monitor=%s,mode=%ux%ux%u", vga ? "vga" : "colour",
+                       (unsigned)wide, (unsigned)high, 1u << bits);
+        fresh(v);
+        CHECK_EQ(f->rtc.reg[14u + 14u] << 8 | f->rtc.reg[14u + 15u], m);
+        CHECK_EQ(f->rtc.reg[63], (uint8_t)((m >> 8) + m));
+        CHECK_EQ(f->rtc.reg[62], (uint8_t) ~((m >> 8) + m));
+        asked++;
+    }
+    CHECK_EQ(asked, 19u + 36u);
+    for (uint32_t i = 0u; i < sizeof(k_no) / sizeof(k_no[0]); i++) {
+        g_io.options = k_no[i];
+        CHECK(strstr(atari_falcon_frontend.attach(&g_io), "mode is as ") != NULL);
+    }
+    fresh("mode=640x480x256");
+    fresh(NULL); /* and is not the next one's */
+    CHECK_EQ(f->rtc.reg[14u + 15u], 0u);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1187,6 +1244,7 @@ void test_atarifalcon(void)
 {
     test_sizes();
     test_options();
+    test_mode();
     test_io_map();
     test_blitter();
     test_interrupts();

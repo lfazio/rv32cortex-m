@@ -212,6 +212,18 @@ static void set_date(mc146818_t *r, uint32_t days)
     r->reg[WEEKDAY] = digits(r, (days + 4u) % 7u + 1u);
 }
 
+void mc146818_keep(mc146818_t *r, uint32_t at, uint8_t v)
+{
+    uint32_t sum = 0u;
+
+    r->reg[14u + at] = v;
+    for (uint32_t i = 14u; i < 62u; i++) {
+        sum += r->reg[i];
+    }
+    r->reg[62] = (uint8_t)~sum;
+    r->reg[63] = (uint8_t)sum;
+}
+
 void mc146818_init(mc146818_t *r, uint64_t wall)
 {
     const uint32_t day = (uint32_t)(wall % 86400u);
@@ -222,7 +234,7 @@ void mc146818_init(mc146818_t *r, uint64_t wall)
     r->reg[REG_A] = 0x2Au;
     r->reg[REG_B] = B_BINARY | B_24;
     r->reg[REG_D] = D_VALID;
-    r->reg[62] = 0xFFu;
+    mc146818_keep(r, 0u, 0u);
     set_date(r, (uint32_t)(wall / 86400u));
     r->reg[HOUR] = hour_as(r, day / 3600u);
     r->reg[MINUTE] = digits(r, day / 60u % 60u);

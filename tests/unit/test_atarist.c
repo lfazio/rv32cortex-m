@@ -6291,6 +6291,42 @@ static void test_pads(void)
     CHECK_EQ(rd(joy + 2u, 2u), 0xFFFFu);
 }
 
+/* A floppy in the place of the ROM, which is told by what it says of itself. */
+static void test_no_rom(void)
+{
+    static uint8_t image[1024];
+
+    image[0x0C] = 2u; /* bytes a sector, and sectors */
+    image[0x13] = 2u;
+    CHECK(strstr(st_no_rom(image, 1024u), "--floppy") != NULL);
+    CHECK(st_no_rom(image, 1023u) == NULL);
+    CHECK(st_no_rom(image, 512u) == NULL);
+    image[0x13] = 1u;
+    CHECK(st_no_rom(image, 1024u) == NULL);
+    CHECK(st_no_rom(image, 512u) != NULL);
+    CHECK(st_no_rom(image, 511u) == NULL);
+    image[0x14] = 1u;
+    CHECK(st_no_rom(image, 512u) == NULL);
+    image[0x14] = 0u;
+    image[0x0B] = 1u;
+    CHECK(st_no_rom(image, 512u) == NULL);
+    image[0x0B] = 0u;
+    image[0x0C] = 4u;
+    CHECK(st_no_rom(image, 512u) == NULL);
+    memcpy(image, "RSY", 4u);
+    CHECK(st_no_rom(image, 1024u) != NULL);
+    CHECK(st_no_rom(image, 4u) != NULL);
+    CHECK(st_no_rom(image, 3u) == NULL);
+    image[3] = 1u;
+    CHECK(st_no_rom(image, 1024u) == NULL);
+    image[0] = 0x0Eu;
+    image[1] = 0x0Fu;
+    CHECK(st_no_rom(image, 1024u) != NULL);
+    CHECK(st_no_rom(image, 1u) == NULL);
+    image[1] = 0x0Eu;
+    CHECK(st_no_rom(image, 1024u) == NULL);
+}
+
 void test_atarist(void)
 {
     test_start();
@@ -6365,6 +6401,7 @@ void test_atarist(void)
     test_change_disk();
     test_told_of_writing();
     test_drive_lights();
+    test_no_rom();
 
     test_tones();
     test_samples();

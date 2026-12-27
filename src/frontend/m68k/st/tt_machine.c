@@ -563,6 +563,11 @@ static void tt_boot(emu_cpu_t *cpu, const emu_boot_info_t *info)
     r = emu_bus_find(s->bus, ROM);
     if (r != NULL && r->kind == EMU_MEM_ROM && r->size >= 8u) {
         rom = r->host;
+        c->halt_why = st_no_rom(rom, r->size);
+        if (c->halt_why != NULL) {
+            m68k_ops_halt(cpu);
+            return;
+        }
         rom_size = r->size;
     }
     ok = st_map_ram(s, 0u, ST_SPACE) && st_map_ram(s, IMAGE, ST_SPACE) &&

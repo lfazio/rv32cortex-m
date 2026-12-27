@@ -8,8 +8,9 @@ the date, and two more serial ports. It boots EmuTOS and TOS 3.06 to their
 desktops.
 
 It is there where both `-DM68K_020=ON` and `-DM68K_ATARI_ST=ON` are, the
-host's defaults. **It is interpreted**: the later parts have no translator
-yet, so `--jit` changes nothing for it.
+host's defaults. Interpreted, and [translated](m68020.md#translated) with
+`--jit`: 300 million instructions of TOS 3.06, its start and its desktop, are
+7.9 s of the host's for 23.3, and the same picture.
 
 ## Running it
 
@@ -22,7 +23,8 @@ build/play/emu-host --frontend atari-tt --ram 8388608 \
 
 A TOS 3.06 of 524,288 bytes from a machine you own is given the same way. It
 tests the memory first, which a key skips, and then waits for a hard disk
-to be ready: 69 seconds of the machine's to its desktop.
+to be ready, which another does: 69 seconds of the machine's to its desktop
+without.
 
 The options are [the ST's](atarist.md#running-it), and these:
 

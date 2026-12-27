@@ -69,6 +69,17 @@ def main():
             return r.returncode, re.findall(
                 r"^emu: drive A: disk (\d+) of (\d+), (.*)$", text, re.M), text
 
+        def in_place_of_the_rom(machine, data):
+            image = tmp / "TOS on a disk.st"
+            image.write_bytes(data)
+            r = subprocess.run([runner, "--frontend", machine, "--ram", "0x400000", "--warp",
+                                "--max-insn", "1000", str(image)],
+                               stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+            text = (r.stdout + r.stderr).decode("latin-1").replace("\r", "")
+            if "no frontend" in text:
+                return None  # not in this runner
+            return re.findall(r"^emu: core 0 stopped: (.*)$", text, re.M)
+
         def ask(what, got, want):
             if got != want:
                 bad.append(f"{what}: {got!r}, not {want!r}")
@@ -89,6 +100,20 @@ def main():
         ask("33 disks", (code != 0, "32 disks are the most" in text), (True, True))
         code, disks, text = run(tmp / "nothing")
         ask("no such file", (code != 0, "No such file" in text), (True, True))
+
+        # a disk where the ROM goes: no picture would ever come
+        disk = bytearray(SIZE)
+        disk[0x0B:0x0D] = struct.pack("<H", 512)
+        disk[0x13:0x15] = struct.pack("<H", SIZE // 512)
+        machines = {m: in_place_of_the_rom(m, disk) for m in
+                    ("atari-st", "atari-tt", "atari-falcon")}
+        ask("an ST", machines["atari-st"] is None, False)
+        for machine, said in machines.items():
+            if said is not None:
+                ask(f"a disk as the ROM of {machine}", said,
+                    ["that is the image of a floppy, for --floppy, and not of a ROM"])
+                ask(f"zeros as the ROM of {machine}", in_place_of_the_rom(machine, bytes(SIZE)),
+                    [])
 
         # what is wrong with a file, and what the runner says of it
         zeros = b"\xe5\0\2\0"
@@ -152,7 +177,8 @@ def main():
     if bad:
         sys.exit("disk-directory: " + "\n".join(bad))
     print(f"disk-directory: {len(WANT)} disks in order, alone and between two "
-          f"others, {len(refused)} files refused as .MSA, and what is beside one")
+          f"others, {len(refused)} files refused as .MSA, what is beside one, and a "
+          f"disk that is no ROM of {sum(s is not None for s in machines.values())} machines")
 
 
 if __name__ == "__main__":

@@ -585,6 +585,8 @@ st_t *st_machine(void);
 const char *st_common_options(st_t *s);
 /* ... but for which monitor there is. */
 void st_other_options(st_t *s);
+/* What there is in place of a ROM, or NULL. */
+const char *st_no_rom(const uint8_t *image, uint32_t size);
 /* The I/O page at `base`; the cartridge port, and RAM up to where a machine
  * could have had it, from `image` on. Once for each place they answer at. */
 bool st_add_io(st_t *s, uint32_t base);

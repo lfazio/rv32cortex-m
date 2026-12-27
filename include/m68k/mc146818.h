@@ -40,6 +40,8 @@ typedef struct {
  * being seconds since 1970, and the settings are what an Atari's ROM makes
  * of none, its checksum with them. */
 void mc146818_init(mc146818_t *r, uint64_t wall);
+/* One of the 48 settings, and the checksum of them all. */
+void mc146818_keep(mc146818_t *r, uint32_t at, uint8_t v);
 /* The RESET line: no interrupt is asked for any more. */
 void mc146818_reset(mc146818_t *r);
 /* Every second and every period that has gone by; and when somebody has to

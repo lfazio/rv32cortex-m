@@ -220,6 +220,25 @@ static bool ensure_window(const emu_fb_frame_t *f)
         }
     }
     /*
+     * And it grows when a mode comes that it has not the pixels for: an Atari
+     * TT starts as an ST does and goes on at 1280x960, of whose lines a
+     * window of 1280x800 left one in six out.
+     */
+    const float dense = SDL_GetWindowPixelDensity(g_disp.window);
+    int wide;
+    int high;
+
+    if (dense > 0.0f && SDL_GetWindowSize(g_disp.window, &wide, &high) &&
+        (SDL_GetWindowFlags(g_disp.window) & SDL_WINDOW_FULLSCREEN) == 0u) {
+        const int least_wide = (int)SDL_ceilf((float)f->width / dense);
+        const int least_high = (int)SDL_ceilf((float)f->height / dense);
+
+        if (wide < least_wide || high < least_high) {
+            (void)SDL_SetWindowSize(g_disp.window, SDL_max(wide, least_wide),
+                                    SDL_max(high, least_high));
+        }
+    }
+    /*
      * Let SDL letterbox a resized window rather than doing the
      * arithmetic here. A guest's 320x200 is not the shape of any
      * modern screen, and stretching it to fit is the wrong answer. Nor is

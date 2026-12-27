@@ -952,6 +952,20 @@ static void st_reset(emu_cpu_t *cpu, uint32_t reset_pc)
     }
 }
 
+/* A floppy's image: a .STX, a .MSA, or a boot sector that says how many
+ * sectors there are, of 512 bytes, where there are. TOS came on one too, to be
+ * loaded by the ROM, and as a ROM it is a machine that never shows a picture. */
+const char *st_no_rom(const uint8_t *image, uint32_t size)
+{
+    if ((size >= 4u && memcmp(image, "RSY", 4u) == 0) ||
+        (size >= 2u && image[0] == 0x0Eu && image[1] == 0x0Fu) ||
+        (size >= 512u && image[0x0Bu] == 0u && image[0x0Cu] == 2u &&
+         (((uint32_t)image[0x14u] << 8) | image[0x13u]) * 512u == size)) {
+        return "that is the image of a floppy, for --floppy, and not of a ROM";
+    }
+    return NULL;
+}
+
 /*
  * The map, once the image is in it. A flat image is a ROM and was put at
  * the address of the larger kind; one whose reset pc is in the smaller's
@@ -980,6 +994,7 @@ static void st_boot(emu_cpu_t *cpu, const emu_boot_info_t *info)
     if (r != NULL && r->kind == EMU_MEM_ROM && r->base == ROM_256 &&
         r->size >= 8u) {
         rom = r->host;
+        c->halt_why = st_no_rom(rom, r->size);
         if (((load(rom + 4u, 2u) << 16) | load(rom + 6u, 2u)) >= ROM_192 &&
             r->size <= IO_PAGE - ROM_192) {
             const uint32_t size = r->size;
@@ -992,6 +1007,10 @@ static void st_boot(emu_cpu_t *cpu, const emu_boot_info_t *info)
         if (r != NULL && r->kind == EMU_MEM_ROM && r->base == ROM_192) {
             rom = r->host;
         }
+    }
+    if (c->halt_why != NULL) {
+        m68k_ops_halt(cpu);
+        return;
     }
     if (!map_ram(s) ||
         (rom != NULL && !emu_bus_add_rom(s->bus, "vectors", 0u, rom, 8u))) {

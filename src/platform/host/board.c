@@ -773,18 +773,50 @@ static uint8_t *g_fb_pixels;
 static bool g_fb_ready;
 
 /*
- * --fb-dump: the last frame presented, kept as a descriptor -- the
- * pixels and the palette are the device's, and outlive the call -- and
- * written as a PPM when the process exits. At exit rather than per
+ * --fb-dump: the last frame presented, written as a PPM when the process
+ * exits. At exit rather than per
  * frame, because a game presents tens of frames a second and the file
  * wanted is the one that shows where it got to.
  */
 static emu_fb_frame_t g_last_frame;
 static uint64_t g_frames;
+static bool g_keep_frame;
+
+/*
+ * The pixels are the device's, and it may be drawing the next frame in them
+ * by the time this one is asked for: a TT clears them first, and every eighth
+ * picture of one was black. So with --fb-dump each is copied.
+ */
+static void keep_frame(const emu_fb_frame_t *frame)
+{
+    static uint8_t *pixels;
+    static uint32_t palette[EMU_FB_PALETTE_ENTRIES];
+    static size_t room;
+    const size_t bytes = (size_t)frame->stride * frame->height;
+
+    if (bytes > room) {
+        uint8_t *const more = realloc(pixels, bytes);
+
+        if (more == NULL) {
+            return;
+        }
+        pixels = more;
+        room = bytes;
+    }
+    memcpy(pixels, frame->pixels, bytes);
+    g_last_frame.pixels = pixels;
+    if (frame->palette != NULL) {
+        memcpy(palette, frame->palette, sizeof(palette));
+        g_last_frame.palette = palette;
+    }
+}
 
 static void host_present(void *ctx, const emu_fb_frame_t *frame)
 {
     g_last_frame = *frame;
+    if (g_keep_frame) {
+        keep_frame(frame);
+    }
     g_frames++;
     host_display_present(ctx, frame);
 }
@@ -1385,6 +1417,7 @@ bool board_init(const emu_args_t *args, emu_session_cfg_t *cfg,
                                  EMU_FB_FMT_IDX8, 0u, g_fb_pixels,
                                  EMU_GUEST_FB_PIXELS, fb_bytes,
                                  host_present, NULL);
+        g_keep_frame = g_opt.fb_dump != NULL;
         if (g_fb_ready && g_opt.fb_dump != NULL) {
             (void)atexit(host_fb_dump);
         }

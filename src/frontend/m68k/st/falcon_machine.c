@@ -502,6 +502,10 @@ static void board_reset(st_t *s)
     falcon_video_reset(f);
 }
 
+/* Where the battery keeps the mode to come on with: found by asking TOS 4.04,
+ * no document has it. */
+#define KEPT_MODE 14u
+
 static void power_on(st_t *s)
 {
     falcon_t *const f = falcon_of(s);
@@ -523,6 +527,8 @@ static void power_on(st_t *s)
     f->rtc.first_year = 1968u;
     mc146818_init(&f->rtc,
                   (s->io.wall_time != 0u) ? s->io.wall_time : 725846400u); /* 1993 */
+    mc146818_keep(&f->rtc, KEPT_MODE, (uint8_t)(f->mode >> 8));
+    mc146818_keep(&f->rtc, KEPT_MODE + 1u, (uint8_t)f->mode);
     falcon_disk_init(f);
 }
 
@@ -563,6 +569,52 @@ static uint32_t choice(const st_t *s, const char *key, const char *const *names,
     return i;
 }
 
+/* The word VsetMode takes for a picture of `v`, "640x480x256"; false if there
+ * is no such mode on that monitor. */
+static bool mode_of(falcon_monitor_t monitor, const char *v, uint16_t *mode)
+{
+    static const struct {
+        uint16_t wide;
+        uint16_t high;
+        uint16_t word;
+        uint8_t least; /* planes, the power of two */
+        uint8_t most;
+        bool vga;
+    } k[] = {
+        {320u, 480u, 0x010u, 1u, 4u, true},  {320u, 240u, 0x110u, 1u, 4u, true},
+        {640u, 480u, 0x018u, 0u, 3u, true},  {640u, 240u, 0x118u, 0u, 3u, true},
+        {640u, 400u, 0x098u, 0u, 0u, true},  {640u, 200u, 0x198u, 1u, 1u, true},
+        {320u, 200u, 0x190u, 2u, 2u, true}, /* those three an ST's */
+        {320u, 200u, 0x020u, 1u, 4u, false}, {320u, 400u, 0x120u, 1u, 4u, false},
+        {640u, 200u, 0x028u, 0u, 4u, false}, {640u, 400u, 0x128u, 0u, 4u, false},
+        {384u, 240u, 0x060u, 1u, 4u, false}, {384u, 480u, 0x160u, 1u, 4u, false},
+        {768u, 240u, 0x068u, 0u, 4u, false}, {768u, 480u, 0x168u, 0u, 4u, false},
+    };
+    uint32_t n[3] = {0u, 0u, 0u};
+
+    for (uint32_t i = 0u; i < 3u; i++) {
+        while (*v >= '0' && *v <= '9' && n[i] < 100000u) {
+            n[i] = 10u * n[i] + (uint32_t)(*v++ - '0');
+        }
+        if (*v++ != ((i < 2u) ? 'x' : '\0')) {
+            return false;
+        }
+    }
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        if (n[0] != k[i].wide || n[1] != k[i].high || monitor == MONITOR_MONO ||
+            (monitor == MONITOR_VGA) != k[i].vga) {
+            continue;
+        }
+        for (uint32_t c = k[i].least; c <= k[i].most; c++) {
+            if (n[2] == 1u << (1u << c)) {
+                *mode = (uint16_t)(k[i].word | c);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 static const char *falcon_attach(const emu_machine_io_t *io)
 {
     static const char *const k_monitors[] = {"mono", "colour", "vga", "tv", "color"};
@@ -586,6 +638,11 @@ static const char *falcon_attach(const emu_machine_io_t *io)
     }
     f->monitor = (i == 4u) ? MONITOR_RGB : (falcon_monitor_t)i;
     s->mono = f->monitor == MONITOR_MONO;
+    f->mode = 0u;
+    if (emu_machine_option(s->io.options, "mode", v, sizeof(v)) &&
+        !mode_of(f->monitor, v, &f->mode)) {
+        return "mode is as 640x480x256, one that monitor has: docs/frontend/atarifalcon.md";
+    }
     i = choice(s, "disk", k_cables, 2u, 0u);
     if (i == 2u) {
         return "disk is ide or scsi";
@@ -669,6 +726,11 @@ static void falcon_boot(emu_cpu_t *cpu, const emu_boot_info_t *info)
     r = emu_bus_find(s->bus, ROM);
     if (r != NULL && r->kind == EMU_MEM_ROM && r->size >= 8u) {
         rom = r->host;
+        c->halt_why = st_no_rom(rom, r->size);
+        if (c->halt_why != NULL) {
+            m68k_ops_halt(cpu);
+            return;
+        }
     }
     if (!st_map_ram(s, 0u, RAM_SPACE) ||
         (rom != NULL && !emu_bus_add_rom(s->bus, "vectors", 0u, rom, 8u))) {

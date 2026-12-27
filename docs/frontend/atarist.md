@@ -80,6 +80,25 @@ In the window:
 Keys are taken by where they are, as an ST has them, so the ROM's country
 decides what they type.
 
+### High resolution
+
+`--machine monitor=mono` is the monitor that shows it, on each of the three:
+
+| machine | picture | seen with |
+|---|---|---|
+| `atari-st`, an STE too | 640 by 400, black and white | TOS 1.04, 2.06 |
+| `atari-tt` | 1280 by 960, black and white | TOS 3.06, `--ram 8388608` |
+| `atari-falcon` | 640 by 400, black and white | TOS 4.04, `--ram 4194304` |
+
+A machine has one monitor or the other, as on the real one: most games are for
+a colour one and say so, or show nothing, on this. In colour, a TT's desktop
+goes to 640 by 480 in 16 colours ("Set Preferences", TT Medium) and
+[a Falcon's](atarifalcon.md#its-video-mode) in 256. The window grows when a picture is larger than it
+is; Alt and Enter fill the screen.
+
+TOS 2.06 and 3.06 wait for a hard disk before their desktop, a minute or more:
+the space bar ends that.
+
 ### The drive's light
 
 A drive could be heard, and here cannot. In its place the lower right corner
