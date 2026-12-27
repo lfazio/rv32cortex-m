@@ -77,6 +77,7 @@ int main(int argc, char **argv)
 #endif
 #if EMU_GUEST_ARCH_G4MH
     RUN(test_g4mh);
+    RUN(test_g4mh_ecm);
 #endif
 #if EMU_GUEST_ARCH_ARMV7M
     RUN(test_armv7m);

@@ -23,6 +23,7 @@
 #include "g4mh/g4mh_intc.h"
 #include "g4mh/g4mh_intercpu.h"
 #include "g4mh/g4mh_memmap.h"
+#include "g4mh/g4mh_ecm.h"
 #include "g4mh/g4mh_kcrc.h"
 #include "g4mh/g4mh_ltsc.h"
 #include "g4mh/g4mh_ostm.h"
@@ -63,25 +64,46 @@ static g4mh_ltsc_t g_ltsc;
 static g4mh_kcrc_t g_kcrc[G4MH_KCRC_COUNT];
 static g4mh_ostm_t g_ostm[G4MH_OSTM_COUNT];
 static g4mh_wdtb_t g_wdtb[G4MH_WDTB_COUNT];
+static g4mh_ecm_t g_ecm;
 
-/*
- * The ECM, as it is out of reset, deciding what a watchdog error does.
- * The ECM is not modelled -- no registers, no flags -- so its
- * configuration is fixed at the reset one: ECMIRCFG7 = 0000 0010H, bit
- * 4, error 228, which is WDTB0's. That error is an internal reset; the
- * other units' are enabled for nothing, and no interrupt notification
- * is enabled for any.
- *
- * A reset stops every core: there is no restart here, as on the other
- * frontends, and the run says what asked for it.
- */
-static void g4mh_ecm_wdtb_error(void *ctx, unsigned unit)
+static void g4mh_wdtb_to_ecm(void *ctx, unsigned unit)
 {
     (void)ctx;
-    if (G4MH_WDTB_ECM_ERROR(unit) != 228u) {
-        return;
+    g4mh_ecm_error(&g_ecm, G4MH_WDTB_ECM_ERROR(unit));
+}
+
+/*
+ * An internal reset, by the ECM. It stops every core: there is no restart
+ * here, as on the other frontends, and the run says what asked for it.
+ */
+static void g4mh_ecm_reset(void *ctx, unsigned error)
+{
+    const char *by = "ECM";
+
+    (void)ctx;
+    switch (error) {
+    case G4MH_ECM_ERR_DELAY:
+        by = "ECM delay timer";
+        break;
+    case G4MH_ECM_ERR_OSTM(1u):
+        by = "OSTM1";
+        break;
+    case G4MH_ECM_ERR_OSTM(2u):
+        by = "OSTM2";
+        break;
+    case G4MH_ECM_ERR_WDTB(0u):
+        by = "WDTB0";
+        break;
+    case G4MH_ECM_ERR_WDTB(1u):
+        by = "WDTB1";
+        break;
+    case G4MH_ECM_ERR_WDTB(2u):
+        by = "WDTB2";
+        break;
+    default:
+        break;
     }
-    g_cpu[0].reset_by = "WDTB0";
+    g_cpu[0].reset_by = by;
     for (unsigned pe = 0u; pe < G4MH_PE_COUNT; pe++) {
         __atomic_store_n(&g_cpu[pe].state, (uint8_t)EMU_STATE_HALTED,
                          __ATOMIC_RELEASE);
@@ -128,6 +150,7 @@ G4MH_LOCKED_OPS(g4mh_tptm_ops)
 G4MH_LOCKED_OPS(g4mh_ltsc_ops)
 G4MH_LOCKED_OPS(g4mh_kcrc_ops)
 G4MH_LOCKED_OPS(g4mh_wdtb_ops)
+G4MH_LOCKED_OPS(g4mh_ecm_ops)
 G4MH_LOCKED_OPS(g4mh_fenc_ops)
 #define SHARED_OPS(ops) (&ops##_locked)
 #else
@@ -197,6 +220,10 @@ static void g4mh_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
         for (unsigned i = 0u; i < G4MH_OSTM_COUNT; i++) {
             g4mh_ostm_init(&g_ostm[i], &g_intc[0], G4MH_OSTM_CHANNEL(i));
         }
+        g4mh_ecm_init(&g_ecm, &g_ostm[0], g4mh_ecm_reset, NULL);
+        for (unsigned i = 1u; i < G4MH_OSTM_COUNT; i++) {
+            g4mh_ostm_set_ecm(&g_ostm[i], &g_ecm, G4MH_ECM_ERR_OSTM(i));
+        }
         /*
          * WDTBn is CPUn's, interrupting on its INTC1. The option bytes
          * are not modelled: software trigger start, fixed code.
@@ -205,7 +232,7 @@ static void g4mh_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
             static const g4mh_wdtb_options_t k_opts = {false, false};
 
             g4mh_wdtb_init(&g_wdtb[i], i, (i < G4MH_PE_COUNT) ? &g_intc[i] : NULL,
-                           &k_opts, g4mh_ecm_wdtb_error, NULL);
+                           &k_opts, g4mh_wdtb_to_ecm, NULL);
         }
         g4mh_boot_init(&g_boot);
     }
@@ -218,6 +245,7 @@ static void g4mh_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
     g4mh_boot_attach(&g_boot, coreid, c);
     g4mh_ipir_bind(&g_ipir, coreid, &g_intc[coreid]);
     g4mh_tptm_bind(&g_tptm, coreid, &g_intc[coreid]);
+    g4mh_ecm_attach(&g_ecm, coreid, &g_intc[coreid]);
 
 #if EMU_HAVE_JIT
     /*
@@ -444,13 +472,16 @@ static bool g4mh_ops_add_shared_devices(emu_bus_t *bus)
                             SHARED_OPS(g4mh_wdtb_ops), &g_wdtb[1]) &&
            emu_bus_add_mmio(bus, "wdtb2", G4MH_WDTB_BASE(2u), G4MH_WDTB_SIZE,
                             SHARED_OPS(g4mh_wdtb_ops), &g_wdtb[2]) &&
+           /* What the watchdogs report to, and what it does of it. */
+           emu_bus_add_mmio(bus, "ecm", G4MH_ECM_BASE, G4MH_ECM_SIZE,
+                            SHARED_OPS(g4mh_ecm_ops), &g_ecm) &&
            /*
             * INTIF, for TPTMSEL. One register for the whole system, so
             * it binds to the global INTC instance like INTC2 does.
             */
            emu_bus_add_mmio(bus, "intif", G4MH_INTIF_BASE, G4MH_INTIF_SIZE,
                             SHARED_OPS(g4mh_intif_ops), &g_intc[0]) &&
-           /* FENC: FENMIF and FENMIC, one for the system. */
+           /* FENC, one for the system, and each PE's FEINC. */
            emu_bus_add_mmio(bus, "fenc", G4MH_FENC_BASE, G4MH_FENC_SIZE,
                             SHARED_OPS(g4mh_fenc_ops), &g_intc[0]) &&
            /*
@@ -599,7 +630,11 @@ static void g4mh_ops_advance_time(emu_cpu_t *cpu, uint32_t ticks)
      * cpu_clk to offer, and the dividers are relative anyway. A guest
      * computing an absolute TPTM period from a datasheet frequency will
      * be wrong by that ratio.
+     *
+     * The ECM's clock goes first, for an error that another raises at
+     * this time to be stamped with it.
      */
+    g4mh_ecm_advance(&g_ecm, ticks);
     for (unsigned i = 0u; i < G4MH_OSTM_COUNT; i++) {
         g4mh_ostm_advance(&g_ostm[i], ticks);
     }
@@ -614,6 +649,7 @@ static void g4mh_ops_advance_time(emu_cpu_t *cpu, uint32_t ticks)
 static void g4mh_ops_set_time(emu_cpu_t *cpu, uint64_t now)
 {
     (void)cpu;
+    g4mh_ecm_set_time(&g_ecm, now);
     for (unsigned i = 0u; i < G4MH_OSTM_COUNT; i++) {
         g4mh_ostm_set_time(&g_ostm[i], now);
     }

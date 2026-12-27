@@ -524,7 +524,8 @@ static void compare_pe(unsigned k)
     SAME(intc->eibg);
     SAME(intc->fibg);
     SAME(intc->ihvcfg);
-    SAME(intc->feint);
+    SAME(intc->feintf);
+    SAME(intc->feintmsk);
     fz_diff_mem(&g_target, pe(k, "lram"), g_interp.lram[k], g_jit.lram[k],
                 LRAM_SIZE);
 }

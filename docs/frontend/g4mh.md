@@ -1337,7 +1337,8 @@ Four rules that are easy to lose, each of which a test pins:
 
 `TPTMSEL` (manual 6.3.15, at `<INTIF_base> + 0x200` = `0xFF09_0200`)
 routes each PE's interval interrupt to EIINT31 or to FEINT, and **its
-reset value selects FEINT** — so the default path is the FE one. That
+reset value selects FEINT** — so the default path is the FE one, once
+`FEINTMSK` lets it through ([FEINC](#feinc)). That
 needed an FE-level delivery: `g4mh_cpu_pending_fe` honours PSW.NP and
 deliberately not PSW.ID, which is the whole point of the level.
 
@@ -1549,6 +1550,7 @@ it has a clock, and none is a host passthrough.
 | 33 | WDTB, the window watchdog | 3, one per PE | `0xFFBF_1000`, `0xFF89_9000`, `0xFFBF_1200`; channel 22 on its PE's INTC1 |
 | 34 | OSTM, the OS timer | 3 | `0xFFBF_0000`, `0xFF89_A100`, `0xFFBF_0200`; INTC2 channels 360, 361, 841 |
 | 44 | LTSC, the long-term system counter | 1 | `0xFFC7_8100` |
+| 56 | ECM, the Error Control Module | 1, of two halves | `0xFFCC_D000`, `E000`, `F000`; channels 8 and 9 on each PE's INTC1, or FEINT |
 | 57 | KCRC, the data CRC unit | 4 | `0xFFD4_0000` + 0x200 n for even n, `0xFFD8_E000` + 0x200 n for odd |
 
 ### OSTM
@@ -1595,8 +1597,10 @@ core's vectoring and checks the cause register reads EIINT + 360.
 | `advance_time` not reaching the timers | the guest-taken interrupt |
 | the controller back at 128 channels | 19 checks |
 
-Not modelled: the PIC's simultaneous start (`OSTMnTSST`), and the ECM
-that OSTM0's output and the others' error notifications drive.
+OSTM1's and OSTM2's are errors to the [ECM](#ecm) as well, 80 and 81, and
+OSTM0's output is the ECM's error output in its dynamic mode.
+
+Not modelled: the PIC's simultaneous start (`OSTMnTSST`).
 
 ### WDTB
 
@@ -1611,16 +1615,15 @@ the expected code rotated, table 33.23, which the test walks.
 **What an error does is the ECM's decision, and its default is
 narrower than "the watchdog resets".** Overflow, a wrong code, a
 trigger in the closed window and a changed setting all assert
-WDTBnTRES to the Error Control Module, which raises an interrupt to the
-cores it is configured for, an internal reset, both or neither. Its
+WDTBnTRES to the [Error Control Module](#ecm), which raises an interrupt to
+the cores it is configured for, an internal reset, both or neither. Its
 reset configuration enables one thing: `ECMIRCFG7` resets to
 0000 0010H, bit 4 of word 7, error **228 -- WDTB0's** -- is an internal
 reset. WDTB1's and WDTB2's (260, 292) do nothing until software
 configures the ECM, and no interrupt notification is enabled for any.
-The ECM is not modelled, so that configuration is fixed: a WDTB0 error
-stops every core and the run says `system reset by WDTB0`; the other
-units latch, as the manual says a failed unit does, and nothing else
-happens.
+So a WDTB0 error left to itself stops every core and the run says `system
+reset by WDTB0`; the other units latch, as the manual says a failed unit
+does, and nothing else happens.
 
 NMI mode (`ERM` = 0) changes none of this. It adds WDTBnTNMI, which
 goes to the PIC's Hi-Z control for the motor timers' outputs, not to an
@@ -1642,6 +1645,76 @@ fixed code, and `g4mh_wdtb_options_t` carries both for tests.
 | REF from the code written, not the one expected | the VAC walk's wrong code |
 | a trigger that ignores the window | the window test and the WOST one |
 | no latch after an error | the latch test |
+
+### ECM
+
+The Error Control Module (`g4mh_ecm.c`, section 56): every monitor of the
+part reports to it by a number, 0 to 319 on the U2B6, and software says what
+each error does -- an interrupt at EI or FE level to the cores it names, an
+internal reset, the error output pin, a port's safe state, the start of a
+timer that does one of the last if the handler does not stop it.
+
+**The table is the device.** Table 56.11 has a row an error and a column a
+function, and 144 of the 152 errors there are can do everything, but for a few
+cells. `g4mh_ecm.c` has it as one mask of the errors and those exceptions;
+`test_g4mh_ecm.c` has it whole, 320 bytes taken from the manual's text by a
+script, and asks every error for every function: enabled, not enabled, and
+masked.
+
+**An interrupt of the ECM is never FENMI**, whatever `INTECMNMI` is called.
+At EI level it is EIINT8 of each core that `ECMINCFGi_j` names -- EIINT9 of
+the core whose own lock step failed -- and at FE level FEINT, which that
+core's `FEINTMSK` still masks. The list of what was wanted here had FENMI in
+it; figure 6.1 has the NMI pin alone behind that.
+
+**It is two units**, a master and a checker, and what they are for is to
+differ. An error reaches both; `ECMMESET` and `ECMCESET`, `ECLR` and the
+triggers' are written apart, so between the two writes the halves disagree,
+which is error 20: raised in each half that `ECMPEM` does not mask, once for
+as long as its flag stands, and again if the flag is cleared and they still
+differ.
+
+**The error output** is low out of reset, and software clears it. After that
+it is low while a flag that `ECMEMKj` lets through is set, and stays low when
+the flag has gone until `ECLR` -- which `ECMEOCCFG` can hold off until so many
+counts after the last error. The pin itself goes nowhere here: a guest reads
+it in bit 0 of `ESSTR0`, which is what the part's own loop back is for.
+
+**The delay timer** counts CLK_ECMCNT, 10 MHz, from an interrupt of an error
+that `ECMDTMCFGj` names, or from software, and at its compare value raises
+error 11. An internal reset stops every core and the run says what asked:
+`WDTB0`, `OSTM1`, `ECM delay timer`; the flags would say it to the program
+after the reset, and there is none here.
+
+What reports to it: the three watchdogs, OSTM1 and OSTM2, and software by the
+pseudo error registers. The other monitors are of things that do not fail in
+an emulator -- lock step, ECC, the clocks.
+
+Not modelled: the ports' safe state and the PIC's Hi-Z control, whose triggers
+are kept and compared and reach nothing; the external error inputs; the
+software alarms 192 to 194, which a PE raises by registers of its own; the
+data access errors, 255 and its like, which here are a SYSERR to the core that
+made the access and no more.
+
+Of 407 mutants of the file the tests leave the ones that change nothing: the
+locks, which only an SMP host has, a loop's bound one past where the next
+array begins, and constants equal in the bits that count.
+
+### FEINC
+
+What FEINT is asked by (6.3.18 to 6.3.20): each PE's `FEINTF` has a flag for
+the ECM, for the TPTM and for the secure watchdog, `FEINTMSK` a mask of each
+and `FEINTC` takes them back. **Out of reset all three are masked**, and FEINT
+is a level: the core taking it clears nothing, so a handler that returns
+without writing `FEINTC` is entered again.
+
+For as long as the TPTM was the only source there was a pending bit and no
+mask, under a comment that the registers "would be modelling the manual rather
+than the part". A guest that started a TPTM and had never written `FEINTMSK`
+was so given interrupts that the part keeps from it, and one that did not
+clear the flag was let off (`test_tptm_interrupt_feint`, whose guest now says
+what it wants; `test_ecm_interrupts`, whose handler is entered three times
+because it clears the third).
 
 ### KCRC
 
@@ -1996,10 +2069,11 @@ it** (`-DEMU_NMI_BUTTON=ON`, [stm32f446/README.md](../stm32f446/README.md#interr
 pressed through the probe by `scripts/check-nmi-button.sh` at
 `guest.bin` parked in its final HALT -- which found that a pending
 FENMI did not make a parked core wakeable. `g4mh_intc_wakeable` counted
-unmasked channels only, and FENMI and FEINT are masked at none, so
+unmasked channels only, and FENMI is masked at none, so
 `emu_core_slice` never ran the core again and the press waited for ever;
 one pending is a request HALT resumes on now (`test_fenmi_wakes_halt`,
-both backends).
+both backends), and so is a FEINT that `FEINTMSK` lets through
+(`test_feint_wakes_halt`).
 
 **EP is cleared by an interrupt** -- EIINT, FEINT, FENMI -- and set by
 every other exception (3.2.4.1 caution 1). FEINT set it, so its handler

@@ -7550,3 +7550,19 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   on three other frontends. With 512 it is 9.33 host cycles an instruction for
   11.99 -- and PowerPC 5.6% slower, so the default is that frontend's alone
   (`EMU_JIT_BLOCKS`).
+- **A register left out as a detail was the answer to who is interrupted.**
+  FEINT had a pending bit for the TPTM and none of FEINC's three registers, under
+  a comment that they "would be modelling the manual rather than the part". The
+  ECM needs FEINT too, and its section led to FEINC's: `FEINTMSK` is 7 out of
+  reset, so nothing raises FEINT until a program says so, and `FEINTF` is a
+  level, which a handler clears or is entered again. The TPTM's test had passed
+  for months on a guest that did neither and could not have run on the part. The
+  same section corrected the list of what was wanted: an error reaches FEINT, not
+  FENMI, although the ECM's own pages call the signal `INTECMNMI`.
+- **A table in a manual is a test before it is code.** The ECM's table 56.11 is
+  320 rows of eight functions. The device has it as one mask and ten exceptions;
+  the test has it as 320 bytes that a script read from the manual's text, and asks
+  each error for each function three times. The first run disagreed on 27, all of
+  them the test's: a note under the table that four errors have one of the three
+  triggers only. Written by hand from the same reading, both would have been
+  wrong alike.

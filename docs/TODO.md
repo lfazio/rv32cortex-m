@@ -107,14 +107,13 @@ the [68881 and 68882](frontend/m68881.md) and the [68040](frontend/m68040.md).
 ## RH850 / G4MH
 
 - [ ] **Simple drivers for the RH850/U2B6**, from its reference manual
-      (LTSC, OSTM, KCRC and WDTB are done: [frontend/g4mh.md](frontend/g4mh.md)):
+      (LTSC, OSTM, KCRC, WDTB and the ECM are done:
+      [frontend/g4mh.md](frontend/g4mh.md)):
   - [ ] Option bytes, and their effect on the clocks and start-up. They
         sit in flash at a defined address.
   - [ ] The clock tree.
   - [ ] GPIO/ON (section 2), emulated on top of the STM32 GPIO HAL, the
         state of each output sent over a UDP/IP connection.
-  - [ ] The ECM (section 56), so a guest can configure what each error
-        does and a WDTB error can reach FENMI.
 - [ ] **TAUD on the RH850/U2B6**, built on the STM32 timers that remain
       free and plugged into the PCIe framework.
 - [ ] **The G4MH's guest modes and `GMCFG`** (section 3, the CPU system),

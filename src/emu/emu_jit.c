@@ -53,6 +53,8 @@
 #ifndef EMU_JIT_HASH_SIZE
 #define EMU_JIT_HASH_SIZE EMU_JIT_BLOCKS
 #endif
+_Static_assert((EMU_JIT_BLOCKS & (EMU_JIT_BLOCKS - 1u)) == 0u,
+               "EMU_JIT_BLOCKS is a mask's size too: a power of two");
 #ifndef EMU_JIT_BLOCK_RESERVE
 #define EMU_JIT_BLOCK_RESERVE 512u
 #endif

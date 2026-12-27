@@ -37,6 +37,7 @@
 #include "g4mh/g4mh_intc.h"
 #include "g4mh/g4mh_intercpu.h"
 #include "g4mh/g4mh_memmap.h"
+#include "g4mh/g4mh_ecm.h"
 #include "g4mh/g4mh_kcrc.h"
 #include "g4mh/g4mh_ltsc.h"
 #include "g4mh/g4mh_ostm.h"
@@ -5417,6 +5418,9 @@ static void test_ostm_toggle_any_slicing(void)
 /* ------------------------------------------------------------------ */
 
 #define WDTB(n, r) (G4MH_WDTB_BASE(n) + (r))
+#define ECM(r) (G4MH_ECM_BASE + (r))
+#define FEINC0(r) (G4MH_FENC_BASE + G4MH_FEINC_PE(0u) + (r))
+#define ECM_BIT(n) (1u << ((n) % 32u))
 
 /*
  * Ten counts a platform microsecond. With OVF = 0 the interval is 512
@@ -6239,15 +6243,17 @@ static void test_ostm_interrupt_taken(void)
  * TPTMSEL = 0, which is the *reset* value: the interval interrupt is
  * FEINT.
  *
- * This is the path a guest gets without configuring anything, and it is
+ * This is the path a guest gets without choosing one, and it is
  * the one an implementation is most likely to leave out -- an emulator
  * with only the EI half works perfectly for a guest that sets the bit
- * and does nothing at all for one that does not.
+ * and does nothing at all for one that does not. It has to be let through
+ * all the same: the second pass leaves FEINTMSK at its reset value, and
+ * the request waits in FEINTF.
  *
  * The guest sets PSW.ID first, which is what makes the level matter:
  * an EI interrupt would be refused outright, and this one is not.
  */
-static void test_tptm_interrupt_feint(void)
+static void tptm_feint(bool masked)
 {
     uint16_t prog[0x120];
     unsigned k = 0;
@@ -6257,6 +6263,12 @@ static void test_tptm_interrupt_feint(void)
     prog[k++] = MOVI32(11);
     prog[k++] = LO(G4MH_TPTM_BASE);
     prog[k++] = HI(G4MH_TPTM_BASE);
+    prog[k++] = MOVI32(12);
+    prog[k++] = LO(FEINC0(0u));
+    prog[k++] = HI(FEINC0(0u));
+    prog[k++] = F2(OP_MOVI, masked ? 7 : 7 & ~G4MH_FEINT_TPTM, 10);
+    prog[k++] = W0(OP_ST_HW, 12, 10);
+    prog[k++] = G4MH_FEINC_FEINTMSK | 1u;
 
     /*
      * DI: mask EI interrupts. PSW.ID is already set out of reset, so
@@ -6304,6 +6316,11 @@ static void test_tptm_interrupt_feint(void)
     }
 
     CHECK(g_tick_hook_seen);
+    CHECK_EQ(devrd(FEINC0(G4MH_FEINC_FEINTF)), G4MH_FEINT_TPTM);
+    if (masked) {
+        CHECK_EQ(reg(20), 0u);
+        return;
+    }
     CHECK_EQ(reg(20), 9u); /* the FE handler ran      */
     /* FE level, so the cause is in FEIC and not in EIIC. */
     CHECK_EQ(sreg(0, G4MH_SR_FEIC), G4MH_EXC_FEINT);
@@ -6314,6 +6331,12 @@ static void test_tptm_interrupt_feint(void)
      * was set, as for an exception. */
     CHECK_EQ(sreg(0, G4MH_SR_PSW) & G4MH_PSW_EP, 0u);
     CHECK((sreg(0, G4MH_SR_PSW) & G4MH_PSW_NP) != 0u);
+}
+
+static void test_tptm_interrupt_feint(void)
+{
+    tptm_feint(false);
+    tptm_feint(true);
 }
 
 /*
@@ -11359,6 +11382,7 @@ static void fenmi_pre_run(void)
     g4mh_jit_ctx_refresh(c);
     c->sr[0][G4MH_SR_FEIC] = PRIV_SENT_FEIC;
     if (g_fenmi_with_feint) {
+        c->intc->feintmsk = 0u;
         g4mh_intc_raise_tptm(c->intc, c->coreid); /* FEINT, TPTMSEL 0 */
     }
     g4mh_intc_raise_nmi(c->intc);
@@ -11408,7 +11432,7 @@ static void test_fenmi(void)
         CHECK_EQ(v, 0u);
         if (g_fenmi_with_feint) {
             /* FEINT waits: NP is set, and FENMI went first. */
-            CHECK(g4mh_intc_fe_pending(c->intc, c->coreid));
+            CHECK(g4mh_intc_fe_pending(c->intc));
         }
     }
 }
@@ -11457,6 +11481,251 @@ static void test_fenmi_wakes_halt(void)
         CHECK_EQ(sreg(0, G4MH_SR_FEPC), EMU_GUEST_RAM_BASE + 4u);
         CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + 0xE4u);
         CHECK(!g4mh_intc_fenmi_pending(c->intc));
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* The ECM (section 56) as the machine has it; its registers and its   */
+/* table are test_g4mh_ecm.c's                                         */
+/* ------------------------------------------------------------------ */
+
+/* What each error that this machine can have does once its internal reset
+ * is enabled, and none does with none enabled. */
+static void test_ecm_resets(void)
+{
+    static const struct {
+        unsigned error;
+        const char *by;
+    } k_by[] = {
+        {228u, "WDTB0"}, {260u, "WDTB1"},           {292u, "WDTB2"},
+        {80u, "OSTM1"},  {11u, "ECM delay timer"}, {81u, "OSTM2"},
+        {24u, "ECM"},
+    };
+
+    for (unsigned k = 0u; k < 2u * (sizeof(k_by) / sizeof(k_by[0])); k++) {
+        const unsigned e = k_by[k / 2u].error;
+        const bool on = (k & 1u) != 0u;
+
+        if (!devbus_up()) {
+            CHECK(false);
+            return;
+        }
+        set_now(0u);
+        devwr(ECM(G4MH_ECM_KCPROT), 0xA5A5A501u);
+        for (unsigned j = 0u; j < G4MH_ECM_WORDS; j++) {
+            devwr(ECM(G4MH_ECM_IRCFG(j)), 0u);
+        }
+        devwr(ECM(G4MH_ECM_IRCFG(e / 32u)), on ? ECM_BIT(e) : 0u);
+        if (e >= 228u) {
+            wdtb_wr8((e - 228u) / 32u, G4MH_WDTB_WDTE, G4MH_WDTB_CODE);
+            tick(6000u); /* of the 6553.6 us that it has out of reset */
+            CHECK_EQ(devrd(ECM(G4MH_ECMM + G4MH_ECM_ESSTR(e / 32u))), 0u);
+            tick(1000u);
+        } else if (e == 80u || e == 81u) {
+            devwr(OSTM(e - 79u, G4MH_OSTM_CMP), 799u); /* 10 us */
+            ostm_wr8(e - 79u, G4MH_OSTM_CTL, G4MH_OSTM_CTL_IE);
+            ostm_wr8(e - 79u, G4MH_OSTM_TS, 1u);
+            /* OSTM0's is no error, nor is a match nobody is told of. */
+            devwr(OSTM(0u, G4MH_OSTM_CMP), 79u);
+            ostm_wr8(0u, G4MH_OSTM_CTL, G4MH_OSTM_CTL_IE);
+            ostm_wr8(0u, G4MH_OSTM_TS, 1u);
+            devwr(OSTM(82u - e, G4MH_OSTM_CMP), 79u);
+            ostm_wr8(82u - e, G4MH_OSTM_TS, 1u);
+            set_now(9u);
+            CHECK(ostm_requested(0u) && !ostm_requested(82u - e));
+            CHECK_EQ(devrd(ECM(G4MH_ECMM + G4MH_ECM_ESSTR(2u))), 0u);
+            set_now(11u);
+        } else if (e == 11u) {
+            devwr(ECM(G4MH_ECM_DTMCMP), 100u);
+            devwr(ECM(G4MH_ECM_DTMCTL), 1u);
+            set_now(9u);
+            CHECK(core_reset_by() == NULL);
+            tick(1u); /* the other of the two ways time comes */
+        } else {
+            devwr(ECM(G4MH_ECM_PE(e / 32u)), ECM_BIT(e));
+        }
+        CHECK_EQ(devrd(ECM(G4MH_ECMM + G4MH_ECM_ESSTR(e / 32u))), ECM_BIT(e));
+        CHECK((core_reset_by() != NULL) == on);
+        CHECK(!on || strcmp(core_reset_by(), k_by[k / 2u].by) == 0);
+        CHECK_EQ((uint32_t)core_state() == (uint32_t)EMU_STATE_HALTED, on);
+    }
+}
+
+/* The dynamic mode's wave is OSTM0's output. */
+static void test_ecm_dynamic(void)
+{
+    if (!devbus_up()) {
+        CHECK(false);
+        return;
+    }
+    devwr(ECM(G4MH_ECM_KCPROT), 0xA5A5A501u);
+    devwr(ECM(G4MH_ECM_PEM), 3u);
+    devwr(ECM(G4MH_ECMM + G4MH_ECM_ECLR), 1u);
+    devwr(ECM(G4MH_ECMC + G4MH_ECM_ECLR), 1u);
+    devwr(ECM(G4MH_ECM_EPCFG), 1u);
+    for (unsigned k = 0u; k < 4u; k++) {
+        ostm_wr8(0u, G4MH_OSTM_TO, k & 1u);
+        CHECK_EQ(devrd(ECM(G4MH_ECMM + G4MH_ECM_ESSTR(0u))), k & 1u);
+    }
+}
+
+/*
+ * WDTB1's error by a guest, at each level and on both backends: a wrong
+ * activation code, then the interrupt before the program is over.
+ *
+ * FEINT is a level. The handler counts and returns, and takes the request
+ * back only the third time: it is entered three times, the instruction after
+ * the store having run at most once.
+ */
+static uint32_t g_ecm_iscfg;
+
+static void ecm_pre_run(void)
+{
+    devwr(ECM(G4MH_ECM_KCPROT), 0xA5A5A501u);
+    devwr(ECM(G4MH_ECM_INCFG(0u, 8u)), ECM_BIT(260u));
+    devwr(ECM(G4MH_ECM_ISCFG(8u)), g_ecm_iscfg);
+    devwr(FEINC0(G4MH_FEINC_FEINTMSK), 7u & ~G4MH_FEINT_ECM);
+    (void)emu_bus_write(&g_bus, G4MH_INTC1_SELF_BASE + 2u * G4MH_ECM_CHANNEL,
+                        2u, 0u); /* EIC8: unmasked, priority 0 */
+}
+
+static void test_ecm_interrupts(void)
+{
+    uint16_t prog[0xA0];
+    unsigned k = 0u;
+
+    memset(prog, 0, sizeof(prog));
+    prog[k++] = MOVI32(11);
+    prog[k++] = LO(G4MH_WDTB_BASE(1u));
+    prog[k++] = HI(G4MH_WDTB_BASE(1u));
+    prog[k++] = MOVI32(12);
+    prog[k++] = LO(FEINC0(0u));
+    prog[k++] = HI(FEINC0(0u));
+    prog[k++] = MOVI32(14);
+    prog[k++] = LO(ECM(0u));
+    prog[k++] = HI(ECM(0u));
+    prog[k++] = F2(OP_MOVI, 0, 21);
+    prog[k++] = F2(OP_MOVI, 0, 22);
+    prog[k++] = F2(OP_MOVI, 1, 10);
+    prog[k++] = W0(OP_SYSTEM, 0, 16); /* ei */
+    prog[k++] = SUB_DIEI;
+    prog[k++] = W0(OP_ST_B, 11, 10); /* WDTE: not a code */
+    prog[k++] = G4MH_WDTB_WDTE;
+    prog[k++] = F2(OP_ADDI5, 1, 22);
+    const uint32_t halt = EMU_GUEST_RAM_BASE + 2u * k;
+    prog[k++] = 0x07E0u;
+    prog[k++] = SUB_HALT;
+    CHECK(k < 0x78u);
+
+    k = 0x78u; /* FEINT, 0xF0: jr to 0x124, past the EI vectors' first */
+    prog[k++] = BCOND(5u, 0x34);
+    k = 0x80u; /* EIINT of priority 0, 0x100 */
+    prog[k++] = F2(OP_ADDI5, 1, 21);
+    prog[k++] = W0(OP_LD_HW, 12, 20);
+    prog[k++] = G4MH_FEINC_FEINTF | 1u;
+    prog[k++] = 0x07E0u;
+    prog[k++] = SUB_EIRET;
+    k = 0x92u;
+    prog[k++] = F2(OP_ADDI5, 1, 21);
+    prog[k++] = W0(OP_LD_HW, 12, 20);
+    prog[k++] = G4MH_FEINC_FEINTF | 1u;
+    prog[k++] = F2(OP_CMPI5, 3, 21);
+    prog[k++] = BCOND(0xAu, 8); /* bne */
+    prog[k++] = F2(OP_MOVI, G4MH_FEINT_ECM, 10);
+    prog[k++] = W0(OP_ST_HW, 12, 10);
+    prog[k++] = G4MH_FEINC_FEINTC | 1u;
+    prog[k++] = 0x07E0u;
+    prog[k++] = SUB_FERET;
+    CHECK(k <= 0xA0u);
+
+    for (unsigned pass = 0u; pass < 6u; pass++) {
+        const bool fe = pass / 2u == 0u;
+        const bool none = pass / 2u == 2u;
+        emu_run_reason_t why;
+        uint32_t retired = 0u;
+
+        g_ecm_iscfg = fe ? ~0u : 0u;
+        g_force_backend = (pass & 1u) == 0u ? &g4mh_backend_interp : NULL;
+        g_pre_run = none ? NULL : ecm_pre_run;
+        const bool ok = load_and_run(prog, 0xA0u, 200u, &why, &retired);
+
+        g_pre_run = NULL;
+        g_force_backend = NULL;
+        if (!ok) {
+            CHECK(false);
+            return;
+        }
+        CHECK_EQ(why, EMU_RUN_WFI);
+        CHECK_EQ(reg(21), none ? 0u : fe ? 3u : 1u);
+        CHECK_EQ(reg(22), 1u);
+        CHECK_EQ(devrd(ECM(G4MH_ECMM + G4MH_ECM_ESSTR(8u))), ECM_BIT(260u));
+        CHECK_EQ(devrd(FEINC0(G4MH_FEINC_FEINTF)), 0u);
+        CHECK_EQ(((g4mh_cpu_t *)(void *)g_core.cpu)->pc, halt + 4u);
+        if (fe) {
+            CHECK_EQ(reg(20), G4MH_FEINT_ECM);
+            CHECK_EQ(sreg(0, G4MH_SR_FEIC), G4MH_EXC_FEINT);
+        } else if (!none) {
+            CHECK_EQ(reg(20), 0u);
+            CHECK_EQ(sreg(0, G4MH_SR_EIIC), G4MH_EXC_EIINT_BASE + 8u);
+        }
+        /* As many of the interpreter's instructions on both. */
+        static uint32_t interpreted;
+        if ((pass & 1u) == 0u) {
+            interpreted = retired;
+        } else {
+            CHECK_EQ(retired, interpreted);
+        }
+    }
+}
+
+/*
+ * FEINT at a core that is parked, and the mask: out of reset nothing of it
+ * can wake one, and an error that came while it was masked is taken as soon
+ * as it is not.
+ */
+static void test_feint_wakes_halt(void)
+{
+    uint16_t prog[0x80];
+
+    memset(prog, 0, sizeof(prog));
+    prog[0] = 0x07E0u;
+    prog[1] = SUB_HALT;
+    prog[0x78] = 0x07E0u; /* the FEINT handler, at 0xF0 */
+    prog[0x79] = SUB_HALT;
+
+    for (unsigned k = 0u; k < 2u; k++) {
+        emu_run_reason_t why;
+        emu_cpu_status_t st;
+        uint32_t retired = 0u;
+
+        g_force_backend = k == 0u ? &g4mh_backend_interp : NULL;
+        const bool ok = load_and_run(prog, 0x80u, 64u, &why, &retired);
+
+        g_force_backend = NULL;
+        if (!ok) {
+            CHECK(false);
+            return;
+        }
+        g4mh_cpu_t *const c = (g4mh_cpu_t *)(void *)g_core.cpu;
+
+        CHECK_EQ(devrd(FEINC0(G4MH_FEINC_FEINTMSK)), 7u);
+        CHECK_EQ(c->state, EMU_STATE_WFI);
+        g4mh_intc_raise_fe(c->intc, G4MH_FEINT_ECM);
+        CHECK_EQ(devrd(FEINC0(G4MH_FEINC_FEINTF)), 4u);
+        emu_core_status(&g_core, &st);
+        CHECK(!st.wakeable);
+        devwr(FEINC0(G4MH_FEINC_FEINTMSK), 6u); /* another's */
+        (void)emu_core_run(&g_core, 64u, &retired);
+        CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + 4u);
+
+        devwr(FEINC0(G4MH_FEINC_FEINTMSK), 0xFFFFFFFBu);
+        CHECK_EQ(devrd(FEINC0(G4MH_FEINC_FEINTMSK)), 3u);
+        emu_core_status(&g_core, &st);
+        CHECK(st.wakeable);
+        (void)emu_core_run(&g_core, 64u, &retired);
+        CHECK_EQ(sreg(0, G4MH_SR_FEIC), G4MH_EXC_FEINT);
+        CHECK_EQ(sreg(0, G4MH_SR_FEPC), EMU_GUEST_RAM_BASE + 4u);
+        CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + 0xF4u);
     }
 }
 
@@ -12214,6 +12483,10 @@ void test_g4mh(void)
     test_wdtb_vac();
     test_wdtb_wis_wost();
     test_wdtb_latched();
+    test_ecm_resets();
+    test_ecm_dynamic();
+    test_ecm_interrupts();
+    test_feint_wakes_halt();
     test_ltsc_capture();
     test_ltsc_absolute_time();
     test_ltsc_preset();

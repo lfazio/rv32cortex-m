@@ -57,6 +57,7 @@ void test_fpu(void);
 #endif
 #if EMU_GUEST_ARCH_G4MH
 void test_g4mh(void);
+void test_g4mh_ecm(void);
 #endif
 #if EMU_GUEST_ARCH_ARMV7M
 void test_armv7m(void);

@@ -23,10 +23,10 @@
  *     no-reload start (MD2), the forced restart in interval mode, and
  *     CMP rewritten while counting;
  *   - OSTM0's output, as the bit software reads in OSTMnTO -- toggled on
- *     each interrupt in timer-output mode. Nothing outside it consumes
- *     the pin: the ECM it drives is not modelled.
- *   - not the PIC's simultaneous start (OSTMnTSST), nor the error
- *     notification to the ECM.
+ *     each interrupt in timer-output mode, which is the error output's
+ *     wave when the ECM is in dynamic mode;
+ *   - an interrupt of OSTM1's or OSTM2's as an error to the ECM too.
+ *   - not the PIC's simultaneous start (OSTMnTSST).
  *
  * Interrupts arrive at the platform's time resolution: if several are
  * due between two updates they are one edge, which EIOV would report as
@@ -41,6 +41,7 @@
 
 #include "emu/emu_dev.h"
 
+struct g4mh_ecm;
 struct g4mh_intc;
 
 /* Three units on the U2B6 (table 34.1); the larger parts have six. */
@@ -77,6 +78,8 @@ struct g4mh_intc;
 typedef struct g4mh_ostm {
     struct g4mh_intc *intc; /* where the interrupt goes: the global unit */
     uint32_t channel;
+    struct g4mh_ecm *ecm; /* what else is told of an interrupt, or NULL */
+    unsigned error;       /* and its number there */
 
     uint32_t cmp;
     uint32_t ctl;
@@ -108,6 +111,9 @@ typedef struct g4mh_ostm {
 } g4mh_ostm_t;
 
 void g4mh_ostm_init(g4mh_ostm_t *t, struct g4mh_intc *intc, uint32_t channel);
+
+/* An interrupt is error `error` too: OSTM1's and OSTM2's (table 34.6). */
+void g4mh_ostm_set_ecm(g4mh_ostm_t *t, struct g4mh_ecm *ecm, unsigned error);
 
 /* The platform's time: absolute, in its microseconds, or a delta. */
 void g4mh_ostm_set_time(g4mh_ostm_t *t, uint64_t now);

@@ -712,7 +712,7 @@ bool g4mh_cpu_pending_fe(const g4mh_cpu_t *c)
     if ((c->psw & G4MH_PSW_NP) != 0u) {
         return false;
     }
-    return g4mh_intc_fe_pending(c->intc, c->coreid);
+    return g4mh_intc_fe_pending(c->intc);
 }
 
 /*
@@ -730,9 +730,7 @@ bool g4mh_cpu_take_fe(g4mh_cpu_t *c, uint32_t pc)
         g4mh_cpu_exception(c, G4MH_EXC_FENMI, pc);
         return true;
     }
-    if ((c->psw & G4MH_PSW_NP) == 0u &&
-        g4mh_intc_fe_pending(c->intc, c->coreid)) {
-        g4mh_intc_ack_fe(c->intc, c->coreid);
+    if ((c->psw & G4MH_PSW_NP) == 0u && g4mh_intc_fe_pending(c->intc)) {
         g4mh_cpu_exception(c, G4MH_EXC_FEINT, pc);
         return true;
     }

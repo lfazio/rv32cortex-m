@@ -15,10 +15,9 @@
  * for, an internal reset, both or neither. WDTBnTNMI, which NMI mode
  * adds, goes to the PIC's Hi-Z control for the motor timers' outputs,
  * not to an interrupt controller. So the device reports the error
- * through `error`, and the frontend applies the ECM's configuration --
- * which, the ECM not being modelled, is the one it has out of reset:
- * ECMIRCFG7 = 0000 0010H, error 228 -- WDTB0's -- is an internal
- * reset, and nothing else is enabled.
+ * through `error`, and the frontend hands it to the ECM (g4mh_ecm.h),
+ * which out of reset makes an internal reset of WDTB0's, error 228, and
+ * nothing of the others'.
  *
  * The option bytes choose the start mode and the activation code; they
  * are not modelled either, so g4mh_wdtb_options_t carries them, and the

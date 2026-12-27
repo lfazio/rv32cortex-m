@@ -184,6 +184,7 @@ void g4mh_intc_init(g4mh_intc_t *ic, g4mh_cpu_t *cpu, g4mh_intc_t *global,
     ic->cpu = cpu;
     ic->global = (global != NULL) ? global : ic;
     ic->intc2 = (global != NULL) ? global->intc2 : intc2;
+    ic->feintmsk = G4MH_FEINT_ALL;
 
     /*
      * Masked, lowest priority, edge detection. This is also IMRm's
@@ -342,12 +343,13 @@ static bool g4mh_intc_wakeable_impl(const g4mh_intc_t *ic, unsigned pe)
     const g4mh_intc2_t *const g = ic->intc2;
 
     /*
-     * FENMI and FEINT are masked at no channel, so one pending is a
-     * request HALT resumes on. FENMI was missed: the NMI pin raised at a
-     * parked core -- the board's button -- found it "not wakeable", and
-     * emu_core_slice never ran it again (test_fenmi_wakes_halt).
+     * FENMI is masked nowhere, so one pending is a request HALT resumes
+     * on. It was missed: the NMI pin raised at a parked core -- the
+     * board's button -- found it "not wakeable", and emu_core_slice never
+     * ran it again (test_fenmi_wakes_halt). FEINT is as a channel: it can
+     * come for as long as one of its sources is let through.
      */
-    if (ic->fenmi != 0u || ic->feint != 0u) {
+    if (ic->fenmi != 0u || (~ic->feintmsk & G4MH_FEINT_ALL) != 0u) {
         return true;
     }
 
@@ -598,6 +600,25 @@ static emu_fault_t intc2_write(void *ctx, uint32_t off, uint32_t size,
 /* INTIF: TPTMSEL, and the FEINT path it selects                       */
 /* ------------------------------------------------------------------ */
 
+static bool fe_requested(const g4mh_intc_t *ic)
+{
+    return (ic->feintf & (uint8_t)~ic->feintmsk) != 0u;
+}
+
+/* After a flag or a mask has changed. */
+static void fe_notify(g4mh_intc_t *ic)
+{
+    if (fe_requested(ic) && ic->cpu != NULL) {
+        ic->cpu->irq_dirty = true;
+    }
+}
+
+static void g4mh_intc_raise_fe_impl(g4mh_intc_t *ic, uint32_t source)
+{
+    ic->feintf |= (uint8_t)(source & G4MH_FEINT_ALL);
+    fe_notify(ic);
+}
+
 static void g4mh_intc_raise_tptm_impl(g4mh_intc_t *ic, unsigned pe)
 {
     const g4mh_intc_t *g = (ic->global != NULL) ? ic->global : ic;
@@ -607,27 +628,8 @@ static void g4mh_intc_raise_tptm_impl(g4mh_intc_t *ic, unsigned pe)
         return;
     }
 
-    /*
-     * FEINT. Set on the PE's own controller rather than the global one,
-     * because that is where the core looks and it keeps the pending set
-     * per core exactly as eic[] is.
-     */
-    ic->feint = 1u;
-    if (ic->cpu != NULL) {
-        ic->cpu->irq_dirty = true;
-    }
-}
-
-static bool g4mh_intc_fe_pending_impl(const g4mh_intc_t *ic, unsigned pe)
-{
-    (void)pe;
-    return ic->feint != 0u;
-}
-
-static void g4mh_intc_ack_fe_impl(g4mh_intc_t *ic, unsigned pe)
-{
-    (void)pe;
-    ic->feint = 0u;
+    /* On the PE's own controller, which is where its core looks. */
+    g4mh_intc_raise_fe_impl(ic, G4MH_FEINT_TPTM);
 }
 
 static emu_fault_t intif_read(void *ctx, uint32_t off, uint32_t size,
@@ -652,12 +654,33 @@ static emu_fault_t intif_write(void *ctx, uint32_t off, uint32_t size,
     return EMU_FAULT_NONE;
 }
 
+/* The controller of the PE whose FEINC holds `off`, or NULL. */
+static g4mh_intc_t *feinc_of(const g4mh_intc_t *ic, uint32_t off)
+{
+    const uint32_t pe = off / G4MH_FEINC_PE(0u) - 1u;
+
+    if (pe >= G4MH_INTC2_PES || ic->intc2->cpu[pe] == NULL) {
+        return NULL;
+    }
+    return ic->intc2->cpu[pe]->intc;
+}
+
 static emu_fault_t fenc_read(void *ctx, uint32_t off, uint32_t size,
                              uint32_t *out)
 {
     const g4mh_intc_t *ic = (const g4mh_intc_t *)ctx;
     (void)size;
 
+    if (off >= G4MH_FEINC_PE(0u)) {
+        const g4mh_intc_t *const pe = feinc_of(ic, off);
+        const uint32_t reg = off & 0xFFu;
+
+        *out = pe == NULL                    ? 0u
+               : reg == G4MH_FEINC_FEINTF   ? pe->feintf
+               : reg == G4MH_FEINC_FEINTMSK ? pe->feintmsk
+                                            : 0u;
+        return EMU_FAULT_NONE;
+    }
     *out = (off == G4MH_FENC_FENMIF) ? (ic->global->fenc_nmif & 1u) : 0u;
     return EMU_FAULT_NONE;
 }
@@ -668,6 +691,20 @@ static emu_fault_t fenc_write(void *ctx, uint32_t off, uint32_t size,
     g4mh_intc_t *ic = (g4mh_intc_t *)ctx;
     (void)size;
 
+    if (off >= G4MH_FEINC_PE(0u)) {
+        g4mh_intc_t *const pe = feinc_of(ic, off);
+
+        if (pe == NULL) {
+            return EMU_FAULT_NONE;
+        }
+        if ((off & 0xFFu) == G4MH_FEINC_FEINTMSK) {
+            pe->feintmsk = (uint8_t)(val & G4MH_FEINT_ALL);
+            fe_notify(pe);
+        } else if ((off & 0xFFu) == G4MH_FEINC_FEINTC) {
+            pe->feintf &= (uint8_t)~val;
+        }
+        return EMU_FAULT_NONE;
+    }
     if (off == G4MH_FENC_FENMIC && (val & 1u) != 0u) {
         ic->global->fenc_nmif = 0u;
     }
@@ -746,20 +783,20 @@ void g4mh_intc_raise_tptm(g4mh_intc_t *ic, unsigned pe)
     emu_unlock(&g4mh_sys_lock);
 }
 
-bool g4mh_intc_fe_pending(const g4mh_intc_t *ic, unsigned pe)
+void g4mh_intc_raise_fe(g4mh_intc_t *ic, uint32_t source)
 {
     emu_lock(&g4mh_sys_lock);
-    const bool r = g4mh_intc_fe_pending_impl(ic, pe);
+    g4mh_intc_raise_fe_impl(ic, source);
+    emu_unlock(&g4mh_sys_lock);
+}
+
+bool g4mh_intc_fe_pending(const g4mh_intc_t *ic)
+{
+    emu_lock(&g4mh_sys_lock);
+    const bool r = fe_requested(ic);
 
     emu_unlock(&g4mh_sys_lock);
     return r;
-}
-
-void g4mh_intc_ack_fe(g4mh_intc_t *ic, unsigned pe)
-{
-    emu_lock(&g4mh_sys_lock);
-    g4mh_intc_ack_fe_impl(ic, pe);
-    emu_unlock(&g4mh_sys_lock);
 }
 
 void g4mh_intc_raise_nmi(g4mh_intc_t *ic)

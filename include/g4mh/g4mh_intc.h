@@ -72,11 +72,27 @@ struct g4mh_cpu;
  * FENC, the FENMI control (6.3.16, 6.3.17): FENMIF reads NMIF, set when
  * the NMI pin is asserted; writing 1 to FENMIC's NMIC clears it. One for
  * the system; the pin reaches every PE (figure 6.1).
+ *
+ * FEINC, the FEINT control (6.3.18 to 6.3.20), is one for each PE, in the
+ * 100H after it, and one region holds them all. A source sets its flag in
+ * FEINTF; FEINT is requested while a flag is set that FEINTMSK does not
+ * mask, "level" (table 6.12), and only a write to FEINTC takes a flag back.
+ * **Out of reset all three sources are masked.**
  */
 #define G4MH_FENC_BASE 0xFF9A3A00u
-#define G4MH_FENC_SIZE 0x00000010u
+#define G4MH_FENC_SIZE 0x00000610u
 #define G4MH_FENC_FENMIF 0x0u
 #define G4MH_FENC_FENMIC 0x8u
+
+#define G4MH_FEINC_PE(n) (0x100u * ((n) + 1u)) /* from G4MH_FENC_BASE */
+#define G4MH_FEINC_FEINTF 0x0u
+#define G4MH_FEINC_FEINTMSK 0x4u
+#define G4MH_FEINC_FEINTC 0x8u
+
+#define G4MH_FEINT_SWDT 0x1u /* the secure watchdog, which is not modelled */
+#define G4MH_FEINT_TPTM 0x2u
+#define G4MH_FEINT_ECM 0x4u
+#define G4MH_FEINT_ALL 0x7u
 
 /* The channel at which INTC2 takes over from INTC1. */
 #define G4MH_INTC1_CHANNELS 32u
@@ -226,15 +242,15 @@ typedef struct g4mh_intc {
     uint32_t tptmsel;
 
     /*
-     * Pending FEINT, one bit per PE. FE-level interrupts ignore PSW.ID
+     * This PE's FEINTF and FEINTMSK. FE-level interrupts ignore PSW.ID
      * and are refused only by PSW.NP, so they cannot go through the
      * EIINT machinery -- eic[] is priority and masking that does not
-     * apply. A bitmask rather than a channel because the only FEINT
-     * source here is the TPTM, and inventing FEINTF/FEINTMSK/FEINTC
-     * around one source would be modelling the manual rather than the
-     * part.
+     * apply. For as long as the TPTM was the one source, the mask was left
+     * out as "modelling the manual rather than the part", and a guest that
+     * never wrote FEINTMSK was given interrupts the part keeps from it.
      */
-    volatile uint8_t feint;
+    volatile uint8_t feintf;
+    volatile uint8_t feintmsk;
 
     /* FENMI requested of this PE by the NMI pin, until it is taken. */
     volatile uint8_t fenmi;
@@ -335,12 +351,14 @@ bool g4mh_intc_chan_priority(const g4mh_intc_t *ic, uint32_t channel,
  */
 void g4mh_intc_raise_tptm(g4mh_intc_t *ic, unsigned pe);
 
+/* A source of FEINT, G4MH_FEINT_*, for the PE this controller is of. */
+void g4mh_intc_raise_fe(g4mh_intc_t *ic, uint32_t source);
+
 /*
- * True if an FE-level interrupt is pending for `pe`. Cleared by
- * g4mh_intc_ack_fe once the core has taken it.
+ * True if FEINT is requested: a flag that is not masked. The core taking it
+ * clears nothing, so a handler that returns without FEINTC is taken again.
  */
-bool g4mh_intc_fe_pending(const g4mh_intc_t *ic, unsigned pe);
-void g4mh_intc_ack_fe(g4mh_intc_t *ic, unsigned pe);
+bool g4mh_intc_fe_pending(const g4mh_intc_t *ic);
 
 /*
  * The NMI pin, asserted: FENMIF.NMIF set, and FENMI requested of every
@@ -356,7 +374,7 @@ void g4mh_intc_ack(g4mh_intc_t *ic, uint32_t channel);
 
 /*
  * Could anything wake PE `pe` from HALT: is any channel it could take --
- * its own, or a global one bound to it -- unmasked?
+ * its own, or a global one bound to it -- or any source of FEINT unmasked?
  */
 bool g4mh_intc_wakeable(const g4mh_intc_t *ic, unsigned pe);
 

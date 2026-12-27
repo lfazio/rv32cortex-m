@@ -1248,7 +1248,10 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   (G4MH IMR and EIC, FPSR and FPST/FPCC/FPCFG), and a threshold that
   counts what is *allowed* is `p < value` (PLMR, EIMASK).
 - **A signal's name is not where it goes** (WDTB's NMI): read the
-  destination and its reset configuration.
+  destination and its reset configuration. `INTECMNMI` is FEINT and not
+  FENMI, and each of FEINT's sources is masked out of reset
+  (`FEINTMSK`): left out as "modelling the manual rather than the part",
+  the mask was a guest given interrupts that the part keeps from it.
 - **Shared state kept per instance is written in one** (G4MH INTC2).
 - **A stride right only because nothing uses it is wrong**
   (`rv_freg_offset` kept `n * 4` after D widened `f`).

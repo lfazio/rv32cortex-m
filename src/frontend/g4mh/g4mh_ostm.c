@@ -10,6 +10,7 @@
  */
 
 #include "g4mh/g4mh_ostm.h"
+#include "g4mh/g4mh_ecm.h"
 #include "g4mh/g4mh_intc.h"
 
 static uint64_t counts(uint64_t platform)
@@ -88,6 +89,9 @@ static void fire(g4mh_ostm_t *t, uint64_t n)
     if ((t->ctl & G4MH_OSTM_CTL_IE) != 0u && t->intc != NULL) {
         g4mh_intc_raise(t->intc, t->channel);
     }
+    if ((t->ctl & G4MH_OSTM_CTL_IE) != 0u && t->ecm != NULL) {
+        g4mh_ecm_error(t->ecm, t->error);
+    }
 }
 
 static void update(g4mh_ostm_t *t)
@@ -120,6 +124,8 @@ void g4mh_ostm_init(g4mh_ostm_t *t, struct g4mh_intc *intc, uint32_t channel)
 {
     t->intc = intc;
     t->channel = channel;
+    t->ecm = NULL;
+    t->error = 0u;
     t->cmp = 0u;
     t->ctl = 0u;
     t->to = 0u;
@@ -135,6 +141,12 @@ void g4mh_ostm_init(g4mh_ostm_t *t, struct g4mh_intc *intc, uint32_t channel)
     t->base = 0u;
     t->seen = 0u;
     t->now = 0u;
+}
+
+void g4mh_ostm_set_ecm(g4mh_ostm_t *t, struct g4mh_ecm *ecm, unsigned error)
+{
+    t->ecm = ecm;
+    t->error = error;
 }
 
 void g4mh_ostm_set_time(g4mh_ostm_t *t, uint64_t now)
