@@ -381,9 +381,62 @@ static void each_state(uint32_t n, state_t *s)
     s->busy = busy(0u, draw(8u) == 0u);
 }
 
+/* The numbers that go together, which two draws seldom bring together: one
+ * that divides a long word and leaves no room for the quotient, a bound that
+ * is met, a list of no registers, a field at the end of a byte. */
+static void any_related(uint32_t n, uint16_t w[6])
+{
+    static const uint16_t k_list[4] = {0u, 0xFFFFu, 0x8000u, 0x0001u};
+    const uint32_t reg = draw(8u);
+
+    switch (n % 8u) {
+    case 0u: /* DIVS.L, DIVU.L, DIVSL.L ... d1,dr:dq */
+        w[0] = 0x4C41u;
+        w[1] &= 0x7C07u;
+        break;
+    case 1u: /* DIVU.W or DIVS.W d1,dn */
+        w[0] = (uint16_t)(0x80C1u | (reg << 9) | (draw(2u) << 8));
+        break;
+    case 2u: /* CHK.L or CHK.W d1,dn */
+        w[0] = (uint16_t)(0x4101u | (reg << 9) | (draw(2u) << 7));
+        break;
+    case 3u: /* MULS.L, MULU.L d1,dh:dl */
+        w[0] = 0x4C01u;
+        w[1] &= 0x7C07u;
+        break;
+    case 4u: /* MOVEM either way */
+        w[0] = (uint16_t)(0x4880u | (draw(2u) << 10) | (draw(2u) << 6) | draw(56u));
+        w[1] = (draw(2u) != 0u) ? k_list[draw(4u)] : w[1];
+        break;
+    case 5u: /* a field at (a0) or (a1), nearly always in a register's bits */
+        w[0] = (uint16_t)(0xE8D0u | (reg << 8) | draw(2u));
+        w[1] = (uint16_t)((w[1] & 0x7000u) | 0x0800u | (draw(8u) << 6) | draw(32u));
+        break;
+    case 6u: /* RTD: where to is in memory, and odd in every other */
+        w[0] = 0x4E74u;
+        put(ISP, 4u, (CODE + 0x100u) | (n >> 8 & 1u));
+        break;
+    default: /* TRAPcc */
+        w[0] = (uint16_t)(0x50FCu | (draw(16u) << 8));
+        break;
+    }
+}
+
+static void related(uint32_t n, state_t *s)
+{
+    static const uint32_t k[12] = {0u, 1u, 0xFFFFFFFFu, 0x80000000u, 0x7FFFFFFFu, 0x8000u,
+                                   0xFFFF8000u, 0x7FFFu, 0xFFFFu, 0x80000001u, 2u, 0x10000u};
+
+    (void)n;
+    for (uint32_t i = 0u; i < 8u; i++) {
+        s->r[i] = k[draw(12u)] + ((draw(4u) == 0u) ? draw(8u) : 0u);
+    }
+}
+
 static void test_every_word(void)
 {
     for (uint32_t m = 0u; m < 3u; m++) {
+        sweep(k_model[m], 0x4000u, any_related, related);
         sweep(k_model[m], 0x10000u, any_first, one_register);
         sweep(k_model[m], 0x4000u, any_command, any_unit);
         sweep(k_model[m], 0x800u, any_condition, each_state);
@@ -438,6 +491,346 @@ static void test_store_ahead(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* With the memory management unit on                                  */
+/* ------------------------------------------------------------------ */
+
+#define PAGES 0xB000u /* the tables */
+#define ROM 0x40000u /* the page at 8000 is there: a little of one, no more */
+#define ROM_SIZE 0x100u
+#define BARE 0x50000u /* ... at 9000 there: memory that is not to be run */
+#define LEAF(space, page) (PAGES + 0x100u + 0x80u * (space) + 4u * (page))
+
+static uint8_t g_rom[ROM_SIZE + 0x40u]; /* and what is no part of it */
+static uint8_t g_bare[0x1000u];
+
+/* Pages of 4 KB. The data's and the user's are by the first table, and the
+ * supervisor's program by the second if they are told apart, in which page 6 is
+ * at 5000. */
+static m68k_cpu_t *mapped(bool by_code)
+{
+    static const emu_region_t bare = {.name = "bare", .base = BARE, .size = sizeof g_bare,
+                                      .kind = EMU_MEM_RAM, .perm = EMU_PERM_R | EMU_PERM_W,
+                                      .widths = EMU_WANY, .host = g_bare};
+    m68k_cpu_t *const c = fresh(M68K_MODEL_68030);
+
+    m68k_backend_jit.reset((emu_cpu_t *)(void *)c);
+    memory();
+    CHECK(emu_bus_add_rom(&g_bus, "rom", ROM, g_rom, ROM_SIZE));
+    CHECK(emu_bus_add(&g_bus, &bare));
+    for (uint32_t space = 0u; space < 2u; space++) {
+        for (uint32_t i = 0u; i < 16u; i++) {
+            put(LEAF(space, i), 4u, (i << 12) | 1u);
+        }
+        put(LEAF(space, 8u), 4u, ROM | 1u);
+        put(LEAF(space, 9u), 4u, BARE | 1u);
+    }
+    put(LEAF(1u, 6u), 4u, 0x5000u | 1u);
+    registers(0u);
+    if (by_code) {
+        for (uint32_t fc = 0u; fc < 8u; fc++) {
+            put(PAGES + 4u * fc, 4u, LEAF((fc == 6u) ? 1u : 0u, 0u) | 2u);
+        }
+        CHECK(m68030_mmu_set(c, 0x4C00u, ((uint64_t)0x7FFF0002u << 32) | PAGES));
+        CHECK(m68030_mmu_set(c, 0x4000u, 0x81CF5000u));
+    } else {
+        CHECK(m68030_mmu_set(c, 0x4C00u, ((uint64_t)0x7FFF0002u << 32) | LEAF(0u, 0u)));
+        CHECK(m68030_mmu_set(c, 0x4000u, 0x80CF5000u));
+    }
+    return c;
+}
+
+/* One by the interpreter and one by the other from here; and whether it was
+ * translated code alone that did it. */
+static bool alike(uint32_t at)
+{
+    static m68k_cpu_t was;
+    static uint8_t before[RAM_SIZE];
+    const uint64_t back = handed_back();
+    const uint32_t blocks = entered();
+    uint32_t did = 0u;
+    seen_t want;
+    seen_t have;
+
+    g_cpu.pc = at;
+    g_from = g_cpu.cycles;
+    was = g_cpu;
+    memcpy(before, g_ram, sizeof before);
+    CHECK_EQ(translated(), 1u);
+    look(&have);
+    memcpy(g_want, g_ram, sizeof g_want);
+    memcpy(g_ram, before, sizeof before);
+    {
+        static m68k_cpu_t after;
+
+        after = g_cpu;
+        g_cpu = was;
+        (void)m68020_run(&g_cpu, 1u, &did);
+        look(&want);
+        CHECK_EQ(memcmp(g_ram, g_want, sizeof g_want), 0);
+        CHECK_EQ(memcmp(&want, &have, sizeof want), 0);
+        g_cpu = after;
+        memcpy(g_ram, g_want, sizeof g_want);
+    }
+    return handed_back() == back && entered() - blocks == 1u;
+}
+
+static void test_mapped_fetch(void)
+{
+    static const insn_t add = {"addi.l #0x12345678,%d0", 3u, {0x0680u, 0x1234u, 0x5678u}};
+    static const insn_t tas = {"tas (%a0)", 1u, {0x4AD0u}};
+    m68k_cpu_t *const c = mapped(false);
+
+    /* out of a ROM as out of anything, to its last word and no further */
+    memset(g_rom, 0x70, sizeof g_rom); /* moveq #0x70,d0 */
+    memset(g_bare, 0x70, sizeof g_bare);
+    for (uint32_t k = 0u; k < 3u; k++) {
+        g_rom[ROM_SIZE - 6u + 2u * k] = (uint8_t)(add.w[k] >> 8);
+        g_rom[ROM_SIZE - 5u + 2u * k] = (uint8_t)add.w[k];
+    }
+    CHECK(alike(0x8000u));
+    CHECK_EQ(c->r[0], 0x70u);
+    CHECK(alike(0x8000u + ROM_SIZE - 6u));
+    CHECK_EQ(c->r[0], 0x12345678u + 0x70u);
+    for (uint32_t k = 0u; k < 3u; k++) {
+        g_rom[ROM_SIZE - 4u + 2u * k] = (uint8_t)(add.w[k] >> 8);
+        g_rom[ROM_SIZE - 3u + 2u * k] = (uint8_t)add.w[k];
+    }
+    m68k_code_forget(c);
+    (void)alike(0x8000u + ROM_SIZE - 4u);
+    CHECK_EQ(c->pc, HANDLER(2u));
+    /* nor out of what is not to be run */
+    registers(0u);
+    (void)alike(0x9000u);
+    CHECK_EQ(c->pc, HANDLER(2u));
+    /* a page no one may write to is a page to run, and has not been written */
+    registers(0u);
+    put(LEAF(0u, 2u), 4u, 0x2005u);
+    (void)m68030_mmu_set(c, 0x4C00u, ((uint64_t)0x7FFF0002u << 32) | LEAF(0u, 0u));
+    put(CODE, 2u, 0x7001u);
+    CHECK(alike(CODE));
+    CHECK_EQ(get(LEAF(0u, 2u), 4u), 0x200Du);
+    /* TAS in one is refused at its read, as a write */
+    put(0x5000u, 2u, tas.w[0]);
+    c->r[8] = CODE;
+    (void)alike(0x5000u);
+    CHECK_EQ(c->pc, HANDLER(2u));
+    /* and what is stored over code is what runs, wherever it was reached by */
+    registers(0u);
+    put(LEAF(0u, 4u), 4u, 0x5001u);
+    (void)m68030_mmu_set(c, 0x4C00u, ((uint64_t)0x7FFF0002u << 32) | LEAF(0u, 0u));
+    put(0x5000u, 2u, 0x7001u);
+    put(0x5100u, 2u, 0x3081u); /* move.w d1,(a0) */
+    CHECK(alike(0x5000u));
+    c->r[8] = 0x4000u;
+    c->r[1] = 0x7003u;
+    CHECK(alike(0x5100u) || get(0x5000u, 2u) == 0x7003u);
+    CHECK(alike(0x5000u));
+    CHECK_EQ(c->r[0], 3u);
+}
+
+/* A register that lets reads through and not writes: two places at one
+ * address, whichever of them has been asked for first. */
+static void test_one_way(void)
+{
+    static const uint16_t k_code[3] = {0x2010u, 0x2081u, 0x2410u}; /* a0: d0; d1; d2 */
+
+    for (uint32_t which = 0u; which < 2u; which++) {
+        for (uint32_t reads = 0u; reads < 2u; reads++) {
+            m68k_cpu_t *const c = mapped(false);
+            const uint32_t there = (reads != 0u) ? 0x5010u : 0x6010u;
+
+            put(LEAF(0u, 5u), 4u, 0x6001u);
+            for (uint32_t k = 0u; k < 3u; k++) {
+                put(CODE + 2u * k, 2u, k_code[k]);
+            }
+            (void)m68030_mmu_set(c, (which == 0u) ? 0x0800u : 0x0C00u,
+                                 (reads != 0u) ? 0x00008277u : 0x00008077u);
+            put(0x5010u, 4u, 0x55555555u);
+            put(0x6010u, 4u, 0x66666666u);
+            c->r[8] = 0x5010u;
+            for (uint32_t turn = 0u; turn < 4u; turn++) {
+                const uint32_t v = (reads != 0u) ? 0x55555555u : 0x66666666u;
+
+                c->r[1] = turn;
+                for (uint32_t k = 0u; k < 3u; k++) {
+                    (void)alike(CODE + 2u * k);
+                }
+                CHECK_EQ(c->r[0], v);
+                CHECK_EQ(c->r[2], v);
+                CHECK_EQ(get(there, 4u), v);
+                CHECK_EQ(get(there ^ 0x3000u, 4u), turn);
+            }
+        }
+    }
+    /* one that lets both through, or nothing, takes no page's quickness away */
+    for (uint32_t which = 0u; which < 4u; which++) {
+        static const uint32_t k[2] = {0x00008177u, 0x00000277u};
+        m68k_cpu_t *const c = mapped(false);
+
+        for (uint32_t i = 0u; i < 3u; i++) {
+            put(CODE + 2u * i, 2u, k_code[i]);
+        }
+        (void)m68030_mmu_set(c, ((which & 1u) == 0u) ? 0x0800u : 0x0C00u, k[which >> 1]);
+        c->r[8] = 0x5010u;
+        for (uint32_t turn = 0u; turn < 3u; turn++) {
+            const uint64_t called = m68k_ir_get_stats()->called;
+
+            for (uint32_t i = 0u; i < 3u; i++) {
+                CHECK(alike(CODE + 2u * i));
+            }
+            if (turn == 2u) {
+                CHECK_EQ(m68k_ir_get_stats()->called - called, 0u);
+            }
+        }
+    }
+}
+
+/* What is relative to the pc is the program's, and so is a constant, where the
+ * program's space is not data's: here page 6 is 5000 to the one and 6000 to
+ * the other. */
+static void test_apart(void)
+{
+    static const insn_t k[] = {
+        {"move.l (%pc,0x100),%d0", 2u, {0x203Au, 0x0100u}},
+        {"movem.l (%pc,0x100),%d0-%d1", 3u, {0x4CFAu, 0x0003u, 0x0100u}},
+        {"fmove.d (%pc,0x100),%fp0", 3u, {0xF23Au, 0x5400u, 0x0100u}},
+        {"0xF23A: fmovem.x (%pc,0x100),%fp0", 3u, {0xF23Au, 0xD080u, 0x00FCu}},
+        {"fmove.d #0x4008000000000000,%fp1", 6u, {0xF23Cu, 0x5480u, 0x4008u, 0u, 0u, 0u}},
+    };
+    static const struct {
+        bool by_code;
+        uint16_t reg;
+        uint32_t tt; /* of the supervisor's program, or of all */
+        bool apart;
+    } how[] = {
+        {true, 0x0800u, 0u, true},
+        {false, 0x0800u, 0x00008160u, true},
+        {false, 0x0C00u, 0x00008160u, true},
+        {false, 0x0800u, 0x00008147u, false},
+        {false, 0x0C00u, 0x00000160u, false},
+    };
+
+    for (uint32_t h = 0u; h < sizeof how / sizeof how[0]; h++) {
+        for (uint32_t n = 0u; n < sizeof k / sizeof k[0]; n++) {
+            m68k_cpu_t *const c = mapped(how[h].by_code);
+            const uint32_t program = how[h].by_code ? 0x5000u : 0x6000u;
+            const uint32_t data = (how[h].by_code || !how[h].apart) ? 0x6000u : 0x5000u;
+
+            if (!how[h].by_code) {
+                /* the register has the program at 6000, the table data at 5000 */
+                put(LEAF(0u, 6u), 4u, 0x5001u);
+                (void)m68030_mmu_set(c, how[h].reg, how[h].tt);
+                if (!how[h].apart) {
+                    put(LEAF(0u, 6u), 4u, 0x6001u);
+                }
+            }
+            (void)code(program, &k[n]);
+            /* 3.0 here and 2.0 there, but where the code is here */
+            for (uint32_t i = 0u; i < 0x200u; i += 8u) {
+                if (i >= 0x40u) {
+                    put(program + i, 4u, 0x40080000u);
+                    put(program + i + 4u, 4u, 0u);
+                }
+                if (data != program) {
+                    put(data + i + ((i < 0x40u) ? 4u : 0u), 4u, 0x40000000u);
+                    put(data + i + ((i < 0x40u) ? 8u : 4u), 4u, 0u);
+                }
+            }
+            for (uint32_t turn = 0u; turn < 2u; turn++) {
+                const bool all = alike(0x6000u);
+
+                CHECK_EQ(c->pc, 0x6000u + 2u * k[n].n);
+                if (how[h].apart) {
+                    CHECK_EQ(all, false);
+                } else {
+                    CHECK(all);
+                }
+            }
+            if (n == 4u) {
+                CHECK_EQ(c->ext.fpu.fp[1].man >> 32, 0xC0000000u);
+            }
+        }
+    }
+}
+
+/* Where a block stops for a deadline, wherever that is: no instruction starts
+ * at one or after it, whoever does it and however long it may take. */
+static void test_deadlines(void)
+{
+    static const struct {
+        insn_t i;
+        uint32_t on;
+    } k[] = {
+        {{"movem.l %d0-%d7/%a0-%a6,(%a2)", 2u, {0x48D2u, 0x7FFFu}}, ALL},
+        {{"fmovem.x %d0,(%a2)", 2u, {0xF212u, 0xF800u}}, ALL},
+        {{"fmove.p (%a2),%fp1", 2u, {0xF212u, 0x4C80u}}, M020 | M030},
+        {{"fmove.p %fp1,(%a2){#5}", 2u, {0xF212u, 0x6C85u}}, M020 | M030},
+        {{"fsqrt.x %fp1", 2u, {0xF200u, 0x0484u}}, ALL},
+        {{"fdiv.x (%a2),%fp1", 2u, {0xF212u, 0x48A0u}}, ALL},
+        {{"cpusha %bc", 1u, {0xF4F8u}}, M040},
+        {{"movec %d1,%cacr", 2u, {0x4E7Bu, 0x1002u}}, M020 | M030},
+    };
+
+    m68k_ir_set_block_most(0u);
+    for (uint32_t m = 0u; m < 3u; m++) {
+        for (uint32_t n = 0u; n < sizeof k / sizeof k[0]; n++) {
+            uint32_t did[2] = {0u, 0u};
+
+            if ((k[n].on & (1u << m)) == 0u) {
+                continue;
+            }
+            (void)fresh(k_model[m]);
+            m68k_backend_jit.reset((emu_cpu_t *)(void *)&g_cpu);
+            memory();
+            {
+                uint32_t at = CODE;
+
+                for (uint32_t i = 0u; i < 3u; i++) {
+                    put(at, 2u, 0x5283u); /* addq.l #1,d3 */
+                    at = code(at + 2u, &k[n].i);
+                }
+                for (uint32_t i = 0u; i < 40u; i++) {
+                    put(at + 2u * i, 2u, 0x5283u);
+                }
+                put(at + 80u, 2u, 0x60FEu); /* bra to itself */
+            }
+            memcpy(g_was, g_ram, sizeof g_was);
+            for (uint32_t due = 1u; did[0] < 40u; due++) {
+                seen_t want;
+                seen_t have;
+
+                did[0] = 0u;
+                for (uint32_t which = 0u; which < 2u; which++) {
+                    memcpy(g_ram, g_was, sizeof g_ram);
+                    registers(0u);
+                    g_cpu.r[0] = 0xFFu;
+                    g_cpu.r[1] = 0u;
+                    g_cpu.timed = true;
+                    g_cpu.deadline = g_cpu.cycles + due;
+                    if (which == 0u) {
+                        do {
+                            uint32_t one = 0u;
+
+                            (void)m68020_run(&g_cpu, 1u, &one);
+                            did[0] += one;
+                        } while (did[0] < 40u && g_cpu.cycles < g_cpu.deadline);
+                        look(&want);
+                    } else {
+                        (void)m68k_backend_jit.run((emu_cpu_t *)(void *)&g_cpu, 40u, &did[1]);
+                        look(&have);
+                    }
+                }
+                CHECK_EQ(did[0], did[1]);
+                CHECK_EQ(want.pc, have.pc);
+                CHECK_EQ(want.cycles, have.cycles);
+                CHECK(due < 20000u);
+            }
+        }
+    }
+    m68k_ir_set_block_most(1u);
+}
+
 void test_m68020_ir(void)
 {
     const uint32_t hot = emu_jit_hot_threshold();
@@ -448,6 +841,10 @@ void test_m68020_ir(void)
     test_ordinary();
     test_every_word();
     test_store_ahead();
+    test_mapped_fetch();
+    test_one_way();
+    test_apart();
+    test_deadlines();
     m68k_ir_set_block_most(0u);
     emu_jit_set_hot_threshold(hot);
 }
