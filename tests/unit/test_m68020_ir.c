@@ -39,6 +39,14 @@ static uint64_t g_from;
 static uint8_t g_was[RAM_SIZE];
 static uint8_t g_want[RAM_SIZE];
 
+/* A number, and not what the compiler left beside it. */
+static void number(m68k_fpreg_t *to, const m68k_fpreg_t *from)
+{
+    memset(to, 0, sizeof *to);
+    to->man = from->man;
+    to->se = from->se;
+}
+
 static void look(seen_t *s)
 {
     m68k_cpu_t *const c = &g_cpu;
@@ -61,6 +69,10 @@ static void look(seen_t *s)
     s->state = (uint32_t)c->state;
     s->cycles = c->cycles - g_from;
     s->fpu = c->ext.fpu;
+    for (uint32_t i = 0u; i < 8u; i++) {
+        number(&s->fpu.fp[i], &c->ext.fpu.fp[i]);
+    }
+    number(&s->fpu.exceptional, &c->ext.fpu.exceptional);
 }
 
 /* Memory that is an ordinary number in every format, at every twelve bytes:
@@ -209,12 +221,12 @@ static m68k_cpu_t g_start;
 
 static void as_it_was(void)
 {
-    const uint32_t gen = g_cpu.jit_gen;
-    const bool on = g_cpu.code.on;
+    static m68k_cpu_t was;
 
+    was = g_cpu;
     g_cpu = g_start;
-    g_cpu.jit_gen = gen;
-    g_cpu.code.on = on;
+    g_cpu.jit_gen = was.jit_gen; /* but for what is known of the memory */
+    g_cpu.code = was.code;
 }
 
 /* What differs from registers(). */

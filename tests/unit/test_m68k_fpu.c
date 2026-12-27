@@ -881,6 +881,29 @@ static bool is_nought(m68k_fpreg_t r)
     return (r.se & 0x7FFFu) == 0u && r.man == 0u;
 }
 
+/* A number, and not what the compiler left beside it. */
+static void only_number(m68k_fpreg_t *r)
+{
+    const m68k_fpreg_t v = *r;
+
+    memset(r, 0, sizeof *r);
+    r->man = v.man;
+    r->se = v.se;
+}
+
+static bool same_unit(const m68k_fpu_t *a, const m68k_fpu_t *b)
+{
+    m68k_fpu_t u[2] = {*a, *b};
+
+    for (uint32_t n = 0u; n < 2u; n++) {
+        for (uint32_t i = 0u; i < 8u; i++) {
+            only_number(&u[n].fp[i]);
+        }
+        only_number(&u[n].exceptional);
+    }
+    return memcmp(&u[0], &u[1], sizeof u[0]) == 0;
+}
+
 /*
  * m68k_fpquick.c against the long way, whose results fpu.py has: where it says
  * yes the unit is the same to the byte, and it says yes to all that is
@@ -951,9 +974,9 @@ static void test_quick(void)
             l.command = (uint16_t)(cmd | op_ | twice);
             l.fpcr = was.fpcr;
             l.exceptional = q.exceptional; /* below, once there is an exception */
-            CHECK_EQ(memcmp(&q, &l, sizeof q), 0);
+            CHECK(same_unit(&q, &l));
         } else {
-            CHECK_EQ(memcmp(&q, &was, sizeof q), 0);
+            CHECK(same_unit(&q, &was));
         }
         /* and what it may refuse */
         must = (exc & NOT_INEXACT) == 0u &&
@@ -1012,7 +1035,7 @@ static void test_quick_sums(void)
         if (m68k_fpu_quick(&q, cmd, op)) {
             (void)m68k_fpu_operate_long(&l, cmd, op);
             l.exceptional = q.exceptional;
-            CHECK_EQ(memcmp(&q, &l, sizeof q), 0);
+            CHECK(same_unit(&q, &l));
         } else {
             CHECK(apart < 2u); /* it goes, or nearly */
         }
@@ -1059,9 +1082,9 @@ static void test_quick_stores(void)
         if (yes) {
             taken++;
             CHECK_EQ(memcmp(a, b, m68k_fpu_bytes[fmt] < 4u ? 4u : m68k_fpu_bytes[fmt]), 0);
-            CHECK_EQ(memcmp(&q, &l, sizeof q), 0);
+            CHECK(same_unit(&q, &l));
         } else {
-            CHECK_EQ(memcmp(&q, &was, sizeof q), 0);
+            CHECK(same_unit(&q, &was));
         }
         must = (exc & NOT_INEXACT) == 0u &&
                !((exc & M68K_FPEXC_INEX2) != 0u &&
