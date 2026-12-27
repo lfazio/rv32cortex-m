@@ -92,9 +92,6 @@ struct g4mh_ostm;
 #define G4MH_ECM_CHANNEL 8u
 #define G4MH_ECM_DCLS_CHANNEL 9u
 
-#define G4MH_ECM_HZ 10000000u /* CLK_ECMCNT, table 15.3 */
-#define G4MH_ECM_PLATFORM_HZ 1000000u
-
 /* An error whose internal reset is enabled. */
 typedef void (*g4mh_ecm_reset_fn)(void *ctx, unsigned error);
 
@@ -148,8 +145,8 @@ void g4mh_ecm_attach(g4mh_ecm_t *e, unsigned pe, struct g4mh_intc *intc);
 /* Error `number` has occurred: one the part does not have is no error. */
 void g4mh_ecm_error(g4mh_ecm_t *e, unsigned number);
 
+/* Up to `now`, in periods of CLK_ECMCNT since the reset. */
 void g4mh_ecm_set_time(g4mh_ecm_t *e, uint64_t now);
-void g4mh_ecm_advance(g4mh_ecm_t *e, uint32_t ticks);
 
 /* A context is the g4mh_ecm_t, mapped at G4MH_ECM_BASE. */
 extern const emu_dev_ops_t g4mh_ecm_ops;

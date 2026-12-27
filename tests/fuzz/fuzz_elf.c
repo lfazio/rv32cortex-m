@@ -249,23 +249,45 @@ typedef struct {
     uint32_t base, size, offset; /* a segment mapped read-only */
 } mapped_t;
 
+/* A segment that runs where it is loaded, whole in a memory of the bus that
+ * is RAM and is not the guest's: a part's local memory, its option bytes. */
+static bool in_another_ram(const seg_t *s)
+{
+    static const ref_region_t other[] = {{LOW_BASE, LOW_SIZE, true},
+                                         {TOP_BASE, TOP_SIZE, true}};
+
+    for (unsigned i = 0u; i < 2u; i++) {
+        if (s->vaddr == s->paddr && s->memsz != 0u &&
+            s->paddr >= other[i].base &&
+            (uint64_t)s->paddr + s->memsz <=
+                (uint64_t)other[i].base + other[i].size) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
  * The outcome emu_elf_map should have: a segment wholly inside guest RAM
- * (by its physical address and memsz) is copied as emu_elf_load would;
+ * (by its physical address and memsz), or in another RAM where it also
+ * runs, is copied as emu_elf_load would;
  * any other has its file bytes mapped as a region of its own, which the
  * bus accepts only at four bytes or more, inside 4 GB, overlapping
  * nothing, while there is room, and its .bss tail zeroed at its *run*
- * address, which must be inside guest RAM.
+ * address, which must be inside guest RAM. The guest's RAM is what the
+ * platform says of it, which may be less than the region.
  */
 static bool ref_apply(const uint8_t *img, const seg_t *segs, unsigned n,
-                      bool map, mapped_t *mapped, unsigned *nmapped)
+                      bool map, uint32_t ram_size, mapped_t *mapped,
+                      unsigned *nmapped)
 {
     *nmapped = 0u;
     for (unsigned i = 0u; i < n; i++) {
         const seg_t *s = &segs[i];
-        const bool in_ram = map && s->paddr >= RAM_BASE &&
-                            (uint64_t)s->paddr + s->memsz <=
-                                (uint64_t)RAM_BASE + RAM_SIZE;
+        const bool in_ram = map && ((s->paddr >= RAM_BASE &&
+                                     (uint64_t)s->paddr + s->memsz <=
+                                         (uint64_t)RAM_BASE + ram_size) ||
+                                    in_another_ram(s));
 
         if (!map || in_ram) {
             if (!shadow_put(s->paddr, img + s->offset, s->filesz) ||
@@ -295,7 +317,7 @@ static bool ref_apply(const uint8_t *img, const seg_t *segs, unsigned n,
             const uint64_t b0 = (uint64_t)s->vaddr + s->filesz;
 
             if (b0 < RAM_BASE ||
-                b0 + (s->memsz - s->filesz) > (uint64_t)RAM_BASE + RAM_SIZE ||
+                b0 + (s->memsz - s->filesz) > (uint64_t)RAM_BASE + ram_size ||
                 !shadow_put(b0, NULL, s->memsz - s->filesz)) {
                 return false;
             }
@@ -309,7 +331,7 @@ static bool ref_apply(const uint8_t *img, const seg_t *segs, unsigned n,
 /* ------------------------------------------------------------------ */
 
 static struct {
-    uint64_t inputs, raw, accepted[2], refused[2], mapped, bss, wraps;
+    uint64_t inputs, raw, accepted[2], refused[2], mapped, other, bss, wraps;
     uint64_t skipped;
 } g_st;
 
@@ -318,14 +340,16 @@ static void stats_at_exit(void)
     fprintf(stderr,
             "fuzz-elf: %llu inputs (%llu raw, %llu not modelled); load "
             "%llu accepted, %llu refused; map %llu accepted, %llu refused; "
-            "%llu segments mapped, %llu .bss tails, %llu near 4 GB\n",
+            "%llu segments mapped, %llu copied to another RAM, %llu .bss "
+            "tails, %llu near 4 GB\n",
             (unsigned long long)g_st.inputs, (unsigned long long)g_st.raw,
             (unsigned long long)g_st.skipped,
             (unsigned long long)g_st.accepted[0],
             (unsigned long long)g_st.refused[0],
             (unsigned long long)g_st.accepted[1],
             (unsigned long long)g_st.refused[1],
-            (unsigned long long)g_st.mapped, (unsigned long long)g_st.bss,
+            (unsigned long long)g_st.mapped, (unsigned long long)g_st.other,
+            (unsigned long long)g_st.bss,
             (unsigned long long)g_st.wraps);
 }
 
@@ -364,7 +388,8 @@ static void check_bus(const emu_bus_t *bus, const char *mode)
     }
 }
 
-static void run_one(const uint8_t *img, size_t len, bool map)
+static void run_one(const uint8_t *img, size_t len, bool map,
+                    uint32_t ram_size)
 {
     static emu_bus_t bus;
     const char *const mode = map ? "emu_elf_map" : "emu_elf_load";
@@ -385,10 +410,10 @@ static void run_one(const uint8_t *img, size_t len, bool map)
         return;
     }
     const bool want =
-        ok_hdr && ref_apply(img, segs, nseg, map, mapped, &nmapped);
+        ok_hdr && ref_apply(img, segs, nseg, map, ram_size, mapped, &nmapped);
 
     err = map ? emu_elf_map(&bus, img, len, EMU_ELF_ANY_MACHINE, 0u, RAM_BASE,
-                            RAM_SIZE, &entry, NULL)
+                            ram_size, &entry, NULL)
               : emu_elf_load(&bus, img, len, EMU_ELF_ANY_MACHINE, 0u, &entry,
                              NULL);
     if (getenv("FUZZ_SHOW") != NULL) {
@@ -446,6 +471,7 @@ static void run_one(const uint8_t *img, size_t len, bool map)
         g_st.mapped++;
     }
     for (unsigned i = 0u; i < nseg; i++) {
+        g_st.other += map && in_another_ram(&segs[i]);
         g_st.bss += segs[i].memsz > segs[i].filesz;
         g_st.wraps += (uint64_t)segs[i].paddr + segs[i].memsz > 0xFFFF0000ull;
     }
@@ -595,8 +621,10 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
         img = build(&in, &len);
     }
-    run_one(img, len, false);
-    run_one(img, len, true);
+    run_one(img, len, false, RAM_SIZE);
+    run_one(img, len, true, RAM_SIZE);
+    /* And as on a platform that keeps the top of the region for itself. */
+    run_one(img, len, true, RAM_SIZE - 0x1000u);
     free(img);
     return 0;
 }

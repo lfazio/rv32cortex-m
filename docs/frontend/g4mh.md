@@ -1352,20 +1352,35 @@ between the vectors run through to the same handler whatever exception
 vectored there.
 
 Not modelled, in all three: the guard registers
-(`BRGPROT`/`IPIGPROT`/`TPTGPROT`), address EDC and data ECC, the
-debug-mode counter stop signals, and the TPTM's global up-timer control
-channels (`TPTMGgURUN` and friends — `UTRG` is stored and read back but
-setting `GTRGEN` does not detach a counter from the local run
-registers). The TPTM's up-timer interrupts are raised on their own
-channels, 413 and up. Until the controller spanned the U2B's whole
-range those were past `G4MH_INT_CHANNELS` and dropped, and only the
-`UCSTR` flags showed the timer working; they are delivered now, masked
-out of reset like every channel.
+(`BRGPROT`/`IPIGPROT`/`TPTGPROT`), address EDC and data ECC, and the
+debug-mode counter stop signals.
 
-The TPTM runs off the platform's tick rather than a separate `cpu_clk`,
-because the emulator has no separate CPU clock to offer. The dividers
-are relative so they behave; a guest computing an absolute period from a
-datasheet frequency will be wrong by that ratio.
+**The TPTM counts the core's clock**, 100 MHz out of reset and 400 geared
+up ([the clocks](#the-clocks)). What section 3.7 asks of it, and what a
+first reading had wrong until every one of its registers was put to a model
+clocked a period at a time (`test_g4mh_tptm`, 300 programs of 120 accesses
+of 8, 16 and 32 bits, at any stride):
+
+- **A restart goes on from where the counter was stopped**, the divider's
+  phase with it (figure 3.58), and starts one that is stopped. It reloaded a
+  running one and left a stopped one alone.
+- **The control registers are written by the byte.** The manual clears a flag
+  by `CLR1`, a byte's instruction, and up timer 1's are in the second byte.
+  Those writes were lost, and one to the first byte cleared both.
+- **An up timer's interrupt is the compare value's and not the timer's**:
+  `INTTPTMUn[i]` is one line for both timers, on 413 to 420 for PE0 and PE1,
+  843 to 850 for the next two and 973 to 980 for the last. With `UICFG` it is
+  a level, and a second match under it no other interrupt (table 3.205).
+- **`TPTM_IRQ` is a line too**, high while a flag stands that `IIEN` enables.
+  EIINT31 takes its edge and FEINT, "level" in table 6.12, its level: a
+  handler that writes `FEINTC` before it clears the timer's flag finds
+  FEINT's up again. The manual does not work that order out.
+- **The global channels**: a timer that `UTRG` gives to `TPTMG0` or `TPTMG1`
+  is started, restarted and stopped there, for every core at once, and by its
+  own registers no longer.
+
+Of 270 mutants of `g4mh_tptm.c` six are left, all a loop's bound one past an
+array's end or a stride split elsewhere; 144 of 248 were, of the file before.
 
 **The performance counters are implemented, and the bank file was widened
 to reach them.** `PMCTRL0-7` and `PMCOUNT0-7` are at selID 14 and
@@ -1547,15 +1562,78 @@ it has a clock, and none is a host passthrough.
 
 | section | device | units on the U2B6 | where |
 |---|---|---|---|
+| 15 | the clock controller | 1 | `0xFF98_0000`, and `0xFF98_8000` for the always-on area |
 | 33 | WDTB, the window watchdog | 3, one per PE | `0xFFBF_1000`, `0xFF89_9000`, `0xFFBF_1200`; channel 22 on its PE's INTC1 |
 | 34 | OSTM, the OS timer | 3 | `0xFFBF_0000`, `0xFF89_A100`, `0xFFBF_0200`; INTC2 channels 360, 361, 841 |
 | 44 | LTSC, the long-term system counter | 1 | `0xFFC7_8100` |
 | 56 | ECM, the Error Control Module | 1, of two halves | `0xFFCC_D000`, `E000`, `F000`; channels 8 and 9 on each PE's INTC1, or FEINT |
 | 57 | KCRC, the data CRC unit | 4 | `0xFFD4_0000` + 0x200 n for even n, `0xFFD8_E000` + 0x200 n for odd |
+| 63.12 | the option bytes | 96 words | `0xFF32_0B00` |
+
+### The clocks
+
+The clock controller (`g4mh_clock.c`) has the internal oscillator and the
+emergency one, the main oscillator, the PLL and the SSCG, the selectors and
+the dividers, each behind its key; and it is what turns the platform's
+microseconds into every other device's counts. A device is told how many
+periods of its own clock have gone by since the reset, and knows no
+frequency:
+
+| clock | out of reset | geared up | whose |
+|---|---|---|---|
+| CLK_CPU | 100 MHz | 400, or 320 or 240 by `CKDIVMD` | the TPTM |
+| CLKC_HSB | 20 MHz | 80 | OSTM, LTSC |
+| CLK_WDTB | 312.5 kHz | what `CKS_WDTC` selects: 10 MHz, 312.5 or 250 kHz | WDTB |
+| CLK_ECMCNT | 10 MHz | the same | the ECM's delay timer |
+
+**The part starts from its internal oscillator**, and everything counts a
+quarter as fast as a driver is written for until a program does figure 15.11:
+the main oscillator, 5 ms, the PLL, 222 us after it, the divider lowered, the
+two system clocks moved over, the divider raised again. `test_gear_up` is
+that program, and has the counters say the frequency at each step.
+
+A status register is not its control register: a selector told to take a clock
+that does not run stays where it was, and moves when that clock is stable. The
+manual says of it only that it "is not guaranteed", so a driver that forgot to
+wait works here and may not on the part.
+
+**Where an image starts says which reset it had.** In code flash it is the
+part's: the option bytes are read, and the clocks are the internal
+oscillator's. In RAM something has loaded it, and what loads a program on the
+part has geared the clocks up before: so has this, and a guest linked for RAM
+finds 80 MHz as it always has here. The rest is as the reset leaves it, the
+watchdogs' clock among it.
+
+Left out: the standby modes and their stop masks, kept and without effect;
+the clock monitors (section 16); the SSCG's modulation, up to 5% of its
+frequency; and SSCG1, the DFP's, which the U2B6 has not. **The emulator's
+speed is not the guest's clock**: CLK_CPU is what the TPTM counts and not how
+many instructions are run.
+
+### The option bytes
+
+Flash that the part reads at every reset, before the first instruction
+(`g4mh_option.c`). They are a memory and no device: filled with a U2B6's
+shipping values (table 63.48, which the test has whole from the manual's
+text), written by the segment that a project's image has for them, read by the
+reset, and read-only to a guest, the flash sequencer not being here.
+
+| word | what it does |
+|---|---|
+| OPBT1, 26, 27 | the watchdogs: counting from the reset or from the first trigger, the fixed code or the varying one, and WDTB0's settings |
+| OPBT3 | which cores there are; one that is disabled `BOOTCTRL` does not start |
+| OPBT11 | the PLL started by the reset, which it is as shipped, and CLK_CPU's ratio |
+
+The others are for what is not here or has no such choice: WDTBA's (OPBT0),
+the FP-SIMD's enable (OPBT3), the hypervisor's (OPBT9), the crystal's
+frequency, which changes no clock that is counted. The reset vectors are kept
+and not looked at: an image's entry point is where it starts. And a segment
+that falls in a RAM the frontend has is copied there on a board as well, where
+the image is otherwise run from where it is (`emu_elf.c`, `in_other_ram`).
 
 ### OSTM
 
-Three 32-bit timers on PCLK, 80 MHz (`g4mh_ostm.c`), counting down from
+Three 32-bit timers on PCLK, CLKC_HSB (`g4mh_ostm.c`), counting down from
 `CMP` in interval mode or up from zero in free-run compare mode, with the
 start interrupt (`MD0`), the no-reload start (`MD2`), the forced restart
 and OSTM0's toggling output bit. They replaced a stand-in at
@@ -1564,7 +1642,7 @@ that no guest here used and no vendor driver could.
 
 **The counter is computed from the time, not ticked.** While a unit
 runs its value is a function of the time since it started, and its
-interrupts are an arithmetic sequence from there -- the zeros, every
+interrupts are an arithmetic sequence from there -- the underflows, every
 `CMP + 1` counts, or the matches, every 2^32. An update from the
 platform counts the terms up to now and raises if the count moved, so a
 read between updates is exact and a 53-second free-run period costs the
@@ -1579,6 +1657,14 @@ the interval test: one period cannot tell 799 counts from 800, and the
 counter still read right while only the interrupts drifted. The test
 now looks a hundred periods in, where the counter is back at `CMP` and
 the interrupt keeps its phase only with the reload counted.
+
+**The first period is as long as the others.** The interrupt comes with the
+count that leaves zero, the block diagram's "underflow", and not with the one
+that arrives there: `CMP + 1` after the start, as figure 34.6 and table 34.19
+have it. It was `CMP`, and with `CMP` = 0 and the start interrupt there were
+two at once and OSTM0's output did not move (figures 34.8 and 34.12, which
+`test_ostm_figures` goes through a clock at a time). And that output is made
+from the interrupt: with `IE` clear it stands still.
 
 The interrupts are INTC2 channels, so `EIBD` decides which core takes
 each -- "one per core" is a convention of the software, not a wire. That
@@ -1605,7 +1691,7 @@ Not modelled: the PIC's simultaneous start (`OSTMnTSST`).
 ### WDTB
 
 One window watchdog per PE (`g4mh_wdtb.c`): a 16-bit counter on
-CLK_WDTB, 10 MHz, overflowing after 2^9 to 2^16 counts, interrupting
+CLK_WDTB, overflowing after 2^9 to 2^16 counts, interrupting
 (WDTBnTIT, channel 22 on its PE's INTC1) at 75% of that or at `WIS`,
 and restarted only by the activation code written inside the window --
 the last 25, 50, 75 or 100% of the interval, or from `WOST`. The fixed
@@ -1632,9 +1718,12 @@ a core. FENMI, the core's non-maskable interrupt, comes from the
 external NMI pin through FENC ([FENMI](#fenmi)), which nothing here
 drives yet.
 
-The option bytes that choose the start mode and the code are not
-modelled: the frontend's units use the software trigger start and the
-fixed code, and `g4mh_wdtb_options_t` carries both for tests.
+[The option bytes](#the-option-bytes) choose the start mode and the code. In
+default start mode the counter runs from the reset, its settings are fixed,
+and **the window is open until the first trigger** (33.4.5): a unit that the
+reset had started refused one that came early, which no program could meet
+before the option bytes were here. `test_g4mh_timers` has the OSTM, the
+watchdogs and the LTSC against models clocked a period at a time.
 
 | mutant | fails |
 |---|---|

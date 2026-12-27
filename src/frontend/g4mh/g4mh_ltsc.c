@@ -11,18 +11,6 @@
 
 #include "g4mh/g4mh_ltsc.h"
 
-/*
- * Platform time to counter steps. The platform speaks microseconds and
- * the counter runs at 80 MHz, so this is x80 -- done in 64 bits and as
- * a single expression so it stays exact for any ratio rather than only
- * for integer ones.
- */
-static uint64_t ltsc_counts(uint64_t platform_ticks)
-{
-    return (platform_ticks * (uint64_t)G4MH_LTSC_HZ) /
-           (uint64_t)G4MH_LTSC_PLATFORM_HZ;
-}
-
 void g4mh_ltsc_init(g4mh_ltsc_t *t)
 {
     t->cnt = 0u;
@@ -46,15 +34,16 @@ void g4mh_ltsc_set_time(g4mh_ltsc_t *t, uint64_t now)
 {
     t->last_now = now;
     if (t->running != 0u) {
-        t->cnt = t->offset + ltsc_counts(now - t->origin);
+        t->cnt = t->offset + (now - t->origin);
     }
 }
 
-void g4mh_ltsc_advance(g4mh_ltsc_t *t, uint32_t ticks)
+/* 32 bits, or 8 for a control register: the counter is 32 alone (table
+ * 44.6). Nothing has a bit past the first, so its byte is the word. */
+static bool sized(uint32_t off, uint32_t size)
 {
-    if (t->running != 0u) {
-        t->cnt += ltsc_counts((uint64_t)ticks);
-    }
+    return (size == 4u && (off & 3u) == 0u) ||
+           (size == 1u && off < G4MH_LTSC_CNTL);
 }
 
 static emu_fault_t ltsc_read(void *ctx, uint32_t off, uint32_t size,
@@ -62,12 +51,7 @@ static emu_fault_t ltsc_read(void *ctx, uint32_t off, uint32_t size,
 {
     g4mh_ltsc_t *t = (g4mh_ltsc_t *)ctx;
 
-    /*
-     * 32-bit only. The manual allows 8-bit access to the control
-     * registers, which nothing here needs and which would make the
-     * capture below depend on which byte of CNTL was touched.
-     */
-    if (size != 4u || (off & 3u) != 0u) {
+    if (!sized(off, size)) {
         return EMU_FAULT_LOAD;
     }
 
@@ -126,7 +110,7 @@ static emu_fault_t ltsc_write(void *ctx, uint32_t off, uint32_t size,
 {
     g4mh_ltsc_t *t = (g4mh_ltsc_t *)ctx;
 
-    if (size != 4u || (off & 3u) != 0u) {
+    if (!sized(off, size)) {
         return EMU_FAULT_STORE;
     }
 

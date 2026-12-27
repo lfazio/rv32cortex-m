@@ -7566,3 +7566,32 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   them the test's: a note under the table that four errors have one of the three
   triggers only. Written by hand from the same reading, both would have been
   wrong alike.
+- **A test calls the hook that the platform calls.** The contract has two for
+  the time, `set_time` and `advance_time`, and a platform uses one. The LTSC had
+  been wired to the second alone, and DOOM waited for it through two billion
+  instructions; it was given both, with a comment that told the story. The TPTM
+  came after that comment and was wired to the second alone: it never moved on a
+  host or on any board, and its seven tests passed, each calling
+  `advance_time`. There is one function behind both now (`devices_to`), which
+  is what the first time should have ended in. It came out while the clocks were
+  given to each device: the list of who counts what had one that was never told.
+- **A file whose mutants live is a file to read again.** 144 of the TPTM's 248
+  survived, against 20 and 25 of its neighbours', and the first thought was of
+  tests to write. The registers were read again instead, beside the figures, and
+  seven things were wrong: a restart reloaded where the manual has it go on, the
+  up timers' interrupts were on channels that belong to others, a byte written to
+  the second byte of a register was lost and one to the first cleared both, the
+  level that `UICFG` makes of an interrupt was a pulse, a line was raised again at
+  every update that found it high, the divider's phase was kept across a start,
+  and the global channels were not there. Tests written from the code would have
+  held every one of them in place.
+- **A model that is clocked says what a formula hides at its first term.** The OS
+  timer's interrupts are an arithmetic sequence, and its first term was `CMP`
+  where the period is `CMP + 1`: the counter arrives at zero, and the interrupt is
+  the count that leaves it. The tests looked at whole microseconds, 80 counts, and
+  a hundred periods in, where one count is nothing. Written as "each clock: if
+  zero, interrupt and reload, else less one", the model cannot be written the
+  other way, and figure 34.8, a timer of period one, shows it to the eye. The same
+  models found the watchdog closing its window before the first trigger, in the
+  one start mode that nothing could ask for until the option bytes were there,
+  and an interrupt due after the overflow raised by a stride that passed both.

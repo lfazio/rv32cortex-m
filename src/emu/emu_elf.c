@@ -100,6 +100,24 @@ uint16_t emu_elf_machine(const void *image, size_t len)
 }
 
 /*
+ * Memory that a frontend has beside the guest's RAM and an image may fill:
+ * a part's local memories, its option bytes. It is there already, so a
+ * segment of it is copied and not mapped -- one that runs where it is
+ * loaded: the .bss of any other goes to its run address, which is the
+ * guest's RAM (fuzz-elf). And not the guest's RAM itself, past the size
+ * that the platform gave of it.
+ */
+static bool in_other_ram(emu_bus_t *bus, uint32_t addr, uint32_t len,
+                         uint32_t ram_base)
+{
+    const emu_region_t *const r = (len != 0u) ? emu_bus_find(bus, addr) : NULL;
+
+    return r != NULL && r->kind == EMU_MEM_RAM &&
+           len <= r->size - (addr - r->base) &&
+           !(ram_base >= r->base && ram_base - r->base < r->size);
+}
+
+/*
  * Both entry points, differing only in what they do with a segment.
  *
  * `ram_size` of zero means "copy everything", which is emu_elf_load;
@@ -186,8 +204,11 @@ static const char *elf_walk(emu_bus_t *bus, const void *image, size_t len,
          * no MMU, and p_paddr is what a loader is supposed to honour.
          */
         const bool in_ram =
-            ram_size != 0u && p_paddr >= ram_base &&
-            (uint64_t)p_paddr + p_memsz <= (uint64_t)ram_base + ram_size;
+            ram_size != 0u &&
+            ((p_paddr >= ram_base &&
+              (uint64_t)p_paddr + p_memsz <= (uint64_t)ram_base + ram_size) ||
+             (p_vaddr == p_paddr &&
+              in_other_ram(bus, p_paddr, p_memsz, ram_base)));
 
         /*
          * Inside the 32-bit address space, where the segment's bytes go:

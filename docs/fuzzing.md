@@ -1403,7 +1403,10 @@ afterwards, a mapped segment read back through the bus, and the bus
 itself -- no region past 4 GB, none overlapping, no device written. The
 bus has RAM at 0 and at the top of the address space, which no platform
 maps, so that an address computed past 0xFFFFFFFF lands where a
-comparison sees it. An input is the image (first byte odd), or a
+comparison sees it. `emu_elf_map` also copies a segment that lies in
+another RAM of the bus and runs where it is loaded (the RH850's option
+bytes), and a third run gives the guest a page less than its region has,
+as a platform that keeps the top for itself does. An input is the image (first byte odd), or a
 description serialised to one with addresses near the bus's edges and
 the header's table fields at theirs. Seeded with the build's own guests.
 

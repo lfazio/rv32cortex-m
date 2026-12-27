@@ -27,10 +27,11 @@ struct g4mh_cpu;
 
 typedef struct g4mh_boot {
     uint32_t bc;
+    uint32_t disabled; /* OPBT3: those that no write starts */
     struct g4mh_cpu *cpu[G4MH_PE_COUNT];
 } g4mh_boot_t;
 
-void g4mh_boot_init(g4mh_boot_t *b);
+void g4mh_boot_init(g4mh_boot_t *b, uint32_t disabled);
 void g4mh_boot_attach(g4mh_boot_t *b, unsigned pe, struct g4mh_cpu *c);
 
 extern const emu_dev_ops_t g4mh_boot_ops;

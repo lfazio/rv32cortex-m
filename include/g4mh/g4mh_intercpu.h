@@ -112,10 +112,10 @@ void g4mh_ipir_bind(g4mh_ipir_t *p, unsigned pe, struct g4mh_intc *ic);
 /* ------------------------------------------------------------------ */
 
 /*
- * One timer set per PE: two interval timers (down, reload from ILD on
- * start, underflow flag and one shared interrupt), one free-run timer
- * (up), and two up timers (up, four compare values each with their own
- * interrupt).
+ * One timer set per PE, on the core's clock: two interval timers (down,
+ * reload from ILD on start, underflow flag and one shared interrupt), one
+ * free-run timer (up), and two up timers (up, four compare values each and
+ * four interrupts between them).
  *
  * The self block is at offset 0 and PEn's at 0x100 + 0x100 * n, so the
  * self region is the same layout at a different base -- which is why
@@ -126,7 +126,7 @@ void g4mh_ipir_bind(g4mh_ipir_t *p, unsigned pe, struct g4mh_intc *ic);
 #define G4MH_TPTM_BLOCK 0x100u
 
 #define G4MH_TPTM_IRUN 0x00u /* W: start interval ch, load ILD */
-#define G4MH_TPTM_IRRUN 0x04u /* W: restart (reload, keep run)  */
+#define G4MH_TPTM_IRRUN 0x04u /* W: go on from the value it has */
 #define G4MH_TPTM_ISTP 0x08u /* W: stop                        */
 #define G4MH_TPTM_ISTR 0x0Cu /* R: running                     */
 #define G4MH_TPTM_IIEN 0x10u /* R/W: underflow interrupt enable */
@@ -156,6 +156,10 @@ void g4mh_ipir_bind(g4mh_ipir_t *p, unsigned pe, struct g4mh_intc *ic);
 #define G4MH_TPTM_UCNT1 0xE0u
 #define G4MH_TPTM_UCMP1(i) (0xE4u + 4u * (i))
 
+/* URUN, URRUN and USTP of global channel g, for each up timer of any PE
+ * that UTRG gives to it. */
+#define G4MH_TPTM_GLOBAL(g) (0x900u + 0x100u * (g))
+
 #define G4MH_TPTM_INTERVALS 2u
 #define G4MH_TPTM_UPTIMERS 2u
 #define G4MH_TPTM_COMPARES 4u
@@ -164,14 +168,17 @@ void g4mh_ipir_bind(g4mh_ipir_t *p, unsigned pe, struct g4mh_intc *ic);
  * The interval interrupt is EIINT31 when TPTMSEL selects EI, and FEINT
  * otherwise -- see g4mh_intc.h, which owns TPTMSEL.
  *
- * The up-timer interrupts are EIINT413..416 for PE0 and rise in blocks
- * of 128 from there, all inside the controller's 1024 channels. They
- * were past its old 128 and dropped; the flags in UCSTR are set either
- * way, so a guest polling them sees the timer work.
+ * INTTPTMUn[i] is PEn's compare value i, of either up timer: two PEs side
+ * by side in each of three places (the table of section 3.3).
  */
 #define G4MH_TPTM_EI_CHANNEL 31u
-#define G4MH_TPTM_U_CHANNEL(pe, m, i)                                          \
-    (413u + 128u * (unsigned)(pe) + 4u * (unsigned)(m) + (unsigned)(i))
+
+static inline uint32_t g4mh_tptm_channel(unsigned pe, unsigned i)
+{
+    static const uint16_t k_first[3] = {413u, 843u, 973u};
+
+    return k_first[pe / 2u] + 4u * (pe % 2u) + i;
+}
 
 typedef struct g4mh_tptm_pe {
     uint32_t icnt[G4MH_TPTM_INTERVALS];
@@ -192,6 +199,7 @@ typedef struct g4mh_tptm_pe {
     uint16_t ucstr;
     uint16_t utrg;
     uint8_t uicfg;
+    uint8_t uline; /* INTTPTMUn[3:0] while UICFG makes them levels */
 
     /*
      * Fractional carry for each divider, so a divider of 3 advances the
@@ -207,13 +215,14 @@ typedef struct g4mh_tptm_pe {
 typedef struct g4mh_tptm {
     g4mh_tptm_pe_t pe[G4MH_PE_COUNT];
     struct g4mh_intc *intc[G4MH_PE_COUNT];
+    uint64_t now; /* cpu_clk's periods since the reset */
 } g4mh_tptm_t;
 
 void g4mh_tptm_init(g4mh_tptm_t *t);
 void g4mh_tptm_bind(g4mh_tptm_t *t, unsigned pe, struct g4mh_intc *ic);
 
-/* Advance every running counter by `ticks` of cpu_clk. */
-void g4mh_tptm_advance(g4mh_tptm_t *t, uint32_t ticks);
+/* Up to `now`, in periods of cpu_clk since the reset (g4mh_clock.h). */
+void g4mh_tptm_set_time(g4mh_tptm_t *t, uint64_t now);
 
 /* ------------------------------------------------------------------ */
 /* Devices                                                             */

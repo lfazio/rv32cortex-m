@@ -252,6 +252,9 @@ typedef struct g4mh_intc {
     volatile uint8_t feintf;
     volatile uint8_t feintmsk;
 
+    /* TPTM_IRQ[n], this PE's, as the timer last said it was. */
+    bool tptm_irq;
+
     /* FENMI requested of this PE by the NMI pin, until it is taken. */
     volatile uint8_t fenmi;
 
@@ -342,14 +345,14 @@ bool g4mh_intc_chan_priority(const g4mh_intc_t *ic, uint32_t channel,
                              unsigned *priority);
 
 /*
- * The TPTM's interval interrupt for PE `pe`, routed by TPTMSEL: EIINT31
- * when its bit is set, FEINT otherwise.
+ * TPTM_IRQ, the TPTM's interval interrupt for PE `pe`, is `high` or is not:
+ * routed by TPTMSEL, EIINT31 when its bit is set, FEINT otherwise.
  *
  * The routing belongs here rather than in the timer because TPTMSEL is
  * an interrupt-controller register (manual section 6.3.15) and because
  * only this side can deliver an FE-level request.
  */
-void g4mh_intc_raise_tptm(g4mh_intc_t *ic, unsigned pe);
+void g4mh_intc_tptm(g4mh_intc_t *ic, unsigned pe, bool high);
 
 /* A source of FEINT, G4MH_FEINT_*, for the PE this controller is of. */
 void g4mh_intc_raise_fe(g4mh_intc_t *ic, uint32_t source);

@@ -139,6 +139,7 @@ void g4mh_cpu_reset(g4mh_cpu_t *c, uint32_t reset_pc)
     g4mh_ll_drop(c);
     c->pt_armed = false;
     c->retired = 0u;
+    c->reset_by = NULL;
     /*
      * **Only PE0 starts at reset release.** The others are held until
      * PE0 asserts their bit in BOOTCTRL (U2B 11.4.79) -- so a multicore
@@ -942,7 +943,7 @@ uint8_t *g4mh_rmw_ptr(g4mh_cpu_t *c, uint32_t addr, uint32_t size, bool write,
     const emu_region_t *const r = emu_bus_find(c->bus, addr);
 
     if (r == NULL || r->kind != EMU_MEM_RAM || r->host == NULL ||
-        addr - r->base > r->size - size) {
+        (r->perm & EMU_PERM_W) == 0u || addr - r->base > r->size - size) {
         return NULL; /* not plain RAM: the ordinary, locked path */
     }
     return (uint8_t *)r->host + (addr - r->base);

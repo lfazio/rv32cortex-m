@@ -619,17 +619,29 @@ static void g4mh_intc_raise_fe_impl(g4mh_intc_t *ic, uint32_t source)
     fe_notify(ic);
 }
 
-static void g4mh_intc_raise_tptm_impl(g4mh_intc_t *ic, unsigned pe)
+static bool tptm_is_fe(const g4mh_intc_t *ic, unsigned pe)
 {
     const g4mh_intc_t *g = (ic->global != NULL) ? ic->global : ic;
 
-    if (((g->tptmsel >> pe) & 1u) != 0u) {
-        g4mh_intc_raise(ic, G4MH_TPTM_EI_CHANNEL);
-        return;
-    }
+    return ((g->tptmsel >> pe) & 1u) == 0u;
+}
 
-    /* On the PE's own controller, which is where its core looks. */
-    g4mh_intc_raise_fe_impl(ic, G4MH_FEINT_TPTM);
+/*
+ * EIINT31 is taken at its edge, FEINT is "level" (table 6.12). On the PE's
+ * own controller, which is where its core looks.
+ */
+static void g4mh_intc_tptm_impl(g4mh_intc_t *ic, unsigned pe, bool high)
+{
+    const bool rises = high && !ic->tptm_irq;
+
+    ic->tptm_irq = high;
+    if (!tptm_is_fe(ic, pe)) {
+        if (rises) {
+            g4mh_intc_raise(ic, G4MH_TPTM_EI_CHANNEL);
+        }
+    } else if (high) {
+        g4mh_intc_raise_fe_impl(ic, G4MH_FEINT_TPTM);
+    }
 }
 
 static emu_fault_t intif_read(void *ctx, uint32_t off, uint32_t size,
@@ -702,6 +714,12 @@ static emu_fault_t fenc_write(void *ctx, uint32_t off, uint32_t size,
             fe_notify(pe);
         } else if ((off & 0xFFu) == G4MH_FEINC_FEINTC) {
             pe->feintf &= (uint8_t)~val;
+            /* Up again while the timer still asks: its own flag is what the
+             * handler clears first. */
+            if (pe->tptm_irq &&
+                tptm_is_fe(pe, off / G4MH_FEINC_PE(0u) - 1u)) {
+                g4mh_intc_raise_fe_impl(pe, G4MH_FEINT_TPTM);
+            }
         }
         return EMU_FAULT_NONE;
     }
@@ -776,10 +794,10 @@ bool g4mh_intc_chan_is_table(const g4mh_intc_t *ic, uint32_t channel)
     return r;
 }
 
-void g4mh_intc_raise_tptm(g4mh_intc_t *ic, unsigned pe)
+void g4mh_intc_tptm(g4mh_intc_t *ic, unsigned pe, bool high)
 {
     emu_lock(&g4mh_sys_lock);
-    g4mh_intc_raise_tptm_impl(ic, pe);
+    g4mh_intc_tptm_impl(ic, pe, high);
     emu_unlock(&g4mh_sys_lock);
 }
 

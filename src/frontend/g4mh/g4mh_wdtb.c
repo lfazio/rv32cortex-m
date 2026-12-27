@@ -11,11 +11,6 @@
 #include "g4mh/g4mh_wdtb.h"
 #include "g4mh/g4mh_intc.h"
 
-static uint64_t counts(uint64_t platform)
-{
-    return (platform * (uint64_t)G4MH_WDTB_HZ) / (uint64_t)G4MH_WDTB_PLATFORM_HZ;
-}
-
 /* The overflow interval: 2^9 counts at OVF = 0, up to 2^16. */
 static uint64_t overflow(const g4mh_wdtb_t *w)
 {
@@ -62,7 +57,9 @@ static void update(g4mh_wdtb_t *w)
     }
     const uint64_t e = w->now - w->base;
 
-    if (!w->tit_done && e >= interrupt_at(w)) {
+    /* WIS may be past the overflow, where the counter stops. */
+    if (!w->tit_done && e >= interrupt_at(w) &&
+        interrupt_at(w) < overflow(w)) {
         w->tit_done = true;
         if ((w->md & G4MH_WDTB_MD_WIE) != 0u && w->intc != NULL) {
             g4mh_intc_raise(w->intc, G4MH_WDTB_CHANNEL);
@@ -84,9 +81,9 @@ void g4mh_wdtb_init(g4mh_wdtb_t *w, unsigned unit, struct g4mh_intc *intc,
     w->vac = opts->vac;
     w->default_start = opts->default_start;
     w->failed = false;
-    w->md = G4MH_WDTB_MD_RESET;
-    w->wost = G4MH_WDTB_WOST_RESET;
-    w->wis = 0u;
+    w->md = opts->md;
+    w->wost = opts->wost;
+    w->wis = opts->wis;
     w->md_writes = 0u;
     w->wost_writes = 0u;
     w->wis_writes = 0u;
@@ -96,19 +93,14 @@ void g4mh_wdtb_init(g4mh_wdtb_t *w, unsigned unit, struct g4mh_intc *intc,
     w->base = 0u;
     w->tit_done = false;
     w->now = 0u;
+    w->triggered = false;
     /* In default start mode the counter runs from the reset release. */
     w->running = opts->default_start;
 }
 
 void g4mh_wdtb_set_time(g4mh_wdtb_t *w, uint64_t now)
 {
-    w->now = counts(now);
-    update(w);
-}
-
-void g4mh_wdtb_advance(g4mh_wdtb_t *w, uint32_t ticks)
-{
-    w->now += counts(ticks);
+    w->now = now;
     update(w);
 }
 
@@ -121,7 +113,6 @@ static void trigger(g4mh_wdtb_t *w, uint8_t code)
 {
     bool right;
 
-    update(w);
     if (w->failed) {
         return;
     }
@@ -144,11 +135,14 @@ static void trigger(g4mh_wdtb_t *w, uint8_t code)
         fail(w);
         return;
     }
-    if (w->running && w->now - w->base < window_opens(w)) {
+    /* "The window open period after reset release is 100%", until the first
+     * trigger: of a counter that the reset started, too. */
+    if (w->triggered && w->now - w->base < window_opens(w)) {
         fail(w); /* the window is closed */
         return;
     }
     w->running = true;
+    w->triggered = true;
     w->base = w->now;
     w->tit_done = false;
 }
@@ -169,7 +163,6 @@ static bool setting(g4mh_wdtb_t *w, uint8_t *writes, uint32_t cur, uint32_t val)
         return true;
     }
     if (val != cur) {
-        update(w);
         fail(w);
     }
     return false;

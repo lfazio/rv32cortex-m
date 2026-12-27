@@ -820,13 +820,13 @@ else()
     set(_regions_platform 10)
 endif()
 # Each frontend's term, and the build's the largest of those compiled in;
-# test_cpu holds each frontend to its own (25, 6, 4, 2 and 0 used at one
+# test_cpu holds each frontend to its own (28, 6, 4, 2 and 0 used at one
 # PE; the 68000's devices are the Atari's, to come).
 # G4MH: its shared devices, plus the INTC and timers each PE gets. The
 # shared ones include the four KCRC units, the three OS timers and the
-# three watchdogs, and the ECM. RV32: the APLIC, the finisher, the ACLINT's MSWI and
+# three watchdogs, the ECM, the clocks and the option bytes. RV32: the APLIC, the finisher, the ACLINT's MSWI and
 # MTIMER, and E-Trace's encoder and sink.
-math(EXPR _regions_g4mh "23 + 4 * ${G4MH_PE_COUNT}")
+math(EXPR _regions_g4mh "26 + 4 * ${G4MH_PE_COUNT}")
 set(_regions_rv32 6)
 set(_regions_ppc 6)
 set(_regions_armv7m 6)
@@ -1357,8 +1357,10 @@ if(EMU_GUEST_ARCH_G4MH)
         src/frontend/g4mh/g4mh_tptm.c
         src/frontend/g4mh/g4mh_ltsc.c
         src/frontend/g4mh/g4mh_kcrc.c
+        src/frontend/g4mh/g4mh_option.c
         src/frontend/g4mh/g4mh_ostm.c
         src/frontend/g4mh/g4mh_wdtb.c
+        src/frontend/g4mh/g4mh_clock.c
         src/frontend/g4mh/g4mh_ecm.c
     )
     # JIT-only, as for RV32 above.

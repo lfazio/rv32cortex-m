@@ -13,35 +13,26 @@
 #include "g4mh/g4mh_ecm.h"
 #include "g4mh/g4mh_intc.h"
 
-static uint64_t counts(uint64_t platform)
-{
-    return (platform * (uint64_t)G4MH_OSTM_HZ) / (uint64_t)G4MH_OSTM_PLATFORM_HZ;
-}
-
 static bool free_run(const g4mh_ostm_t *t)
 {
     return (t->ctl & G4MH_OSTM_CTL_MD1) != 0u;
 }
 
 /*
- * The event sequence: the first at base + first, then every period.
- *
- * Interval: the counter reaches zero `value` counts after `base`, and
- * then every CMP + 1 -- the reload is a count of its own ("OSTMnTINT
- * generation cycle = Count-clock cycle x (OSTMnCMP + 1)").
- *
- * Free-run: the counter equals CMP after (CMP - value) mod 2^32 counts,
- * and again every 2^32. Zero is a match: with CMP equal to the start
- * value the first one is at the start, which is figure 34.12's
- * "generated over two clock cycles" when MD0 adds its own.
+ * When the events of a running counter fall, from `base`: the first after
+ * `*first` counts, then every `*period`. An event is the count that leaves 0
+ * or CMP, not the one that arrives there -- the block diagram's "underflow"
+ * -- so that a counter started at A has its first after A + 1 like all the
+ * others (figure 34.6, table 34.19), and with CMP = 0 there is one a clock,
+ * the start's own not among them (figures 34.8 and 34.12).
  */
 static void sequence(const g4mh_ostm_t *t, uint64_t *first, uint64_t *period)
 {
     if (free_run(t)) {
-        *first = (uint32_t)(t->cmp - t->value);
+        *first = (uint64_t)(uint32_t)(t->cmp - t->value) + 1u;
         *period = 1ull << 32;
     } else {
-        *first = t->value;
+        *first = (uint64_t)t->value + 1u;
         *period = (uint64_t)t->cmp + 1u;
     }
 }
@@ -77,19 +68,23 @@ static uint32_t counter_at(const g4mh_ostm_t *t, uint64_t at)
         return (uint32_t)(t->value - e);
     }
     sequence(t, &first, &period);
-    return (uint32_t)((uint64_t)t->cmp - (e - first - 1u) % period);
+    return (uint32_t)((uint64_t)t->cmp - (e - first) % period);
 }
 
-/* An interrupt request: the edge, and OSTM0's output in toggle mode. */
+/* OSTMnTINT, `n` of them: the edge, and OSTM0's output, which is made from
+ * it (figure 34.1) and stands still when IE keeps it from being. */
 static void fire(g4mh_ostm_t *t, uint64_t n)
 {
+    if ((t->ctl & G4MH_OSTM_CTL_IE) == 0u) {
+        return;
+    }
     if (t->toe != 0u && (n & 1u) != 0u) {
         t->to ^= 1u;
     }
-    if ((t->ctl & G4MH_OSTM_CTL_IE) != 0u && t->intc != NULL) {
+    if (t->intc != NULL) {
         g4mh_intc_raise(t->intc, t->channel);
     }
-    if ((t->ctl & G4MH_OSTM_CTL_IE) != 0u && t->ecm != NULL) {
+    if (t->ecm != NULL) {
         g4mh_ecm_error(t->ecm, t->error);
     }
 }
@@ -107,12 +102,7 @@ static void update(g4mh_ostm_t *t)
     }
 }
 
-/*
- * Restart the sequence from now with the counter at `value`, every
- * event up to now counted. For a start, the events *at* now are new
- * -- a counter started at zero in interval mode is at zero -- so the
- * caller then updates; for a CMP rewrite they are not.
- */
+/* The sequence again from now, with the counter at `value`. */
 static void rebase(g4mh_ostm_t *t, uint32_t value)
 {
     t->value = value;
@@ -151,13 +141,7 @@ void g4mh_ostm_set_ecm(g4mh_ostm_t *t, struct g4mh_ecm *ecm, unsigned error)
 
 void g4mh_ostm_set_time(g4mh_ostm_t *t, uint64_t now)
 {
-    t->now = counts(now);
-    update(t);
-}
-
-void g4mh_ostm_advance(g4mh_ostm_t *t, uint32_t ticks)
-{
-    t->now += counts(ticks);
+    t->now = now;
     update(t);
 }
 
@@ -182,7 +166,6 @@ static void start(g4mh_ostm_t *t)
     if ((t->ctl & G4MH_OSTM_CTL_MD0) != 0u) {
         fire(t, 1u);
     }
-    update(t);
 }
 
 static void stop(g4mh_ostm_t *t)
@@ -190,7 +173,6 @@ static void stop(g4mh_ostm_t *t)
     if (!t->running) {
         return;
     }
-    update(t);
     t->value = counter_at(t, t->now);
     t->running = false;
 }
@@ -240,18 +222,15 @@ static emu_fault_t ostm_write(void *ctx, uint32_t off, uint32_t size,
         if (t->running) {
             /*
              * "Even during the count operation, OSTMnCMP rewrite is
-             * immediately reflected": settle what the old value made
-             * happen, then go on from the counter as it stands. In
-             * interval mode the new value is first used at the next
-             * reload, which is what continuing from the current count
+             * immediately reflected": go on from the counter as it
+             * stands. In interval mode the new value is first used at the
+             * next reload, which is what continuing from the current count
              * gives.
              */
-            update(t);
             const uint32_t now_value = counter_at(t, t->now);
 
             t->cmp = val;
             rebase(t, now_value);
-            t->seen = events_upto(t, t->now); /* now is not an event */
         } else {
             t->cmp = val;
         }

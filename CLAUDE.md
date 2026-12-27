@@ -361,6 +361,11 @@ Each has cost more than one session, and every one recurred.
   survives a mutant of either: the SPE word loads' alignment, which the
   backends' inline guard tests too -- and a range written in three places
   survives each of its mutants: write it once (`odd_chip`, tt_machine.c).
+- **A file whose mutants live is a file to read again**, not tests to add: 144 of
+  the TPTM's 248 did, and beside its section seven things were wrong, two of its
+  interrupts' channels among them, that tests written from the code would have
+  held in place. A model clocked a period at a time cannot be one out where a
+  formula is: the OSTM's first period was `CMP` (`test_g4mh_timers`).
 - **A table of constants is asserted cell by cell**: 17 mutants moved the TT's
   picture by a line or a period in its frame, and its frames' lengths and
   every mode's pixels were right all the same (`k_mode`, test_ataritt.c).
@@ -1447,6 +1452,10 @@ image of no bytes, a division by zero (`stx-track-image-of-no-bytes`).
 
 - **A hook the contract calls optional is optional at every caller**
   (`set_time` called unconditionally broke ARMv7-M on the board).
+- **Two hooks for one thing end in one function, and a test calls the one that
+  the platform calls**: G4MH's LTSC and then its TPTM were wired to
+  `advance_time` alone, which no platform here uses, and the TPTM's seven tests
+  called it (`devices_to`).
 - **A struct the callee fills in part is uninitialised in the rest**:
   `emu_core_status` clears it once for all frontends -- and a reset
   that leaves a field keeps the last user's: `emu_ir_reset` kept

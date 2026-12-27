@@ -46,25 +46,12 @@
 #define G4MH_LTSC_CNTH 0x0044u /* RW: high 32; a read returns capture */
 
 /*
- * **The counter runs at 80 MHz**, which is PCLK for this unit: section
- * 44's clock-supply table names CLKC_HSB, and section 15 calls that
- * "CLKC_HSB (80-MHz clean clock)".
- *
- * It matters because the platform does not supply counts, it supplies
- * *time* -- the host reads a monotonic clock in microseconds and a board
- * ticks at 1 MHz -- so this ratio is what turns one into the other.
- * Getting it wrong does not fail: the counter still counts, monotonically
- * and smoothly, just at the wrong rate, and a guest measuring anything
- * against it is wrong by exactly this factor.
+ * **It counts PCLK, which is CLKC_HSB** (section 44's clock supply): 80 MHz
+ * once the clocks are geared up and 20 out of reset. The platform gives
+ * time and not counts, and g4mh_clock.h is what turns one into the other.
+ * A guest that assumes the wrong frequency sees a counter that runs, evenly,
+ * and every figure it takes is wrong by the ratio.
  */
-#define G4MH_LTSC_HZ 80000000u
-
-/*
- * What the platform's time is measured in. Both platforms here speak
- * microseconds; the conversion is written out rather than folded into a
- * constant so that changing either end is one edit.
- */
-#define G4MH_LTSC_PLATFORM_HZ 1000000u
 
 #define G4MH_LTSC_TS 0x1u   /* LTSCnTCS.LTSCnTS   */
 #define G4MH_LTSC_TT 0x1u   /* LTSCnTCT.LTSCnTT   */
@@ -93,12 +80,9 @@ typedef struct g4mh_ltsc {
     uint32_t pending_low;
 
     /*
-     * Where the counter was, and when, so absolute host time can drive
-     * it. `origin` is the host time at the last start or preset and
-     * `offset` the counter value at that moment, so a running counter
-     * reads offset + (now - origin) -- which keeps the architectural
-     * start/stop and preset behaviour while the *platform* supplies a
-     * wall clock rather than a tick count.
+     * Where the counter was, and when: `origin` is the time at the last
+     * start or preset and `offset` the counter then, so a running counter
+     * reads offset + (now - origin).
      *
      * `last_now` is remembered because a start has to know what "now"
      * is, and the only thing that tells this device is set_time.
@@ -113,23 +97,7 @@ typedef struct g4mh_ltsc {
 
 void g4mh_ltsc_init(g4mh_ltsc_t *t);
 
-/*
- * Advance by `ticks` of PCLK. There is no divider -- section 44 gives it
- * none -- so this is one for one, and on the host the platform tick is a
- * microsecond, which makes the counter a microsecond clock.
- */
-void g4mh_ltsc_advance(g4mh_ltsc_t *t, uint32_t ticks);
-
-/*
- * Absolute time, which is how a *host* drives this: the platform reads a
- * real clock and says what time it is rather than how much has passed.
- *
- * A platform uses one or the other, never both -- the same arrangement
- * rv_clint_set_time and rv_clint_advance already have, and for the same
- * reason: mixing them counts the same microsecond twice. The host
- * runner calls this one; a board with only a tick counter calls
- * g4mh_ltsc_advance.
- */
+/* Up to `now`, in periods of PCLK since the reset. There is no divider. */
 void g4mh_ltsc_set_time(g4mh_ltsc_t *t, uint64_t now);
 
 extern const emu_dev_ops_t g4mh_ltsc_ops;

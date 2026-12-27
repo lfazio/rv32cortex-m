@@ -2,9 +2,10 @@
 /*
  * g4mh_ostm.h - the OS timer, RH850/U2B section 34.
  *
- * One 32-bit counter per unit on PCLK (CLKC_HSB, 80 MHz), counting down
- * from OSTMnCMP in interval mode or up from zero in free-run compare
- * mode, with an interrupt on reaching zero or on matching. The U2B6 has
+ * One 32-bit counter per unit on PCLK (CLKC_HSB, 80 MHz once the clocks
+ * are geared up), counting down from OSTMnCMP in interval mode or up from
+ * zero in free-run compare mode, with an interrupt on leaving zero or the
+ * value that matches. The U2B6 has
  * three units, OSTM0 to OSTM2 -- "one per core" in the sense that an
  * operating system on each PE takes one, though every unit's interrupt
  * can go to any PE: they are INTC2 channels 360, 361 and 841, and EIBD
@@ -14,8 +15,8 @@
  * the time since it was started, so a read is exact wherever it falls
  * between two of the platform's time updates, and an interrupt is due at
  * a time that can be calculated rather than discovered by stepping the
- * counter. The platform's clock is the LTSC's -- microseconds -- and the
- * same factor of 80 converts it.
+ * counter. The device is told how many periods of its clock have gone by
+ * (g4mh_clock.h).
  *
  * What is modelled and what is not:
  *
@@ -71,10 +72,6 @@ struct g4mh_intc;
 #define G4MH_OSTM_CTL_MD0 0x01u /* interrupt at count start too      */
 #define G4MH_OSTM_CTL_WRITABLE 0x87u
 
-/* PCLK and the platform's clock, as the LTSC has them. */
-#define G4MH_OSTM_HZ 80000000u
-#define G4MH_OSTM_PLATFORM_HZ 1000000u
-
 typedef struct g4mh_ostm {
     struct g4mh_intc *intc; /* where the interrupt goes: the global unit */
     uint32_t channel;
@@ -88,7 +85,7 @@ typedef struct g4mh_ostm {
     bool running;
 
     /*
-     * The counter at `base` (in PCLK counts) was `value`. While stopped
+     * The counter at `base` (in counts) was `value`. While stopped
      * `value` is the counter; while running the current one is computed
      * from the time since `base`.
      */
@@ -107,7 +104,7 @@ typedef struct g4mh_ostm {
      */
     uint64_t seen;
 
-    uint64_t now; /* the platform's time, converted, at the last update */
+    uint64_t now; /* CLKC_HSB's periods since the reset */
 } g4mh_ostm_t;
 
 void g4mh_ostm_init(g4mh_ostm_t *t, struct g4mh_intc *intc, uint32_t channel);
@@ -115,9 +112,8 @@ void g4mh_ostm_init(g4mh_ostm_t *t, struct g4mh_intc *intc, uint32_t channel);
 /* An interrupt is error `error` too: OSTM1's and OSTM2's (table 34.6). */
 void g4mh_ostm_set_ecm(g4mh_ostm_t *t, struct g4mh_ecm *ecm, unsigned error);
 
-/* The platform's time: absolute, in its microseconds, or a delta. */
+/* Up to `now`, in periods of CLKC_HSB since the reset (g4mh_clock.h). */
 void g4mh_ostm_set_time(g4mh_ostm_t *t, uint64_t now);
-void g4mh_ostm_advance(g4mh_ostm_t *t, uint32_t ticks);
 
 /* A context is one g4mh_ostm_t, mapped at G4MH_OSTM_BASE(n). */
 extern const emu_dev_ops_t g4mh_ostm_ops;

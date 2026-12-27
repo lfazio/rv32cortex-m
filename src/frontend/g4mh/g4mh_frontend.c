@@ -20,12 +20,14 @@
 #include "g4mh/g4mh_decode.h"
 #include "g4mh/g4mh_disasm.h"
 #include "g4mh/g4mh_boot.h"
+#include "g4mh/g4mh_clock.h"
 #include "g4mh/g4mh_intc.h"
 #include "g4mh/g4mh_intercpu.h"
 #include "g4mh/g4mh_memmap.h"
 #include "g4mh/g4mh_ecm.h"
 #include "g4mh/g4mh_kcrc.h"
 #include "g4mh/g4mh_ltsc.h"
+#include "g4mh/g4mh_option.h"
 #include "g4mh/g4mh_ostm.h"
 #include "g4mh/g4mh_wdtb.h"
 
@@ -65,6 +67,9 @@ static g4mh_kcrc_t g_kcrc[G4MH_KCRC_COUNT];
 static g4mh_ostm_t g_ostm[G4MH_OSTM_COUNT];
 static g4mh_wdtb_t g_wdtb[G4MH_WDTB_COUNT];
 static g4mh_ecm_t g_ecm;
+/* What each of those counts, and the words a reset starts them by. */
+static g4mh_clock_t g_clock;
+static uint32_t g_option[G4MH_OPTION_WORDS];
 
 static void g4mh_wdtb_to_ecm(void *ctx, unsigned unit)
 {
@@ -152,6 +157,8 @@ G4MH_LOCKED_OPS(g4mh_kcrc_ops)
 G4MH_LOCKED_OPS(g4mh_wdtb_ops)
 G4MH_LOCKED_OPS(g4mh_ecm_ops)
 G4MH_LOCKED_OPS(g4mh_fenc_ops)
+G4MH_LOCKED_OPS(g4mh_clock_iso_ops)
+G4MH_LOCKED_OPS(g4mh_clock_awo_ops)
 #define SHARED_OPS(ops) (&ops##_locked)
 #else
 #define SHARED_OPS(ops) (&ops)
@@ -170,6 +177,74 @@ static EMU_ALWAYS_INLINE g4mh_cpu_t *cpu_of(const emu_cpu_t *cpu)
 /* ------------------------------------------------------------------ */
 /* Lifecycle                                                           */
 /* ------------------------------------------------------------------ */
+
+/*
+ * The devices' reset, a core's own with each core and the shared ones with
+ * PE0. Every reset and not the first alone: a reload keeps the cores and
+ * replaces the guest, and a watchdog the last one left counting would stop
+ * the next.
+ *
+ * **Where the image starts says which reset it is.** In code flash it is
+ * the part's, which reads the option bytes and starts from the internal
+ * oscillator, a quarter as fast. In RAM something has loaded it, and what
+ * loads a program on the part has geared the clocks up first: so has this.
+ * Everything else a loader might have set is as the reset leaves it, the
+ * watchdogs' clock among it.
+ */
+static void devices_reset(uint32_t coreid, uint32_t reset_pc)
+{
+    g4mh_cpu_t *const c = &g_cpu[coreid];
+    const emu_unmask_fn unmask = g_intc[coreid].unmask;
+    void *const unmask_ctx = g_intc[coreid].unmask_ctx;
+
+    /* PE0's instance holds the shared INTC2 half; the others point at it. */
+    g4mh_intc_init(&g_intc[coreid], c, (coreid == 0u) ? NULL : &g_intc[0],
+                   &g_intc2);
+    g4mh_intc_set_unmask(&g_intc[coreid], unmask, unmask_ctx);
+
+    if (coreid == 0u) {
+        g4mh_options_t opts;
+
+        g4mh_option_read(g_option, &opts);
+        opts.clock.geared_up = reset_pc - G4MH_FLASH_BASE >= G4MH_FLASH_SIZE;
+        g4mh_clock_reset(&g_clock, &opts.clock);
+        g4mh_barrier_init(&g_barr);
+        g4mh_ipir_init(&g_ipir);
+        g4mh_tptm_init(&g_tptm);
+        g4mh_ltsc_init(&g_ltsc);
+        for (unsigned i = 0u; i < G4MH_KCRC_COUNT; i++) {
+            g4mh_kcrc_init(&g_kcrc[i]);
+        }
+        /*
+         * INTC2 channels, so the controller they go to is the global
+         * one -- and through it whichever core EIBD names.
+         */
+        for (unsigned i = 0u; i < G4MH_OSTM_COUNT; i++) {
+            g4mh_ostm_init(&g_ostm[i], &g_intc[0], G4MH_OSTM_CHANNEL(i));
+        }
+        g4mh_ecm_init(&g_ecm, &g_ostm[0], g4mh_ecm_reset, NULL);
+        for (unsigned i = 1u; i < G4MH_OSTM_COUNT; i++) {
+            g4mh_ostm_set_ecm(&g_ostm[i], &g_ecm, G4MH_ECM_ERR_OSTM(i));
+        }
+        /* WDTBn is CPUn's, interrupting on its INTC1. */
+        for (unsigned i = 0u; i < G4MH_WDTB_COUNT; i++) {
+            g4mh_wdtb_init(&g_wdtb[i], i,
+                           (i < G4MH_PE_COUNT) ? &g_intc[i] : NULL,
+                           &opts.wdtb[i], g4mh_wdtb_to_ecm, NULL);
+        }
+        g4mh_boot_init(&g_boot, opts.disabled);
+    }
+    /*
+     * BOOTCTRL needs every core, because PE0 writing it is what takes
+     * PE1 and PE2 out of EMU_STATE_HELD. Attached per core as they are
+     * created rather than looked up later, so the table cannot be half
+     * filled when the first write arrives.
+     */
+    g4mh_boot_attach(&g_boot, coreid, c);
+    g4mh_ipir_bind(&g_ipir, coreid, &g_intc[coreid]);
+    g4mh_tptm_bind(&g_tptm, coreid, &g_intc[coreid]);
+    g4mh_ecm_attach(&g_ecm, coreid, &g_intc[coreid]);
+}
 
 static void g4mh_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
 {
@@ -191,61 +266,15 @@ static void g4mh_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
         return;
     }
     g4mh_cpu_init(c, bus, coreid);
-    /* PE0's instance holds the shared INTC2 half; the others point at it. */
-    g4mh_intc_init(&g_intc[coreid], c, (coreid == 0u) ? NULL : &g_intc[0],
-                   &g_intc2);
+    if (coreid == 0u) {
+        memset(&g_clock, 0, sizeof(g_clock));
+        g4mh_option_ship(g_option);
+    }
+    g4mh_intc_set_unmask(&g_intc[coreid], NULL, NULL);
+    devices_reset(coreid, EMU_GUEST_RAM_BASE);
     /* Join the cross-core reservation tracker, so this core's LDL.W can be
      * broken by another core's store. */
     g4mh_ll_register(c);
-
-    /*
-     * The inter-CPU peripherals learn where to send an interrupt for
-     * this PE. Initialised on PE0's pass rather than at file scope,
-     * because a reload rebuilds every core and these hold pending state
-     * that must not survive it -- the same reason start_guest() rebuilds
-     * the bus.
-     */
-    if (coreid == 0u) {
-        g4mh_barrier_init(&g_barr);
-        g4mh_ipir_init(&g_ipir);
-        g4mh_tptm_init(&g_tptm);
-        g4mh_ltsc_init(&g_ltsc);
-        for (unsigned i = 0u; i < G4MH_KCRC_COUNT; i++) {
-            g4mh_kcrc_init(&g_kcrc[i]);
-        }
-        /*
-         * INTC2 channels, so the controller they go to is the global
-         * one -- and through it whichever core EIBD names.
-         */
-        for (unsigned i = 0u; i < G4MH_OSTM_COUNT; i++) {
-            g4mh_ostm_init(&g_ostm[i], &g_intc[0], G4MH_OSTM_CHANNEL(i));
-        }
-        g4mh_ecm_init(&g_ecm, &g_ostm[0], g4mh_ecm_reset, NULL);
-        for (unsigned i = 1u; i < G4MH_OSTM_COUNT; i++) {
-            g4mh_ostm_set_ecm(&g_ostm[i], &g_ecm, G4MH_ECM_ERR_OSTM(i));
-        }
-        /*
-         * WDTBn is CPUn's, interrupting on its INTC1. The option bytes
-         * are not modelled: software trigger start, fixed code.
-         */
-        for (unsigned i = 0u; i < G4MH_WDTB_COUNT; i++) {
-            static const g4mh_wdtb_options_t k_opts = {false, false};
-
-            g4mh_wdtb_init(&g_wdtb[i], i, (i < G4MH_PE_COUNT) ? &g_intc[i] : NULL,
-                           &k_opts, g4mh_wdtb_to_ecm, NULL);
-        }
-        g4mh_boot_init(&g_boot);
-    }
-    /*
-     * BOOTCTRL needs every core, because PE0 writing it is what takes
-     * PE1 and PE2 out of EMU_STATE_HELD. Attached per core as they are
-     * created rather than looked up later, so the table cannot be half
-     * filled when the first write arrives.
-     */
-    g4mh_boot_attach(&g_boot, coreid, c);
-    g4mh_ipir_bind(&g_ipir, coreid, &g_intc[coreid]);
-    g4mh_tptm_bind(&g_tptm, coreid, &g_intc[coreid]);
-    g4mh_ecm_attach(&g_ecm, coreid, &g_intc[coreid]);
 
 #if EMU_HAVE_JIT
     /*
@@ -265,6 +294,9 @@ static void g4mh_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
 static void g4mh_ops_reset(emu_cpu_t *cpu, uint32_t reset_pc)
 {
     g4mh_cpu_reset(cpu_of(cpu), reset_pc);
+    if (cpu_of(cpu)->coreid < G4MH_PE_COUNT) {
+        devices_reset(cpu_of(cpu)->coreid, reset_pc);
+    }
     if (g4mh_backend->reset != NULL) {
         g4mh_backend->reset(cpu);
     }
@@ -454,8 +486,31 @@ static bool g4mh_ops_add_shared_devices(emu_bus_t *bus)
         }
     }
 
-    return emu_bus_add_ram(bus, "cram", G4MH_CRAM_BASE, g_cram,
+    /*
+     * The option bytes: as shipped, for the image that is placed next to
+     * fill. A guest reads them and cannot write them.
+     */
+    const emu_region_t option = {
+        .base = G4MH_OPTION_BASE,
+        .size = G4MH_OPTION_SIZE,
+        .host = g_option,
+        .name = "option",
+        .kind = EMU_MEM_RAM,
+        .perm = EMU_PERM_R,
+        .widths = EMU_WANY,
+    };
+
+    g4mh_option_ship(g_option);
+
+    return emu_bus_add(bus, &option) &&
+           emu_bus_add_ram(bus, "cram", G4MH_CRAM_BASE, g_cram,
                            (uint32_t)sizeof(g_cram)) &&
+           /* The clock controller, half of it in the always-on area. */
+           emu_bus_add_mmio(bus, "clock", G4MH_CLK_ISO_BASE, G4MH_CLK_ISO_SIZE,
+                            SHARED_OPS(g4mh_clock_iso_ops), &g_clock) &&
+           emu_bus_add_mmio(bus, "clock-awo", G4MH_CLK_AWO_BASE,
+                            G4MH_CLK_AWO_SIZE, SHARED_OPS(g4mh_clock_awo_ops),
+                            &g_clock) &&
            emu_bus_add_mmio(bus, "intc2", G4MH_INTC2_BASE, G4MH_INTC2_SIZE,
                             SHARED_OPS(g4mh_intc2_ops), &g_intc[0]) &&
            /* OSTM0..2, at the manual's addresses in two bus groups. */
@@ -620,52 +675,48 @@ static void g4mh_ops_set_unmask_hook(emu_cpu_t *cpu, emu_unmask_fn fn,
     g4mh_intc_set_unmask(&g_intc[0], fn, ctx);
 }
 
+/*
+ * The platform's time, and with it every device by what its own clock has
+ * counted since the reset.
+ *
+ * **Both hooks of the contract come here.** A platform calls one of them,
+ * and a device wired to the other alone never moves: the LTSC was, and
+ * DOOM waited for it through two billion instructions; the TPTM was after
+ * it, on every platform there is, with its tests calling the other.
+ *
+ * The ECM's clock goes first, for an error that another raises at this
+ * time to be stamped with it.
+ */
+static void devices_to(uint64_t now)
+{
+    emu_lock(&g4mh_sys_lock);
+    g4mh_clock_set_time(&g_clock, now);
+
+    const uint64_t hsb = g4mh_clock_counts(&g_clock, G4MH_CLK_HSB);
+    const uint64_t wdtb = g4mh_clock_counts(&g_clock, G4MH_CLK_WDTB);
+
+    g4mh_ecm_set_time(&g_ecm, g4mh_clock_counts(&g_clock, G4MH_CLK_ECMCNT));
+    for (unsigned i = 0u; i < G4MH_OSTM_COUNT; i++) {
+        g4mh_ostm_set_time(&g_ostm[i], hsb);
+    }
+    for (unsigned i = 0u; i < G4MH_WDTB_COUNT; i++) {
+        g4mh_wdtb_set_time(&g_wdtb[i], wdtb);
+    }
+    g4mh_tptm_set_time(&g_tptm, g4mh_clock_counts(&g_clock, G4MH_CLK_CPU));
+    g4mh_ltsc_set_time(&g_ltsc, hsb);
+    emu_unlock(&g4mh_sys_lock);
+}
+
 static void g4mh_ops_advance_time(emu_cpu_t *cpu, uint32_t ticks)
 {
     (void)cpu;
-    /*
-     * The OSTM is PCLK, 80 MHz, and converts the platform's microseconds
-     * itself, as the LTSC does. The TPTM runs off cpu_clk and is handed
-     * the platform's tick as it stands: the emulator has no separate
-     * cpu_clk to offer, and the dividers are relative anyway. A guest
-     * computing an absolute TPTM period from a datasheet frequency will
-     * be wrong by that ratio.
-     *
-     * The ECM's clock goes first, for an error that another raises at
-     * this time to be stamped with it.
-     */
-    g4mh_ecm_advance(&g_ecm, ticks);
-    for (unsigned i = 0u; i < G4MH_OSTM_COUNT; i++) {
-        g4mh_ostm_advance(&g_ostm[i], ticks);
-    }
-    for (unsigned i = 0u; i < G4MH_WDTB_COUNT; i++) {
-        g4mh_wdtb_advance(&g_wdtb[i], ticks);
-    }
-    g4mh_tptm_advance(&g_tptm, ticks);
-    /* No divider: LTSC is PCLK direct, so this is one for one. */
-    g4mh_ltsc_advance(&g_ltsc, ticks);
+    devices_to(g_clock.now + ticks);
 }
 
 static void g4mh_ops_set_time(emu_cpu_t *cpu, uint64_t now)
 {
     (void)cpu;
-    g4mh_ecm_set_time(&g_ecm, now);
-    for (unsigned i = 0u; i < G4MH_OSTM_COUNT; i++) {
-        g4mh_ostm_set_time(&g_ostm[i], now);
-    }
-    for (unsigned i = 0u; i < G4MH_WDTB_COUNT; i++) {
-        g4mh_wdtb_set_time(&g_wdtb[i], now);
-    }
-    /*
-     * The LTSC too, and this is the hook that matters on a host: the
-     * runner drives guest time by reading a real clock and calling
-     * set_time, so the frontend's advance_time op is never reached
-     * there. Wiring the LTSC only into that one left it started and
-     * stuck at zero -- and DOOM, whose TryRunTics waits for the clock
-     * to move, spun for two billion instructions without drawing a
-     * frame. Nothing trapped; it simply never advanced.
-     */
-    g4mh_ltsc_set_time(&g_ltsc, now);
+    devices_to(now);
 }
 
 /* ------------------------------------------------------------------ */

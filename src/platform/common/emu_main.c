@@ -173,6 +173,15 @@ bool emu_main_reload(void)
 {
     cfg_refresh();
 
+    /*
+     * An upload takes seconds, and they are the old guest's: left to the
+     * first slice of the new one, a watchdog that counts from the reset
+     * would have expired before it was fed.
+     */
+    if (g_sys.ops->set_time != NULL) {
+        g_sys.ops->set_time(g_sys.core[0].cpu, board_time_now());
+    }
+
     for (unsigned i = 0; i < g_sys.ncores; i++) {
         if (!emu_build_address_space(&g_buses[i], &g_uart)) {
             return false;

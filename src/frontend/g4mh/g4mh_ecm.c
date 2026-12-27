@@ -59,11 +59,6 @@ static uint32_t can_delay(unsigned j)
     return k_errors[j] & ~clocks;
 }
 
-static uint64_t counts(uint64_t platform)
-{
-    return (platform * (uint64_t)G4MH_ECM_HZ) / (uint64_t)G4MH_ECM_PLATFORM_HZ;
-}
-
 static void occur(g4mh_ecm_t *e, unsigned number, unsigned halves);
 
 /*
@@ -240,15 +235,7 @@ void g4mh_ecm_error(g4mh_ecm_t *e, unsigned number)
 void g4mh_ecm_set_time(g4mh_ecm_t *e, uint64_t now)
 {
     emu_lock(&g4mh_sys_lock);
-    e->now = counts(now);
-    update(e);
-    emu_unlock(&g4mh_sys_lock);
-}
-
-void g4mh_ecm_advance(g4mh_ecm_t *e, uint32_t ticks)
-{
-    emu_lock(&g4mh_sys_lock);
-    e->now += counts(ticks);
+    e->now = now;
     update(e);
     emu_unlock(&g4mh_sys_lock);
 }

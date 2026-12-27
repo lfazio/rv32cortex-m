@@ -19,8 +19,10 @@
  * secondaries that nobody had released.
  *
  * BC0's reset value is `x` in the manual because the flash option byte
- * decides whether PE0 or the ICU boots. There is no option byte here, so
- * PE0 starts: the alternative is an emulator that runs nothing.
+ * decides whether PE0 or the ICU boots. There is no ICU here, so PE0
+ * starts: the alternative is an emulator that runs nothing. A PE that the
+ * option bytes disable "is inactive regardless of the value of this bit",
+ * which is kept all the same.
  */
 
 #include "g4mh/g4mh_boot.h"
@@ -28,9 +30,10 @@
 
 #include <string.h>
 
-void g4mh_boot_init(g4mh_boot_t *b)
+void g4mh_boot_init(g4mh_boot_t *b, uint32_t disabled)
 {
     memset(b, 0, sizeof(*b));
+    b->disabled = disabled;
     /*
      * PE0 is already running, so its bit reads back set from the start.
      * A guest that reads BOOTCTRL to discover which PEs are up gets the
@@ -84,7 +87,8 @@ static emu_fault_t boot_write(void *ctx, uint32_t off, uint32_t size,
         const bool now = ((bc >> pe) & 1u) != 0u;
         const bool was = ((b->bc >> pe) & 1u) != 0u;
 
-        if (now && !was && b->cpu[pe] != NULL &&
+        if (now && !was && ((b->disabled >> pe) & 1u) == 0u &&
+            b->cpu[pe] != NULL &&
             __atomic_load_n(&b->cpu[pe]->state, __ATOMIC_ACQUIRE) ==
                 EMU_STATE_HELD) {
             /* The one write of another core's state: atomic, because on

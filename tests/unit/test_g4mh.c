@@ -34,12 +34,14 @@
 #include "g4mh/g4mh_backend.h"
 #include "g4mh/g4mh_disasm.h"
 #include "g4mh/g4mh_boot.h"
+#include "g4mh/g4mh_clock.h"
 #include "g4mh/g4mh_intc.h"
 #include "g4mh/g4mh_intercpu.h"
 #include "g4mh/g4mh_memmap.h"
 #include "g4mh/g4mh_ecm.h"
 #include "g4mh/g4mh_kcrc.h"
 #include "g4mh/g4mh_ltsc.h"
+#include "g4mh/g4mh_option.h"
 #include "g4mh/g4mh_ostm.h"
 #include "g4mh/g4mh_wdtb.h"
 #include "emu/emu_gdb.h"
@@ -5130,8 +5132,8 @@ static void test_kcrc_units_independent(void)
 
 #define OSTM(n, r) (G4MH_OSTM_BASE(n) + (r))
 
-/* Counts of PCLK in one platform microsecond: 80. */
-#define OSTM_PER_US (G4MH_OSTM_HZ / G4MH_OSTM_PLATFORM_HZ)
+/* Periods of CLKC_HSB in a microsecond, once the clocks are geared up. */
+#define OSTM_PER_US 80u
 
 static void ostm_wr8(unsigned n, uint32_t r, uint32_t v)
 {
@@ -5190,9 +5192,9 @@ static void test_ostm_reset(void)
 
 /*
  * Interval mode, from the platform's clock: CMP = 799 is a period of
- * 800 counts, 10 us. The counter is exact between updates, and the
- * interrupt is the zero at 799 counts -- 9.9875 us -- so it is raised
- * by the update at 10 us and not by the one at 9.
+ * 800 counts, 10 us: the counter is exact between updates, and the
+ * interrupt comes with the reload, by the update at 10 us and not by the
+ * one at 9.
  */
 static void test_ostm_interval(void)
 {
@@ -5214,7 +5216,7 @@ static void test_ostm_interval(void)
     CHECK(!ostm_requested(0u));
     set_now(1010u);
     CHECK(ostm_requested(0u));
-    /* 800 counts in: one past the zero, so the reload is showing. */
+    /* 800 counts in, so the reload is showing. */
     CHECK_EQ(devrd(OSTM(0u, G4MH_OSTM_CNT)), 799u);
 
     ostm_clear(0u);
@@ -5241,8 +5243,8 @@ static void test_ostm_interval(void)
      * zero inside the update at 1020. A hundred periods after a restart
      * the counter is back at CMP only if every one was 800; at 799 it
      * reads 700. And the interrupt keeps the same phase: the hundred-
-     * and-first zero is at 80,799 counts, inside the update at 2110 and
-     * not the one at 2109 -- where 799-count periods would have put it.
+     * and-first is at 80,800 counts, the update at 2110 and not the one at
+     * 2109 -- where 799-count periods would have put it.
      */
     ostm_wr8(0u, G4MH_OSTM_TS, 1u);
     set_now(2100u);
@@ -5316,7 +5318,7 @@ static void test_ostm_free_run(void)
         return;
     }
     set_now(0u);
-    devwr(OSTM(2u, G4MH_OSTM_CMP), 20u * OSTM_PER_US);
+    devwr(OSTM(2u, G4MH_OSTM_CMP), 20u * OSTM_PER_US - 1u);
     ostm_wr8(2u, G4MH_OSTM_CTL, G4MH_OSTM_CTL_IE | G4MH_OSTM_CTL_MD1);
     ostm_wr8(2u, G4MH_OSTM_TS, 1u);
     CHECK_EQ(devrd(OSTM(2u, G4MH_OSTM_CNT)), 0u);
@@ -5335,7 +5337,7 @@ static void test_ostm_free_run(void)
     /* Move the match ahead of the counter: 30 us from now. */
     const uint32_t cnt = devrd(OSTM(2u, G4MH_OSTM_CNT));
 
-    devwr(OSTM(2u, G4MH_OSTM_CMP), cnt + 30u * OSTM_PER_US);
+    devwr(OSTM(2u, G4MH_OSTM_CMP), cnt + 30u * OSTM_PER_US - 1u);
     set_now(53687112u + 29u);
     CHECK(!ostm_requested(2u));
     set_now(53687112u + 30u);
@@ -5394,6 +5396,7 @@ static void test_ostm_toggle_any_slicing(void)
         set_now(0u);
         devwr(OSTM(0u, G4MH_OSTM_CMP), OSTM_PER_US - 1u);
         ostm_wr8(0u, G4MH_OSTM_TOE, 1u);
+        ostm_wr8(0u, G4MH_OSTM_CTL, G4MH_OSTM_CTL_IE);
         ostm_wr8(0u, G4MH_OSTM_TS, 1u);
         for (uint32_t t = 0u; t < 100u; t += k_step[s]) {
             set_now(t);
@@ -5422,10 +5425,28 @@ static void test_ostm_toggle_any_slicing(void)
 #define FEINC0(r) (G4MH_FENC_BASE + G4MH_FEINC_PE(0u) + (r))
 #define ECM_BIT(n) (1u << ((n) % 32u))
 
+/* The clock controller's, unlocked and locked again. */
+static void clock_wr(uint32_t r, uint32_t v)
+{
+    devwr(G4MH_CLK_ISO_BASE + G4MH_CLK_KCPROT1, G4MH_CLK_KEY | 1u);
+    devwr(G4MH_CLK_ISO_BASE + r, v);
+    devwr(G4MH_CLK_ISO_BASE + G4MH_CLK_KCPROT1, G4MH_CLK_KEY);
+}
+
 /*
- * Ten counts a platform microsecond. With OVF = 0 the interval is 512
+ * The watchdogs at 10 MHz, which a program asks for: a reset leaves them at
+ * 312.5 kHz. Ten counts a microsecond, so with OVF = 0 the interval is 512
  * counts, 51.2 us, and its 75% is 384 counts, 38.4 us.
  */
+static bool wdtb_up(void)
+{
+    if (!devbus_up()) {
+        return false;
+    }
+    clock_wr(G4MH_CLK_CKS_WDTC, 0u);
+    return true;
+}
+
 #define WDTB_MD_FAST (G4MH_WDTB_MD_WIE | G4MH_WDTB_MD_ERM | 3u) /* WS 100% */
 
 static void wdtb_wr8(unsigned n, uint32_t r, uint32_t v)
@@ -5493,7 +5514,7 @@ static void test_wdtb_reset(void)
  */
 static void test_wdtb_overflow_resets(void)
 {
-    if (!devbus_up()) {
+    if (!wdtb_up()) {
         CHECK(false);
         return;
     }
@@ -5518,7 +5539,7 @@ static void test_wdtb_overflow_resets(void)
 /* Triggered inside every interval, it never resets. */
 static void test_wdtb_kept_alive(void)
 {
-    if (!devbus_up()) {
+    if (!wdtb_up()) {
         CHECK(false);
         return;
     }
@@ -5539,7 +5560,7 @@ static void test_wdtb_kept_alive(void)
  */
 static void test_wdtb_window(void)
 {
-    if (!devbus_up()) {
+    if (!wdtb_up()) {
         CHECK(false);
         return;
     }
@@ -5557,7 +5578,7 @@ static void test_wdtb_window(void)
 /* A code that is not ACH is an error, at once. */
 static void test_wdtb_wrong_code(void)
 {
-    if (!devbus_up()) {
+    if (!wdtb_up()) {
         CHECK(false);
         return;
     }
@@ -5576,7 +5597,7 @@ static void test_wdtb_wrong_code(void)
  */
 static void test_wdtb_settings_locked(void)
 {
-    if (!devbus_up()) {
+    if (!wdtb_up()) {
         CHECK(false);
         return;
     }
@@ -5592,7 +5613,7 @@ static void test_wdtb_settings_locked(void)
     CHECK(core_reset_by() != NULL);
 
     /* And a second, different write before the first trigger. */
-    if (!devbus_up()) {
+    if (!wdtb_up()) {
         CHECK(false);
         return;
     }
@@ -5611,7 +5632,7 @@ static void test_wdtb_settings_locked(void)
  */
 static void test_wdtb_other_unit_no_reset(void)
 {
-    if (!devbus_up()) {
+    if (!wdtb_up()) {
         CHECK(false);
         return;
     }
@@ -5642,7 +5663,8 @@ static void wdtb_count_error(void *ctx, unsigned unit)
 
 static void test_wdtb_vac(void)
 {
-    static const g4mh_wdtb_options_t k_vac = {false, true};
+    static const g4mh_wdtb_options_t k_vac = {
+        .vac = true, .md = G4MH_WDTB_MD_RESET, .wost = G4MH_WDTB_WOST_RESET};
     g4mh_wdtb_t w;
     uint32_t v = 0u;
 
@@ -5684,7 +5706,8 @@ static void test_wdtb_vac(void)
  */
 static void test_wdtb_latched(void)
 {
-    static const g4mh_wdtb_options_t k_sw = {false, false};
+    static const g4mh_wdtb_options_t k_sw = {
+        .md = G4MH_WDTB_MD_RESET, .wost = G4MH_WDTB_WOST_RESET};
     g4mh_wdtb_t w;
 
     g_wdtb_errors = 0u;
@@ -5692,17 +5715,17 @@ static void test_wdtb_latched(void)
     (void)g4mh_wdtb_ops.write(&w, G4MH_WDTB_MD, 1u, WDTB_MD_FAST);
     g4mh_wdtb_set_time(&w, 0u);
     (void)g4mh_wdtb_ops.write(&w, G4MH_WDTB_WDTE, 1u, G4MH_WDTB_CODE);
-    g4mh_wdtb_set_time(&w, 60u); /* past the 51.2 us overflow */
+    g4mh_wdtb_set_time(&w, 600u); /* past the overflow at 512 */
     CHECK_EQ(g_wdtb_errors, 1u);
-    g4mh_wdtb_set_time(&w, 70u);
-    g4mh_wdtb_set_time(&w, 80u);
+    g4mh_wdtb_set_time(&w, 700u);
+    g4mh_wdtb_set_time(&w, 800u);
     CHECK_EQ(g_wdtb_errors, 1u);
 
     /* A trigger now restarts nothing: no interrupt at its 75%. */
     (void)g4mh_wdtb_ops.write(&w, G4MH_WDTB_WDTE, 1u, G4MH_WDTB_CODE);
     const bool tit_before = w.tit_done;
 
-    g4mh_wdtb_set_time(&w, 80u + 40u);
+    g4mh_wdtb_set_time(&w, 800u + 400u);
     CHECK_EQ((uint32_t)w.tit_done, (uint32_t)tit_before);
     CHECK_EQ(g_wdtb_errors, 1u);
 }
@@ -5713,7 +5736,8 @@ static void test_wdtb_latched(void)
  */
 static void test_wdtb_wis_wost(void)
 {
-    static const g4mh_wdtb_options_t k_sw = {false, false};
+    static const g4mh_wdtb_options_t k_sw = {
+        .md = G4MH_WDTB_MD_RESET, .wost = G4MH_WDTB_WOST_RESET};
     g4mh_wdtb_t w;
 
     g_wdtb_errors = 0u;
@@ -5724,11 +5748,11 @@ static void test_wdtb_wis_wost(void)
     (void)g4mh_wdtb_ops.write(&w, G4MH_WDTB_WIS, 2u, 100u);
     g4mh_wdtb_set_time(&w, 0u);
     (void)g4mh_wdtb_ops.write(&w, G4MH_WDTB_WDTE, 1u, G4MH_WDTB_CODE);
-    g4mh_wdtb_set_time(&w, 9u); /* 90 counts */
+    g4mh_wdtb_set_time(&w, 99u);
     CHECK(!w.tit_done);
-    g4mh_wdtb_set_time(&w, 10u); /* 100: WIS */
+    g4mh_wdtb_set_time(&w, 100u); /* WIS */
     CHECK(w.tit_done);
-    g4mh_wdtb_set_time(&w, 19u); /* 190: before WOST, closed */
+    g4mh_wdtb_set_time(&w, 199u); /* before WOST, closed */
     (void)g4mh_wdtb_ops.write(&w, G4MH_WDTB_WDTE, 1u, G4MH_WDTB_CODE);
     CHECK_EQ(g_wdtb_errors, 1u);
 
@@ -5739,7 +5763,7 @@ static void test_wdtb_wis_wost(void)
     (void)g4mh_wdtb_ops.write(&w, G4MH_WDTB_WOST, 2u, 200u);
     g4mh_wdtb_set_time(&w, 0u);
     (void)g4mh_wdtb_ops.write(&w, G4MH_WDTB_WDTE, 1u, G4MH_WDTB_CODE);
-    g4mh_wdtb_set_time(&w, 20u); /* 200: WOST, open */
+    g4mh_wdtb_set_time(&w, 200u); /* WOST, open */
     (void)g4mh_wdtb_ops.write(&w, G4MH_WDTB_WDTE, 1u, G4MH_WDTB_CODE);
     CHECK_EQ(g_wdtb_errors, 0u);
 }
@@ -5792,13 +5816,11 @@ static void test_ltsc_capture(void)
     CHECK_EQ(devrd(LTSC(G4MH_LTSC_CNTH)), 0u);
 
     /*
-     * A fresh pair sees the wrap. The low half is not zero: one platform
-     * microsecond is G4MH_LTSC_HZ / G4MH_LTSC_PLATFORM_HZ counts, so the
-     * counter steps *over* the boundary rather than onto it. Written as
-     * the ratio rather than as 79, so this says what it depends on.
+     * A fresh pair sees the wrap. The low half is not zero: a microsecond
+     * is eighty counts, so the counter steps *over* the boundary rather
+     * than onto it.
      */
-    CHECK_EQ(devrd(LTSC(G4MH_LTSC_CNTL)),
-             (G4MH_LTSC_HZ / G4MH_LTSC_PLATFORM_HZ) - 1u);
+    CHECK_EQ(devrd(LTSC(G4MH_LTSC_CNTL)), 79u);
     CHECK_EQ(devrd(LTSC(G4MH_LTSC_CNTH)), 1u);
 }
 
@@ -5943,9 +5965,26 @@ static void test_ltsc_start_stop(void)
     CHECK_EQ(devrd(LTSC(G4MH_LTSC_TCT)), 0u);
 }
 
-static void test_tptm_interval(void)
+/*
+ * The TPTM counts CLK_CPU, 400 to the microsecond and more than its
+ * dividers can take back. From the internal oscillator it is a hundred, and
+ * with each divider at a hundred too a count is a microsecond.
+ */
+static bool tptm_up(void)
 {
     if (!devbus_up()) {
+        return false;
+    }
+    clock_wr(G4MH_CLK_CKS_SSCGC, 1u);
+    devwr(TPTM_SELF(G4MH_TPTM_IDIV), 99u);
+    devwr(TPTM_SELF(G4MH_TPTM_FDIV), 99u);
+    devwr(TPTM_SELF(G4MH_TPTM_UDIV), 99u);
+    return true;
+}
+
+static void test_tptm_interval(void)
+{
+    if (!tptm_up()) {
         CHECK(false);
         return;
     }
@@ -5984,29 +6023,30 @@ static void test_tptm_interval(void)
  *
  * Guest time arrives in slices of a run budget, not one tick at a time,
  * so a divider that dropped its remainder at each call would run slow
- * by a factor of the slice length rather than merely rounding. Advancing
- * in threes with a divider of 3 -- a period of 4 -- is what makes the
- * carry visible: neither 3 nor 6 is a multiple of 4, and only the third
- * call reaches the second count.
+ * by a factor of the slice length rather than merely rounding. A slice of
+ * a hundred periods with a divider of 149 -- one count in 150 -- is what
+ * makes the carry visible: no slice is a count by itself.
  */
 static void test_tptm_divider_carry(void)
 {
-    if (!devbus_up()) {
+    if (!tptm_up()) {
         CHECK(false);
         return;
     }
 
-    devwr(TPTM_SELF(G4MH_TPTM_FDIV), 3u); /* count every 4 ticks  */
+    devwr(TPTM_SELF(G4MH_TPTM_FDIV), 149u);
     devwr(TPTM_SELF(G4MH_TPTM_FRUN), 1u);
 
-    tick(3u);
+    tick(1u);
     CHECK_EQ(devrd(TPTM_SELF(G4MH_TPTM_FCNT)), 0u);
-    tick(3u);
-    CHECK_EQ(devrd(TPTM_SELF(G4MH_TPTM_FCNT)), 1u); /* 6 / 4        */
-    tick(3u);
-    CHECK_EQ(devrd(TPTM_SELF(G4MH_TPTM_FCNT)), 2u); /* 9 / 4        */
-    tick(3u);
-    CHECK_EQ(devrd(TPTM_SELF(G4MH_TPTM_FCNT)), 3u); /* 12 / 4       */
+    tick(1u);
+    CHECK_EQ(devrd(TPTM_SELF(G4MH_TPTM_FCNT)), 1u); /* 200 / 150    */
+    tick(1u);
+    CHECK_EQ(devrd(TPTM_SELF(G4MH_TPTM_FCNT)), 2u); /* 300 / 150    */
+    tick(1u);
+    CHECK_EQ(devrd(TPTM_SELF(G4MH_TPTM_FCNT)), 2u); /* 400 / 150    */
+    tick(1u);
+    CHECK_EQ(devrd(TPTM_SELF(G4MH_TPTM_FCNT)), 3u); /* 500 / 150    */
 }
 
 /*
@@ -6019,13 +6059,16 @@ static void test_tptm_divider_carry(void)
  */
 static void test_tptm_up_compare(void)
 {
-    if (!devbus_up()) {
+    if (!tptm_up()) {
         CHECK(false);
         return;
     }
 
+    /* The other three are 0, which the counter is started at. */
     devwr(TPTM_SELF(G4MH_TPTM_UCMP0(1)), 7u);
     devwr(TPTM_SELF(G4MH_TPTM_URUN), 1u); /* start up timer 0     */
+    CHECK_EQ(devrd(TPTM_SELF(G4MH_TPTM_UCSTR)), 0xDu);
+    devwr(TPTM_SELF(G4MH_TPTM_UCSTR), 0u);
 
     CHECK_EQ(devrd(TPTM_SELF(G4MH_TPTM_USTR)), 1u);
     tick(20u);
@@ -11383,7 +11426,7 @@ static void fenmi_pre_run(void)
     c->sr[0][G4MH_SR_FEIC] = PRIV_SENT_FEIC;
     if (g_fenmi_with_feint) {
         c->intc->feintmsk = 0u;
-        g4mh_intc_raise_tptm(c->intc, c->coreid); /* FEINT, TPTMSEL 0 */
+        g4mh_intc_tptm(c->intc, c->coreid, true); /* FEINT, TPTMSEL 0 */
     }
     g4mh_intc_raise_nmi(c->intc);
 }
@@ -11506,7 +11549,7 @@ static void test_ecm_resets(void)
         const unsigned e = k_by[k / 2u].error;
         const bool on = (k & 1u) != 0u;
 
-        if (!devbus_up()) {
+        if (!wdtb_up()) {
             CHECK(false);
             return;
         }
@@ -11518,7 +11561,7 @@ static void test_ecm_resets(void)
         devwr(ECM(G4MH_ECM_IRCFG(e / 32u)), on ? ECM_BIT(e) : 0u);
         if (e >= 228u) {
             wdtb_wr8((e - 228u) / 32u, G4MH_WDTB_WDTE, G4MH_WDTB_CODE);
-            tick(6000u); /* of the 6553.6 us that it has out of reset */
+            tick(6000u); /* of the 6553.6 us that it has at 10 MHz */
             CHECK_EQ(devrd(ECM(G4MH_ECMM + G4MH_ECM_ESSTR(e / 32u))), 0u);
             tick(1000u);
         } else if (e == 80u || e == 81u) {

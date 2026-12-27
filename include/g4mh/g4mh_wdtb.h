@@ -3,8 +3,8 @@
  * g4mh_wdtb.h - the window watchdog timer, RH850/U2B section 33.
  *
  * One per PE on the U2B6, WDTB0 to WDTB2 (table 33.9 pairs WDTBn with
- * CPUn). A 16-bit counter on CLK_WDTB, 10 MHz, restarted by writing an
- * activation code to the trigger register; it overflows after 2^9 to
+ * CPUn). A 16-bit counter on CLK_WDTB (g4mh_clock.h), restarted by an
+ * activation code in the trigger register; it overflows after 2^9 to
  * 2^16 counts, interrupts at 75% of that or at WIS, and may only be
  * triggered while its window is open.
  *
@@ -19,9 +19,8 @@
  * which out of reset makes an internal reset of WDTB0's, error 228, and
  * nothing of the others'.
  *
- * The option bytes choose the start mode and the activation code; they
- * are not modelled either, so g4mh_wdtb_options_t carries them, and the
- * frontend uses the software trigger start and the fixed code 0xAC.
+ * The option bytes choose the start mode, the activation code and what
+ * the settings are out of reset (g4mh_option.h).
  *
  * After an error the counter "does not change until internal reset is
  * generated": the unit is latched and ignores everything until it is
@@ -65,20 +64,20 @@ struct g4mh_intc;
 #define G4MH_WDTB_MD_ERM 0x04u      /* reset mode, not NMI mode        */
 #define G4MH_WDTB_MD_WS_MASK 0x03u  /* window open 25, 50, 75, 100%    */
 
-/* Table 33.20, the software trigger start's reset settings. */
+/* Table 33.20: as shipped, and WOST of the units that have no say. */
 #define G4MH_WDTB_MD_RESET 0x7Fu
 #define G4MH_WDTB_WOST_RESET 0x0010u
 
 #define G4MH_WDTB_CODE 0xACu /* the fixed activation code           */
 #define G4MH_WDTB_IDLE 0x2Cu /* what a trigger register reads, run 0 */
 
-#define G4MH_WDTB_HZ 10000000u
-#define G4MH_WDTB_PLATFORM_HZ 1000000u
-
-/* The option bytes this unit reads at reset: OPWDRUNn and OPWDVAC. */
+/* What the option bytes say of this unit, which a reset reads. */
 typedef struct g4mh_wdtb_options {
     bool default_start; /* counting from reset, settings fixed */
     bool vac;           /* the varying activation code         */
+    uint8_t md;         /* and its three registers' values     */
+    uint16_t wost;
+    uint16_t wis;
 } g4mh_wdtb_options_t;
 
 /* An error, as the ECM would see it: WDTBnTRES from unit `unit`. */
@@ -93,6 +92,7 @@ typedef struct g4mh_wdtb {
     bool default_start;
 
     bool running;
+    bool triggered; /* once: from then on there is a window */
     bool failed; /* an error was reported: latched until reset */
 
     uint8_t md;
@@ -120,8 +120,8 @@ void g4mh_wdtb_init(g4mh_wdtb_t *w, unsigned unit, struct g4mh_intc *intc,
                     const g4mh_wdtb_options_t *opts, g4mh_wdtb_error_fn error,
                     void *error_ctx);
 
+/* Up to `now`, in periods of CLK_WDTB since the reset. */
 void g4mh_wdtb_set_time(g4mh_wdtb_t *w, uint64_t now);
-void g4mh_wdtb_advance(g4mh_wdtb_t *w, uint32_t ticks);
 
 /* A context is one g4mh_wdtb_t, mapped at G4MH_WDTB_BASE(n). */
 extern const emu_dev_ops_t g4mh_wdtb_ops;

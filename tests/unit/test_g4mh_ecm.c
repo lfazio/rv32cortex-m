@@ -583,13 +583,13 @@ static void test_clear_held_off(void)
             wr(n == 0u ? etmk0(j) : G4MH_ECM_ETMK(n - 1u, j), 0u);
         }
         wr(cfg, 0x80000000u | 100u);
-        g4mh_ecm_set_time(&g_e, 1000u);
+        g4mh_ecm_set_time(&g_e, 10000u);
         g4mh_ecm_error(&g_e, 100u);
-        g4mh_ecm_set_time(&g_e, 1005u);
+        g4mh_ecm_set_time(&g_e, 10050u);
         g4mh_ecm_error(&g_e, 101u); /* 50 counts on: it begins again */
         all_words(esstc, ~0u);
         for (unsigned at = 1006u; at < 1018u; at++) {
-            g4mh_ecm_set_time(&g_e, at);
+            g4mh_ecm_set_time(&g_e, 10u * at);
             clear_outputs();
             if (n == 0u) {
                 CHECK_EQ(pin(), at >= 1015u);
@@ -600,13 +600,13 @@ static void test_clear_held_off(void)
         }
 
         /* An error that is masked does not begin it again... */
-        g4mh_ecm_set_time(&g_e, 2000u);
+        g4mh_ecm_set_time(&g_e, 20000u);
         g4mh_ecm_error(&g_e, 100u);
         wr(n == 0u ? emk(3u) : G4MH_ECM_ETMK(n - 1u, 3u), 1u << 5);
-        g4mh_ecm_set_time(&g_e, 2009u);
+        g4mh_ecm_set_time(&g_e, 20090u);
         g4mh_ecm_error(&g_e, 101u);
         all_words(esstc, ~0u);
-        g4mh_ecm_set_time(&g_e, 2010u);
+        g4mh_ecm_set_time(&g_e, 20100u);
         clear_outputs();
         CHECK(n == 0u ? pin() : !g_e.half[0].trig[n - 1u]);
 
@@ -624,6 +624,12 @@ static void test_clear_held_off(void)
     }
 }
 
+/* On by `us` microseconds of its 10 MHz clock. */
+static void go(uint32_t us)
+{
+    g4mh_ecm_set_time(&g_e, g_e.now + 10u * us);
+}
+
 /* The delay timer (56.2.3.4): started by an error's interrupt or software,
  * stopped by software, and error 11 when it is not. */
 static void test_delay_timer(void)
@@ -637,7 +643,7 @@ static void test_delay_timer(void)
         wr(ircfg(0u), 1u << 11);
         wr(G4MH_ECM_DTMCMP, 0x010000C8u); /* bit 24 is a status */
         CHECK_EQ(rd(G4MH_ECM_DTMCMP), 200u);
-        g4mh_ecm_advance(&g_e, 7u);
+        go(7u);
         if (by_error != 0u) {
             g4mh_ecm_error(&g_e, 80u);
             CHECK(took(0u, 8u));
@@ -646,7 +652,7 @@ static void test_delay_timer(void)
         }
         CHECK_EQ(rd(G4MH_ECM_DTMCTL), 0x11u);
         CHECK_EQ(rd(G4MH_ECM_DTMR), 0u);
-        g4mh_ecm_advance(&g_e, 5u); /* 10 counts a microsecond */
+        go(5u);
         CHECK_EQ(rd(G4MH_ECM_DTMR), 50u);
 
         /* Another while it runs is no new start; stopped, it is at 0. */
@@ -657,27 +663,27 @@ static void test_delay_timer(void)
         wr(G4MH_ECM_DTMCTL, by_error != 0u ? 2u : 0u);
         CHECK_EQ(rd(G4MH_ECM_DTMCTL), 0u);
         CHECK_EQ(rd(G4MH_ECM_DTMR), 0u);
-        g4mh_ecm_advance(&g_e, 100u);
+        go(100u);
         CHECK_EQ(flags(0u) & 1u << 11, 0u);
         CHECK_EQ(g_resets, 0u);
 
         /* Not stopped: at the count, not before, and once. */
         wr(G4MH_ECM_DTMCTL, 1u);
-        g4mh_ecm_advance(&g_e, 19u);
+        go(19u);
         CHECK_EQ(flags(0u) & 1u << 11, 0u);
         CHECK_EQ(rd(G4MH_ECM_DTMR), 190u);
-        g4mh_ecm_advance(&g_e, 1u);
+        go(1u);
         CHECK_EQ(flags(0u) & 1u << 11, 1u << 11);
         CHECK_EQ(g_reset, 11);
         CHECK(!took(0u, 8u)); /* which interrupts nobody */
-        g4mh_ecm_advance(&g_e, 50u);
+        go(50u);
         CHECK_EQ(g_resets, 1u);
 
         /* Stopped and started again, it does it again. */
         wr(G4MH_ECM_DTMCTL, 3u); /* the stop is what counts */
         CHECK_EQ(rd(G4MH_ECM_DTMCTL), 0u);
         wr(G4MH_ECM_DTMCTL, 1u);
-        g4mh_ecm_advance(&g_e, 25u);
+        go(25u);
         CHECK_EQ(g_resets, 2u);
     }
     /* A compare value of nought: at once, whoever starts it. */
@@ -812,9 +818,21 @@ static void test_tptmsel(void)
         for (unsigned pe = 0u; pe < 3u; pe++) {
             const bool ei = ((sel >> pe) & 1u) != 0u;
 
-            g4mh_intc_raise_tptm(&g_ic[pe], pe);
+            g4mh_intc_tptm(&g_ic[pe], pe, true);
             CHECK_EQ(took(pe, 31u), ei);
             CHECK_EQ(g_ic[pe].feintf, ei ? 0u : G4MH_FEINT_TPTM);
+            /* Still high: no edge, and FEINT's flag is not to be cleared. */
+            g4mh_intc_tptm(&g_ic[pe], pe, true);
+            CHECK(!took(pe, 31u));
+            (void)g4mh_fenc_ops.write(&g_ic[0], G4MH_FEINC_PE(pe) + 8u, 4u, 7u);
+            CHECK_EQ(g_ic[pe].feintf, ei ? 0u : G4MH_FEINT_TPTM);
+            g4mh_intc_tptm(&g_ic[pe], pe, false);
+            CHECK(!took(pe, 31u));
+            CHECK_EQ(g_ic[pe].feintf, ei ? 0u : G4MH_FEINT_TPTM);
+            (void)g4mh_fenc_ops.write(&g_ic[0], G4MH_FEINC_PE(pe) + 8u, 4u, 7u);
+            CHECK_EQ(g_ic[pe].feintf, 0u);
+            g4mh_intc_tptm(&g_ic[pe], pe, true);
+            CHECK_EQ(took(pe, 31u), ei);
         }
     }
     /* What can wake a core of its own channels: the ends of them. */
