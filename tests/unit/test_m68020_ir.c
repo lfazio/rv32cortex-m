@@ -457,6 +457,14 @@ static void test_every_word(void)
 
 /* A store of the unit's over the instruction after it, which has been
  * translated. */
+static uint32_t translations(void)
+{
+    emu_jit_stats_t j;
+
+    emu_jit_get_stats(&j);
+    return j.translations;
+}
+
 static void test_store_ahead(void)
 {
     static const insn_t k[] = {
@@ -473,14 +481,23 @@ static void test_store_ahead(void)
         for (uint32_t n = 0u; n < sizeof k / sizeof k[0]; n++) {
             m68k_cpu_t *const c = fresh(k_model[m]);
             uint32_t next;
+            uint32_t made = 0u;
 
             m68k_backend_jit.reset((emu_cpu_t *)(void *)c);
             registers(0u);
             next = code(CODE, &k[n]);
             put(next, 2u, 0x7001u);
-            c->pc = next;
-            CHECK_EQ(translated(), 1u);
-            CHECK_EQ(c->r[0], 1u);
+            /* until there is a block of each, which stay: the first of a
+             * program in RAM has all the others made again */
+            for (uint32_t turn = 0u; turn < 3u; turn++) {
+                made = translations();
+                c->pc = CODE; /* and it writes elsewhere */
+                CHECK_EQ(translated(), 1u);
+                c->r[0] = 0u;
+                CHECK_EQ(translated(), 1u);
+                CHECK_EQ(c->r[0], 1u);
+            }
+            CHECK_EQ(translations(), made);
             c->r[8] = next;
             c->r[1] = 0x70020000u;
             c->ext.fpu.fp[0] = v;
@@ -508,8 +525,8 @@ static void test_store_ahead(void)
 /* ------------------------------------------------------------------ */
 
 #define PAGES 0xB000u /* the tables */
-#define ROM 0x40000u /* the page at 8000 is there: a little of one, no more */
-#define ROM_SIZE 0x100u
+#define ROM 0x40000u /* the page at 8000 is there: most of one, no more */
+#define ROM_SIZE 0xF00u
 #define BARE 0x50000u /* ... at 9000 there: memory that is not to be run */
 #define LEAF(space, page) (PAGES + 0x100u + 0x80u * (space) + 4u * (page))
 
@@ -780,6 +797,8 @@ static void test_deadlines(void)
         {{"fmove.p %fp1,(%a2){#5}", 2u, {0xF212u, 0x6C85u}}, M020 | M030},
         {{"fsqrt.x %fp1", 2u, {0xF200u, 0x0484u}}, ALL},
         {{"fdiv.x (%a2),%fp1", 2u, {0xF212u, 0x48A0u}}, ALL},
+        {{"fmovem.x (%a2),%fp0-%fp7", 2u, {0xF212u, 0xD0FFu}}, ALL},
+        {{"fadd.d #5,%fp1", 6u, {0xF23Cu, 0x54A2u, 0x4014u, 0u, 0u, 0u}}, ALL},
         {{"cpusha %bc", 1u, {0xF4F8u}}, M040},
         {{"movec %d1,%cacr", 2u, {0x4E7Bu, 0x1002u}}, M020 | M030},
     };

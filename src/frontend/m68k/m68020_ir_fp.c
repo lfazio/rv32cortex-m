@@ -282,10 +282,7 @@ static bool store(T *t, uint32_t cmd)
     if (M68K_EA_MODE(ea) == 0u) {
         call(t, HELPER_FP_STORE, K(t->b, ea), cmd | IN_VALUE);
     } else {
-        const uint16_t at = address(t, ea, bytes);
-
-        call(t, HELPER_FP_STORE, at, cmd | IN_MEMORY);
-        t->stores = true;
+        call(t, HELPER_FP_STORE, address(t, ea, bytes), cmd | IN_MEMORY);
     }
     t->spent = (t->model == (uint8_t)M68K_MODEL_68040) ? m68040_fpu_cycles(cmd)
                                                        : m68k_fpu_periods(cmd);
@@ -304,7 +301,6 @@ static bool move_many(T *t, uint32_t cmd)
         return false;
     }
     call(t, HELPER_FP_MOVEM, address(t, ea, 12u * n), cmd);
-    t->stores = t->stores || out;
     t->spent = (t->model == (uint8_t)M68K_MODEL_68040) ? 13u + 3u * n : 12u * n;
     return true;
 }
