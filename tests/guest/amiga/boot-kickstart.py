@@ -41,7 +41,6 @@ MACHINES = [
     (r"kick\.a3000\.4\d\.\d+(\.rom)?$", "3000", 6, True), (r"kick\.a4000\.4\d\.\d+(\.rom)?$", "4000", 6, True),
     (r"kick\.a4000\.4\d\.\d+(\.rom)?$", "4000/040", 6, True),
 ]
-LATER = "1200", "3000", "4000", "4000/040"  # whose processors nothing translates for
 # lines, remarks between them, and millions of instructions that both take
 LONG = {"floppy": (12, 200, 7), "disk": (60, 900, 13)}
 TYPED = 'echo >typed "It is 2 + 3"\n'
@@ -139,7 +138,7 @@ def main():
                     continue
                 old = "v1.3" in rom.name
                 for disk in [None] if old else ["floppy", "disk"] if hard else ["floppy"]:
-                    for how in [""] if no_jit or model in LATER else ["", "--jit"]:
+                    for how in [""] if no_jit else ["", "--jit"]:
                         jobs.append(pool.submit(start, runner, rom, model, ram, disk, how,
                                                 options, keep and keep[0]))
         done = [j.result() for j in jobs]

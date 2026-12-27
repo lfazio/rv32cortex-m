@@ -41,7 +41,7 @@ build/play/emu-host --frontend amiga --machine model=1200 --ram 0xA00000 \
 | `--floppy FILE` or `DIR`, `--floppy-b FILE`, `--floppy-ro` | drives 0 and 1: a `.ADF` of 880 KB. Several to change between, as [on an ST](atarist.md#running-it). **It is written as the machine writes it**: keep a copy, or use `--floppy-ro` |
 | `--disk FILE`, `--disk-ro FILE` | the hard disk, on the machines that have a port: an image of whole blocks of 512 bytes with a rigid disk block, as HDToolBox or a tool of today makes it. The driver is the Kickstart's own `scsi.device` |
 | `--machine LIST` | `model=`; `ntsc`, for a machine sold in America; `drives=2`, a second drive with nothing in it; `chip=256`, `512`, `1024` or `2048` KB; `slow=0` to `1536` KB by 256; `chips=ocs` or `ecs` of a 500, 500+, 1000 or 2000; `clock`, where there was none; `fpu`, a 68882 beside a 1200's or a 4000's processor; `joystick` |
-| `--jit` | [the 68000's translator](m68k.md#the-translator), on the machines with one. The later ones are interpreted, and `--jit` changes nothing for them |
+| `--jit` | [the translator](m68k.md#the-translator), whichever the processor: the same machine to the clock period |
 | `--warp`, `--keys`, `--fb-dump`, `--audio-dump` | as on an ST |
 
 In the window, a click gives the mouse to the machine and the middle button
@@ -66,6 +66,20 @@ begins with `11 11` or `11 14`, and then `4E F9`. A file for one of two chips
 
 - Workbench, by version:
   <https://www.planetemu.net/roms/commodore-amiga-operating-systems-workbench>
+
+**A Workbench wants the Kickstart of its version**, and says so in two ways:
+
+| Workbench | Kickstart | machines |
+|---|---|---|
+| 1.3 | 1.3 | 500, 1000, 2000, and 3000 with its own |
+| 2.0, 2.1 | 2.04, 2.05 | 500+, 600, 3000 |
+| 3.0 | 3.0 (39.106), 3.1 (40.x) | 1200, 4000, `4000/040` |
+| 3.1.4 | 3.1.4 (46.143) | all of them |
+
+With a disk of 2.1 or 3.0 a ROM of 3.1.4 asks for "a volume containing
+LIBS/icon.library", then `workbench.library`: it has 80 bytes of each, that
+print this, and the rest is on 3.1.4's own disks. The commands of 3.0 run on it
+all the same, and its libraries.
 
 What is free is EmuTOS 1.4, by `scripts/fetch-emutos.sh`: a ROM
 (`build/emutos/emutos-amiga-rom-1.4/emutos-amiga.rom`) and a disk that a
@@ -113,6 +127,40 @@ What they found that no test here had asked:
   3000 and 4000, are taken to do the same; no document says.
 - **The 68000 runs what it had fetched**, not what a program has just written
   there ([the 68000](m68k.md#a-store-over-what-comes-next)).
+
+## Workbench
+
+From its disks, by the mouse and the keyboard, with both backends
+(2026-12-27):
+
+| | on | what was done |
+|---|---|---|
+| **1.3.3** (German) | 500, 1000 with `slow=512`, 2000, 3000 | drawers, the Shell, Preferences and its pointer, Calculator, Say; from the Extras in `--floppy-b`, AmigaBASIC and a program of its own typed in |
+| **2.1** | 500+, 600, 3000 | drawers, menus, Clock, IconEdit, MEmacs, KeyShow, the Fountain with its fonts on another disk; ShowConfig names a 3000's processor, coprocessor, MMU, chips and memory |
+| **2.1 on a hard disk** | 600 (IDE), 3000 (SCSI) | an empty file of 80 MB partitioned by HDSetup, both partitions formatted, the five disks installed by `Install 2.1`, and the machine started from that alone |
+| **3.0**, its commands without its desktop | 1200, 3000, 4000, `4000/040` | SetPatch, CPU, AVAIL, INFO, ARexx, the double precision libraries; on the 68040 Commodore's `68040.library` 37.10, which SetPatch loads |
+
+Of the 335 files that the installer left, 324 are a floppy's to the byte, on
+the 600 and on the 3000. The others are ten icons, which it moves, and its log.
+
+- **An empty hard disk** is a file of noughts: `truncate -s 80M a600.hdf`. Then
+  HDSetup, of the Install disk, or HDToolBox. HDSetup formats with the machine
+  started again in between.
+- **Install 2.1** asks for each disk by its name, and for the first one last:
+  Page Down goes round the list. It is 10 minutes of a 3000's time, 16 of a
+  600's, and one or two of ours with `--warp`.
+- The 1.3.3 disks have a German keyboard (`SetMap d`): `Y` and `Z` change
+  places, `*` is Shift + `+`.
+- An `.ADF` in a `.zip` has to be taken out of it.
+- With no `68040.library` a `4000/040` starts its shell, and a program that
+  wants a sine stops. 3.0's is on the Install disk, not on the
+  Workbench's: `Copy Install3.0:Libs/68040.library LIBS:`.
+
+A 68040 with that library was asked 601 results, sines to packed decimals, and
+the 68882 of a 3000 the same: 532 are alike to the bit, 53 are within two units
+of the last of 64 bits, and 16 are further, all sines, cosines and tangents of
+large arguments, or near pi. Those are the bits that Motorola's sources of the
+package give too ([the 68040](m68040.md#what-holds-it)): it has pi to 66 bits.
 
 ## What it has
 
@@ -204,6 +252,11 @@ What they found that no test here had asked:
   prompt, and both are read back out of the image; 1.3 is asked for its hand
   and disk. The ROMs are looked for in `-DM68K_KICKSTARTS=DIR`, `roms/Amiga/Kickstart`
   when it is not given, and without any the test is skipped.
+- **The commands of each Workbench that is there** (`amiga-workbenches`,
+  `workbench.py`), on every machine its version runs on: what CPU, VERSION,
+  AVAIL, EVAL, LIST and INFO say, a program copied from one drive to the other,
+  `68040.library` loaded by SetPatch. The same from both backends to the byte.
+  The disks are looked for in `-DM68K_WORKBENCHES=DIR`, `roms/Amiga/Workbench`.
 - **Each line of its thirteen files broken in turn** (`mutate-file.py`): 5,650
   mutants, of which 403 are left, 70 of the machine's 764, 69 of the picture's
   916, 41 of the disk's 557, 39 of the sound's 255, 38 of the SCSI board's 236,

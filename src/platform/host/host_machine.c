@@ -126,6 +126,7 @@ static uint32_t key_named(const char *s, size_t n)
         {"enter", 28u},
         {"ctrl", 29u},
         {"shift", 42u},
+        {"comma", 51u}, /* which parts one from the next */
         {"alt", 56u},
         {"space", 57u},
         {"f1", 59u},
@@ -174,8 +175,11 @@ static uint32_t key_named(const char *s, size_t n)
  * --keys FRAME:WHAT,...: in order. A key alone, or a click, is held for
  * five frames, long enough for a game that looks at every other; KEY+ and
  * KEY- are its two halves; @XxY is the mouse moved by so many of the
- * window's pixels.
+ * window's pixels. `quit` is the end of the run, whatever it has executed:
+ * an idle desktop goes through a thousand pictures in a few instructions.
  */
+#define QUIT 0xFFFFu
+
 typedef struct {
     uint64_t frame;
     uint32_t code; /* 0: the mouse moves */
@@ -208,7 +212,7 @@ static const char *next_typed(const char *k, typed_t *t)
             (n > 1u && (k[n - 1u] == '+' || k[n - 1u] == '-')) ? n - 1u : n;
 
         t->how = (name != n) ? k[name] : '\0';
-        t->code = key_named(k, name);
+        t->code = (n == 4u && memcmp(k, "quit", 4u) == 0) ? QUIT : key_named(k, name);
         if (t->code == 0u) {
             return NULL;
         }
@@ -217,6 +221,7 @@ static const char *next_typed(const char *k, typed_t *t)
 }
 
 static const char *g_keys;
+static bool g_enough;
 static uint32_t g_held;
 static uint64_t g_release;
 
@@ -253,6 +258,12 @@ static void type_keys(uint64_t frame)
             return;
         }
         g_keys = rest;
+        if (t.code == QUIT) {
+            /* the slice goes on for a while: not in the picture */
+            host_fb_dump();
+            g_enough = true;
+            return;
+        }
         if (t.code == 0u) {
             emu_input_t *const m = board_mouse();
 
@@ -267,6 +278,11 @@ static void type_keys(uint64_t frame)
             g_release = frame + 5u;
         }
     }
+}
+
+bool host_machine_enough(void)
+{
+    return g_enough;
 }
 
 /* Once a frame of the machine's. */
@@ -395,7 +411,7 @@ bool host_machine_io(const emu_args_t *args, emu_machine_io_t *io)
     if (args->keys != NULL && !keys_ok(args->keys)) {
         fprintf(stderr, "emu: --keys is FRAME:WHAT,... where WHAT is KEY, "
                         "KEY+, KEY-, click, "
-                        "rclick or @XxY\n");
+                        "rclick, @XxY or quit\n");
         return false;
     }
     g_keys = args->keys;

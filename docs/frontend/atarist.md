@@ -50,7 +50,7 @@ build/play/emu-host --frontend atari-st --ram 1048576 \
 | `--machine LIST` | `model=st` or `ste`, `monitor=colour` or `mono`, `blitter` for an ST with one (an STE always has it), `fpu`, or `fpu=68882`, [a coprocessor](m68881.md#on-an-atari-st) at `FFFA40`, `joystick`, `pad`, a controller in an STE's first port, and `borders`, a colour monitor's picture with what is round it, 416 pixels by 276 lines: for what draws there |
 | `--jit` | [the 68000's translator](m68k.md#the-translator): the same machine to the clock period, for half the host's work |
 | `--warp` | as fast as it goes, without the window's keys or its sound |
-| `--keys LIST`, `--fb-dump`, `--audio-dump FILE.wav` | for a run with nobody at it: what is typed and when, the last picture, the sound |
+| `--keys LIST`, `--fb-dump`, `--audio-dump FILE.wav` | for a run with nobody at it: what is typed and when, the last picture, the sound. `FRAME:quit` ends the run at that frame, whose picture is then `--fb-dump`'s; a comma is typed by its name, `comma` |
 
 **A `.ST` is written as the machine writes it**: keep a copy, or use
 `--floppy-ro`. **A `.STX` and a `.MSA` never are**: one records how

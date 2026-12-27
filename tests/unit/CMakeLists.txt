@@ -1244,7 +1244,12 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
                      COMMAND ${Python3_EXECUTABLE}
                              "${CMAKE_SOURCE_DIR}/tests/guest/amiga/boot-kickstart.py"
                              $<TARGET_FILE:emu-host> "${M68K_KICKSTARTS}" ${_no_jit})
-            set_tests_properties(amiga-kickstarts PROPERTIES
+            add_test(NAME amiga-workbenches
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${CMAKE_SOURCE_DIR}/tests/guest/amiga/workbench.py"
+                             $<TARGET_FILE:emu-host> "${M68K_KICKSTARTS}"
+                             "${M68K_WORKBENCHES}" ${_no_jit})
+            set_tests_properties(amiga-kickstarts amiga-workbenches PROPERTIES
                 SKIP_RETURN_CODE 77 PROCESSORS 8)
         endif()
     endif()

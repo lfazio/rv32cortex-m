@@ -95,6 +95,13 @@ typedef struct emu_run_env {
     bool (*take_upload)(void);
 
     /*
+     * True once the run has done what it was started for, whatever it has
+     * retired: asked between slices, and the end is the cap's. NULL where
+     * nothing says so. The host's is --keys' `quit`.
+     */
+    bool (*enough)(void);
+
+    /*
      * A board's own NMI source -- the F746's user button, opt-in
      * (-DEMU_NMI_BUTTON=ON): true once for each press, asked between
      * slices as --nmi-at is. NULL where there is none. With one, a core

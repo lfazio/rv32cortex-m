@@ -111,7 +111,8 @@ emu_run_outcome_t emu_run_system(emu_system_t *sys, const emu_run_env_t *env,
             return EMU_RUN_OUTCOME_RELOAD;
         }
 
-        if (env->max_insn != 0u && *retired_total >= (uint64_t)env->max_insn) {
+        if ((env->max_insn != 0u && *retired_total >= (uint64_t)env->max_insn) ||
+            (env->enough != NULL && env->enough())) {
             return EMU_RUN_OUTCOME_CAPPED;
         }
 

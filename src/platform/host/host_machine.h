@@ -21,6 +21,12 @@ bool host_machine_io(const emu_args_t *args, emu_machine_io_t *io);
 /* Whether there is one: its window grabs the mouse. */
 bool host_machine_running(void);
 
+/* Whether --keys has come to its `quit`. */
+bool host_machine_enough(void);
+
+/* board.c: what --fb-dump asks for, now; the end of the run adds nothing. */
+void host_fb_dump(void);
+
 /*
  * A key, by its evdev code, from the window or from --keys. Page Up and
  * Page Down are the runner's own when it has more than one disk, or one to

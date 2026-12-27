@@ -1242,14 +1242,16 @@ bool board_machine_io(emu_machine_io_t *io)
     return host_machine_io(&g_opt, io);
 }
 
-static void fb_dump_at_exit(void)
+void host_fb_dump(void)
 {
     const emu_fb_frame_t *const f = &g_last_frame;
+    static bool done;
     FILE *out;
 
-    if (g_opt.fb_dump == NULL) {
+    if (g_opt.fb_dump == NULL || done) {
         return;
     }
+    done = true;
     if (g_frames == 0u || f->pixels == NULL) {
         fprintf(stderr, "emu: --fb-dump: the guest presented no frame\n");
         return;
@@ -1384,7 +1386,7 @@ bool board_init(const emu_args_t *args, emu_session_cfg_t *cfg,
                                  EMU_GUEST_FB_PIXELS, fb_bytes,
                                  host_present, NULL);
         if (g_fb_ready && g_opt.fb_dump != NULL) {
-            (void)atexit(fb_dump_at_exit);
+            (void)atexit(host_fb_dump);
         }
     }
 
@@ -1407,6 +1409,7 @@ bool board_init(const emu_args_t *args, emu_session_cfg_t *cfg,
     board_gdb_configure(g_opt.gdb_port);
     cfg->ram_host = NULL;
     env->advance_time = advance_guest_time;
+    env->enough = host_machine_enough;
 
     /*
      * The wire, before emu_main hands it to the IP stack. Opening it is

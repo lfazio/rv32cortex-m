@@ -172,6 +172,8 @@ tests/m68k-check/dsp.py BUILD/m68k-dsp  # the Falcon's DSP56001 against a
 tests/guest/amiga/boot-kickstart.py EMU roms/Amiga/Kickstart  # each
                                 # Kickstart there is, from a floppy and a hard
                                 # disk that it makes, with a command typed
+tests/guest/amiga/workbench.py EMU roms/Amiga/Kickstart roms/Amiga/Workbench
+                                # and what each Workbench's commands say
 tests/m68k-check/mpp.py EMU --as M68K-AS --jit  # the Atari ST's picture by
                                 # the pixel, against routines timed on the
                                 # machines; scripts/fetch-mpp.sh first
