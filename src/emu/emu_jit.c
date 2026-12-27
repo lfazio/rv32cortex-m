@@ -961,6 +961,11 @@ void emu_jit_flush_pending(void)
 }
 #endif
 
+void emu_jit_retry_refused(void)
+{
+    neg_invalidate();
+}
+
 void emu_jit_invalidate_range(uint32_t lo, uint32_t hi,
                               const emu_jit_ops_t *ops)
 {

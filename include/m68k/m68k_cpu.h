@@ -176,7 +176,9 @@ typedef struct m68k_cpu {
      * instruction stored over them, which are what it runs (UM 1.3 calls it
      * the prefetch, and says no more). Only while `attn.why.held`; an
      * address that is odd is none's. A word is in the entry of its address's
-     * bit 1: the two there can be are side by side.
+     * bit 1: the two there can be are side by side. The word after a RESET is
+     * one too, on every model: what that pin does may take the memory away
+     * from under the program (m68k_keep_next).
      */
     struct {
         uint32_t at;
@@ -305,6 +307,8 @@ typedef enum {
     M68K_LOOK_STOP,  /* stopped or halted: leave the loop        */
 } m68k_look_t;
 m68k_look_t m68k_look(m68k_cpu_t *c);
+/* `w`, the word at `at`, is what runs there next, whatever is there then. */
+void m68k_keep_next(m68k_cpu_t *c, uint32_t at, uint16_t w);
 
 /* ------------------------------------------------------------------ */
 /* Memory                                                              */

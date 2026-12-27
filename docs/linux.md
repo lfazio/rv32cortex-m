@@ -1,11 +1,12 @@
-# Linux on RV32
+# Linux
+
+On RV32, and [on an Amiga 4000](#linux-on-the-m68k).
 
 The RV32 frontend boots OpenSBI, then Linux 6.12 with Sv32, then a
 Yocto root filesystem to a login prompt that can be typed at -- on the
 host runner, interpreted or translated. This is the record of getting
 there: what had to exist, what each step found, and what the JIT had to
-learn to run an operating system. What is still open is in
-[TODO.md](TODO.md#linux).
+learn to run an operating system.
 
 Everything is driven by `scripts/run-linux.sh` (it builds init, the
 initramfs manifest, the kernel and OpenSBI, then runs) and by two CMake
@@ -567,6 +568,81 @@ tests/guest/ppm-has.py linux.ppm 1024x768 832,672=ff0000 \
 ```
 
 `--keys` counts frames shown, sixty a second here.
+
+## Linux on the m68k
+
+**`scripts/run-linux-m68k.sh RUNNER`**, or `cmake --build BUILD --target
+linux-m68k`: Linux 6.12 on [an Amiga 4000](frontend/amiga.md) with its
+[68040](frontend/m68040.md), on both backends, to a first process of ours that
+asks the machine and the kernel what `init-m68k.c` says below. The runner needs
+`-DM68K_AMIGA=ON -DM68K_020=ON`, the host's defaults; no Kickstart is needed.
+The kernel is built in a worktree of its own beside `run-linux.sh`'s,
+`build/linux/linux-m68k`, with `gcc-m68k-linux-gnu` or what
+`scripts/fetch-m68k-tools.sh` fetches.
+
+**There is no device tree.** The kernel's m68k port has none: whoever starts it
+leaves a list of records behind it in memory, `bootinfo`, which says the
+machine's make and model, its processors, its memory and the command line; the
+devices of an Amiga are where they are on every Amiga. A real one is started
+from AmigaOS by a program, `amiboot`. Here it is started by a ROM of ours in
+the Kickstart's place, and nothing else was added to the machine:
+
+| `boot/amiga/` | |
+|---|---|
+| `rom.S`, `rom.ld` | the first instructions of a 4000 with nothing in it, and an exception named by its vector and its pc |
+| `loadlinux.c` | measures the memory as a Kickstart does, finds the first partition through the hard disk's rigid disk block, reads an ELF kernel out of it, puts its segments where the memory begins, writes the records and jumps, with the caches and the MMU off |
+| `mkdisk.py` | makes that disk: the partition with the kernel and its command line, and a second with a root file system if there is one |
+
+The kernel's reboot runs this ROM again, as it would a Kickstart, and the ROM
+stops there: Gary has a bit that says that the machine was switched on and not
+only started again. So a run that has ended says so and exits.
+
+| variable | |
+|---|---|
+| `LINUX_ROOT` | an ext4 image, for the second partition: the kernel starts from `/dev/sda2`, and not the process of ours. **Not tried with a distribution yet** |
+| `LINUX_BOOTARGS`, `LINUX_EMU_ARGS`, `LINUX_MAXINSN`, `LINUX_JIT=0` | as `run-linux.sh`'s |
+| `LINUX_RAM` | 18 MB, which is what a 4000 has room for on its board: 2 for the chips, 16 for the processor. Linux has 9.8 MB of that left once it is in |
+
+The kernel is `amiga_defconfig` without its 728 modules. Left in, they go into
+the kernel when modules are turned off, and it is 14.9 MB for a machine of 16.
+
+The serial port is the runner's console, at 115,200 baud. The screen is the
+chips' own, `amifb` in 640 by 512 interlaced (`video=amifb:pal-lace`): 80
+columns of 32 lines and the penguin, in the window or in `--fb-dump`; the
+kernel's VGA modes want a monitor's timing that
+[Denise here does not have](frontend/amiga.md#what-it-has). The keyboard and
+the mouse are the Amiga's.
+
+**What checks it.** `boot/initramfs/init-m68k.c`, 73 checks: eight processes
+switched in the middle of their floating point; two megabytes shared by two
+until one writes them; a read, a write with its register counted up, an
+`addq` to memory, a long word on two pages, MOVEM and a double, each refused
+by `mprotect` and made after all once the handler has given the page back --
+where a 68040 leaves the writes it had not made to the kernel; a sine, an
+exponential and two more, which that processor has not and the kernel's copy of
+Motorola's package makes; half a second; the disk through `pata_gayle`; the
+framebuffer's planes, and a line typed at `/dev/tty1`. Interpreted and
+translated it is the same to the instruction, the clock period and the pixel:
+
+```sh
+LINUX_EMU_ARGS="--warp --keys 700:h,705:i,710:enter --fb-dump m68k.ppm" \
+    scripts/run-linux-m68k.sh build/host/emu-host
+```
+
+And `amiga-linux-rom`, a ctest that wants no kernel: `linux-rom.py` puts a
+program in its place that says every record it was given, on machines of four
+memories, and refuses a disk with no partition, no kernel, another processor's
+or one too large.
+
+**What it found.** A RESET instruction's next word is in the processor
+already, and an Amiga's ROM is at address 0 from that instruction on; a jump
+right behind it is how every program starts the machine again, and one that
+does it from the chip memory ran the ROM's bytes for its own, on all four
+processors (`m68k_keep_next`, `test_reset_from_chip`). And the translator threw
+away all it had at each PFLUSH: 628,412 blocks were made for 58,508, and the
+run took 19.7 s against the interpreter's 8.6. It looks now whether the pages
+that blocks came from have moved, which they had in 9 of 5,993 times, and takes
+6.6 s ([jit/staleness.md](jit/staleness.md#the-other-frontends)).
 
 ## The descriptions of the machine
 

@@ -1159,7 +1159,20 @@ static EMU_NOINLINE bool system_op(ex_t *x)
         break;
     case M68K_OP_RESET:
         if (c->reset_out != NULL) {
+            /* the word after it, which these have fetched too: an Amiga is
+             * started again by a RESET and a jump side by side, wherever they
+             * are, and its ROM is at 0 from the first of them */
+            const uint32_t next = next_pc(x);
+            const m68020_fault_t was = c->ext.fault;
+            uint16_t w;
+            const bool ok = m68020_fetch(c, next, &w);
+
+            c->ext.fault = was;
             c->reset_out(c->reset_ctx);
+            if (ok) {
+                m68k_keep_next(c, next, w);
+                m68020_code_moved(&c->ext); /* so that it is asked for */
+            }
         }
         c->cycles += (is_040(c) ? 521u : 512u) - 255u;
         c->pc = next_pc(x);
@@ -2386,6 +2399,17 @@ static uint64_t hook_insn(m68k_cpu_t *c, const m68k_insn_t *d, uint32_t pc, uint
 }
 #endif
 
+/* The word a RESET left, if this is it: it runs once, and no later. Nobody
+ * asks while the code is where it was, which it is not after that. */
+static EMU_NOINLINE bool kept_word(m68k_cpu_t *c, uint32_t pc, uint16_t *w)
+{
+    const bool is = c->attn.why.held != 0u && c->held[(pc >> 1) & 1u].at == pc;
+
+    *w = c->held[(pc >> 1) & 1u].w;
+    c->attn.why.held = 0u;
+    return is;
+}
+
 static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budget,
                                                    uint32_t *retired, bool timed)
 {
@@ -2408,6 +2432,8 @@ static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budge
         uint32_t off;
         uint32_t w;
         uint32_t tracing = 0u;
+        uint16_t first;
+        bool kept = false;
 
         if (EMU_UNLIKELY(c->attn.any != 0u) && EMU_LIKELY(!m68020_redoing(&e->redo))) {
             const m68k_look_t l = m68k_look(c);
@@ -2429,8 +2455,11 @@ static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budge
         x.pc = c->pc;
         off = x.pc - e->code_from;
         if (EMU_UNLIKELY(off >= e->code_span)) {
-            m68020_find_code(c, x.pc);
-            off = x.pc - e->code_from;
+            kept = kept_word(c, x.pc, &first);
+            if (!kept) {
+                m68020_find_code(c, x.pc);
+                off = x.pc - e->code_from;
+            }
         }
         if (EMU_LIKELY(off < e->code_span)) {
             /* the span is a byte short of the memory */
@@ -2438,11 +2467,9 @@ static EMU_ALWAYS_INLINE emu_run_reason_t run_loop(m68k_cpu_t *c, uint32_t budge
             x.p = e->code_host + off;
             w = emu_bswap(emu_host_ld16(x.p), 2u);
         } else {
-            uint16_t first;
-
             x.avail = 0u;
             x.p = NULL;
-            if (!m68020_fetch(c, x.pc, &first)) {
+            if (!kept && !m68020_fetch(c, x.pc, &first)) {
                 m68020_take_fault(c, x.pc);
                 done++;
                 continue;

@@ -56,9 +56,14 @@ typedef struct m68k_ir_stats {
     uint64_t short_insns;
     /* Instructions of loops that wait, whose turns were made at once. */
     uint64_t waited;
+    /* What a 68040 is told of its tables, and how often it moved code. */
+    uint64_t tables;
+    uint64_t tables_moved;
 } m68k_ir_stats_t;
 
 const m68k_ir_stats_t *m68k_ir_get_stats(void);
+/* One of `tables`, or of `tables_moved`. */
+void m68k_ir_count_tables(bool moved);
 
 /* The most instructions a block may have, from here on: 1 for a test that
  * asks what each does by itself. 0 is the usual. */

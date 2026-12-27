@@ -497,6 +497,16 @@ static void take(m68k_cpu_t *c, uint32_t level)
     }
 }
 
+void m68k_keep_next(m68k_cpu_t *c, uint32_t at, uint16_t w)
+{
+    const uint32_t i = (at >> 1) & 1u;
+
+    c->held[i].at = at;
+    c->held[i].w = w;
+    c->held[i ^ 1u].at = 1u;
+    c->attn.why.held = 1u;
+}
+
 m68k_look_t m68k_look(m68k_cpu_t *c)
 {
     if (c->state == EMU_STATE_HALTED || c->state == EMU_STATE_HELD) {

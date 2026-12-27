@@ -153,8 +153,10 @@ static inline uint32_t code(uint32_t at, const insn_t *i)
 
 /* Whether `go` has them translated, each in a block of its own; and how many
  * blocks have been run. */
+#if EMU_HAVE_JIT
 static bool g_translated;
 static uint32_t g_blocks;
+#endif
 
 /* In supervisor mode at CODE, on the interrupt stack, the vectors at VBR. */
 static inline m68k_cpu_t *fresh(m68k_model_t model)

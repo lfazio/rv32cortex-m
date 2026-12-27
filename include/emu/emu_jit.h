@@ -857,6 +857,10 @@ void emu_jit_invalidate_page(uint32_t vaddr, const emu_jit_ops_t *ops);
 void emu_jit_invalidate_range(uint32_t lo, uint32_t hi,
                               const emu_jit_ops_t *ops);
 
+/* Forget what was refused, and nothing else: for a mapping that changed with
+ * no block to lose by it. */
+void emu_jit_retry_refused(void);
+
 void emu_jit_get_stats(emu_jit_stats_t *out);
 
 /*

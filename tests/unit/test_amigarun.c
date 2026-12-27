@@ -700,6 +700,53 @@ static void test_reset(const char *options, uint32_t ram)
     CHECK_EQ64(c->deadline, (t + 1u) * a->cck);
 }
 
+/* A program that starts the machine again from the chip memory, which is not
+ * there once it has: the word after the RESET is the one it wrote, and only
+ * that one. The ROM's at the same place are of other instructions. */
+static void test_reset_from_chip(const char *options, uint32_t ram)
+{
+    static const struct {
+        uint16_t next, rom_next;
+        uint32_t pc, d0;         /* once it is round and round */
+        uint32_t late_pc, late_d0; /* and if it was elsewhere before it came */
+    } k[] = {
+        /* jmp (a0); the ROM's, bra.s to itself */
+        {0x4ED0u, 0x60FEu, ROM_AT + RESETS + 2u, 0x11111111u, 0x1002u, 0x11111111u},
+        /* moveq #5, d0; the ROM's, moveq #6 */
+        {0x7005u, 0x7006u, 0x1006u, 6u, 0x1006u, 7u},
+        /* move.w #, d0, of the ROM's word; and a nop */
+        {0x303Cu, 0x4E71u, 0x1006u, 0x11115240u, 0x1006u, 0x11111112u},
+    };
+    uint32_t n;
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        for (uint32_t late = 0u; late < 2u; late++) {
+            program(options, ram);
+            put16(&g_rom[0x1000], 0x4E71u);
+            put16(&g_rom[0x1002], k[i].rom_next);
+            put16(&g_rom[0x1004], 0x5240u); /* addq.w #1, d0 */
+            put16(&g_rom[0x1006], 0x60FEu);
+            put16(&a->chip[0x1000], 0x4E70u);
+            put16(&a->chip[0x1002], k[i].next);
+            put16(&a->chip[0x1004], 0x4AFCu);
+            c->r[M68K_A0] = ROM_AT + RESETS + 2u;
+            c->r[0] = 0x11111111u;
+            c->pc = 0x1000u;
+            CHECK_EQ(run(1u, &n), EMU_RUN_BUDGET);
+            CHECK(a->overlay);
+            CHECK_EQ(c->pc, 0x1002u);
+            if (late != 0u) {
+                c->pc = ROM_AT + RESETS + 2u;
+                (void)run(1u, &n);
+                c->pc = 0x1002u;
+            }
+            (void)run(8u, &n);
+            CHECK_EQ(c->pc, (late != 0u) ? k[i].late_pc : k[i].pc);
+            CHECK_EQ(c->r[0], (late != 0u) ? k[i].late_d0 : k[i].d0);
+        }
+    }
+}
+
 /* The bus is a processor's that writes to the chips as fast as it can, and is
  * never ahead of it: a 25 MHz one has written in less than a slot. */
 static void test_no_faster(const char *options)
@@ -1083,6 +1130,7 @@ void test_amigarun(void)
         g_jit = i != 0u;
         test_run("", MB);
         test_reset("", 2u * MB);
+        test_reset_from_chip("", 2u * MB);
         test_timers();
         test_sound();
         test_rewritten();
@@ -1108,6 +1156,13 @@ void test_amigarun(void)
     test_run("model=4000/040", 4u * MB);
     test_reset("model=4000", 7u * MB);
     test_reset("model=4000/040", 7u * MB);
+    for (uint32_t i = 0u; i < (jit ? 2u : 1u); i++) {
+        g_jit = i != 0u;
+        test_reset_from_chip("model=1200", 3u * MB);
+        test_reset_from_chip("model=3000", 7u * MB);
+        test_reset_from_chip("model=4000/040", 7u * MB);
+    }
+    g_jit = false;
     test_shares();
 #endif
     test_pace();

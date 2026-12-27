@@ -488,6 +488,9 @@ static uint32_t translations(void)
     return j.translations;
 }
 
+static bool alike(uint32_t at);
+static bool g_same; /* translated code alone did the last of `runs` */
+
 static void test_store_ahead(void)
 {
     static const insn_t k[] = {
@@ -541,6 +544,343 @@ static void test_store_ahead(void)
             }
         }
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Two users and a supervisor, on a 68040                               */
+/* ------------------------------------------------------------------ */
+
+/* A root, a pointer table and a table of pages for each: the supervisor's
+ * first, whose addresses are the bus's. */
+#define ROOT(who) (0xA000u + 0x200u * (who))
+#define POINTERS(who) (0xA600u + 0x200u * (who))
+#define PAGE_OF(who, page) (0xAC00u + 0x100u * (who) + 4u * (page))
+#define ANN 1u
+#define BOB 2u
+
+static uint64_t moved(void)
+{
+    return m68k_ir_get_stats()->tables_moved;
+}
+
+static uint64_t looked(void)
+{
+    return m68k_ir_get_stats()->tables;
+}
+
+/* As Linux does: the cached ones that are not everybody's, then the root. */
+static void switch_to(m68k_cpu_t *c, uint32_t who)
+{
+    m68k_set_sr(c, 0x2000u);
+    m68040_pflush(c, 2u, 0u);
+    CHECK(m68040_mmu_set(c, 0x806u, ROOT(who)));
+}
+
+/* What the word at `at` leaves in d0, a MOVEQ of the user's. */
+static uint32_t runs(m68k_cpu_t *c, uint32_t at)
+{
+    m68k_set_sr(c, 0u);
+    c->r[0] = 0x55u;
+    g_same = alike(at);
+    return c->r[0];
+}
+
+static void test_two_users(void)
+{
+    m68k_cpu_t *const c = fresh(M68K_MODEL_68040);
+    uint32_t made;
+    uint64_t was;
+    uint64_t asked;
+
+    m68k_backend_jit.reset((emu_cpu_t *)(void *)c);
+    memory();
+    for (uint32_t who = 0u; who < 3u; who++) {
+        put(ROOT(who), 4u, POINTERS(who) | 0xAu);
+        put(POINTERS(who), 4u, PAGE_OF(who, 0u) | 0xAu);
+        for (uint32_t i = 0u; i < 12u; i++) {
+            put(PAGE_OF(who, i), 4u, (i << 12) | 0x19u);
+        }
+    }
+    put(PAGE_OF(ANN, 2u), 4u, 0x5019u); /* the same address, */
+    put(PAGE_OF(BOB, 2u), 4u, 0x6019u); /* two programs */
+    put(PAGE_OF(BOB, 3u), 4u, 0u);
+    put(CODE, 2u, 0x7003u); /* moveq #3,d0: the supervisor's */
+    put(0x5000u, 2u, 0x7001u);
+    put(0x6000u, 2u, 0x7002u);
+    put(0x3000u, 2u, 0x7004u);
+    put(0x9000u, 2u, 0x7009u);
+    registers(0u);
+    CHECK(m68040_mmu_set(c, 0x807u, ROOT(0u)));
+    CHECK(m68040_mmu_set(c, 0x806u, ROOT(ANN)));
+    CHECK(m68040_mmu_set(c, 3u, 0x8000u));
+
+    /* each has its own, and has it still when it is back -- the second time
+     * round: the first block in RAM has those before it made again */
+    for (uint32_t turn = 0u; turn < 2u; turn++) {
+        switch_to(c, ANN);
+        CHECK_EQ(runs(c, CODE), 1u);
+        switch_to(c, BOB);
+        CHECK_EQ(runs(c, CODE), 2u);
+        m68k_set_sr(c, 0x2000u);
+        CHECK(alike(CODE));
+        CHECK_EQ(c->r[0], 3u);
+        CHECK(alike(0x9000u)); /* a second page of the same program's */
+        CHECK_EQ(c->r[0], 9u);
+    }
+    made = translations();
+    was = moved();
+    asked = looked();
+    for (uint32_t turn = 0u; turn < 20u; turn++) {
+        switch_to(c, (turn & 1u) != 0u ? BOB : ANN);
+        CHECK_EQ(runs(c, CODE), (turn & 1u) != 0u ? 2u : 1u);
+        CHECK(g_same);
+        m68k_set_sr(c, 0x2000u);
+        CHECK(alike(CODE));
+        CHECK_EQ(c->r[0], 3u);
+        CHECK(alike(0x9000u));
+        /* one page named, whose code is where it was */
+        c->ext.dfc = 5u;
+        m68040_pflush(c, 1u, CODE);
+    }
+    CHECK_EQ(translations(), made);
+    CHECK_EQ64(moved(), was);
+    CHECK_EQ64(looked(), asked + 60u);
+
+    /* the other's changes while it is not there, and is found when it is */
+    put(PAGE_OF(ANN, 2u), 4u, 0x9019u);
+    CHECK_EQ(runs(c, CODE), 2u);
+    CHECK_EQ64(moved(), was);
+    switch_to(c, ANN);
+    CHECK_EQ64(moved(), was + 1u);
+    CHECK_EQ(runs(c, CODE), 9u);
+
+    /* one's own: when the cache of translations is told of that page, and
+     * not of another */
+    put(PAGE_OF(ANN, 2u), 4u, 0x5019u);
+    c->ext.dfc = 1u;
+    m68040_pflush(c, 0u, 0x3000u);
+    CHECK_EQ(runs(c, CODE), 9u);
+    CHECK_EQ64(moved(), was + 1u);
+    m68040_pflush(c, 0u, CODE + 0xFFEu);
+    CHECK_EQ(runs(c, CODE), 1u);
+    CHECK_EQ64(moved(), was + 2u);
+    /* PTEST loads that cache, and is as good as being told */
+    put(PAGE_OF(ANN, 2u), 4u, 0x6019u);
+    CHECK_EQ(runs(c, CODE), 1u);
+    c->ext.dfc = 2u;
+    m68040_ptest(c, CODE, false);
+    CHECK_EQ(runs(c, CODE), 2u);
+    CHECK_EQ64(moved(), was + 3u);
+
+    /* the supervisor's, whoever its user is */
+    m68k_set_sr(c, 0x2000u);
+    (void)alike(CODE);
+    put(PAGE_OF(0u, 2u), 4u, 0x9019u);
+    CHECK(alike(CODE));
+    CHECK_EQ(c->r[0], 3u);
+    m68040_pflush(c, 2u, 0u);
+    CHECK_EQ64(moved(), was + 4u);
+    (void)alike(CODE);
+    CHECK_EQ(c->r[0], 9u);
+    /* which is no reason to look when it is only the user that is another */
+    put(PAGE_OF(0u, 2u), 4u, 0x5019u);
+    CHECK(m68040_mmu_set(c, 0x806u, ROOT(BOB)));
+    CHECK_EQ64(moved(), was + 4u);
+    m68040_pflush(c, 3u, 0u);
+    CHECK_EQ64(moved(), was + 5u);
+
+    /* a page that has been used says so again if it is asked to: the search
+     * that marks it is the translation's */
+    CHECK_EQ(runs(c, CODE), 2u);
+    put(PAGE_OF(BOB, 2u), 4u, 0x6011u);
+    m68040_pflush(c, 2u, 0u);
+    CHECK_EQ64(moved(), was + 6u);
+    CHECK_EQ(runs(c, CODE), 2u);
+    CHECK_EQ(get(PAGE_OF(BOB, 2u), 4u), 0x6019u);
+
+    /* there was none, and there is one: translated, once it is */
+    for (uint32_t all = 0u; all < 2u; all++) {
+        put(PAGE_OF(BOB, 3u), 4u, 0u);
+        m68040_pflush(c, 2u, 0u);
+        for (uint32_t turn = 0u; turn < 3u; turn++) {
+            (void)runs(c, 0x3000u);
+            CHECK_EQ(c->pc, HANDLER(2u));
+        }
+        m68k_set_sr(c, 0x2000u);
+        put(PAGE_OF(BOB, 3u), 4u, 0x3019u);
+        if (all != 0u) {
+            m68040_pflush(c, 2u, 0u);
+        } else {
+            c->ext.dfc = 1u;
+            m68040_pflush(c, 1u, 0x3000u);
+        }
+        CHECK_EQ(runs(c, 0x3000u), 4u);
+        CHECK(g_same);
+    }
+
+    /* the root alone, with some of the last one's in the cache: they are what
+     * the program is, until they are not, whatever one had before */
+    put(PAGE_OF(ANN, 2u), 4u, 0x5019u);
+    switch_to(c, ANN);
+    CHECK_EQ(runs(c, CODE), 1u);
+    CHECK_EQ(runs(c, CODE), 1u);
+    switch_to(c, BOB);
+    CHECK_EQ(runs(c, CODE), 2u);
+    CHECK(m68040_mmu_set(c, 0x806u, ROOT(ANN)));
+    CHECK_EQ(runs(c, CODE), 2u);
+    m68040_pflush(c, 2u, 0u);
+    CHECK_EQ(runs(c, CODE), 1u);
+
+    /* a store finds the code of the one that is not there */
+    switch_to(c, BOB);
+    CHECK_EQ(runs(c, CODE), 2u);
+    m68k_set_sr(c, 0x2000u);
+    put(0x9100u, 2u, 0x3081u); /* move.w d1,(a0) */
+    c->r[8] = 0x5000u;
+    c->r[1] = 0x7007u;
+    (void)alike(0x9100u);
+    CHECK_EQ(get(0x5000u, 2u), 0x7007u);
+    switch_to(c, ANN);
+    CHECK_EQ(runs(c, CODE), 7u);
+    /* and data is not where the last user had it */
+    put(PAGE_OF(ANN, 7u), 4u, 0x5019u);
+    put(PAGE_OF(BOB, 7u), 4u, 0x6019u);
+    put(0x9000u, 2u, 0x3010u); /* move.w (a0),d0 */
+    put(PAGE_OF(ANN, 9u), 4u, 0x9019u);
+    put(PAGE_OF(BOB, 9u), 4u, 0x9019u);
+    m68k_code_forget(c);
+    c->r[8] = 0x7000u;
+    for (uint32_t turn = 0u; turn < 6u; turn++) {
+        switch_to(c, (turn & 1u) != 0u ? BOB : ANN);
+        c->r[8] = 0x7000u;
+        CHECK_EQ(runs(c, 0x9000u), (turn & 1u) != 0u ? 0x7002u : 0x7007u);
+        CHECK_EQ(runs(c, 0x9000u), 0x7002u + ((turn & 1u) != 0u ? 0u : 5u));
+    }
+
+    /* the cache of translations lost one, and nobody was told: the next block
+     * made of the page says where it is, and those before go */
+    switch_to(c, ANN);
+    put(0x5000u, 4u, 0x70017002u);
+    put(0x6000u, 4u, 0x70037004u);
+    m68k_code_forget(c);
+    CHECK_EQ(runs(c, CODE), 1u);
+    CHECK_EQ(runs(c, CODE), 1u);
+    put(PAGE_OF(ANN, 2u), 4u, 0x6019u);
+    m68030_mmu_flush(&c->ext.mmu);
+    c->pc = CODE + 2u;
+    (void)translated();
+    CHECK_EQ(c->r[0], 4u);
+    c->pc = CODE;
+    (void)translated();
+    CHECK_EQ(c->r[0], 3u);
+    registers(0u);
+}
+
+/* Where data is, when one page is named or all are, in pages of either size
+ * and for either mode. */
+static void test_data_moves(void)
+{
+    for (uint32_t n = 0u; n < 24u; n++) {
+        const bool super = (n & 1u) != 0u;
+        const bool large = (n & 2u) != 0u;
+        const uint32_t how = (n < 16u) ? (n >> 2) & 1u : 2u;
+        /* the page's second half, or the same place in one of 4 KB */
+        const uint32_t at =
+            0x6000u + (((n & ((n < 16u) ? 8u : 4u)) != 0u) ? 0x1000u : 0u);
+        const uint32_t leaf = 0xAC00u + 4u * (at >> (large ? 13u : 12u));
+        m68k_cpu_t *const c = fresh(M68K_MODEL_68040);
+
+        m68k_backend_jit.reset((emu_cpu_t *)(void *)c);
+        memory();
+        put(ROOT(0u), 4u, POINTERS(0u) | 0xAu);
+        put(POINTERS(0u), 4u, 0xAC00u | 0xAu);
+        for (uint32_t i = 0u; i < 12u; i++) {
+            put(0xAC00u + 4u * i, 4u, (i << (large ? 13u : 12u)) | 0x19u);
+        }
+        put(CODE, 2u, 0x3010u); /* move.w (a0),d0 */
+        put(at + 0x20u, 2u, 0x1111u);
+        put(at + 0x20u - 0x2000u, 2u, 0x2222u);
+        registers(0u);
+        CHECK(m68040_mmu_set(c, 0x807u, ROOT(0u)));
+        CHECK(m68040_mmu_set(c, 0x806u, ROOT(0u)));
+        CHECK(m68040_mmu_set(c, 3u, large ? 0xC000u : 0x8000u));
+        m68k_set_sr(c, super ? 0x2000u : 0u);
+        c->r[8] = at + 0x20u;
+        for (uint32_t turn = 0u; turn < 3u; turn++) {
+            (void)alike(CODE);
+        }
+        CHECK(alike(CODE)); /* by itself */
+        CHECK_EQ(c->r[0] & 0xFFFFu, 0x1111u);
+        put(leaf, 4u, get(leaf, 4u) - 0x2000u);
+        c->ext.dfc = super ? 5u : 1u;
+        if (how == 2u) { /* the translation turned off, and on again */
+            CHECK(m68040_mmu_set(c, 3u, 0u));
+            m68030_mmu_flush(&c->ext.mmu);
+            CHECK(m68040_mmu_set(c, 3u, large ? 0xC000u : 0x8000u));
+        } else {
+            m68040_pflush(c, (how != 0u) ? 3u : 1u, at + 0x20u);
+        }
+        (void)alike(CODE);
+        CHECK_EQ(c->r[0] & 0xFFFFu, 0x2222u);
+    }
+}
+
+/* A block is for the mode it was made in, whatever the part. */
+static void test_two_modes(void)
+{
+    m68k_cpu_t *const c = fresh(M68K_MODEL_68020);
+
+    m68k_backend_jit.reset((emu_cpu_t *)(void *)c);
+    registers(0u);
+    CHECK_EQ(m68k_code_space(c), 1u);
+    m68k_set_sr(c, 0u);
+    CHECK_EQ(m68k_code_space(c), 0u);
+}
+
+/* More pages of code than are remembered: all of it is forgotten, and none of
+ * it is wrong. */
+static void test_many_pages(void)
+{
+    m68k_cpu_t *const c = fresh(M68K_MODEL_68040);
+    uint32_t wrong = 0u;
+    uint32_t gen;
+
+    m68k_backend_jit.reset((emu_cpu_t *)(void *)c);
+    memory();
+    for (uint32_t i = 0u; i < 64u; i++) { /* the same 64 pages, 128 times over */
+        put(0xB000u + 4u * i, 4u, (((i & 1u) != 0u) ? 0x6000u : 0x5000u) | 0x19u);
+    }
+    for (uint32_t i = 0u; i < 128u; i++) {
+        put(ROOT(1u) + 4u * i, 4u, POINTERS(1u) | 0xAu);
+        put(POINTERS(1u) + 4u * i, 4u, 0xB000u | 0xAu);
+    }
+    put(0x5000u, 2u, 0x7001u);
+    put(0x6000u, 2u, 0x7002u);
+    registers(0u);
+    CHECK(m68040_mmu_set(c, 0x807u, ROOT(1u)));
+    CHECK(m68040_mmu_set(c, 0x806u, ROOT(1u)));
+    CHECK(m68040_mmu_set(c, 3u, 0x8000u));
+    c->pc = 0u;
+    (void)translated(); /* the first, which is for a new bus and new RAM */
+    gen = c->jit_gen;
+    for (uint32_t page = 0u; page < 5000u; page++) {
+        c->r[0] = 0u;
+        c->pc = page << 12;
+        (void)translated();
+        wrong += c->r[0] != 1u + (page & 1u);
+    }
+    CHECK_EQ(wrong, 0u);
+    CHECK_EQ(c->jit_gen - gen, 4999u / (M68K_DTLB ? 2048u : 64u));
+    /* the last of them and the first, once they are elsewhere */
+    put(0xB000u + 4u * (4999u & 63u), 4u, 0x5019u);
+    put(0xB000u, 4u, 0x6019u);
+    m68040_pflush(c, 2u, 0u);
+    c->pc = 4999u << 12;
+    (void)translated();
+    CHECK_EQ(c->r[0], 1u);
+    c->pc = 0u;
+    (void)translated();
+    CHECK_EQ(c->r[0], 2u);
 }
 
 /* ------------------------------------------------------------------ */
@@ -997,6 +1337,10 @@ void test_m68020_ir(void)
     test_every_word();
     test_store_ahead();
     test_mapped_fetch();
+    test_two_users();
+    test_many_pages();
+    test_data_moves();
+    test_two_modes();
     test_one_way();
     test_apart();
     test_deadlines();

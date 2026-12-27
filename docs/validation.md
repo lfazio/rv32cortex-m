@@ -208,6 +208,7 @@ Current state:
 | The vector probes' checksum made non-linear | `MIX` was rotate-and-XOR, linear over XOR: a constant error in every element of a 32-word fold cancelled when it flipped an even number of bits, in a 128-word one always -- `vec-fp2.S`'s s1 and s2 folded equal from different results. A multiply by an odd constant now; all six vector probes pass on both backends with it (2026-11-17) | host |
 | `--timer-hz` reaching the host's guest clock again (read by nothing since 4d69448) | `guest-timer-hz-wall` (CoreMark's ticks nonzero) and `guest-timer-hz-divided` (0 with the clock in seconds), the second failing with the assignment removed; `guest-coremark-v-both` at `--timer-hz 1000000`, which failed two runs of three under -j16 on the wall clock, clean three of three (2026-11-15) | host |
 | Linux 6.12 under OpenSBI, `scripts/run-linux.sh` | boots to userspace; the test init passes **17 checks** from U-mode on the extensions the device tree declares | host, x86-64 JIT |
+| Linux 6.12 on an Amiga 4000/040, `scripts/run-linux-m68k.sh` | boots to a first process of ours, **73 checks**: FPU, copy on write, refused accesses made after all, Motorola's package, disk, display, keyboard. Interpreted and translated alike to the instruction | host, both backends |
 | CoreMark, 120 iterations | `crcfinal 0xd340` on the interpreter and on the JIT at four cache sizes | Nucleo-F746ZG |
 
 `run-arch-test.sh` **builds its own runner**, with `-DRV32_MISALIGNED=OFF`,

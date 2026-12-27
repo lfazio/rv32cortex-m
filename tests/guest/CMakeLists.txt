@@ -110,6 +110,40 @@ if(EMU_GUEST_ARCH_M68K)
                 VERBATIM)
             add_custom_target(guest-amiga-romtest ALL DEPENDS "${_am_out}.rom")
         endif()
+        # And the ROM that starts a Linux on the 4000 with a 68040, with a
+        # program in a Linux's place that says what it was told.
+        if(M68K_AMIGA AND M68K_020)
+            set(_boot "${CMAKE_SOURCE_DIR}/boot/amiga")
+            set(_am_flags -m68040 -msoft-float -O2 -g -ffreestanding -fno-pie
+                -no-pie -nostdlib -fno-builtin -fno-common
+                -fno-stack-protector -fno-strict-aliasing
+                -fno-tree-loop-distribute-patterns --param=min-pagesize=0
+                -Wall -Wextra -Wa,--register-prefix-optional
+                -Wl,--build-id=none -Wl,--no-warn-rwx-segments)
+            add_custom_command(
+                OUTPUT "${_m68k_dir}/amiga-linux.rom"
+                COMMAND ${M68K_GCC} ${_am_flags} -T "${_boot}/rom.ld"
+                        "${_boot}/rom.S" "${_boot}/loadlinux.c"
+                        -o "${_m68k_dir}/amiga-linux.elf"
+                COMMAND ${M68K_OBJCOPY} -O binary --gap-fill 0xff
+                        --pad-to 0x1000000 "${_m68k_dir}/amiga-linux.elf"
+                        "${_m68k_dir}/amiga-linux.rom"
+                DEPENDS "${_boot}/rom.S" "${_boot}/loadlinux.c" "${_boot}/rom.ld"
+                COMMENT "Building the Amiga ROM amiga-linux.rom"
+                VERBATIM)
+            add_custom_command(
+                OUTPUT "${_m68k_dir}/amiga-bootinfo.elf"
+                COMMAND ${M68K_GCC} ${_am_flags} -T "${_am_src}/bootinfo.ld"
+                        "${_am_src}/bootinfo_start.S" "${_am_src}/bootinfo.c"
+                        -o "${_m68k_dir}/amiga-bootinfo.elf"
+                DEPENDS "${_am_src}/bootinfo_start.S" "${_am_src}/bootinfo.c"
+                        "${_am_src}/bootinfo.ld"
+                COMMENT "Building the Amiga guest amiga-bootinfo.elf"
+                VERBATIM)
+            add_custom_target(guest-amiga-linux ALL
+                DEPENDS "${_m68k_dir}/amiga-linux.rom"
+                        "${_m68k_dir}/amiga-bootinfo.elf")
+        endif()
 
         find_package(Python3 COMPONENTS Interpreter QUIET)
         if(M68K_ATARI_ST AND Python3_FOUND)

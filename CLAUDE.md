@@ -100,6 +100,8 @@ What belongs here is only what the recipes do not say:
                                 # suite covers; scripts/fetch-spike.sh first
 tests/guest/same-as-spike.py EMU BIN ELF END ISA  # a guest's printed
                                 # lines, both backends against Spike's
+./scripts/run-linux-m68k.sh EMU  # Linux on an Amiga 4000/040, to 73 checks of
+                                # a first process of ours (docs/linux.md)
 ./scripts/gdb-check.sh BUILD    # a real gdb against each frontend's stub
 ./scripts/callgrind-ab.sh OLD NEW [ROW...]  # host instructions, two runners;
                                 # exact, so one run a side; both built
@@ -817,6 +819,11 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   privilege alone, and SVCall's handler ran what a HardFault's had been let
   fetch (`ARMV7M_CTX_NOMPU`, `execprio.c`). Test it with the allowed caller
   first: a refused pc is remembered, and then interpreted.
+- **What says that memory may have moved does not say that code has**: a 68040's
+  PFLUSH discarded every block, right in 640,000 cases, and Linux was 2.3x
+  slower translated than interpreted. A block is for its root, and the pages
+  blocks came from are asked: 9 of 5,993 times one had moved
+  (`m68k_code_tables`, `test_two_users`).
 - **Re-derive on the interpreter fallback, never per dispatch**, and
   remember a trap is not always an instruction the interpreter ran:
   `rv_hart_trap` refreshes the context.
@@ -1191,6 +1198,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   a writeback through sp -- and only MSR's path masked them
   (`sp_write`, `wreg`; `spwrite.S`). Grep for every writer before
   modelling a register's rule at one.
+- **A word fetched before the map changed is run as it was**: RESET puts an
+  Amiga's ROM at 0 under the jump behind it, which is how each is started again
+  (`m68k_keep_next`; Linux's loader found it, the Kickstarts reset from ROM).
 - **What is pushed is popped with the same table**: a 68020's format 9 frame
   was pushed as 8 bytes and RTE took 20, and no test ended one with the other.
 - **What an instruction had already done is in the frame, or is done twice**:

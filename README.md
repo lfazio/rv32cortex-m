@@ -447,7 +447,15 @@ mouse, and the kernel's console is in a window as well as in the terminal
 ([docs/linux.md](docs/linux.md#the-display)). `LINUX_DISPLAY=1` or `0`
 says so to the script by hand.
 
-Expect under a minute: **44 s to the login prompt**, translated, on
+**On an Amiga 4000**, too, with a 68040 and no Kickstart
+([docs/linux.md](docs/linux.md#linux-on-the-m68k)); it wants
+`gcc-m68k-linux-gnu`, or `scripts/fetch-m68k-tools.sh`:
+
+```sh
+cmake --build build/host --target linux-m68k
+```
+
+On RV32, expect under a minute: **44 s to the login prompt**, translated, on
 an x86-64 host. It was 109 s, then 64 as other work landed; the data
 and fetch tables below M-mode and a 64 MB code buffer took it here
 ([docs/linux.md](docs/linux.md#benchmarks)).
@@ -796,7 +804,7 @@ VLE or Book E:
 | [docs/os.md](docs/os.md) | FreeRTOS on every platform: a task per emulated core, synchronised every quantum -- in parallel on a multicore host |
 | [docs/gdb.md](docs/gdb.md) | the guest stub and the emulator stub -- two connections, different programs |
 | [docs/network.md](docs/network.md) | the board over IP: telnet, gdb and TFTP, and what the handover costs |
-| [docs/linux.md](docs/linux.md) | RV32 Linux: OpenSBI, the kernel, a distribution to a login prompt, and what the JIT had to learn for it |
+| [docs/linux.md](docs/linux.md) | Linux: on RV32, OpenSBI, the kernel, a distribution to a login prompt, and what the JIT had to learn for it; and on an Amiga 4000 |
 | [docs/games.md](docs/games.md) | DOOM and Quake as guests: the framebuffer and input, and which frontends run them |
 | [docs/porting.md](docs/porting.md) | porting to another target |
 | [docs/TODO.md](docs/TODO.md) | open work |

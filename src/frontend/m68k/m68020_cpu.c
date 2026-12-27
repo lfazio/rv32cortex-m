@@ -253,6 +253,17 @@ void m68020_remapped(m68k_cpu_t *c)
 #endif
 }
 
+void m68020_tables(m68k_cpu_t *c, uint32_t what, uint32_t page)
+{
+    m68020_code_moved(&c->ext);
+#if EMU_HAVE_JIT
+    m68k_code_tables(c, (m68k_tables_t)what, page);
+#else
+    (void)what;
+    (void)page;
+#endif
+}
+
 static bool refused(m68k_cpu_t *c, uint32_t kind, uint32_t addr, uint32_t size, uint32_t fc,
                     bool write, bool locked, uint32_t part, uint32_t value)
 {

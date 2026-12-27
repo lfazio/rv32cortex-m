@@ -1224,6 +1224,16 @@ if(EMU_GUEST_ARCH_M68K AND EMU_PLATFORM STREQUAL "host")
             set_tests_properties(amiga-rom-${_n} PROPERTIES LABELS fast)
         endforeach()
     endif()
+    # The ROM of ours that starts a Linux (docs/linux.md).
+    if(TARGET guest-amiga-linux AND TARGET emu-host AND Python3_FOUND)
+        add_test(NAME amiga-linux-rom
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/guest/amiga/linux-rom.py"
+                         $<TARGET_FILE:emu-host>
+                         "${CMAKE_BINARY_DIR}/guest/amiga-linux.rom"
+                         "${CMAKE_BINARY_DIR}/guest/amiga-bootinfo.elf" ${_no_jit})
+        set_tests_properties(amiga-linux-rom PROPERTIES LABELS fast)
+    endif()
     if(M68K_AMIGA AND TARGET emu-host AND Python3_FOUND)
         set(_em_models 500 600)
         if(M68K_020)

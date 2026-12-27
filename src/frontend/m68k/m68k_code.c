@@ -6,6 +6,7 @@
 
 #include "m68k/m68k_code.h"
 
+#include "emu/emu_jit.h"
 #include "m68k/m68k_cpu.h"
 #include "m68k/m68k_ir.h"
 
@@ -108,6 +109,23 @@ static void clear_page(uint32_t slot)
     }
 }
 
+#if M68K_020
+/*
+ * The pages that blocks were made of, and where they were: a 68040's, whose
+ * tables say so and may say otherwise after the next PFLUSH. As a rule they do
+ * not: of 5,993 times that a Linux says so, from its start to the end of a few
+ * programs, 9 had moved any.
+ */
+#define FROM_MOST (M68K_DTLB ? 2048u : 64u)
+static struct {
+    uint32_t page;
+    uint32_t space; /* m68k_code_space's */
+    uint32_t phys;
+} g_code[FROM_MOST];
+static uint32_t g_codes;
+static bool g_none; /* one was asked for where there was no page */
+#endif
+
 /* Every block, and the marks that were for them. */
 static void discard(m68k_cpu_t *c)
 {
@@ -117,21 +135,31 @@ static void discard(m68k_cpu_t *c)
         }
         c->code.on = false;
     }
+#if M68K_020
+    g_codes = 0u;
+    g_none = false;
+#endif
     c->jit_gen++;
+}
+
+static void reach_none_of(m68k_cpu_t *c, uint32_t table)
+{
+#if M68K_DTLB
+    for (uint32_t i = 0u; i < M68K_DTLB_ENTRIES; i++) {
+        c->code.dtlb[table][i].read = EMU_DTLB_NONE;
+        c->code.dtlb[table][i].write = EMU_DTLB_NONE;
+    }
+#else
+    (void)c;
+    (void)table;
+#endif
 }
 
 static void reach_nothing(m68k_cpu_t *c)
 {
-#if M68K_DTLB
     for (uint32_t t = 0u; t < M68K_DTLB_TABLES; t++) {
-        for (uint32_t i = 0u; i < M68K_DTLB_ENTRIES; i++) {
-            c->code.dtlb[t][i].read = EMU_DTLB_NONE;
-            c->code.dtlb[t][i].write = EMU_DTLB_NONE;
-        }
+        reach_none_of(c, t);
     }
-#else
-    (void)c;
-#endif
 }
 
 #if M68K_020
@@ -139,6 +167,111 @@ void m68k_code_remapped(m68k_cpu_t *c)
 {
     reach_nothing(c);
     discard(c);
+}
+
+uint32_t m68k_code_space(const m68k_cpu_t *c)
+{
+    if (!m68k_is_later(c)) {
+        return 0u;
+    }
+    if ((c->sr_sys & M68K_SR_S) != 0u) {
+        return 1u;
+    }
+    return (c->ext.model == (uint8_t)M68K_MODEL_68040) ? c->ext.mmu40.urp : 0u;
+}
+
+void m68k_code_from(m68k_cpu_t *c, uint32_t pc, uint32_t phys)
+{
+    const uint32_t offset = c->ext.mmu.offset;
+    const uint32_t space = m68k_code_space(c);
+    const uint32_t page = pc & ~offset;
+
+    if (!c->ext.mapped || c->ext.model != (uint8_t)M68K_MODEL_68040) {
+        return; /* what is said of it is said of all: m68k_code_remapped */
+    }
+    phys &= ~offset;
+    for (uint32_t i = g_codes; i-- != 0u;) {
+        if (g_code[i].page == page && g_code[i].space == space) {
+            if (g_code[i].phys == phys) {
+                return;
+            }
+            discard(c); /* moved, and nothing said */
+            break;
+        }
+    }
+    if (g_codes == FROM_MOST) {
+        discard(c);
+    }
+    g_code[g_codes].page = page;
+    g_code[g_codes].space = space;
+    g_code[g_codes].phys = phys;
+    g_codes++;
+}
+
+void m68k_code_none(void)
+{
+    g_none = true;
+}
+
+/* An entry is what a page's address was found to be. */
+static void reach_not(m68k_cpu_t *c, uint32_t page, uint32_t bytes)
+{
+#if M68K_DTLB
+    for (uint32_t vpn = page >> PAGE_SHIFT; vpn <= (page + bytes - 1u) >> PAGE_SHIFT; vpn++) {
+        for (uint32_t t = 0u; t < M68K_DTLB_TABLES; t++) {
+            emu_dtlb_entry_t *const e = &c->code.dtlb[t][vpn & (M68K_DTLB_ENTRIES - 1u)];
+
+            e->read = EMU_DTLB_NONE;
+            e->write = EMU_DTLB_NONE;
+        }
+    }
+#else
+    (void)c;
+    (void)page;
+    (void)bytes;
+#endif
+}
+
+void m68k_code_tables(m68k_cpu_t *c, m68k_tables_t what, uint32_t page)
+{
+    const uint32_t offset = c->ext.mmu.offset;
+    const uint32_t user = c->ext.mmu40.urp;
+    bool there = false;
+
+    page &= ~offset;
+    if (what == M68K_TABLES_PAGE) {
+        reach_not(c, page, offset + 1u);
+    } else {
+        reach_none_of(c, 0u);
+        if (what == M68K_TABLES_ANY && M68K_DTLB_TABLES > 1u) {
+            reach_none_of(c, 1u);
+        }
+    }
+    m68k_ir_count_tables(false);
+    /* those of a root that is not the user's now are looked at when it is */
+    for (uint32_t i = 0u; i < g_codes; i++) {
+        const uint32_t space = g_code[i].space;
+
+        if ((space != user && (space != 1u || what == M68K_TABLES_USER)) ||
+            (what == M68K_TABLES_PAGE && g_code[i].page != page)) {
+            continue;
+        }
+        there = true;
+        if (!m68040_still(c, g_code[i].page, space == 1u, g_code[i].phys)) {
+            m68k_ir_count_tables(true);
+            discard(c);
+            return;
+        }
+    }
+    /* there may be a page now where there was none */
+    if (what != M68K_TABLES_PAGE) {
+        if (g_none) {
+            g_none = false;
+            emu_jit_retry_refused();
+        }
+    } else if (!there) {
+        m68k_jit_invalidate_range(page, page | offset);
+    }
 }
 #endif
 

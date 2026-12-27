@@ -279,6 +279,9 @@ static inline void m68020_code_moved(m68020_t *e)
 }
 
 void m68020_remapped(struct m68k_cpu *c);
+/* A 68040's tables may say something else of any page, of one, or are another
+ * user's: `what` is an m68k_tables_t. */
+void m68020_tables(struct m68k_cpu *c, uint32_t what, uint32_t page);
 
 static inline void m68020_directly(m68020_t *e)
 {
@@ -369,6 +372,10 @@ void m68040_mmu_start(struct m68k_cpu *c);
 /* As m68030_translate, for a write or not: a read-modify-write is one. */
 bool m68040_translate(struct m68k_cpu *c, uint32_t addr, uint32_t fc, bool write,
                       uint32_t *phys);
+/* Whether a page of the program's, the supervisor's or the user's, is still at
+ * `phys`, by the tables as they are: a search that writes nothing, and is false
+ * where a real one would have something to write. */
+bool m68040_still(struct m68k_cpu *c, uint32_t page, bool super, uint32_t phys);
 /* m68020_read, m68020_write and m68020_fetch for this model. */
 bool m68040_read(struct m68k_cpu *c, uint32_t addr, uint32_t size, uint32_t fc,
                  bool locked, uint32_t *out);

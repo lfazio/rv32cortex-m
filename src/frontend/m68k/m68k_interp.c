@@ -853,7 +853,17 @@ static EMU_NOINLINE bool system_op(ex_t *x)
         break;
     case M68K_OP_RESET:
         if (c->reset_out != NULL) {
+            const uint32_t next = next_pc(x) & M68K_ADDR_MASK;
+            const bool held = c->attn.why.held != 0u; /* by a store before it */
+            uint16_t w;
+            const bool ok = emu_bus_fetch16_be(c->bus, next, &w) == EMU_FAULT_NONE;
+
             c->reset_out(c->reset_ctx);
+            /* the word after it has been fetched, and is all of a jump out of
+             * memory that a ROM takes the place of */
+            if (ok && !held) {
+                m68k_keep_next(c, next, w);
+            }
         }
         break;
     default: { /* RTE */

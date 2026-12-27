@@ -78,6 +78,17 @@ const m68k_ir_stats_t *m68k_ir_get_stats(void)
     return &g_stats;
 }
 
+#if M68K_020
+void m68k_ir_count_tables(bool moved)
+{
+    if (moved) {
+        g_stats.tables_moved++;
+    } else {
+        g_stats.tables++;
+    }
+}
+#endif
+
 static uint32_t g_block_most = MAX_BLOCK_INSNS;
 
 void m68k_ir_set_block_most(uint32_t insns)
@@ -115,7 +126,7 @@ static EMU_ALWAYS_INLINE void clock_in(m68k_cpu_t *c)
  * memory may depend on. */
 static uint64_t context_of(const m68k_cpu_t *c)
 {
-    return (m68k_is_later(c) && (c->sr_sys & M68K_SR_S) != 0u) ? 1u : 0u;
+    return m68k_code_space(c);
 }
 #endif
 
@@ -1806,8 +1817,14 @@ uint32_t m68k_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
     emu_ir_reset(b);
     b->start_pc = pc;
     if ((pc & 1u) != 0u || !fetch(c, pc, w, &d, &words, &phys, &in_ram)) {
+#if M68K_020
+        m68k_code_none();
+#endif
         return 0u;
     }
+#if M68K_020
+    m68k_code_from(c, pc, phys);
+#endif
     if (in_ram) {
         m68k_code_in_ram(c); /* which this block's window has to know */
     }

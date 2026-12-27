@@ -82,6 +82,21 @@ void m68k_code_forget(struct m68k_cpu *c);
 /* Every block and every page, but not which words are written over all the
  * time: what an address stands for has changed. */
 void m68k_code_remapped(struct m68k_cpu *c);
+/*
+ * The same said of a 68040's tables, whose every change is followed by one of
+ * these, two at each switch from one process to another: any page's entry, one
+ * page's, or the user's root. The blocks stay unless a page that some were made
+ * of is not where it was.
+ */
+typedef enum { M68K_TABLES_ANY, M68K_TABLES_PAGE, M68K_TABLES_USER } m68k_tables_t;
+void m68k_code_tables(struct m68k_cpu *c, m68k_tables_t what, uint32_t page);
+/* Whose addresses the program's are: a block is for one of them. The
+ * supervisor's are 1, and a 68040's user's the root of their tables. */
+uint32_t m68k_code_space(const struct m68k_cpu *c);
+/* A block is being made of the page `pc` is in, which is there on the bus. */
+void m68k_code_from(struct m68k_cpu *c, uint32_t pc, uint32_t phys);
+/* There was nothing at an address to make one of. */
+void m68k_code_none(void);
 #endif
 
 /* Plain memory at `a` on the bus -- and all `size` bytes of it -- or NULL.

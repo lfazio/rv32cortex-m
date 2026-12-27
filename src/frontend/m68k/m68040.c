@@ -114,6 +114,19 @@ bool m68040_mmu_get(const m68k_cpu_t *c, uint32_t n, uint32_t *v)
     return true;
 }
 
+/* Whether the cache of translations has any of the user's. */
+static bool user_cached(const m68k_cpu_t *c)
+{
+    for (uint32_t i = 0u; i < M68030_ATC_SIZE; i++) {
+        const m68030_atc_t *const t = &c->ext.mmu.atc[i];
+
+        if (t->page != M68030_ATC_NONE && (t->fc & 4u) == 0u) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* None of them empties the cache of translations (3.7.4). */
 bool m68040_mmu_set(m68k_cpu_t *c, uint32_t n, uint32_t v)
 {
@@ -127,6 +140,15 @@ bool m68040_mmu_set(m68k_cpu_t *c, uint32_t n, uint32_t v)
         *through(m, n) = v & TT_IMPL;
     } else if (r != NULL) {
         *r = v & ((n == 0x805u) ? MMUSR_IMPL : ROOT_IMPL);
+        if (n == 0x805u) {
+            return true;
+        }
+        /* The user's code is what the new root says, but for the pages that
+         * are cached still: with none, this is all there is to a switch. */
+        if (n == 0x806u && !user_cached(c)) {
+            m68020_tables(c, M68K_TABLES_USER, 0u);
+            return true;
+        }
     } else {
         return false;
     }
@@ -222,6 +244,43 @@ static uint32_t search(m68k_cpu_t *c, uint32_t addr, uint32_t fc, bool write)
     return (now & (~offset | PAGE_SHOWN)) | guarded | M68040_MMUSR_R;
 }
 
+/* A descriptor as it is in memory, where it is only memory. */
+static bool peek(const m68k_cpu_t *c, uint32_t at, uint32_t *d)
+{
+    const emu_region_t *const r = emu_bus_find(c->bus, at);
+
+    if (r == NULL || r->host == NULL || r->size < 4u || at - r->base > r->size - 4u) {
+        return false;
+    }
+    *d = emu_bswap(emu_host_ld32((const uint8_t *)r->host + (at - r->base)), 4u);
+    return true;
+}
+
+bool m68040_still(m68k_cpu_t *c, uint32_t page, bool super, uint32_t phys)
+{
+    const m68040_mmu_t *const m = &c->ext.mmu40;
+    const uint32_t offset = c->ext.mmu.offset;
+    const uint32_t entries = (offset == 0x1FFFu) ? 32u : 64u;
+    const uint32_t tt =
+        lets_through(m, page, super ? M68K_FC_SUPER | M68K_FC_PROGRAM : M68K_FC_PROGRAM);
+    const uint32_t root = super ? m->srp : m->urp;
+    uint32_t d;
+
+    if (tt != 0u || (m->tc & M68040_TC_E) == 0u) {
+        return page == phys;
+    }
+    if (!peek(c, root + 4u * (page >> 25), &d) || (d & RESIDENT) == 0u ||
+        (d & M68040_PAGE_U) == 0u ||
+        !peek(c, (d & ROOT_IMPL) + 4u * ((page >> 18) & 0x7Fu), &d) ||
+        (d & RESIDENT) == 0u || (d & M68040_PAGE_U) == 0u ||
+        !peek(c, (d & ~(4u * entries - 1u)) + 4u * ((page & 0x3FFFFu) / (offset + 1u)), &d) ||
+        ((d & PDT) == PDT_INDIRECT && !peek(c, d & ~3u, &d))) {
+        return false;
+    }
+    return (d & 1u) != 0u && (d & M68040_PAGE_U) != 0u &&
+           (super || (d & M68040_PAGE_S) == 0u) && (d & ~offset) == phys;
+}
+
 static const m68030_atc_t *load(m68k_cpu_t *c, uint32_t addr, uint32_t fc, bool write,
                                 uint32_t *status)
 {
@@ -295,7 +354,7 @@ void m68040_pflush(m68k_cpu_t *c, uint32_t how, uint32_t addr)
             t->page = M68030_ATC_NONE;
         }
     }
-    m68020_remapped(c);
+    m68020_tables(c, all ? M68K_TABLES_ANY : M68K_TABLES_PAGE, addr);
 }
 
 /* With the unit off, and for a space that is neither data's nor a
@@ -313,7 +372,7 @@ void m68040_ptest(m68k_cpu_t *c, uint32_t addr, bool write)
         m->mmusr = M68040_MMUSR_T | M68040_MMUSR_R;
     } else if ((m->tc & M68040_TC_E) != 0u) {
         (void)load(c, addr, fc, write, &m->mmusr);
-        m68020_remapped(c);
+        m68020_tables(c, M68K_TABLES_PAGE, addr);
     }
 }
 

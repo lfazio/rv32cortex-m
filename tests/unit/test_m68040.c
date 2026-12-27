@@ -269,6 +269,7 @@ static void test_searches(void)
     uint32_t good = 0u;
     uint32_t seen = 0u;
     uint32_t none = 0u;
+    uint32_t still = 0u;
     m68k_cpu_t *c = NULL;
 
     for (uint32_t n = 0u; n < 60000u; n++) {
@@ -301,6 +302,17 @@ static void test_searches(void)
         memcpy(after, &g_ram[TREE], sizeof(after));
         memcpy(&g_ram[TREE], was, sizeof(was));
         m68030_mmu_flush(&c->ext.mmu);
+        if (!write) {
+            /* asked without one, it is where a search would find it that has
+             * nothing to write, and nowhere else */
+            const bool same = memcmp(was, after, sizeof(was)) == 0;
+            const uint32_t at = want.phys & ~(page - 1u);
+
+            CHECK_EQ(m68040_still(c, addr & ~(page - 1u), super, at), want.ok && same);
+            CHECK(memcmp(was, &g_ram[TREE], sizeof(was)) == 0);
+            CHECK(!m68040_still(c, addr & ~(page - 1u), super, at ^ page));
+            still += (want.ok && same) ? 1u : 0u;
+        }
         c->ext.dfc = (uint8_t)fc;
         c->ext.mapped = false;
         m68020_directly(&c->ext);
@@ -353,6 +365,84 @@ static void test_searches(void)
     CHECK_EQ(seen & 0xFF5u, 0xFF5u);
     CHECK(good > 6000u);
     CHECK(none > 600u);
+    CHECK(still > 300u);
+}
+
+/*
+ * Whether a page is where it was, asked of the tables and nothing else: one
+ * chain that is right, and each of its descriptors wrong in turn, for a reader
+ * that would go on from there to the same page.
+ */
+static void test_still(void)
+{
+    static uint8_t high[0x100u]; /* the pages', at the very end of a memory */
+    const uint32_t base = 0x80000u;
+    const uint32_t page = 0x12340000u | 0x3F000u;
+    const uint32_t at[4] = {TREE + 4u * (page >> 25), TREE + 0x200u + 4u * ((page >> 18) & 0x7Fu),
+                            base + 0xFCu, TREE + 0x400u};
+    const uint32_t good[4] = {(TREE + 0x200u) | 0xAu, base | 0xAu, (TREE + 0x400u) | 2u,
+                              0x5009u};
+    m68k_cpu_t *const c = fresh(M68K_MODEL_68040);
+    uint32_t left = 0u;
+
+    CHECK(emu_bus_add_ram(&g_bus, "high", base, high, sizeof(high)));
+    CHECK(m68040_mmu_set(c, 0x806u, TREE));
+    CHECK(m68040_mmu_set(c, 0x807u, TREE + 0x1000u));
+    CHECK(m68040_mmu_set(c, 3u, 0x8000u));
+    for (uint32_t bad = 0u; bad < 4u; bad++) {
+        const uint32_t bits[3] = {good[bad] & ~3u,                       /* no table */
+                                  (good[bad] & ~3u) | (bad < 2u ? 1u : 2u), /* nor is this */
+                                  good[bad] & ~8u};                      /* not used yet */
+
+        for (uint32_t how = 0u; how < 4u; how++) {
+            for (uint32_t i = 0u; i < 4u; i++) {
+                const uint32_t d = (i == bad && how != 0u) ? bits[how - 1u] : good[i];
+
+                if (at[i] >= base) {
+                    for (uint32_t b = 0u; b < 4u; b++) {
+                        high[at[i] - base + b] = (uint8_t)(d >> (24u - 8u * b));
+                    }
+                } else {
+                    put(at[i], 4u, d);
+                }
+            }
+            /* one that sends on has no such bit, and is right without */
+            CHECK_EQ(m68040_still(c, page, false, 0x5000u),
+                     how == 0u || (bad == 2u && how >= 2u));
+            CHECK(!m68040_still(c, page, true, 0x5000u));
+            left++;
+        }
+    }
+    CHECK_EQ(left, 16u);
+    CHECK(m68040_still(c, page, false, 0x5000u) == false); /* the last of them */
+    put(at[3], 4u, good[3]);
+    CHECK(m68040_still(c, page, false, 0x5000u));
+    put(at[3], 4u, good[3] | 0x80u); /* the supervisor's alone */
+    CHECK(!m68040_still(c, page, false, 0x5000u));
+    CHECK(m68040_mmu_set(c, 0x807u, TREE));
+    CHECK(m68040_still(c, page, true, 0x5000u));
+    put(at[0], 4u, HOLE | 0xAu); /* tables where nothing is */
+    CHECK(!m68040_still(c, page, true, 0x5000u));
+    put(at[0], 4u, DEV | 0xAu); /* and where a device would be asked */
+    g_reads = 0u;
+    CHECK(!m68040_still(c, 0x12000000u, true, 0x5000u));
+    CHECK_EQ(g_reads, 0u);
+
+    /* where an address is let through it is its own, for whom it is */
+    CHECK(m68040_mmu_set(c, 4u, 0x1200A000u)); /* ITT0: the supervisor's */
+    CHECK(m68040_still(c, page, true, page));
+    CHECK(!m68040_still(c, page, true, 0x5000u));
+    CHECK(!m68040_still(c, page, false, page));
+    CHECK(m68040_mmu_set(c, 4u, 0x12008000u)); /* the user's */
+    CHECK(m68040_still(c, page, false, page));
+    CHECK(!m68040_still(c, page, true, page));
+    CHECK(m68040_mmu_set(c, 4u, 0u));
+    CHECK(m68040_mmu_set(c, 6u, 0x1200C000u)); /* DTT0, for data */
+    CHECK(!m68040_still(c, page, true, page));
+    CHECK(m68040_mmu_set(c, 6u, 0u));
+    CHECK(m68040_mmu_set(c, 3u, 0u)); /* and with no translation at all */
+    CHECK(m68040_still(c, page, false, page));
+    CHECK(!m68040_still(c, page, false, 0x5000u));
 }
 
 /* A descriptor that the bus will not have marked is a search that failed. */
@@ -1940,6 +2030,7 @@ static void every_test(void)
     test_registers();
     test_reset();
     test_searches();
+    test_still();
     test_search_in_rom();
     test_transparent();
     test_flushes();

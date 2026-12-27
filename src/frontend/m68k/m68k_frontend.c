@@ -375,6 +375,12 @@ static void report_translator(emu_print_fn out, void *ctx)
     m68k_out_dec(out, ctx, s->short_blocks);
     out(ctx, "\n  waited out ");
     m68k_out_dec(out, ctx, s->waited);
+    if (s->tables != 0u) {
+        out(ctx, "  tables looked at again ");
+        m68k_out_dec(out, ctx, s->tables);
+        out(ctx, ", code moved ");
+        m68k_out_dec(out, ctx, s->tables_moved);
+    }
     out(ctx, "\n");
 }
 #endif

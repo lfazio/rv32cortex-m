@@ -28,13 +28,6 @@ that was neither.
       backends share is seen (set aside until late in the project,
       2026-10-26).
 
-## Linux
-
-- [ ] **Linux on the m68k** (asked for 2026-12-27, "a dts for the m68k").
-      The kernel's m68k has no device tree: it is told its machine by a list
-      of records after it in memory, `bootinfo`. So a loader that makes that
-      list, on the Amiga 4000 with a 68040.
-
 ## Platforms
 
 - [ ] **A tinyusb network device over USB**

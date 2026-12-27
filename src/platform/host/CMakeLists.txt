@@ -168,6 +168,9 @@ set_target_properties(emu-host PROPERTIES
 set(EMU_LINUX_ROOTFS "" CACHE PATH
     "Root filesystem image for the linux-shell target (ext4)")
 
+#   linux-m68k    another machine: an Amiga 4000 with a 68040, and an init
+#                 of its own (docs/linux.md, "Linux on the m68k").
+#
 # A runner with a window gets a machine with a screen
 # (boot/rv32-emu-display.dtsi).
 add_custom_target(linux
@@ -190,3 +193,12 @@ add_custom_target(linux-shell
     DEPENDS emu-host
     USES_TERMINAL
     COMMENT "Booting a root filesystem to a login prompt")
+
+if(EMU_GUEST_ARCH_M68K AND M68K_AMIGA AND M68K_020)
+    add_custom_target(linux-m68k
+        COMMAND "${CMAKE_SOURCE_DIR}/scripts/run-linux-m68k.sh"
+                $<TARGET_FILE:emu-host>
+        DEPENDS emu-host
+        USES_TERMINAL
+        COMMENT "Booting Linux on an Amiga 4000")
+endif()

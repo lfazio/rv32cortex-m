@@ -7496,3 +7496,29 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   instructions had been run against each deadline, and in no one of them did it
   matter. Every instruction that the sweep makes is held to its estimate now
   (`in_its_time`), and none was over it. What is left makes it longer.
+- **A program for the part that no one here wrote finds what a whole suite was
+  written round.** Linux on an Amiga 4000 was three things in a day. A RESET
+  that puts the ROM back at address 0 leaves the word behind it in the
+  processor, and every way to start an Amiga again is that instruction and a
+  jump; from the chip memory all four processors ran the ROM's bytes for the
+  jump. The Kickstarts do it from the ROM, where it cannot be seen. It was the
+  kernel's stand-in, written to ask the loader, that looped (`m68k_keep_next`,
+  `test_reset_from_chip`).
+- **A flush at every change of the tables is a translator slower than the
+  interpreter.** Each PFLUSH of a 68040 discarded every block, which was right
+  and passed everything: 640,000 cases with every page coming and going, the
+  fuzzer, and a Kickstart that sets its tables once. Linux makes 5,993 of them on
+  its way to the end of a few programs, and took 19.7 seconds translated against
+  8.6 interpreted, 628,412 blocks made for 58,508. A block is for the root it was
+  made under now, and a change has the pages that blocks came from looked at: 9
+  of the 5,993 had moved one. 6.6 seconds. What says that memory may be elsewhere
+  is not what says that code is, and the difference can be asked
+  (`m68k_code_tables`, `m68040_still`, `test_two_users`).
+- **A test of a stale thing needs the thing to be right first.** The case for a
+  root written with the last user's pages still in the cache passed with the
+  check for it taken out: the block it would have run had been made for a page
+  that had moved since, so it was discarded for another reason. It runs each
+  user's program again, and only then changes the root.
+- **A count expected from the code alone is one short.** Three discards were
+  due and four came: the first block after a reset is made for a new bus as well
+  as for new RAM. The counter was right; it is read from the second block on.
