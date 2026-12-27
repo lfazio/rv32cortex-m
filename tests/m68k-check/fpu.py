@@ -874,6 +874,14 @@ def functions(r, name):
     if r.randrange(8) == 0:  # an integer, which some functions are exact at
         src = to_x(num(r.getrandbits(1) if name[0] != "l" else 0,
                        r.randrange(1, 70), 0))
+    elif r.randrange(8) == 0:
+        # few bits, and small: the next term of the series is then right behind
+        # the last bit there is, or has gone against another
+        src = to_x(num(r.getrandbits(1), (1 << 24) + r.randrange(1 << r.randrange(1, 24)),
+                       -24 - r.randrange(20, 62)))
+    elif name == "twotox" and r.randrange(8) == 0:
+        # past an exponent of 15 bits, and not of 17
+        src = to_x(num(r.getrandbits(1), r.randrange(30000 << 16, 42000 << 16), -16))
     if name in ("log2", "log10") and r.randrange(6) == 0:
         n = r.randrange(27)
         src = to_x(num(0, 10 ** n if name == "log10" else 1, 0 if name == "log10" else n - 13))

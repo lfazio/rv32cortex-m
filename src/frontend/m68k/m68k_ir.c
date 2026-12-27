@@ -211,6 +211,13 @@ static EMU_NOINLINE uint32_t whole(m68k_cpu_t *c, uint32_t n)
     return 1u;
 }
 
+#if M68K_020
+uint32_t m68k_ir_whole(m68k_cpu_t *c)
+{
+    return whole(c, 1u);
+}
+#endif
+
 /*
  * What is not memory, from a block: a device's register, or nothing at
  * all. The block goes on if it was the first and that changed nothing it
@@ -472,8 +479,14 @@ static uint32_t m68k_ir_step(emu_cpu_t *cpu, uint32_t next, uint32_t unused,
     return 1u;
 }
 
-static const void *const k_helpers[] = {(const void *)m68k_ir_step};
-#define HELPER_STEP 0u
+static const void *const k_helpers[] = {
+    [HELPER_STEP] = (const void *)m68k_ir_step,
+#if M68K_020
+    [HELPER_FP_OPERATE] = (const void *)m68020_ir_fp_operate,
+    [HELPER_FP_STORE] = (const void *)m68020_ir_fp_store,
+    [HELPER_FP_MOVEM] = (const void *)m68020_ir_fp_movem,
+#endif
+};
 
 static uint32_t reg_offset(uint32_t n)
 {
@@ -488,6 +501,16 @@ static uint32_t reg_offset(uint32_t n)
         return (uint32_t)offsetof(m68k_cpu_t, sr_sys);
     case R_OTHER_SP:
         return (uint32_t)offsetof(m68k_cpu_t, other_sp);
+#if M68K_020
+    case R_FPCR:
+        return (uint32_t)offsetof(m68k_cpu_t, ext.fpu.fpcr);
+    case R_FPSR:
+        return (uint32_t)offsetof(m68k_cpu_t, ext.fpu.fpsr);
+    case R_FPIAR:
+        return (uint32_t)offsetof(m68k_cpu_t, ext.fpu.fpiar);
+    case R_FP_BUSY:
+        return (uint32_t)offsetof(m68k_cpu_t, ext.fpu.busy);
+#endif
     default: /* the passes ask about every number they follow */
         return (n < M68K_NREGS) ? (uint32_t)offsetof(m68k_cpu_t, r) + 4u * n
                                 : UINT32_MAX - 3u;
@@ -1669,6 +1692,7 @@ static T begin(const m68k_cpu_t *c, B *b, const I *d, const uint16_t *w, uint32_
         t.mapped = c->ext.mapped;
         t.apart = m68020_ir_apart(c);
         t.model = c->ext.model;
+        t.fpu = c->ext.fpu.model;
     }
 #else
     (void)c;

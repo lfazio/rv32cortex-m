@@ -93,6 +93,11 @@ uint8_t *m68k_code_plain(struct m68k_cpu *c, uint32_t a, uint32_t size,
 /* How a block about to be made reaches memory. */
 void m68k_code_window(struct m68k_cpu *c, emu_ir_block_t *b);
 
+/* Where the bytes at an address of the program's are, if a block would find
+ * them there without asking; or NULL, which says nothing. */
+uint8_t *m68k_code_reached(const struct m68k_cpu *c, uint32_t addr, uint32_t bytes,
+                           bool store);
+
 /* An access to `addr`, all 32 bits of it, was plain memory at `phys` in
  * `r`, a store or not: the next one to its page may be made without asking.
  * Not if `r` is NULL. */

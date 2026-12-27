@@ -15,6 +15,7 @@
 
 #if M68K_020
 
+#include "m68k_fpquick.h"
 #include "m68k_fpu_ops.h"
 
 #include <string.h>
@@ -555,9 +556,14 @@ static operand_t source_of(const m68k_fpu_t *f, uint32_t cmd, const uint32_t op[
 
 void m68040_fpu_operate(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
 {
-    const operand_t dst = of_reg(f->fp[(cmd >> 7) & 7u]);
+    operand_t dst;
 
     f->null = false;
+    if (EMU_LIKELY(m68k_fpu_quick(f, cmd, op))) {
+        f->frame_kind = FRAME_NONE;
+        return;
+    }
+    dst = of_reg(f->fp[(cmd >> 7) & 7u]);
     f->fpsr &= ~M68K_FPU_EXC_BYTE;
     if (is_packed(cmd)) {
         const operand_t nothing = {0};
@@ -620,9 +626,12 @@ uint32_t m68040_fpu_store(m68k_fpu_t *f, uint32_t cmd, uint32_t op[3], bool *sto
     uint32_t vector;
     fpw_t x;
 
-    *stored = false;
     f->null = false;
     f->frame_kind = FRAME_NONE;
+    *stored = m68k_fpu_quick_store(f, cmd, op);
+    if (EMU_LIKELY(*stored)) {
+        return 0u;
+    }
     f->fpsr &= ~M68K_FPU_EXC_BYTE;
     if (fmt == M68K_FPF_P || fmt == M68K_FPF_PD || is_unsupported(&src)) {
         return after(f, cmd, &src, &nothing, NMC_UNSUPP, M68K_VEC_FP_UNSUPP);

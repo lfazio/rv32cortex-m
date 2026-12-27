@@ -1182,6 +1182,7 @@ if(EMU_GUEST_ARCH_M68K)
         src/frontend/m68k/m68k_fpcir.c
         src/frontend/m68k/dsp56001.c
         src/frontend/m68k/m68k_fpmath.c
+        src/frontend/m68k/m68k_fpquick.c
         src/frontend/m68k/m68k_fpu.c
         src/frontend/m68k/m68k_frontend.c
         src/frontend/m68k/m68k_gdb.c
@@ -1233,6 +1234,7 @@ if(EMU_GUEST_ARCH_M68K)
             src/frontend/m68k/m68020_decode.c
             src/frontend/m68k/m68020_interp.c
             src/frontend/m68k/m68020_ir.c
+            src/frontend/m68k/m68020_ir_fp.c
             src/frontend/m68k/m68030_mmu.c
             src/frontend/m68k/m68040.c
             src/frontend/m68k/m68040_fpu.c

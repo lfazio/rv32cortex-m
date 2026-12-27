@@ -393,6 +393,23 @@ static void test_protection(void)
     CHECK_EQ(RUN_CODE(true, 0x1038u, 0x8001u), 0u); /* by a short address */
     CHECK_EQ(RUN_CODE(false, 0x1038u, 0x8001u), 2u);
 
+    /* and a block finds them there, for the supervisor alone, without a call to
+     * the interpreter: every other program looks at them all the time */
+    {
+        const emu_region_t *r = NULL;
+
+        m68k_set_sr(c, M68K_SR_S | M68K_SR_I);
+        CHECK(m68k_code_plain(c, 8u, 4u, true, &r) == &g_ram[8]);
+        CHECK(m68k_code_plain(c, 0x7FCu, 4u, false, &r) == &g_ram[0x7FCu]);
+        CHECK(r == NULL); /* not to be kept, for a user would find it */
+        CHECK(m68k_code_plain(c, 0x800u, 4u, true, &r) == &g_ram[0x800u]);
+        r = NULL;
+        m68k_set_sr(c, M68K_SR_I);
+        CHECK(m68k_code_plain(c, 0x7FCu, 4u, false, &r) == NULL);
+        CHECK(m68k_code_plain(c, 0x800u, 4u, true, &r) == &g_ram[0x800u]);
+        m68k_set_sr(c, M68K_SR_S | M68K_SR_I);
+    }
+
     /* MOVES asks in another's name */
     CHECK_EQ(RUN_CODE(true, 0x7001u, 0x4E7Bu, 0x0000u, /* movec d0,sfc */
                       0x0E38u, 0x0000u, 0x07FEu), /* moves.b $7FE.w,d0 */

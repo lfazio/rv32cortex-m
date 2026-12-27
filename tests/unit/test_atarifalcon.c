@@ -75,6 +75,23 @@ static void test_sizes(void)
     CHECK_EQ(load(IO + 6u, 1u, &v), EMU_FAULT_LOAD);
     c->ext.bus_fc = 5u;
 
+    /* and a block finds them there, for the supervisor alone, without a call to
+     * the interpreter: every other program looks at them all the time */
+    {
+        const emu_region_t *r = NULL;
+
+        m68k_set_sr(c, M68K_SR_S | M68K_SR_I);
+        CHECK(m68k_code_plain(c, 8u, 4u, true, &r) == &g_ram[8]);
+        CHECK(m68k_code_plain(c, 0x7FCu, 4u, false, &r) == &g_ram[0x7FCu]);
+        CHECK(r == NULL); /* not to be kept, for a user would find it */
+        CHECK(m68k_code_plain(c, 0x800u, 4u, true, &r) == &g_ram[0x800u]);
+        r = NULL;
+        m68k_set_sr(c, M68K_SR_I);
+        CHECK(m68k_code_plain(c, 0x7FCu, 4u, false, &r) == NULL);
+        CHECK(m68k_code_plain(c, 0x800u, 4u, true, &r) == &g_ram[0x800u]);
+        m68k_set_sr(c, M68K_SR_S | M68K_SR_I);
+    }
+
     /* a processor with 24 address lines, at 16 MHz */
     CHECK_EQ(c->ext.addr_mask, 0xFFFFFFu);
     CHECK_EQ(c->ext.model, M68K_MODEL_68030);

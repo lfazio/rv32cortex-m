@@ -734,12 +734,25 @@ static fpw_t expm1_small(fpw_t r)
 }
 
 /* Below this the second term of x (1 + x^2 / 6 ...) or 1 - x^2 / 2 ... is
- * past the 66th bit: only which side it is on is seen, and saying so is
- * better than a sum that has lost it. */
-#define TINY (-34)
+ * past the 100th bit: only which side it is on is seen, and saying so is
+ * better than a sum that has lost it. Not past the 66th, for all that a
+ * result has 64: some of these x are quotients, with bits of their own there. */
+#define TINY (-50)
 
 /* Past any exponent there is, on either side. */
 #define BEYOND 0x20000
+
+/* x + x^2 / 2 + x^3 / 6, or x - x^2 / 2 + x^3 / 3, where the rest is nothing:
+ * the first two can be a tie that the third settles, 128 bits down. So x comes
+ * last, to a sum that has them all. */
+static fpw_t three_terms(fpw_t x, bool minus, uint32_t third)
+{
+    const fpw_t square = fpw_mul(x, x);
+    const fpw_t half = scaled(square, -1);
+    const fpw_t last = div_small(fpw_mul(square, x), third);
+
+    return minus ? fpw_sub(x, fpw_sub(half, last)) : fpw_add(x, fpw_add(half, last));
+}
 
 /* 2^n e^r - 1, or without the -1. */
 static fpw_t exp_from(int32_t n, fpw_t r, bool less_one)
@@ -771,6 +784,9 @@ static fpw_t exp_of(fpw_t x, bool less_one)
         }
         return x.neg ? short_of(one) : beyond(one);
     }
+    if (less_one && x.exp < TINY) {
+        return three_terms(x, false, 6u);
+    }
     n = x.exp < -2 ? 0 : nearest(fpw_mul(x, k_1_ln2));
     return exp_from(n, fpw_sub(x, fpw_mul(fpw_from_int(n), k_ln2)), less_one);
 }
@@ -780,7 +796,7 @@ static fpw_t two_to(fpw_t x, bool *exact)
     int32_t n;
     fpw_t r;
 
-    if (x.exp >= 15) {
+    if (x.exp >= 16) { /* an exceptional operand's exponent has 17 bits */
         return scaled(one, x.neg ? -BEYOND : BEYOND);
     }
     if (x.exp < -110) {
@@ -920,6 +936,9 @@ static fpw_t ln1p_of(fpw_t x)
 
     if (x.exp < -110) {
         return x.neg ? beyond(x) : short_of(x);
+    }
+    if (x.exp < TINY) {
+        return three_terms(x, true, 3u);
     }
     if (x.exp < -2) {
         return atanh2(quotient(x, fpw_add(two, x)));

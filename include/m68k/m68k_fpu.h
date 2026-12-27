@@ -66,13 +66,19 @@ typedef struct {
     m68k_fpreg_t fp[8];
     uint32_t fpcr, fpsr, fpiar;
     uint8_t model;    /* m68k_fpu_model_t                        */
-    bool null;        /* nothing has happened since a reset      */
-    bool pending;     /* an exception waits for the next one     */
+    union {
+        struct {
+            bool null;          /* nothing has happened since a reset      */
+            bool pending;       /* an exception waits for the next one     */
+            uint8_t frame_kind; /* of a 68040: what FSAVE has to say       */
+        };
+        uint32_t busy; /* 0: none of them, and an instruction just runs    */
+    };
     uint16_t command; /* the last command word, for FSAVE        */
     m68k_fpreg_t exceptional;
 #if M68K_020
-    uint8_t frame_kind; /* of a 68040: what FSAVE has to say, and says it  */
-    uint32_t frame[24]; /* with, but for the header                        */
+    uint32_t frame[24]; /* of a 68040: what FSAVE says it with, but for the
+                         * header */
 #endif
 } m68k_fpu_t;
 

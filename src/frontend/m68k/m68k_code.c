@@ -298,6 +298,19 @@ static void unreach(m68k_cpu_t *c, uint32_t page)
  * too. One that lets a block write is made by a write alone, which has been
  * allowed and has set the page's M.
  */
+uint8_t *m68k_code_reached(const m68k_cpu_t *c, uint32_t addr, uint32_t bytes, bool store)
+{
+    const uint32_t vpn = addr >> PAGE_SHIFT;
+    const emu_dtlb_entry_t *const e =
+        &c->code.dtlb[table_of(c)][vpn & (M68K_DTLB_ENTRIES - 1u)];
+
+    if ((store ? e->write : e->read) != vpn ||
+        PAGE_BYTES - (addr & M68K_DTLB_PAGE_MASK) < bytes) {
+        return NULL;
+    }
+    return (uint8_t *)(e->addend + (uintptr_t)addr);
+}
+
 void m68k_code_reach(m68k_cpu_t *c, uint32_t addr, uint32_t phys, bool store,
                      const emu_region_t *r)
 {
@@ -324,6 +337,15 @@ void m68k_code_reach(m68k_cpu_t *c, uint32_t addr, uint32_t phys, bool store,
                 (uintptr_t)(addr & ~M68K_DTLB_PAGE_MASK);
 }
 #else
+uint8_t *m68k_code_reached(const m68k_cpu_t *c, uint32_t addr, uint32_t bytes, bool store)
+{
+    (void)c;
+    (void)addr;
+    (void)bytes;
+    (void)store;
+    return NULL;
+}
+
 void m68k_code_reach(m68k_cpu_t *c, uint32_t addr, uint32_t phys, bool store,
                      const emu_region_t *r)
 {

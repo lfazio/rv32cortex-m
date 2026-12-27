@@ -13,6 +13,8 @@
 #define M68K_FPU_QUIET (1ull << 62)
 #define M68K_FPU_INTEGER (1ull << 63)
 #define M68K_FPU_EXC_BYTE 0xFF00u
+#define M68K_FPCR_WRITABLE 0x0000FFF0u
+#define M68K_FPSR_WRITABLE 0x0FFFFFF8u
 
 fpw_t m68k_fpu_from_reg(m68k_fpreg_t r);
 /* A number that fpw_finish has passed for one of the extended formats. */

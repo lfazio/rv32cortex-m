@@ -26,6 +26,12 @@
 #define R_LEFT 18u
 #define R_SYS 19u /* SR's T, S and mask: read, never put */
 #define R_OTHER_SP 20u
+#if M68K_020
+#define R_FPCR 21u /* as a program may write it: masked before it is put */
+#define R_FPSR 22u
+#define R_FPIAR 23u
+#define R_FP_BUSY 24u /* m68k_fpu_t::busy: read, never put */
+#endif
 
 /* The frontend's bits in an access: not one, but a way to call. */
 #define MEM_DUE (1u << 4) /* the block does not fit before the deadline */
@@ -75,6 +81,7 @@ typedef struct {
     bool mapped;
     bool apart;
     uint8_t model;
+    uint8_t fpu; /* m68k_fpu_model_t */
     uint32_t spent;
 
     /* Registers given a value and not put yet: nothing is, before the
@@ -714,6 +721,9 @@ static inline void push32(T *t, uint16_t v)
 /* The later parts (m68020_ir.c)                                       */
 /* ------------------------------------------------------------------ */
 
+/* What a block calls, by its place in m68k_ir_target::helpers. */
+enum { HELPER_STEP, HELPER_FP_OPERATE, HELPER_FP_STORE, HELPER_FP_MOVEM };
+
 /* An instruction's words, at the most. */
 #if M68K_020
 #define WORDS_MOST 11u
@@ -739,6 +749,16 @@ uint8_t *m68020_ir_plain(m68k_cpu_t *c, uint32_t addr, uint32_t size, bool store
  * were. MINE_NOT is for the 68000's lowering. */
 typedef enum { MINE_NOT, MINE_DONE, MINE_STEP } mine_t;
 mine_t m68020_ir_lower(T *t);
+
+/* Floating point (m68020_ir_fp.c), or false; and what its blocks call. */
+bool m68020_ir_fp(T *t);
+uint32_t m68020_ir_fp_operate(emu_cpu_t *cpu, uint32_t a, uint32_t what, uint32_t unused);
+uint32_t m68020_ir_fp_store(emu_cpu_t *cpu, uint32_t a, uint32_t what, uint32_t unused);
+uint32_t m68020_ir_fp_movem(emu_cpu_t *cpu, uint32_t a, uint32_t cmd, uint32_t unused);
+
+/* The interpreter runs the instruction a helper was called for, which has
+ * changed nothing; what the helper returns is this. */
+uint32_t m68k_ir_whole(m68k_cpu_t *c);
 
 /* Whether an instruction the interpreter is given ends the block; and the
  * most periods it takes over the table's. */

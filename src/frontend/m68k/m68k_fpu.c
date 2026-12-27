@@ -11,6 +11,7 @@
 
 #include "m68040_fpu.h"
 #include "m68k_fpmath.h"
+#include "m68k_fpquick.h"
 #include "m68k_fpu_ops.h"
 
 #include "emu/emu_types.h"
@@ -19,8 +20,8 @@
 
 const uint8_t m68k_fpu_bytes[8] = {4u, 4u, 12u, 12u, 2u, 8u, 1u, 12u};
 
-#define FPCR_WRITABLE 0x0000FFF0u
-#define FPSR_WRITABLE 0x0FFFFFF8u
+#define FPCR_WRITABLE M68K_FPCR_WRITABLE
+#define FPSR_WRITABLE M68K_FPSR_WRITABLE
 #define EXC_BYTE M68K_FPU_EXC_BYTE
 #define QUIET M68K_FPU_QUIET
 #define INTEGER M68K_FPU_INTEGER
@@ -676,7 +677,7 @@ static void finish(m68k_fpu_t *f, uint32_t n, fpw_t r, uint32_t exc,
     }
 }
 
-uint32_t m68k_fpu_operate(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
+static EMU_NOINLINE uint32_t operate(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
 {
     const fpw_round_t mode = (fpw_round_t)((f->fpcr >> 4) & 3u);
     const uint32_t n = (cmd >> 7) & 7u;
@@ -686,7 +687,6 @@ uint32_t m68k_fpu_operate(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
     uint32_t exc = 0u;
     fpw_t x, y, r;
 
-    f->null = false;
     f->command = (uint16_t)cmd;
     if (m68k_fpu_is_constant(cmd)) {
         f->fpsr &= ~EXC_BYTE;
@@ -794,6 +794,15 @@ uint32_t m68k_fpu_operate(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
     }
     finish(f, n, r, exc, fmt, x);
     return 0u;
+}
+
+uint32_t m68k_fpu_operate(m68k_fpu_t *f, uint32_t cmd, const uint32_t op[3])
+{
+    f->null = false;
+    if (EMU_LIKELY((cmd & 0x40u) == 0u && m68k_fpu_quick(f, cmd, op))) {
+        return 0u;
+    }
+    return operate(f, cmd, op);
 }
 
 /* ------------------------------------------------------------------ */
@@ -926,6 +935,9 @@ uint32_t m68k_fpu_store(m68k_fpu_t *f, uint32_t cmd, uint32_t k, uint32_t op[3])
     uint32_t e = 0u;
 
     f->null = false;
+    if (EMU_LIKELY(m68k_fpu_quick_store(f, cmd, op))) {
+        return 0u;
+    }
     f->command = (uint16_t)cmd;
     f->fpsr &= ~EXC_BYTE;
     if (v.cls == FPW_NAN && fmt != M68K_FPF_L && fmt != M68K_FPF_W &&

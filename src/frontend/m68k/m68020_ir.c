@@ -609,6 +609,10 @@ mine_t m68020_ir_lower(T *t)
     case M68K_OP_EORI_CCR:
         ccr_with(t, EMU_IR_XOR);
         return MINE_DONE;
+    case M68K_OP_CP_GEN:
+    case M68K_OP_CP_BCC:
+    case M68K_OP_CP_SCC:
+        return if_done(m68020_ir_fp(t));
     case M68K_OP_TAS:
         /* its read is asked about as a write */
         return (M68K_EA_MODE(d->dst) != 0u && t->mapped) ? MINE_STEP : MINE_NOT;

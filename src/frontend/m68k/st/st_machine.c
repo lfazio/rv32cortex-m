@@ -492,6 +492,11 @@ static bool add_space(st_t *s, const char *name, uint32_t base, uint32_t size,
 /* All of it where it is, and then nothing up to `space`. */
 bool st_map_ram(st_t *s, uint32_t image, uint32_t space)
 {
+    if (image == 0u) { /* where the system's variables are read from */
+        s->cpu->super_host = s->ram + 8u;
+        s->cpu->super_base = 8u;
+        s->cpu->super_size = PROTECTED - 8u;
+    }
     return add_space(s, "ram-low", image + 8u, PROTECTED - 8u, &k_low) &&
            emu_bus_add_ram(s->bus, "ram", image + PROTECTED, s->ram + PROTECTED,
                            s->ram_size - PROTECTED) &&
@@ -518,10 +523,8 @@ static bool map_ram(st_t *s)
     (void)emu_bus_remove(s->bus, 8u);
     (void)emu_bus_remove(s->bus, PROTECTED);
     (void)emu_bus_remove(s->bus, s->ram_size);
-    s->cpu->super_host = s->ram + 8u;
-    s->cpu->super_base = 8u;
-    s->cpu->super_size = s->aliased ? 0u : PROTECTED - 8u;
     if (s->aliased) {
+        s->cpu->super_size = 0u;
         return add_space(s, "ram-aliased", 8u, RAM_SPACE - 8u, &k_aliased);
     }
     return st_map_ram(s, 0u, RAM_SPACE);
