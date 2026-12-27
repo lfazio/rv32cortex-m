@@ -202,11 +202,13 @@ static uint32_t finish(m68k_cpu_t *c)
 /* The interpreter runs the instruction at c->pc, and the block stops. */
 static EMU_NOINLINE uint32_t whole(m68k_cpu_t *c, uint32_t n)
 {
-    g_stats.whole++;
+    uint32_t did;
+
     clock_out(c);
-    c->ir_charged += (c->done.n != 0u && c->done.at == c->cycles)
-                         ? finish(c)
-                         : interpret(c, n);
+    did = (c->done.n != 0u && c->done.at == c->cycles) ? finish(c) : interpret(c, n);
+    g_stats.whole++;
+    g_stats.whole_insns += did;
+    c->ir_charged += did;
     settle(c);
     return 1u;
 }
@@ -317,11 +319,14 @@ static EMU_NOINLINE uint32_t not_a_load(m68k_cpu_t *c, uint32_t addr,
 {
     if ((spec & MEM_DUE) != 0u) { /* the interpreter stops at the deadline */
         const uint32_t before = c->ir_charged;
+        uint32_t did;
 
         (void)whole(c, MAX_BLOCK_INSNS);
+        did = c->ir_charged - before;
         g_stats.whole--;
+        g_stats.whole_insns -= did;
         g_stats.short_blocks++;
-        g_stats.short_insns += c->ir_charged - before;
+        g_stats.short_insns += did;
         return 1u;
     }
     return ((spec & MEM_IDLE) != 0u) ? wait_turns(c, addr) : whole(c, 1u);
@@ -348,11 +353,44 @@ static EMU_ALWAYS_INLINE bool odd(const m68k_cpu_t *c, uint32_t addr, uint32_t s
     return size != 1u && (addr & 1u) != 0u && !m68k_is_later(c);
 }
 
-/* What is not plain memory: a later part's interpreter has more to say to a
- * device than an address. */
+#if M68K_020
+/*
+ * What is not plain memory, for a later part: its interpreter has more to say
+ * to a device than an address, and does the whole instruction. One that comes
+ * back a few instructions later is a loop that waits for the device, and to
+ * leave a block at each turn costs more than the turn: the interpreter goes
+ * on with it, for twice as many each time it does.
+ */
+#define WAIT_TURN 16u /* periods; a longer one is cheaper translated, a Falcon's */
+
+static uint32_t to_a_device(m68k_cpu_t *c)
+{
+    static struct {
+        uint32_t pc;
+        uint32_t n;
+        uint64_t done; /* c->cycles after it: c->retired is the chain's start's */
+    } seen[16];
+    const uint32_t k = (c->pc >> 1) % 16u;
+    bool again;
+
+    clock_out(c);
+    again = seen[k].pc == c->pc && c->cycles - seen[k].done < WAIT_TURN;
+    seen[k].pc = c->pc;
+    seen[k].n = !again ? 1u : (seen[k].n < MAX_BLOCK_INSNS) ? 2u * seen[k].n : seen[k].n;
+    (void)whole(c, seen[k].n);
+    seen[k].done = c->cycles;
+    return 1u;
+}
+#endif
+
 static uint32_t other(m68k_cpu_t *c, uint32_t addr, uint32_t spec, uint32_t *val, bool write)
 {
-    return m68k_is_later(c) ? whole(c, 1u) : ask(c, addr, spec, val, write);
+#if M68K_020
+    if (m68k_is_later(c)) {
+        return to_a_device(c);
+    }
+#endif
+    return ask(c, addr, spec, val, write);
 }
 
 /* The value as the host has it: the block turns it round. */

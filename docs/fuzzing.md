@@ -1,6 +1,7 @@
 # Fuzzing
 
-Seventeen targets: one per frontend, each the interpreter against the
+Eighteen targets: one per frontend, and a second for the 68020, 68030 and
+68040, each the interpreter against the
 x86-64 JIT on whatever bytes libFuzzer produces; one for the IR itself,
 with no frontend ([below](#the-ir-with-no-frontend)); RV32's
 translation and protection against a walk written from the spec, from
@@ -17,9 +18,9 @@ first ten targets found
 eighteen defects in code that every suite passed -- twenty since
 fuzz-armv7m-jit was given its program in writable RAM, twenty-one since
 fuzz-ppc-jit met `e_lmvsprw` before a compare, twenty-two since the
-seeds of fuzz-m68k-jit, and nineteen
+seeds of fuzz-m68k-jit, twenty-four since fuzz-m68k-later-jit, and nineteen
 outside the guest since fuzz-telnet and fuzz-floppy --
-eight of them in an interpreter, which is the reference -- and one of
+nine of them in an interpreter, which is the reference -- and one of
 those turned out to be a whole class, which a board then answered
 encoding by encoding. Writing fuzz-g4mh-mpu's reference found seven
 more before it ran ([below](#protection-g4mh)). One more, in G4MH's interrupt ceiling, was found
@@ -37,6 +38,7 @@ both backends shared it.
 | `fuzz-g4mh-jit` | the interpreter and the manual, and nothing else: no RH850 is attached |
 | `fuzz-ppc-jit` | the interpreter and the manual, and nothing else: no e200 is attached |
 | `fuzz-m68k-jit` | the interpreter; SingleStepTests, an instruction at a time, for what it might have wrong (`tests/m68k-check/sst.py`); no 68000 is attached |
+| `fuzz-m68k-later-jit` | the interpreter; a model written apart for what it might have wrong (`tests/m68k-check/later.py`, `fpu.py`); four more bytes say which part, and what its MMU and tables are; no such part is attached |
 | `fuzz-ir` | the IR interpreter on the block as built, before any pass; the rules both lowerings state in `emu_ir.h` for what it might have wrong |
 | `fuzz-rv32-mmu` | a Sv32 walk and PMP written from the privileged spec, sharing nothing with `rv_mmu.c`; Sail and Spike, through a probe, for what it might have wrong |
 | `fuzz-g4mh-mpu` | the MPU's check, the cause codes and the instructions' pages, written from the U2B and G4MH manuals; the manual and nothing else |
@@ -1558,6 +1560,8 @@ Each fix was confirmed by reverting it with its regression in place.
 | defect | where | held by |
 |---|---|---|
 | **a device asked twice**: a long word half in RAM and half in a device, then a store that is refused. The block gives the instruction to the interpreter with the answers it had, in order; RAM's half, which had gone the bus's long way and was noted, was in the bus's cache the second time and asked for nothing, so its note stood in front of the device's. Found by the seeds in 45 s, before the translator was merged | `m68k_cpu.c`, `done_before` | `test_device_half`, `m68k-jit/device-half-asked-again-after-a-refused-store` |
+| a read made the short way was not noted for the frame of a write refused after it, so a bit field over the end of memory, run again, was changed twice | the 68020's **interpreter** | `m68k-later-jit/read-before-a-refused-write` |
+| a floating-point store that has something to report in place of storing had asked for its page first, which was then a page written to: the used and modified bits said so, and the interpreter's did not | `m68020_ir_fp.c`, before it was merged | `m68k-later-jit/fp-store-that-reports-touched-its-page` |
 | a trapping instruction -- ECALL and EBREAK too -- counted in minstret and mcycle, and so did interrupt entry | the RV32 **interpreter**, `rv_interp.c` | `probes/instret.S` (Sail and Spike: it does not retire), `rv32-jit/trapped-load-minstret` |
 | LOAD funct3 3, 6 and 7, STORE funct3 3-7 and JALR funct3 != 0 translated as real instructions | `rv_ir.c`, both hosts | `isatest` `rv32-ld` ... `rv32-jalr-f3-7`, `rv32-jit/lwu-translated` |
 | a misaligned RAM or ROM access a cast to `uint16_t *` at an odd address, under a comment saying callers guaranteed alignment | `emu_bus.c`, `emu_bus.h` | `rv32-jit/flh-misaligned-host-load` (UBSan) |

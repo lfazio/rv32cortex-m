@@ -52,9 +52,9 @@ include/armv7m/ src/frontend/armv7m/  ARMv7E-M: core, decoder, interpreter,
                                  ARMv8.1-M (MVE), each a frontend of its
                                  own over them
 include/m68k/  src/frontend/m68k/  MC68000: core, decoder, disassembler,
-                                 interpreter, IR translator; the 68020,
-                                 68030 and 68040, interpreted; st/, the Atari ST,
-                                 TT and Falcon, and amiga/, the Commodore
+                                 interpreter, IR translator; the 68020's,
+                                 68030's and 68040's (m68020_*.c); st/, the Atari
+                                 ST, TT and Falcon, and amiga/, the Commodore
                                  Amigas, each a frontend of its own
                src/platform/     host runner; common/, mcu/ (every
                                  microcontroller), stm32/ and one directory
@@ -115,7 +115,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
+./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -157,7 +157,7 @@ tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7,
 tests/m68k-check/sst.py BUILD/m68k-sst --jit  # the 68000 against 317,500
                                 # cases of a microcode model, both backends;
                                 # scripts/fetch-m68000-tests.sh first
-tests/m68k-check/later.py BUILD/m68k-later --cpu 68030 [--storm]  # the
+tests/m68k-check/later.py BUILD/m68k-later --cpu 68030 [--storm] [--jit]  # the
                                 # 68020's, 68030's and 68040's against
                                 # a model written apart; --storm: every page
                                 # comes and goes under them
@@ -336,6 +336,9 @@ Each has cost more than one session, and every one recurred.
   clear, and 504 replayed inputs had it nowhere (fuzz-ir's kind 25). And
   what a generator repeats hides an offset: masks of period 8, in sectors of
   multiples of 8, read right from the wrong sector (`fuzz-floppy`).
+- **State a harness leaves at nought is a question it never asks**: 385
+  instructions ran by both with FPCR 0, and with any in it translated code
+  noted FPIAR for BSUN, which the interpreter does not (`any_unit`).
 - **State a harness keeps and does not compare is a question it never
   asks**: fuzz-ir accumulated the FP flags and left them out of
   `same()`, with a comment; `VCMPE` made `VCMP` passed 14 inputs made to
@@ -432,8 +435,14 @@ Each has cost more than one session, and every one recurred.
   reported as a read, and a refused write that nothing had asked to refuse;
   153 of 607 mutants of the 68030's faults lived until each word of a frame
   was asserted (`test_fault_words`).
-- **A shortcut that only saves time is held by a time**: every mutant of the
-  DSP56001's skipped waiting loops passed until the test asked the clock. And
+- **A shortcut that only saves time is held by a time**, or by asking that it
+  was taken: every mutant of the
+  DSP56001's skipped waiting loops passed until the test asked the clock, and
+  355 of 731 of the 68020's translator, most of which gave the instruction back
+  to the interpreter, until 385 ordinary ones were to stay in translated code
+  (`m68020_ordinary.h`); the quick arithmetic, 120 left, 32 once what it may
+  refuse was written down (`test_quick`). And that table was empty the first
+  time, the assembler having refused a line, and passed: count the words. And
   a run that is killed is not a run that failed: `mutate-file.py` gives each
   mutant five times what the unbroken file takes beside as many, and counts
   the "late" apart.
@@ -447,7 +456,9 @@ Each has cost more than one session, and every one recurred.
 - **A suite result is about the binary and the configuration that made
   it.** Suites that bring their own start-up never saw `start.S` break;
   a test written in one configuration failed 20 times in `host-all`; a
-  test needing root is a test nobody runs (`unshare -rn`).
+  test needing root is a test nobody runs (`unshare -rn`). Two that compared
+  structures by `memcmp` passed in Release and failed in Debug, on the six
+  bytes between a register of the 68881's and the next (`same_unit`).
 - **A contract met only by the interpreter is untested under the JIT**:
   `step` ran a whole block, and `gdb-check` never passed `--jit`. When a
   test compares two backends, print which two it used -- and count what
@@ -506,8 +517,8 @@ Each has cost more than one session, and every one recurred.
   68000's board tracks rewritten code by lines and one window, a host by
   words and pages; `-DM68K_BOARD_CODE=1` gives the board's to every host
   test and to the fuzzer (`host-m68k-board`).
-- **The fuzzers find what the suites share a blind spot for**: twenty-two
-  defects, eight in an interpreter, and nineteen in what arrives from
+- **The fuzzers find what the suites share a blind spot for**: twenty-four
+  defects, nine in an interpreter, and nineteen in what arrives from
   outside the guest (docs/fuzzing.md). Exclude a behaviour from a
   fuzzer and nothing tests it: code in ROM kept self-modifying code out,
   and ARMv7-M's JIT, given its program in RAM, ran a block's own
@@ -642,7 +653,9 @@ Each has cost more than one session, and every one recurred.
   read one funct7 bit; `xlat`/`interp` cannot tell a helper call from a
   lowering (count at the helper: a breakpoint on `rv_hart_vec`); a histogram's x0 bucket was a quarter of its counts; and
   fuzz-ir's dump printed the new DSP operations as `?`, so a count of
-  them in its corpus read 0 (`test_every_op_is_named`).
+  them in its corpus read 0 (`test_every_op_is_named`); and `--fb-dump` wrote
+  the pixels at the end of the run, which a TT clears for its next picture: at
+  each multiple of eight a desktop read as a dead machine (`high-resolution.py`).
 - **Read a JIT run's `interp` line before its figure.** G4MH CoreMark
   had interpreted 1,057,113 of 21.9M instructions under the JIT in
   every run -- ZXB, MULH, ZXH, a far jump, and in CC-RH's loops LOOP --
@@ -831,7 +844,8 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
 - **A link is made the second time an exit is followed**: a test of
   what a chained exit would skip follows the edge three times first.
 - **A device counting instructions reads a chain's start** under the JIT
-  (PowerPC STM read 900 of 1,000); asynchronous interrupts arrive a block
+  (PowerPC STM read 900 of 1,000; and a shortcut of our own, for a loop that
+  waits, took one of 300 instructions that works for it: `test_waiting`); asynchronous interrupts arrive a block
   late, which the architecture permits -- all of isatest's retired
   difference between the backends is its two timer waits, 11 iterations
   each (minstret marked after every test found them).

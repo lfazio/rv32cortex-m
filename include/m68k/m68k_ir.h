@@ -46,9 +46,11 @@ typedef struct m68k_ir_stats {
      * block may reach is not what the program uses. */
     uint64_t called;
     /* And what blocks then had the interpreter run: an instruction an
-     * access of which was a reason to stop, one of `helper`'s, and the
-     * instructions left before a deadline a block did not fit in front of. */
+     * access of which was a reason to stop, and what came after it if it is
+     * a loop that waits, one of `helper`'s, and the instructions left before
+     * a deadline a block did not fit in front of. */
     uint64_t whole;
+    uint64_t whole_insns;
     uint64_t steps;
     uint64_t short_blocks;
     uint64_t short_insns;

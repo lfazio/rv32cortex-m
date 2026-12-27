@@ -105,8 +105,6 @@ the [68881 and 68882](frontend/m68881.md) and the [68040](frontend/m68040.md).
 - [ ] **The Atari ST on a board**: a display, a disk and the RAM. The
       processor runs on all four
       ([frontend/m68k.md](frontend/m68k.md#the-translator)).
-- [ ] **A translator for the 68020, the 68030 and the 68040**, which are
-      interpreted: for the Atari TT and Falcon and the Amigas from the 1200 on.
 
 ## RH850 / G4MH
 

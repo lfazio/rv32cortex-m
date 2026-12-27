@@ -862,6 +862,107 @@ static void test_deadlines(void)
     m68k_ir_set_block_most(1u);
 }
 
+/* ------------------------------------------------------------------ */
+/* Waiting for a device                                                */
+/* ------------------------------------------------------------------ */
+
+#define SLOW 0x60000u
+
+static uint32_t g_turns; /* how often it is asked before it says yes */
+
+static emu_fault_t slow_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
+{
+    (void)ctx;
+    (void)off;
+    (void)size;
+    g_reads++;
+    *out = (g_reads % g_turns == 0u) ? 0x80u : 0u;
+    return EMU_FAULT_NONE;
+}
+
+/* From CODE to a moment, by one or the other. */
+static void until(uint32_t which, uint32_t due, seen_t *s)
+{
+    memcpy(g_ram, g_was, sizeof g_ram);
+    registers(0u);
+    g_cpu.r[8] = SLOW;
+    g_cpu.retired = 0u;
+    g_reads = 0u;
+    g_cpu.timed = true;
+    g_cpu.deadline = g_cpu.cycles + due;
+    while (g_cpu.cycles < g_cpu.deadline) {
+        uint32_t did = 0u;
+
+        if (which == 0u) {
+            (void)m68020_run(&g_cpu, 1u, &did);
+        } else {
+            (void)m68k_backend_jit.run((emu_cpu_t *)(void *)&g_cpu, 1000u, &did);
+        }
+    }
+    look(s);
+}
+
+/*
+ * A loop that asks a device until it says yes, and one that asks it once a
+ * turn and works: the same, to the period, wherever it is stopped; the first
+ * is left to the interpreter, some turns at a time, and of the second no more
+ * than the instruction that asks.
+ */
+static void test_waiting(void)
+{
+    static const emu_dev_ops_t k_slow = {slow_read, dev_write, NULL};
+    const m68k_ir_stats_t *const stats = m68k_ir_get_stats();
+
+    m68k_ir_set_block_most(0u);
+    for (uint32_t m = 0u; m < 3u; m++) {
+        for (uint32_t work = 0u; work <= 300u; work += 300u) {
+            m68k_ir_stats_t before;
+            uint32_t at = CODE + 4u;
+            seen_t want;
+            seen_t have;
+            uint32_t reads;
+            uint64_t retired;
+
+            (void)fresh(k_model[m]);
+            CHECK(emu_bus_add_mmio(&g_bus, "slow", SLOW, 0x100u, &k_slow, NULL));
+            m68k_backend_jit.reset((emu_cpu_t *)(void *)&g_cpu);
+            put(CODE, 2u, 0x4A10u); /* tst.b (a0) */
+            put(CODE + 2u, 2u, (work == 0u) ? 0x6AFCu : 0x4E71u); /* bpl to it, or nop */
+            for (uint32_t i = 0u; i < work; i++, at += 2u) {
+                put(at, 2u, 0x5280u); /* addq.l #1,d0 */
+            }
+            put(at, 2u, 0x5281u); /* addq.l #1,d1 */
+            put(at + 2u, 2u, 0x6000u); /* bra to the start */
+            put(at + 4u, 2u, CODE - (at + 4u));
+            memcpy(g_was, g_ram, sizeof g_was);
+            g_turns = 500u;
+            for (uint32_t n = 0u; n < 40u; n++) {
+                const uint32_t due = 1u + draw((n < 20u) ? 300u : 20000u);
+
+                until(0u, due, &want);
+                reads = g_reads;
+                retired = g_cpu.retired;
+                until(1u, due, &have);
+                CHECK(memcmp(&want, &have, sizeof want) == 0);
+                CHECK_EQ(g_reads, reads);
+                CHECK_EQ64(g_cpu.retired, retired);
+            }
+            before = *stats;
+            until(1u, 100000u, &have);
+            reads = g_reads;
+            CHECK(reads > 100u);
+            if (work == 0u) {
+                CHECK((stats->whole - before.whole) * 20u < reads);
+            } else {
+                /* or one more, the run before having ended just there */
+                CHECK(stats->whole_insns - before.whole_insns - reads <= 1u);
+                CHECK_EQ64(stats->whole - before.whole, reads);
+            }
+        }
+    }
+    m68k_ir_set_block_most(1u);
+}
+
 void test_m68020_ir(void)
 {
     const uint32_t hot = emu_jit_hot_threshold();
@@ -876,6 +977,7 @@ void test_m68020_ir(void)
     test_one_way();
     test_apart();
     test_deadlines();
+    test_waiting();
     m68k_ir_set_block_most(0u);
     emu_jit_set_hot_threshold(hot);
 }
