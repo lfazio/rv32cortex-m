@@ -697,7 +697,16 @@ void m68020_take_fault(m68k_cpu_t *c, uint32_t pc)
             return;
         }
     }
-    halt(c, "a bus or address error while taking one", pc);
+    {
+        uint32_t phys;
+        const bool lost = e->mapped && !m68030_translate(c, e->fault.addr, e->fault.fc,
+                                                         false, false, &phys);
+
+        halt(c,
+             (lost && e->lost_why != NULL) ? e->lost_why
+                                           : "a bus or address error while taking one",
+             pc);
+    }
 }
 
 /* A fault's frame, given back: the instruction is run again, but for the

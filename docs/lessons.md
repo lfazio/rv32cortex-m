@@ -7676,3 +7676,18 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   no banner, no RAM size, "the run did not finish". It had worked the first time,
   on a machine less busy. Three tries in a row failed the same way while eight
   builds ran beside them, which is what said that it was the host.
+- **"Gods does not run on the Falcon."** It ran for forty seconds. TOS 4.04 keeps the
+  68030's translation tables at `000700`, *Gods* puts its code there, and the
+  processor went on with what it remembered of them, 89 million instructions,
+  until it wanted a page it had not got. Then a bus error, and another in
+  taking it, and "a bus or address error while taking one", which is true of
+  every way a 68030 can die and helped nobody. Two things tell this one from
+  the rest at that moment, that the MMU is on and that the address has no
+  translation, so the message asks them and says what to add to the command
+  line. A crash that a person will meet by playing is worth the ten lines that
+  name it.
+- **BUM COPY.** *International Karate +* on the same machine said that it was a pirate's
+  copy. It catches every exception with one handler, and that handler's words
+  are about the only cause its author expected. The one it had was a read of
+  `FC0008`: it takes its random numbers from the ST's ROM. A message is the opinion
+  of whoever wrote the handler; the frame on the stack has the address.

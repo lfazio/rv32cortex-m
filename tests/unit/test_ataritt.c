@@ -286,6 +286,8 @@ static uint32_t vector_taken(uint32_t mask)
     return handler();
 }
 
+#include "tos_mmu.h"
+
 /* ------------------------------------------------------------------ */
 /* Memory                                                              */
 /* ------------------------------------------------------------------ */
@@ -2370,6 +2372,7 @@ static void test_console(void)
 void test_ataritt(void)
 {
     test_sizes();
+    test_mmu_option();
     test_protection();
     test_io_map();
     test_scu();

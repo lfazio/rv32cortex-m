@@ -216,6 +216,9 @@ a ladder, down crouches, and the trigger while crouching opens the
 inventory to take or leave a thing. The hero starts with no weapon: the
 first is a knife on the ground past the ladder.
 
+On a [Falcon](atarifalcon.md#programs-tried) or a [TT](ataritt.md) it is
+`--machine joystick,mmu=off`.
+
 **Frontier** wants no option. Any key leaves the intro, 1 to 5 choose where
 to start, F1 to F10 are the icons at the bottom of the screen, and the
 mouse presses the buttons. To take off: F4, "Launch Request", then F7. A

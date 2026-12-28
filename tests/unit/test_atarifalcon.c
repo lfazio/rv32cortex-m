@@ -20,6 +20,8 @@
 #define DMA_DATA 0xFF8604u
 #define DMA_MODE 0xFF8606u
 
+#include "tos_mmu.h"
+
 /* ------------------------------------------------------------------ */
 /* Memory, and the options                                             */
 /* ------------------------------------------------------------------ */
@@ -1245,6 +1247,7 @@ void test_atarifalcon(void)
 {
     test_sizes();
     test_options();
+    test_mmu_option();
     test_mode();
     test_io_map();
     test_blitter();

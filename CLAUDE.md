@@ -1474,7 +1474,10 @@ image of no bytes, a division by zero (`stx-track-image-of-no-bytes`).
 - **The ROM written for a machine is a document of it**: TOS 2.06 waits for
   the Microwire's data to be 0 where an article has it come back, writes
   `FF860E` on any STE with no guard, and finds the RAM by where an STE
-  repeats it (`aliased`). And a wrong model can be what makes a ROM work:
+  repeats it (`aliased`). And a younger ROM keeps things where the elder's
+  programs put theirs: *Gods* writes over TOS 4.04's translation tables and runs
+  40 s on what the 68030 remembers of them; the halt names it (`lost_why`). And
+  a wrong model can be what makes a ROM work:
   TOS 1.04 found an STE's 1 MB for as long as it had an ST's controller.
 
 ### The contract and its callers

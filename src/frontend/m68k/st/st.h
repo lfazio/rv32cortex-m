@@ -414,6 +414,7 @@ struct st {
     bool mono;
     bool blitter;
     bool fpu; /* option: a 68881 at FFFA40, or a 68882 */
+    bool mmu_off; /* option, of a 68030: it translates nothing */
     bool borders; /* option: the picture has them */
 
     uint64_t at[ST_EV_COUNT];
@@ -585,6 +586,10 @@ st_t *st_machine(void);
 const char *st_common_options(st_t *s);
 /* ... but for which monitor there is. */
 void st_other_options(st_t *s);
+/* "mmu", of a machine with a 68030: what is wrong with it, or NULL; and what
+ * it asks for, given to the processor. */
+const char *st_mmu_option(st_t *s);
+void st_mmu(const st_t *s, m68k_cpu_t *c);
 /* What there is in place of a ROM, or NULL. */
 const char *st_no_rom(const uint8_t *image, uint32_t size);
 /* The I/O page at `base`; the cartridge port, and RAM up to where a machine

@@ -32,7 +32,7 @@ The options are [the ST's](atarist.md#running-it), and these:
 |---|---|
 | `--ram N` | ST-RAM and TT-RAM together; the largest arrangement that fits, below. 2 MB at least |
 | `--disk FILE`, `--disk-ro FILE` | the hard disk, SCSI unit 0: an image of whole blocks of 512 bytes, partitioned as the machine has it. EmuTOS has the driver in the ROM; TOS wants one on the disk, as it did |
-| `--machine LIST` | `monitor=colour` or `mono`, the 1280 by 960 one; `port=modem1` or `modem2`, which serial port the console is on: the ST's, or the Z85C30's second; `joystick` |
+| `--machine LIST` | `monitor=colour` or `mono`, the 1280 by 960 one; `port=modem1` or `modem2`, which serial port the console is on: the ST's, or the Z85C30's second; `mmu=off`, for a program of the ST's that [writes over TOS's tables](atarifalcon.md#a-program-over-the-translation-tables), *Gods* among them; `joystick` |
 
 | MB given | ST-RAM | TT-RAM |
 |---|---|---|

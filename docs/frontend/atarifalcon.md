@@ -33,7 +33,7 @@ The options are [the ST's](atarist.md#running-it), and these:
 |---|---|
 | `--ram N` | 1, 4 or 14 MB: the largest that fits, and no less than 1 |
 | `--disk FILE`, `--disk-ro FILE` | the hard disk: an image of whole blocks of 512 bytes, partitioned as the machine has it. EmuTOS has the driver in the ROM; TOS 4.04 wants one on the disk, as it did |
-| `--machine LIST` | `monitor=vga` (the default), `colour`, `tv` or `mono`; `disk=ide` (the default) or `scsi`, which cable that disk is on; `mode=640x480x256`, [what it comes on with](#its-video-mode); `fpu`, a 68882 in the socket; `pad` and `joystick` |
+| `--machine LIST` | `monitor=vga` (the default), `colour`, `tv` or `mono`; `disk=ide` (the default) or `scsi`, which cable that disk is on; `mode=640x480x256`, [what it comes on with](#its-video-mode); `fpu`, a 68882 in the socket; `mmu=off`, [for a program of the ST's that writes over TOS's tables](#a-program-over-the-translation-tables); `pad` and `joystick` |
 
 An image of an IDE disk is in the order the machine's memory has: a disk
 taken out of a Falcon and read by a PC has its bytes in pairs the other way
@@ -87,6 +87,37 @@ A program starts with the machine if the disk has a `NEWDESK.INF` with a line
 `#Z 01 A:\DIR\PROGRAM.PRG@`. TOS 4.04 looks for it no further than an `#E` line
 that says no video mode, as an ST's does not; `#E 18 01 00 06 00 98` is ST High
 on a VGA monitor.
+
+And the ST's games there are here, with TOS 4.04 and `--floppy-ro`
+(2026-12-28):
+
+| game | |
+|---|---|
+| *Gods* (Renegade, 1991) | `--machine joystick,mmu=off`: its protection, intro and music, the change of disk, level 1. Without `mmu=off` it stops 40 seconds after the switch, as below |
+| *Frontier: Elite II* | its intro; no option wanted |
+| *Ikari Warriors* | its title and its demonstration |
+| *Ishar*, *Ishar II* | past the first picture with a key, to the credits and to the story |
+| *Indiana Jones*, *The Secret of Monkey Island* | to the desktop, from which they are started by hand; not gone further into |
+| *International Karate +* | **does not work, for want of an ST's ROM.** It takes its random numbers from `FC0000`, where an ST of TOS 1.0x has the ROM and a Falcon answers nothing: a bus error, which the game's own handler calls "BUM COPY". F1 as soon as it has loaded starts a match instead of the demonstration, and the first number drawn in that ends it. `atari-st` with TOS 1.04 plays it |
+
+### A program over the translation tables
+
+TOS 3 and TOS 4 turn the 68030's MMU on, with every address where it was, and
+keep its tables at `000700`. An ST has a few unused bytes there and then the
+system's variables, and a game that took the whole machine for itself put its
+code there: *Gods* does. The processor goes on with the 22 translations that it
+remembers (128 here) until it needs one it has not got, reads instructions for a
+table and has a bus error; taking that needs a stack, which has no
+translation either. That is the end of it, on a Falcon as here, as far as the
+documents say: nobody here has asked one.
+
+The runner says so, "a program wrote over the 68030's translation table", in
+place of a double fault's words, and `--machine mmu=off` is the remedy: TC
+keeps what is written to it and turns nothing on. What TOS maps is itself, so
+it misses nothing. A program that maps memory of its own, an operating system
+of more than one task, is not to be run so. The option is
+[the TT's](ataritt.md) too, where the same game stops for the same reason under
+TOS 3.06.
 
 ## What it has
 

@@ -385,7 +385,7 @@ bool m68030_mmu_set(m68k_cpu_t *c, uint32_t ext, uint64_t v)
             m->tc &= ~M68030_TC_E;
             ok = false;
         }
-        c->ext.mapped = (m->tc & M68030_TC_E) != 0u;
+        c->ext.mapped = (m->tc & M68030_TC_E) != 0u && !c->ext.mmu_off;
         m68020_directly(&c->ext);
         if (((m->tc >> 20) & 15u) >= 8u) {
             const uint8_t shift = (uint8_t)((m->tc >> 20) & 15u);

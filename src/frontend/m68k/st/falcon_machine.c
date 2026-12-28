@@ -651,7 +651,7 @@ static const char *falcon_attach(const emu_machine_io_t *io)
     f->coprocessor = emu_machine_option(s->io.options, "fpu", v, sizeof(v));
     st_other_options(s);
     s->pads.plugged = emu_machine_option(s->io.options, "pad", v, sizeof(v));
-    return NULL;
+    return st_mmu_option(s);
 }
 
 static void falcon_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
@@ -662,6 +662,7 @@ static void falcon_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
     m68020_set_model(c, M68K_MODEL_68030,
                      g_falcon.coprocessor ? M68K_FPU_68882 : M68K_FPU_NONE);
     c->ext.addr_mask = M68K_ADDR_MASK;
+    st_mmu(st_machine(), c);
 }
 
 static bool add_ide(falcon_t *f, emu_bus_t *bus)

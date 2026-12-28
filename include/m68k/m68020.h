@@ -234,6 +234,9 @@ typedef struct {
     /* The function code of the bus cycle a device is asked in, which is not
      * the mode's where MOVES or a table search makes it. */
     uint8_t bus_fc;
+    /* TC's E changes nothing: the machine is one without the MMU's work, as
+     * a program of the 68000's time expects. Its machine's to say. */
+    bool mmu_off;
 
     m68020_fault_t fault;
     /*
@@ -252,6 +255,9 @@ typedef struct {
     m68030_mmu_t mmu;
     m68040_mmu_t mmu40;
     m68k_fpu_t fpu; /* model NONE: the F-line is refused */
+    /* What to say when it stops for want of a page to stack a fault on,
+     * where the machine knows of a reason; or NULL. */
+    const char *lost_why;
 } m68020_t;
 
 /* ------------------------------------------------------------------ */

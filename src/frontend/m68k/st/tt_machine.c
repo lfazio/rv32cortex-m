@@ -491,6 +491,13 @@ static const char *tt_attach(const emu_machine_io_t *io)
             return "port is modem1 or modem2";
         }
     }
+    {
+        const char *const wrong = st_mmu_option(s);
+
+        if (wrong != NULL) {
+            return wrong;
+        }
+    }
     return st_common_options(s);
 }
 
@@ -501,6 +508,7 @@ static void tt_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
     m68k_ops_init(cpu, bus, coreid);
     m68020_set_model(c, M68K_MODEL_68030, M68K_FPU_68882);
     c->ext.addr_mask = UINT32_MAX;
+    st_mmu(st_machine(), c);
 }
 
 static bool tt_add_devices(emu_cpu_t *cpu, emu_bus_t *bus, unsigned index)

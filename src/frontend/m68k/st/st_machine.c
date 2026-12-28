@@ -857,6 +857,35 @@ void st_other_options(st_t *s)
     s->blit_cycle = 4u;
 }
 
+#if M68K_020
+/*
+ * A TT's and a Falcon's TOS keeps the 68030's table of translations at
+ * 000700, where a program that was written for an ST and takes the machine
+ * for itself may put its code: *Gods* does. The processor then goes on until
+ * its cache of translations has lost a page.
+ */
+const char *st_mmu_option(st_t *s)
+{
+    char v[16];
+
+    s->mmu_off = false;
+    if (emu_machine_option(s->io.options, "mmu", v, sizeof(v))) {
+        s->mmu_off = strcmp(v, "off") == 0;
+        if (!s->mmu_off && strcmp(v, "on") != 0) {
+            return "mmu is on or off";
+        }
+    }
+    return NULL;
+}
+
+void st_mmu(const st_t *s, m68k_cpu_t *c)
+{
+    c->ext.mmu_off = s->mmu_off;
+    c->ext.lost_why = "a program wrote over the 68030's translation table, which "
+                      "TOS keeps at 000700; --machine mmu=off does without it";
+}
+#endif
+
 static const char *st_attach(const emu_machine_io_t *io)
 {
     char v[16];
