@@ -57,6 +57,7 @@ import concurrent.futures
 import os
 import re
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -136,11 +137,22 @@ def link_of(build, sub, target):
 
 
 def run(cmd, cwd=None, limit=20):
-    try:
-        return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True,
-                              errors="replace", timeout=limit, check=False)
-    except subprocess.TimeoutExpired:
-        return None
+    """None if it had to be stopped -- it, and whatever it had started: a
+    --tool is often a script with a pool of its own, and killed alone it left
+    five mutants in their loops for a day, a core each."""
+    with subprocess.Popen(cmd, cwd=cwd, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True, errors="replace",
+                          start_new_session=True) as p:
+        try:
+            out, err = p.communicate(timeout=limit)
+            return subprocess.CompletedProcess(cmd, p.returncode, out, err)
+        except subprocess.TimeoutExpired:
+            return None
+        finally:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
 
 
 def main():
