@@ -177,6 +177,9 @@ vcvt.u32.f32 s5, s6
 vcvtr.u32.f32 s0, s31
 vcvt.f32.s32 s1, s2
 vcvt.f32.u32 s0, s3
+vcvt.s16.f32 s0, s0, #0
+vcvt.u16.f32 s0, s0, #0
+vcvt.s16.f32 s31, s31, #0
 vmaxnm.f32 s0, s1, s2
 vminnm.f32 s31, s2, s3
 vmov      s3, r0
@@ -268,6 +271,13 @@ vcmp.f32  s1, s3
 vcmpe.f32 s1, s2
 vcmpe.f32 s4, s31
 vmrs      APSR_nzcv, fpscr
+ldrd      r0, r1, [r4, #0]
+ldrd      r12, lr, [r11, #1020]
+strd      r2, r3, [r4, #464]
+strd      lr, r0, [r12, #4]
+it        cs
+strhcs    r0, [r12], #2
+subs.w    r3, r9, #16
 EOF
 
 # MVE (Helium), the N6's Cortex-M55 only: assembled for that core, Q7
@@ -383,7 +393,7 @@ uint8_t *emu_jit_cursor;
 uint8_t *emu_jit_limit;
 bool emu_jit_overflow;
 
-static uint8_t buf[1024];
+static uint8_t buf[2048];
 
 /*
  * t2_sync_code reaches the platform for cache maintenance. Nothing here
@@ -604,6 +614,9 @@ int main(void)
     t2_vfp1(T2_VCVT_U32, false, 0u, 31u);
     t2_vfp1(T2_VCVT_F32, true, 1u, 2u);
     t2_vfp1(T2_VCVT_F32, false, 0u, 3u);
+    t2_vcvt_16(0u, true);
+    t2_vcvt_16(0u, false);
+    t2_vcvt_16(31u, true);
     t2_vfp3(T2_VMAXNM_VMINNM, false, 0u, 1u, 2u);
     t2_vfp3(T2_VMAXNM_VMINNM, true, 31u, 2u, 3u);
     t2_vmov_core(3u, 0u, false);
@@ -720,6 +733,18 @@ int main(void)
         t2_vcmp(4u, 31u, true);
         t2_vmrs_apsr();
     }
+
+    /* whole groups, by pairs */
+    (void)t2_ldrd_imm(0u, 1u, 4u, 0u);
+    (void)t2_ldrd_imm(12u, 14u, 11u, 1020u);
+    (void)t2_strd_imm(2u, 3u, 4u, 464u);
+    (void)t2_strd_imm(14u, 0u, 12u, 4u);
+    if (t2_ldrd_imm(0u, 1u, 4u, 1024u) || t2_strd_imm(0u, 1u, 4u, 2u)) {
+        printf("refused offsets taken\n");
+    }
+    t2_emit16(0xBF28u); /* IT CS */
+    t2_st_post(0u, 12u, 2u);
+    t2_subs_imm(3u, 9u, 16u);
 
     for (uint8_t *p = buf; p < emu_jit_cursor; p++) {
         printf("%02x", *p);

@@ -7617,3 +7617,37 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   objects, and the build's object of the test was from before. It builds the tree
   first now, and nine of the 60 died of it. What gave it away was a mutant that
   could not have lived.
+- **The usual case is asked for once.** Thumb-2's vector lowering kept what lies
+  past vl by masking each word, five instructions of every nine, because a short
+  vl is legal. In a compiler's loop it happens once, in the last turn. Asked once
+  an instruction, with the tail saved before and put back after by two calls that
+  the whole group branches round, the word is its load, its operation and its
+  store. The calls went after the block's return, where they cost no fetch. The
+  same for the functions the permutations were: a call was some forty cycles
+  before its first element. `vloops` went from 38.03 host cycles an instruction to
+  32.59 on the F746, and from 43.36 to 35.88 on the N6, which had been thought to
+  need its own Helium forms for it.
+- **One loop out of 39 said what the total did not.** With every lowering in,
+  `sumf`, which none of them touched, was 2.2 times slower in some builds and not
+  in others. The interpreter had once handed over in the middle of the loop, a
+  block began there, and from then on the block from the loop's head stopped
+  before it. Two blocks chain, except those that set the FPU's mode, which leave
+  through the dispatcher. The first remedy was never to stop in a loop, and it
+  was right in the build at hand and in CoreMark at 64 KB, 7% faster. At 32 KB
+  CoreMark was 28% slower: a second copy of a loop is paid for in evictions. The
+  second remedy, only for loops of floats once the buffer had been full, gave
+  that back and lost `deint`, whose second block has to ask for the vtype again.
+  Each was found by printing every loop beside the build before, and by the size
+  that the change was not for.
+- **A generator that writes constants asks the optimiser and not the backend.**
+  fuzz-ir set vl by an immediate, as the first test of a vector operation had. The
+  passes knew the value, the lowering took it as known, and 5,816 inputs replayed
+  on the board had not one where Thumb-2 compared vl with the group's at run time.
+  With the count, the address and the scalar in registers, 1,500 inputs found a
+  group of two bytes stored as four: no frontend makes one, the contract allows
+  it, and the next frontend would have.
+- **The firmware that CMake does not build.** `ir-board.sh` compiles its own list
+  of files. The day `EMU_JIT_BLOCKS` moved from a header to an option, it stopped
+  compiling, and nothing said so until somebody wanted it. A test builds it now,
+  without a board. The same day `build-matrix.sh rv32-zve` said that all was well
+  after building nothing, there being no such row; it names the error now.

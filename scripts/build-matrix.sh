@@ -182,7 +182,8 @@ fi
 # A file is the simplest thing that crosses the subshell boundary.
 #
 failures=$(mktemp)
-trap 'rm -f "$failures"' EXIT
+ran=$(mktemp)
+trap 'rm -f "$failures" "$ran"' EXIT
 
 echo "$matrix" | while IFS='|' read -r name plat opts why; do
     [ -n "$name" ] || continue
@@ -197,6 +198,7 @@ echo "$matrix" | while IFS='|' read -r name plat opts why; do
     esac
 
     dir=build/mx-$name
+    echo "$name" >>"$ran"
     printf '%-18s ' "$name"
 
     # The firmware platforms cross-compile; the toolchain file is not
@@ -300,6 +302,11 @@ echo "$matrix" | while IFS='|' read -r name plat opts why; do
 done
 
 echo
+# A name that is no row's built nothing, and "all" of nothing were built.
+if [ ! -s "$ran" ]; then
+    echo "build-matrix: no row is called $filter (--list prints them)" >&2
+    exit 2
+fi
 if [ -s "$failures" ]; then
     echo "build-matrix: $(wc -l <"$failures") configuration(s) failed:" >&2
     sed 's/^/  /' "$failures" >&2

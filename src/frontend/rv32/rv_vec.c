@@ -1350,55 +1350,248 @@ static inline void el_copy(uint8_t *d, const uint8_t *s, uint32_t eb)
 }
 
 /*
- * An indexed access whose every byte lies in plain RAM: one pass over the
- * active indices for the extent, one question of vmem_direct, then the
- * elements in order -- which is what the specification asks of vloxei and
- * vsoxei, and lets vluxei and vsuxei have. False, nothing done, where it
- * is not so.
+ * One field's elements between its group at `reg` and memory from `mem`,
+ * `stride` bytes apart, each active one below `n`. By width, so that an
+ * element is a load and a store: asked for each of them which width it
+ * was, a three-field load of bytes (`gray`, vloops.c) spent 37% of its
+ * time here on the F746.
+ */
+#define FIELD(T)                                                               \
+    do {                                                                       \
+        typedef T __attribute__((may_alias, aligned(1))) mem_t;                \
+        typedef T __attribute__((may_alias)) reg_t;                            \
+        reg_t *const r = (reg_t *)(void *)reg;                                 \
+                                                                               \
+        if (load && m == NULL) {                                               \
+            for (; i < n; i++, mem += stride) {                                \
+                r[i] = *(const mem_t *)(void *)mem;                            \
+            }                                                                  \
+        } else {                                                               \
+            for (; i < n; i++, mem += stride) {                                \
+                if (m != NULL && ((m[i >> 3] >> (i & 7u)) & 1u) == 0u) {       \
+                    continue;                                                  \
+                }                                                              \
+                if (load) {                                                    \
+                    r[i] = *(const mem_t *)(void *)mem;                        \
+                } else {                                                       \
+                    *(mem_t *)(void *)mem = r[i];                              \
+                }                                                              \
+            }                                                                  \
+        }                                                                      \
+    } while (0)
+
+static void vmem_field(uint8_t *reg, uint8_t *mem, int32_t stride, uint32_t i,
+                       uint32_t n, uint32_t eb, const uint8_t *m, bool load)
+{
+    if (eb == 1u) {
+        FIELD(uint8_t);
+    } else if (eb == 2u) {
+        FIELD(uint16_t);
+    } else {
+        FIELD(uint32_t);
+    }
+}
+
+/*
+ * The commonest indexed access, one field and no mask, by both widths:
+ * elements from i while each is within `lim` of the RAM at `host`, whose
+ * offset an index and `delta` make. The first not done.
+ */
+#define INDEXED(IT, DT)                                                        \
+    do {                                                                       \
+        typedef DT __attribute__((may_alias, aligned(1))) mem_t;               \
+        typedef DT __attribute__((may_alias)) reg_t;                           \
+        const IT *const x = (const IT *)(const void *)index;                   \
+        reg_t *const r = (reg_t *)(void *)reg;                                 \
+                                                                               \
+        for (; i < n; i++) {                                                   \
+            const uint32_t off = (uint32_t)x[i] + delta;                       \
+                                                                               \
+            if (off > lim || (!RV_MISALIGNED_OK && off % sizeof(DT) != 0u)) {  \
+                break;                                                         \
+            }                                                                  \
+            if (load) {                                                        \
+                r[i] = *(const mem_t *)(void *)(host + off);                   \
+            } else {                                                           \
+                *(mem_t *)(void *)(host + off) = r[i];                         \
+            }                                                                  \
+        }                                                                      \
+    } while (0)
+
+#define INDEXED_BY(IT)                                                         \
+    do {                                                                       \
+        if (eb == 1u) {                                                        \
+            INDEXED(IT, uint8_t);                                              \
+        } else if (eb == 2u) {                                                 \
+            INDEXED(IT, uint16_t);                                             \
+        } else {                                                               \
+            INDEXED(IT, uint32_t);                                             \
+        }                                                                      \
+    } while (0)
+
+typedef uint16_t __attribute__((may_alias)) index16_t;
+typedef uint32_t __attribute__((may_alias)) index32_t;
+
+static uint32_t vmem_indexed1(uint8_t *reg, const uint8_t *index, uint8_t *host,
+                              uint32_t delta, uint32_t lim, uint32_t i, uint32_t n,
+                              uint32_t eb, uint32_t ib, bool load)
+{
+    if (ib == 1u) {
+        INDEXED_BY(uint8_t);
+    } else if (ib == 2u) {
+        INDEXED_BY(index16_t);
+    } else {
+        INDEXED_BY(index32_t);
+    }
+    return i;
+}
+
+/*
+ * An indexed access's elements for as long as they lie in the RAM its
+ * first one does: true, all of them done, or false with vstart at the
+ * first that does not -- from where one at a time goes on, and says what
+ * refused it. In order, which is what the specification asks of vloxei
+ * and vsoxei, and lets vluxei and vsuxei have. A store while an LR
+ * reservation stands is all one at a time.
  */
 static bool vmem_indexed(rv_hart_t *h, uint32_t vd, uint32_t vs2, uint32_t base,
                          uint32_t evl, uint32_t eb, uint32_t ib, uint32_t fields,
                          uint32_t fstep, bool vm, bool load)
 {
-    uint32_t lo = 0xFFFFFFFFu;
-    uint32_t hi = 0u;
-    uint32_t low = 0u; /* the addresses' low bits */
+    const uint32_t span = fields * eb;
+    uint32_t i = h->vstart;
 
-    for (uint32_t i = h->vstart; i < evl; i++) {
-        if (vm || m_get(h, 0u, i)) {
-            const uint32_t a = base + el_get(h, vs2, i, ib);
+    if (i >= evl) {
+        return false;
+    }
+#if RV_EXT_A
+    if (!load && h->resv_valid) {
+        return false;
+    }
+#endif
+    const uint32_t first = base + el_get(h, vs2, i, ib);
+    uint8_t *const at = vmem_direct(h, first, (uint64_t)first + 1u, load);
 
-            lo = (a < lo) ? a : lo;
-            hi = (a > hi) ? a : hi;
-            low |= a;
+    if (at == NULL) {
+        return false;
+    }
+    const emu_region_t *const r = emu_bus_find(h->bus, first);
+    uint8_t *const host = (uint8_t *)r->host;
+
+    if (r->size < span || (r->base & 3u) != 0u) {
+        return false;
+    }
+    if (vm && fields == 1u) {
+        i = vmem_indexed1(el_ptr(h, vd, 0u, eb), el_ptr(h, vs2, 0u, ib), host,
+                          base - r->base, r->size - span, i, evl, eb, ib, load);
+        h->vstart = (i < evl) ? i : 0u;
+        return i >= evl;
+    }
+    for (; i < evl; i++) {
+        if (!vm && !m_get(h, 0u, i)) {
+            continue;
+        }
+        const uint32_t a = base + el_get(h, vs2, i, ib);
+        const uint32_t off = a - r->base;
+
+#if RV_MISALIGNED_OK
+        if (off > r->size - span) {
+#else
+        if (off > r->size - span || a % eb != 0u) {
+#endif
+            h->vstart = i;
+            return false;
+        }
+        for (uint32_t f = 0u; f < fields; f++) {
+            uint8_t *const reg = el_ptr(h, vd + f * fstep, i, eb);
+            uint8_t *const mem = host + off + f * eb;
+
+            el_copy(load ? reg : mem, load ? mem : reg, eb);
         }
     }
-#if RV_MISALIGNED_OK
-    (void)low;
-#else
-    if (low % eb != 0u) {
+    h->vstart = 0u;
+    return true;
+}
+
+/* Unit-stride and strided accesses the same: all of it, or nothing. */
+static bool vmem_strided(rv_hart_t *h, uint32_t vd, uint32_t base, int64_t stride,
+                         uint32_t evl, uint32_t eb, uint32_t fields, uint32_t fstep,
+                         bool vm, bool load)
+{
+    const uint32_t sb = fields * eb; /* bytes a segment */
+    const int64_t first = (int64_t)base + (int64_t)h->vstart * stride;
+    const int64_t last = (int64_t)base + (int64_t)(evl - 1u) * stride;
+    const int64_t lo = (first < last) ? first : last;
+    const int64_t hi = ((first < last) ? last : first) + (int64_t)sb;
+
+#if !RV_MISALIGNED_OK
+    if ((base % eb) != 0u || (stride % (int64_t)eb) != 0) {
         return false;
     }
 #endif
     uint8_t *const mem =
-        (lo <= hi) ? vmem_direct(h, lo, (uint64_t)hi + fields * eb, load) : NULL;
+        (lo >= 0) ? vmem_direct(h, (uint64_t)lo, (uint64_t)hi, load) : NULL;
 
     if (mem == NULL) {
         return false;
     }
-    for (uint32_t i = h->vstart; i < evl; i++) {
-        if (!vm && !m_get(h, 0u, i)) {
-            continue;
+    if (vm && fields == 1u && stride == (int64_t)eb) {
+        uint8_t *const reg = el_ptr(h, vd, h->vstart, eb);
+        const size_t n = (size_t)(evl - h->vstart) * eb;
+
+        if (load) {
+            memcpy(reg, mem, n);
+        } else {
+            memcpy(mem, reg, n);
         }
-        uint8_t *const seg = mem + (base + el_get(h, vs2, i, ib) - lo);
-
+    } else if (load || fields == 1u || stride >= (int64_t)sb || stride <= -(int64_t)sb) {
+        /* a field at a time: no segment meets another */
         for (uint32_t f = 0u; f < fields; f++) {
-            uint8_t *const reg = el_ptr(h, vd + f * fstep, i, eb);
+            vmem_field(el_ptr(h, vd + f * fstep, 0u, eb), mem + (first - lo) + f * eb,
+                       (int32_t)stride, h->vstart, evl, eb, vm ? NULL : vfile(h), load);
+        }
+    } else {
+        for (uint32_t i = h->vstart; i < evl; i++) {
+            if (!vm && !m_get(h, 0u, i)) {
+                continue;
+            }
+            uint8_t *const seg = mem + ((int64_t)base + (int64_t)i * stride - lo);
 
-            el_copy(load ? reg : seg + f * eb, load ? seg + f * eb : reg, eb);
+            for (uint32_t f = 0u; f < fields; f++) {
+                el_copy(seg + f * eb, el_ptr(h, vd + f * fstep, i, eb), eb);
+            }
         }
     }
     h->vstart = 0u;
+    return true;
+}
+
+bool rv_hart_vec_plain(rv_hart_t *h, uint32_t insn, uint32_t shape)
+{
+    const bool load = (insn & 0x7Fu) == 0x07u;
+    const uint32_t eb = shape & 15u;
+    const uint32_t ib = (shape >> 4) & 15u;
+    const uint32_t fields = (shape >> 8) & 15u;
+    const uint32_t fstep = (shape >> 12) & 15u;
+    const uint32_t vd = (insn >> 7) & 31u;
+    const uint32_t r2 = (insn >> 20) & 31u; /* the indices, or the stride's */
+    const uint32_t base = h->x[(insn >> 15) & 31u];
+    const uint32_t vl = h->vl;
+
+    if (h->vstart != 0u || vl == 0u) {
+        return false;
+    }
+    if (ib != 0u) {
+        if (!vmem_indexed(h, vd, r2, base, vl, eb, ib, fields, fstep, true, load)) {
+            return false;
+        }
+    } else if (!vmem_strided(h, vd, base,
+                             ((insn >> 26) & 3u) == 2u ? (int64_t)(int32_t)h->x[r2]
+                                                       : (int64_t)(fields * eb),
+                             vl, eb, fields, fstep, true, load)) {
+        return false;
+    }
+    vs_dirty(h);
     return true;
 }
 
@@ -1526,56 +1719,17 @@ static rv_exc_t vmem(rv_hart_t *h, uint32_t insn, uint32_t *tval)
      * go straight to it: one copy where the elements are contiguous and
      * all active, an element at a time where not. Nothing in RAM can
      * fault, so what is left of the semantics is which bytes move.
-     * Indexed accesses ask it once too, their extent a pass over the
-     * indices (vmem_indexed).
+     * Indexed accesses ask it of their first element, and each other
+     * whether it is in the same RAM (vmem_indexed).
      */
     if (indexed && vmem_indexed(h, vd, umop, base, evl, eb, ib, fields, fstep, vm, load)) {
         return RV_EXC_NONE;
     }
-    if (!indexed && h->vstart < evl) {
-        const uint32_t sb = fields * eb; /* bytes a segment */
-        const int64_t stride = (mop == 2u) ? (int64_t)(int32_t)h->x[umop]
-                                           : (int64_t)sb;
-        const int64_t first = (int64_t)base + (int64_t)h->vstart * stride;
-        const int64_t last = (int64_t)base + (int64_t)(evl - 1u) * stride;
-        const int64_t lo = (first < last) ? first : last;
-        const int64_t hi = ((first < last) ? last : first) + (int64_t)sb;
-        uint8_t *mem = NULL;
-
-#if !RV_MISALIGNED_OK
-        if ((base % eb) == 0u && (stride % (int64_t)eb) == 0)
-#endif
-        if (lo >= 0) {
-            mem = vmem_direct(h, (uint64_t)lo, (uint64_t)hi, load);
-        }
-        if (mem != NULL) {
-            if (vm && fields == 1u && stride == (int64_t)eb) {
-                uint8_t *const reg = el_ptr(h, vd, h->vstart, eb);
-                const size_t n = (size_t)(evl - h->vstart) * eb;
-
-                if (load) {
-                    memcpy(reg, mem, n);
-                } else {
-                    memcpy(mem, reg, n);
-                }
-            } else {
-                for (uint32_t i = h->vstart; i < evl; i++) {
-                    if (!vm && !m_get(h, 0u, i)) {
-                        continue;
-                    }
-                    uint8_t *const seg =
-                        mem + ((int64_t)base + (int64_t)i * stride - lo);
-
-                    for (uint32_t f = 0u; f < fields; f++) {
-                        uint8_t *const reg = el_ptr(h, vd + f * fstep, i, eb);
-
-                        el_copy(load ? reg : seg + f * eb, load ? seg + f * eb : reg, eb);
-                    }
-                }
-            }
-            h->vstart = 0u;
-            return RV_EXC_NONE;
-        }
+    if (!indexed && h->vstart < evl &&
+        vmem_strided(h, vd, base,
+                     (mop == 2u) ? (int64_t)(int32_t)h->x[umop] : (int64_t)(fields * eb),
+                     evl, eb, fields, fstep, vm, load)) {
+        return RV_EXC_NONE;
     }
 
     /*
@@ -1697,6 +1851,11 @@ static rv_exc_t fcvt(rv_hart_t *h, const vop_t *o, uint32_t frm,
         const bool sgn = (k & 1u) != 0u;
         const uint32_t rm = (k >= 0x16u) ? FRM_RTZ : frm;
 
+        if (rm == FRM_RTZ && o->vm && h->vstart == 0u) { /* C's cast */
+            rv_vf_trunc16(el_ptr(h, o->vd, 0u, 2u), el_ptr(h, o->vs2, 0u, 4u), o->vl,
+                          sgn, flags);
+            return RV_EXC_NONE;
+        }
         for (uint32_t i = h->vstart; i < o->vl; i++) {
             if (!active(h, o, i)) {
                 continue;

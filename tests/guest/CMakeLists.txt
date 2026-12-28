@@ -191,6 +191,7 @@ endif()
 # Of vloops.c, built for RV32 and for ARMv8.1-M. 4 is a test; a figure of
 # translated code wants enough to outlast the translator.
 set(VLOOPS_ROUNDS "4" CACHE STRING "vloops rounds of each loop")
+set(VLOOPS_ONLY "all" CACHE STRING "the one loop of vloops.c to run, by its name, or all")
 if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
    EMU_GUEST_ARCH_ARMV8M_TZ OR EMU_GUEST_ARCH_ARMV81M OR
    EMU_GUEST_ARCH_ARMV81M_TZ OR EMU_GUEST_ARCH_ARMV6M)
@@ -339,7 +340,7 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
             add_armv7m_guest(${_v} V81_ONLY OPT -O3
                 SOURCES start.S
                 EXTRA_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/vloops.c"
-                FLAGS ${_nomve} -ffp-contract=off -DVLOOPS_ROUNDS=${VLOOPS_ROUNDS})
+                FLAGS ${_nomve} -ffp-contract=off -DVLOOPS_ROUNDS=${VLOOPS_ROUNDS} -DVLOOPS_ONLY=${VLOOPS_ONLY})
         endforeach()
         # And by clang, where there is one that has the target: it
         # vectorises nearly every one of the 39 loops, tail-predicated, and
@@ -357,7 +358,7 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
                     COMMAND ${_cl} -O3 -g -ffreestanding -fno-common
                             -ffp-contract=off -fno-math-errno
                             -Wno-unknown-attributes -Wno-ignored-attributes
-                            -DVLOOPS_ROUNDS=${VLOOPS_ROUNDS}
+                            -DVLOOPS_ROUNDS=${VLOOPS_ROUNDS} -DVLOOPS_ONLY=${VLOOPS_ONLY}
                             -c "${CMAKE_CURRENT_SOURCE_DIR}/vloops.c" -o "${_o}.o"
                     COMMAND ${ARM_GCC} -mthumb -mcpu=cortex-m55
                             -mfloat-abi=hard -nostdlib
@@ -813,7 +814,7 @@ foreach(_v vloops vloops-s)
     endif()
     add_guest_image(${_v} SOURCES start.S vloops.c
                     FLAGS -march=${_march} -O3 -ffp-contract=off
-                          -DVLOOPS_ROUNDS=${VLOOPS_ROUNDS})
+                          -DVLOOPS_ROUNDS=${VLOOPS_ROUNDS} -DVLOOPS_ONLY=${VLOOPS_ONLY})
 endforeach()
 
 # The vector unit's single precision on special values (vecfp.c), for

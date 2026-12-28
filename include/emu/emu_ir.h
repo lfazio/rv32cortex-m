@@ -197,6 +197,14 @@ typedef struct emu_ir_sink emu_ir_sink_t; /* emu_ir_sink, at the end */
 #define EMU_IR_RM_ROD 3u
 #define EMU_IR_VOP_RM(imm) (((uint32_t)(imm) >> 22) & 3u)
 #define EMU_IR_VOP_IMM_RM(rm) ((uint32_t)(rm) << 22)
+/*
+ * How far below one the group's LMUL is, log2, for the EMU_IR_VOP forms
+ * that are neither widening nor narrowing: vl is then at most
+ * 16 >> frac >> SEW, and a backend may take a vl of just that for the
+ * whole group. 0 says nothing, and is always right.
+ */
+#define EMU_IR_VOP_FRAC(imm) (((uint32_t)(imm) >> 26) & 3u)
+#define EMU_IR_VOP_IMM_FRAC(frac) ((uint32_t)(frac) << 26)
 
 /*
  * EMU_IR_VRED's operations: vd[0] = vs1[0] op every active element of
@@ -323,6 +331,15 @@ typedef struct emu_ir_sink emu_ir_sink_t; /* emu_ir_sink, at the end */
 #define EMU_IR_VF_FEQ 24u /* a == b, quiet */
 #define EMU_IR_VF_FLT 25u /* a < b, signalling */
 #define EMU_IR_VF_FLE 26u /* a <= b, signalling */
+/*
+ * And two that are, to a 16-bit integer: imm's group is vs2's, of singles,
+ * and vd half of it -- or half a register -- disjoint from vs2's or its
+ * first registers. Out of range or NaN is invalid alone, and saturates.
+ */
+#define EMU_IR_VF_TO_I16 27u
+#define EMU_IR_VF_TO_U16 28u
+#define EMU_IR_VF_IS_NARROW(op)                                                \
+    ((op) == EMU_IR_VF_TO_I16 || (op) == EMU_IR_VF_TO_U16)
 
 /*
  * EMU_IR_VFRED's: vd[0] = vs1[0] op each active element of vs2 below vl,
@@ -1101,7 +1118,8 @@ typedef enum emu_ir_op {
      * and under a mask only where its bit is set -- from vs2, vs1 or the
      * scalar, and vd as it was; the rest of vd left alone.
      *
-     *   aux  EMU_IR_VFOP_AUX(op, rm): the operation and its rounding mode
+     *   aux  EMU_IR_VFOP_AUX(op, rm): the operation and its rounding mode;
+     *        two are to halfwords (EMU_IR_VF_IS_NARROW)
      *   imm  EMU_IR_VFOP_IMM(vd, vs2, vs1, lg, vm, masked, vf), the mask
      *        register vm outside vd's group when masked, as EMU_IR_VOPM's
      *   a    the scalar operand for a .vf form, or EMU_IR_NO_TEMP

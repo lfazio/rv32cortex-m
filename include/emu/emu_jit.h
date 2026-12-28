@@ -1094,6 +1094,12 @@ static inline bool emu_jit_overflowed(void)
  */
 bool emu_jit_entry_known(uint32_t pc);
 
+/*
+ * Whether this core's buffer has ever been full and compacted: past that a
+ * translator that makes a second copy of code pays for it in evictions.
+ */
+bool emu_jit_has_compacted(void);
+
 /* --- the dispatch loop -------------------------------------------- */
 
 emu_run_reason_t emu_jit_run(emu_cpu_t *cpu, uint32_t budget, uint32_t *retired,

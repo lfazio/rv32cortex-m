@@ -28,7 +28,7 @@
 #include <math.h>
 #include <string.h>
 
-#if RV_EXT_ZVE32F
+#if RV_EXT_F
 #include "rv32/rv_vec.h"
 #endif
 
@@ -427,6 +427,86 @@ static void test_vfp_estimate_tables(void)
 }
 #endif
 
+/*
+ * To an integer towards zero, C's cast, which f_trunc answers without
+ * SoftFloat where it can: held to a double, which holds every single and
+ * every bound here. Every sign and exponent, and the mantissas whose bits
+ * cross the point: one bit, all below it, all, none.
+ */
+static uint32_t cast_of(uint32_t a, double lo, double hi, uint32_t *flags)
+{
+    float f;
+
+    memcpy(&f, &a, sizeof(f));
+    if (isnan(f)) {
+        *flags |= FFLAG_NV;
+        return (uint32_t)(int64_t)hi;
+    }
+
+    const double d = trunc((double)f);
+
+    if (d < lo || d > hi) {
+        *flags |= FFLAG_NV;
+        return (uint32_t)(int64_t)((d < lo) ? lo : hi);
+    }
+    *flags |= (d != (double)f) ? FFLAG_NX : 0u;
+    return (uint32_t)(int64_t)d;
+}
+
+static void test_casts(void)
+{
+    static const struct {
+        rv_vf_op_t op;
+        double lo, hi;
+        uint32_t mask;
+    } k_to[] = {
+        {RV_VF_TO_I32, -2147483648.0, 2147483647.0, 0xFFFFFFFFu},
+        {RV_VF_TO_U32, 0.0, 4294967295.0, 0xFFFFFFFFu},
+#if RV_EXT_ZVE32F
+        {RV_VF_TO_I16, -32768.0, 32767.0, 0xFFFFu},
+        {RV_VF_TO_U16, 0.0, 65535.0, 0xFFFFu},
+#endif
+    };
+    uint32_t wrong = 0u, asked = 0u;
+
+    for (uint32_t t = 0u; t < sizeof(k_to) / sizeof(k_to[0]); t++) {
+        for (uint32_t se = 0u; se < 512u; se++) {
+            for (uint32_t k = 0u; k < 72u; k++) {
+                const uint32_t one = 1u << (k % 24u);
+                const uint32_t m = (k < 24u)   ? one
+                                   : (k < 48u) ? one - 1u
+                                               : 0x7FFFFFu ^ (one - 1u);
+                const uint32_t a = (se << 23) | (m & 0x7FFFFFu);
+                uint32_t want_f = 0u, got_f = 0u;
+                const uint32_t want =
+                    cast_of(a, k_to[t].lo, k_to[t].hi, &want_f) & k_to[t].mask;
+
+                asked++;
+                if (rv_vf32(k_to[t].op, a, 0u, 0u, FRM_RTZ, &got_f) != want ||
+                    got_f != want_f) {
+                    wrong++;
+                }
+#if RV_EXT_ZVE32F
+                if (k_to[t].mask == 0xFFFFu) { /* and the vector's loop of them */
+                    uint32_t src[3] = {a, a, a};
+                    uint16_t dst[3] = {0xA5A5u, 0xA5A5u, 0xA5A5u};
+
+                    got_f = 0u;
+                    rv_vf_trunc16((uint8_t *)dst, (const uint8_t *)src, 2u,
+                                  k_to[t].op == RV_VF_TO_I16, &got_f);
+                    if (dst[0] != want || dst[1] != want || dst[2] != 0xA5A5u ||
+                        got_f != want_f) {
+                        wrong++;
+                    }
+                }
+#endif
+            }
+        }
+    }
+    CHECK_EQ(wrong, 0u);
+    CHECK(asked >= 2u * 512u * 72u);
+}
+
 void test_fpu(void)
 {
     uint32_t flags;
@@ -584,6 +664,7 @@ void test_fpu(void)
                  RV_EXC_ILLEGAL_INSN);
     }
     test_fma_rounds_once();
+    test_casts();
 #if RV_EXT_ZVE32F
     test_vfp_estimate_tables();
 #endif

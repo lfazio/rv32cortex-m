@@ -747,6 +747,11 @@ void emu_jit_set_hot_threshold(uint32_t misses)
     g_hot_armed = false; /* this core waits for a compaction again */
 }
 
+bool emu_jit_has_compacted(void)
+{
+    return g_hot_armed;
+}
+
 /* Shared by every core, as the hot threshold is. */
 static uint32_t g_thrash_evictions = EMU_JIT_THRASH_EVICTIONS;
 

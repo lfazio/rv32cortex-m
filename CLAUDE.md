@@ -567,6 +567,10 @@ Each has cost more than one session, and every one recurred.
   address error, "the next instruction's" here and nowhere else. Two
   backends, 230,000 runs and a fuzzer agreed on it, and on 92,076 of
   317,500 cases a model of the microcode did not.
+- **What a generator sets by a constant, the optimiser knows**: every vl in
+  fuzz-ir was an immediate, and no input had ever asked Thumb-2's "is it the
+  whole group?" (kinds 240-242). And draw all that the contract allows, not what
+  the frontends make: a group of two bytes was stored as four.
 - **A test input is checked against the mutant it is for**: a
   dictionary's own sequence took its interrupt and passed under a
   dispatcher that never takes one -- only interpreted code followed the
@@ -737,6 +741,10 @@ Each has cost more than one session, and every one recurred.
   worktree cloned riscv-arch-test's head, which on 2026-10-30 wanted
   Sail 0.16 against this host's 0.13.1, and arch-test-I failed in every
   row of the matrix for a reason not the emulator's (`ARCH_TEST_REF`).
+- **What CMake does not build loses what CMake defines**: `ir-board.sh`'s
+  firmware stopped compiling when `EMU_JIT_BLOCKS` became an option, and nothing
+  said so (ctest `ir-board-builds`). And a filter that matches no row is not a
+  pass: `build-matrix.sh NAME` refuses one now.
 - **Name the artefact, not the target.** A stale `emu-host` at a script's
   default path gave a session of false 77/77s; `--target emu-host` does
   not rebuild guests; `md5sum` across two trees localises a difference.
@@ -1014,7 +1022,10 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   CoreMark, about 4%), and a choice made there is a choice made on the
   case the stop is not for: at 32 KB it is worth 19% and 9%, Whetstone
   45%, so all four ask. Never stop before a pc given up on: it is
-  interpreted and cannot be chained to.
+  interpreted and cannot be chained to. Nor in the middle of the block's own
+  loop where two blocks are dear, of floats (`sumf`, 2.2 times) or vectors
+  (`deint`, 1.36) -- and for the rest ask both sizes: in no loop at all was 7%
+  faster at 64 KB and 28% slower at 32 (`rv_ir_loop_ahead`).
 - **The code cache dominates JIT performance**: below the working set the
   JIT loses to the interpreter (68000 CoreMark on the F746, host cycles an
   instruction: 92 at 64 KB, 16.9 at 96, 225 interpreted: ask each new
@@ -1045,6 +1056,10 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   SYNCI and G4MH's CACHE discard translations; FENCE, SYNCM and the rest
   order nothing on one host thread. Self-modifying tests must patch a
   block's *start* and run the backend they name.
+- **Ask once an instruction what was asked once a word**: vl is the whole group
+  in every turn of a loop but the last, so the tail is saved and put back by a
+  call behind a branch, at the block's end (`vwhole_begin`, `cold_flush`):
+  `vloops` 38.03 to 32.59 cycles an instruction on the F746.
 - **A design measured slower may be its lowering**: ARMv7-M's flag word
   was 1.6-2.0% slower until SETF stopped copying its operands into r0
   and r1, then 0.62% faster. Read the emitted code before blaming the

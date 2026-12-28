@@ -590,9 +590,11 @@ operations (below).
 The rest GCC's own vector loops use (2026-12-23,
 [frontend/rv32-vector.md](../frontend/rv32-vector.md#what-a-compiler-emits)):
 
-- **`EMU_IR_VFN`** is a call: r0 the vector file, r1 the operation's
-  fields, r2 the scalar, r3 vl, to a C function that knows the operation
-  from its address. The copies are word loops, because the N6's image
+- **`EMU_IR_VFN`** is a call -- or instructions, where vl is the whole
+  group's ([below](#a-whole-group-in-line-the-rest-at-the-blocks-end)): r0 the
+  vector file, r1 the operation's fields, r2 the scalar, r3 vl, to a C
+  function that knows the operation from its address. The copies are word
+  loops, because the N6's image
   links the libc whose `memcpy` is a byte a turn. **None of it is MVE on
   the N6**: GCC makes no vector instruction of these loops at -O2, nor
   at -O3, which was 4% slower on `vloops` (41.27 to 42.90); it would
@@ -626,11 +628,64 @@ operations (37, 11), element 0 written at vl 0 (10), a mask read from v0
 always (36), a scalar not passed (540), a reduction's mask inverted (8),
 the minimum's two NaN repairs (12 and 8 of 633).
 
+### A whole group in line, the rest at the block's end
+
+In every turn but the last of a compiler's loop vl is the group's element
+count, and the lowering asked about it at each word. Since 2026-12-28 it asks
+once an instruction, and what follows is the straight line:
+
+- **`EMU_IR_VOP`** (`vwhole_begin`, `vwhole_end`) is emitted for the whole
+  group. Where vl is short, vd's bytes past it are saved before and put back
+  after, by two calls that the whole group branches round. Not the clips,
+  whose saturation would be the tail's too. A fractional LMUL is told to the
+  lowering (`EMU_IR_VOP_FRAC`), or half a register would be a short vl every
+  time. A group of two bytes, which no frontend makes, is part of a word and
+  takes the calls: stored whole, it wrote over the halfword beside it, which
+  the replay found and no guest could have.
+- **`EMU_IR_VMEM`**: one compare for vl, one for the window, the address from
+  r11, the registers' side by `LDRD` and `STRD`. The RAM's side stays a word
+  at a time, since those two fault on an address that is not a word's.
+- **`EMU_IR_VFN` as instructions** (`vfn_inlines`, `vfn_body`), up to 64 bytes
+  written: the extensions, the widening and high products, the narrowing
+  shifts by a constant, the slides by a constant and by one, a gather of one
+  element, `vcompress` of up to eight, `vmv<n>r.v`; and `vslidedown` at vl 1,
+  which is how GCC takes a vector's last element. A mask, a gather by
+  indices, a count in a register and a short vl keep the call.
+- **What is not the straight line comes after the block's return**
+  (`cold_note`, `cold_flush`): a short vl's calls, the masked and partial
+  copies, the helpers. Twenty-four a block; the next is emitted in place,
+  behind a branch.
+- **`vfncvt.rtz.x.f.w`** and its unsigned twin, C's `(int16_t)` of a float
+  (`lower_vfncvt`): `VCVT.S16.F32 s, s, #0`, a conversion to a fixed point of
+  sixteen bits, which saturates and raises what RISC-V has raised; a NaN's
+  answer is put right after a `VCMP`. The other rounding modes are the
+  helper's.
+
+`vloops` at 400 rounds under the JIT, host cycles an instruction, every
+loop's checksum and the retired count the same on each side:
+
+| | F746 | N6 |
+|---|---|---|
+| e9b033c | 38.03 | 43.36 |
+| now | **32.59** | **35.88** |
+| the loops alone, now against before | 0.853 | 0.821 |
+
+The most is won where a call was: on the F746 `ftopcm` 0.30 of its time,
+`delta` 0.48, `palette` 0.54, `rev8` 0.66, `gray` 0.68, `deint` 0.70. On the
+N6 it is these DSP forms that serve there too, since no Helium was written
+for them. `vecbench`, whose operations were instructions already, is 26.17 to
+26.46 on the N6.
+
+**Checked**: `t2-check-encodings`, 225 instructions and 94 of MVE; the nine
+vector guests print the host's lines on the N6, and seven of them on the F746;
+the replay on the F746 of 16,000 inputs of `tests/ir-board/draw-vectors.py` and
+of the corpus, 5,816, none different; fuzz-ir and rv32-vec clean.
+
 ### Vector loads and stores
 
 `EMU_IR_VMEM`, as on x86-64: vl's bytes against the group's (`CMP`
 r3), the window offset against its size less the group's, the guard
-byte for a store, then a word at a time through r12 -- unaligned, which
+byte for a store, then the words -- unaligned, which
 the M7 reads and writes for normal memory -- and the helper, with r0
 the cpu and then the instruction, the address and vl, wherever not.
 Listed in `bisect_allows` from the first: vecbench on the F746 under the
@@ -1341,6 +1396,33 @@ tables 70% of CoreMark's evictions, and 86% of Whetstone's, are translated
 again within two compactions, linking or not: the working set goes round a
 buffer too small for it, and the long run is where that costs
 ([../jit/tuning.md](../jit/tuning.md#a-long-run-at-32-kb-two-equilibria)).
+
+**But a block does not stop in the middle of its own loop** (RV32,
+`rv_ir_loop_ahead`, 2026-12-28). The interpreter hands over wherever it
+stands, and a loop it had once left at its middle was two blocks from then
+on. Where the block sets the FPU's mode the two cannot chain: `sumf`, a sum
+of floats, went through the dispatcher twice a turn and took 2.2 times as
+long. Where it is a vector loop the second block has to ask for the vtype
+that the first one knew: `deint`, 1.36 times. So those two go on past a known
+entry when the code comes back to the block's start within 32 instructions;
+any other loop does so only while the buffer has never compacted
+(`emu_jit_has_compacted`), since past that a second copy is paid for in
+evictions. F746, 600 iterations of CoreMark, the retired count and CRC the
+same along each row:
+
+| host cycles an instruction | every loop stopped in | no loop stopped in | the rule |
+|---|---|---|---|
+| CoreMark, 64 KB | 8.02 | **7.45** | 7.61 |
+| CoreMark, 32 KB | 21.43 | 27.47 | **15.28** |
+| Dhrystone, 64 KB | 11.19 | 10.51 | **10.49** |
+| Whetstone, 64 KB | 27.20 | **26.86** | |
+| Whetstone, 32 KB | **43.60** | 45.27 | 44.63 |
+
+CoreMark at 32 KB settles in one of two states whatever is changed
+([../jit/tuning.md](../jit/tuning.md#a-long-run-at-32-kb-two-equilibria)):
+15.28 is the good one, and the column before it says only that going on
+everywhere does not reach it. The other three frontends still stop at every
+known entry.
 
 The scan adds a field to each block entry, which the 72-byte assertion
 allows in a stats build only: the build measures bytes, not time.

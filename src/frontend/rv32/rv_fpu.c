@@ -311,6 +311,41 @@ static bool f_nan_result(uint32_t a, uint32_t b, uint32_t *out, uint32_t *flags)
 /* ------------------------------------------------------------------ */
 
 /*
+ * Towards zero, of a value no wider than the result: what a C cast is,
+ * and so nearly every conversion there is. SoftFloat's shifts, jams and
+ * rounds for the general case, thirty cycles an element of a vector's.
+ * False, nothing done, for the rest: 2^31 and up, a negative number to an
+ * unsigned one that does not round to 0, infinities and NaNs.
+ */
+static bool f_trunc(uint32_t a, bool is_signed, uint32_t *v, uint32_t *flags)
+{
+    const uint32_t e = (a >> 23) & 0xFFu;
+    const uint32_t m = (a & 0x7FFFFFu) | 0x800000u;
+
+    if (e < 127u) { /* below 1 */
+        *flags |= ((a << 1) != 0u) ? FFLAG_NX : 0u;
+        *v = 0u;
+        return true;
+    }
+    if (e >= 127u + 31u || (F_SIGN(a) != 0u && !is_signed)) {
+        return false;
+    }
+
+    uint32_t r;
+
+    if (e < 150u) {
+        const uint32_t sh = 150u - e; /* 1 to 23 */
+
+        r = m >> sh;
+        *flags |= ((m << (32u - sh)) != 0u) ? FFLAG_NX : 0u;
+    } else {
+        r = m << (e - 150u);
+    }
+    *v = (F_SIGN(a) != 0u) ? 0u - r : r;
+    return true;
+}
+
+/*
  * Float to integer. Out-of-range and NaN inputs saturate and raise NV
  * rather than trapping, which is what the spec requires.
  */
@@ -318,7 +353,11 @@ static uint32_t f_to_int(uint32_t a, bool is_signed, uint32_t rm,
                          uint32_t *flags)
 {
     const uint32_t lim_max = is_signed ? 0x7FFFFFFFu : 0xFFFFFFFFu;
+    uint32_t quick;
 
+    if (rm == FRM_RTZ && f_trunc(a, is_signed, &quick, flags)) {
+        return quick;
+    }
     if (f_is_nan(a)) {
         *flags |= FFLAG_NV;
         return lim_max; /* NaN converts to the maximum, not the min */
@@ -1373,6 +1412,20 @@ static uint32_t f_to_int16(uint32_t a, bool is_signed, uint32_t rm,
     }
     *flags |= local;
     return v & 0xFFFFu;
+}
+
+/* n of them towards zero, from words at s to halfwords at d, going up. */
+void rv_vf_trunc16(uint8_t *dp, const uint8_t *sp, uint32_t n, bool is_signed,
+                   uint32_t *flags)
+{
+    typedef uint32_t __attribute__((may_alias)) word_t;
+    typedef uint16_t __attribute__((may_alias)) half_t;
+    const word_t *const s = (const word_t *)(const void *)sp;
+    half_t *const d = (half_t *)(void *)dp;
+
+    for (uint32_t i = 0u; i < n; i++) {
+        d[i] = (uint16_t)f_to_int16(s[i], is_signed, FRM_RTZ, flags);
+    }
 }
 
 #endif /* RV_EXT_ZVE32F */

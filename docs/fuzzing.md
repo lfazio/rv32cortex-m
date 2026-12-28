@@ -778,6 +778,25 @@ with what was left out, by operation and by aux (`can`, "left out, not
 this target's"), on the host and on the board. Read it before believing
 that a new operation was replayed.
 
+**And a count was always a constant** (2026-12-28). The vector kinds set vl by
+an immediate, so the optimiser knew it, and every "is vl the whole group?" that
+Thumb-2 asks at run time -- and the call it takes when it is not -- was in no
+input. The first byte of an instruction at 240, 241 or 242 is now a vector
+kind whose count, address and scalar come from registers (`g_rt`), the count
+drawn beside the group's, one in three a conversion to sixteen bits. The
+streams of the older inputs are read as before but for those three bytes.
+The corpus grows by what the *x86-64* lowering covers, which has none of those
+paths, so `tests/ir-board/draw-vectors.py DIR COUNT [SEED]` writes inputs that
+are mostly these, for `ir-board.sh DIR`. Its first 1,500 found one defect, in
+four of them (a group of two bytes stored as a word,
+[backend/thumb2.md](backend/thumb2.md#a-whole-group-in-line-the-rest-at-the-blocks-end)).
+What fuzz-ir found was in itself: a value planted in vd as if a narrowing's
+destination were as large as its source, past the end of the file.
+
+**The replay's firmware is built by a test** (`ir-board-builds`,
+`IR_BOARD_BUILD=DIR`): it is the one that CMake does not build, and for a day
+it did not compile, an option of the JIT's having become CMake's to define.
+
 **What the corpus could not ask, written by hand** (2026-11-18): the
 Thumb-2 lowering's lazy guest pc was clean over 14,457 inputs, and two
 of its four mutants went unseen -- no input looped back into a block

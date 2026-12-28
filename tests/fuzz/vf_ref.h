@@ -130,6 +130,22 @@ static inline bool vf_ref_more(uint32_t op, uint32_t a, uint32_t b, uint32_t rm,
     case EMU_IR_VF_SGNJX: *out = a ^ (b & s); return true;
     case EMU_IR_VF_TO_I: *out = vf_to_int(a, true, rm, flags); return true;
     case EMU_IR_VF_TO_U: *out = vf_to_int(a, false, rm, flags); return true;
+    case EMU_IR_VF_TO_I16:
+    case EMU_IR_VF_TO_U16: {
+        /* the 32-bit answer where it fits, or invalid and nothing else */
+        const bool sgn = op == EMU_IR_VF_TO_I16;
+        uint32_t f = 0u;
+        const uint32_t v = vf_to_int(a, sgn, rm, &f);
+        const int64_t w = sgn ? (int64_t)(int32_t)v : (int64_t)v;
+        const int64_t lo = sgn ? -32768 : 0, hi = sgn ? 32767 : 65535;
+
+        if (w < lo || w > hi) {
+            f = EMU_IR_FE_INVALID;
+        }
+        *flags |= f;
+        *out = (uint32_t)((w < lo) ? lo : (w > hi) ? hi : w) & 0xFFFFu;
+        return true;
+    }
     case EMU_IR_VF_FROM_I: *out = vf_from_int(a, true, rm, flags); return true;
     case EMU_IR_VF_FROM_U: *out = vf_from_int(a, false, rm, flags); return true;
     default: return false;

@@ -35,6 +35,27 @@
 #define VLOOPS_ROUNDS 4
 #endif
 
+/* One loop by its name, for a profile of it; or all of them. */
+#ifndef VLOOPS_ONLY
+#define VLOOPS_ONLY all
+#endif
+#define NAME_(x) #x
+#define NAME(x) NAME_(x)
+
+static int wanted(const char *name)
+{
+    const char *w = NAME(VLOOPS_ONLY);
+
+    if (w[0] == 'a' && w[1] == 'l' && w[2] == 'l' && w[3] == '\0') {
+        return 1;
+    }
+    while (*w != '\0' && *w == *name) {
+        w++;
+        name++;
+    }
+    return *w == *name;
+}
+
 #define N 256
 #define R restrict
 #define LOOP static __attribute__((noinline)) void
@@ -716,6 +737,9 @@ int main(void)
     for (size_t k = 0; k < sizeof(k_loops) / sizeof(k_loops[0]); k++) {
         uint32_t sum = 0u, insns = 0u, ticks = 0u;
 
+        if (!wanted(k_loops[k].name)) {
+            continue;
+        }
         for (int r = 0; r < VLOOPS_ROUNDS; r++) {
             for (size_t j = 0; j < sizeof(k_n) / sizeof(k_n[0]); j++) {
                 g_ret = 0u;

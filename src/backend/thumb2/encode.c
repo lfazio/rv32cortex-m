@@ -366,6 +366,10 @@ void t2_sub_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
 {
     t2_dp_imm(0xF1A0u, rd, rn, imm12);
 }
+void t2_subs_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
+{
+    t2_dp_imm(0xF1B0u, rd, rn, imm12);
+}
 /* TST.W rn, #const: ANDS with rd 1111. */
 void t2_tst_imm(uint32_t rn, uint16_t imm12)
 {
@@ -837,6 +841,29 @@ void t2_st_post(uint32_t rt, uint32_t rn, uint32_t size)
     t2_emit32((uint16_t)(0xF800u | op | rn), (uint16_t)((rt << 12) | 0x0B00u | size));
 }
 
+/*
+ * LDRD and STRD rt, rt2, [rn, #off]: false, and nothing emitted, for an
+ * offset past 1020 or not a multiple of 4. The address must be aligned
+ * to 4, which neither instruction forgives on any core.
+ */
+bool t2_ldrd_imm(uint32_t rt, uint32_t rt2, uint32_t rn, uint32_t off)
+{
+    if (off > 1020u || (off & 3u) != 0u) {
+        return false;
+    }
+    t2_emit32((uint16_t)(0xE9D0u | rn), (uint16_t)((rt << 12) | (rt2 << 8) | (off >> 2)));
+    return true;
+}
+
+bool t2_strd_imm(uint32_t rt, uint32_t rt2, uint32_t rn, uint32_t off)
+{
+    if (off > 1020u || (off & 3u) != 0u) {
+        return false;
+    }
+    t2_emit32((uint16_t)(0xE9C0u | rn), (uint16_t)((rt << 12) | (rt2 << 8) | (off >> 2)));
+    return true;
+}
+
 /* USAD8 rd, rn, rm: the four bytes' absolute differences, summed. */
 void t2_usad8(uint32_t rd, uint32_t rn, uint32_t rm)
 {
@@ -981,6 +1008,12 @@ void t2_vfp1(uint16_t hi, bool b7, uint32_t sd, uint32_t sm)
     t2_emit32((uint16_t)(hi | (VFP_D(sd) << 6)),
               (uint16_t)((VFP_VD(sd) << 12) | 0x0A40u | (b7 ? 0x80u : 0u) |
                          (VFP_D(sm) << 5) | VFP_VD(sm)));
+}
+
+void t2_vcvt_16(uint32_t sd, bool is_signed)
+{
+    t2_emit32((uint16_t)((is_signed ? 0xEEBEu : 0xEEBFu) | (VFP_D(sd) << 6)),
+              (uint16_t)((VFP_VD(sd) << 12) | 0x0A48u)); /* 16 less no fraction */
 }
 
 void t2_vsqrt(uint32_t sd, uint32_t sm)

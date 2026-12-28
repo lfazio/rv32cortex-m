@@ -269,6 +269,10 @@ void ld_operand(uint32_t rt, uint16_t n)
  * reader only, and a PowerPC `cmpwi` gives its constant to two: CMP3
  * for the CR field and the branch comparing the same operands, so the
  * `movw` stayed in every one (backend/thumb2.md, by mnemonic).
+ *
+ * The vector operations take any constant, by temp_const and
+ * ld_operand_k: an instruction handed to a helper that is not called, a
+ * scalar repeated across a word here, a vl.
  */
 static EMU_PER_CORE uint16_t g_kcmp[EMU_IR_MAX_TEMPS];
 static EMU_PER_CORE uint16_t g_kcmp_reads[EMU_IR_MAX_TEMPS];
@@ -279,13 +283,32 @@ static bool kcmp_folded(uint16_t t)
     return t < EMU_IR_MAX_TEMPS && t < g_ntemps && g_kcmp[t] != 0u;
 }
 
-static bool kcmp_reader(const emu_ir_insn_t *in, uint16_t k)
+/* Whether `in` takes the constant v, its operand `at` (a, b, c), in place. */
+static bool kcmp_encodes(uint32_t v);
+
+static bool kcmp_reader(const emu_ir_insn_t *in, uint32_t at, uint32_t v)
 {
-    if (in->b != k || in->a == k || in->c == k) {
+    const uint16_t k = (at == 0u) ? in->a : (at == 1u) ? in->b : in->c;
+
+    switch ((emu_ir_op_t)in->op) {
+#if EMU_IR_VECTOR
+    case EMU_IR_VMEM:
+        return at != 0u; /* vl, and the helper's instruction */
+    case EMU_IR_VOP:
+    case EMU_IR_VFN:
+        return true;
+#endif
+    case EMU_IR_SETCC:
+        if (in->aux == (uint8_t)EMU_IR_C_ALWAYS) {
+            return false;
+        }
+        /* fall through */
+    case EMU_IR_EXIT_IF:
+    case EMU_IR_CMP3:
+        return at == 1u && in->a != k && in->c != k && kcmp_encodes(v);
+    default:
         return false;
     }
-    return in->op == (uint8_t)EMU_IR_EXIT_IF || in->op == (uint8_t)EMU_IR_CMP3 ||
-           (in->op == (uint8_t)EMU_IR_SETCC && in->aux != (uint8_t)EMU_IR_C_ALWAYS);
 }
 
 static bool kcmp_encodes(uint32_t v)
@@ -306,7 +329,7 @@ static void kcmp_scan(const emu_ir_block_t *b)
         const emu_ir_insn_t *const in = &b->insn[i];
 
         if (!in->dead && in->op == (uint8_t)EMU_IR_CONST && in->uses != 0u &&
-            in->dst < n && kcmp_encodes(in->imm)) {
+            in->dst < n) {
             g_kcmp[in->dst] = (uint16_t)(i + 1u);
         }
     }
@@ -321,10 +344,10 @@ static void kcmp_scan(const emu_ir_block_t *b)
             if (ops[k] >= n || g_kcmp[ops[k]] == 0u) {
                 continue;
             }
-            if (!kcmp_reader(in, ops[k])) {
+            if (!kcmp_reader(in, k, b->insn[g_kcmp[ops[k]] - 1u].imm)) {
                 g_kcmp[ops[k]] = 0u;
-            } else if (k == 1u) {
-                g_kcmp_reads[ops[k]]++; /* its b, once: a and c are not it */
+            } else {
+                g_kcmp_reads[ops[k]]++;
             }
         }
     }
@@ -335,6 +358,49 @@ static void kcmp_scan(const emu_ir_block_t *b)
         }
     }
 }
+
+#if EMU_IR_VECTOR
+/* The constant a temp holds, if the instruction that made it is one. */
+static bool temp_const(uint16_t n, uint32_t *v)
+{
+    const emu_ir_block_t *const b = g_kcmp_block;
+
+    if (n == EMU_IR_NO_TEMP || b == NULL) {
+        return false;
+    }
+    for (uint32_t i = 0; i < b->count; i++) {
+        if (b->insn[i].dst == n) {
+            *v = b->insn[i].imm;
+            return b->insn[i].op == (uint8_t)EMU_IR_CONST;
+        }
+    }
+    return false;
+}
+
+/* rt = an operand which may be a constant that kcmp_scan has folded. */
+static void ld_operand_k(uint32_t rt, uint16_t n)
+{
+    uint32_t v;
+
+    if (temp_const(n, &v)) {
+        t2_imm32(rt, v);
+    } else {
+        ld_operand(rt, n);
+    }
+}
+
+/* The register it is in, or `scratch` with it there. */
+static uint32_t use_reg_k(uint16_t n, uint32_t scratch)
+{
+    uint32_t v;
+
+    if (temp_const(n, &v)) {
+        t2_imm32(scratch, v);
+        return scratch;
+    }
+    return use_reg(n, scratch);
+}
+#endif /* EMU_IR_VECTOR */
 
 /* CMP ra, b -- by immediate where kcmp_scan kept b's constant. */
 static void emit_cmp_operand(uint32_t ra, uint16_t bt, uint32_t scratch)
@@ -2535,6 +2601,9 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
         if (EMU_IR_VFOP_OP(aux) == EMU_IR_VF_MIN || EMU_IR_VFOP_OP(aux) == EMU_IR_VF_MAX) {
             return have_vminnm() && EMU_IR_VFOP_RM(aux) == EMU_IR_FRM_RNE;
         }
+        if (EMU_IR_VF_IS_NARROW(EMU_IR_VFOP_OP(aux))) {
+            return EMU_IR_VFOP_RM(aux) == EMU_IR_FRM_RTZ;
+        }
         return EMU_IR_VFOP_OP(aux) < EMU_IR_VF_COUNT &&
                (EMU_IR_VFOP_RM(aux) == EMU_IR_FRM_RNE ||
                 (EMU_IR_VFOP_RM(aux) == EMU_IR_FRM_RTZ &&
@@ -2926,6 +2995,237 @@ static const uint8_t k_vop_window[256] = {
 #define T2_CC_LT 11u
 #define T2_CC_GT 12u
 
+/* rd = the core's address and an offset into it. */
+static void cpu_addr(uint32_t rd, uint32_t off)
+{
+    if (off < 4096u) {
+        t2_addw(rd, T2_CPU, (uint16_t)off);
+    } else {
+        t2_imm32(rd, off);
+        t2_add(rd, rd, T2_CPU);
+    }
+}
+
+/* Two words of the core, at an offset that is a multiple of 4. */
+static void ld_pair(uint32_t r0, uint32_t r1, uint32_t off)
+{
+    if (!t2_ldrd_imm(r0, r1, T2_CPU, off)) {
+        t2_ldr_imm(r0, T2_CPU, off);
+        t2_ldr_imm(r1, T2_CPU, off + 4u);
+    }
+}
+
+static void st_pair(uint32_t r0, uint32_t r1, uint32_t off)
+{
+    if (!t2_strd_imm(r0, r1, T2_CPU, off)) {
+        t2_str_imm(r0, T2_CPU, off);
+        t2_str_imm(r1, T2_CPU, off + 4u);
+    }
+}
+
+/*
+ * **What a block's hot path skips goes after the block's end.** An access
+ * is ten instructions where vl fills the group and the address is RAM,
+ * and forty more -- the copy of a shorter vl, the helper's call -- where
+ * not; laid out in between, they were two thirds of a loop that had to
+ * share the F746's 4 KB of instruction cache with everything the
+ * emulator does. `emit` lays one down: its own branches to patch, and
+ * `back` where the hot path goes on, NULL where that is what follows.
+ *
+ * Every operand is still where it was at the instruction: a temp has one
+ * home for the length of the block, and the branch here is taken from
+ * the instruction itself.
+ */
+typedef struct cold {
+    void (*emit)(const struct cold *c, const emu_ir_target_t *t);
+    const emu_ir_insn_t *in;
+    uint8_t *at[5]; /* B<c>.W to it; at[0] apart, if `emit` says so */
+    uint8_t *back;
+    uint32_t nat;
+    uint32_t end; /* vwhole_t's */
+    uint32_t sew;
+    uint32_t pc;
+    bool pc_pending;
+} cold_t;
+
+#define COLD_MAX 24u
+static cold_t g_cold[COLD_MAX];
+static uint32_t g_ncold;
+
+static void cold_patch(const cold_t *c, uint32_t from)
+{
+    for (uint32_t i = from; i < c->nat; i++) {
+        patch_branch(c->at[i], emu_jit_here(), true);
+    }
+}
+
+static void cold_back(const cold_t *c)
+{
+    if (c->back != NULL) {
+        patch_branch(t2_b_forward(), c->back, false);
+    }
+}
+
+/*
+ * Keep one for the block's end; or, with no room, here and now, the hot
+ * path branching round it.
+ */
+static void cold_note(cold_t *c, const emu_ir_target_t *t)
+{
+    c->pc = g_pc_value;
+    c->pc_pending = g_pc_pending;
+    if (g_ncold < COLD_MAX) {
+        c->back = emu_jit_here();
+        g_cold[g_ncold++] = *c;
+        return;
+    }
+
+    uint8_t *const over = t2_b_forward();
+
+    c->back = NULL;
+    c->emit(c, t);
+    patch_branch(over, emu_jit_here(), false);
+}
+
+/* All of them, after the block's return; an exit of theirs is at `tail`. */
+static void cold_flush(const emu_ir_target_t *t, const uint8_t *tail)
+{
+    const uint32_t first = g_nexits;
+
+    g_r0_first = false;
+    for (uint32_t i = 0; i < g_ncold; i++) {
+        pool_check_reach();
+        g_pc_value = g_cold[i].pc;
+        g_pc_pending = g_cold[i].pc_pending;
+        g_cold[i].emit(&g_cold[i], t);
+    }
+    for (uint32_t i = first; i < g_nexits; i++) {
+        patch_branch(g_exits[i].at, tail, g_exits[i].conditional);
+    }
+    g_ncold = 0u;
+}
+
+/*
+ * **A group done whole, and its tail put back.** Nearly every vector
+ * operation a compiler's loop makes has vl at the group's elements, and
+ * keeping the elements past vl word by word -- the window's mask, vd's
+ * old word, AND, BIC, ORR -- was five instructions of each word's nine
+ * for a tail that was not there. So the operation is emitted for the
+ * whole group; and where vl is short, vd's bytes past it are saved
+ * before it and put back after, by two calls the full group branches
+ * round. Only for an operation that does nothing for an element but
+ * write it: a clip's saturation and a float's flags would be the tail's
+ * too.
+ *
+ * r3 is vl less the group's elements from the one to the other, 0 for a
+ * whole group: the operation leaves it alone. r12, its scalar, is kept
+ * by both.
+ */
+typedef struct {
+    uint32_t end; /* vd's group's end, from the core */
+    uint32_t sew; /* log2 of vd's element */
+    bool ask;     /* vl is not known to be the whole of it */
+} vwhole_t;
+
+/* One group's tail, the last of it last. One core runs translated code. */
+static uint32_t g_vtail[8u * EMU_IR_VREG_BYTES / 4u];
+
+/*
+ * vtail_save(end, n, kept): the n bytes below end to those below kept,
+ * by words -- up to three below them go too, and are not put back. n is
+ * not 0. Naked, for the registers it promises: r3 and r12 as they were.
+ */
+__attribute__((naked, noinline, used)) static void vtail_save(void)
+{
+    __asm__ volatile("push {r3, lr}\n"
+                     "1: ldr r3, [r0, #-4]!\n"
+                     "str r3, [r2, #-4]!\n"
+                     "subs r1, r1, #4\n"
+                     "bgt 1b\n"
+                     "pop {r3, pc}\n");
+}
+
+/* vtail_restore(end, n, kept): those n bytes, and no other, back. */
+__attribute__((naked, noinline, used)) static void vtail_restore(void)
+{
+    __asm__ volatile("push {r3, lr}\n"
+                     "subs r1, r1, #4\n"
+                     "blt 2f\n"
+                     "1: ldr r3, [r2, #-4]!\n"
+                     "str r3, [r0, #-4]!\n"
+                     "subs r1, r1, #4\n"
+                     "bge 1b\n"
+                     "2: adds r1, r1, #4\n"
+                     "beq 4f\n"
+                     "3: ldrb r3, [r2, #-1]!\n"
+                     "strb r3, [r0, #-1]!\n"
+                     "subs r1, r1, #1\n"
+                     "bne 3b\n"
+                     "4: pop {r3, pc}\n");
+}
+
+/* One of them, through lr: r0 the group's end, r1 the bytes past vl. */
+static void vwhole_call(const cold_t *c, void (*fn)(void))
+{
+    cold_patch(c, 0u);
+    cpu_addr(T2_R0, c->end);
+    t2_neg(T2_R1, T2_R3);
+    if (c->sew != 0u) {
+        t2_shift_imm(T2_LSL, T2_R1, T2_R1, c->sew);
+    }
+    t2_imm32(T2_R2, (uint32_t)(uintptr_t)g_vtail + (uint32_t)sizeof(g_vtail));
+    t2_imm32(T2_LR, (uint32_t)(uintptr_t)fn);
+    t2_blx(T2_LR);
+    cold_back(c);
+}
+
+static void cold_save(const cold_t *c, const emu_ir_target_t *t)
+{
+    (void)t;
+    vwhole_call(c, vtail_save);
+}
+
+static void cold_restore(const cold_t *c, const emu_ir_target_t *t)
+{
+    (void)t;
+    vwhole_call(c, vtail_restore);
+}
+
+/*
+ * Before the operation: vd's group from `off`, `bytes` long, a multiple
+ * of 4, its elements 2^sew bytes. Every register but r3 and r12 may go.
+ */
+static vwhole_t vwhole_begin(const emu_ir_target_t *t, uint16_t vl, uint32_t off,
+                             uint32_t bytes, uint32_t sew)
+{
+    const vwhole_t w = {off + bytes, sew, true};
+    cold_t c = {.emit = cold_save, .nat = 1u, .end = off + bytes, .sew = sew};
+    const uint32_t vlmax = bytes >> sew;
+    uint32_t k;
+    uint16_t enc;
+
+    if (temp_const(vl, &k) && k == vlmax) {
+        return (vwhole_t){off + bytes, sew, false};
+    }
+    (void)t2_expand_imm(vlmax, &enc); /* at most 128 */
+    t2_subs_imm(T2_R3, use_reg_k(vl, T2_R3), enc);
+    c.at[0] = t2_bcond_forward(0x1u); /* NE: a tail to keep */
+    cold_note(&c, t);
+    return w;
+}
+
+static void vwhole_end(const vwhole_t *w, const emu_ir_target_t *t)
+{
+    cold_t c = {.emit = cold_restore, .nat = 1u, .end = w->end, .sew = w->sew};
+
+    if (!w->ask) {
+        return;
+    }
+    (void)t2_cmp_imm8(T2_R3, 0u);
+    c.at[0] = t2_bcond_forward(0x1u); /* NE */
+    cold_note(&c, t);
+}
+
 /*
  * A word's shift, r0 by rb: the count when vx, masked to the element's
  * bits by lower_vop (and at 16 bits, for a right shift, plus 16) and
@@ -3245,8 +3545,8 @@ static void vop_wide_elem_bit(const emu_ir_target_t *t, uint32_t mreg, uint32_t 
  * being a positive halfword; the products' low halves are packed by
  * PKHBT, element 4k + 1's above 4k's, and added to vd's words by UADD16.
  *
- * Six products and four extended pairs leave no register for the tail's
- * merge, so there is none: an element past vl, or masked off, has its
+ * Six products and four extended pairs leave no register for a mask's
+ * merge, so there is none: an element past vl or masked off has its
  * vs2 byte cleared before anything is multiplied -- the window's byte
  * mask at vs2's width, ANDed with the mask register's bits spread to
  * bytes -- and its product is 0, which the add keeps vd's element by.
@@ -3272,16 +3572,23 @@ static void lower_vop_wide8(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 
     if (vx) {
         /* the scalar's byte, extended: SMULBB and SMULTB read its bottom */
-        ld_operand(T2_R12, in->a);
+        ld_operand_k(T2_R12, in->a);
         if (sign_b) {
             t2_sxtb(T2_R12, T2_R12);
         } else {
             t2_uxtb(T2_R12, T2_R12);
         }
     }
-    ld_operand(T2_R3, in->b); /* vl, in vs2's bytes */
-    t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
-    t2_sub(T2_R3, T2_R2, T2_R3);
+
+    vwhole_t whole;
+
+    if (!masked) {
+        whole = vwhole_begin(t, in->b, t->vreg_offset(vd), 2u * EMU_IR_VREG_BYTES * nregs, 1u);
+    } else {
+        ld_operand_k(T2_R3, in->b); /* vl, in vs2's bytes */
+        t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
+        t2_sub(T2_R3, T2_R2, T2_R3);
+    }
 
     for (uint32_t k = 0; k < 4u * nregs; k++) {
         const uint32_t oa = t->vreg_offset(vs2 + k / 4u) + 4u * (k % 4u);
@@ -3295,13 +3602,13 @@ static void lower_vop_wide8(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         pool_check_reach(); /* nothing live but r3 and r12 between words */
         if (masked) {
             vop_word_mask(t, EMU_IR_VOP_MREG(in->imm), 0u, k); /* lr, by r2 */
-        }
-        t2_ldr_imm(T2_R2, T2_R3, 4u * k); /* the elements below vl */
-        if (masked) {
+            t2_ldr_imm(T2_R2, T2_R3, 4u * k); /* the elements below vl */
             t2_and(T2_R2, T2_R2, T2_LR);
         }
         t2_ldr_imm(T2_R0, T2_CPU, oa);
-        t2_and(T2_R0, T2_R0, T2_R2);
+        if (masked) {
+            t2_and(T2_R0, T2_R0, T2_R2);
+        }
         if (vx) {
             t2_xta(xa, T2_R2, 15u, T2_R0, 0u);                 /* a0, a2 */
             t2_smulxy(T2_LR, T2_R2, T2_R12, false, false);     /* p0 */
@@ -3337,6 +3644,9 @@ static void lower_vop_wide8(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         t2_par(T2_PAR_ADD16, true, T2_R1, T2_R1, hi);
         t2_str_imm(T2_R1, T2_CPU, ohi);
     }
+    if (!masked) {
+        vwhole_end(&whole, t);
+    }
 }
 
 static void lower_vop_wide(const emu_ir_insn_t *in, const emu_ir_target_t *t)
@@ -3358,14 +3668,21 @@ static void lower_vop_wide(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         return;
     }
     if (vx) {
-        ld_operand(T2_R12, in->a);
+        ld_operand_k(T2_R12, in->a);
         t2_uxth(T2_R12, T2_R12);
         t2_add_lsl(T2_R12, T2_R12, T2_R12, 16u);
     }
-    ld_operand(T2_R3, in->b);
-    t2_shift_imm(T2_LSL, T2_R3, T2_R3, 2u); /* vl in vd's bytes */
-    t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
-    t2_sub(T2_R3, T2_R2, T2_R3);
+
+    vwhole_t whole;
+
+    if (!masked) {
+        whole = vwhole_begin(t, in->b, t->vreg_offset(vd), 2u * EMU_IR_VREG_BYTES * nregs, 2u);
+    } else {
+        ld_operand_k(T2_R3, in->b);
+        t2_shift_imm(T2_LSL, T2_R3, T2_R3, 2u); /* vl in vd's bytes */
+        t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
+        t2_sub(T2_R3, T2_R2, T2_R3);
+    }
 
     for (uint32_t r = 0; r < nregs; r++) {
         for (uint32_t w = 0; w < EMU_IR_VREG_BYTES / 4u; w++) {
@@ -3413,26 +3730,28 @@ static void lower_vop_wide(const emu_ir_insn_t *in, const emu_ir_target_t *t)
                 t2_ldr_imm(f, T2_CPU, ohi);
                 t2_add(T2_LR, T2_LR, f);
             }
-
-            t2_ldr_imm(T2_R0, T2_R3, 4u * k);  /* the masks */
-            if (masked) {
-                vop_wide_elem_bit(t, mreg, k);
+            if (!masked) {
+                st_pair(T2_R2, T2_LR, olo);
+                continue;
             }
+            t2_ldr_imm(T2_R0, T2_R3, 4u * k);  /* the masks */
+            vop_wide_elem_bit(t, mreg, k);
             t2_ldr_imm(T2_R1, T2_CPU, olo);
             t2_and(T2_R2, T2_R2, T2_R0);
             t2_bic(T2_R1, T2_R1, T2_R0);
             t2_orr(T2_R2, T2_R2, T2_R1);
             t2_str_imm(T2_R2, T2_CPU, olo);
             t2_ldr_imm(T2_R0, T2_R3, 4u * (k + 1u));
-            if (masked) {
-                vop_wide_elem_bit(t, mreg, k + 1u);
-            }
+            vop_wide_elem_bit(t, mreg, k + 1u);
             t2_ldr_imm(T2_R1, T2_CPU, ohi);
             t2_and(T2_LR, T2_LR, T2_R0);
             t2_bic(T2_R1, T2_R1, T2_R0);
             t2_orr(T2_LR, T2_LR, T2_R1);
             t2_str_imm(T2_LR, T2_CPU, ohi);
         }
+    }
+    if (!masked) {
+        vwhole_end(&whole, t);
     }
 }
 
@@ -3557,12 +3876,20 @@ static void lower_vop_narrow8(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     const bool sign = op == EMU_IR_V_NSRA || op == EMU_IR_V_NCLIP;
 
     if (vx) {
-        ld_operand(T2_R12, in->a);
+        ld_operand_k(T2_R12, in->a);
         t2_and_imm(T2_R12, T2_R12, 15u); /* the count, mod 16 */
     }
-    ld_operand(T2_R3, in->b); /* vl, in vd's bytes */
-    t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
-    t2_sub(T2_R3, T2_R2, T2_R3);
+
+    const bool as_whole = !masked && !clip;
+    vwhole_t whole;
+
+    if (as_whole) {
+        whole = vwhole_begin(t, in->b, t->vreg_offset(vd), EMU_IR_VREG_BYTES * nregs, 0u);
+    } else {
+        ld_operand_k(T2_R3, in->b); /* vl, in vd's bytes */
+        t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
+        t2_sub(T2_R3, T2_R2, T2_R3);
+    }
     if (clip) {
         t2_imm32(T2_R0, 0u);
         t2_msr_apsr_nzcvq(T2_R0);
@@ -3578,7 +3905,9 @@ static void lower_vop_narrow8(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         if (masked) {
             vop_word_mask(t, EMU_IR_VOP_MREG(in->imm), 0u, k); /* lr, by r2 */
         }
-        t2_ldr_imm(T2_R1, T2_R3, 4u * k); /* the elements below vl */
+        if (!as_whole) {
+            t2_ldr_imm(T2_R1, T2_R3, 4u * k); /* the elements below vl */
+        }
         if (masked) {
             t2_and(T2_R1, T2_R1, T2_LR);
         }
@@ -3599,6 +3928,10 @@ static void lower_vop_narrow8(const emu_ir_insn_t *in, const emu_ir_target_t *t)
                 t2_and_imm(T2_R12, T2_R12, 15u);
             }
             vop_narrow_word(op, T2_R0, EMU_IR_VOP_RM(in->imm));
+            if (as_whole) {
+                t2_strb_imm(T2_R0, T2_CPU, od);
+                continue;
+            }
             (void)t2_expand_imm(0xFFu << (8u * j), &lane);
             t2_tst_imm(T2_R1, lane);
             if (clip) {
@@ -3613,6 +3946,9 @@ static void lower_vop_narrow8(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             }
             t2_strb_imm(T2_R0, T2_CPU, od);
         }
+    }
+    if (as_whole) {
+        vwhole_end(&whole, t);
     }
     if (clip) {
         t2_mrs_apsr(T2_R0);
@@ -3649,13 +3985,21 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         return;
     }
     if (vx) {
-        ld_operand(T2_R12, in->a);
+        ld_operand_k(T2_R12, in->a);
         t2_and_imm(T2_R12, T2_R12, 31u); /* the count, mod 32 */
     }
-    ld_operand(T2_R3, in->b);
-    t2_shift_imm(T2_LSL, T2_R3, T2_R3, 1u); /* vl in vd's bytes */
-    t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
-    t2_sub(T2_R3, T2_R2, T2_R3);
+
+    const bool as_whole = !clip && in->op != (uint8_t)EMU_IR_VOPM;
+    vwhole_t whole;
+
+    if (as_whole) {
+        whole = vwhole_begin(t, in->b, t->vreg_offset(vd), EMU_IR_VREG_BYTES * nregs, 1u);
+    } else {
+        ld_operand_k(T2_R3, in->b);
+        t2_shift_imm(T2_LSL, T2_R3, T2_R3, 1u); /* vl in vd's bytes */
+        t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
+        t2_sub(T2_R3, T2_R2, T2_R3);
+    }
     if (clip) {
         t2_imm32(T2_R0, 0u);
         t2_msr_apsr_nzcvq(T2_R0);
@@ -3686,6 +4030,11 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             t2_ubfx(T2_R12, T2_R12, 16u, 5u);
         }
         vop_narrow_word(op, T2_R1, EMU_IR_VOP_RM(in->imm));
+        if (as_whole) {
+            t2_pkhbt16(T2_R0, T2_R0, T2_R1);
+            t2_str_imm(T2_R0, T2_CPU, od);
+            continue;
+        }
         if (in->op == (uint8_t)EMU_IR_VOPM) {
             /* lr: word k's elements' bits; r2 and lr are free here */
             vop_word_mask(t, EMU_IR_VOP_MREG(in->imm), 1u, k);
@@ -3723,6 +4072,9 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         t2_orr(T2_R0, T2_R0, T2_R1);
         t2_str_imm(T2_R0, T2_CPU, od);
     }
+    if (as_whole) {
+        vwhole_end(&whole, t);
+    }
     if (clip) {
         t2_mrs_apsr(T2_R0);
         t2_shift_imm(T2_LSR, T2_R0, T2_R0, 27u);
@@ -3733,6 +4085,91 @@ static void lower_vop_narrow(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         t2_imm32(T2_R0, 0u);
         t2_msr_apsr_nzcvq(T2_R0);
     }
+}
+
+/*
+ * Two words at a time by LDRD and STRD, for what one instruction a word
+ * does: ten instructions of a register's twelve are then the work.
+ */
+static bool vop_pairs(uint32_t op, uint32_t sew)
+{
+    return op == EMU_IR_V_ADD || op == EMU_IR_V_SUB || op == EMU_IR_V_RSUB ||
+           op == EMU_IR_V_AND || op == EMU_IR_V_OR || op == EMU_IR_V_XOR ||
+           op == EMU_IR_V_MV || (op == EMU_IR_V_MUL && sew == 2u);
+}
+
+/* rd = ra op rb, one word, for the operations of vop_pairs. */
+static void vop_one(uint32_t op, uint32_t sew, uint32_t rd, uint32_t ra, uint32_t rb)
+{
+    const uint32_t add = (sew == 0u) ? T2_PAR_ADD8 : T2_PAR_ADD16;
+    const uint32_t subp = (sew == 0u) ? T2_PAR_SUB8 : T2_PAR_SUB16;
+
+    switch (op) {
+    case EMU_IR_V_ADD:
+        if (sew == 2u) {
+            t2_add(rd, ra, rb);
+        } else {
+            t2_par(add, true, rd, ra, rb);
+        }
+        break;
+    case EMU_IR_V_RSUB:
+    case EMU_IR_V_SUB: {
+        const uint32_t x = (op == EMU_IR_V_SUB) ? ra : rb;
+        const uint32_t y = (op == EMU_IR_V_SUB) ? rb : ra;
+
+        if (sew == 2u) {
+            t2_sub(rd, x, y);
+        } else {
+            t2_par(subp, true, rd, x, y);
+        }
+        break;
+    }
+    case EMU_IR_V_AND: t2_and(rd, ra, rb); break;
+    case EMU_IR_V_OR: t2_orr(rd, ra, rb); break;
+    case EMU_IR_V_XOR: t2_eor(rd, ra, rb); break;
+    default: t2_mul(rd, ra, rb); break;
+    }
+}
+
+/* Up to two words at od from o2 and o1 -- or r12, the scalar -- and r0-r2, lr. */
+static void vop_pair(uint32_t op, uint32_t sew, bool vx, uint32_t od, uint32_t o2,
+                     uint32_t o1, uint32_t left)
+{
+    const bool two = left >= 8u;
+
+    if (op == EMU_IR_V_MV) {
+        const uint32_t a = vx ? T2_R12 : T2_R0;
+        const uint32_t b = vx ? T2_R12 : T2_R1;
+
+        if (two) {
+            if (!vx) {
+                ld_pair(a, b, o1);
+            }
+            st_pair(a, b, od);
+        } else {
+            if (!vx) {
+                t2_ldr_imm(a, T2_CPU, o1);
+            }
+            t2_str_imm(a, T2_CPU, od);
+        }
+        return;
+    }
+    if (!two) {
+        t2_ldr_imm(T2_R0, T2_CPU, o2);
+        if (!vx) {
+            t2_ldr_imm(T2_R2, T2_CPU, o1);
+        }
+        vop_one(op, sew, T2_R0, T2_R0, vx ? T2_R12 : T2_R2);
+        t2_str_imm(T2_R0, T2_CPU, od);
+        return;
+    }
+    ld_pair(T2_R0, T2_R1, o2);
+    if (!vx) {
+        ld_pair(T2_R2, T2_LR, o1);
+    }
+    vop_one(op, sew, T2_R0, T2_R0, vx ? T2_R12 : T2_R2);
+    vop_one(op, sew, T2_R1, T2_R1, vx ? T2_R12 : T2_LR);
+    st_pair(T2_R0, T2_R1, od);
 }
 
 static void lower_vop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
@@ -3756,8 +4193,19 @@ static void lower_vop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         lower_vop_narrow(in, t);
         return;
     }
-    if (vx) {
-        ld_operand(T2_R12, in->a);
+    uint32_t kx;
+
+    if (vx && temp_const(in->a, &kx)) {
+        if (shift) {
+            kx = (kx & ((8u << sew) - 1u)) + ((sew == 1u && op != EMU_IR_V_SLL) ? 16u : 0u);
+        } else if (sew == 0u) {
+            kx = (kx & 0xFFu) * 0x01010101u;
+        } else if (sew == 1u) {
+            kx = (kx & 0xFFFFu) * 0x00010001u;
+        }
+        t2_imm32(T2_R12, kx);
+    } else if (vx) {
+        ld_operand_k(T2_R12, in->a);
         if (shift) {
             /* the count's low log2(SEW) bits; at 16, c + 16 to the right
              * (vop_word) */
@@ -3774,17 +4222,44 @@ static void lower_vop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             t2_add_lsl(T2_R12, T2_R12, T2_R12, 16u);
         }
     }
-    ld_operand(T2_R3, in->b);
-    if (sew != 0u) {
-        t2_shift_imm(T2_LSL, T2_R3, T2_R3, sew); /* vl in bytes */
+
+    /*
+     * Unmasked, the group whole (vwhole_begin); under a mask vd's old
+     * words are wanted whatever vl is, and the window has vl's.
+     */
+    const uint32_t frac = EMU_IR_VOP_FRAC(in->imm);
+    /* whole words are stored: a group of half a one is taken for part of one */
+    const uint32_t bytes = (EMU_IR_VREG_BYTES * nregs) >> ((frac > 2u) ? 2u : frac);
+    vwhole_t whole = {0};
+
+    if (!masked) {
+        whole = vwhole_begin(t, in->b, t->vreg_offset(vd), bytes, sew);
+        if (vop_pairs(op, sew)) {
+            for (uint32_t k = 0; k < bytes; k += 8u) {
+                pool_check_reach();
+                vop_pair(op, sew, vx, t->vreg_offset(vd) + k, t->vreg_offset(vs2) + k,
+                         t->vreg_offset(vs1) + k, bytes - k);
+            }
+            vwhole_end(&whole, t);
+            return;
+        }
+    } else {
+        ld_operand_k(T2_R3, in->b);
+        if (sew != 0u) {
+            t2_shift_imm(T2_LSL, T2_R3, T2_R3, sew); /* vl in bytes */
+        }
+        t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
+        t2_sub(T2_R3, T2_R2, T2_R3);
     }
-    t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
-    t2_sub(T2_R3, T2_R2, T2_R3);
 
     for (uint32_t r = 0; r < nregs; r++) {
         for (uint32_t w = 0; w < EMU_IR_VREG_BYTES / 4u; w++) {
             const uint32_t od = t->vreg_offset(vd + r) + 4u * w;
             uint32_t rb = T2_R12;
+
+            if (!masked && 4u * w >= bytes) {
+                break; /* a fractional group's end */
+            }
 
             /*
              * An m8 operation is 32 words of ten or more instructions,
@@ -3831,8 +4306,12 @@ static void lower_vop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
                     vop_word_mask(t, EMU_IR_VOP_MREG(in->imm), sew, 4u * r + w);
                 }
             }
+            if (!masked) {
+                t2_str_imm(T2_R0, T2_CPU, od);
+                continue;
+            }
             t2_ldr_imm(T2_R2, T2_R3, 16u * r + 4u * w); /* the mask */
-            if (masked && op != EMU_IR_V_MERGE) {
+            if (op != EMU_IR_V_MERGE) {
                 t2_and(T2_R2, T2_R2, T2_LR); /* and only the set bits */
             }
             t2_ldr_imm(T2_R1, T2_CPU, od);               /* the old word */
@@ -3841,6 +4320,9 @@ static void lower_vop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             t2_orr(T2_R0, T2_R0, T2_R1);
             t2_str_imm(T2_R0, T2_CPU, od);
         }
+    }
+    if (!masked) {
+        vwhole_end(&whole, t);
     }
 }
 
@@ -3883,7 +4365,7 @@ static void lower_vop_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     const uint32_t mreg = EMU_IR_VOP_MREG(in->imm);
 
     if (vx) {
-        ld_operand(T2_R0, in->a);
+        ld_operand_k(T2_R0, in->a);
         if (shift) {
             t2_and_imm(T2_R0, T2_R0, (uint16_t)((8u << sew) - 1u));
             if (right) {
@@ -3896,7 +4378,7 @@ static void lower_vop_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     } else if (op == EMU_IR_V_ID) {
         (void)t2_movs_imm8(T2_R0, 0u); /* VIDUP's next index */
     }
-    ld_operand(T2_R3, in->b);
+    ld_operand_k(T2_R3, in->b);
     if (!masked) {
         if (sew != 0u) {
             t2_shift_imm(T2_LSL, T2_R3, T2_R3, sew); /* vl in bytes */
@@ -4072,7 +4554,7 @@ static void lower_vop_wide_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t
     uint16_t enc;
 
     if (vx) {
-        ld_operand(T2_R0, in->a);
+        ld_operand_k(T2_R0, in->a);
         if (sew == 0u) {
             if (sgn_b) {
                 t2_sxtb(T2_R0, T2_R0);
@@ -4086,7 +4568,7 @@ static void lower_vop_wide_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t
         }
         t2_vdup(wsew, 1u, T2_R0);
     }
-    ld_operand(T2_R3, in->b);
+    ld_operand_k(T2_R3, in->b);
     t2_shift_imm(T2_LSL, T2_R3, T2_R3, wsew); /* vl in vd's bytes */
     t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
     t2_sub(T2_R3, T2_R2, T2_R3);
@@ -4151,12 +4633,12 @@ static void lower_vop_narrow_mve(const emu_ir_insn_t *in, const emu_ir_target_t 
     uint16_t enc;
 
     if (vx) {
-        ld_operand(T2_R0, in->a);
+        ld_operand_k(T2_R0, in->a);
         t2_and_imm(T2_R0, T2_R0, (uint16_t)cmask);
         t2_neg(T2_R0, T2_R0);
         t2_vdup(wsew, 1u, T2_R0);
     }
-    ld_operand(T2_R3, in->b);
+    ld_operand_k(T2_R3, in->b);
     mve_vfile(t);
     if (!vx) {
         mve_vreg_addr(T2_R2, EMU_IR_VREG_BYTES * EMU_IR_VOP_VS1(in->imm));
@@ -5077,216 +5559,887 @@ static void lower_vmems(const emu_ir_insn_t *in, const emu_ir_target_t *t)
  */
 static void emit_vmem_loop(uint32_t eew, bool store, uint32_t voff, uint32_t rs);
 
+/* r2 = the address's offset into the RAM window, by r12. */
+static void vmem_offset(const emu_ir_insn_t *in)
+{
+    const uint32_t ra = use_reg(in->a, T2_R2);
+    uint16_t enc;
+
+    if (t2_expand_imm(g_fast.base, &enc)) {
+        t2_sub_imm(T2_R2, ra, enc);
+    } else {
+        emit_pooled(T2_R12, g_fast.base);
+        t2_sub(T2_R2, ra, T2_R12);
+    }
+}
+
+/* CMP rn, #v by r12. */
+static void vmem_cmp(uint32_t rn, uint32_t v)
+{
+    uint16_t enc;
+
+    if (t2_expand_imm(v, &enc)) {
+        t2_cmp_imm(rn, enc);
+    } else {
+        emit_pooled(T2_R12, v);
+        t2_cmp(rn, T2_R12);
+    }
+}
+
+/* A store's reservation guard: NE is a reservation that it must drop. */
+static bool vmem_guard(const emu_ir_insn_t *in, uint8_t **at)
+{
+    if (!EMU_IR_VMEM_STORE(in->imm) || g_fast.store_guard_offset == EMU_IR_NO_GUARD) {
+        return false;
+    }
+    t2_ldrb_imm(T2_R0, T2_CPU, g_fast.store_guard_offset);
+    (void)t2_cmp_imm8(T2_R0, 0u);
+    *at = t2_bcond_forward(0x1u);
+    return true;
+}
+
+/*
+ * Part of the group, or its elements under a mask, if vl is not 0 and its
+ * bytes lie in the window: a call of memcpy, or the masked copy's. It was
+ * the element loop, inline at every access: about 90 bytes each, and a
+ * byte a turn for an e8 group's last trip, which the helper's own copy
+ * had done faster (vecbench 0.5% slower). The branches to where the
+ * helper is called are the caller's to patch: at most four.
+ */
+static uint32_t vmem_part(const emu_ir_insn_t *in, const emu_ir_target_t *t, uint8_t **at)
+{
+    const uint32_t eew = EMU_IR_VMEM_EEW(in->imm);
+    const uint32_t vd = EMU_IR_VMEM_VD(in->imm);
+    const bool store = EMU_IR_VMEM_STORE(in->imm);
+    const bool masked = EMU_IR_VMEM_MASKED(in->imm);
+    /* memcpy(dst, src, n): RAM and the registers, by direction */
+    const uint32_t ram = store ? T2_R0 : T2_R1;
+    const uint32_t reg = store ? T2_R1 : T2_R0;
+    uint32_t n = 0u;
+
+    ld_operand_k(T2_R3, in->b);
+    if (eew != 0u) {
+        t2_shift_imm(T2_LSL, T2_R3, T2_R3, eew); /* vl in bytes */
+    }
+    (void)t2_cmp_imm8(T2_R3, 0u);
+    at[n++] = t2_bcond_forward(0x0u); /* EQ: vl 0, the helper's */
+    vmem_offset(in);
+    vmem_cmp(T2_R2, g_fast.size);
+    at[n++] = t2_bcond_forward(0x8u); /* HI: starting outside */
+    t2_add(T2_R0, T2_R2, T2_R3);
+    vmem_cmp(T2_R0, g_fast.size);
+    at[n++] = t2_bcond_forward(0x8u); /* HI: ending outside */
+    if (vmem_guard(in, &at[n])) {
+        n++;
+    }
+    t2_add(ram, T2_RAMB, T2_R2);
+    cpu_addr(reg, t->vreg_offset(vd));
+    t2_mov(T2_R2, T2_R3);
+    if (masked) {
+        cpu_addr(T2_R3, t->vreg_offset(EMU_IR_VMEM_MREG(in->imm)));
+    }
+    t2_call(masked ? (const void *)emu_ir_vmem_masked[eew] : (const void *)memcpy);
+    return n;
+}
+
+/* The frontend's: r = helpers[aux](cpu, c, address, vl), 0 or a trap. */
+static void vmem_helper(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    if (g_has_fp) {
+        emit_fp_harvest(t, true);
+    }
+    ld_operand_k(T2_R3, in->b);
+    ld_operand(T2_R2, in->a);
+    ld_operand_k(T2_R1, in->c);
+    pc_store(T2_R0, false); /* the helper may trap: a slow path */
+    t2_mov(T2_R0, T2_CPU);
+    t2_call(t->helpers[in->aux]);
+    (void)t2_cmp_imm8(T2_R0, 0u);
+    note_exit(t2_bcond_forward(t2_cond(EMU_IR_C_NE)), true);
+}
+
+/* at[0], a vl that is not the whole group's: the copy, and else the helper. */
+static void cold_vmem(const cold_t *c, const emu_ir_target_t *t)
+{
+    uint8_t *at[4];
+    uint32_t n;
+
+    patch_branch(c->at[0], emu_jit_here(), true);
+    n = vmem_part(c->in, t, at);
+
+    uint8_t *const done = t2_b_forward();
+
+    for (uint32_t i = 0; i < n; i++) {
+        patch_branch(at[i], emu_jit_here(), true);
+    }
+    cold_patch(c, 1u);
+    vmem_helper(c->in, t);
+    if (c->back == NULL) {
+        patch_branch(done, emu_jit_here(), false);
+    } else {
+        patch_branch(done, c->back, false);
+        cold_back(c);
+    }
+}
+
+static void cold_vmem_helper(const cold_t *c, const emu_ir_target_t *t)
+{
+    cold_patch(c, 0u);
+    vmem_helper(c->in, t);
+    cold_back(c);
+}
+
 static void lower_vmem(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
     const uint32_t bytes = EMU_IR_VMEM_BYTES(in->imm);
     const uint32_t eew = EMU_IR_VMEM_EEW(in->imm);
     const bool store = EMU_IR_VMEM_STORE(in->imm);
     const uint32_t vd = EMU_IR_VMEM_VD(in->imm);
-    const bool masked = EMU_IR_VMEM_MASKED(in->imm);
-    uint8_t *slow[7];
-    uint32_t ns = 0u;
-    uint8_t *done = NULL;
-    uint8_t *done_part = NULL;
+    const uint32_t vo = t->vreg_offset(vd);
+    cold_t c = {.emit = cold_vmem, .in = in};
+    uint32_t vl;
     uint16_t enc;
 
-    if (g_has_fast && g_fast.size >= bytes) {
-        ld_operand(T2_R3, in->b);
-        if (eew != 0u) {
-            t2_shift_imm(T2_LSL, T2_R3, T2_R3, eew); /* vl in bytes */
-        }
-        /*
-         * Under a mask there is no whole group to copy: every length is
-         * the out-of-line path below, its call another function's.
-         */
-        uint8_t *part = NULL;
+    if (!g_has_fast || g_fast.size < bytes) {
+        vmem_helper(in, t);
+        return;
+    }
+    if (EMU_IR_VMEM_MASKED(in->imm)) {
+        c.emit = cold_vmem_helper;
+        c.nat = vmem_part(in, t, c.at);
+        cold_note(&c, t);
+        return;
+    }
+    if (temp_const(in->b, &vl) && vl != bytes >> eew) {
+        c.emit = cold_vmem_helper;
+        c.nat = vmem_part(in, t, c.at); /* known to be short */
+        cold_note(&c, t);
+        return;
+    }
+    (void)t2_expand_imm(bytes >> eew, &enc);
+    t2_cmp_imm(use_reg_k(in->b, T2_R3), enc);
+    c.at[c.nat++] = t2_bcond_forward(0x1u); /* NE: not the whole group */
+    vmem_offset(in);
+    vmem_cmp(T2_R2, g_fast.size - bytes);
+    c.at[c.nat++] = t2_bcond_forward(0x8u); /* HI: past the window */
+    if (vmem_guard(in, &c.at[c.nat])) {
+        c.nat++;
+    }
+    t2_add(T2_R2, T2_RAMB, T2_R2);
 
-        if (!masked) {
-            (void)t2_cmp_imm8(T2_R3, bytes);
-            part = t2_bcond_forward(0x1u); /* NE: not the whole group */
+    uint32_t k = 0u;
 
-            const uint32_t ra = use_reg(in->a, T2_R1);
-
-            if (t2_expand_imm(g_fast.base, &enc)) {
-                t2_sub_imm(T2_R2, ra, enc);
+    /*
+     * MVE: 16 bytes a pair, VLDRB/VSTRB on the RAM side -- any alignment
+     * -- and VLDRW/VSTRW on the registers', from r12 at vd.
+     */
+    if (bytes >= EMU_IR_VREG_BYTES && have_mve() && vfile_mve(t)) {
+        cpu_addr(T2_R12, vo);
+        for (; k < bytes; k += EMU_IR_VREG_BYTES) {
+            if (store) {
+                t2_vldrw(0u, T2_R12, (int32_t)k);
+                t2_vstrb(0u, T2_R2, (int32_t)k);
             } else {
-                emit_pooled(T2_R12, g_fast.base);
-                t2_sub(T2_R2, ra, T2_R12);
+                t2_vldrb(0u, T2_R2, (int32_t)k);
+                t2_vstrw(0u, T2_R12, (int32_t)k);
             }
-            if (t2_expand_imm(g_fast.size - bytes, &enc)) {
-                t2_cmp_imm(T2_R2, enc);
-            } else {
-                emit_pooled(T2_R12, g_fast.size - bytes);
-                t2_cmp(T2_R2, T2_R12);
-            }
-            slow[ns++] = t2_bcond_forward(0x8u); /* HI: past the window */
-            if (store && g_fast.store_guard_offset != EMU_IR_NO_GUARD) {
-                t2_ldrb_imm(T2_R0, T2_CPU, g_fast.store_guard_offset);
-                (void)t2_cmp_imm8(T2_R0, 0u);
-                slow[ns++] = t2_bcond_forward(0x1u); /* NE: a reservation */
-            }
-            emit_pooled(T2_R12, (uint32_t)(uintptr_t)g_fast.host);
-            t2_add(T2_R12, T2_R12, T2_R2);
-            /*
-             * MVE: 16 bytes a pair, VLDRB/VSTRB on the RAM side -- any
-             * alignment -- and VLDRW/VSTRW on the registers', from r2 at vd.
-             */
-            const bool mve_copy =
-                bytes >= EMU_IR_VREG_BYTES && have_mve() && vfile_mve(t);
-
-            if (mve_copy) {
-                const uint32_t vo = t->vreg_offset(vd);
-
-                if (vo < 4096u) {
-                    t2_addw(T2_R2, T2_CPU, (uint16_t)vo);
-                } else {
-                    t2_imm32(T2_R2, vo);
-                    t2_add(T2_R2, T2_R2, T2_CPU);
-                }
-                for (uint32_t r = 0; r < bytes / EMU_IR_VREG_BYTES; r++) {
-                    const int32_t o = (int32_t)(EMU_IR_VREG_BYTES * r);
-
-                    if (store) {
-                        t2_vldrw(0u, T2_R2, o);
-                        t2_vstrb(0u, T2_R12, o);
-                    } else {
-                        t2_vldrb(0u, T2_R12, o);
-                        t2_vstrw(0u, T2_R2, o);
-                    }
-                }
-            }
-            for (uint32_t k = 0; !mve_copy && k < bytes / 4u; k++) {
-                const uint32_t off =
-                    t->vreg_offset(vd + k / 4u) + 4u * (k % 4u);
-
-                if (store) {
-                    t2_ldr_imm(T2_R0, T2_CPU, off);
-                    t2_str_imm(T2_R0, T2_R12, 4u * k);
-                } else {
-                    t2_ldr_imm(T2_R0, T2_R12, 4u * k);
-                    t2_str_imm(T2_R0, T2_CPU, off);
-                }
-            }
-            if (bytes == 2u) { /* a fractional group's smallest */
-                t2_ldrh_imm(T2_R0, store ? T2_CPU : T2_R12, store ? t->vreg_offset(vd) : 0u,
-                            false);
-                t2_strh_imm(T2_R0, store ? T2_R12 : T2_CPU, store ? 0u : t->vreg_offset(vd));
-            }
-            done = t2_b_forward();
         }
+    }
+    /*
+     * The registers' side two words at a time: LDRD and STRD fault on an
+     * address that is not a word's, which the RAM's may be.
+     */
+    for (; k + 8u <= bytes; k += 8u) {
+        const uint32_t off = t->vreg_offset(vd + k / EMU_IR_VREG_BYTES) + k % EMU_IR_VREG_BYTES;
 
-        /*
-         * Part of the group, if vl is not 0 and its bytes lie in the
-         * window: memcpy, out of line -- r3 is vl's bytes here. It was
-         * the element loop, inline at every access: about 90 bytes each,
-         * and a byte a turn for an e8 group's last trip, which the
-         * helper's own copy had done faster (vecbench 0.5% slower).
-         */
-        if (part != NULL) {
-            patch_branch(part, emu_jit_here(), true);
-        }
-        (void)t2_cmp_imm8(T2_R3, 0u);
-        slow[ns++] = t2_bcond_forward(0x0u); /* EQ: vl 0, the helper's */
-
-        const uint32_t ra2 = use_reg(in->a, T2_R2);
-
-        if (t2_expand_imm(g_fast.base, &enc)) {
-            t2_sub_imm(T2_R2, ra2, enc);
+        if (store) {
+            ld_pair(T2_R0, T2_R1, off);
+            t2_str_imm(T2_R0, T2_R2, k);
+            t2_str_imm(T2_R1, T2_R2, k + 4u);
         } else {
-            emit_pooled(T2_R12, g_fast.base);
-            t2_sub(T2_R2, ra2, T2_R12);
-        }
-        emit_pooled(T2_R12, g_fast.size);
-        t2_cmp(T2_R2, T2_R12);
-        slow[ns++] = t2_bcond_forward(0x8u); /* HI: starting outside */
-        t2_add(T2_R0, T2_R2, T2_R3);
-        t2_cmp(T2_R0, T2_R12);
-        slow[ns++] = t2_bcond_forward(0x8u); /* HI: ending outside */
-        if (store && g_fast.store_guard_offset != EMU_IR_NO_GUARD) {
-            t2_ldrb_imm(T2_R0, T2_CPU, g_fast.store_guard_offset);
-            (void)t2_cmp_imm8(T2_R0, 0u);
-            slow[ns++] = t2_bcond_forward(0x1u); /* NE: a reservation */
-        }
-        {
-            /* memcpy(dst, src, n): RAM and the registers, by direction */
-            const uint32_t ram = store ? T2_R0 : T2_R1;
-            const uint32_t reg = store ? T2_R1 : T2_R0;
-
-            emit_pooled(ram, (uint32_t)(uintptr_t)g_fast.host);
-            t2_add(ram, ram, T2_R2);
-            t2_imm32(reg, t->vreg_offset(vd));
-            t2_add(reg, reg, T2_CPU);
-            t2_mov(T2_R2, T2_R3);
-            if (masked) {
-                t2_imm32(T2_R3, t->vreg_offset(EMU_IR_VMEM_MREG(in->imm)));
-                t2_add(T2_R3, T2_R3, T2_CPU);
-            }
-            t2_call(masked ? (const void *)emu_ir_vmem_masked[eew]
-                           : (const void *)memcpy);
-        }
-        done_part = t2_b_forward();
-        for (uint32_t i = 0; i < ns; i++) {
-            patch_branch(slow[i], emu_jit_here(), true);
+            t2_ldr_imm(T2_R0, T2_R2, k);
+            t2_ldr_imm(T2_R1, T2_R2, k + 4u);
+            st_pair(T2_R0, T2_R1, off);
         }
     }
-    if (g_has_fp) {
-        emit_fp_harvest(t, true);
+    if (bytes == 4u) { /* a fractional group's */
+        t2_ldr_imm(T2_R0, store ? T2_CPU : T2_R2, store ? vo : 0u);
+        t2_str_imm(T2_R0, store ? T2_R2 : T2_CPU, store ? 0u : vo);
+    } else if (bytes == 2u) {
+        t2_ldrh_imm(T2_R0, store ? T2_CPU : T2_R2, store ? vo : 0u, false);
+        t2_strh_imm(T2_R0, store ? T2_R2 : T2_CPU, store ? 0u : vo);
     }
-
-    const uint32_t rb = use_reg(in->b, T2_R3);
-
-    if (rb != T2_R3) {
-        t2_mov(T2_R3, rb);
-    }
-
-    const uint32_t ra = use_reg(in->a, T2_R2);
-
-    if (ra != T2_R2) {
-        t2_mov(T2_R2, ra);
-    }
-
-    const uint32_t rc = use_reg(in->c, T2_R1);
-
-    if (rc != T2_R1) {
-        t2_mov(T2_R1, rc);
-    }
-    pc_store(T2_R0, false); /* the helper may trap: a slow path */
-    t2_mov(T2_R0, T2_CPU);
-    t2_call(t->helpers[in->aux]);
-    (void)t2_cmp_imm8(T2_R0, 0u);
-    note_exit(t2_bcond_forward(t2_cond(EMU_IR_C_NE)), true);
-    if (done != NULL) {
-        patch_branch(done, emu_jit_here(), false);
-    }
-    if (done_part != NULL) {
-        patch_branch(done_part, emu_jit_here(), false);
-    }
+    cold_note(&c, t);
 }
 
 /* r0 = the vector file's address: what a C function and a loop start from. */
 static void vfile_addr(uint32_t rd, const emu_ir_target_t *t)
 {
-    const uint32_t base = t->vreg_offset(0u);
+    cpu_addr(rd, t->vreg_offset(0u));
+}
 
-    if (base < 4096u) {
-        t2_addw(rd, T2_CPU, (uint16_t)base);
-    } else {
-        t2_imm32(rd, base);
-        t2_add(rd, rd, T2_CPU);
+/*
+ * --- EMU_IR_VFN without the call ------------------------------------
+ *
+ * What compilers' loops call most, for the whole of a group: a word of
+ * the narrower side at a time through r0 to r3 and lr, the scalar in r12.
+ * A call was some forty cycles before its first element and four or five
+ * an element, where an eight-bit extension is six instructions for four.
+ * Every one reads a word's sources before it writes, and goes up: a
+ * widening destination may hold its source in its highest registers, a
+ * narrowing one be its source's first.
+ */
+
+/* n bytes of the core up from s to d: another group, or down within one. */
+static void vfn_copy(uint32_t d, uint32_t s, uint32_t n)
+{
+    const bool pairs = ((d | s) & 3u) == 0u;
+    uint32_t k = 0u;
+
+    for (; pairs && k + 16u <= n; k += 16u) {
+        pool_check_reach(); /* r12 at most is live */
+        ld_pair(T2_R0, T2_R1, s + k);
+        ld_pair(T2_R2, T2_R3, s + k + 8u);
+        st_pair(T2_R0, T2_R1, d + k);
+        st_pair(T2_R2, T2_R3, d + k + 8u);
+    }
+    for (; k + 8u <= n; k += 8u) {
+        if (pairs) {
+            ld_pair(T2_R0, T2_R1, s + k);
+            st_pair(T2_R0, T2_R1, d + k);
+        } else { /* any alignment, which the pairs are not for */
+            t2_ldr_imm(T2_R0, T2_CPU, s + k);
+            t2_ldr_imm(T2_R1, T2_CPU, s + k + 4u);
+            t2_str_imm(T2_R0, T2_CPU, d + k);
+            t2_str_imm(T2_R1, T2_CPU, d + k + 4u);
+        }
+    }
+    if (k + 4u <= n) {
+        t2_ldr_imm(T2_R0, T2_CPU, s + k);
+        t2_str_imm(T2_R0, T2_CPU, d + k);
+        k += 4u;
+    }
+    if (k + 2u <= n) {
+        t2_ldrh_imm(T2_R0, T2_CPU, s + k, false);
+        t2_strh_imm(T2_R0, T2_CPU, d + k);
+        k += 2u;
+    }
+    if (k < n) {
+        t2_ldrb_imm(T2_R0, T2_CPU, s + k);
+        t2_strb_imm(T2_R0, T2_CPU, d + k);
     }
 }
 
-/* EMU_IR_VFN: emu_ir_vfn[aux](vfile, imm, scalar, vl). */
-static void lower_vfn(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+/* n bytes at d, each word of them r0. */
+static void vfn_fill(uint32_t d, uint32_t n)
+{
+    uint32_t k = 0u;
+
+    for (; (d & 3u) == 0u && k + 8u <= n; k += 8u) {
+        st_pair(T2_R0, T2_R0, d + k);
+    }
+    for (; k + 4u <= n; k += 4u) {
+        t2_str_imm(T2_R0, T2_CPU, d + k);
+    }
+    if (k + 2u <= n) {
+        t2_strh_imm(T2_R0, T2_CPU, d + k);
+        k += 2u;
+    }
+    if (k < n) {
+        t2_strb_imm(T2_R0, T2_CPU, d + k);
+    }
+}
+
+/* One element of 2^sew bytes. */
+static void vfn_ld(uint32_t rt, uint32_t sew, uint32_t off)
+{
+    if (sew == 0u) {
+        t2_ldrb_imm(rt, T2_CPU, off);
+    } else if (sew == 1u) {
+        t2_ldrh_imm(rt, T2_CPU, off, false);
+    } else {
+        t2_ldr_imm(rt, T2_CPU, off);
+    }
+}
+
+static void vfn_st(uint32_t rt, uint32_t sew, uint32_t off)
+{
+    if (sew == 0u) {
+        t2_strb_imm(rt, T2_CPU, off);
+    } else if (sew == 1u) {
+        t2_strh_imm(rt, T2_CPU, off);
+    } else {
+        t2_str_imm(rt, T2_CPU, off);
+    }
+}
+
+/* rd = rn's low halfword, or its high one, extended. */
+static void vfn_half(uint32_t rd, uint32_t rn, bool high, bool sign)
+{
+    if (high) {
+        t2_shift_imm(sign ? T2_ASR : T2_LSR, rd, rn, 16u);
+    } else if (sign) {
+        t2_sxth(rd, rn);
+    } else {
+        t2_uxth(rd, rn);
+    }
+}
+
+/* The kinds of the widening arithmetic, one by one. */
+typedef struct {
+    uint8_t what; /* W_* */
+    bool sa;      /* vs2 signed */
+    bool sb;      /* vs1, or the scalar */
+} vfn_wide_t;
+
+enum { W_NONE, W_ADD, W_SUB, W_ADD_W, W_SUB_W, W_MUL, W_MACC, W_HIGH };
+
+static vfn_wide_t vfn_wide(uint32_t kind)
+{
+    switch (kind) {
+    case EMU_IR_VN_WADDU: return (vfn_wide_t){W_ADD, false, false};
+    case EMU_IR_VN_WADD: return (vfn_wide_t){W_ADD, true, true};
+    case EMU_IR_VN_WSUBU: return (vfn_wide_t){W_SUB, false, false};
+    case EMU_IR_VN_WSUB: return (vfn_wide_t){W_SUB, true, true};
+    case EMU_IR_VN_WADDU_W: return (vfn_wide_t){W_ADD_W, false, false};
+    case EMU_IR_VN_WADD_W: return (vfn_wide_t){W_ADD_W, false, true};
+    case EMU_IR_VN_WSUBU_W: return (vfn_wide_t){W_SUB_W, false, false};
+    case EMU_IR_VN_WSUB_W: return (vfn_wide_t){W_SUB_W, false, true};
+    case EMU_IR_VN_WMULU: return (vfn_wide_t){W_MUL, false, false};
+    case EMU_IR_VN_WMULSU: return (vfn_wide_t){W_MUL, true, false};
+    case EMU_IR_VN_WMUL: return (vfn_wide_t){W_MUL, true, true};
+    case EMU_IR_VN_WMACCU: return (vfn_wide_t){W_MACC, false, false};
+    case EMU_IR_VN_WMACC: return (vfn_wide_t){W_MACC, true, true};
+    case EMU_IR_VN_WMACCUS: return (vfn_wide_t){W_MACC, true, false};
+    case EMU_IR_VN_WMACCSU: return (vfn_wide_t){W_MACC, false, true};
+    case EMU_IR_VN_MULHU: return (vfn_wide_t){W_HIGH, false, false};
+    case EMU_IR_VN_MULHSU: return (vfn_wide_t){W_HIGH, true, false};
+    case EMU_IR_VN_MULH: return (vfn_wide_t){W_HIGH, true, true};
+    default: return (vfn_wide_t){W_NONE, false, false};
+    }
+}
+
+/*
+ * r12, the scalar as the loop wants it: extended from the element; for a
+ * sum repeated over the word's halfwords where they are the wider
+ * element, and negated for a difference, which is then a sum too.
+ */
+static void vfn_wide_scalar(const vfn_wide_t *w, uint32_t sew)
+{
+    if (sew == 0u) {
+        if (w->sb) {
+            t2_sxtb(T2_R12, T2_R12);
+        } else {
+            t2_uxtb(T2_R12, T2_R12);
+        }
+    } else if (sew == 1u) {
+        vfn_half(T2_R12, T2_R12, false, w->sb);
+    }
+    if (w->what == W_SUB || w->what == W_SUB_W) {
+        t2_neg(T2_R12, T2_R12);
+    }
+    if (sew == 0u && w->what <= W_SUB_W) {
+        t2_pkhbt16(T2_R12, T2_R12, T2_R12);
+    }
+}
+
+/*
+ * Four bytes of vs2 (r0) and of vs1 (r1), or of vs2 alone with the scalar
+ * in r12: the sums, differences or products as four halfwords in rlo and
+ * rhi. The even bytes' two are made in one register, the odd ones' in
+ * another, and PKHBT and PKHTB put them in order.
+ */
+static void vfn_wide8_word(const vfn_wide_t *w, bool vx, uint32_t *rlo, uint32_t *rhi)
+{
+    const uint32_t xa = w->sa ? T2_XTA_SXTAB16 : T2_XTA_UXTAB16;
+    const uint32_t xb = w->sb ? T2_XTA_SXTAB16 : T2_XTA_UXTAB16;
+
+    if (w->what == W_ADD || w->what == W_SUB) {
+        if (vx) {
+            t2_xta(xa, T2_R2, T2_R12, T2_R0, 0u);
+            t2_xta(xa, T2_R0, T2_R12, T2_R0, 1u);
+        } else {
+            t2_xta(xa, T2_R2, 15u, T2_R0, 0u);
+            t2_xta(xa, T2_R0, 15u, T2_R0, 1u);
+            if (w->what == W_ADD) {
+                t2_xta(xb, T2_R2, T2_R2, T2_R1, 0u);
+                t2_xta(xb, T2_R0, T2_R0, T2_R1, 1u);
+            } else {
+                t2_xta(xb, T2_R3, 15u, T2_R1, 0u);
+                t2_xta(xb, T2_R1, 15u, T2_R1, 1u);
+                t2_par(T2_PAR_SUB16, true, T2_R2, T2_R2, T2_R3);
+                t2_par(T2_PAR_SUB16, true, T2_R0, T2_R0, T2_R1);
+            }
+        }
+        t2_pkhbt16(T2_R1, T2_R2, T2_R0);
+        t2_pkhtb16(T2_R0, T2_R0, T2_R2);
+        *rlo = T2_R1;
+        *rhi = T2_R0;
+        return;
+    }
+    if (vx) {
+        t2_xta(xa, T2_R2, 15u, T2_R0, 0u);             /* a0, a2 */
+        t2_smulxy(T2_LR, T2_R2, T2_R12, false, false); /* p0 */
+        t2_smulxy(T2_R2, T2_R2, T2_R12, true, false);  /* p2 */
+        t2_xta(xa, T2_R0, 15u, T2_R0, 1u);             /* a1, a3 */
+        t2_smulxy(T2_R1, T2_R0, T2_R12, false, false); /* p1 */
+        t2_smulxy(T2_R0, T2_R0, T2_R12, true, false);  /* p3 */
+        t2_pkhbt16(T2_LR, T2_LR, T2_R1);
+        t2_pkhbt16(T2_R2, T2_R2, T2_R0);
+        *rlo = T2_LR;
+        *rhi = T2_R2;
+        return;
+    }
+    t2_xta(xa, T2_R2, 15u, T2_R0, 0u);             /* a0, a2 */
+    t2_xta(xb, T2_LR, 15u, T2_R1, 0u);             /* b0, b2 */
+    t2_smulxy(T2_R12, T2_R2, T2_LR, false, false); /* p0 */
+    t2_smulxy(T2_R2, T2_R2, T2_LR, true, true);    /* p2 */
+    t2_xta(xa, T2_R0, 15u, T2_R0, 1u);             /* a1, a3 */
+    t2_xta(xb, T2_R1, 15u, T2_R1, 1u);             /* b1, b3 */
+    t2_smulxy(T2_LR, T2_R0, T2_R1, false, false);  /* p1 */
+    t2_smulxy(T2_R1, T2_R0, T2_R1, true, true);    /* p3 */
+    t2_pkhbt16(T2_R12, T2_R12, T2_LR);
+    t2_pkhbt16(T2_R2, T2_R2, T2_R1);
+    *rlo = T2_R12;
+    *rhi = T2_R2;
+}
+
+/* Two halfwords of each, to two words: r2 and r3. */
+static void vfn_wide16_word(const vfn_wide_t *w, bool vx)
+{
+    const uint32_t ta = w->sa ? T2_ASR : T2_LSR;
+    const uint32_t tb = w->sb ? T2_ASR : T2_LSR;
+    const uint32_t rb = vx ? T2_R12 : T2_R1;
+
+    if ((w->what == W_ADD || w->what == W_SUB) && vx) {
+        t2_xta(w->sa ? T2_XTA_SXTAH : T2_XTA_UXTAH, T2_R2, T2_R12, T2_R0, 0u);
+        t2_add_shifted(T2_R3, T2_R12, T2_R0, ta, 16u);
+    } else if (w->what == W_ADD) {
+        vfn_half(T2_R2, T2_R0, false, w->sa);
+        t2_xta(w->sb ? T2_XTA_SXTAH : T2_XTA_UXTAH, T2_R2, T2_R2, T2_R1, 0u);
+        vfn_half(T2_R3, T2_R0, true, w->sa);
+        t2_add_shifted(T2_R3, T2_R3, T2_R1, tb, 16u);
+    } else if (w->what == W_SUB) {
+        vfn_half(T2_R2, T2_R0, false, w->sa);
+        vfn_half(T2_LR, T2_R1, false, w->sb);
+        t2_sub(T2_R2, T2_R2, T2_LR);
+        vfn_half(T2_R3, T2_R0, true, w->sa);
+        vfn_half(T2_LR, T2_R1, true, w->sb);
+        t2_sub(T2_R3, T2_R3, T2_LR);
+    } else if (w->sa && w->sb) { /* a product, both signed */
+        t2_smulxy(T2_R2, T2_R0, rb, false, false);
+        t2_smulxy(T2_R3, T2_R0, rb, true, !vx);
+    } else {
+        uint32_t f = T2_R12;
+
+        vfn_half(T2_R2, T2_R0, false, w->sa);
+        if (!vx) {
+            f = T2_LR;
+            vfn_half(f, T2_R1, false, w->sb);
+        }
+        t2_mul(T2_R2, T2_R2, f);
+        vfn_half(T2_R3, T2_R0, true, w->sa);
+        if (!vx) {
+            vfn_half(f, T2_R1, true, w->sb);
+        }
+        t2_mul(T2_R3, T2_R3, f);
+    }
+}
+
+/* A widening operation's group: `words` of the narrow side. */
+static void vfn_wide_body(const vfn_wide_t *w, uint32_t sew, bool vx, uint32_t d,
+                          uint32_t a, uint32_t b, uint32_t words)
+{
+    const bool wide2 = w->what == W_ADD_W || w->what == W_SUB_W;
+
+    for (uint32_t k = 0u; k < words; k++) {
+        uint32_t lo = T2_R2;
+        uint32_t hi = T2_R3;
+
+        pool_check_reach(); /* nothing live but r12 between words */
+        if (wide2) {
+            ld_pair(T2_R0, T2_R1, a + 8u * k);
+            if (vx && sew == 0u) {
+                t2_par(T2_PAR_ADD16, true, T2_R0, T2_R0, T2_R12);
+                t2_par(T2_PAR_ADD16, true, T2_R1, T2_R1, T2_R12);
+            } else if (vx) {
+                t2_add(T2_R0, T2_R0, T2_R12);
+                t2_add(T2_R1, T2_R1, T2_R12);
+            } else if (sew == 0u) {
+                const uint32_t xb = w->sb ? T2_XTA_SXTAB16 : T2_XTA_UXTAB16;
+                const uint32_t op = (w->what == W_ADD_W) ? T2_PAR_ADD16 : T2_PAR_SUB16;
+
+                t2_ldr_imm(T2_R2, T2_CPU, b + 4u * k);
+                t2_xta(xb, T2_LR, 15u, T2_R2, 0u);
+                t2_xta(xb, T2_R2, 15u, T2_R2, 1u);
+                t2_pkhbt16(T2_R3, T2_LR, T2_R2);
+                t2_pkhtb16(T2_R2, T2_R2, T2_LR);
+                t2_par(op, true, T2_R0, T2_R0, T2_R3);
+                t2_par(op, true, T2_R1, T2_R1, T2_R2);
+            } else {
+                t2_ldr_imm(T2_R2, T2_CPU, b + 4u * k);
+                vfn_half(T2_R3, T2_R2, false, w->sb);
+                vfn_half(T2_R2, T2_R2, true, w->sb);
+                if (w->what == W_ADD_W) {
+                    t2_add(T2_R0, T2_R0, T2_R3);
+                    t2_add(T2_R1, T2_R1, T2_R2);
+                } else {
+                    t2_sub(T2_R0, T2_R0, T2_R3);
+                    t2_sub(T2_R1, T2_R1, T2_R2);
+                }
+            }
+            st_pair(T2_R0, T2_R1, d + 8u * k);
+            continue;
+        }
+        t2_ldr_imm(T2_R0, T2_CPU, a + 4u * k);
+        if (!vx) {
+            t2_ldr_imm(T2_R1, T2_CPU, b + 4u * k);
+        }
+        if (sew == 0u) {
+            vfn_wide8_word(w, vx, &lo, &hi);
+        } else {
+            vfn_wide16_word(w, vx);
+        }
+        if (w->what == W_MACC) {
+            ld_pair(T2_R0, T2_R1, d + 8u * k);
+            if (sew == 0u) {
+                t2_par(T2_PAR_ADD16, true, lo, lo, T2_R0);
+                t2_par(T2_PAR_ADD16, true, hi, hi, T2_R1);
+            } else {
+                t2_add(lo, lo, T2_R0);
+                t2_add(hi, hi, T2_R1);
+            }
+        }
+        st_pair(lo, hi, d + 8u * k);
+    }
+}
+
+/* The high halves of halfwords' products, or of words'. */
+static void vfn_high_body(const vfn_wide_t *w, uint32_t sew, bool vx, uint32_t d,
+                          uint32_t a, uint32_t b, uint32_t words)
+{
+    for (uint32_t k = 0u; k < words; k++) {
+        pool_check_reach();
+        t2_ldr_imm(T2_R0, T2_CPU, a + 4u * k);
+        if (!vx) {
+            t2_ldr_imm(T2_R1, T2_CPU, b + 4u * k);
+        }
+        if (sew == 1u) {
+            vfn_wide16_word(w, vx);
+            t2_pkhtb16(T2_R0, T2_R3, T2_R2);
+        } else {
+            t2_mull(w->sa, T2_LR, T2_R0, T2_R0, vx ? T2_R12 : T2_R1);
+        }
+        t2_str_imm(T2_R0, T2_CPU, d + 4u * k);
+    }
+}
+
+/* Extensions, from half or a quarter: `words` of the narrow side. */
+static void vfn_ext_body(uint32_t sew, uint32_t lf, bool sign, uint32_t d, uint32_t a,
+                         uint32_t words)
+{
+    for (uint32_t k = 0u; k < words; k++) {
+        pool_check_reach();
+        if (lf == 2u) {
+            t2_ldr_imm(T2_R3, T2_CPU, a + 4u * k);
+            if (sign) {
+                t2_sxtb(T2_R0, T2_R3);
+                t2_sbfx(T2_R1, T2_R3, 8u, 8u);
+                t2_sbfx(T2_R2, T2_R3, 16u, 8u);
+            } else {
+                t2_uxtb(T2_R0, T2_R3);
+                t2_ubfx(T2_R1, T2_R3, 8u, 8u);
+                t2_ubfx(T2_R2, T2_R3, 16u, 8u);
+            }
+            t2_shift_imm(sign ? T2_ASR : T2_LSR, T2_R3, T2_R3, 24u);
+            st_pair(T2_R0, T2_R1, d + 16u * k);
+            st_pair(T2_R2, T2_R3, d + 16u * k + 8u);
+            continue;
+        }
+        t2_ldr_imm(T2_R1, T2_CPU, a + 4u * k);
+        if (sew == 2u) {
+            vfn_half(T2_R0, T2_R1, false, sign);
+            vfn_half(T2_R1, T2_R1, true, sign);
+        } else {
+            const uint32_t x = sign ? T2_XTA_SXTAB16 : T2_XTA_UXTAB16;
+
+            t2_xta(x, T2_R2, 15u, T2_R1, 0u);
+            t2_xta(x, T2_R1, 15u, T2_R1, 1u);
+            t2_pkhbt16(T2_R0, T2_R2, T2_R1);
+            t2_pkhtb16(T2_R1, T2_R1, T2_R2);
+        }
+        st_pair(T2_R0, T2_R1, d + 8u * k);
+    }
+}
+
+/* One halfword pair's bytes from bit c up, together at the bottom of r. */
+static void vfn_nshr8(uint32_t r, uint32_t c)
+{
+    if (c == 0u || c == 8u) {
+        t2_xta(T2_XTA_UXTAB16, r, 15u, r, c / 8u);
+    } else {
+        const uint32_t m = (0xFFFFu >> c) & 0xFFu;
+        uint16_t enc;
+
+        t2_shift_imm(T2_LSR, r, r, c);
+        (void)t2_expand_imm(m * 0x00010001u, &enc);
+        t2_and_imm(r, r, enc);
+    }
+    t2_orr_shift(r, r, r, T2_LSR, 8u);
+}
+
+/* A narrowing shift by a constant: `words` of the narrow side. */
+static void vfn_nshr_body(uint32_t sew, uint32_t c, bool sign, uint32_t d, uint32_t a,
+                          uint32_t words)
+{
+    for (uint32_t k = 0u; k < words; k++) {
+        pool_check_reach();
+        ld_pair(T2_R0, T2_R1, a + 8u * k);
+        if (sew == 0u) {
+            vfn_nshr8(T2_R0, c);
+            vfn_nshr8(T2_R1, c);
+        } else if (c != 0u && c != 16u) {
+            t2_shift_imm(sign ? T2_ASR : T2_LSR, T2_R0, T2_R0, c);
+            t2_shift_imm(sign ? T2_ASR : T2_LSR, T2_R1, T2_R1, c);
+        }
+        if (sew == 1u && c == 16u) {
+            t2_pkhtb16(T2_R0, T2_R1, T2_R0);
+        } else {
+            t2_pkhbt16(T2_R0, T2_R0, T2_R1);
+        }
+        t2_str_imm(T2_R0, T2_CPU, d + 4u * k);
+    }
+}
+
+/* The elements a mask's bits pick, packed: r1 the bits, r12 where to. */
+static void vfn_compress_body(uint32_t sew, uint32_t d, uint32_t a, uint32_t pick,
+                              uint32_t n)
+{
+    t2_ldrb_imm(T2_R1, T2_CPU, pick);
+    cpu_addr(T2_R12, d);
+    for (uint32_t i = 0u; i < n; i++) {
+        t2_lsrs1(T2_R1, T2_R1);
+        t2_emit16(0xBF24u); /* ITT CS */
+        vfn_ld(T2_R0, sew, a + (i << sew));
+        t2_st_post(T2_R0, T2_R12, 1u << sew);
+    }
+}
+
+/* Above this many bytes written the call is the smaller and no slower. */
+#define VFN_INLINE_BYTES 64u
+
+/*
+ * Whether `n` elements of it are emitted here; `k` is the scalar if it is
+ * a constant, as `kk` says.
+ */
+static bool vfn_inlines(const emu_ir_insn_t *in, uint32_t n, bool kk, uint32_t k)
+{
+    const uint32_t kind = in->aux;
+    const uint32_t sew = EMU_IR_VFN_SEW(in->imm);
+    const uint32_t narrow = n << sew; /* the elements' bytes at SEW */
+    const vfn_wide_t w = vfn_wide(kind);
+
+    if (EMU_IR_VFN_MASKED(in->imm) || n == 0u) {
+        return false;
+    }
+    switch (w.what) {
+    case W_NONE:
+        break;
+    case W_HIGH:
+        return narrow % 4u == 0u && narrow <= VFN_INLINE_BYTES / 2u &&
+               (sew == 1u || (sew == 2u && w.sa == w.sb));
+    case W_MUL:
+    case W_MACC:
+        return narrow % 4u == 0u && 2u * narrow <= VFN_INLINE_BYTES / ((sew == 0u) ? 2u : 1u);
+    default:
+        return narrow % 4u == 0u && 2u * narrow <= VFN_INLINE_BYTES;
+    }
+    switch (kind) {
+    case EMU_IR_VN_ZEXT:
+    case EMU_IR_VN_SEXT:
+        return (narrow >> EMU_IR_VOP_VS1(in->imm)) % 4u == 0u &&
+               narrow <= 2u * VFN_INLINE_BYTES;
+    case EMU_IR_VN_NSRL:
+    case EMU_IR_VN_NSRA:
+        /* past 8 a byte takes the sign, which nothing here shifts in */
+        return kk && EMU_IR_VFN_VX(in->imm) && narrow % 4u == 0u &&
+               narrow <= VFN_INLINE_BYTES / 2u &&
+               (sew == 1u || kind == EMU_IR_VN_NSRL || (k & 15u) <= 8u);
+    case EMU_IR_VN_SLIDEUP:
+        return kk && narrow <= VFN_INLINE_BYTES;
+    case EMU_IR_VN_SLIDEDOWN: /* n of 1 is how GCC takes the last element */
+        return (kk && narrow <= VFN_INLINE_BYTES) || n == 1u;
+    case EMU_IR_VN_SLIDE1UP:
+    case EMU_IR_VN_SLIDE1DOWN:
+        return narrow <= VFN_INLINE_BYTES;
+    case EMU_IR_VN_GATHER:
+        return kk && EMU_IR_VFN_VX(in->imm);
+    case EMU_IR_VN_COMPRESS:
+        return n <= 8u;
+    default:
+        return false;
+    }
+}
+
+/* `n` elements of it, r12 the scalar; vfn_inlines has said yes. */
+static void vfn_body(const emu_ir_insn_t *in, const emu_ir_target_t *t, uint32_t n,
+                     bool kk, uint32_t k)
+{
+    const uint32_t kind = in->aux;
+    const uint32_t imm = in->imm;
+    const uint32_t sew = EMU_IR_VFN_SEW(imm);
+    const uint32_t vlmax = EMU_IR_VFN_VLMAX(imm);
+    const bool vx = EMU_IR_VFN_VX(imm);
+    const uint32_t d = t->vreg_offset(EMU_IR_VOP_VD(imm));
+    const uint32_t a = t->vreg_offset(EMU_IR_VOP_VS2(imm));
+    const uint32_t b = t->vreg_offset(EMU_IR_VOP_VS1(imm));
+    const uint32_t bytes = n << sew;
+    const vfn_wide_t w = vfn_wide(kind);
+
+    if (w.what != W_NONE) {
+        if (vx) {
+            vfn_wide_scalar(&w, sew);
+        }
+        if (w.what == W_HIGH) {
+            vfn_high_body(&w, sew, vx, d, a, b, bytes / 4u);
+        } else {
+            vfn_wide_body(&w, sew, vx, d, a, b, bytes / 4u);
+        }
+        return;
+    }
+    switch (kind) {
+    case EMU_IR_VN_ZEXT:
+    case EMU_IR_VN_SEXT: {
+        const uint32_t lf = EMU_IR_VOP_VS1(imm);
+
+        vfn_ext_body(sew, lf, kind == EMU_IR_VN_SEXT, d, a, (bytes >> lf) / 4u);
+        break;
+    }
+    case EMU_IR_VN_NSRL:
+    case EMU_IR_VN_NSRA:
+        vfn_nshr_body(sew, k & ((sew == 0u) ? 15u : 31u), kind == EMU_IR_VN_NSRA, d, a,
+                      bytes / 4u);
+        break;
+    case EMU_IR_VN_SLIDEUP:
+        if (k < n) {
+            vfn_copy(d + (k << sew), a, (n - k) << sew);
+        }
+        break;
+    case EMU_IR_VN_SLIDEDOWN: {
+        const uint32_t have = (k < vlmax) ? vlmax - k : 0u;
+        const uint32_t take = (n < have) ? n : have;
+
+        if (!kk) { /* element r12, or 0 past the end */
+            uint16_t enc;
+
+            cpu_addr(T2_R1, a);
+            t2_imm32(T2_R0, 0u);
+            (void)t2_expand_imm(vlmax, &enc);
+            t2_cmp_imm(T2_R12, enc);
+            t2_emit16((uint16_t)(0xBF00u | (T2_CC_LO << 4) | 0x8u)); /* IT LO */
+            (void)t2_ld_reg_lsl(T2_R0, T2_R1, T2_R12, sew, 1u << sew, false);
+            vfn_st(T2_R0, sew, d);
+            break;
+        }
+        if (take != 0u) {
+            vfn_copy(d, a + (k << sew), take << sew);
+        }
+        if (take < n) {
+            t2_imm32(T2_R0, 0u);
+            vfn_fill(d + (take << sew), (n - take) << sew);
+        }
+        break;
+    }
+    case EMU_IR_VN_SLIDE1UP:
+        vfn_copy(d + (1u << sew), a, (n - 1u) << sew);
+        vfn_st(T2_R12, sew, d);
+        break;
+    case EMU_IR_VN_SLIDE1DOWN:
+        vfn_copy(d, a + (1u << sew), (n - 1u) << sew);
+        vfn_st(T2_R12, sew, d + ((n - 1u) << sew));
+        break;
+    case EMU_IR_VN_GATHER:
+        if (k >= vlmax) {
+            t2_imm32(T2_R0, 0u);
+        } else {
+            vfn_ld(T2_R0, sew, a + (k << sew));
+            if (sew == 0u) {
+                t2_orr_shift(T2_R0, T2_R0, T2_R0, T2_LSL, 8u);
+            }
+            if (sew <= 1u) {
+                t2_pkhbt16(T2_R0, T2_R0, T2_R0);
+            }
+        }
+        vfn_fill(d, bytes);
+        break;
+    case EMU_IR_VN_COMPRESS:
+        vfn_compress_body(sew, d, a, b, n);
+        break;
+    default:
+        break;
+    }
+}
+
+/* emu_ir_vfn[aux](vfile, imm, scalar, vl). */
+static void vfn_call(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
     if (in->a != EMU_IR_NO_TEMP) {
-        ld_operand(T2_R2, in->a);
+        ld_operand_k(T2_R2, in->a);
     }
-    ld_operand(T2_R3, in->b);
+    ld_operand_k(T2_R3, in->b);
     t2_imm32(T2_R1, in->imm);
     vfile_addr(T2_R0, t);
     t2_call((const void *)emu_ir_vfn[in->aux]);
+}
+
+static void cold_vfn(const cold_t *c, const emu_ir_target_t *t)
+{
+    cold_patch(c, 0u);
+    vfn_call(c->in, t);
+    cold_back(c);
+}
+
+/*
+ * EMU_IR_VFN: here where vl is the whole group's or a constant, and the
+ * call -- at the block's end, for the one that may be either.
+ */
+static void lower_vfn(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t vlmax = EMU_IR_VFN_VLMAX(in->imm);
+    cold_t c = {.emit = cold_vfn, .in = in, .nat = 1u};
+    uint32_t n = vlmax;
+    uint32_t k = 0u;
+    uint16_t enc;
+    const bool nk = temp_const(in->b, &n);
+    const bool kk = temp_const(in->a, &k);
+
     g_r0_holds = EMU_IR_NO_TEMP;
+    if (in->aux == EMU_IR_VN_MVR) {
+        const uint32_t d = EMU_IR_VOP_VD(in->imm);
+        const uint32_t s = EMU_IR_VOP_VS2(in->imm);
+
+        if (d != s) { /* whatever vl */
+            vfn_copy(t->vreg_offset(d), t->vreg_offset(s),
+                     EMU_IR_VREG_BYTES * EMU_IR_VOP_NREGS(in->imm));
+        }
+        return;
+    }
+    if (n > vlmax || !vfn_inlines(in, n, kk, k)) {
+        vfn_call(in, t);
+        return;
+    }
+    if (!nk) {
+        (void)t2_expand_imm(vlmax, &enc);
+        t2_cmp_imm(use_reg_k(in->b, T2_R3), enc);
+        c.at[0] = t2_bcond_forward(0x1u); /* NE */
+    }
+    if (in->a != EMU_IR_NO_TEMP) {
+        ld_operand_k(T2_R12, in->a);
+    }
+    vfn_body(in, t, n, kk, k);
+    if (!nk) {
+        cold_note(&c, t);
+    }
 }
 
 /* EMU_IR_VTOX: element 0 loaded, its sign with it. */
@@ -5443,6 +6596,67 @@ static void vfop_misc(const emu_ir_insn_t *in, uint32_t op, uint32_t sb)
     }
 }
 
+/* vl of at most `lanes` into r3, and the branch taken where it is 0. */
+static uint8_t *vfop_count(const emu_ir_insn_t *in, uint32_t lanes)
+{
+    ld_operand(T2_R3, in->b);
+    (void)t2_cmp_imm8(T2_R3, lanes);
+
+    uint8_t *const fits = t2_bcond_forward(0x9u); /* LS: vl within the group */
+
+    (void)t2_movs_imm8(T2_R3, lanes);
+    patch_branch(fits, emu_jit_here(), true);
+    (void)t2_cmp_imm8(T2_R3, 0u);
+    return t2_bcond_forward(0x0u); /* EQ: vl 0, vd kept */
+}
+
+/*
+ * EMU_IR_VFOP to halfwords, toward zero: VCVT to a fixed point of sixteen
+ * bits, which saturates and raises what RISC-V has raised, but for a NaN's
+ * answer. r2 the single, r12 the halfword, r3 what is left, r1 the mask.
+ */
+static void lower_vfncvt(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const bool sgn = EMU_IR_VFOP_OP(in->aux) == EMU_IR_VF_TO_I16;
+    const bool masked = EMU_IR_VFOP_MASKED(in->imm) != 0u;
+    uint8_t *const none =
+        vfop_count(in, EMU_IR_VOP_NREGS(in->imm) * (EMU_IR_VREG_BYTES / 4u));
+    uint8_t *skip = NULL;
+    uint16_t enc;
+
+    cpu_addr(T2_R2, t->vreg_offset(EMU_IR_VOP_VS2(in->imm)));
+    cpu_addr(T2_R12, t->vreg_offset(EMU_IR_VOP_VD(in->imm)));
+    if (masked) {
+        t2_ldr_imm(T2_R1, T2_CPU, t->vreg_offset(EMU_IR_VOP_MREG(in->imm)));
+    }
+
+    uint8_t *const loop = emu_jit_here();
+
+    if (masked) {
+        t2_emit16(0x0849u); /* LSRS r1, r1, #1: this element's bit to C */
+        skip = t2_bcond_forward(0x3u); /* CC: inactive */
+    }
+    t2_vldr(T2_S1, T2_R2, 0u);
+    t2_vfp1(T2_VABS_VMOV, false, T2_S0, T2_S1);
+    t2_vcvt_16(T2_S0, sgn);
+    t2_vcmp(T2_S1, T2_S1, false);
+    t2_vmrs_apsr();
+    t2_vmov_core(T2_S0, T2_R0, true);
+    t2_emit16(0xBF68u); /* IT VS: a NaN */
+    t2_movw(T2_R0, sgn ? 0x7FFFu : 0xFFFFu);
+    t2_strh_imm(T2_R0, T2_R12, 0u);
+    if (skip != NULL) {
+        patch_branch(skip, emu_jit_here(), true);
+    }
+    (void)t2_expand_imm(4u, &enc);
+    t2_add_imm(T2_R2, T2_R2, enc);
+    (void)t2_expand_imm(2u, &enc);
+    t2_add_imm(T2_R12, T2_R12, enc);
+    t2_emit16(0x3B01u); /* SUBS r3, #1 */
+    patch_branch(t2_bcond_forward(0x1u), loop, true); /* NE */
+    patch_branch(none, emu_jit_here(), true);
+}
+
 /*
  * EMU_IR_VFOP, an element at a time in VFP under the block's FPSCR:
  * round to nearest, and the default NaN, which is RISC-V's canonical
@@ -5472,19 +6686,15 @@ static void lower_vfop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     uint8_t *skip = NULL;
     uint16_t enc;
 
+    if (EMU_IR_VF_IS_NARROW(op)) {
+        lower_vfncvt(in, t);
+        return;
+    }
     if (EMU_IR_VFOP_VF(in->imm)) {
         t2_vmov_core(T2_S3, use_reg(in->a, T2_R0), false);
     }
-    ld_operand(T2_R3, in->b);
-    (void)t2_cmp_imm8(T2_R3, lanes);
 
-    uint8_t *const fits = t2_bcond_forward(0x9u); /* LS: vl within the group */
-
-    (void)t2_movs_imm8(T2_R3, lanes);
-    patch_branch(fits, emu_jit_here(), true);
-    (void)t2_cmp_imm8(T2_R3, 0u);
-
-    uint8_t *const none = t2_bcond_forward(0x0u); /* EQ: vl 0, vd kept */
+    uint8_t *const none = vfop_count(in, lanes);
 
     t2_shift_imm(T2_LSL, T2_R3, T2_R3, 2u);
     if (base < 4096u) {
@@ -6937,6 +8147,9 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
     g_block_start = emu_jit_here();
     g_nexits_nf = 0u;
     g_ncap_sites = 0u;
+#if EMU_IR_VECTOR
+    g_ncold = 0u;
+#endif
     /*
      * The links are this function's output: a caller that lowers block
      * after block without the framework's reset (test_ir, fuzz-ir) must
@@ -7088,6 +8301,7 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
 
         for (uint32_t i = 0; i < b->count && !used; i++) {
             used = !b->insn[i].dead && (b->insn[i].op == (uint8_t)EMU_IR_LOAD ||
+                                        b->insn[i].op == (uint8_t)EMU_IR_VMEM ||
                                         b->insn[i].op == (uint8_t)EMU_IR_STORE ||
                                         b->insn[i].op == (uint8_t)EMU_IR_SPAN);
         }
@@ -7192,8 +8406,10 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
      * all paths undo the same adjustment. Branching straight to the
      * return instead would leave sp low and pop the wrong words.
      */
+    const uint8_t *const leave = emu_jit_here();
+
     for (uint32_t i = 0; i < g_nexits; i++) {
-        patch_branch(g_exits[i].at, emu_jit_here(), g_exits[i].conditional);
+        patch_branch(g_exits[i].at, leave, g_exits[i].conditional);
     }
 
     if (g_has_fp) {
@@ -7236,6 +8452,11 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
         }
     }
     cap_sites_emit();
+#if EMU_IR_VECTOR
+    cold_flush(t, leave);
+#else
+    (void)leave;
+#endif
     pool_emit();
 
     return !emu_jit_overflowed() && !g_exits_lost;

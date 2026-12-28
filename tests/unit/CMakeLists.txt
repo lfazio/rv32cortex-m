@@ -313,6 +313,16 @@ if(EMU_ARM_AS)
     set_tests_properties(t2-check-encodings PROPERTIES
         LABELS fast PASS_REGULAR_EXPRESSION "match the assembler")
 endif()
+# The corpus replay's firmware links: it is a script's and no build's.
+find_program(EMU_ARM_GCC arm-none-eabi-gcc)
+if(EMU_ARM_GCC)
+    add_test(NAME ir-board-builds
+             COMMAND "${CMAKE_SOURCE_DIR}/scripts/ir-board.sh"
+                     "${CMAKE_SOURCE_DIR}/tests/fuzz/regressions/ir")
+    set_tests_properties(ir-board-builds PROPERTIES
+        ENVIRONMENT "IR_BOARD_BUILD=${CMAKE_BINARY_DIR}/ir-board"
+        LABELS fast PASS_REGULAR_EXPRESSION "built, not run")
+endif()
 
 # MVE's decode table: the generated file is the script's, and what it
 # decodes and prints is what binutils assembles, for every encoding.

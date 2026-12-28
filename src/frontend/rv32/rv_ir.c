@@ -364,6 +364,10 @@ static uint32_t rv_ir_vfop(uint32_t op, uint32_t a, uint32_t b, uint32_t c,
     case EMU_IR_VF_TO_U: return rv_vf32(RV_VF_TO_U32, a, 0u, 0u, rm, flags);
     case EMU_IR_VF_FROM_I: return rv_vf32(RV_VF_FROM_I32, a, 0u, 0u, rm, flags);
     case EMU_IR_VF_FROM_U: return rv_vf32(RV_VF_FROM_U32, a, 0u, 0u, rm, flags);
+#if RV_EXT_ZVE32F
+    case EMU_IR_VF_TO_I16: return rv_vf32(RV_VF_TO_I16, a, 0u, 0u, rm, flags);
+    case EMU_IR_VF_TO_U16: return rv_vf32(RV_VF_TO_U16, a, 0u, 0u, rm, flags);
+#endif
     case EMU_IR_VF_FEQ: return rv_vf32(RV_VF_EQ, a, b, 0u, rm, flags);
     case EMU_IR_VF_FLT: return rv_vf32(RV_VF_LT, a, b, 0u, rm, flags);
     case EMU_IR_VF_FLE: return rv_vf32(RV_VF_LE, a, b, 0u, rm, flags);
@@ -883,9 +887,19 @@ static uint32_t rv_ir_vmems_helper(emu_cpu_t *cpu, uint32_t imm, uint32_t addr,
     (void)vl;
     return rv_ir_vec_helper(cpu, insn, 0u);
 }
+
+/* The accesses this file has checked: rv_hart_vec_plain, or as any other. */
+static uint32_t rv_ir_vplain_helper(emu_cpu_t *cpu, uint32_t insn, uint32_t shape)
+{
+    return rv_hart_vec_plain((rv_hart_t *)cpu, insn, shape)
+               ? 0u
+               : rv_ir_vec_helper(cpu, insn, 0u);
+}
 #define RV_IR_H_VEC ((const void *)rv_ir_vec_helper)
 #define RV_IR_H_VMEMS ((const void *)rv_ir_vmems_helper)
+#define RV_IR_H_VPLAIN ((const void *)rv_ir_vplain_helper)
 #else
+#define RV_IR_H_VPLAIN ((const void *)rv_ir_helper_absent)
 #define RV_IR_H_VEC ((const void *)rv_ir_helper_absent)
 #define RV_IR_H_VMEMS ((const void *)rv_ir_helper_absent)
 #endif
@@ -906,7 +920,8 @@ static EMU_IN_HOT_TEXT_LATE uint32_t rv_ir_trace_helper(emu_cpu_t *cpu, uint32_t
 static const void *const rv_ir_helpers[] = {
     RV_IR_H_FP,     RV_IR_H_AMO,   (const void *)rv_ir_csr_helper,
     (const void *)rv_ir_muldiv_helper, RV_IR_H_BITOP, RV_IR_H_CRYPTO,
-    RV_IR_H_VEC,    RV_IR_H_VMEMS, (const void *)rv_ir_trace_helper};
+    RV_IR_H_VEC,    RV_IR_H_VMEMS, (const void *)rv_ir_trace_helper,
+    RV_IR_H_VPLAIN};
 #define RV_IR_HELPER_FP 0u
 #define RV_IR_HELPER_AMO 1u
 #define RV_IR_HELPER_CSR 2u
@@ -916,6 +931,7 @@ static const void *const rv_ir_helpers[] = {
 #define RV_IR_HELPER_VEC 6u
 #define RV_IR_HELPER_VMEMS 7u
 #define RV_IR_HELPER_TRACE 8u
+#define RV_IR_HELPER_VPLAIN 9u
 
 /*
  * Whether this block reports to the encoder: read at translation, and
@@ -1470,6 +1486,77 @@ static bool rv_ir_vop_of(uint32_t f3, uint32_t f6, uint32_t *op,
     }
 }
 
+/* LMUL's log2 under g_vt, a fractional one negative. */
+static int32_t vt_lg(void)
+{
+    const uint32_t vlmul = g_vt & 7u;
+
+    return (vlmul >= 4u) ? (int32_t)vlmul - 8 : (int32_t)vlmul;
+}
+
+/* Registers a group of LMUL 2^lg takes, and its log2. */
+static uint32_t lg_regs(int32_t lg)
+{
+    return (lg > 0) ? 1u << (uint32_t)lg : 1u;
+}
+
+/* rv_vec.c's overlaps and overlaps_widen: what it refuses is not lowered. */
+static bool v_meet(uint32_t a, uint32_t an, uint32_t b, uint32_t bn)
+{
+    return a < b + bn && b < a + an;
+}
+
+static bool v_meet_widen(uint32_t d, uint32_t dn, uint32_t s, uint32_t sn, bool frac)
+{
+    if (!frac && d < s && v_meet(d, dn, s, sn) && !v_meet(d, dn, s + sn, sn)) {
+        return false; /* the source in the destination's highest registers */
+    }
+    return v_meet(d, dn, s, sn);
+}
+
+#if RV_MISALIGNED_OK
+/*
+ * The segment and indexed accesses, unmasked: rv_hart_vec_plain with the
+ * decoding done here, vmem's checks with it -- what they refuse is the
+ * helper's illegal instruction. Asked again at every run, they and the
+ * decoding were a fifth of a loop that looks a palette up (`palette`,
+ * vloops.c), on the F746.
+ */
+static bool rv_ir_vplain(emu_ir_block_t *b, uint32_t insn, uint32_t eew, uint32_t pc)
+{
+    const bool load = (insn & 0x7Fu) == 0x07u;
+    const bool indexed = ((insn >> 26) & 1u) != 0u;
+    const uint32_t vd = (insn >> 7) & 31u;
+    const uint32_t vs2 = (insn >> 20) & 31u;
+    const uint32_t fields = (insn >> 29) + 1u;
+    const uint32_t sew = (g_vt >> 3) & 7u;
+    const int32_t lg = vt_lg();
+    const int32_t emul = lg + (int32_t)eew - (int32_t)sew; /* EEW's */
+    const uint32_t dg = lg_regs(indexed ? lg : emul);
+    const uint32_t ig = lg_regs(emul);
+
+    if (emul < -3 || emul > 3 || vd % dg != 0u || fields * dg > 8u ||
+        vd + fields * dg > 32u || (indexed && vs2 % ig != 0u)) {
+        return false;
+    }
+    for (uint32_t f = 0u; indexed && load && f < fields; f++) {
+        const uint32_t seg = vd + f * dg;
+
+        if ((eew > sew && seg != vs2 && v_meet(seg, dg, vs2, ig)) ||
+            (eew < sew && v_meet_widen(seg, dg, vs2, ig, emul < 0)) ||
+            (fields >= 2u && v_meet(seg, dg, vs2, ig))) {
+            return false;
+        }
+    }
+    (void)emu_ir_emit(b, EMU_IR_SETPC, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP, pc, 0u);
+    (void)emu_ir_emit(b, EMU_IR_HELPER_TRAP, 0u, emu_ir_const(b, insn),
+                      emu_ir_const(b, RV_VEC_SHAPE(1u << (indexed ? sew : eew),
+                                                   indexed ? 1u << eew : 0u, fields, dg)),
+                      RV_IR_HELPER_VPLAIN, 0u);
+    return true;
+}
+#endif
+
 /*
  * A unit-stride vector load or store of one field, masked or not, to
  * EMU_IR_VMEM: inline where vl fills the group and the bytes lie in the
@@ -1571,6 +1658,12 @@ static bool rv_ir_vmem(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
     }
     const bool vm = ((insn >> 25) & 1u) != 0u;
 
+    if (vm && ((insn >> 26) & 7u) != 0u && ((insn >> 26) & 7u) < 4u) {
+        return rv_ir_vplain(b, insn, eew, pc); /* mop 1 to 3, mew 0 */
+    }
+    if (vm && nf != 0u && ((insn >> 20) & 0x1FFu) == 0x20u) {
+        return rv_ir_vplain(b, insn, eew, pc); /* unit-stride segments */
+    }
     if ((insn >> 26) != 0u /* nf, mew, mop 0 */ ||
         ((insn >> 20) & 31u) != 0u /* a plain unit-stride access */ ||
         (!vm && !store && vd == 0u) /* the mask, loaded over: reserved */) {
@@ -1631,34 +1724,6 @@ static bool rv_ir_vred(emu_ir_block_t *b, uint32_t f3, uint32_t f6, bool vm,
     (void)emu_ir_emit(b, EMU_IR_VRED, aux, EMU_IR_NO_TEMP, emu_ir_get(b, RV_IR_VL),
                       EMU_IR_VOPM_IMM(vd, vs2, vs1, nlg, 0u), 0u);
     return true;
-}
-
-/* LMUL's log2 under g_vt, a fractional one negative. */
-static int32_t vt_lg(void)
-{
-    const uint32_t vlmul = g_vt & 7u;
-
-    return (vlmul >= 4u) ? (int32_t)vlmul - 8 : (int32_t)vlmul;
-}
-
-/* Registers a group of LMUL 2^lg takes, and its log2. */
-static uint32_t lg_regs(int32_t lg)
-{
-    return (lg > 0) ? 1u << (uint32_t)lg : 1u;
-}
-
-/* rv_vec.c's overlaps and overlaps_widen: what it refuses is not lowered. */
-static bool v_meet(uint32_t a, uint32_t an, uint32_t b, uint32_t bn)
-{
-    return a < b + bn && b < a + an;
-}
-
-static bool v_meet_widen(uint32_t d, uint32_t dn, uint32_t s, uint32_t sn, bool frac)
-{
-    if (!frac && d < s && v_meet(d, dn, s, sn) && !v_meet(d, dn, s + sn, sn)) {
-        return false; /* the source in the destination's highest registers */
-    }
-    return v_meet(d, dn, s, sn);
 }
 
 /* EMU_IR_VFN `kind`, the element 2^sew bytes and the group LMUL 2^lg. */
@@ -1921,6 +1986,22 @@ static bool rv_ir_vf_more(emu_ir_block_t *b, uint32_t f6, bool vf, bool vm,
                 return false;
             }
             vfop1_emit(b, aux, vd, vd, lg + 1, !vm);
+            return true;
+        }
+        if ((r1 == 0x10u || r1 == 0x11u || r1 == 0x16u || r1 == 0x17u) && sew == 1u) {
+            /* vfncvt.xu.f.w, vfncvt.x.f.w, and toward zero, C's (int16_t) */
+            const uint32_t wg = lg_regs(lg + 1);
+            const uint8_t aux =
+                EMU_IR_VFOP_AUX(((r1 & 1u) != 0u) ? EMU_IR_VF_TO_I16 : EMU_IR_VF_TO_U16,
+                                ((r1 & 6u) != 0u) ? EMU_IR_FRM_RTZ : frm);
+
+            if (lg > 2 || vs2 % wg != 0u || vd % grp != 0u ||
+                (vd != vs2 && v_meet(vd, grp, vs2, wg)) ||
+                !emu_ir_can_lower(EMU_IR_VFOP, aux)) {
+                return false;
+            }
+            vs_mark(b);
+            vfop1_emit(b, aux, vd, vs2, lg + 1, !vm);
             return true;
         }
         if (r1 > 7u || r1 == 4u || r1 == 5u || sew != 2u || vd % grp != 0u ||
@@ -2373,7 +2454,8 @@ static bool rv_ir_vec_inline(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
         return true;
     }
     (void)emu_ir_emit(b, EMU_IR_VOP, aux, scalar, emu_ir_get(b, RV_IR_VL),
-                      EMU_IR_VOP_IMM(vd, vs2, r1, nlg) | rmi, 0u);
+                      EMU_IR_VOP_IMM(vd, vs2, r1, nlg) | rmi |
+                          EMU_IR_VOP_IMM_FRAC((lg < 0) ? -lg : 0), 0u);
     return true;
 }
 #endif
@@ -3393,11 +3475,20 @@ static bool lower_one(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
          *     its retirements and commits them at the end, so reading
          *     either mid-block would see a stale count. They are 0.8%
          *     of the traffic and all of the risk.
+         *
+         * And `vlenb`, which is a constant: refused only while VS is off,
+         * and that is part of what a block is for.
          */
         const uint32_t csr = insn >> 20;
         const bool reads_only = ((f3 == 2u || f3 == 3u) && rs1 == 0u) ||
                                 ((f3 == 6u || f3 == 7u) && rs1 == 0u);
 
+#if RV_EXT_ZVE32X
+        if (reads_only && csr == 0xC22u && !h_vs_off(cpu)) { /* vlenb */
+            emu_ir_put(b, rd, emu_ir_const(b, RV_VLENB));
+            return true;
+        }
+#endif
         if (!reads_only || (csr != 0xC01u && csr != 0xC81u)) {
             return false;
         }
@@ -3474,6 +3565,87 @@ static bool ir_fetch16(rv_hart_t *h, uint32_t va, uint16_t *out)
     return true;
 }
 
+/*
+ * An instruction that makes two blocks of one loop dear: it sets the FPU's
+ * mode, and its block cannot chain; or it is a vector one, and the second
+ * block has to ask for the vtype that the first one knew.
+ */
+static bool rv_ir_split_is_dear(uint32_t insn)
+{
+    switch (insn & 0x7Fu) {
+    case 0x43u: /* the four FMA forms, and OP-FP */
+    case 0x47u:
+    case 0x4Bu:
+    case 0x4Fu:
+    case 0x53u:
+    case 0x57u: /* OP-V */
+        return true;
+    default:
+        return false;
+    }
+}
+
+/*
+ * Whether to go on at `cur`, a known entry, because the block begun at
+ * `head` is a loop's that stopping here would make two of: the code goes
+ * from `cur` back to `head`, straight on but for the branches it does not
+ * take. Two chain; but one that sets the FPU's mode cannot, and a sum of
+ * singles whose middle had been entered once, by the interpreter handing
+ * over there, went through the dispatcher twice an iteration, for as long
+ * as both were resident: 2.2 times as long on the F746 (`sumf`, vloops.c);
+ * and a vector loop was 1.36 times (`deint`).
+ *
+ * Any other goes on only while the buffer has never had to
+ * compact: past that a second copy is paid for in evictions, and going on
+ * in every loop made CoreMark at 32 KB 28% slower (14,389 translations to
+ * 18,494) where at 64 KB it was 7% faster.
+ */
+#define RV_IR_LOOP_AHEAD 32u
+
+static bool rv_ir_loop_ahead(rv_hart_t *h, uint32_t cur, uint32_t head)
+{
+    const uint32_t stop = cur;
+    bool wanted = !emu_jit_has_compacted();
+
+    cur = head;
+    for (uint32_t n = 0u; n < RV_IR_LOOP_AHEAD;) {
+        uint16_t lo;
+        uint16_t hi = 0u;
+
+        if (!ir_fetch16(h, cur, &lo) ||
+            (rv_is_32bit(lo) && !ir_fetch16(h, cur + 2u, &hi))) {
+            return false;
+        }
+
+        const uint32_t insn =
+            rv_is_32bit(lo) ? (uint32_t)lo | ((uint32_t)hi << 16) : rv_decode_expand_c(lo);
+
+        wanted = wanted || rv_ir_split_is_dear(insn);
+        if (cur < stop) { /* in the block already */
+            cur += rv_is_32bit(lo) ? 4u : 2u;
+            continue;
+        }
+        n++;
+        switch (insn & 0x7Fu) {
+        case 0x63u: /* BRANCH */
+            if (cur + (uint32_t)rv_imm_b(insn) == head) {
+                return wanted;
+            }
+            break;
+        case 0x6Fu: /* JAL */
+            return wanted && rv_rd(insn) == 0u && cur + (uint32_t)rv_imm_j(insn) == head;
+        case 0x67u: /* JALR */
+        case 0x73u: /* SYSTEM, which ends most blocks */
+        case 0u:
+            return false;
+        default:
+            break;
+        }
+        cur += rv_is_32bit(lo) ? 4u : 2u;
+    }
+    return false;
+}
+
 uint32_t rv_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
 {
     rv_hart_t *const h = (rv_hart_t *)cpu;
@@ -3508,9 +3680,9 @@ uint32_t rv_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
         /*
          * Before a pc a block already begins at, or did: exit to it, which
          * chains, rather than translate a second copy of the code there
-         * (emu_jit_entry_known).
+         * (emu_jit_entry_known); but not in the middle of this block's loop.
          */
-        if (count != 0u && emu_jit_entry_known(cur)) {
+        if (count != 0u && emu_jit_entry_known(cur) && !rv_ir_loop_ahead(h, cur, pc)) {
             (void)emu_ir_emit(b, EMU_IR_EXIT, 0u, EMU_IR_NO_TEMP,
                               EMU_IR_NO_TEMP, cur, 0u);
             break;

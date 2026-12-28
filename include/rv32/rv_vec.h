@@ -31,6 +31,18 @@ static inline bool rv_vec_is_mem(uint32_t insn)
 rv_exc_t rv_hart_vec(rv_hart_t *h, uint32_t insn, uint32_t *tval);
 
 /*
+ * An unmasked segment or indexed access that a translator has checked,
+ * with what its decoding found: bytes an element, bytes an index (0 for
+ * the others), a segment's fields, and the registers from one field's
+ * group to the next. True if every byte was plain RAM's and it is done;
+ * false, from vstart on, and it is rv_hart_vec's.
+ */
+#define RV_VEC_SHAPE(eb, ib, fields, step)                                     \
+    ((uint32_t)(eb) | ((uint32_t)(ib) << 4) | ((uint32_t)(fields) << 8) |      \
+     ((uint32_t)(step) << 12))
+bool rv_hart_vec_plain(rv_hart_t *h, uint32_t insn, uint32_t shape);
+
+/*
  * VLMAX for a vtype, or 0 for one this unit cannot hold -- which vset
  * answers with vill. One definition for the vector unit and for the
  * translator, which resolves a vsetvli's at translation.
@@ -78,6 +90,10 @@ uint32_t rv_vf32_reg(const rv_hart_t *h, uint32_t r);
 void rv_vf32_set_reg(rv_hart_t *h, uint32_t r, uint32_t v);
 /* An instruction's flags, into fflags, FS Dirty if they change it. */
 void rv_vf32_accrue(rv_hart_t *h, uint32_t flags);
+
+/* RV_VF_TO_I16 or TO_U16 towards zero, n elements from s to d. */
+void rv_vf_trunc16(uint8_t *d, const uint8_t *s, uint32_t n, bool is_signed,
+                   uint32_t *flags);
 extern const uint8_t rv_vf_rec7_table[128];
 extern const uint8_t rv_vf_rsqrt7_table[128];
 #endif

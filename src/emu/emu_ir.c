@@ -198,6 +198,7 @@ void emu_ir_vfop_ref(const emu_ir_target_t *t, uint8_t *base, uint8_t aux,
 {
     const uint32_t nregs = EMU_IR_VOP_NREGS(imm);
     const uint32_t n = (vl < nregs * 4u) ? vl : nregs * 4u;
+    const uint32_t dw = EMU_IR_VF_IS_NARROW(EMU_IR_VFOP_OP(aux)) ? 2u : 4u;
     uint8_t *const vd = base + t->vreg_offset(EMU_IR_VOP_VD(imm));
     const uint8_t *const vs2 = base + t->vreg_offset(EMU_IR_VOP_VS2(imm));
     const uint8_t *const vs1 = base + t->vreg_offset(EMU_IR_VOP_VS1(imm));
@@ -206,14 +207,16 @@ void emu_ir_vfop_ref(const emu_ir_target_t *t, uint8_t *base, uint8_t aux,
 
     /* every source read before vd is written: vd may be one of them */
     for (uint32_t i = 0; i < n; i++) {
-        uint32_t a, b, c;
+        uint32_t a, b, c = 0u;
 
         r[i] = 0u;
         if (EMU_IR_VFOP_MASKED(imm) && ((mk[i >> 3] >> (i & 7u)) & 1u) == 0u) {
             continue;
         }
         memcpy(&a, vs2 + 4u * i, 4u);
-        memcpy(&c, vd + 4u * i, 4u);
+        if (dw == 4u) {
+            memcpy(&c, vd + 4u * i, 4u);
+        }
         if (EMU_IR_VFOP_VF(imm)) {
             b = scalar;
         } else {
@@ -225,7 +228,13 @@ void emu_ir_vfop_ref(const emu_ir_target_t *t, uint8_t *base, uint8_t aux,
         if (EMU_IR_VFOP_MASKED(imm) && ((mk[i >> 3] >> (i & 7u)) & 1u) == 0u) {
             continue;
         }
-        memcpy(vd + 4u * i, &r[i], 4u);
+        const uint16_t half = (uint16_t)r[i];
+
+        if (dw == 2u) {
+            memcpy(vd + 2u * i, &half, 2u);
+        } else {
+            memcpy(vd + 4u * i, &r[i], 4u);
+        }
     }
 }
 

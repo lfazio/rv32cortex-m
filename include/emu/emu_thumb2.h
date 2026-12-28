@@ -115,6 +115,7 @@ bool t2_expand_imm(uint32_t v, uint16_t *out);
 /* T3 data processing, taking the imm12 t2_expand_imm produced. */
 void t2_add_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
 void t2_sub_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
+void t2_subs_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
 void t2_and_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
 void t2_orr_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
 void t2_eor_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
@@ -130,6 +131,8 @@ void t2_adc_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
 void t2_lsrs1(uint32_t rd, uint32_t rm);
 void t2_st_post(uint32_t rt, uint32_t rn, uint32_t size);
 void t2_usad8(uint32_t rd, uint32_t rn, uint32_t rm);
+bool t2_ldrd_imm(uint32_t rt, uint32_t rt2, uint32_t rn, uint32_t off);
+bool t2_strd_imm(uint32_t rt, uint32_t rt2, uint32_t rn, uint32_t off);
 
 /*
  * ADDW/SUBW: a plain unsigned 0..4095, no rotation. Not the same
@@ -287,6 +290,9 @@ void t2_vfp3(uint16_t hi, bool sub, uint32_t sd, uint32_t sn, uint32_t sm);
 #define T2_VMAXNM_VMINNM 0xFE80u /* t2_vfp3's `sub` picks VMINNM */
 void t2_vfp1(uint16_t hi, bool b7, uint32_t sd, uint32_t sm);
 void t2_vsqrt(uint32_t sd, uint32_t sm);
+/* VCVT.S16.F32 or .U16 Sd, Sd, #0: toward zero, saturating, and a value
+ * past the halfword is invalid alone. */
+void t2_vcvt_16(uint32_t sd, bool is_signed);
 void t2_vcmp(uint32_t sd, uint32_t sm, bool e);
 void t2_vmrs_apsr(void);
 /* MVE (Helium): Q0-Q3 only in a block -- Q4-Q7 are S16-S31, callee-saved. */

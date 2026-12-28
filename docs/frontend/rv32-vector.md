@@ -444,9 +444,26 @@ something lowered plain.
   here began a block after its `vsetvli` and the guard was all cost;
   `deint`, `mat4` and `rev32` do.
 
-What is left is 1,580 calls: `vfncvt.rtz.x.f.w` (532), segment loads and
+What was left was 1,580 calls: `vfncvt.rtz.x.f.w` (532), segment loads and
 stores (508), `vluxei16` (276), an instruction first in its block (116),
-`vlm.v` (96), a `vmv.v.i` (48). **Also the helper's, on every backend, and
+`vlm.v` (96), a `vmv.v.i` (48). The first three went on 2026-12-28:
+
+- **`vfncvt.rtz.x.f.w` and `xu` to sixteen bits** are `EMU_IR_VFOP`'s `TO_I16`
+  and `TO_U16`, whose destination is half of its source's group.
+- **A segment or an indexed access, unmasked, is decoded once**
+  (`rv_ir_vplain`): what the decoder would find, and might refuse, is found at
+  translation, and the block calls `rv_hart_vec_plain` with a word that says
+  the shape. It asks once whether the whole access lies in plain RAM and
+  moves the elements by a loop of their width; if not, the helper does it an
+  element at a time and says what refused.
+- **`csrr rd, vlenb`**, which GCC writes in front of some loops, is a constant
+  and no longer ends the block.
+
+And the permutations and the widening from bytes, which were C functions
+called for a register's worth of work, are instructions on Thumb-2 where vl is
+the whole group ([backend/thumb2.md](../backend/thumb2.md#a-whole-group-in-line-the-rest-at-the-blocks-end)).
+
+**Also the helper's, on every backend, and
 in none of these loops**: `vdiv` and `vrem`, `vadc` and `vmadc`, the
 saturating adds, `vsmul`, `vfwcvt`, `vfclass` and the estimates, `vsm.v`, the
 fault-only-first loads. On the N6 the masked widening and narrowing forms
@@ -463,15 +480,26 @@ instructions, every loop's checksum the scalar image's:
 | now | **33.92** | **491** | **39.20** | **192** |
 | the same source without the vector unit | 18.91 | 592 | 23.73 | 257 |
 
+And since 2026-12-28, at 400 rounds (`-DVLOOPS_ROUNDS=400`;
+`-DVLOOPS_ONLY=deint` builds one loop alone, for a profile), where less of the
+time is the translator's:
+
+| | F746 | | N6 | |
+|---|---|---|---|---|
+| | cycles an instruction | the loops, ms | cycles an instruction | the loops, ms |
+| e9b033c | 38.03 | 4,995 | 43.36 | 2,040 |
+| now | **32.59** | **4,261** | **35.88** | **1,674** |
+| the same source without the vector unit | 18.71 | 5,840 | 22.57 | 2,523 |
+
 `vfbench`, which nothing here was for, is 52.38 to 37.31 on the F746 and
 57.02 to 42.48 on the N6; `vecbench` is the same on both (25.34 and
 25.25, 26.32 and 26.17). So vector code is ahead of scalar in total for
-the first time, by 17% and 25%, and not everywhere: on the F746 `deint`,
-`palette`, `delta`, `fir8` and `gray` are 2 to 2.5 times the
-scalar loop -- permutations and widening through a call, against a
-scalar loop of a few translated instructions -- where `itof`, `ftoi`,
-`pcmtof`, `maxf` and `fminmax` are 3 to 4.6 times faster than it. The permutations and
-byte widening inline are what is next ([TODO](../TODO.md#rv32)).
+the first time, by 17% and 25%, and by 27% and 34% now. Not everywhere: on
+the F746 `deint` is 2.1 times the scalar loop, `fir8` 1.7, `bswap` 1.6, `gray`
+and `palette` 1.5 -- a permutation is an instruction of the guest and a load
+and a store of ours for each element, where the scalar loop is a few
+translated instructions -- and `itof`, `ftoi`, `pcmtof`, `ftopcm`, `maxf` and
+`fminmax` are 3.2 to 3.9 times faster than it.
 
 ### On the N6, by kernel
 

@@ -47,14 +47,6 @@ that was neither.
       in the frontend and the JIT. The RVA profiles wait for it: RVI20U32
       is implemented, and RVA20 and RVA22 are defined for 64 bits alone
       ([frontend/rv32.md](frontend/rv32.md#profiles)).
-- [ ] **The vector permutations and byte widening as instructions** instead
-      of a call (`vrgather`, `vrgatherei16`, `vzext`, `vwaddu.wv`): `deint`,
-      `palette`, `delta`, `fir8` and `gray` are 2 to 2.5 times the scalar
-      loop on the F746, and Helium has `VLDRB` gathers and `VMOVL`. Then
-      what GCC's own loops still call: `vfncvt.rtz`, the segment loads and
-      stores, `vluxei16`
-      ([what a compiler emits](frontend/rv32-vector.md#what-a-compiler-emits)).
-      Measure on `vloops`, a compiler's code.
 - [ ] **The vector extension past Zve32f**: Zve64x/f/d, then V and its
       `misa` bit ([frontend/rv32-vector.md](frontend/rv32-vector.md)); the
       UDB and Sail configurations wait for an arch-test pin with vector

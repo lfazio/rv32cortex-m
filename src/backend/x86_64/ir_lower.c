@@ -2087,7 +2087,8 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_VMEMS: /* a loop of moves; without a window, the helper */
         return true;
     case EMU_IR_VFOP: /* natively or by emu_ir_vfop_call */
-        return EMU_IR_VFOP_OP(aux) < EMU_IR_VF_COUNT &&
+        return (EMU_IR_VFOP_OP(aux) < EMU_IR_VF_COUNT ||
+                EMU_IR_VF_IS_NARROW(EMU_IR_VFOP_OP(aux))) &&
                EMU_IR_VFOP_RM(aux) <= EMU_IR_FRM_RMM;
     case EMU_IR_VFRED: /* emu_ir_vfred_call */
         return EMU_IR_VFOP_OP(aux) < EMU_IR_VFR_COUNT &&

@@ -22,6 +22,10 @@
 # Environment:
 #   EMU_PROBE      the probe, required with more than one attached
 #   BOARD_CONSOLE  the console, if not the F746's ST-LINK by-id link
+#   IR_BOARD_BUILD where to build it and stop there, no board asked (ctest
+#                  ir-board-builds): the one firmware CMake does not make,
+#                  so an option that CMake defines for the others is
+#                  undefined here
 #   IR_BOARD_SECS  how long to wait for IR-BOARD-END (default 600)
 #   IR_BOARD_MAX   the most packed corpus bytes one firmware holds
 #                  (default 700000); given no slice, a larger corpus is
@@ -36,7 +40,7 @@ ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 CORPUS=${1:-$ROOT/build/fuzz/corpus/ir}
 FIRST=${2:-0}
 COUNT=${3:-}
-OUT=$ROOT/build/ir-board
+OUT=${IR_BOARD_BUILD:-$ROOT/build/ir-board}
 SECS=${IR_BOARD_SECS:-600}
 mkdir -p "$OUT"
 
@@ -67,6 +71,7 @@ echo "ir-board: $n inputs from $CORPUS, from #$FIRST"
 # Thumb-2 backend and the IR interpreter, nothing of a platform.
 arm-none-eabi-gcc -mcpu=cortex-m7 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard \
     -O2 -g -std=gnu11 -DEMU_IR_BOARD -DEMU_IR_VECTOR=1 -DEMU_IR_LOOP_SHAPE=1 \
+    -DEMU_JIT_BLOCKS=64u \
     -ffunction-sections -fdata-sections \
     -Wall -Wextra -I"$ROOT/include" -I"$OUT" \
     --specs=picolibc.specs -nostartfiles \
@@ -83,6 +88,11 @@ arm-none-eabi-gcc -mcpu=cortex-m7 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard \
     tail -n 5 "$OUT/build.log" >&2
     exit 1
 }
+
+if [ -n "${IR_BOARD_BUILD:-}" ]; then
+    echo "ir-board: built, not run"
+    exit 0
+fi
 
 PROBE_ARG=
 [ -n "${EMU_PROBE:-}" ] && PROBE_ARG="--probe $EMU_PROBE"
