@@ -194,6 +194,7 @@ static void test_disasm(void)
          * rather than given ABI names, as this disassembler does for
          * every FP instruction (see rv_disasm.c), and no rounding mode.
          */
+#if RV_EXT_F
         {0x00659507u, "flh f10, 6(a1)"},
         {0xFEC59E27u, "fsh f12, -4(a1)"},
         {0xE4058553u, "fmv.x.h a0, f11"},
@@ -204,6 +205,7 @@ static void test_disasm(void)
         {0x4415F553u, "fcvt.h.d f10, f11"},
         {0x42058553u, "fcvt.d.s f10, f11"},
         {0x40158553u, "fcvt.s.d f10, f11"},
+#endif
     };
 
     for (size_t i = 0; i < sizeof(ref) / sizeof(ref[0]); i++) {

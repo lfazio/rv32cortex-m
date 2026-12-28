@@ -24,6 +24,9 @@
 #ifndef RV32_EXT_PMP
 #define RV32_EXT_PMP 1
 #endif
+#ifndef RV32_EXT_SDTRIG
+#define RV32_EXT_SDTRIG 1
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Platform                                                            */
@@ -1985,7 +1988,9 @@ static uint32_t run_below_m(const char *stub, uint32_t to_s, uint32_t arg)
     return ret;
 }
 
+#if RV32_EXT_SDTRIG
 static volatile uint32_t g_trig_word;
+#endif
 
 /* ---- the S-mode bodies -------------------------------------------- */
 
@@ -2435,6 +2440,7 @@ static void test_smode(void)
      * and Sdtrig's rule for S -- quiet while breakpoints are delegated
      * and SIE is clear -- does not come into it.
      */
+#if RV32_EXT_SDTRIG
     {
         const uint32_t word = (uint32_t)(uintptr_t)&g_trig_word;
         uint32_t before;
@@ -2509,6 +2515,7 @@ static void test_smode(void)
         csr_write("mie", mie_was);
         csr_write("tdata1", 0u);
     }
+#endif
 
     /* medeleg and mideleg are real registers now, and WARL. */
     /*
@@ -5560,6 +5567,7 @@ static void test_fetch_table(void)
     csr_write("pmpaddr10", 0u);
 #endif
 
+#if RV32_EXT_SDTRIG
     /* An execute trigger on code the table already holds. */
     enter_smode(smode_ft_run);
     csr_write("tselect", 0u);
@@ -5569,6 +5577,7 @@ static void test_fetch_table(void)
     csr_write("tdata1", 0u);
     check("ft-trigger-traps", g_ft[10], 1u);
     check("ft-trigger-cause", g_ft[11], 3u);
+#endif
 
     /*
      * One table per privilege: U runs its stub, from a user page of the

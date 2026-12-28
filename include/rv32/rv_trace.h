@@ -26,6 +26,52 @@
 
 struct rv_hart;
 
+/*
+ * Data trace (stage 3): RV_ETRACE_DATA is the build's choice to have it,
+ * RV_ETRACE_DATA_CODE whether it is compiled -- a host build's always is,
+ * for the tests, and is asked by EMU_ETRACE_DATA.
+ */
+#ifndef RV_ETRACE_DATA
+#define RV_ETRACE_DATA 0
+#endif
+#ifndef RV_ETRACE_DATA_CODE
+#define RV_ETRACE_DATA_CODE RV_ETRACE_DATA
+#endif
+
+/* RHTI 1.0, table 13: what an access is (dtype). */
+enum {
+    RV_DT_LOAD = 0,
+    RV_DT_STORE = 1,
+    RV_DT_MMA_LOAD = 2, /* of an instruction that makes several */
+    RV_DT_MMA_STORE = 3,
+    RV_DT_CSR_RW = 4,
+    RV_DT_CSR_RS = 5,
+    RV_DT_CSR_RC = 6,
+    RV_DT_CAS_FAIL = 7,
+    RV_DT_SWAP = 8,
+    RV_DT_ADD = 9,
+    RV_DT_AND = 10,
+    RV_DT_OR = 11,
+    RV_DT_XOR = 12,
+    RV_DT_MAX = 13,
+    RV_DT_MIN = 14,
+    RV_DT_SC_FAIL = 15,
+};
+
+/* One access of the hart's: the virtual address, the value loaded or
+ * stored, and an atomic's or a CSR's operand. */
+typedef struct rv_trace_access {
+    uint64_t data;
+    uint64_t operand;
+    uint32_t addr;
+    uint8_t dtype;
+    uint8_t size; /* log2 of its bytes */
+} rv_trace_access_t;
+
+/* The most accesses one instruction makes: a group of eight vector
+ * registers, a byte at a time. */
+#define RV_TRACE_HELD_MAX 128u
+
 /* One row of the hart-to-encoder interface, a single retirement. */
 typedef struct rv_trace_row {
     uint32_t iaddr;
@@ -97,6 +143,26 @@ typedef struct rv_trace {
     uint32_t walk_exc;  /* exceptions, interrupts and a stop that ended */
     uint32_t walk_irq;  /* a walk: met where translated code ran */
     uint32_t walk_stop;
+
+#if RV_ETRACE_DATA_CODE
+    /* data trace (E-Trace chapter 15) */
+    uint32_t te_data;  /* trTeDataControl */
+    uint32_t dopts;    /* its options, as the last support packet said them */
+    bool dtracing;
+    bool dlost;        /* a packet the sink did not take: dloss */
+    bool mma;          /* the instruction makes several accesses */
+    uint8_t pend;      /* the stops held for this instruction, PEND_* */
+    /* The last address and value sent of each size, what the next is
+     * compressed against; bit n of a mask set once there is one. */
+    uint8_t dvalid_addr, dvalid_value;
+    uint32_t dlast_addr[4]; /* as the packet has it: shifted if aligned */
+    uint64_t dlast_value[4];
+    /* The accesses of the instruction under way, while whether they are
+     * traced is still to be known: a trigger may start it at this
+     * instruction, or have ended it at the one before. */
+    uint32_t nheld;
+    rv_trace_access_t held[RV_TRACE_HELD_MAX];
+#endif
 } rv_trace_t;
 
 #define RV_TRACE_ENCODER_SIZE 0x1000u
@@ -111,6 +177,14 @@ void rv_trace_init(rv_trace_t *t, struct rv_hart *h, emu_bus_t *bus);
  * address the bus reads it at), and a trap as it is taken. */
 void rv_trace_fetch(struct rv_hart *h, uint32_t pc, uint32_t fpc);
 void rv_trace_trap(struct rv_hart *h, uint32_t cause, uint32_t tval, uint32_t epc);
+
+#if RV_ETRACE_DATA_CODE
+/* From the hart, while RV_ETRACE_DATA_WATCH: an access that was made --
+ * `size` the log2 of its bytes; a load or a store of an instruction that
+ * makes several is told from the instruction. */
+void rv_trace_data(struct rv_hart *h, uint32_t dtype, uint32_t size, uint32_t addr,
+                   uint64_t data, uint64_t operand);
+#endif
 
 /* From a block built while tracing: the control transfer at `pc` -- for a
  * conditional branch `v` is 1 if taken, for a jump its target. */

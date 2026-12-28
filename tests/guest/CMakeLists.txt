@@ -643,10 +643,17 @@ endfunction()
 # behaviours it checks is a build option: whether a misaligned access
 # completes or raises. The architecture permits either, so the test has
 # to assert what this build chose -- and passing the flag here is what
-# keeps the two from drifting.
+# keeps the two from drifting. Its floating point is F's, D's and
+# Zfhmin's cases in one, all of them or none.
 #
+set(_isatest_march ${RV_GUEST_MARCH})
+if(NOT RV32_EXT_D)
+    string(REPLACE "rv32imafc" "rv32imac" _isatest_march ${_isatest_march})
+endif()
 add_guest_image(isatest  SOURCES start.S isatest.c
-                FLAGS -DRV32_MISALIGNED=$<BOOL:${RV32_MISALIGNED}>
+                FLAGS -march=${_isatest_march}
+                      -DRV32_EXT_SDTRIG=$<BOOL:${RV32_EXT_SDTRIG}>
+                      -DRV32_MISALIGNED=$<BOOL:${RV32_MISALIGNED}>
                       -DRV32_EXT_PMP=$<BOOL:${RV32_EXT_PMP}>
                       -DRV32_EXT_ZK=$<BOOL:${RV32_EXT_ZK}>
                       -DRV32_EXT_ZKR=$<BOOL:${RV32_EXT_ZKR}>)
@@ -662,6 +669,30 @@ add_guest_image(etrace   SOURCES start.S etrace.c
 add_guest_image(etrace-long SOURCES start.S etrace.c
                 FLAGS -march=rv32imac_zicsr -mabi=ilp32 -DETRACE_N=40000
                       -DRV32_EXT_PMP=$<BOOL:${RV32_EXT_PMP}>)
+
+# Data trace (E-Trace chapter 15; docs/trace.md, stage 3): every kind of
+# access this build's hart makes, under each of the encoder's options.
+# tests/trace/etrace_data_check.py runs it on Spike too. Its vector
+# instructions are its own: none of the compiler's.
+set(_dt_march "rv32ima")
+if(RV32_EXT_F)
+    string(APPEND _dt_march "f")
+endif()
+if(RV32_EXT_D)
+    string(APPEND _dt_march "d")
+endif()
+string(APPEND _dt_march "c_zicsr_zifencei_zicboz_zacas")
+if(RV32_EXT_ZVE32X)
+    string(APPEND _dt_march "_zve32x")
+endif()
+add_guest_image(etrace-data SOURCES start.S etrace-data.c
+                FLAGS -march=${_dt_march} -mabi=ilp32 -fno-tree-vectorize
+                      -DRV32_MISALIGNED=$<BOOL:${RV32_MISALIGNED}>
+                      -DRV32_EXT_PMP=$<BOOL:${RV32_EXT_PMP}>
+                      -DRV32_EXT_F=$<BOOL:${RV32_EXT_F}>
+                      -DRV32_EXT_D=$<BOOL:${RV32_EXT_D}>
+                      -DRV32_EXT_SDTRIG=$<BOOL:${RV32_EXT_SDTRIG}>
+                      -DRV32_EXT_ZVE32X=$<BOOL:${RV32_EXT_ZVE32X}>)
 
 # The test finisher, three ways: what a supervisor payload powers off
 # through, and what a bare guest can stop with too.

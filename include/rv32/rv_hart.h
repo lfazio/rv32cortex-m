@@ -25,6 +25,9 @@ extern "C" {
 /* rv_hart_t::etrace (rv_trace.c) */
 #define RV_ETRACE_ON 0x01u
 #define RV_ETRACE_HOLD 0x02u
+#define RV_ETRACE_DATA_ON 0x04u    /* data trace: each access is reported */
+#define RV_ETRACE_DATA_ARMED 0x08u /* a trigger may start it: kept a while */
+#define RV_ETRACE_DATA_WATCH (RV_ETRACE_DATA_ON | RV_ETRACE_DATA_ARMED)
 
 /*
  * The RISC-V frontend's core state -- what emu_cpu_t is a pointer to when
@@ -676,10 +679,10 @@ static EMU_ALWAYS_INLINE void rv_hart_refresh_fetch_guard(rv_hart_t *h)
 #if RV_EXT_SV32
     g = g || h->vm_active;
 #endif
-    g = g || h->etrace != 0u;
+    g = g || (h->etrace & (uint8_t)~RV_ETRACE_DATA_ARMED) != 0u;
     h->fetch_guard = g;
 
-    bool b = (h->etrace & RV_ETRACE_HOLD) != 0u;
+    bool b = (h->etrace & (RV_ETRACE_HOLD | RV_ETRACE_DATA_ON)) != 0u;
 #if RV_EXT_SDTRIG
     b = b || h->trig_active;
 #endif
@@ -691,6 +694,14 @@ static EMU_ALWAYS_INLINE void rv_hart_refresh_fetch_guard(rv_hart_t *h)
 #endif
 #if RV_EXT_SV32
     d = d || h->vm_active;
+#endif
+#if RV_ETRACE_DATA_CODE
+    /* Data trace: every access by its slow path, which reports it, and
+     * translated code off (docs/trace.md, stage 3). */
+    d = d || (h->etrace & RV_ETRACE_DATA_ON) != 0u;
+#if RV_EXT_SDTRIG
+    d = d || ((h->etrace & RV_ETRACE_DATA_ARMED) != 0u && h->trig_active);
+#endif
 #endif
     h->data_guard = d;
 }

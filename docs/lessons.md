@@ -7651,3 +7651,28 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   compiling, and nothing said so until somebody wanted it. A test builds it now,
   without a board. The same day `build-matrix.sh rv32-zve` said that all was well
   after building nothing, there being no such row; it names the error now.
+- **Three survivors of one condition.** Each line of E-Trace's data trace was
+  broken in turn, and the lines around it that it had moved. `if ((te_control &
+  TE_ENABLE) != 0)` lived through all its mutants: it stood where tracing starts,
+  and tracing does not start in an encoder that is not enabled. It guarded the
+  clearing of the flag that says a trace was lost. The TCI clears that flag "at TE
+  reset or when the trace is enabled (trTeEnable set to 1)": the right question,
+  three lines too late, so a trigger that stopped the trace and started it again
+  took the flag with it, and a debugger would not have known. The data trace's
+  own flag, written four weeks later beside it from the same table, was right. Nobody
+  had read the two together.
+- **Eight builds of one feature.** The data trace passed everything in the build
+  it was written in. Built without D, its check failed: `data_width_p` had been
+  "64 with D, or 32", and `amocas.d` needs no D to move eight bytes. Without F,
+  the guest set mstatus.FS, which a hart with no F may keep or not, and Spike and
+  this one chose differently. Without Sdtrig, a symbol that the check looks up was
+  optimised out, and `guest-etrace`, which needs the triggers, was run all the
+  same and failed. Each took a minute to see. None of the three was in the
+  matrix.
+- **The console that was not being read.** `etrace-data` prints 50 KB as fast as
+  the line takes it. `board-run.py` started the reset, waited for the tool, and
+  read. The board was running long before probe-rs had finished saying so, the
+  kernel's buffer for the line holds 4 KB, and what was lost was the beginning:
+  no banner, no RAM size, "the run did not finish". It had worked the first time,
+  on a machine less busy. Three tries in a row failed the same way while eight
+  builds ran beside them, which is what said that it was the host.

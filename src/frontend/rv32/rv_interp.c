@@ -1408,6 +1408,12 @@ static RV_INTERP_SECTION emu_run_reason_t interp_run(rv_hart_t *h,
                 }
 
                 wr(h, rd, old);
+#if RV_ETRACE_DATA_CODE
+                /* The data trace: a CSR that was not read is told as 0. */
+                if (EMU_UNLIKELY((h->etrace & RV_ETRACE_DATA_WATCH) != 0u)) {
+                    rv_trace_data(h, RV_DT_CSR_RW + (f3 & 3u) - 1u, 2u, csr, old, src);
+                }
+#endif
             }
             break;
 #else

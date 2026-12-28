@@ -681,6 +681,26 @@ static rv_exc_t mem_wide(rv_hart_t *h, uint32_t va, uint32_t size,
     return RV_EXC_NONE;
 }
 
+/*
+ * E-Trace's data trace (rv_trace.c): whether the accesses are wanted, taken
+ * before one, and the access told of after -- where they still are, as they
+ * were. An access that is itself the write that starts the trace, or stops
+ * it, is not in it, as its instruction is not in the instruction trace.
+ */
+#if RV_ETRACE_DATA_CODE
+#define DATA_WATCH(h) const uint8_t data_watch = (h)->etrace
+#define DATA_MADE(h, dtype, size, addr, data, operand)                       \
+    do {                                                                     \
+        if (EMU_UNLIKELY((data_watch & RV_ETRACE_DATA_WATCH) != 0u) &&       \
+            (((h)->etrace ^ data_watch) & RV_ETRACE_DATA_WATCH) == 0u) {     \
+            rv_trace_data((h), (dtype), (size), (addr), (data), (operand));  \
+        }                                                                    \
+    } while (0)
+#else
+#define DATA_WATCH(h) (void)0
+#define DATA_MADE(h, dtype, size, addr, data, operand) (void)0
+#endif
+
 #if RV_EXT_D
 /*
  * Sdtrig matches an access by its address, and a doubleword used to be
@@ -703,6 +723,8 @@ static bool wide_trigger(rv_hart_t *h, uint32_t addr, emu_access_t acc)
 rv_exc_t rv_hart_load64(rv_hart_t *h, uint32_t addr, uint64_t *out,
                         uint32_t *tval)
 {
+    DATA_WATCH(h);
+
 #if !RV_MISALIGNED_OK
     /* Eight bytes are aligned to eight. Two aligned words are not. */
     if (EMU_UNLIKELY((addr & 7u) != 0u)) {
@@ -712,12 +734,19 @@ rv_exc_t rv_hart_load64(rv_hart_t *h, uint32_t addr, uint64_t *out,
     if (EMU_UNLIKELY(wide_trigger(h, addr, EMU_ACC_LOAD))) {
         return mem_fault(tval, addr, RV_EXC_BREAKPOINT);
     }
-    return mem_wide(h, addr, 8u, EMU_ACC_LOAD, out, tval);
+    const rv_exc_t exc = mem_wide(h, addr, 8u, EMU_ACC_LOAD, out, tval);
+
+    if (EMU_LIKELY(exc == RV_EXC_NONE)) {
+        DATA_MADE(h, RV_DT_LOAD, 3u, addr, *out, 0u);
+    }
+    return exc;
 }
 
 rv_exc_t rv_hart_store64(rv_hart_t *h, uint32_t addr, uint64_t val,
                          uint32_t *tval)
 {
+    DATA_WATCH(h);
+
 #if !RV_MISALIGNED_OK
     if (EMU_UNLIKELY((addr & 7u) != 0u)) {
         return mem_fault(tval, addr, RV_EXC_STORE_MISALIGNED);
@@ -726,7 +755,13 @@ rv_exc_t rv_hart_store64(rv_hart_t *h, uint32_t addr, uint64_t val,
     if (EMU_UNLIKELY(wide_trigger(h, addr, EMU_ACC_STORE))) {
         return mem_fault(tval, addr, RV_EXC_BREAKPOINT);
     }
-    return mem_wide(h, addr, 8u, EMU_ACC_STORE, &val, tval);
+    const uint64_t stored = val;
+    const rv_exc_t exc = mem_wide(h, addr, 8u, EMU_ACC_STORE, &val, tval);
+
+    if (EMU_LIKELY(exc == RV_EXC_NONE)) {
+        DATA_MADE(h, RV_DT_STORE, 3u, addr, stored, 0u);
+    }
+    return exc;
 }
 #endif /* RV_EXT_D */
 
@@ -815,9 +850,9 @@ dtlb_probe(const rv_hart_t *h, uint32_t va, uint32_t size, bool store)
  * every access of an M-mode guest -- keeps the frame it had; not cold,
  * because under an operating system it is every access.
  */
-EMU_NOINLINE static rv_exc_t load_guarded(rv_hart_t *h, uint32_t addr,
-                                          uint32_t size, bool sign_extend,
-                                          uint32_t *out)
+static EMU_ALWAYS_INLINE rv_exc_t load_checked(rv_hart_t *h, uint32_t addr,
+                                               uint32_t size, bool sign_extend,
+                                               uint32_t *out)
 {
     uint32_t v;
 
@@ -885,6 +920,20 @@ done:
     return RV_EXC_NONE;
 }
 
+/* And told to the data trace, which is guarded for that alone. */
+EMU_NOINLINE static rv_exc_t load_guarded(rv_hart_t *h, uint32_t addr,
+                                          uint32_t size, bool sign_extend,
+                                          uint32_t *out)
+{
+    DATA_WATCH(h);
+    const rv_exc_t exc = load_checked(h, addr, size, sign_extend, out);
+
+    if (EMU_LIKELY(exc == RV_EXC_NONE)) {
+        DATA_MADE(h, RV_DT_LOAD, size >> 1, addr, *out, 0u);
+    }
+    return exc;
+}
+
 /*
  * Alignment is checked here rather than in the bus so the correct
  * misaligned-vs-access-fault cause can be reported, and so the bus can
@@ -950,6 +999,30 @@ bool rv_amo_valid(uint32_t funct5)
     }
 }
 
+#if RV_ETRACE_DATA_CODE
+/* RHTI table 13 has one code for the signed and the unsigned. */
+static uint32_t amo_dtype(uint32_t funct5)
+{
+    switch (funct5) {
+    case RV_AMO_ADD:
+        return RV_DT_ADD;
+    case RV_AMO_SWAP:
+        return RV_DT_SWAP;
+    case RV_AMO_XOR:
+        return RV_DT_XOR;
+    case RV_AMO_OR:
+        return RV_DT_OR;
+    case RV_AMO_AND:
+        return RV_DT_AND;
+    case RV_AMO_MIN:
+    case RV_AMO_MINU:
+        return RV_DT_MIN;
+    default:
+        return RV_DT_MAX;
+    }
+}
+#endif
+
 rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
                      uint32_t src)
 {
@@ -986,6 +1059,10 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
      */
     const emu_access_t amo_acc =
         (funct5 == RV_AMO_LR) ? EMU_ACC_LOAD : EMU_ACC_STORE;
+#if RV_ETRACE_DATA_CODE
+    const uint32_t va = addr;
+#endif
+    DATA_WATCH(h);
 
 #if RV_EXT_SV32
     if (EMU_UNLIKELY(h->vm_active)) {
@@ -1014,6 +1091,7 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
         if (rd != 0u) {
             h->x[rd] = v;
         }
+        DATA_MADE(h, RV_DT_LOAD, 2u, va, v, 0u);
         return RV_EXC_NONE;
     }
 
@@ -1036,6 +1114,7 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
             if (rd != 0u) {
                 h->x[rd] = 1u; /* non-zero: the store did not occur */
             }
+            DATA_MADE(h, RV_DT_SC_FAIL, 2u, va, 0u, 0u);
             return RV_EXC_NONE;
         }
         const emu_fault_t f = emu_bus_write(h->bus, addr, 4u, src);
@@ -1046,6 +1125,7 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
         if (rd != 0u) {
             h->x[rd] = 0u; /* zero: success */
         }
+        DATA_MADE(h, RV_DT_STORE, 2u, va, src, 0u);
         return RV_EXC_NONE;
     }
 
@@ -1063,7 +1143,9 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
          * old value must be read before rd is written. The store happens
          * only on a match, but rd is updated either way.
          */
-        if (old == h->x[rd]) {
+        const bool match = old == h->x[rd];
+
+        if (match) {
             f = emu_bus_write(h->bus, addr, 4u, src);
             if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
                 return rv_exc_from_fault(f);
@@ -1072,6 +1154,7 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
         if (rd != 0u) {
             h->x[rd] = old;
         }
+        DATA_MADE(h, match ? RV_DT_SWAP : RV_DT_CAS_FAIL, 2u, va, old, src);
         return RV_EXC_NONE;
     }
 #endif
@@ -1115,6 +1198,7 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
     if (rd != 0u) {
         h->x[rd] = old;
     }
+    DATA_MADE(h, amo_dtype(funct5), 2u, va, old, src);
     return RV_EXC_NONE;
 }
 
@@ -1122,6 +1206,11 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
 rv_exc_t rv_hart_amocas_d(rv_hart_t *h, uint32_t rd, uint32_t rs2,
                           uint32_t addr)
 {
+#if RV_ETRACE_DATA_CODE
+    const uint32_t va = addr;
+#endif
+    DATA_WATCH(h);
+
     /* A 64-bit atomic needs 8-byte alignment, not 4. */
     if (EMU_UNLIKELY((addr & 7u) != 0u)) {
         return RV_EXC_STORE_MISALIGNED;
@@ -1158,10 +1247,11 @@ rv_exc_t rv_hart_amocas_d(rv_hart_t *h, uint32_t rd, uint32_t rs2,
     /* x0 names a pair that reads as zero in both halves. */
     const uint32_t cmp_lo = (rd == 0u) ? 0u : h->x[rd];
     const uint32_t cmp_hi = (rd == 0u) ? 0u : h->x[rd + 1u];
+    const uint32_t new_lo = (rs2 == 0u) ? 0u : h->x[rs2];
+    const uint32_t new_hi = (rs2 == 0u) ? 0u : h->x[rs2 + 1u];
+    const bool match = lo == cmp_lo && hi == cmp_hi;
 
-    if (lo == cmp_lo && hi == cmp_hi) {
-        const uint32_t new_lo = (rs2 == 0u) ? 0u : h->x[rs2];
-        const uint32_t new_hi = (rs2 == 0u) ? 0u : h->x[rs2 + 1u];
+    if (match) {
         emu_fault_t f = emu_bus_write(h->bus, addr, 4u, new_lo);
         if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
             return rv_exc_from_fault(f);
@@ -1177,6 +1267,8 @@ rv_exc_t rv_hart_amocas_d(rv_hart_t *h, uint32_t rd, uint32_t rs2,
         h->x[rd] = lo;
         h->x[rd + 1u] = hi;
     }
+    DATA_MADE(h, match ? RV_DT_SWAP : RV_DT_CAS_FAIL, 3u, va, lo | ((uint64_t)hi << 32),
+              new_lo | ((uint64_t)new_hi << 32));
     return RV_EXC_NONE;
 }
 #endif /* RV_EXT_ZACAS */
@@ -1394,6 +1486,7 @@ rv_exc_t rv_hart_cbo(rv_hart_t *h, uint32_t op, uint32_t addr,
          * lies in one page, so one translation serves all of it.
          */
         uint32_t pa = base;
+        DATA_WATCH(h);
 
 #if RV_EXT_SDTRIG
         if (EMU_UNLIKELY(h->trig_active)) {
@@ -1440,6 +1533,7 @@ rv_exc_t rv_hart_cbo(rv_hart_t *h, uint32_t op, uint32_t addr,
                 *fault_addr = base + i;
                 return rv_exc_from_fault(f);
             }
+            DATA_MADE(h, RV_DT_STORE, 2u, base + i, 0u, 0u);
         }
         return RV_EXC_NONE;
     }
@@ -1512,8 +1606,8 @@ rv_exc_t rv_hart_cbo(rv_hart_t *h, uint32_t op, uint32_t addr,
 #endif /* RV_EXT_ZICBOM || RV_EXT_ZICBOZ */
 
 /* A store under paging or PMP: see load_guarded. */
-EMU_NOINLINE static rv_exc_t store_guarded(rv_hart_t *h, uint32_t addr,
-                                           uint32_t size, uint32_t val)
+static EMU_ALWAYS_INLINE rv_exc_t store_checked(rv_hart_t *h, uint32_t addr,
+                                                uint32_t size, uint32_t val)
 {
 #if RV_HAVE_DTLB
     const uint32_t va = addr;
@@ -1581,6 +1675,18 @@ EMU_NOINLINE static rv_exc_t store_guarded(rv_hart_t *h, uint32_t addr,
     rv_dtlb_fill(h, va, addr);
 #endif
     return RV_EXC_NONE;
+}
+
+EMU_NOINLINE static rv_exc_t store_guarded(rv_hart_t *h, uint32_t addr,
+                                           uint32_t size, uint32_t val)
+{
+    DATA_WATCH(h);
+    const rv_exc_t exc = store_checked(h, addr, size, val);
+
+    if (EMU_LIKELY(exc == RV_EXC_NONE)) {
+        DATA_MADE(h, RV_DT_STORE, size >> 1, addr, val, 0u);
+    }
+    return exc;
 }
 
 /* Every interpreted store, beside the loop as the load is. */

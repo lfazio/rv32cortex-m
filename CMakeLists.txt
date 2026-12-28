@@ -656,6 +656,14 @@ option(RV32_EXT_ZCB "Zcb compressed instructions" ON)
 #
 option(RV32_ETRACE_STD_SUPPORT "E-Trace: the Standard Support Packet, protocol 2.1" OFF)
 #
+# E-Trace's data trace: trTeDataControl, and chapter 15's packets, which
+# require the Standard Support Packet and bring it (docs/trace.md). OFF by
+# default: an encoder that has it marks every packet with its type, a bit
+# the instruction trace's reference decoder does not read. A host build has
+# the code either way, and takes EMU_ETRACE_DATA from the environment.
+#
+option(RV32_ETRACE_DATA "E-Trace: data trace, chapter 15's packets" OFF)
+#
 # The bit-manipulation set. Declared here and not only in rv_config.h,
 # because two places were reading them and only one of them existed:
 # rv32_frontend.c builds RV32_ISA_STRING from the C macros and got
@@ -1145,6 +1153,8 @@ if(EMU_GUEST_ARCH_RV32)
         RV_EXT_PMP=$<BOOL:${RV32_EXT_PMP}>
         RV_MISALIGNED_OK=$<BOOL:${RV32_MISALIGNED}>
         RV_ETRACE_STD_SUPPORT=$<BOOL:${RV32_ETRACE_STD_SUPPORT}>
+        RV_ETRACE_DATA=$<BOOL:${RV32_ETRACE_DATA}>
+        RV_ETRACE_DATA_CODE=$<OR:$<BOOL:${RV32_ETRACE_DATA}>,$<STREQUAL:${EMU_PLATFORM},host>>
         RV_EXT_SDTRIG=$<BOOL:${RV32_EXT_SDTRIG}>
         RV_FPU_SOFTFLOAT=1
         RV_EXT_M=$<BOOL:${RV32_EXT_M}>

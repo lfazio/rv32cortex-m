@@ -39,6 +39,14 @@
  * reports; a trap or an interpreted instruction ends a walk where it
  * happened, and a trap's entry and the interpreter's return
  * (rv_trace_resume) say where the next begins.
+ *
+ * **Data trace** (stage 3, RV_ETRACE_DATA_CODE) is chapter 15's: chapter
+ * 8's packets, which it deprecates, "do not support data trace for harts
+ * that support the Zcmp, Vector or Zacas extensions", and this one has
+ * Zacas. It requires chapter 13's Standard Support Packet, and with it the
+ * encapsulation puts a type bit in front of every packet's payload, the
+ * instruction trace's too. Every access is reported as it is made, by the
+ * slow path data_guard sends it through; translated code stands aside.
  */
 
 #include "rv32/rv_trace.h"
@@ -98,6 +106,43 @@ enum { Q_NO_CHANGE = 0, Q_ENDED_REP = 1, Q_ENDED_NTR = 3 };
 #define TE_IMPL 0x00000101u
 #define TE_PROTOCOL_MINOR_SHIFT 20u
 
+#if RV_ETRACE_DATA_CODE
+/* trTeDataControl. No stall and no drop: the sink takes a packet at once,
+ * or not at all, which is the overflow. */
+#define TD_IMPLEMENTED (1u << 0)
+#define TD_TRACING (1u << 1)
+#define TD_TRIG_ENABLE (1u << 2)
+#define TD_OVERFLOW (1u << 3)
+#define TD_NO_VALUE (1u << 16)
+#define TD_NO_ADDR (1u << 17)
+#define TD_COMPRESS (3u << 18)
+#define TD_COMPRESS_DIFF (2u << 18)
+#define TD_OPTIONS (TD_NO_VALUE | TD_NO_ADDR | TD_COMPRESS)
+
+#define PEND_INST 1u /* rv_trace_t::pend */
+#define PEND_DATA 2u
+
+/* data_width_p: what one access moves at most, fld's or amocas.d's. */
+#define DATA_W ((RV_EXT_D || RV_EXT_ZACAS) ? 64u : 32u)
+
+/* The build's choice, or in a host build EMU_ETRACE_DATA's, 0 or 1. */
+static bool data_support(void)
+{
+#if EMU_ETRACE_LOG
+    static int set = -1;
+
+    if (set < 0) {
+        const char *const e = getenv("EMU_ETRACE_DATA");
+
+        set = (e != NULL) ? (e[0] == '1') : RV_ETRACE_DATA;
+    }
+    return set != 0;
+#else
+    return RV_ETRACE_DATA != 0;
+#endif
+}
+#endif
+
 #ifndef RV_ETRACE_STD_SUPPORT
 #define RV_ETRACE_STD_SUPPORT 0
 #endif
@@ -111,9 +156,16 @@ enum { Q_NO_CHANGE = 0, Q_ENDED_REP = 1, Q_ENDED_NTR = 3 };
  * for "this version (2.0.x)" -- so 2.1 is read as Minor 1, the 2.0.x
  * numbering carried on. A host build takes EMU_ETRACE_STD_SUPPORT=0 or 1
  * from the environment over the build's choice, so one runner tests both.
+ * Data trace is chapter 15's, "if this extension is implemented, the
+ * Standard Support Packet [...] must also be implemented".
  */
 static bool std_support(void)
 {
+#if RV_ETRACE_DATA_CODE
+    if (data_support()) {
+        return true;
+    }
+#endif
 #if EMU_ETRACE_LOG
     static int set = -1;
 
@@ -225,6 +277,17 @@ static void put(bits_t *b, uint64_t v, uint32_t n)
  */
 static void emit(rv_trace_t *t, const bits_t *b)
 {
+#if RV_ETRACE_DATA_CODE
+    bits_t typed;
+
+    if (data_support()) {
+        /* The encapsulation's type, 0 for instruction trace (its 3.3). */
+        typed.w[1] = (b->w[1] << 1) | (b->w[0] >> 63);
+        typed.w[0] = b->w[0] << 1;
+        typed.n = b->n + 1u;
+        b = &typed;
+    }
+#endif
     const uint32_t n = b->n;
     uint64_t lo = b->w[0];
     uint64_t hi = b->w[1];
@@ -276,9 +339,41 @@ static uint32_t diff_msb(const rv_trace_t *t, uint32_t a)
     return (a - t->last_addr) >> (ADDR_W - 1u);
 }
 
-static void support(rv_trace_t *t, bool ienable, uint32_t qual)
+/*
+ * A synchronisation packet went out, after which "the first data trace
+ * packet for a given access size must include the full (unencoded) data
+ * access address", and value (8.1.3).
+ */
+static void data_sync(rv_trace_t *t)
+{
+#if RV_ETRACE_DATA_CODE
+    t->dvalid_addr = 0u;
+    t->dvalid_value = 0u;
+#else
+    (void)t;
+#endif
+}
+
+static void support_packet(rv_trace_t *t, bool ienable, uint32_t qual)
 {
     bits_t b = {{0u, 0u}, 0u};
+    uint32_t denable = 0u, dloss = 0u, mmacas = 0u;
+    uint32_t noaddr = 0u, nodata = 0u, full_data = 0u;
+
+#if RV_ETRACE_DATA_CODE
+    if (data_support()) {
+        denable = t->dtracing ? 1u : 0u;
+        dloss = t->dlost ? 1u : 0u;
+        mmacas = 1u;
+        noaddr = ((t->te_data & TD_NO_ADDR) != 0u) ? 1u : 0u;
+        nodata = ((t->te_data & TD_NO_VALUE) != 0u) ? 1u : 0u;
+        /* A full address has no code with a compressed value (tables 42
+         * and 47), so one is the other. */
+        full_data = ((t->te_data & TD_COMPRESS) == 0u) ? 1u : 0u;
+        t->dopts = t->te_data & TD_OPTIONS;
+        t->dlost = t->dlost && !ram_on(t);
+    }
+#endif
 
     put(&b, F_SYNC, 2u);
     put(&b, S_SUPPORT, 2u);
@@ -292,7 +387,8 @@ static void support(rv_trace_t *t, bool ienable, uint32_t qual)
         put(&b, 0u, 4u); /* doptions */
     } else {
         /* Chapter 13's table, field by field: no optional mode, no
-         * timestamp, no return stack, predictor or cache, no data trace. */
+         * timestamp, no return stack, predictor or cache; data trace
+         * where the build has it. */
         put(&b, 0u, 2u);   /* encoder_mode: branch trace */
         put(&b, qual, 2u); /* qual_status */
         put(&b, 0u, 1u);   /* sijump */
@@ -309,15 +405,22 @@ static void support(rv_trace_t *t, bool ienable, uint32_t qual)
         put(&b, 0u, 4u);   /* call_counter_size */
         put(&b, 0u, 3u);   /* bpred_size */
         put(&b, 0u, 3u);   /* cache_size */
-        put(&b, 0u, 1u);   /* denable */
-        put(&b, 0u, 1u);   /* dloss */
-        put(&b, 0u, 1u);   /* mmacas_ext */
-        put(&b, 0u, 1u);   /* noaddr */
-        put(&b, 0u, 1u);   /* nodata */
-        put(&b, 0u, 1u);   /* full_daddress */
-        put(&b, 0u, 1u);   /* full_data */
+        put(&b, denable, 1u);
+        put(&b, dloss, 1u);
+        put(&b, mmacas, 1u); /* mmacas_ext: chapter 15's packets */
+        put(&b, noaddr, 1u);
+        put(&b, nodata, 1u);
+        put(&b, full_data, 1u); /* full_daddress */
+        put(&b, full_data, 1u);
     }
     emit(t, &b);
+    data_sync(t);
+}
+
+/* One that begins or ends instruction trace: the branch map is empty. */
+static void support(rv_trace_t *t, bool ienable, uint32_t qual)
+{
+    support_packet(t, ienable, qual);
     sent(t);
 }
 
@@ -348,8 +451,272 @@ static void sync_packet(rv_trace_t *t, uint32_t sub, const rv_trace_row_t *cur,
     t->last_addr = cur->iaddr;
     emit(t, &b);
     sent(t);
+    data_sync(t);
     t->resync_count = 0u;
 }
+
+#if RV_ETRACE_DATA_CODE
+/* ------------------------------------------------------------------ */
+/* Data trace packets (E-Trace chapter 15)                             */
+/* ------------------------------------------------------------------ */
+
+/* The longest: type 1, format 2, subformat 4, size 2, diff 2, both
+ * lengths 3, both values 64 and the address 32 -- 177 bits. */
+typedef struct {
+    uint32_t w[6];
+    uint32_t n;
+} dbits_t;
+
+/* Append the low n bits of v, n at most 32 and maybe 0. */
+static void dput(dbits_t *b, uint32_t v, uint32_t n)
+{
+    const uint32_t at = b->n & 31u;
+    const uint32_t w = b->n >> 5;
+
+    if (n == 0u) {
+        return;
+    }
+    v &= 0xFFFFFFFFu >> (32u - n);
+    b->w[w] |= v << at;
+    if (at + n > 32u) {
+        b->w[w + 1u] |= v >> (32u - at);
+    }
+    b->n += n;
+}
+
+static void dput64(dbits_t *b, uint64_t v, uint32_t n)
+{
+    dput(b, (uint32_t)v, (n < 32u) ? n : 32u);
+    dput(b, (uint32_t)(v >> 32), (n > 32u) ? n - 32u : 0u);
+}
+
+static uint32_t dbyte(const dbits_t *b, uint32_t i)
+{
+    return (b->w[i >> 2] >> (8u * (i & 3u))) & 0xFFu;
+}
+
+/* Sign-based compression, as emit's: the bytes left of the payload once it
+ * is extended to the end of the words and cut where only the sign is left. */
+static uint32_t dseal(dbits_t *b)
+{
+    const uint32_t top = b->n - 1u;
+    const uint32_t s = 0u - ((b->w[top >> 5] >> (top & 31u)) & 1u);
+    uint32_t bytes = (b->n + 7u) / 8u;
+
+    if ((b->n & 31u) != 0u) {
+        b->w[b->n >> 5] |= s << (b->n & 31u);
+    }
+    while (bytes > 1u && dbyte(b, bytes - 1u) == (s & 0xFFu) &&
+           ((dbyte(b, bytes - 2u) >> 7) & 1u) == (s & 1u)) {
+        bytes--;
+    }
+    return bytes;
+}
+
+static uint64_t sext64(uint64_t v, uint32_t bits)
+{
+    const uint32_t sh = 64u - bits;
+
+    return (uint64_t)((int64_t)(v << sh) >> sh);
+}
+
+/* What `diff` says of an address and of the values beside it. */
+enum {
+    DIFF_FULL = 0u,     /* both as they are */
+    DIFF_XOR = 1u,      /* the address's difference, the value XORed */
+    DIFF_ADDR = 2u,     /* the address's difference, the value as it is */
+    DIFF_BOTH = 3u,     /* both differences */
+};
+
+/*
+ * A value of the access's size as `diff` has it, against the last sent of
+ * that size, and now the last. An atomic's operand and data are taken in
+ * the order the packet lists them, so the second is against the first: the
+ * specification says "the previous data access of the same size", and this
+ * is how its reference encoder reads that for two values in one.
+ */
+static uint64_t dvalue(uint64_t v, uint32_t code, uint32_t bits, uint64_t *last)
+{
+    const uint64_t e = (code == DIFF_XOR) ? v ^ *last : (code == DIFF_BOTH) ? v - *last : v;
+
+    *last = v;
+    return sext64(e, bits);
+}
+
+/* `len` and the value: its bytes from the lowest up to the last that the
+ * sign does not say. The count less one takes log2(bytes) bits. */
+static void dput_len(dbits_t *b, uint64_t e, uint32_t size)
+{
+    uint32_t n = 1u;
+
+    while (sext64(e, 8u * n) != e) {
+        n++; /* e is extended from the size's, so no further than that */
+    }
+    dput(b, n - 1u, size);
+    dput64(b, e, 8u * n);
+}
+
+/* The size a CSR's value counts as: a word. */
+#define CSR_SIZE 2u
+
+/* The packet for `a` with that diff; the state it leaves in `t`'s copies. */
+static void data_build(dbits_t *b, const rv_trace_t *t, const rv_trace_access_t *a,
+                       uint32_t code, uint32_t x, uint64_t *last)
+{
+    const uint32_t size = a->size;
+    const uint32_t bits = 8u << size;
+    const bool noaddr = (t->te_data & TD_NO_ADDR) != 0u;
+    const bool novalue = (t->te_data & TD_NO_VALUE) != 0u;
+    const uint32_t addr = (code == DIFF_FULL) ? x : x - t->dlast_addr[size];
+
+    memset(b, 0, sizeof(*b));
+    dput(b, 1u, 1u); /* the encapsulation's type: data trace */
+
+    if (a->dtype <= RV_DT_MMA_STORE) {
+        /* Tables 42 to 44. */
+        dput(b, a->dtype >> 1, 2u);
+        dput(b, ((a->dtype & 1u) << 1) | ((a->addr & ((1u << size) - 1u)) != 0u ? 1u : 0u), 2u);
+        dput(b, size, 2u);
+        if (novalue) {
+            dput(b, (code != DIFF_FULL) ? 1u : 0u, 1u);
+        } else {
+            const uint64_t e = dvalue(a->data, code, bits, last);
+
+            dput(b, code, 2u);
+            if (noaddr) {
+                dput64(b, e, DATA_W);
+                return;
+            }
+            dput_len(b, e, size);
+        }
+        dput(b, addr, 32u);
+        return;
+    }
+
+    dput(b, 2u, 2u);
+    dput(b, a->dtype, 4u); /* dtype's codes are the subformat's */
+
+    if (a->dtype <= RV_DT_CSR_RC) {
+        /*
+         * Tables 53 to 55. The address is there whatever trTeDataNoAddr
+         * says, no table being without it, and always whole.
+         */
+        if (novalue) {
+            dput(b, 0u, 1u);
+        } else {
+            dput(b, code, 2u);
+            dput_len(b, dvalue(a->data, code, bits, last), CSR_SIZE);
+        }
+        dput(b, a->addr >> 6, 6u);
+        if (!novalue && ((a->addr >> 10) & 3u) != 3u) {
+            dput_len(b, dvalue(a->operand, code, bits, last), CSR_SIZE);
+        }
+        dput(b, a->addr, 6u);
+        return;
+    }
+
+    /*
+     * Tables 47 to 50. A store-conditional that failed is in the table
+     * without values alone, and carries none: that layout whatever the
+     * options, and with trTeDataNoAddr nothing after the size.
+     */
+    dput(b, size, 2u);
+    if (novalue || a->dtype == RV_DT_SC_FAIL) {
+        if (!noaddr) {
+            dput(b, (code != DIFF_FULL) ? 1u : 0u, 1u);
+            dput(b, addr, 32u);
+        }
+        return;
+    }
+    dput(b, code, 2u);
+    dput_len(b, dvalue(a->operand, code, bits, last), size);
+    if (a->dtype != RV_DT_CAS_FAIL) {
+        const uint64_t e = dvalue(a->data, code, bits, last);
+
+        if (noaddr) {
+            dput64(b, e, DATA_W);
+        } else {
+            dput_len(b, e, size);
+        }
+    }
+    if (!noaddr) {
+        dput(b, addr, 32u);
+    }
+}
+
+static void data_bytes(rv_trace_t *t, const dbits_t *b, uint32_t bytes)
+{
+    const uint32_t inst = t->te_control & TE_OVERFLOW;
+
+    ram_byte(t, (uint8_t)bytes); /* flow 0, extend 0 */
+    for (uint32_t i = 0u; i < bytes; i++) {
+        ram_byte(t, (uint8_t)dbyte(b, i));
+    }
+    if (!ram_on(t)) {
+        /* Lost, or the last the sink takes: the data trace's overflow. */
+        t->te_control = (t->te_control & ~TE_OVERFLOW) | inst;
+        t->te_data |= TD_OVERFLOW;
+        t->dlost = true;
+    }
+}
+
+/*
+ * One access. Its values and its address go whole, or against the last of
+ * the same size, "depending on whichever results in the most efficient
+ * representation" (8.1.3): each that is allowed is made, and the shortest
+ * sent, the least compressed of two as short.
+ */
+static void data_packet(rv_trace_t *t, const rv_trace_access_t *a)
+{
+    static const uint8_t k_codes[4] = {DIFF_FULL, DIFF_ADDR, DIFF_XOR, DIFF_BOTH};
+    const uint32_t size = a->size;
+    const uint32_t bit = 1u << size;
+    const bool csr = a->dtype >= RV_DT_CSR_RW && a->dtype <= RV_DT_CSR_RC;
+    const bool noaddr = (t->te_data & TD_NO_ADDR) != 0u;
+    const bool novalue =
+        (t->te_data & TD_NO_VALUE) != 0u || a->dtype == RV_DT_SC_FAIL;
+    const bool aligned = (a->addr & (bit - 1u)) == 0u;
+    const uint32_t x = aligned ? a->addr >> size : a->addr;
+    dbits_t best = {{0u}, 0u};
+    uint32_t bytes = 0u;
+    uint64_t last = 0u;
+
+    for (uint32_t i = 0u; i < 4u; i++) {
+        const uint32_t code = k_codes[i];
+        dbits_t b;
+
+        if (code != DIFF_FULL) {
+            const bool value = code != DIFF_ADDR;
+
+            if ((t->te_data & TD_COMPRESS) == 0u ||
+                (value && (novalue || (t->dvalid_value & bit) == 0u)) ||
+                (!csr && !noaddr && (t->dvalid_addr & bit) == 0u) ||
+                (!value && (csr || noaddr))) {
+                continue; /* nothing to compress, or against */
+            }
+        }
+        uint64_t l = t->dlast_value[size];
+
+        data_build(&b, t, a, code, x, &l);
+        const uint32_t n = dseal(&b);
+
+        if (bytes == 0u || n < bytes) {
+            best = b;
+            bytes = n;
+        }
+        last = l; /* the same whichever is sent */
+    }
+    if (!csr && !noaddr) {
+        t->dlast_addr[size] = x;
+        t->dvalid_addr |= (uint8_t)bit;
+    }
+    if (!novalue) {
+        t->dlast_value[size] = last;
+        t->dvalid_value |= (uint8_t)bit;
+    }
+    data_bytes(t, &best, bytes);
+}
+#endif /* RV_ETRACE_DATA_CODE */
 
 static uint32_t map_bits(uint32_t branches)
 {
@@ -960,10 +1327,81 @@ static EMU_HOT_TEXT_LATE void trace_fetch(rv_trace_t *t, uint32_t pc, uint32_t f
     open_insn(t, pc, lo, hi);
 }
 
+#if RV_ETRACE_DATA_CODE
+/*
+ * An instruction that makes several accesses: every vector load and store,
+ * by its encoding, whatever vl is, and cbo.zero, a store of each word of
+ * the block. Zcmp is not here (D's compressed loads have its encodings).
+ */
+static bool is_mma(uint16_t lo, uint16_t hi)
+{
+    const uint32_t w = (uint32_t)lo | ((uint32_t)hi << 16);
+    const uint32_t f3 = (w >> 12) & 7u;
+
+    switch (w & 0x7Fu) {
+    case 0x07u: /* the vector widths; 1 to 4 are flh, flw, fld and flq */
+    case 0x27u:
+        return f3 == 0u || f3 >= 5u;
+    case 0x0Fu:
+        return f3 == 2u && (w >> 20) == 4u;
+    default:
+        return false;
+    }
+}
+
+/* An instruction fetched while its accesses are wanted. */
+static EMU_NOINLINE void data_fetch(rv_trace_t *t, uint32_t fpc)
+{
+    uint16_t lo = 0u;
+    uint16_t hi = 0u;
+
+    (void)emu_bus_fetch16(t->bus, fpc, &lo);
+    if (is_32(lo)) {
+        (void)emu_bus_fetch16(t->bus, fpc + 2u, &hi);
+    }
+    t->mma = is_mma(lo, hi);
+    t->nheld = 0u;
+}
+
+EMU_COLD_NOINLINE void rv_trace_data(struct rv_hart *h, uint32_t dtype, uint32_t size,
+                                     uint32_t addr, uint64_t data, uint64_t operand)
+{
+    rv_trace_t *const t = g_trace;
+    const rv_trace_access_t a = {
+        .data = data,
+        .operand = operand,
+        .addr = addr,
+        .dtype = (uint8_t)((dtype <= RV_DT_STORE && t->mma) ? dtype + 2u : dtype),
+        .size = (uint8_t)size,
+    };
+
+    (void)h; /* without triggers */
+    if (t->dtracing && (t->pend & PEND_DATA) == 0u) {
+        data_packet(t, &a);
+    } else if ((t->dtracing
+#if RV_EXT_SDTRIG
+                || h->trig_active
+#endif
+                ) &&
+               t->nheld < RV_TRACE_HELD_MAX) {
+        t->held[t->nheld++] = a;
+    }
+}
+#endif
+
 EMU_COLD_NOINLINE EMU_IN_HOT_TEXT_LATE void rv_trace_fetch(struct rv_hart *h, uint32_t pc,
                                                          uint32_t fpc)
 {
+#if RV_ETRACE_DATA_CODE
+    if (EMU_UNLIKELY((h->etrace & RV_ETRACE_DATA_WATCH) != 0u)) {
+        data_fetch(g_trace, fpc);
+        if (!g_trace->tracing) {
+            return;
+        }
+    }
+#else
     (void)h;
+#endif
     trace_fetch(g_trace, pc, fpc);
 }
 
@@ -1017,6 +1455,11 @@ EMU_COLD_NOINLINE void rv_trace_trap(struct rv_hart *h, uint32_t cause, uint32_t
     rv_trace_t *const t = g_trace;
 
     (void)h;
+#if RV_ETRACE_DATA_CODE
+    if (!t->tracing) {
+        return; /* data trace alone, which a trap is nothing to */
+    }
+#endif
     const bool interrupt = (cause & RV_CAUSE_INTERRUPT) != 0u;
     rv_trace_row_t *r;
 
@@ -1068,15 +1511,50 @@ static bool te_tracing(const rv_trace_t *t)
            (TE_ACTIVE | TE_ENABLE | TE_INST_TRACING);
 }
 
+#if RV_ETRACE_DATA_CODE
+static bool data_tracing(const rv_trace_t *t)
+{
+    return data_support() && (t->te_data & TD_TRACING) != 0u &&
+           (t->te_control & (TE_ACTIVE | TE_ENABLE)) == (TE_ACTIVE | TE_ENABLE);
+}
+
+/*
+ * Data trace as trTeDataControl now says. Where instruction trace starts
+ * or stops with it, the support packet that says so says both; otherwise
+ * one of its own, which is owed "if [...] doptions or denable change" (7.5)
+ * -- and in the stream where the interpreter would have it: after what
+ * translated code ran up to the store that asked, its row open.
+ */
+static void data_apply(rv_trace_t *t)
+{
+    const bool now = data_tracing(t);
+    const bool change =
+        t->dtracing != now || (now && (t->te_data & TD_OPTIONS) != t->dopts);
+
+    t->dtracing = now;
+    if (change && t->tracing == te_tracing(t)) {
+        if (t->tracing && t->walk) {
+            catch_up(t, t->hart->pc);
+            t->walk_pc = t->hart->pc;
+            t->walk_pc += walk_one(t, t->hart->pc);
+        }
+        support_packet(t, t->tracing, Q_NO_CHANGE);
+        if (!now && !t->tracing) {
+            ram_flush(t);
+        }
+    }
+}
+#endif
+
 /* Tracing started or stopped as trTeControl now says, and the hart told. */
 static void te_apply(rv_trace_t *t)
 {
     const bool was = t->tracing;
 
+#if RV_ETRACE_DATA_CODE
+    data_apply(t);
+#endif
     if (!was && te_tracing(t)) {
-        if ((t->te_control & TE_ENABLE) != 0u) {
-            t->te_control &= ~TE_OVERFLOW;
-        }
         start(t);
     } else if (was && !te_tracing(t)) {
         if (t->walk) {
@@ -1097,6 +1575,15 @@ static void te_apply(rv_trace_t *t)
         e = (uint8_t)(RV_ETRACE_ON |
                       (was ? (t->hart->etrace & RV_ETRACE_HOLD) : RV_ETRACE_HOLD));
     }
+#if RV_ETRACE_DATA_CODE
+    if (t->dtracing) {
+        e |= RV_ETRACE_DATA_ON;
+    }
+    if (data_support() && (t->te_data & TD_TRIG_ENABLE) != 0u &&
+        (t->te_control & (TE_ACTIVE | TE_ENABLE)) == (TE_ACTIVE | TE_ENABLE)) {
+        e |= RV_ETRACE_DATA_ARMED;
+    }
+#endif
     t->hart->etrace = e;
     rv_hart_refresh_fetch_guard(t->hart);
 #if EMU_HAVE_JIT
@@ -1104,13 +1591,89 @@ static void te_apply(rv_trace_t *t)
 #endif
 }
 
+/* Both traces' flags clear "at TE reset or when the trace is enabled
+ * (trTeEnable set to 1)" (TCI tables 9 and 13), not as tracing starts. */
+static void overflow_clear(rv_trace_t *t)
+{
+    t->te_control &= ~TE_OVERFLOW;
+#if RV_ETRACE_DATA_CODE
+    t->te_data &= ~TD_OVERFLOW;
+#endif
+}
+
 static void te_set(rv_trace_t *t, uint32_t v)
 {
     const uint32_t clear = v & TE_OVERFLOW; /* RW1C */
+    const bool enabled = (v & ~t->te_control & TE_ENABLE) != 0u;
 
+    if (enabled) {
+        overflow_clear(t);
+    }
     t->te_control = (t->te_control & ~(TE_WRITABLE | clear)) | (v & TE_WRITABLE);
     te_apply(t);
+    if ((v & TE_ACTIVE) == 0u) {
+        overflow_clear(t); /* what the stop itself lost, too */
+    }
 }
+
+#if RV_ETRACE_DATA_CODE
+/* trTeDataControl: what is not here reads 0, and of what cannot be both,
+ * no value and no address, the first is kept; compression is differential
+ * or none. */
+static void td_set(rv_trace_t *t, uint32_t v)
+{
+    uint32_t d = v & (TD_TRACING | TD_TRIG_ENABLE | TD_NO_VALUE | TD_NO_ADDR);
+
+    if ((d & TD_NO_VALUE) != 0u) {
+        d &= ~TD_NO_ADDR;
+    }
+    if ((v & TD_COMPRESS) != 0u) {
+        d |= TD_COMPRESS_DIFF;
+    }
+    t->te_data = d | (t->te_data & TD_OVERFLOW & ~v); /* RW1C */
+    te_apply(t);
+}
+
+#define DATA_SEND 1u
+#define DATA_STOP 2u
+
+/*
+ * What a trigger's signals do to data trace, by the rules of instruction
+ * trace below and trTeDataTrigEnable. trTeDataTracing is moved here and
+ * applied after, with instruction trace's own change, so one support packet
+ * says both; the answer is what becomes of the accesses held of this
+ * instruction (DATA_SEND), and whether it is the last (DATA_STOP).
+ *
+ * One that makes several accesses does not start it: "if an MMA
+ * instruction is in progress [...] tracing must not be enabled until after
+ * the MMA retires" (RHTI 1.0, 2.4.1), so it starts with the next.
+ */
+static uint32_t data_trigger(rv_trace_t *t, uint32_t sig)
+{
+    const bool trig = data_support() && (t->te_data & TD_TRIG_ENABLE) != 0u &&
+                      (t->te_control & (TE_ACTIVE | TE_ENABLE)) == (TE_ACTIVE | TE_ENABLE);
+    const bool on = trig && (sig & RV_TRIG_ON) != 0u;
+    const bool off = trig && (sig & RV_TRIG_OFF) != 0u;
+    const bool held = (t->pend & PEND_DATA) != 0u;
+    uint32_t r = 0u;
+
+    if (t->dtracing) {
+        if (held) {
+            if (!on) {
+                t->te_data &= ~TD_TRACING; /* it ended at the one before */
+                return 0u;
+            }
+            r = DATA_SEND;
+        }
+    } else if (on && !(t->mma && off)) {
+        t->te_data |= TD_TRACING;
+        r = t->mma ? 0u : DATA_SEND;
+    } else {
+        return 0u;
+    }
+    return off ? (r | DATA_STOP) : r;
+}
+#endif
 
 /*
  * Sdtrig's trace actions (TCI 1.0, 6.2.1), with the instruction that fired
@@ -1128,15 +1691,16 @@ static void te_set(rv_trace_t *t, uint32_t v)
  * tracing stops with that one's row opened and never retired, as a store
  * to trTeControl stops it. Fired together while tracing is off, the two
  * trace that instruction alone.
+ *
+ * `late`: data trace is on, or starts here, and this instruction makes
+ * several accesses, so neither starts before the next (data_trigger).
  */
-bool rv_trace_trigger(struct rv_hart *h, uint32_t sig, uint32_t pc, uint32_t priv,
-                      uint32_t next, bool held)
+static bool inst_trigger(rv_trace_t *t, uint32_t sig, uint32_t pc, uint32_t priv,
+                         uint32_t next, bool held, bool late)
 {
-    rv_trace_t *const t = g_trace;
     const uint32_t need = TE_ACTIVE | TE_ENABLE | TE_INST_TRIG_ENABLE;
     const bool trig = (t->te_control & need) == need;
 
-    (void)h;
     if (t->walk) {
         /*
          * Resumed (rv_trace_resume) where the interpreter is about to
@@ -1153,11 +1717,15 @@ bool rv_trace_trigger(struct rv_hart *h, uint32_t sig, uint32_t pc, uint32_t pri
         return false;
     }
     if (!t->tracing) {
-        if (!trig || (sig & RV_TRIG_ON) == 0u) {
+        if (!trig || (sig & RV_TRIG_ON) == 0u ||
+            (late && (sig & RV_TRIG_OFF) != 0u)) {
             return false;
         }
         t->te_control |= TE_INST_TRACING;
         te_apply(t);
+        if (late) {
+            return false;
+        }
         /* The first traced, opened as its fetch would have opened it. */
         const uint16_t lo = walk_fetch16(t, pc);
 
@@ -1193,6 +1761,37 @@ bool rv_trace_trigger(struct rv_hart *h, uint32_t sig, uint32_t pc, uint32_t pri
     return off;
 }
 
+bool rv_trace_trigger(struct rv_hart *h, uint32_t sig, uint32_t pc, uint32_t priv,
+                      uint32_t next, bool held)
+{
+    rv_trace_t *const t = g_trace;
+
+    (void)h;
+#if RV_ETRACE_DATA_CODE
+    /* A stop may be held for one of the two traces and not the other. */
+    const bool held_inst = held && (t->pend & PEND_INST) != 0u;
+    const uint32_t d = data_trigger(t, sig);
+
+    t->pend = inst_trigger(t, sig, pc, priv, next, held_inst, t->mma && data_tracing(t))
+                  ? PEND_INST
+                  : 0u;
+    if (t->dtracing != data_tracing(t)) {
+        te_apply(t);
+    }
+    if ((d & DATA_SEND) != 0u && t->dtracing) {
+        for (uint32_t i = 0u; i < t->nheld; i++) {
+            data_packet(t, &t->held[i]);
+        }
+    }
+    if ((d & DATA_STOP) != 0u) {
+        t->pend |= PEND_DATA;
+    }
+    return t->pend != 0u;
+#else
+    return inst_trigger(t, sig, pc, priv, next, held, false);
+#endif
+}
+
 static emu_fault_t te_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
 {
     const rv_trace_t *const t = (const rv_trace_t *)ctx;
@@ -1207,6 +1806,11 @@ static emu_fault_t te_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out
     case 0x004u:
         *out = TE_IMPL | (std_support() ? 1u << TE_PROTOCOL_MINOR_SHIFT : 0u);
         return EMU_FAULT_NONE;
+#if RV_ETRACE_DATA_CODE
+    case 0x010u:
+        *out = data_support() ? (t->te_data | TD_IMPLEMENTED) : 0u;
+        return EMU_FAULT_NONE;
+#endif
     default:
         *out = 0u; /* trTeInstFeatures and the rest: nothing optional */
         return EMU_FAULT_NONE;
@@ -1223,6 +1827,11 @@ static emu_fault_t te_write(void *ctx, uint32_t off, uint32_t size, uint32_t val
     if (off == 0x000u) {
         te_set(t, val);
     }
+#if RV_ETRACE_DATA_CODE
+    if (off == 0x010u && data_support()) {
+        td_set(t, val);
+    }
+#endif
     return EMU_FAULT_NONE;
 }
 

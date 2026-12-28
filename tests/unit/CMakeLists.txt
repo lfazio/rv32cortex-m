@@ -210,7 +210,10 @@ endif()
 # passed, when the reference flow is not there**
 # (scripts/fetch-etrace-ref.sh), as the probes are without Sail and Spike.
 #
-if(EMU_GUEST_ARCH_RV32 AND TARGET emu-host AND TARGET guest-etrace)
+# The guest needs Sdtrig's triggers; without them the data trace's, below,
+# has both backends' streams compared and no trigger's session.
+#
+if(EMU_GUEST_ARCH_RV32 AND RV32_EXT_SDTRIG AND TARGET emu-host AND TARGET guest-etrace)
     foreach(_j "" "--jit")
         if(_j STREQUAL "")
             set(_n guest-etrace)
@@ -273,6 +276,89 @@ if(EMU_GUEST_ARCH_RV32 AND TARGET emu-host AND TARGET guest-etrace)
             SKIP_RETURN_CODE 2
             PASS_REGULAR_EXPRESSION
                 "protocol 0.1, as expected.*standard support packets: [1-9][0-9]*, every field.*ETRACE-CHECK PASS")
+        # The instruction trace with a data trace beside it: a type bit on
+        # each packet, and the support packet's fields for it.
+        add_test(NAME etrace-reference-data
+                 COMMAND ${Python3_EXECUTABLE}
+                         ${CMAKE_SOURCE_DIR}/tests/trace/etrace_check.py
+                         --emu $<TARGET_FILE:emu-host> ${_etrace_std_jit} --data
+                         --elf "${CMAKE_BINARY_DIR}/guest/etrace.elf"
+                         --bin "${CMAKE_BINARY_DIR}/guest/etrace.bin"
+                         --out "${CMAKE_BINARY_DIR}/etrace-check-data")
+        set_tests_properties(etrace-reference-data PROPERTIES
+            LABELS "fast;oracle"
+            SKIP_RETURN_CODE 2
+            PASS_REGULAR_EXPRESSION "ETRACE-CHECK PASS")
+    endif()
+endif()
+
+#
+# E-Trace's data trace (docs/trace.md, stage 3), whatever the build's
+# RV32_ETRACE_DATA: a host runner has the code, and EMU_ETRACE_DATA says
+# whether the encoder does. The guest counts its traps and interrupts;
+# what is in its sink is held to Spike's accesses, to every shorter form,
+# to the reference encoder's where that is there, and to the other
+# backend's bytes: **skipped, not passed, without Spike**
+# (scripts/fetch-spike.sh, or SPIKE in the environment).
+#
+if(EMU_GUEST_ARCH_RV32 AND TARGET emu-host AND TARGET guest-etrace-data)
+    foreach(_j "" "--jit")
+        if(_j STREQUAL "")
+            set(_n guest-etrace-data)
+        elseif(EMU_JIT)
+            set(_n guest-etrace-data-jit)
+        else()
+            continue()
+        endif()
+        add_test(NAME ${_n}
+                 COMMAND emu-host ${_j} --max-insn 4000000
+                         "${CMAKE_BINARY_DIR}/guest/etrace-data.bin")
+        set_tests_properties(${_n} PROPERTIES
+            LABELS fast
+            ENVIRONMENT "EMU_ETRACE_DATA=1"
+            PASS_REGULAR_EXPRESSION
+                "DTRACE-BEGIN here=1 impl=[0-9a-f]+ data=00000001.*irqs=00000007.*DTRACE-REGS 00000000 00090007 000a0001 00000001 00000000 0001106f 0000000b 00010068 00000003 0000000b 0001006b 00000009 00000001 0001106f 00011069 0001006b 00000003.*exit=0 ")
+    endforeach()
+    # And with nothing in the environment, what the build was given.
+    add_test(NAME guest-etrace-data-default
+             COMMAND emu-host --max-insn 4000000
+                     "${CMAKE_BINARY_DIR}/guest/etrace-data.bin")
+    set_tests_properties(guest-etrace-data-default PROPERTIES
+        LABELS fast
+        PASS_REGULAR_EXPRESSION
+            "DTRACE-BEGIN here=1 impl=[0-9a-f]+ data=0000000$<BOOL:${RV32_ETRACE_DATA}>.*DTRACE-END.*exit=0 ")
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_FOUND)
+        set(_dt_isa rv32ima)
+        set(_dt_args)
+        if(RV32_EXT_F)
+            string(APPEND _dt_isa f)
+        endif()
+        if(RV32_EXT_D)
+            string(APPEND _dt_isa d)
+        endif()
+        string(APPEND _dt_isa c_zicsr_zifencei_zicboz_zacas)
+        if(RV32_EXT_ZVE32X)
+            string(APPEND _dt_isa _zve32x_zvl128b)
+        endif()
+        if(NOT RV32_MISALIGNED)
+            list(APPEND _dt_args --aligned)
+        endif()
+        if(NOT EMU_JIT)
+            list(APPEND _dt_args --no-jit)
+        endif()
+        add_test(NAME etrace-data-spike
+                 COMMAND ${Python3_EXECUTABLE} -B
+                         ${CMAKE_SOURCE_DIR}/tests/trace/etrace_data_check.py
+                         --emu $<TARGET_FILE:emu-host> --isa ${_dt_isa} ${_dt_args}
+                         --elf "${CMAKE_BINARY_DIR}/guest/etrace-data.elf"
+                         --bin "${CMAKE_BINARY_DIR}/guest/etrace-data.bin"
+                         --out "${CMAKE_BINARY_DIR}/etrace-data-check")
+        set_tests_properties(etrace-data-spike PROPERTIES
+            LABELS "fast;oracle"
+            SKIP_RETURN_CODE 77
+            PASS_REGULAR_EXPRESSION
+                "as Spike's: [1-9][0-9]* accesses of .*ETRACE-DATA PASS")
     endif()
 endif()
 
@@ -1443,7 +1529,12 @@ if(EMU_GUEST_ARCH_RV32 AND RV32_EXT_PMP AND TARGET emu-host)
             list(FILTER _probes EXCLUDE REGEX "/vec-[a-z0-9-]+\\.S$")
         endif()
         if(NOT RV32_EXT_D)
-            list(FILTER _probes EXCLUDE REGEX "/fmanv\\.S$")
+            list(FILTER _probes EXCLUDE REGEX
+                 "/(fmanv|fsdirty|pmpstraddle)\\.S$")
+        endif()
+        if(NOT RV32_EXT_SDTRIG)
+            list(FILTER _probes EXCLUDE REGEX
+                 "/(sdtrig[a-z0-9-]*|sstvala)\\.S$")
         endif()
         if(NOT RV32_EXT_ZVE32F)
             list(FILTER _probes EXCLUDE REGEX "/vec-fp[a-z0-9-]*\\.S$")

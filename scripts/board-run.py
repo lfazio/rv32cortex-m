@@ -301,18 +301,28 @@ def main():
         print(r.stdout[-400:])
         sys.exit(3)
 
+    chunks = []  # (arrival time, offset into buf)
+    buf = b""
     if n6 or rp:
         pass  # the N6's result is read after the capture
     else:
         time.sleep(0.5)
         ser.reset_input_buffer()
-        r = subprocess.run(["probe-rs", "reset", "--chip", chip,
-                            "--connect-under-reset", "--probe", probe],
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                           universal_newlines=True)
-        if r.returncode != 0:
-            print("RESET FAILED rc=%d" % r.returncode)
-            print(r.stdout[-400:])
+        reset = subprocess.Popen(["probe-rs", "reset", "--chip", chip,
+                                  "--connect-under-reset", "--probe", probe],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 universal_newlines=True)
+        # The console is read meanwhile: the reset is over before the tool
+        # is, and a guest that prints 50 KB at once has filled the line's
+        # buffer by then, its banner lost (etrace-data).
+        while reset.poll() is None:
+            d = ser.read(4096)
+            if d:
+                chunks.append((time.time(), len(buf)))
+                buf += d
+        if reset.returncode != 0:
+            print("RESET FAILED rc=%d" % reset.returncode)
+            print(reset.stdout.read()[-400:])
             sys.exit(3)
         print("flash rc=0 (and reset)")
 
@@ -320,8 +330,6 @@ def main():
     at_proc = None
     banner_at = None
 
-    chunks = []  # (arrival time, offset into buf)
-    buf = b""
     end = time.time() + secs
     while time.time() < end:
         d = ser.read(4096)

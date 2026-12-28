@@ -1,7 +1,7 @@
 # Trace units
 
-What [TODO.md](TODO.md) asks for, twice: a RISC-V trace peripheral and
-an ARMv7-M ETM, each with "the trace buffer in the JIT", capturing a
+A RISC-V trace peripheral, and an ARMv7-M ETM still to come
+([TODO.md](TODO.md)), each with "the trace buffer in the JIT", capturing a
 guest's execution -- the instructions, the registers, the memory
 accesses. This page is the design, written before the code, and the
 status of each stage.
@@ -44,8 +44,8 @@ expects to discover it.
 single-retirement hart, with the parameters fixed and discoverable at
 their defaults:
 
-- instruction trace only at first; `iaddress_lsb_p` 1 (the C
-  extension), `notime_p` and `nocontext_p` 1, no branch predictor, no
+- instruction trace, and [data trace](#stage-3-data-trace) with
+  `-DRV32_ETRACE_DATA=ON`; `iaddress_lsb_p` 1 (the C extension), `notime_p` and `nocontext_p` 1, no branch predictor, no
   jump target cache, no implicit return (`return_stack_size_p`,
   `call_counter_size_p` 0, so `irreport` always equals `updiscon`);
 - formats 1 and 2 with `irdepth` zero bits wide, which is chapter 14's
@@ -83,11 +83,12 @@ the encoder; an encoder that is not costs nothing.
    packets for the same run. [Stage 2](#stage-2-translated-code-reporting)
    says what it became, and why the records are not buffered.
 
-**Data trace** (E-Trace chapter 8: a load's or store's address and
-value) is the "memory accesses" of the request, and a third stage.
-**Register values** have no E-Trace packet; what a debugger reconstructs
-from instruction and data trace is the standard's answer, and the
-emulator's own `--trace` is there for the rest.
+**Data trace** (a load's or store's address and value) is the "memory
+accesses" of the request, and [the third stage](#stage-3-data-trace).
+**Register values** have no E-Trace packet, a CSR's written value
+excepted; what a debugger reconstructs from instruction and data trace
+is the standard's answer, and the emulator's own `--trace` is there for
+the rest.
 
 **How it is checked.** The specification names reference
 implementations of both ends, the Siemens models in its own repository
@@ -667,10 +668,154 @@ counts and CRCs the same.
 
 Not done: the other trigger types that carry an action -- `icount`,
 `itrigger`, `etrigger`, `tmexttrigger`; Sdtrig here is `mcontrol`
-alone -- the TCI's external trigger inputs and outputs, and data trace's
-`trTeDataTrigEnable`. Action 1 waits for a debug module. Nor is there a source
+alone -- and the TCI's external trigger inputs and outputs. What the
+actions do to data trace (`trTeDataTrigEnable`) is
+[below](#what-triggers-do-to-it). Action 1 waits for a debug module. Nor is there a source
 ID or a funnel, which bring several harts' traces to one sink: RV32 here has
 one hart.
+
+### Stage 3: data trace
+
+`-DRV32_ETRACE_DATA=ON` gives the encoder data trace: `trTeDataControl` at
+offset `0x010`, `trTeImpl` saying protocol 2.1, and a packet for each
+access the hart makes while `trTeDataTracing` is set. OFF by default: the
+instruction trace's packets gain a bit each (below), which the reference
+decoder's own configuration has to know. A host runner has the code
+whatever the option says, and takes `EMU_ETRACE_DATA=0` or `1` from the
+environment over it, as for the Standard Support Packet; a firmware has it
+only with the option.
+
+**Whose packets.** E-Trace 2.1 has two sets: chapter 8's, and chapter 15's,
+the ratified MMA and CAS extension, which supersedes them. Chapter 8 says
+of itself that it does not do for a hart with Zcmp, Zacas or the vector
+extension, whose instructions make several accesses or compare before they
+write, and this hart has Zacas always and vectors by option: so chapter
+15's, and `mmacas_ext` 1 in the support packet, which is then chapter 13's
+(the older one has no field for any of this). The two sets hold the same
+fields behind different formats, which is what lets the reference encoder
+of chapter 8 check this one.
+
+With data trace in the encoder every packet begins with a type bit: 0 for
+the instruction trace's, 1 for the data trace's, "unified" as chapter 15
+has it, whether or not data trace is on just then.
+
+| `trTeDataControl` | here |
+|---|---|
+| `trTeDataImplemented` | 1 |
+| `trTeDataTracing`, `trTeDataTrigEnable` | implemented |
+| `trTeDataStallOrOverflow` | the overflow: the sink, full and told to stop, lost a data packet; cleared by a 1 written to it, by `trTeEnable` going from 0 to 1 and by a reset of the encoder |
+| `trTeDataStallEna`, `trTeDataDrop`, `trTeDataDropEna` | 0: the sink takes a packet at once |
+| `trTeDataNoValue`, `trTeDataNoAddr` | either; of both at once, the first is kept |
+| `trTeDataAddrCompress` | none, or differential (any other value written reads back as that) |
+
+What is reported, each access as the program made it: a load's value as
+memory gave it and a store's as it was written; an atomic as one access,
+the value that was there and the operand (`amocas.d`'s eight bytes, which
+make `data_width_p` 64 without the D extension too); a compare-and-swap that failed
+and a store-conditional that failed, as such; `fld` and `fsd` as one of
+eight bytes; a vector load or store element by element and `cbo.zero` word
+by word, as multiple memory accesses (MMA); and a CSR instruction, its
+number, the value it had and the operand. An access that trapped is not
+reported -- the elements a vector instruction completed before one that
+trapped are.
+
+**Compression.** With `trTeDataAddrCompress` set a packet's address goes
+whole or as the difference from the last address of the same size, its
+values whole, as an XOR with the last value of that size or as a
+difference from it, "depending on whichever results in the most efficient
+representation" (8.1.3). The encoder makes each form that is allowed and
+sends the shortest, the least compressed of two as short. After a
+synchronisation -- a support packet, or the instruction trace's format 3 --
+the last ones are forgotten and the first of each size goes whole.
+
+Four places where the document leaves a choice, and what was taken:
+
+- an atomic's operand is compressed as its value is, which is what the
+  tables and the reference encoder do, though 8.2.3 calls the field
+  uncompressed;
+- a CSR's number is always sent, and whole: no table is without it, so
+  `trTeDataNoAddr` leaves it;
+- a store-conditional that failed has a table without values alone, and has
+  that layout whatever the options;
+- a failed compare-and-swap, or store-conditional, with no address has no
+  table: the packet ends where its address would begin.
+
+#### What triggers do to it
+
+`trTeDataTrigEnable` gives Sdtrig's trace-on and trace-off to data trace,
+by the rules of [the instruction trace](#sdtrigs-trace-actions): it starts
+with the instruction that fired trace-on and ends with the one that fired
+trace-off, unless the next turns it on again. The access is made before the
+instruction retires and its trigger is acted on, so while a trigger is
+armed the hart's accesses are kept, up to 128 of an instruction, and
+written or dropped once that is known. One exception is the standard's
+(RHTI 2.4.1): an instruction that makes several accesses does not start a
+trace, which begins with the next. Where one trigger moves both traces, one
+support packet says so.
+
+#### Translated code
+
+Translated code stands aside while data trace is on, as in the first stage
+of the instruction trace: it makes its loads and stores itself, and each
+would need a call for its packet. On code traced for its instructions the
+interpreter takes 1.4 times what translated code does on the F746
+([what the encoder costs](#what-the-encoder-costs)), and a data packet costs
+more than either, so there is little to win by it. A trace armed by a
+trigger and not started runs translated, as it did.
+
+**What it costs.** Nothing to a firmware built without the option: RV32
+CoreMark on the F746 at 7.60 host cycles an instruction under the JIT,
+before and after, and 96.48 to 96.50 interpreted. In a host runner, which has
+the code, +0.06% of its host instructions interpreted and none under the
+JIT. A traced access is some 800 host instructions on x86-64 (callgrind,
+3,718 packets of `etrace-data.c`): up to four packets are made for the one
+that is sent.
+
+#### How it was checked
+
+`tests/guest/etrace-data.c` makes every kind of access the hart has, at
+every size, aligned and not, in eighteen sessions: each option of the
+register, triggers that start and stop each trace, data trace turned on in
+the middle of an instruction trace, and a sink too small.
+`tests/trace/etrace_data_check.py` (ctest `etrace-data-spike`) decodes them
+with a decoder written from chapter 15's tables, and holds them to four
+others:
+
+1. **Spike** runs the same image, and its commit log gives each access its
+   address and what was stored; what was loaded, what an atomic found and
+   what a CSR held come from the memory and registers kept from that log.
+   4,433 accesses, the same in the same order.
+2. **Every shorter form**: each packet is made again in every form the
+   tables allow, and none is shorter (9,575 tried).
+3. **Siemens' reference encoder** for chapter 8, in its uncompressed modes,
+   given the accesses chapter 8 has: decoded, the same (1,485). Not in its
+   compressed ones, where it marks the first packet of each size as
+   compressed, against 8.1.3.
+4. **The other backend**: the same bytes in the sink.
+
+The instruction trace beside it is held to the reference flow as before
+(ctest `etrace-reference-data`), its type bit taken off, and the support
+packets are read field by field. On the F746 the guest prints what the host
+does, byte for byte, on both backends.
+
+Every line of the encoder's data trace was broken in turn against those
+checks (780 mutants, 100 of them left, 21 of those in the
+instruction trace's own trigger function, which it goes through). What the first run let live was mostly in the
+check: that a support packet says something new, and how many there are;
+that the instruction trace, too, starts where a trigger says; an XOR
+against a value from before a synchronisation, which only values chosen to
+make it shorter show; a sink's bytes in memory once the encoder is off.
+Two lines were found to do nothing, and went; and three mutants of one
+condition, which could not be false, stood over a mistake older than the
+data trace: the instruction trace's own flag of a trace lost was cleared as
+tracing started, where the TCI clears it as the encoder is enabled. A
+configuration did as much: built without the D extension, `amocas.d` sent
+its eight bytes in a field of four.
+
+What none of this can see is a misreading of chapter 15 that both decoder
+and encoder share where chapter 8 has no such packet: the atomics' layout
+for a failed compare, the MMA formats and the CSRs'. Nor is a trigger's own
+CSR's operand compared (42 accesses): on Spike the guest writes 0 there.
 
 ## ARMv7-M: the ETM
 
@@ -700,5 +845,5 @@ weaker position this project avoids where a board can answer.
 | 1 | RISC-V instruction trace: TCI encoder and RAM sink, the reference algorithm, the interpreter feeding it, the JIT standing aside | done, [below](#stage-1-what-it-does-and-how-it-was-checked) (2026-11-30) |
 | 2 | RV32's translated code reporting its transfers, the encoder walking the image, against stage 1 | done, [above](#stage-2-translated-code-reporting) (2026-12-02) |
 | -- | Sdtrig's trace actions, and the end of a session as 7.5.1 has it | done, [above](#sdtrigs-trace-actions) (2026-12-04) |
-| 3 | RISC-V data trace | -- |
+| 3 | RISC-V data trace: chapter 15's packets, the interpreter feeding it, the JIT standing aside | done, [above](#stage-3-data-trace) (2026-12-28) |
 | 4 | ETMv4 for ARMv7-M, after IHI0064 and an answer to the oracle question | designed |

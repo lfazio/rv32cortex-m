@@ -27,8 +27,10 @@
  * notifications in and out of a jalr's target, a trace-off followed at
  * once by a trace-on (tracing goes on), both on one instruction (that
  * one traced alone), a trace-off followed by an exception and by an
- * interrupt, and one at a loop's label reached the second time; and two triggers that must start nothing: one with
- * trTeInstTrigEnable clear, one on a load that faults; and the trigger
+ * interrupt, and one at a loop's label reached the second time; and four
+ * triggers that must start nothing: a trace-on with trTeInstTrigEnable
+ * clear, a trace-off and a notification with tracing off, and a trace-on on
+ * a load that faults; and the trigger
  * that stopped one disarmed by the next instruction. With mstatus.MIE
  * clear but for the interrupt, which a breakpoint trigger would not fire
  * through and a trace action must. The line before the sink names, for
@@ -60,7 +62,9 @@
 #endif
 
 #define MSIP (*(volatile uint32_t *)0x02000000u)
-#define NOWHERE 0x0F000000u /* nothing answers: a load access fault */
+/* Nothing answers: a load access fault. Its bits 18, 19 and 31 set, for the
+ * longest packet there is: 77 bits, its last this address's. */
+#define NOWHERE 0x8F0C0000u
 
 static uint32_t g_buf[4096]; /* 16 KB of trace */
 volatile uint32_t g_traps;
@@ -517,6 +521,13 @@ static void trig_sessions(void)
     trig_bf();
     trig_clear();
     TE(0x000) = TE_ACTIVE | TE_ENABLE | TE_TRIG_ENABLE;
+
+    /* Set, and nothing traced: a trace-off or a notification does nothing. */
+    trig_set(0u, MC_EXEC | ACT_OFF, (uint32_t)trig_b);
+    trig_bf();
+    trig_set(0u, MC_EXEC | ACT_NOTIFY, (uint32_t)trig_b);
+    trig_bf();
+    trig_clear();
 
     /* A trace-on on a load that faults: it did not retire. */
     trig_set(0u, MC_LOAD | ACT_ON, NOWHERE);

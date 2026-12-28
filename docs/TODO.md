@@ -51,9 +51,6 @@ that was neither.
       `misa` bit ([frontend/rv32-vector.md](frontend/rv32-vector.md)); the
       UDB and Sail configurations wait for an arch-test pin with vector
       suites.
-- [ ] **The RISC-V trace peripheral's data trace** (E-Trace chapter 8, stage 3
-      of [trace.md](trace.md#stages)): the registers and the accesses the
-      request names. The instruction trace is done, from both backends.
 
 ## PowerPC
 

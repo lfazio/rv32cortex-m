@@ -100,6 +100,9 @@ What belongs here is only what the recipes do not say:
                                 # suite covers; scripts/fetch-spike.sh first
 tests/guest/same-as-spike.py EMU BIN ELF END ISA  # a guest's printed
                                 # lines, both backends against Spike's
+tests/trace/etrace_data_check.py ...  # E-Trace's data trace against Spike's
+                                # accesses, every shorter form and Siemens'
+                                # encoder; etrace_check.py: the instructions'
 ./scripts/run-linux-m68k.sh EMU  # Linux on an Amiga 4000/040, to 73 checks of
                                 # a first process of ours (docs/linux.md)
 ./scripts/gdb-check.sh BUILD    # a real gdb against each frontend's stub
@@ -361,6 +364,9 @@ Each has cost more than one session, and every one recurred.
   survives a mutant of either: the SPE word loads' alignment, which the
   backends' inline guard tests too -- and a range written in three places
   survives each of its mutants: write it once (`odd_chip`, tt_machine.c).
+  And a condition that cannot be false is a question put in the wrong place:
+  E-Trace's flag of a trace lost was cleared "if enabled" where tracing starts,
+  which it always is, and the TCI clears it at the enabling (`overflow_clear`).
 - **A file whose mutants live is a file to read again**, not tests to add: 144 of
   the TPTM's 248 did, and beside its section seven things were wrong, two of its
   interrupts' channels among them, that tests written from the code would have
@@ -760,7 +766,9 @@ Each has cost more than one session, and every one recurred.
 - **A capability that depends on nobody exercising it is not off.** The
   RISC-V JIT was kept off x86 by `main()` never selecting it; build the
   other value of every flag and count, or accept it does not work
-  (`PE_COUNT > 1`, VLE mode, `EMU_JIT=OFF` all broke unbuilt).
+  (`PE_COUNT > 1`, VLE mode, `EMU_JIT=OFF` all broke unbuilt) -- the
+  neighbours' flags too: without D, data trace sent `amocas.d`'s eight bytes in
+  a field of four (`DATA_W`).
 - **When a subsystem is replaced, grep for the readers of its options and
   re-check its measured wins -- and its losses.** `EMU_JIT_CODE_BYTES`
   reached only the deleted translator (wired up: 6.55x); the new IR lost
@@ -1340,6 +1348,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   capped run's "emu: instruction cap reached" was taken for a second
   banner, and every capped capture was refused. It matches a banner's
   whole shape now (`BANNER`, "emu: ... on ... @ N MHz").
+- **What a tool does while the board runs, it does not hear**: `board-run.py`
+  waited for the reset's tool to end before it read the console, and a guest that
+  prints 50 KB at once had lost its banner by then. It reads meanwhile now.
 - **A memory's timing is tested out of order**: the RP2350's faster flash
   format passed 32 words read in a row, one transaction on the wires, and
   locked up at the first jump (`FLASH_CHECK_WORDS`). What named it was the

@@ -169,9 +169,23 @@ def pack(values, fields):
     return (v & ((1 << (8 * nbytes)) - 1)).to_bytes(nbytes, "little")
 
 
-def std_to_ch7(session):
+def untyped(p):
+    """A payload without the type bit an encoder with data trace puts first
+    (the encapsulation's 3.3), which must say instruction trace."""
+    v = int.from_bytes(p, "little", signed=True)
+    if v & 1:
+        raise ValueError("a data trace packet: %s" % p.hex())
+    v >>= 1
+    n = 1
+    while not -(1 << (8 * n - 1)) <= v < 1 << (8 * n - 1):
+        n += 1
+    return v.to_bytes(n, "little", signed=True)
+
+
+def std_to_ch7(session, data=False):
     """A session's packets with each Standard Support Packet checked and
-    rewritten in chapter 7's form: (packets, complaints)."""
+    rewritten in chapter 7's form: (packets, complaints). `data`: of an
+    encoder that has data trace, which is off here, its options 0."""
     out, bad = [], []
     for i, (h, p) in enumerate(session):
         if kind(p) != "f33":
@@ -185,6 +199,8 @@ def std_to_ch7(session):
         end_qual = f["qual_status"] if f["qual_status"] in (1, 3) else 1
         want.update(format=3, subformat=3, ienable=1 if start else 0,
                     qual_status=0 if start else end_qual)
+        if data:
+            want.update(mmacas_ext=1, full_daddress=1, full_data=1)
         if f != want:
             bad.append("packet %d: %s" % (i, ", ".join(
                 "%s %d (want %d)" % (k, f[k], want[k]) for k in want if f[k] != want[k])))
@@ -264,7 +280,11 @@ def main():
     ap.add_argument("--trace-emu", help="a runner built -DEMU_ENABLE_TRACE=ON, for check 4")
     ap.add_argument("--std-support", action="store_true",
                     help="chapter 13's Standard Support Packet (EMU_ETRACE_STD_SUPPORT=1)")
+    ap.add_argument("--data", action="store_true",
+                    help="an encoder that has data trace (EMU_ETRACE_DATA=1), and marks "
+                    "each packet's type; with it the Standard Support Packet")
     a = ap.parse_args()
+    a.std_support = a.std_support or a.data
 
     here = os.path.dirname(os.path.abspath(__file__))
     ref = os.path.abspath(a.ref)
@@ -294,7 +314,8 @@ def main():
         cmd = [a.emu] + (["--jit"] if jit else []) + [a.bin or a.elf]
         env = dict(os.environ, EMU_ETRACE_RHTI=base)
         env.pop("EMU_ETRACE_STAND_ASIDE", None)
-        env["EMU_ETRACE_STD_SUPPORT"] = "1" if a.std_support else "0"
+        env["EMU_ETRACE_STD_SUPPORT"] = "1" if a.std_support and not a.data else "0"
+        env["EMU_ETRACE_DATA"] = "1" if a.data else "0"
         if aside:
             env["EMU_ETRACE_STAND_ASIDE"] = "1"
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -328,6 +349,9 @@ def main():
     # packet that enables (its first byte 0x1f)
     split = []
     for hp in packets(mine):
+        if a.data:
+            q = untyped(hp[1])
+            hp = ((hp[0] & ~0x1F) | len(q), q)
         if hp[1][0] == 0x1F or not split:
             split.append([])
         split[-1].append(hp)
@@ -346,7 +370,7 @@ def main():
     if a.std_support:
         complaints = []
         for k in range(len(split)):
-            split[k], bad = std_to_ch7(split[k])
+            split[k], bad = std_to_ch7(split[k], a.data)
             complaints += ["session %d %s" % (k + 1, b) for b in bad]
         nstd = sum(1 for s in split for _, p in s if kind(p) == "f33")
         for c in complaints:
