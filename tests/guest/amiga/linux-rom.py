@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MKDISK = os.path.join(HERE, "..", "..", "..", "boot", "amiga", "mkdisk.py")
@@ -24,11 +25,14 @@ bad = []
 
 
 def run(disk, ram, machine="", *options):
+    # Bounded by its instructions; the seconds are for a runner that hangs. The
+    # disk that is not there is waited for through 100 million of them, 97 s of
+    # a Debug build, and 100 were allowed.
     command = [runner, "--frontend", "amiga", "--warp", "--ram", str(ram),
                "--machine", "model=4000/040" + machine, "--max-insn", "200000000",
                *options, *(["--disk", disk] if disk else []), rom]
     r = subprocess.run(command, capture_output=True, stdin=subprocess.DEVNULL,
-                       timeout=100, check=False)
+                       timeout=900, check=False)
     return r.returncode, r.stdout.decode("latin-1").replace("\r", "")
 
 
@@ -55,7 +59,8 @@ def told(board, chip, pal):
         f"tag 00000007 {LINE}", "END", ""])
 
 
-with tempfile.TemporaryDirectory() as tmp:
+with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(1) as beside:
+    no_disk = beside.submit(run, None, 18 * MB)  # a long wait: beside the rest
     disk, other = os.path.join(tmp, "disk.img"), os.path.join(tmp, "other.img")
     root = os.path.join(tmp, "root.img")
     with open(root, "wb") as f:
@@ -102,7 +107,7 @@ with tempfile.TemporaryDirectory() as tmp:
     refused("too large for the memory", lambda d: None,
             "there is not the memory for this kernel", 3 * MB)
 
-    code, text = run(None, 18 * MB)
+    code, text = no_disk.result()
     expect("no disk", text, ["loadlinux: the hard disk does not answer\n"])
     # the same table further down, which is where some programs put it
     data = bytearray(whole)
