@@ -155,6 +155,15 @@ else
 fi
 [[ -z "$runner" ]] && runner="$host_dir/emu-host"
 
+# One run at a time: the suite's work directory and the runner's build are one
+# for every build tree, and each run empties its own part of the first. Two
+# ctests side by side -- two rows of scripts/build-matrix.sh -- had
+# arch-test-I fail in one of them. Held until this script ends.
+if command -v flock >/dev/null; then
+    mkdir -p "$(dirname "$suite")"
+    exec 9>"$suite.lock" && flock 9
+fi
+
 if [[ "$build_runner" == 1 ]]; then
     echo "==> building the runner (RV32_MISALIGNED=$misaligned_flag, as the config declares)"
     cmake -S "$here" -B "$host_dir" \

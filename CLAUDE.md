@@ -749,7 +749,8 @@ Each has cost more than one session, and every one recurred.
   quoting; `build-matrix.sh` removes each row's cache.
 - **Two trees' ctests at once are not independent**: every tree's
   `arch-test-I` runs in the one `build/arch-test`, whose run directory
-  each run empties. One failed so, and passed alone.
+  each run empties. One failed so, and passed alone; the script takes its turn
+  now (`flock`).
 - **An unpinned checkout is a configuration nobody chose**: a fresh
   worktree cloned riscv-arch-test's head, which on 2026-10-30 wanted
   Sail 0.16 against this host's 0.13.1, and arch-test-I failed in every

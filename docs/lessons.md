@@ -6234,7 +6234,9 @@ mistakes get made rather than what the mistakes were:
   Alone, it passed. `run-arch-test.sh` keeps one suite directory for
   every tree, `build/arch-test`, and empties its run directory as it
   starts. Trees are independent only where their tests write inside
-  them.
+  them. The script takes a lock beside that directory since 2026-12-29,
+  so that a matrix's rows can go side by side: two runs started together
+  passed, one 3 s behind the other.
 - **A replay of nothing was clean.** The whole corpus was to go through
   the F746 last; `cp dir/*` of 26,000 files failed with its message
   among others, the directory stayed empty, and `ir-board.sh` built a
