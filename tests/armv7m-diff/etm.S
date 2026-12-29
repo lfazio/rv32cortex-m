@@ -439,6 +439,59 @@ etm_flags_w:
     vmov    s0, r0
     bx      lr
 
+    OP uses_float_late      /* and one that has it later, behind a branch or two */
+    nop
+    b       1f
+    nop
+1:  nop
+    vmov    s0, r0
+    nop
+    bx      lr
+
+    OP svc_one              /* svc #1, which is no branch on a condition */
+    svc     #1
+    bx      lr
+
+    OP always               /* branches that an IT makes always */
+    .inst.n 0xBFE8          /* it al */
+    b       1f
+    nop
+1:  .inst.n 0xBFE8
+    bx      lr
+
+    OP blocks               /* 16 of these are in a block at some place: a branch, */
+    .rept 8                 /* and in the next blocks none                         */
+    b       1f
+1:  nop
+    .endr
+    .rept 40
+    nop
+    .endr
+    bx      lr
+
+    OP windows              /* a few of these: straight on, and branches made or not */
+    movs    r2, #0
+    nop
+    nop
+    nop
+    bne     1f
+    nop
+1:  beq     1f
+    nop
+1:  nop
+    nop
+    nop
+    nop
+    cbnz    r2, 1f
+    nop
+1:  b       1f
+    nop
+1:  nop
+    nop
+    nop
+    nop
+    bx      lr
+
     OP far                  /* r0 times to r1 and back by a plain bx, 6 in 1 */
     push    {r4, r5, r6, lr}
     mov     r4, r0

@@ -724,7 +724,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
                                  ${_jit})
                 set_tests_properties(armv7m-board-${_ans}${_be} PROPERTIES
                     LABELS "fast;oracle"
-                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran (211|856|1000|1969)"
+                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran (211|856|1000|2182)"
                     FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
             endforeach()
         endforeach()

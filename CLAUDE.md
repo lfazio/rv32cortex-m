@@ -434,7 +434,10 @@ Each has cost more than one session, and every one recurred.
 - **A board's answers hold what was asked of the board**: 253 of 882 mutants of the
   M7's trace units gave back all 384 lines of the F746's, and the questions that
   they named found five defects, a comparator with a bit set under its mask, which
-  matches nothing, among them (`address-masked`, `swo.c`).
+  matches nothing, among them (`address-masked`, `swo.c`); and one of the ETM's 46 a
+  trace cut short of the next branch, under a note that blamed the part (`windows`).
+  Then look at the answers: 132 of those questions had the comparator off, "nothing"
+  from both, and read as 2,375 lines with none that differ.
 - **A reset written through two views is written twice**: the suite's cleared
   FPCCR by the Non-secure alias last, and took LSPEN, which both states share,
   off again; three tests of the lazy save never had one, and 3,404 lines agreed

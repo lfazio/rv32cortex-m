@@ -73,7 +73,8 @@ extern const uint8_t etm_code[], etm_code_end[];
     X(it_branches) X(it_svc) X(it_isb) X(conds) X(plain) X(user) X(into_user)           \
     X(user_access) X(unready) X(float) X(uses_float) X(far) X(later) X(slowly)          \
     X(returned) X(deeper) X(to_lr) X(at_target) X(not_target) X(paced) X(steps)         \
-    X(peek) X(pends_irq) X(over) X(one) X(one_insn) X(flags) X(flags_it) X(flags_b) X(flags_w)
+    X(peek) X(pends_irq) X(over) X(svc_one) X(always)      \
+    X(blocks) X(windows) X(uses_float_late) X(one) X(one_insn) X(flags) X(flags_it) X(flags_b) X(flags_w)
 #define X(n) extern void etm_##n(void);
 OPS
 #undef X
@@ -376,6 +377,9 @@ static void t_float(void)
     REG(0xE000ED88u) |= 0xFu << 20;
     __asm__ volatile("dsb; isb");
     handler(11u, AT(uses_float));
+    T(float, 0u, 0u);
+    __asm__ volatile("mrs r0, control; bic r0, #4; msr control, r0; isb" ::: "r0");
+    handler(11u, AT(uses_float_late));
     T(float, 0u, 0u);
     __asm__ volatile("mrs r0, control; bic r0, #4; msr control, r0; isb" ::: "r0");
     handler(11u, AT(handler));
@@ -683,6 +687,74 @@ static void t_nested(void)
 {
     volatile uint32_t *const seen = &pool[900];
 
+    T(svc_one, 0u, 0u);
+    T(always, 0u, 0u);
+    /* Traced in two blocks, the second without a branch: nothing is uncertain there. */
+    for (uint32_t i = 0u; i < 2u; i++) {
+        const uint32_t base = (AT(blocks) + 15u) & ~15u;
+
+        DWT_COMP(0u) = base;
+        DWT_COMP(1u) = base + 48u + 16u * i;
+        DWT_MASK(0u) = 4u;
+        DWT_MASK(1u) = 4u;
+        DWT_FUNCTION(0u) = 8u;
+        DWT_FUNCTION(1u) = 8u;
+        TRC(RSCTLR(2u)) = 1u << 16 | 3u;
+        TRC(VICTLR) = 0x202u;
+        T(blocks, 0u, 0u);
+    }
+    DWT_FUNCTION(0u) = 0u;
+    DWT_FUNCTION(1u) = 0u;
+    DWT_MASK(1u) = 0u;
+    /* Two instructions of those, wherever, and all but them: the M7 makes such two at
+     * once, and has both where a comparator has one. */
+    DWT_FUNCTION(0u) = 8u;
+    DWT_MASK(0u) = 2u;
+    for (uint32_t i = 0u; i < 22u; i++) {
+        DWT_COMP(0u) = AT(windows) + 2u * (i & ~1u);
+        TRC(RSCTLR(2u)) = 1u << 16 | (i & 1u) << 20 | 1u;
+        TRC(VICTLR) = 0x202u;
+        T(windows, 0u, 0u);
+    }
+    /* On at the first of two, and off at a second. */
+    DWT_FUNCTION(1u) = 8u;
+    DWT_MASK(0u) = 0u;
+    for (uint32_t i = 0u; i < 33u; i++) {
+        DWT_COMP(0u) = AT(windows) + 4u * (i % 11u);
+        DWT_COMP(1u) = AT(windows) + 4u * ((i + i / 11u * 4u) % 11u) + 2u;
+        TRC(VIPCSSCTLR) = 1u | 2u << 16;
+        TRC(VICTLR) = 0x001u;
+        T(windows, 0u, 0u);
+        say("victlr", TRC(VICTLR));
+    }
+    TRC(VIPCSSCTLR) = 0u;
+    /* An event at each. */
+    DWT_FUNCTION(1u) = 0u;
+    TRC(RSCTLR(2u)) = 1u << 16 | 1u;
+    TRC(VICTLR) = 0x201u;
+    TRC(EVENTCTL0R) = 2u;
+    TRC(EVENTCTL1R) = 1u;
+    for (uint32_t i = 0u; i < 22u; i++) {
+        DWT_COMP(0u) = AT(windows) + 2u * i;
+        T(windows, 0u, 0u);
+    }
+    /* And where a trace begins, in front of its first branch. Past the window, on
+     * the way to that branch, the part has some of them behind it. */
+    DWT_MASK(1u) = 2u;
+    DWT_FUNCTION(1u) = 8u;
+    TRC(RSCTLR(3u)) = 1u << 16 | 2u;
+    TRC(VICTLR) = 0x203u;
+    for (uint32_t i = 0u; i < 8u; i++) {
+        DWT_COMP(1u) = AT(windows) + (i < 2u ? 16u : 32u);
+        DWT_COMP(0u) = AT(windows) + (i < 2u ? 16u : 28u) + 2u * i;
+        T(windows, 0u, 0u);
+    }
+    DWT_FUNCTION(1u) = 0u;
+    DWT_MASK(1u) = 0u;
+    TRC(EVENTCTL0R) = 0u;
+    TRC(EVENTCTL1R) = 0u;
+    DWT_FUNCTION(0u) = 0u;
+    set_up(0u);
     handler(3u, AT(step_over));
     T(at_target, 0u, 0u);
     T(not_target, 0u, 0u);

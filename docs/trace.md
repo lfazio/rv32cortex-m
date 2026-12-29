@@ -1006,7 +1006,7 @@ instructions, and nothing is ever lost: there is no Overflow packet, and
 stands aside** while the ETM is on, and is back when it is off.
 
 **How it was checked.** The F746 first again, whose ST-LINK reads the formatted pin:
-`etm.c` asks 768 questions, and its 1,969 lines are the same from the board and
+`etm.c` asks 858 questions, and its 2,182 lines are the same from the board and
 from the emulator, on both backends, with nothing permitted (ctest
 `armv7m-board-etm`). The ST-LINK loses bytes of a capture now and then, a
 line's or a hundred's, never the same ones: `run.py` is given another until one is
@@ -1017,6 +1017,11 @@ whole. What the manual leaves to the part, and it said:
 - it speculates by one: a branch is certain when the next is there, or when a
   `Commit` says so at the end;
 - its return stack is two deep;
+- filtered, it goes on past the last instruction it was to trace, to the next branch or
+  exception, taken or not: without one a reader could not tell how far the
+  program went (IHI 0064's appendix D says why);
+- an event is said behind the address that the branch before it went to, or that the
+  trace begins at;
 - an exception's type is its number up to 23 and `200H` more than the
   interrupt's above; one that is tail-chained comes from `FFFFFFFEH`;
 - the FPU's registers put away late, for a handler that uses it, are an exception
@@ -1031,9 +1036,10 @@ where among them a cycle count, a timestamp, a synchronization or what came of a
 conditional instruction falls, which on the part is a matter of its buffer and of
 cycles (`etm.py` merges the atoms, and
 `loosely` compares what a test of the time has and not where); that the M7, running
-two instructions at once, takes a pair whole at a comparator that starts or stops
-the trace, the second beside the first; and that its single-shot control acts an
-instruction later than here.
+two instructions at once, has both where a comparator has one, so that a trace
+begins or ends an instruction away from here (asked at each of 22 places: 18 of 44
+windows of one instruction, and none of 22 of two); and that its single-shot
+control acts one or two pairs behind its comparator, an instruction here.
 
 What the part cannot be asked is held to IHI 0064 a byte at a time (`test_etm_*`,
 `test_armv7m_tu.c`): how many instructions a count is of, here where a cycle is one,

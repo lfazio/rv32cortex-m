@@ -16,9 +16,9 @@
  *
  * What the part does otherwise, for running two instructions at once or for the
  * room in its buffer: where among the atoms a cycle count, a timestamp or a
- * synchronization falls, which atoms share a packet, and what a stop or an event at
- * the first of a pair does to the second. The single-shot control is an instruction
- * behind its comparator here, and two there.
+ * synchronization falls, which atoms share a packet, and that a comparator which has
+ * one of a pair has them both. The single-shot control is an instruction behind its
+ * comparator here, and one or two pairs there.
  */
 #include "armv7m/armv7m_etm.h"
 
@@ -131,6 +131,8 @@ static struct etm {
     struct insn k;
     bool spent; /* the step's one instruction was made before the exception  */
     bool chain; /* a handler has returned, and it is not known yet to where  */
+    bool open;  /* it is to go on to the next branch, or nobody would know how far
+                 * the last instructions went (IHI 0064, appendix D)          */
 
     /* ViewInst, and what it is made of */
     bool tracing;
@@ -585,11 +587,12 @@ static void made(uint32_t to, bool returns)
     if ((startstop & 0xFu & matches) != 0u) {
         e.reg[VICTLR] |= STARTED;
     }
-    if (viewed(&k, matches)) {
+    if (viewed(&k, matches) || e.open) {
         if (!e.tracing) {
             trace_on(&k);
         }
         trace(&k, to, returns);
+        e.open = !k.branch;
     } else if (e.tracing) {
         trace_off();
     }
@@ -604,7 +607,7 @@ static void made(uint32_t to, bool returns)
     }
     if (events != 0u) {
         start();
-        let_atoms();
+        let_address();
         out1(0x70u | events);
     }
     if (selected(e.reg[TSCTLR], matches) != 0u) {
@@ -773,6 +776,7 @@ static void exception(uint32_t type, uint32_t from, uint32_t level)
         out(b, 2u);
     }
     address(from, level);
+    e.open = false;
     e.uncommitted = true;
     e.depth = 0u;
 }

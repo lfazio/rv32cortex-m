@@ -1209,8 +1209,7 @@ static void test_held(void)
 #define NOT 0xD1FFu   /* bne to the next              */
 #define ASYNC 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80
 #define AT_CODE 0x83, 0x00, 0x10, 0x00, 0x20, 0x00
-#define BEGUN ASYNC, 0x01, 0x05, 0x00, 0x00, 0x04 /* no option */
-#define START BEGUN, AT_CODE
+#define START ASYNC, 0x01, 0x05, 0x00, 0x00, 0x04, AT_CODE /* no option */
 #define OFF 0x2D, 0x01, 0x00, 0x03 /* the last was certain; and no trace behind */
 
 /* Set up, and yet to be turned on. */
@@ -1311,6 +1310,10 @@ static void test_etm_atoms(void)
             CHECK(g_pin.n > sizeof(k_start) + sizeof(k_off) &&
                   memcmp(g_pin.b, k_start, sizeof(k_start)) == 0 &&
                   memcmp(&g_pin.b[g_pin.n - sizeof(k_off)], k_off, sizeof(k_off)) == 0);
+            if (g_pin.n < sizeof(k_start) + sizeof(k_off)) {
+                g_pin.n = 0u;
+                continue;
+            }
             const uint32_t bytes = g_pin.n - sizeof(k_start) - sizeof(k_off);
 
             for (uint32_t b = 0u; b < bytes && have < n; b++) {
@@ -1451,9 +1454,9 @@ static void test_etm_events(void)
         CHECK_EQ(peek(TRCSSCSR0), 8u);
         etm_run(ring, RING, 110u);
         if (again == 0u) {
-            ETM_SAID("one shot", BEGUN, 0x72, AT_CODE, 0xDB, OFF);
+            ETM_SAID("one shot", START, 0x72, 0xDB, OFF);
         } else {
-            ETM_SAID("each shot", BEGUN, 0x72, AT_CODE, 0xF7, 0x72, 0xF7, 0x72, OFF);
+            ETM_SAID("each shot", START, 0x72, 0xF7, 0x72, 0xF7, 0x72, OFF);
         }
         CHECK_EQ(peek(TRCSSCSR0), 0x80000008u);
         poke(TRCSSCSR0, 0u);
@@ -1466,7 +1469,7 @@ static void test_etm_events(void)
     poke(TRCEVENTCTL0R, 0x0202u);
     poke(TRCEVENTCTL1R, 3u);
     etm_run(ring, RING, 11u);
-    ETM_SAID("both", ASYNC, 0x01, 0x05, 0x00, 0x00, 0x04, 0x73, AT_CODE, 0x00, 0x03);
+    ETM_SAID("both", START, 0x73, 0x00, 0x03);
     etm(0u);
     poke(DWT_COMP0, CODE + 4u);
     poke(DWT_FUNCTION0, 8u);

@@ -7812,3 +7812,18 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   said how the part has it, measured on an F746: the last frame waits for what
   is behind it, whatever FFCR is told, and a debugger pushes. Now a stop
   sends nothing and the program's end does (`test_held`).
+- **A note that explained a difference away.** "The M7 takes a pair whole at a
+  comparator that starts or stops the trace" stood in trace.md for what the F746's
+  ETM did and the emulator did not. It was half of it. A mutant that left a
+  `Commit` too many had survived, the question written for it traced a block of eight
+  NOPs, and the board had a branch taken there, where there is none: filtered, the
+  trace goes on to the next branch, for its reader counts by branches. Appendix D of
+  IHI 0064 has a page on it. The emulator stopped at once, and whoever reads by
+  the branches had nothing of the block. Asked then with a window at each of 22 places, the
+  board agreed at once on 2,375 lines, which was too good: the comparator was off,
+  and 132 questions had "nothing" for an answer on both sides. Turned on, 57 lines
+  differed: the pair, which is the part's own time (windows of one
+  instruction differ where it is one of two, and windows of both never), and the
+  single-shot control's. And an event
+  came before the address of the branch in front of it as well, which no
+  question had asked (`e.open`, `let_address`, `windows` in `etm.S`).
