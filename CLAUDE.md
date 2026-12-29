@@ -561,7 +561,9 @@ Each has cost more than one session, and every one recurred.
   had no ADDI or multiply, so `EMU_JIT_DIFF` checked almost no real
   block; given them, it showed a loop it ran once, FP state and mstatus
   it never put back, and a device register it read before the compiled
-  code did. And a contract the passes state is a contract a frontend
+  code did -- and once a 68000 could be built with it, a LOAD of address 1, by
+  which a block calls the interpreter: memory, on an Amiga (`diff_load`). And a
+  contract the passes state is a contract a frontend
   may rely on later: `fuzz-ir` built the r15-is-the-pc block no
   frontend emits yet, and a pass forwarded the old pc.
 - **Writing a reference is its first test.** Every G4MH MPU defect --
@@ -803,7 +805,8 @@ Each has cost more than one session, and every one recurred.
   (`EMU_IR_VECTOR`). And with the row's own guest: the N6 ran Dhrystone
   for the kernels' figure while its default build, carrying isatest, sat
   13.5 KB past its ROM -- and again, 1,472 bytes, under a vector figure
-  taken with a smaller guest. And a row that links may not start: from
+  taken with a smaller guest, and 17 KB in the row with the network, from
+  the permutations' commit to the next whole matrix. And a row that links may not start: from
   1ed5be1 the N6 started no RV32 guest -- its region table two short,
   hidden by the two RV32 left spare until E-Trace took them -- through
   every matrix run, until a board run was made there for something else

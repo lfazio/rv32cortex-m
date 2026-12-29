@@ -704,6 +704,12 @@ static uint32_t ir_translate(emu_cpu_t *cpu, uint32_t pc,
  * reading second, got 0 -- or may fault, and a fault writes trap state
  * nothing puts back. So such a load stops the reference and the block
  * is declined, after it has run as far as that.
+ *
+ * Nor is one the compiled code would have called for, by its address: not
+ * a multiple of what an inlined access tests. That faults, or is no access
+ * at all: the 68000's blocks have the interpreter do an instruction by a
+ * LOAD of address 1, which on an Amiga, whose memory starts at 0, is in the
+ * window, and the reference had it done once more.
  */
 static EMU_PER_CORE const emu_ir_target_t *g_diff_target;
 static EMU_PER_CORE bool g_diff_left;
@@ -718,9 +724,12 @@ static uint32_t diff_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
                           uint32_t *out)
 {
     const uint32_t size = EMU_IR_MEM_SIZE(spec);
+    const uint32_t most = g_diff_target->align_max;
+    const uint32_t align = (most != 0u && most < size) ? most : size;
 
-    if (in_window(&g_ir.fast, g_ir.has_fast, addr, size) ||
-        in_window(&g_ir.rom, g_ir.has_fast && g_ir.has_rom, addr, size)) {
+    if ((addr & (align - 1u)) == 0u &&
+        (in_window(&g_ir.fast, g_ir.has_fast, addr, size) ||
+         in_window(&g_ir.rom, g_ir.has_fast && g_ir.has_rom, addr, size))) {
         return g_diff_target->load(cpu, addr, spec, out);
     }
     g_diff_left = true;

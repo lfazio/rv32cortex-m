@@ -7743,3 +7743,26 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   MPU entries for 32, a test and the hypervisor put the host's from the eighth up.
   All were the tests', none the emulator's: one asked by a road that no longer
   led there, the others were written with one configuration open.
+- **The whole matrix found what its parts had not.** Before a merge, 72 rows, three
+  at a time: three failed. One, the build without `-O`, on a test's own clock,
+  97 s of work where 100 were allowed. One had not linked since 5bc32b7c, whose
+  tool for the later 68000s became a client of the JIT and had no answer to
+  `EMU_JIT_DIFF`'s report, as the tool beside it had. And the N6 with the vector unit
+  and the network was 17 KB past its ROM from the day the vector permutations
+  became instructions: they were measured on both boards, with the network off.
+  The commits had each run the rows they were thought to touch. What found room
+  was not smaller code: 24 KB of the network's buffers were in the memory that code
+  and RAM share, on a part whose guest has 1.4 MB. A section that nothing zeroes is
+  not `.bss` moved, though: each of the five was asked who writes it first, and lwIP
+  has a switch for it, `MEMP_MEM_INIT`.
+- **The tool that would not link had been hiding what it would have said.** Linked
+  again, `host-jitdiff` failed six of 439 tests, all of Amigas with a 68000: two
+  instructions more or less than the interpreter's, and another picture. The
+  default build had none of it. The check runs a new block on the IR's interpreter
+  before the compiled code, and lets it read what is in the block's window of
+  memory. A 68000's block has the interpreter do an instruction by a LOAD of
+  address 1, odd so that no inlined access takes it, and on an Amiga memory starts
+  at 0: the reference took it for a byte of RAM and had the instruction done,
+  before the compiled code did it again. An ST's window starts past its first
+  2 KB, which is why nothing had said so. It reads now only where the compiled
+  code would have without a call, alignment and all.
