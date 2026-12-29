@@ -77,9 +77,10 @@ off everything that was neither.
       M7's, from the retirement points E-Trace's stage 2 reports. **It waits
       for nothing now**: the architecture (IHI0064) is here, the F746 has said
       [what its own was built with](trace.md#what-the-m7s-was-built-with), and
-      gdbtrace captures the real one of three of the boards. To settle first:
-      the M7's traces instructions alone, so whether ours has the
-      architecture's data trace too, which no board here could be asked about.
+      gdbtrace captures the real one of three of the boards. The M7's traces
+      instructions alone; its accesses go [by the DWT, the ITM and the
+      TPIU](trace.md#the-accesses-the-dwt-through-the-itm), which come first.
+      The values of registers are traced by neither.
 
 ## m68k
 

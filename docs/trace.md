@@ -22,7 +22,10 @@ The ARM side has ETMv4's architecture specification, ETMv4.0 to 4.6
 of trace (appendix A). The ETM-M7's Technical Reference Manual
 ([DDI0494](https://support.arm.com/documentation/ddi0494/d)) is web pages alone,
 with no file to keep; what an M7's was built with is [in its own
-registers](#what-the-m7s-was-built-with).
+registers](#what-the-m7s-was-built-with). The units beside it are in the
+ARMv7-M manual (DDI 0403E: the ITM C1.7, the DWT C1.8, the TPIU C1.10, and
+their packets, appendix D4) and in the Cortex-M7's (DDI 0489F, chapters 9 to
+13).
 
 ## RISC-V: E-Trace through the Trace Control Interface
 
@@ -850,10 +853,35 @@ IHI0064:
 | `TRCIDR5` | `90C70002` | two external inputs, one counter, no sequencer, a trace ID of 7 bits |
 | `TRCIDR8`, `12` | 1, 1 | a speculation depth of 1, one conditional key |
 
-So a guest's ETM traces its instructions. The values of registers and the
-memory accesses, which the request has too, no M7 gives through its ETM: the
-architecture allows data trace for ARMv7-M (`TRCIDR0.TRCDATA`) and this one was
-built without. The DWT's comparators send data through the ITM instead.
+So a guest's ETM traces its instructions. Data trace is a choice of who builds
+an M7 (DDI 0489F, "ETM instruction and data trace"), and this one was built
+without.
+
+### The accesses: the DWT, through the ITM
+
+The memory accesses of the request have a way of their own, which this part
+does have, read the same day:
+
+| unit | register | what it says |
+|---|---|---|
+| DWT | `DWT_CTRL` `40000001` | four comparators; trace packets, the cycle counter and the profiling counters all there |
+| ITM | `ITM_TCR` `0` | there, and off |
+| TPIU | `TYPE` `CA1` | the SWO in both of its codings, and the parallel port |
+| FPB | `FP_CTRL` `10000081` | version 2, eight breakpoints, none on a literal |
+
+A comparator matches an address, or a range by its mask, and an access there is
+a packet of its value, with its address or the pc of what made it. The DWT also
+samples the pc, and says when an exception is entered, left and returned to.
+The ITM carries those beside the words that a program writes to its stimulus
+ports, with timestamps; the TPIU puts them on the SWO, in its formatter's
+frames when the ETM's are there too.
+
+What this does not give is **the values of the registers**: nothing in an M7
+traces one that is not stored. A guest can write it to a stimulus port.
+
+**So the DWT, the ITM and the TPIU come first**: the ETM's packets leave by the
+same TPIU, the comparators are the ETM's own inputs, and the SWO that the
+ST-LINK reads is the oracle for both.
 
 ### The oracle
 
@@ -881,4 +909,5 @@ protocol.
 | 2 | RV32's translated code reporting its transfers, the encoder walking the image, against stage 1 | done, [above](#stage-2-translated-code-reporting) (2026-12-02) |
 | -- | Sdtrig's trace actions, and the end of a session as 7.5.1 has it | done, [above](#sdtrigs-trace-actions) (2026-12-04) |
 | 3 | RISC-V data trace: chapter 15's packets, the interpreter feeding it, the JIT standing aside | done, [above](#stage-3-data-trace) (2026-12-28) |
-| 4 | ETMv4 for ARMv7-M: instruction trace, as the M7's own | designed; the documents and an oracle are here (2026-12-29) |
+| 4 | ARMv7-M's DWT, ITM and TPIU: the accesses, the exceptions, the pc's samples and a program's own words | designed (2026-12-29) |
+| 5 | ETMv4 for ARMv7-M: instruction trace, as the M7's own | designed; the documents and an oracle are here (2026-12-29) |
