@@ -74,11 +74,12 @@ off everything that was neither.
       registers, its memory accesses -- with the BPU's and the trace
       unit's registers in the core state and the buffer in the JIT.
       Designed ([trace.md](trace.md#armv7-m-the-etm)): ETMv4, as the
-      M7's, from the retirement points E-Trace's stage 2 reports. It waits
-      for two documents in `docs/arm/`: IHI0064, the architecture and its
-      packets, and [DDI0494](https://support.arm.com/documentation/ddi0494/d/introduction),
-      the ETM-M7's registers and options. It no longer waits for an oracle:
-      gdbtrace captures the real ETM of three of the boards here.
+      M7's, from the retirement points E-Trace's stage 2 reports. **It waits
+      for nothing now**: the architecture (IHI0064) is here, the F746 has said
+      [what its own was built with](trace.md#what-the-m7s-was-built-with), and
+      gdbtrace captures the real one of three of the boards. To settle first:
+      the M7's traces instructions alone, so whether ours has the
+      architecture's data trace too, which no board here could be asked about.
 
 ## m68k
 

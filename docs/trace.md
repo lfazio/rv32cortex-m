@@ -17,10 +17,13 @@ In `docs/riscv/`, as released:
 | `riscv-e-trace-encap-v1.0.pdf` | how a packet is framed in a sink: a header byte (length, flow, extend), an optional source ID and timestamp, the payload |
 | `riscv-hart-trace-interface.pdf` | **RHTI** 1.0, ratified: the hart-to-encoder interface E-Trace 2.1 moved its signals to -- `itype`, `iretire`, ..., and `trigger[2:0]`, what Sdtrig's trace actions do and when (2.2.4) |
 
-The ARM side needs ETMv4's architecture specification (IHI0064), which has
-the packets, and the ETM-M7's Technical Reference Manual
-([DDI0494](https://support.arm.com/documentation/ddi0494/d/introduction)), which
-has what the M7's was built with; neither is in `docs/arm/` yet.
+The ARM side has ETMv4's architecture specification, ETMv4.0 to 4.6
+(`docs/arm/IHI0064H_b_etm_v4_architecture_specification.pdf`, a download of
+Arm's): the elements (chapter 5), the packets (6), the registers (7), examples
+of trace (appendix A). The ETM-M7's Technical Reference Manual
+([DDI0494](https://support.arm.com/documentation/ddi0494/d)) is web pages alone,
+with no file to keep; what an M7's was built with is [in its own
+registers](#what-the-m7s-was-built-with).
 
 ## RISC-V: E-Trace through the Trace Control Interface
 
@@ -832,7 +835,30 @@ state, as TODO.md says, and the trace stream is ETMv4's packets -- trace
 info, trace on, addresses, atoms (E and N), exceptions -- from the same
 retirement points as RISC-V's.
 
-**The oracle is the boards, through gdbtrace.** This page said until
+### What the M7's was built with
+
+Read through the probe from the F746 (2026-12-29), and decoded with 7.3 of
+IHI0064:
+
+| register | value | what it says |
+|---|---|---|
+| `TRCPIDR0`-`2` | `75`, `B9`, `0B` | Arm's part 975, revision 0 |
+| `TRCIDR1` | `4100F400` | ETMv4.0 |
+| `TRCIDR0` | `080006E1` | instruction trace, with conditional instructions traced as passed or failed, branch broadcast, cycle counts and a return stack; two events; a timestamp of 64 bits; **no data trace** |
+| `TRCIDR2` | `00000004` | addresses of 32 bits; no context identifier; a cycle counter of 12 bits |
+| `TRCIDR3` | `07090004` | Thread and Handler; it may stall the core; a fixed synchronization period; a cycle threshold of 4 or more |
+| `TRCIDR4` | `00114000` | no address comparator of its own: four inputs from the DWT's; two pairs of resource selectors, one single-shot control |
+| `TRCIDR5` | `90C70002` | two external inputs, one counter, no sequencer, a trace ID of 7 bits |
+| `TRCIDR8`, `12` | 1, 1 | a speculation depth of 1, one conditional key |
+
+So a guest's ETM traces its instructions. The values of registers and the
+memory accesses, which the request has too, no M7 gives through its ETM: the
+architecture allows data trace for ARMv7-M (`TRCIDR0.TRCDATA`) and this one was
+built without. The DWT's comparators send data through the ITM instead.
+
+### The oracle
+
+**The boards, through gdbtrace.** This page said until
 2026-12-29 that no board could be asked: the Nucleo's ST-LINK carries SWO
 alone, not the parallel trace port. gdbtrace's documentation has a way on
 three of them, tested there and not yet tried from here:
@@ -856,4 +882,4 @@ protocol.
 | 2 | RV32's translated code reporting its transfers, the encoder walking the image, against stage 1 | done, [above](#stage-2-translated-code-reporting) (2026-12-02) |
 | -- | Sdtrig's trace actions, and the end of a session as 7.5.1 has it | done, [above](#sdtrigs-trace-actions) (2026-12-04) |
 | 3 | RISC-V data trace: chapter 15's packets, the interpreter feeding it, the JIT standing aside | done, [above](#stage-3-data-trace) (2026-12-28) |
-| 4 | ETMv4 for ARMv7-M, once IHI0064 and DDI0494 are here | designed |
+| 4 | ETMv4 for ARMv7-M: instruction trace, as the M7's own | designed; the documents and an oracle are here (2026-12-29) |
