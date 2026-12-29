@@ -200,9 +200,10 @@ int main(void)
     check("spr-dear-read", rd_dear(), 0xCAFEF00Du);
     check("spr-sprg4-write", wr_sprg4(0x600DF00Du), 0xAAu);
     check("spr-sprg4-read", rd_sprg4(), 0x600DF00Du);
-    /* SPEFSCR: MODE reads 0 (table 5-1) and the reserved bits with it. */
+    /* SPEFSCR: MODE reads 0 (table 5-1) and the reserved bits with it;
+     * the e200z760n3 has RM beside it, SPE 2.1's rounding mode. */
     (void)wr_spefscr(0xFFFFFFFFu);
-    check("spefscr-implemented", rd_spefscr(), 0xFF3EFF7Fu);
+    check("spefscr-implemented", rd_spefscr(), PPC_SPE2 ? 0xFF7EFF7Fu : 0xFF3EFF7Fu);
     (void)wr_spefscr(0u);
 
     /* --- problem state (7.7.7, 2.5.1) -------------------------------- */

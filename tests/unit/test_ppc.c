@@ -25,6 +25,7 @@
 #include "emu/emu_memmap.h"
 #include "ppc/ppc_cpu.h"
 #include "ppc/ppc_decode.h"
+#include "ppc/ppc_spe2.h"
 
 #include <string.h>
 
@@ -1174,11 +1175,16 @@ static void test_spe_alignment(void)
         uint32_t at, off;
         bool trap, store;
     } k[] = {
-        {4u, 0x804u, true, false},  /* evldd at 4 mod 8      */
-        {8u, 0x804u, true, true},   /* evstdd at 4 mod 8     */
-        {8u, 0x800u, false, true},  /* evstdd aligned        */
-        {12u, 0x802u, true, false}, /* evlwhe at 2 mod 4     */
-        {16u, 0x801u, true, false}, /* evlhhesplat odd       */
+        /* The e200z760n3 (6.2.10.2) refuses only the doubleword forms, and
+         * those only off a word's boundary. */
+        {4u, 0x804u, !PPC_SPE2, false},  /* evldd at 4 mod 8  */
+        {4u, 0x802u, true, false},       /* evldd at 2 mod 4  */
+        {4u, 0x801u, true, false},       /* evldd odd         */
+        {8u, 0x804u, !PPC_SPE2, true},   /* evstdd at 4 mod 8 */
+        {8u, 0x802u, true, true},        /* evstdd at 2 mod 4 */
+        {8u, 0x800u, false, true},       /* evstdd aligned    */
+        {12u, 0x802u, !PPC_SPE2, false}, /* evlwhe at 2 mod 4 */
+        {16u, 0x801u, !PPC_SPE2, false}, /* evlhhesplat odd   */
         {16u, 0x802u, false, false},
         {20u, 0x804u, false, false}, /* evlwwsplat at 4 mod 8 */
     };
@@ -1300,6 +1306,313 @@ static void test_spe_reserved_field(void)
     CHECK_EQ(c->esr, PPC_ESR_SPE);
 }
 
+#if PPC_SPE2
+/* ------------------------------------------------------------------ */
+/* SPE 2.1                                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * What each instruction answers is tests/ppc-check/spe2.py's, from the
+ * manual's own pseudo-code, and which word is which is spe2enc.py's.
+ * Here is what neither can ask: that the table is whole, and what is
+ * refused, with nothing of it done.
+ */
+
+/* rD = 3 and rA = 4: every row is some word's, and no word is past them. */
+static void test_spe2_rows(void)
+{
+    static bool seen[1024];
+    uint32_t words = 0u;
+
+    memset(seen, 0, sizeof(seen));
+    for (uint32_t low = 0u; low < 0x10000u; low++) {
+        const uint32_t w = 0x10600000u | (4u << 16) | low;
+        /* The doubleword compares have 01 under their CR field. */
+        const int32_t row = ppc_spe2_find(w);
+        const int32_t cr = ppc_spe2_find(0x10A00000u | (4u << 16) | low);
+        const int32_t mar = ppc_spe2_find(0x10600000u | low);
+
+        CHECK(row >= PPC_SPE2_RESERVED && row < (int32_t)ppc_spe2_rows());
+        if (row >= 0) {
+            seen[row] = true;
+            words++;
+        }
+        if (cr >= 0) {
+            seen[cr] = true;
+        }
+        if (mar >= 0) {
+            seen[mar] = true;
+        }
+    }
+    CHECK(words > 20000u);
+    CHECK_EQ(ppc_spe2_rows(), 792u);
+    for (uint32_t i = 0u; i < ppc_spe2_rows(); i++) {
+        CHECK(seen[i]);
+    }
+    /* crfD's two low bits, evmar's rA and its rB. */
+    CHECK(ppc_spe2_find(0x10A42A34u) >= 0); /* evcmpeqd cr1,r4,r5 */
+    CHECK_EQ(ppc_spe2_find(0x10842A34u), PPC_SPE2_RESERVED);
+    CHECK_EQ(ppc_spe2_find(0x10C42A34u), PPC_SPE2_RESERVED);
+    CHECK(ppc_spe2_find(0x10600CC4u) >= 0); /* evmar r3 */
+    CHECK_EQ(ppc_spe2_find(0x10640CC4u), PPC_SPE2_RESERVED);
+    CHECK_EQ(ppc_spe2_find(0x10601CC4u), PPC_SPE2_RESERVED);
+    CHECK_EQ(ppc_spe2_find(0x10642A17u), -1); /* evor: SPE 1.1's */
+}
+
+#define TWO_VA (EMU_GUEST_RAM_BASE + 0x4000u)
+#define TWO_PA (EMU_GUEST_RAM_BASE + 0x8000u)
+static uint8_t g_two[0x2000];
+
+/* r3 = 0x01020304_05060708, r4 = the control word and the address. */
+static void spe2_set(ppc_cpu_t *c, uint32_t ctl, uint32_t ea, uint32_t rb)
+{
+    c->msr |= PPC_MSR_SPE;
+    c->esr = 0u;
+    c->dear = 0x11111111u;
+    c->gprh[3] = 0x01020304u;
+    c->r[3] = 0x05060708u;
+    c->gprh[4] = ctl;
+    c->r[4] = ea;
+    c->gprh[5] = 0x22222222u;
+    c->r[5] = rb;
+}
+
+/* Refused: the interrupt, and none of the instruction. */
+static void spe2_refused(const ppc_cpu_t *c, uint32_t at, uint32_t esr, uint32_t dear,
+                         uint32_t ea)
+{
+    CHECK(spe_trapped(c, at));
+    CHECK_EQ(c->esr, esr);
+    CHECK_EQ(c->dear, dear);
+    CHECK_EQ(c->gprh[3], 0x01020304u);
+    CHECK_EQ(c->r[3], 0x05060708u);
+    CHECK_EQ(c->r[4], ea);
+    for (unsigned i = 0u; i < sizeof(g_two); i++) {
+        if (g_two[i] != (uint8_t)(i ^ (i >> 5))) {
+            CHECK_EQ(i, sizeof(g_two)); /* something was stored */
+            break;
+        }
+    }
+}
+
+static void two_fill(void)
+{
+    for (unsigned i = 0u; i < sizeof(g_two); i++) {
+        g_two[i] = (uint8_t)(i ^ (i >> 5));
+    }
+}
+
+static uint32_t two_word(uint32_t i)
+{
+    return ((uint32_t)g_two[i] << 24) | ((uint32_t)g_two[i + 1u] << 16) |
+           ((uint32_t)g_two[i + 2u] << 8) | g_two[i + 3u];
+}
+
+static void test_spe2_refusals(void)
+{
+    static const uint32_t prog[] = {
+        0x60000000u, /* nop                              */
+        0x10642B40u, /*  4: evlddmx   r3,r4,r5           */
+        0x10642B60u, /*  8: evstddmx  r3,r4,r5           */
+        0x10642B46u, /* 12: evldbmx   r3,r4,r5           */
+        0x10642B72u, /* 16: evstwbemx r3,r4,r5           */
+        0x10640B41u, /* 20: evlddu    r3,8(r4)           */
+        0x10640B61u, /* 24: evstddu   r3,8(r4)           */
+        0x10640341u, /* 28: evlddu    r3,0(r4): illegal  */
+        0x10600B41u, /* 32: evlddu    r3,8(0): illegal   */
+        0x10602B40u, /* 36: evlddmx   r3,0,r5: illegal   */
+        0x10602B60u, /* 40: evstddmx  r3,0,r5: illegal   */
+        0x10840B41u, /* 44: evlddu    r4,8(r4)           */
+    };
+    ppc_cpu_t *c = spe_start(prog, sizeof(prog) / 4u, true);
+
+    if (c == NULL) {
+        return;
+    }
+    two_fill();
+    CHECK(emu_bus_add_ram(&g_bus, "two", TWO_PA, g_two, sizeof(g_two)));
+
+    /* The sixteen modes: linear, circular and bit-reversed, and the
+     * thirteen that are reserved. */
+    for (uint32_t mode = 0u; mode < 16u; mode++) {
+        const bool good = mode == 0u || mode == 8u || mode == 10u;
+
+        for (uint32_t at = 4u; at <= 16u; at += 4u) {
+            const uint32_t ctl = (mode << 28) | 0x0008003Fu;
+            const uint32_t before = two_word(0x40u);
+
+            spe2_set(c, ctl, 0x10u, TWO_PA + 0x40u);
+            if (mode == 0u) {
+                c->r[4] = 0u; /* rA + rB is the next, and rB the address */
+            }
+            const uint32_t ea = c->r[4];
+
+            spe_step(c, at);
+            if (!good) {
+                spe2_refused(c, at, PPC_ESR_PUO, 0x11111111u, ea);
+                continue;
+            }
+            CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + at + 4u);
+            CHECK_EQ(c->esr, 0u);
+            /* Linear leaves the sum; a circular 0x10 goes on by 8; and
+             * bit-reversed under 0x3F, 0x10 is followed by 0x30. */
+            CHECK_EQ(c->r[4], (mode == 0u)   ? TWO_PA + 0x40u
+                              : (mode == 8u) ? 0x18u
+                                             : 0x30u);
+            CHECK_EQ(c->gprh[4], ctl);
+            if (at == 4u || at == 12u) {
+                CHECK_EQ(c->gprh[3], (mode == 0u) ? before : two_word(0x50u));
+            }
+            two_fill();
+        }
+    }
+
+    /* A circular buffer off a doubleword, or not a number of them. */
+    for (uint32_t off = 1u; off < 8u; off++) {
+        for (uint32_t at = 4u; at <= 16u; at += 4u) {
+            const uint32_t st = (at == 8u || at == 16u) ? PPC_ESR_ST : 0u;
+
+            spe2_set(c, 0x8008003Fu, 0x10u - off, TWO_PA + 0x40u + off);
+            spe_step(c, at);
+            spe2_refused(c, at, PPC_ESR_SPE | st, TWO_PA + 0x50u, 0x10u - off);
+            spe2_set(c, 0x80080000u | (0x3Fu - off), 0x10u, TWO_PA + 0x40u);
+            spe_step(c, at);
+            spe2_refused(c, at, PPC_ESR_SPE | st, TWO_PA + 0x50u, 0x10u);
+        }
+    }
+
+    /* Off a word's boundary: a doubleword's, and rA is not moved. */
+    for (uint32_t off = 1u; off < 8u; off++) {
+        for (uint32_t at = 20u; at <= 24u; at += 4u) {
+            spe2_set(c, 0u, TWO_PA + 0x40u + off, 0u);
+            spe_step(c, at);
+            if (off == 4u) {
+                CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + at + 4u);
+                CHECK_EQ(c->r[4], TWO_PA + 0x4Cu);
+                CHECK_EQ(c->gprh[3], (at == 20u) ? two_word(0x4Cu) : 0x01020304u);
+                CHECK_EQ(two_word(0x4Cu), c->gprh[3]);
+                CHECK_EQ(two_word(0x50u), c->r[3]);
+                two_fill();
+            } else {
+                spe2_refused(c, at, PPC_ESR_SPE | ((at == 24u) ? PPC_ESR_ST : 0u),
+                             TWO_PA + 0x48u + off, TWO_PA + 0x40u + off);
+            }
+        }
+    }
+
+    /* The bus says no: at the word it refuses, and rA is not moved. */
+    spe2_set(c, 0u, TWO_PA + sizeof(g_two) - 12u, 0u);
+    spe_step(c, 20u);
+    spe2_refused(c, 20u, PPC_ESR_SPE, TWO_PA + sizeof(g_two),
+                 TWO_PA + sizeof(g_two) - 12u);
+    spe2_set(c, 0u, TWO_PA + sizeof(g_two) - 12u, 0u);
+    spe_step(c, 24u);
+    spe2_refused(c, 24u, PPC_ESR_SPE | PPC_ESR_ST, TWO_PA + sizeof(g_two),
+                 TWO_PA + sizeof(g_two) - 12u);
+
+    /* The illegal forms: PIL, and SPE-unavailable where the SPE is off. */
+    for (uint32_t at = 28u; at <= 40u; at += 4u) {
+        spe2_set(c, 0u, TWO_PA + 0x40u, 8u);
+        spe_step(c, at);
+        spe2_refused(c, at, PPC_ESR_PIL, 0x11111111u, TWO_PA + 0x40u);
+    }
+    for (uint32_t at = 4u; at <= 40u; at += 4u) {
+        spe2_set(c, 0u, TWO_PA + 0x40u, 8u);
+        c->msr &= ~PPC_MSR_SPE;
+        spe_step(c, at);
+        spe2_refused(c, at, PPC_ESR_SPE, 0x11111111u, TWO_PA + 0x40u);
+        CHECK_EQ(c->ivor[PPC_IVOR_SPE_UNAVAIL] & 0xFFFFu, c->pc & 0xFFFFu);
+    }
+
+    /* rD is rA: the address is what is left in the lower word. */
+    spe2_set(c, 0u, TWO_PA + 0x40u, 0u);
+    spe_step(c, 44u);
+    CHECK_EQ(c->gprh[4], two_word(0x48u));
+    CHECK_EQ(c->r[4], TWO_PA + 0x48u);
+}
+
+/*
+ * An access may be off its size, so it may be in two pages: here one after
+ * the other in the program's space and the other way round in memory. A
+ * store that the second refuses has not stored in the first.
+ */
+static void test_spe2_two_pages(void)
+{
+    static const uint32_t prog[] = {
+        0x60000000u, /* nop                      */
+        0x10640301u, /*  4: evldd   r3,0(r4)     */
+        0x10640321u, /*  8: evstdd  r3,0(r4)     */
+        0x10640315u, /* 12: evlwhou r3,0(r4)     */
+        0x10640331u, /* 16: evstwhe r3,0(r4)     */
+        0x10640B41u, /* 20: evlddu  r3,8(r4)     */
+        0x10640B61u, /* 24: evstddu r3,8(r4)     */
+    };
+    static const struct {
+        uint32_t va, pa, perms;
+    } k_page[] = {
+        {EMU_GUEST_RAM_BASE, EMU_GUEST_RAM_BASE, PPC_MAS3_PERMS},
+        {TWO_VA, TWO_PA + 0x1000u, PPC_MAS3_PERMS},
+        {TWO_VA + 0x1000u, TWO_PA, PPC_MAS3_PERMS},
+        {TWO_VA + 0x2000u, TWO_PA + 0x1000u, PPC_MAS3_SR | PPC_MAS3_UR},
+    };
+    const uint32_t end = TWO_VA + 0x1000u;
+    ppc_cpu_t *c = spe_start(prog, sizeof(prog) / 4u, true);
+
+    if (c == NULL) {
+        return;
+    }
+    two_fill();
+    CHECK(emu_bus_add_ram(&g_bus, "two", TWO_PA, g_two, sizeof(g_two)));
+    for (unsigned i = 0u; i < 4u; i++) {
+        c->mas0 = PPC_MAS0_TLBSEL1 | ((i + 1u) << PPC_MAS0_ESEL_SHIFT);
+        c->mas1 = PPC_MAS1_V | (2u << PPC_MAS1_TSIZE_SHIFT); /* 4 KB */
+        c->mas2 = k_page[i].va;
+        c->mas3 = k_page[i].pa | k_page[i].perms;
+        ppc_tlbwe(c);
+    }
+    c->mas0 = PPC_MAS0_TLBSEL1; /* and entry 0, which is everything */
+    c->mas1 = 0u;
+    ppc_tlbwe(c);
+    CHECK(c->mmu_on);
+
+    spe2_set(c, 0u, end - 4u, 0u);
+    spe_step(c, 4u);
+    CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + 8u);
+    CHECK_EQ(c->gprh[3], two_word(0x1FFCu));
+    CHECK_EQ(c->r[3], two_word(0u));
+
+    /* A halfword of two bytes, and they are in two pages. */
+    spe2_set(c, 0u, end - 1u, 0u);
+    spe_step(c, 12u);
+    CHECK_EQ(c->gprh[3], ((uint32_t)g_two[0x1FFFu] << 8) | g_two[0u]);
+    CHECK_EQ(c->r[3], ((uint32_t)g_two[1u] << 8) | g_two[2u]);
+
+    spe2_set(c, 0u, end - 4u, 0u);
+    spe_step(c, 8u);
+    CHECK_EQ(two_word(0x1FFCu), 0x01020304u);
+    CHECK_EQ(two_word(0u), 0x05060708u);
+    two_fill();
+    spe2_set(c, 0u, end - 1u, 0u);
+    spe_step(c, 16u);
+    CHECK_EQ(g_two[0x1FFFu], 0x01u);
+    CHECK_EQ(g_two[0u], 0x02u);
+    CHECK_EQ(g_two[1u], 0x05u);
+    CHECK_EQ(g_two[2u], 0x06u);
+    CHECK_EQ(g_two[3u], (uint8_t)3u);
+    two_fill();
+
+    /* The third page may be read and not written, the fourth is none. */
+    spe2_set(c, 0u, end + 0x1000u - 12u, 0u);
+    spe_step(c, 24u);
+    spe2_refused(c, 24u, PPC_ESR_SPE | PPC_ESR_ST, end + 0x1000u, end + 0x1000u - 12u);
+    CHECK_EQ(c->pc & 0xFFFFu, c->ivor[PPC_IVOR_DATA_STORAGE] & 0xFFFFu);
+    spe2_set(c, 0u, end + 0x2000u - 12u, 0u);
+    c->ivor[PPC_IVOR_DTLB_ERROR] = c->ivor[PPC_IVOR_DATA_STORAGE];
+    spe_step(c, 20u);
+    spe2_refused(c, 20u, PPC_ESR_SPE, end + 0x2000u, end + 0x2000u - 12u);
+}
+#endif /* PPC_SPE2 */
+
 /*
  * The EFPU's vector half and its interrupts, with answers worked by hand
  * (efpu.py holds the arithmetic over 12,700 vectors). Unavailable with
@@ -1366,6 +1679,11 @@ void test_ppc(void)
     test_spe_alignment();
     test_spe_refused_doubleword();
     test_spe_reserved_field();
+#if PPC_SPE2
+    test_spe2_rows();
+    test_spe2_refusals();
+    test_spe2_two_pages();
+#endif
     test_gdb_spefscr();
     test_decode_clears_everything();
     test_vle_length();

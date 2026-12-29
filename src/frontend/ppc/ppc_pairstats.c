@@ -42,23 +42,33 @@
 #if EMU_PAIR_STATS
 
 #include "ppc/ppc_decode.h"
+#include "ppc/ppc_disasm.h"
+#include "ppc/ppc_spe2.h"
 
 #include <stdio.h>
 #include <string.h>
 
 /*
- *   8:0    mnemonic (ppc_mn_t; 343 of them)
- *   9      Rc
- *   10     OE
- *   11     LK
- *   12     AA
- *   17:13  BO, conditional branches only
- *   19:18  BI mod 4: lt, gt, eq or so
+ *   9:0    mnemonic (ppc_mn_t)
+ *   10     Rc
+ *   11     OE
+ *   12     LK
+ *   13     AA
+ *   18:14  BO, conditional branches only
+ *   20:19  BI mod 4: lt, gt, eq or so
+ *   23:14  SPE 2.1: which of its instructions, one mnemonic here
  */
-#define K_RC (1u << 9)
-#define K_OE (1u << 10)
-#define K_LK (1u << 11)
-#define K_AA (1u << 12)
+#define K_ID 0x3FFu
+#define K_RC (1u << 10)
+#define K_OE (1u << 11)
+#define K_LK (1u << 12)
+#define K_AA (1u << 13)
+#define K_BO_SHIFT 14u
+#define K_BI_SHIFT 19u
+
+/* It was nine bits for 343 of them, and wrong from the 513th on: the
+ * vector EFPU's were counted under the names at the table's start. */
+_Static_assert((unsigned)PPC_M_COUNT <= K_ID + 1u, "a mnemonic past the kind's field");
 
 static void decode(uint64_t insn, ppc_insn_t *d)
 {
@@ -72,14 +82,20 @@ static uint32_t pair_kind(uint64_t insn)
     uint32_t k;
 
     decode(insn, &d);
-    k = d.id & 0x1FFu;
+    k = d.id;
     k |= d.rc ? K_RC : 0u;
     k |= d.oe ? K_OE : 0u;
     k |= d.lk ? K_LK : 0u;
     k |= d.aa ? K_AA : 0u;
     if (d.sem == PPC_S_BC) {
-        k |= ((uint32_t)(d.bo & 0x1Fu) << 13) | ((uint32_t)(d.bi & 3u) << 18);
+        k |= ((uint32_t)(d.bo & 0x1Fu) << K_BO_SHIFT) |
+             ((uint32_t)(d.bi & 3u) << K_BI_SHIFT);
     }
+#if PPC_SPE2
+    if (d.sem == PPC_S_SPE2) {
+        k |= ((uint32_t)d.imm & 0x3FFu) << K_BO_SHIFT; /* ppc_spe2_op's row */
+    }
+#endif
     return k;
 }
 
@@ -331,7 +347,13 @@ static uint32_t pair_rs2(uint64_t insn)
 static void pair_kind_name(uint32_t k, char *buf, unsigned n)
 {
     static const char *const k_bit[4] = {"lt", "gt", "eq", "so"};
-    const char *const name = ppc_mn_name(k & 0x1FFu);
+    const char *name = ppc_mn_name(k & K_ID);
+
+#if PPC_SPE2 && PPC_ENABLE_DISASM
+    if (ppc_mn_sem(k & K_ID) == PPC_S_SPE2) {
+        name = ppc_spe2_name((k >> K_BO_SHIFT) & 0x3FFu);
+    }
+#endif
     const size_t len = strlen(name);
     const bool dotted = len > 0u && name[len - 1u] == '.';
     const bool ell = len > 0u && name[len - 1u] == 'l';
@@ -341,10 +363,10 @@ static void pair_kind_name(uint32_t k, char *buf, unsigned n)
      * The VLE table names some record forms with their dot, and the
      * se_ link forms with their l, already.
      */
-    if (ppc_mn_sem(k & 0x1FFu) == PPC_S_BC) {
+    if (ppc_mn_sem(k & K_ID) == PPC_S_BC) {
         (void)snprintf(buf, n, "%s%s%s bo=%u %s", name,
                        ((k & K_LK) && !ell) ? "l" : "", (k & K_AA) ? "a" : "",
-                       (k >> 13) & 0x1Fu, k_bit[(k >> 18) & 3u]);
+                       (k >> K_BO_SHIFT) & 0x1Fu, k_bit[(k >> K_BI_SHIFT) & 3u]);
         return;
     }
     (void)snprintf(buf, n, "%s%s%s%s%s", name, ((k & K_LK) && !ell) ? "l" : "",
@@ -354,7 +376,7 @@ static void pair_kind_name(uint32_t k, char *buf, unsigned n)
 
 static bool pair_kind_is_mem(uint32_t k)
 {
-    switch ((ppc_sem_t)ppc_mn_sem(k & 0x1FFu)) {
+    switch ((ppc_sem_t)ppc_mn_sem(k & K_ID)) {
     case PPC_S_LOAD:
     case PPC_S_STORE:
     case PPC_S_LMW:
@@ -373,7 +395,7 @@ static bool pair_kind_is_mem(uint32_t k)
 /* What can compute an address: the arithmetic, logical and shift classes. */
 static bool pair_kind_is_alu(uint32_t k)
 {
-    const uint32_t s = ppc_mn_sem(k & 0x1FFu);
+    const uint32_t s = ppc_mn_sem(k & K_ID);
 
     return s >= PPC_S_ADD && s <= PPC_S_RLWNM;
 }

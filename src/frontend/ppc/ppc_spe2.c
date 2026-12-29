@@ -265,6 +265,12 @@ int32_t ppc_spe2_find(uint32_t w)
             (((w >> 16) & 31u) == 0u || ((k_row[lo].arg & L_X) == 0u && rb == 0u))) {
             break;
         }
+        /* evmar names one register, and "e200 generates an illegal
+         * instruction exception if a reserved field is non-zero"
+         * (3.16.4): its rA is one. */
+        if (K_FAM(k) == F_MAR && ((w >> 16) & 31u) != 0u) {
+            break;
+        }
         return (int32_t)lo;
     }
     return PPC_SPE2_RESERVED;

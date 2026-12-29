@@ -607,7 +607,6 @@ static bool store_refused(ppc_cpu_t *c, uint32_t ea, uint32_t pa0, uint32_t size
         const uint32_t pa = pa0 + off;
         const emu_region_t *const r = emu_bus_find(c->bus, pa);
 
-
         if (r == NULL || (r->perm & EMU_PERM_W) == 0u || (r->widths & wbit) == 0u ||
             pa + width - 1u > r->base + (r->size - 1u)) {
             c->dear = ea + off;

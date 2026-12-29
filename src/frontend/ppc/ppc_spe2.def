@@ -628,6 +628,7 @@ S2(0x4BBu, 0u, 0x00u, "evsubfaddwss", ADD, A_W(WW) | A_S | A_NEG(0x1u))
 S2(0x4BCu, 0u, 0x00u, "evaddsubfwx", ADD, A_W(WW) | A_XA | A_NEG(0x2u))
 S2(0x4BDu, 0u, 0x00u, "evaddsubfwxss", ADD, A_W(WW) | A_XA | A_S | A_NEG(0x2u))
 S2(0x4BEu, 0u, 0x00u, "evsubfaddwx", ADD, A_W(WW) | A_XA | A_NEG(0x1u))
+S2(0x4BFu, 0u, 0x00u, "evsubfaddwxss", ADD, A_W(WW) | A_XA | A_S | A_NEG(0x1u))
 /* 0x4C0 */
 S2(0x4C4u, 1u, 0x1Fu, "evmar", MAR, 0u)
 S2(0x4C5u, 0u, 0x1Fu, "evsumwu", MAC32, M_PAT(P_W) | M_U | M_ONES)

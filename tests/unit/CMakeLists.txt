@@ -1992,6 +1992,7 @@ if(EMU_GUEST_ARCH_PPC)
                "crypto:failures 0x00000000"
                "spebench:SPEBENCH-END checks=[0-9a-f]+ fails=00000000"
                "spedsp:SPEDSP-END checks=[0-9a-f]+ fails=00000000"
+               "spe2dsp:SPE2DSP-END checks=00000a4f fails=00000000"
                "dhrystone:Dhrystones per Second"
                "whetstone:Single Precision Whetstones")
         string(FIND "${_g}" ":" _at)
@@ -2284,6 +2285,34 @@ if(EMU_GUEST_ARCH_PPC)
                              --seed 2 --count 4000 --only alu --mode b,v
                              --out "${CMAKE_BINARY_DIR}/ppc-spe-alu")
             set_tests_properties(ppc-spe-model-alu PROPERTIES LABELS fast)
+        endif()
+        #
+        # SPE 2.1, in a build that has it. Its model is the manual's own
+        # pseudo-code: spe2.py reads each instruction's page out of the PDF
+        # and runs it, so it needs pdftohtml (poppler) and is skipped where
+        # there is none. And which words are SPE 2.1's, and with what
+        # operands, against binutils' disassembler, which has them all: a
+        # different question, since a word the table has not is one that
+        # spe2.py's names would have to know to ask for.
+        #
+        if(PPC_SPE2)
+            if(EMU_JIT)
+                add_test(NAME ppc-spe2-manual
+                         COMMAND ${Python3_EXECUTABLE}
+                                 "${CMAKE_SOURCE_DIR}/tests/ppc-check/spe2.py"
+                                 --emu $<TARGET_FILE:emu-host>
+                                 --seed 1 --each 3
+                                 --cache "${CMAKE_BINARY_DIR}/ppc-spe2-pages.json"
+                                 --out "${CMAKE_BINARY_DIR}/ppc-spe2")
+                set_tests_properties(ppc-spe2-manual PROPERTIES
+                    LABELS fast SKIP_RETURN_CODE 77)
+            endif()
+            add_test(NAME ppc-spe2-encodings
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${CMAKE_SOURCE_DIR}/tests/ppc-check/spe2enc.py"
+                             --dis $<TARGET_FILE:ppc-dis>)
+            set_tests_properties(ppc-spe2-encodings PROPERTIES
+                LABELS fast SKIP_RETURN_CODE 77)
         endif()
         if(TARGET guest-ppc-alu AND TARGET guest-ppc-coremark AND
            TARGET guest-ppc-crypto)

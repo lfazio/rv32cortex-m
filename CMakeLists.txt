@@ -1706,6 +1706,13 @@ if(EMU_PLATFORM STREQUAL "host" AND EMU_GUEST_ARCH_PPC)
                    src/frontend/ppc/ppc_disasm.c
                    src/frontend/ppc/ppc_decode.c)
     target_include_directories(ppc-dis PRIVATE include)
+    if(PPC_SPE2)
+        # SPE 2.1's names are in its table, which is its arithmetic's too,
+        # and that calls the core. Without this the tool is the default
+        # core's and agrees with binutils about everything but SPE 2.1.
+        target_compile_definitions(ppc-dis PRIVATE PPC_SPE2=1)
+        target_link_libraries(ppc-dis PRIVATE emucore)
+    endif()
 
     # ppc-fpu: the embedded FP unit, an operation per line, for
     # tests/ppc-check/efpu.py and its exact-arithmetic model.

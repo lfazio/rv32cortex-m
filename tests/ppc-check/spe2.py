@@ -42,9 +42,8 @@ REGS = spe.REGS
 IMPL = 0xFF7EFF7F       # SPEFSCR's bits, RM among them
 RAM, LE = 0x80000000, cases.LE_ALIAS
 WINDOW = 64             # bytes at buf that the loads and stores share
-# No page of its own: a second name of evrndwh, and a page whose title and
-# mnemonic differ (spe2pim.py has it under the other).
-NO_WORD = {"evrnd", "evsubfaddwxss"}
+# No word of its own: a second name of evrndwh.
+NO_WORD = {"evrnd"}
 
 
 def lanes(rng, w):

@@ -308,6 +308,9 @@ static void check_lazy(void)
  * off by 4, 2 and 1. A misaligned one is one alignment interrupt with
  * SRR0 at the access, DEAR its address and ESR[SPE] (and [ST] for the
  * store), the load's register as it was and the store's bytes too.
+ *
+ * The e200z760n3 refuses a doubleword only off a word's boundary
+ * (6.2.10.2), so there the first of the three is an access like another.
  */
 #define ESR_ST 0x00800000u
 #define ESR_SPE 0x00000080u
@@ -338,6 +341,20 @@ static void check_align(void)
 
         spe_align_seen[0] = 0u;
         spe_ldd_at(p, out);
+        if (PPC_SPE2 && (off[k] & 3u) == 0u) {
+            char *const q = (char *)&g_buf[4] + off[k];
+
+            check("word-ldd-taken", k, spe_align_seen[0], 0u);
+            check("word-ldd-high", k, out[0], g_buf[3]);
+            check("word-ldd-low", k, out[1], g_buf[4]);
+            spe_std_at(q, v);
+            check("word-std-taken", k, spe_align_seen[0], 0u);
+            check("word-std-high", k, g_buf[5], v[0]);
+            check("word-std-low", k, g_buf[6], v[1]);
+            g_buf[5] = 0xA5A50005u;
+            g_buf[6] = 0xA5A50006u;
+            continue;
+        }
         check("align-ldd-taken", k, spe_align_seen[0], 1u);
         check("align-ldd-srr0", k, spe_align_seen[1], (u32)spe_ldd_pc);
         check("align-ldd-dear", k, spe_align_seen[2], (u32)p);

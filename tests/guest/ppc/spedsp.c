@@ -430,6 +430,7 @@ static void check_all(void)
  */
 static u32 g_buf[8] __attribute__((aligned(8)));
 
+#if !PPC_SPE2
 static void taken(const char *name, u32 k, const void *pc, const void *ea, u32 esr)
 {
     check(name, k, spe_align_seen[0], 1u);
@@ -437,6 +438,12 @@ static void taken(const char *name, u32 k, const void *pc, const void *ea, u32 e
     check(name, k, spe_align_seen[2], (u32)ea);
     check(name, k, spe_align_seen[3], esr);
 }
+#else
+static u32 be16(const char *p)
+{
+    return ((u32)(unsigned char)p[0] << 8) | (unsigned char)p[1];
+}
+#endif
 
 static void check_align(void)
 {
@@ -465,6 +472,30 @@ static void check_align(void)
     for (u32 i = 0u; i < 8u; i++) {
         g_buf[i] = 0xA5A50000u + i;
     }
+#if PPC_SPE2
+    /* The e200z760n3 refuses no word or halfword form (6.2.10.2). */
+    for (u32 k = 0u; k < 2u; k++) {
+        const char *const p = (const char *)&g_buf[2] + off[k];
+        char *const q = (char *)&g_buf[4] + off[k];
+
+        spe_align_seen[0] = 0u;
+        dsp_lwhe_at(p, out);
+        check("odd-lwhe-high", k, out[0], be16(p) << 16);
+        check("odd-lwhe-low", k, out[1], be16(p + 2) << 16);
+        dsp_stwwe_at(q, v);
+        check("odd-stwwe", k, (be16(q) << 16) | be16(q + 2), v[0]);
+        dsp_stwho_at(q, v);
+        check("odd-stwho", k, (be16(q) << 16) | be16(q + 2),
+              (v[0] << 16) | (v[1] & 0xFFFFu));
+        check("odd-taken", k, spe_align_seen[0], 0u);
+        g_buf[4] = 0xA5A50004u;
+        g_buf[5] = 0xA5A50005u;
+    }
+    dsp_lhhe_at((const char *)&g_buf[3] + 1, out);
+    check("odd-lhhe", 0u, out[0], be16((const char *)&g_buf[3] + 1) << 16);
+    check("odd-lhhe-low", 0u, out[1], out[0]);
+    check("odd-taken", 2u, spe_align_seen[0], 0u);
+#else
     for (u32 k = 0u; k < 2u; k++) {
         const char *const p = (const char *)&g_buf[2] + off[k];
         char *const q = (char *)&g_buf[4] + off[k];
@@ -486,6 +517,7 @@ static void check_align(void)
     dsp_lhhe_at((const char *)&g_buf[3] + 1, out);
     taken("align-lhhe", 0u, dsp_lhhe_pc, (const char *)&g_buf[3] + 1, ESR_SPE);
     check("align-lhhe-kept", 0u, out[0] & out[1], 0xFFFFFFFFu);
+#endif
     for (u32 i = 0u; i < 8u; i++) {
         check("align-nothing", i, g_buf[i], 0xA5A50000u + i);
     }

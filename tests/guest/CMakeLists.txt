@@ -461,6 +461,14 @@ if(EMU_GUEST_ARCH_PPC)
             endif()
         endif()
 
+        # Which SPE the core has, for the guests that ask what its
+        # alignment rule and SPEFSCR are: the two cores' differ.
+        if(PPC_SPE2)
+            set(_ppc_spe2 "-DPPC_SPE2=1")
+        else()
+            set(_ppc_spe2 "-DPPC_SPE2=0")
+        endif()
+
         function(add_ppc_guest name)
             cmake_parse_arguments(A "" "OPT"
                                   "SOURCES;EXTRA_SOURCES;EFPU2_SOURCES;FLAGS;LIBS"
@@ -484,7 +492,7 @@ if(EMU_GUEST_ARCH_PPC)
                     OUTPUT "${obj}"
                     COMMAND ${PPC_CLANG} ${PPC_EFPU2_FLAGS} ${A_OPT} -g
                             -ffreestanding -fno-builtin -fno-common -fno-pic
-                            -Wall -Wextra -I "${_ppc_src}" ${A_FLAGS}
+                            -Wall -Wextra -I "${_ppc_src}" ${_ppc_spe2} ${A_FLAGS}
                             -c "${f}" -o "${obj}"
                     # The headers by name: a generated answer table that
                     # changes must rebuild the object that includes it.
@@ -505,7 +513,7 @@ if(EMU_GUEST_ARCH_PPC)
                         -ffreestanding -nostdlib -fno-builtin -fno-common
                         -fno-pic -static -Wl,--build-id=none
                         -Wl,-z,max-page-size=0x1000
-                        -Wall -Wextra -I "${_ppc_src}" ${A_FLAGS}
+                        -Wall -Wextra -I "${_ppc_src}" ${_ppc_spe2} ${A_FLAGS}
                         -T "${_ppc_src}/cguest.ld" ${srcs} ${A_LIBS}
                         -o "${_ppc_dir}/ppc-${name}.elf"
                 COMMAND ${PPC_GUEST_OBJCOPY} --strip-all
@@ -531,6 +539,13 @@ if(EMU_GUEST_ARCH_PPC)
         set(PPC_SPEDSP_ITERATIONS "1000" CACHE STRING "spedsp iterations")
         add_ppc_guest(spedsp SOURCES spedsp.c spedsp_kernels.S spe_kernels.S
                       FLAGS -Wa,-mspe -DITERATIONS=${PPC_SPEDSP_ITERATIONS})
+        # And the e200z760n3's, SPE 2.1, in a build that has it.
+        if(PPC_SPE2)
+            set(PPC_SPE2DSP_ITERATIONS "1000" CACHE STRING "spe2dsp iterations")
+            add_ppc_guest(spe2dsp SOURCES spe2dsp.c spe2dsp_kernels.S spe_kernels.S
+                          FLAGS -Wa,-mspe -Wa,-mspe2
+                                -DITERATIONS=${PPC_SPE2DSP_ITERATIONS})
+        endif()
         if(PPC_CLANG_EFPU2)
             add_ppc_guest(efpu2 EFPU2_SOURCES efpu2.c)
         else()
