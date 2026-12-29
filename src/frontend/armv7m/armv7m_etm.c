@@ -581,7 +581,6 @@ static void made(uint32_t to, bool returns)
     const uint32_t startstop = e.reg[VIPCSSCTLR];
     uint32_t events = 0u;
 
-    e.k.valid = false;
     count_down();
     if ((startstop & 0xFu & matches) != 0u) {
         e.reg[VICTLR] |= STARTED;

@@ -1174,7 +1174,6 @@ static emu_fault_t etm_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
     if (armv7m_tu_waits(c)) {
         return EMU_FAULT_STORE;
     }
-    to_now(c);
     armv7m_etm_write(r, v, c->tu.mode == ARMV7M_TU_OUT);
     look(c);
     return EMU_FAULT_NONE;

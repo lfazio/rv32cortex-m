@@ -1547,6 +1547,141 @@ static void test_etm_results(void)
              0x49, OFF);
 }
 
+/*
+ * What an instruction is to TRCCONFIGR.COND, whatever its registers: a load, a store,
+ * neither, or a branch, which has an atom. From the tables of DDI 0403E's A5.2 and
+ * A5.3, and each is one that is not made, for what it is does not turn on that.
+ */
+enum { LOAD = 1, STORE = 2, OTHER = 4, BRANCH = 8 };
+
+static const struct {
+    uint16_t is;
+    uint16_t any; /* the bits that may be so or so */
+    uint16_t is1;
+    uint16_t any1;
+    uint8_t kind;
+} k_kinds[] = {
+    {0x0000, 0x3FFF, 0, 0, OTHER},       /* shifts, adds, compares: 0000 to 3FFF */
+    {0x4000, 0x03FF, 0, 0, OTHER},       /* data processing                      */
+    {0x4400, 0x007B, 0, 0, OTHER},       /* add, not to the pc                   */
+    {0x4600, 0x007B, 0, 0, OTHER},       /* mov                                  */
+    {0x4487, 0x0068, 0, 0, BRANCH},      /* add pc, r                            */
+    {0x4687, 0x0068, 0, 0, BRANCH},      /* mov pc, r                            */
+    {0x4700, 0x0068, 0, 0, BRANCH},      /* bx                                   */
+    {0x4780, 0x0068, 0, 0, BRANCH},      /* blx                                  */
+    {0x4800, 0x07FF, 0, 0, LOAD},        /* ldr, by the pc                       */
+    {0x5000, 0x01FF, 0, 0, STORE},       /* str, strh, strb                      */
+    {0x5200, 0x01FF, 0, 0, STORE},       {0x5400, 0x01FF, 0, 0, STORE},
+    {0x5600, 0x01FF, 0, 0, LOAD},        /* ldrsb, ldr, ldrh, ldrb, ldrsh        */
+    {0x5800, 0x07FF, 0, 0, LOAD},        {0x6000, 0x07FF, 0, 0, STORE},
+    {0x6800, 0x07FF, 0, 0, LOAD},        {0x7000, 0x07FF, 0, 0, STORE},
+    {0x7800, 0x07FF, 0, 0, LOAD},        {0x8000, 0x07FF, 0, 0, STORE},
+    {0x8800, 0x07FF, 0, 0, LOAD},        {0x9000, 0x07FF, 0, 0, STORE},
+    {0x9800, 0x07FF, 0, 0, LOAD},        {0xA000, 0x0FFF, 0, 0, OTHER},
+    {0xB000, 0x00FF, 0, 0, OTHER},       /* sp up and down                       */
+    {0xB200, 0x00FF, 0, 0, OTHER},       /* extends                              */
+    {0xB401, 0x01FE, 0, 0, STORE},       /* push                                 */
+    {0xBA00, 0x007F, 0, 0, OTHER},       /* rev, rev16                           */
+    {0xBC01, 0x00FE, 0, 0, LOAD},        /* pop                                  */
+    {0xBD00, 0x00FF, 0, 0, BRANCH},      /* and to the pc                        */
+    {0xC001, 0x07FE, 0, 0, STORE},       /* stm                                  */
+    {0xC801, 0x07FE, 0, 0, LOAD},        /* ldm                                  */
+    {0xE000, 0x07FF, 0, 0, BRANCH},      /* b                                    */
+    {0xE880, 0x0027, 0x0003, 0x1FFC, STORE},  /* stm.w                           */
+    {0xE890, 0x0027, 0x0003, 0x1FFC, LOAD},   /* ldm.w                           */
+    {0xE890, 0x0027, 0x8001, 0x1FFE, BRANCH}, /* with the pc                     */
+    {0xE900, 0x0027, 0x0003, 0x1FFC, STORE},  /* stmdb                           */
+    {0xE910, 0x0027, 0x0003, 0x1FFC, LOAD},   /* ldmdb                           */
+    {0xE910, 0x0027, 0x8001, 0x1FFE, BRANCH}, {0xE840, 0x0007, 0x1800, 0x01FF, STORE},
+    {0xE850, 0x0007, 0x1F00, 0x00FF, LOAD},   /* strex, ldrex                    */
+    {0xE8C0, 0x0007, 0x1F48, 0x0013, STORE},  /* strexb, strexh                  */
+    {0xE8D0, 0x0007, 0x1F4F, 0x0010, LOAD},   /* ldrexb, ldrexh                  */
+    {0xE8D0, 0x0007, 0xF000, 0x0017, BRANCH}, /* tbb, tbh                        */
+    {0xE940, 0x0087, 0x1200, 0x00FF, STORE},  /* strd                            */
+    {0xE950, 0x0087, 0x1200, 0x00FF, LOAD},   /* ldrd                            */
+    {0xE860, 0x0087, 0x1200, 0x00FF, STORE},  {0xE870, 0x0087, 0x1200, 0x00FF, LOAD},
+    {0xEA00, 0x0017, 0x0100, 0x70F7, OTHER},  /* and, and so on                  */
+    {0xEB00, 0x0017, 0x0100, 0x70F7, OTHER},  {0xEE00, 0x0007, 0x0A00, 0xF02F, OTHER},
+    {0xEC40, 0x0007, 0x1A10, 0x002F, OTHER},  /* vmov, of two registers          */
+    {0xEC50, 0x0007, 0x1A10, 0x002F, OTHER},  {0xEC80, 0x0047, 0x0A02, 0x0000, STORE},
+    {0xEC90, 0x0047, 0x0A02, 0x0000, LOAD},   /* vstm, vldm                      */
+    {0xED20, 0x0007, 0x0A02, 0x0000, STORE},  {0xED30, 0x0007, 0x0A02, 0x0000, LOAD},
+    {0xED00, 0x00C7, 0x0A00, 0xF0FF, STORE},  /* vstr                            */
+    {0xED10, 0x00C7, 0x0A00, 0xF0FF, LOAD},   /* vldr                            */
+    {0xF000, 0x0417, 0x0100, 0x70FF, OTHER},  /* and.w, an immediate             */
+    {0xF100, 0x0417, 0x0100, 0x70FF, OTHER},  {0xF240, 0x048F, 0x0100, 0x70FF, OTHER},
+    {0xF3BF, 0x0000, 0x8F4F, 0x0010, OTHER},  /* dsb, dmb                        */
+    {0xF3BF, 0x0000, 0x8F6F, 0x0000, BRANCH}, /* isb, which has an atom          */
+    {0xF3EF, 0x0000, 0x8003, 0x0000, OTHER},  /* mrs                             */
+    {0xF3AF, 0x0000, 0x8000, 0x0000, OTHER},  /* nop.w                           */
+    {0xF000, 0x07FF, 0x9000, 0x2FFF, BRANCH}, /* b.w                             */
+    {0xF000, 0x07FF, 0xD000, 0x2FFF, BRANCH}, /* bl                              */
+    {0xF800, 0x0007, 0x1C01, 0x01FE, STORE},  /* strb, strh, str                 */
+    {0xF820, 0x0007, 0x1C01, 0x01FE, STORE},  {0xF840, 0x0007, 0x1C01, 0x01FE, STORE},
+    {0xF880, 0x0047, 0x1000, 0x6FFF, STORE},  {0xF8A0, 0x0007, 0x1000, 0x6FFF, STORE},
+    {0xF810, 0x0107, 0x1C01, 0x01FE, LOAD},   /* ldrb, ldrsb                     */
+    {0xF830, 0x0107, 0x1C01, 0x01FE, LOAD},   /* ldrh, ldrsh                     */
+    {0xF850, 0x0007, 0x1C01, 0x01FE, LOAD},   /* ldr                             */
+    {0xF890, 0x0107, 0x1000, 0x6FFF, LOAD},   {0xF8B0, 0x0107, 0x1000, 0x6FFF, LOAD},
+    {0xF8D0, 0x0007, 0x1000, 0x6FFF, LOAD},   {0xF850, 0x0007, 0xF000, 0x0037, BRANCH},
+    {0xF8D0, 0x0007, 0xF000, 0x0FFF, BRANCH}, /* ldr pc                          */
+    {0xF810, 0x0107, 0xF000, 0x0037, OTHER},  /* pld and pli                     */
+    {0xF890, 0x0107, 0xF000, 0x0FFF, OTHER},  {0xFA00, 0x0077, 0xF000, 0x0F07, OTHER},
+    {0xFB00, 0x0007, 0x1000, 0x0F07, OTHER},  /* mla                             */
+    {0xFB80, 0x0007, 0x1200, 0x0007, OTHER},  /* smull                           */
+};
+
+static void test_etm_kinds(void)
+{
+    uint32_t seed = 7u;
+
+    for (uint32_t i = 0u; i < sizeof(k_kinds) / sizeof(k_kinds[0]); i++) {
+        const bool wide = (k_kinds[i].is & 0xF800u) >= 0xE800u;
+        uint32_t asked = 0u;
+
+        for (uint32_t n = 0u; n < 72u; n++) {
+            const uint32_t cond = n % 3u == 2u ? 7u : n % 3u + 1u; /* 1, 2 and 7 */
+            uint16_t hw[3] = {0xBF18, 0, 0};                       /* it ne      */
+            uint32_t got = 0u;
+
+            if (n % 3u == 0u) { /* none of the bits, all of them, and any */
+                seed = seed * 1103515245u + 12345u;
+            }
+            const uint32_t any = n < 3u ? 0u : n < 6u ? ~0u : (seed >> 8) ^ (seed << 13);
+
+            hw[1] = (uint16_t)(k_kinds[i].is | (k_kinds[i].any & any));
+            hw[2] = (uint16_t)(k_kinds[i].is1 | (k_kinds[i].any1 & (any >> 11)));
+            etm(cond << 8);
+            etm_run(hw, wide ? 3u : 2u, 2u);
+            if (g_cpu.r[ARMV7M_PC] != CODE + (wide ? 6u : 4u)) {
+                g_pin.n = 0u;
+                continue; /* it is refused */
+            }
+            asked++;
+            for (uint32_t b = 23u; b < g_pin.n; b++) {
+                const uint8_t v = g_pin.b[b];
+
+                if ((v & 0xF0u) == 0x40u) {
+                    got |= 1u;
+                } else if (v == 0xF6u) {
+                    got |= 2u;
+                } else if (v == 0x2Du) {
+                    break;
+                }
+            }
+            const uint32_t want = k_kinds[i].kind == BRANCH      ? 2u
+                                  : (k_kinds[i].kind & cond) != 0u ? 1u
+                                                                   : 0u;
+            if (got != want) {
+                printf("  %04X %04X, COND %u\n", hw[1], hw[2], cond);
+            }
+            CHECK_EQ(got, want);
+            g_pin.n = 0u;
+        }
+        CHECK(asked >= 36u);
+    }
+}
+
 static void jump(uint8_t *ram, uint32_t at, uint32_t reg)
 {
     ram[at] = (uint8_t)(reg << 3);
@@ -1619,6 +1754,34 @@ static void test_etm_sync(void)
     g_pin.n = 0u;
 }
 
+/* What is held leaves with the program that is over, and not when it is stopped. */
+static void test_etm_ends(void)
+{
+    static const uint16_t k_code[] = {TAKEN, NOT, TAKEN, 0xBE00};
+    static const uint8_t k_want[] = {START, 0xFD};
+
+    for (uint32_t over = 0u; over < 2u; over++) {
+        etm(0u);
+        code(k_code, 4u);
+        poke(TRCPRGCTLR, 1u);
+
+        const uint32_t ends = g_pin.ends;
+
+        run(3u, 1u);
+        CHECK_EQ(g_pin.ends, ends + 1u); /* the first's, which has a frame's worth */
+        if (over != 0u) {
+            halt();
+        }
+        read_frames();
+        if (over == 0u) { /* one frame, and what is behind it stays */
+            CHECK(g_read.n < 23u);
+        } else {
+            CHECK(g_read.n == 24u && memcmp(g_read.b, k_want, 24u) == 0);
+        }
+    }
+    g_pin.n = 0u;
+}
+
 /* The return stack is empty where a trace is on again, and where a handler begins. */
 static void test_etm_returns(void)
 {
@@ -1626,6 +1789,20 @@ static void test_etm_returns(void)
         0xF000, 0xF802, /* bl  f        */
         NOP,    NOP,    /*              */
         NOP,            /* f: not traced */
+        0x4770,         /* bx  lr       */
+    };
+    static const uint16_t k_later[] = {
+        0xF000, 0xF802, /* bl  f        */
+        NOP,    NOP,    /*              */
+        NOP,            /* f: not traced */
+        TAKEN,          /*              */
+        0x4770,         /* bx  lr       */
+    };
+    static const uint16_t k_long_way[] = {
+        0xF000, 0xF802, /* bl  f        */
+        NOP,    NOP,    /*              */
+        0x3801,         /* f: subs r0   */
+        0xD1FD,         /* bne f        */
         0x4770,         /* bx  lr       */
     };
     static const uint16_t k_svc[] = {
@@ -1643,6 +1820,29 @@ static void test_etm_returns(void)
     etm_run(k_off, 6u, 4u);
     ETM_SAID("on again", START, 0xF7, 0x2D, 0x01, 0x04, 0x83, 0x05, 0x10, 0x00, 0x20,
              0x00, 0xF7, 0x96, 0x02, OFF);
+    /* Nor is it there again a branch later, when addresses are said as ever. */
+    etm(0x1000u);
+    poke(DWT_COMP0, CODE + 8u);
+    poke(DWT_FUNCTION0, 8u);
+    poke(TRCRSCTLR2, (1u << 16) | (1u << 20) | 1u);
+    poke(TRCVICTLR, 0x202u);
+    etm_run(k_later, 7u, 5u);
+    ETM_SAID("on again, and later", START, 0xF7, 0x2D, 0x01, 0x04, /**/
+             0x83, 0x05, 0x10, 0x00, 0x20, 0x00, 0xDB, 0x96, 0x02, OFF);
+    /* A synchronization empties it too: the same loop, short of one and past it. */
+    for (uint32_t past = 0u; past < 2u; past++) {
+        const uint32_t turns = past != 0u ? 25000u : 1000u;
+
+        etm(0x1000u);
+        g_cpu.r[0] = turns;
+        etm_run(k_long_way, 7u, 2u * turns + 3u);
+        CHECK_EQ(g_cpu.r[ARMV7M_PC], CODE + 6u);
+        CHECK_EQ(g_pin.n > 1024u, past != 0u);
+        /* To CODE + 4, a short address or none. */
+        CHECK_EQ(g_pin.b[g_pin.n - 6u] == 0x96u, past != 0u);
+        CHECK_EQ(g_pin.b[g_pin.n - 5u] == 0x02u, past != 0u);
+        g_pin.n = 0u;
+    }
     etm(0x1000u);
     poke(TRCRSCTLR2, 0u);
     etm_run(k_off, 6u, 4u);
@@ -1709,6 +1909,12 @@ static void test_etm_registers(void)
     CHECK_EQ(emu_bus_write(&g_bus, TRCTRACEIDR + 1u, 1u, 0x12u), EMU_FAULT_NONE);
     CHECK_EQ(peek(TRCTRACEIDR), 0u); /* a word written, the rest of it 0 */
     poke(TRCTRACEIDR, 0x7Fu);
+    for (uint32_t i = 0u; i < 4u; i++) { /* TRCIDR1 */
+        uint32_t v = 0u;
+
+        CHECK_EQ(emu_bus_read(&g_bus, 0xE00411E4u + i, 1u, &v), EMU_FAULT_NONE);
+        CHECK_EQ(v, (0x4100F400u >> (8u * i)) & 0xFFu);
+    }
     CHECK_EQ(peek(TRCPRGCTLR), 0u);
     poke(TRCPRGCTLR, 1u);
     CHECK_EQ(peek(TRCPRGCTLR), 1u);
@@ -1719,6 +1925,8 @@ static void test_etm_registers(void)
     CHECK_EQ(peek(TRCPRGCTLR), 0u);
     CHECK_EQ(peek(0xE004100Cu), 3u);
     poke(TRCPRGCTLR, 1u);
+    armv7m_tu_enable(&g_cpu, true); /* as it was */
+    CHECK_EQ(peek(TRCPRGCTLR), 1u);
     armv7m_tu_enable(&g_cpu, false); /* TRCENA is its clock */
     armv7m_tu_enable(&g_cpu, true);
     CHECK_EQ(peek(TRCPRGCTLR), 0u);
@@ -1731,6 +1939,15 @@ static void test_etm_registers(void)
     CHECK_EQ(peek(TRCTRACEIDR), 0u);
     CHECK_EQ(peek(TRCCLAIMCLR), 0u);
     CHECK_EQ(peek(TRCCONFIGR), 1u);
+    /* And locked, whatever it was: ldr r2, [r3]. */
+    static const uint16_t k_locked[] = {0x681A};
+
+    code(k_locked, 1u);
+    g_cpu.r[3] = TRCLSR;
+    g_cpu.r[ARMV7M_PC] = CODE;
+    g_cpu.xpsr |= ARMV7M_T;
+    run(1u, 1u);
+    CHECK_EQ(g_cpu.r[2], 3u);
 
     /* str r0, [r1]; ldr r2, [r3]; twice, and the lock between. */
     static const uint16_t k_code[] = {0x6008, 0x680A, 0x681B, 0x6025,
@@ -1869,8 +2086,10 @@ void test_armv7m_tu(void)
     test_etm_events();
     test_etm_pairs();
     test_etm_results();
+    test_etm_kinds();
     test_etm_addresses();
     test_etm_sync();
+    test_etm_ends();
     test_etm_returns();
     test_etm_exceptions();
     test_etm_registers();
