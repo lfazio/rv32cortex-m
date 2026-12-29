@@ -1992,7 +1992,7 @@ if(EMU_GUEST_ARCH_PPC)
                "crypto:failures 0x00000000"
                "spebench:SPEBENCH-END checks=[0-9a-f]+ fails=00000000"
                "spedsp:SPEDSP-END checks=[0-9a-f]+ fails=00000000"
-               "spe2dsp:SPE2DSP-END checks=00000a4f fails=00000000"
+               "spe2dsp:SPE2DSP-END checks=00003e2f fails=00000000"
                "dhrystone:Dhrystones per Second"
                "whetstone:Single Precision Whetstones")
         string(FIND "${_g}" ":" _at)

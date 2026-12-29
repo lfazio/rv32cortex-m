@@ -356,6 +356,96 @@ static void check_modes(void)
     }
 }
 
+typedef void edge_t(u32 at, u32 *out);
+edge_t s2_ld_d, s2_ld_w, s2_ld_h, s2_ld_b, s2_ld_du, s2_ld_wu, s2_ld_hu, s2_ld_bu;
+edge_t s2_st_d, s2_st_w, s2_st_h, s2_st_b, s2_st_du, s2_st_wu, s2_st_hu, s2_st_bu;
+
+static edge_t *const k_edge[2][8] = {
+    {s2_ld_d, s2_ld_w, s2_ld_h, s2_ld_b, s2_ld_du, s2_ld_wu, s2_ld_hu, s2_ld_bu},
+    {s2_st_d, s2_st_w, s2_st_h, s2_st_b, s2_st_du, s2_st_wu, s2_st_hu, s2_st_bu},
+};
+
+/* Form f of eight bytes at ea, which is past the RAM's end or is not. */
+static void edge(u32 f, u32 st, u32 ea, u32 end)
+{
+    static const u8 k_new[8] ALIGNED = {0x1A, 0x2B, 0x3C, 0x4D, 0x5E, 0x6F, 0x70, 0x81};
+    const u32 bytes = ((f & 3u) == 3u) ? 1u : 0u;
+    const u32 align = ((ea & 3u) != 0u && bytes == 0u) ? 1u : 0u;
+    const u32 past = (align == 0u && end != 0u && end - ea < 8u) ? 1u : 0u;
+    const u32 seen = spe_align_seen[0];
+    const u32 k = (f << 8) | (st << 4) | (ea & 7u) | ((end != 0u) ? 0x1000u : 0u);
+    /* The word of the RAM's last, or 16 bytes of the box round the eight. */
+    const volatile u8 *const m = (const volatile u8 *)((end != 0u) ? end - 8u : (u32)box);
+    const u32 n = (end != 0u) ? 8u : 64u;
+    u8 was[64];
+    u32 out[4] ALIGNED;
+
+    for (u32 i = 0u; i < n; i++) {
+        was[i] = m[i];
+    }
+    for (u32 i = 0u; i < 8u; i++) {
+        ((u8 *)out)[i] = k_new[i];
+    }
+    k_edge[st][f](ea - 8u, out);
+    check("edge-refused", k, spe_align_seen[0] - seen, align + past);
+    if (align + past != 0u) {
+        check("edge-dear", k, spe_align_seen[2], (past != 0u) ? end : ea);
+        check("edge-esr", k, spe_align_seen[3], ESR_SPE | ((st != 0u) ? ESR_ST : 0u));
+    }
+    /* rA has the address, of the forms that leave it, and only then. */
+    check("edge-ra", k, out[2], (f >= 4u && align + past == 0u) ? ea : ea - 8u);
+    for (u32 i = 0u; i < 8u && st == 0u; i++) {
+        check("edge-byte", k | (i << 16), ((u8 *)out)[i],
+              (align + past != 0u) ? 0xFFu : was[ea - (u32)m + i]);
+    }
+    for (u32 i = 0u; i < n; i++) {
+        const u32 to = (u32)m + i - ea;
+
+        check("edge-memory", k | (i << 16), m[i],
+              (st != 0u && align + past == 0u && to < 8u) ? k_new[to] : was[i]);
+    }
+}
+
+/*
+ * Where the RAM ends: the first word above the stack that is refused. A
+ * board's is no round number.
+ */
+static u32 ram_end(void)
+{
+    const u32 seen = spe_align_seen[0];
+    u32 at = (u32)__builtin_frame_address(0) & ~3u;
+
+    for (;; at += 4u) {
+        (void)*(const volatile u32 *)at;
+        if (spe_align_seen[0] != seen) {
+            return spe_align_seen[2]; /* DEAR: an lwzu refused leaves `at` */
+        }
+    }
+}
+
+/*
+ * At every offset, and at each byte short of the RAM's end; the one
+ * that is a doubleword's own first, twice, so that what is refused after
+ * it is refused by a block. Nothing is written at the RAM's end, where a
+ * stack begins: its last eight bytes are only read.
+ */
+static void check_edges(void)
+{
+    const u32 end = ram_end();
+
+    for (u32 st = 0u; st < 2u; st++) {
+        for (u32 f = 0u; f < 8u; f++) {
+            for (u32 o = 0u; o < 10u; o++) {
+                box_fill();
+                edge(f, st, (u32)box + 24u + ((o < 2u) ? 0u : o - 2u), 0u);
+            }
+            for (u32 o = st; o < 8u; o++) {
+                edge(f, st, end - 8u + o, end);
+            }
+        }
+    }
+}
+
 int main(void)
 {
     for (u32 i = 0u; i < 4u * N; i++) {
@@ -395,6 +485,7 @@ int main(void)
     check_all();
     check("no-trap", 0u, spe_align_seen[0], 0u);
     check_modes();
+    check_edges();
 
     ps_("SPE2DSP-END checks=");
     phex(g_checks);

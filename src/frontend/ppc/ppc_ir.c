@@ -118,6 +118,8 @@
 
 /* A frontend bit in a LOAD or STORE's spec: an SPE element (lower_ev_mem). */
 #define PPC_MEM_SPE (1u << 4)
+/* And with it: a word of evldb's eight bytes, which may be anywhere. */
+#define PPC_MEM_SPE_ANY (1u << 5)
 
 _Static_assert(R_SPEFSCR < EMU_IR_MAX_GUEST_REGS, "the passes follow every register");
 /* Thumb-2 reaches the core state with LDR's 12-bit offset. */
@@ -215,6 +217,26 @@ static uint32_t spe_whole(ppc_cpu_t *c)
     return 1u;
 }
 
+#if PPC_SPE2
+/*
+ * evldb from an odd address, the ordinary case of a search or of a
+ * block compared with a picture: four bytes of memory as they lie, which
+ * is what the block swaps, and the block goes on. Translation is off in
+ * every block with one. False where it is not all memory to read.
+ */
+static bool spe_any(ppc_cpu_t *c, uint32_t addr, uint32_t *out)
+{
+    const emu_region_t *const r = emu_bus_find(c->bus, addr);
+
+    if (r == NULL || r->host == NULL || (r->perm & EMU_PERM_R) == 0u ||
+        addr - r->base > r->size - 4u) {
+        return false;
+    }
+    memcpy(out, (const uint8_t *)r->host + (addr - r->base), 4u);
+    return true;
+}
+#endif
+
 /*
  * Outside the window. pc already names the instruction: the translator
  * writes it after every one, so it is this one's until this one is
@@ -228,6 +250,11 @@ static uint32_t ppc_ir_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
     uint32_t v = 0u;
 
     if (EMU_UNLIKELY((spec & PPC_MEM_SPE) != 0u)) {
+#if PPC_SPE2
+        if ((spec & PPC_MEM_SPE_ANY) != 0u && spe_any(c, addr, out)) {
+            return 0u;
+        }
+#endif
         return spe_whole(c);
     }
 
@@ -1475,6 +1502,9 @@ static bool lower_branch(T *t, const I *d)
 }
 
 static bool lower_ev(T *t, const I *d);
+#if PPC_SPE2
+static bool lower_spe2(T *t, const I *d);
+#endif
 
 static bool lower_native(T *t, const I *d)
 {
@@ -1556,6 +1586,10 @@ static bool lower_native(T *t, const I *d)
         return lower_mem(t, d);
     case PPC_S_EV:
         return lower_ev(t, d);
+#if PPC_SPE2
+    case PPC_S_SPE2:
+        return lower_spe2(t, d);
+#endif
     case PPC_S_B:
     case PPC_S_BC:
     case PPC_S_BCLR:
@@ -2266,9 +2300,8 @@ static uint16_t ev_pick(B *b, uint16_t f, uint32_t bit, uint16_t x, uint16_t y)
  * its own width, and evldd's two words with it, which only the access
  * can know, so they stay in ppc_ir_spe. Inline only aligned to the
  * access's whole width (d->size, as ev_load and ev_store ask it) and
- * inside the block's window: anything else is given an address below
- * the window, so its first element takes the slow path, and spe_whole
- * runs the instruction there.
+ * inside the block's window: anything else takes the slow path at its
+ * first element (ev_place), and spe_whole runs the instruction there.
  *
  * In big-endian RAM an aligned access is the same bytes whatever its
  * elements' width, so each is one or two word accesses, or one
@@ -2319,6 +2352,55 @@ static uint16_t ev_word_store(B *b, uint32_t id, uint16_t h, uint16_t l)
     }
 }
 
+/*
+ * Where `size` bytes at `ea` are asked for. One element's access is its
+ * own question: the inlined LOAD or STORE is of an address aligned to it
+ * and in the window, and hands the instruction to spe_whole otherwise. A
+ * doubleword is two of them, and what the second would refuse has to be
+ * refused before the first: its own boundary, which SPE 1.1 wants (SPE
+ * 2.1's core a word's, and that is each one's), and for a store the end
+ * of the window. A load leaves nothing behind its first. Refused is an
+ * address below the window.
+ */
+static uint16_t ev_place(B *b, uint16_t ea, uint32_t size, bool store)
+{
+    uint16_t ok;
+
+    if (size != 8u || (PPC_SPE2 && !store)) {
+        return ea;
+    }
+    ok = CC(b, EMU_IR_C_LTU, OP(b, EMU_IR_SUB, ea, K(b, b->fast.base)), K(b, b->fast.size - 7u));
+    if (!PPC_SPE2) {
+        ok = OP(b, EMU_IR_AND, ok, CC(b, EMU_IR_C_EQ, ANDK(b, ea, 7u), K(b, 0u)));
+    }
+    const uint16_t m = OP(b, EMU_IR_SUB, ok, K(b, 1u)); /* 0 inline, all ones not */
+
+    return OP(b, EMU_IR_OR, OP(b, EMU_IR_AND, ea, INV(b, m)), ANDK(b, m, b->fast.base - 8u));
+}
+
+/* Eight bytes as they are, at what ev_place said; `any`, to load, from
+ * wherever they are. */
+static void ev_dword(B *b, uint32_t rd, uint16_t acc, bool store, bool any)
+{
+    const uint8_t spec =
+        (uint8_t)(EMU_IR_MEM_AUX(4u, 0u) | PPC_MEM_SPE | (any ? PPC_MEM_SPE_ANY : 0u));
+
+    if (store) {
+        const uint16_t h = U(b, EMU_IR_BSWAP32, GH(b, rd));
+        const uint16_t l = U(b, EMU_IR_BSWAP32, G(b, rd));
+
+        (void)emu_ir_emit(b, EMU_IR_STORE, spec, acc, h, 0u, 0u);
+        (void)emu_ir_emit(b, EMU_IR_STORE, spec, acc, l, 4u, 0u);
+    } else {
+        const uint16_t h = U(b, EMU_IR_BSWAP32,
+                             emu_ir_emit(b, EMU_IR_LOAD, spec, acc, NOT, 0u, 0u));
+        const uint16_t l = U(b, EMU_IR_BSWAP32,
+                             emu_ir_emit(b, EMU_IR_LOAD, spec, acc, NOT, 4u, 0u));
+
+        put2(b, rd, h, l);
+    }
+}
+
 static bool lower_ev_mem(T *t, const I *d, bool store)
 {
     B *const b = t->b;
@@ -2332,29 +2414,10 @@ static bool lower_ev_mem(T *t, const I *d, bool store)
     }
     const uint16_t base = (d->ra == 0u) ? K(b, 0u) : G(b, d->ra);
     const uint16_t ea = d->idx ? OP(b, EMU_IR_ADD, base, G(b, d->rb)) : ADDK(b, base, d->imm);
-    const uint16_t inwin = CC(b, EMU_IR_C_LTU, OP(b, EMU_IR_SUB, ea, K(b, b->fast.base)),
-                              K(b, b->fast.size - (size - 1u)));
-    const uint16_t ok =
-        OP(b, EMU_IR_AND, inwin, CC(b, EMU_IR_C_EQ, ANDK(b, ea, size - 1u), K(b, 0u)));
-    const uint16_t m = OP(b, EMU_IR_SUB, ok, K(b, 1u)); /* 0 inline, all ones not */
-    const uint16_t acc = OP(b, EMU_IR_OR, OP(b, EMU_IR_AND, ea, INV(b, m)),
-                            ANDK(b, m, b->fast.base - 8u));
+    const uint16_t acc = ev_place(b, ea, size, store);
 
     if (size == 8u) {
-        if (store) {
-            const uint16_t h = U(b, EMU_IR_BSWAP32, GH(b, d->rd));
-            const uint16_t l = U(b, EMU_IR_BSWAP32, G(b, d->rd));
-
-            (void)emu_ir_emit(b, EMU_IR_STORE, spec, acc, h, 0u, 0u);
-            (void)emu_ir_emit(b, EMU_IR_STORE, spec, acc, l, 4u, 0u);
-        } else {
-            const uint16_t h = U(b, EMU_IR_BSWAP32,
-                                 emu_ir_emit(b, EMU_IR_LOAD, spec, acc, NOT, 0u, 0u));
-            const uint16_t l = U(b, EMU_IR_BSWAP32,
-                                 emu_ir_emit(b, EMU_IR_LOAD, spec, acc, NOT, 4u, 0u));
-
-            put2(b, d->rd, h, l);
-        }
+        ev_dword(b, d->rd, acc, store, false);
         return true;
     }
     if (size == 4u) {
@@ -2392,6 +2455,38 @@ static bool lower_ev_mem(T *t, const I *d, bool store)
     put2(b, d->rd, v, v);
     return true;
 }
+
+#if PPC_SPE2
+/*
+ * SPE 2.1's loads and stores of eight bytes, evldb and the forms that
+ * leave the address in rA among them: the same bytes as evldd's. rA is
+ * written last, and not at all where the access left the block.
+ */
+static bool lower_spe2(T *t, const I *d)
+{
+    B *const b = t->b;
+    const uint32_t op = d->imm;
+    const uint32_t how = ppc_spe2_dword(op);
+    const bool st = (how & PPC_SPE2_DW_STORE) != 0u;
+    const uint32_t rd = (op >> 10) & 31u;
+    const uint32_t ra = (op >> 15) & 31u;
+    const uint32_t rb = (op >> 20) & 31u;
+
+    if ((t->c->jit_ctx & PPC_CTX_SPE) == 0u || how == 0u || t->c->mmu_on ||
+        !b->has_fast || b->fast.size < 16u) {
+        return false;
+    }
+    const uint16_t base = (ra == 0u) ? K(b, 0u) : G(b, ra);
+    const uint16_t ea = ((how & PPC_SPE2_DW_X) != 0u) ? OP(b, EMU_IR_ADD, base, G(b, rb))
+                                                      : ADDK(b, base, rb * 8u);
+
+    ev_dword(b, rd, ev_place(b, ea, 8u, st), st, !st && (how & PPC_SPE2_DW_B) != 0u);
+    if ((how & PPC_SPE2_DW_U) != 0u) {
+        P(b, ra, ea);
+    }
+    return true;
+}
+#endif
 
 static bool lower_ev(T *t, const I *d)
 {

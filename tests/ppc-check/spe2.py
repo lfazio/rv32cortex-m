@@ -155,6 +155,9 @@ def arithmetic(rng, st, insn, rc):
         for n in REGS:
             st.r[n] = sum((rng.choice(some) & ((1 << w) - 1)) << i
                           for i in range(0, 64, w))
+        if rng.random() < 0.3:          # and that one quotient, for certain
+            for n in REGS:
+                st.r[n] = sum(1 << (i + w - 1) for i in range(0, 64, w)) if n & 1 else M64
     if re.match(r"ev(sl|sr|rl)", insn.name) and rng.random() < 0.6:
         # by the element's own width, by one less and one more, and past it
         w = {"b": 8, "h": 16}.get(insn.name.rstrip("us")[-1], 64)
@@ -317,8 +320,10 @@ def build(mode, seed, each, names, book, buf):
             sys.exit("%s: no operands that the page defines" % name)
         before = " ".join("%016x" % st.r[n] for n in REGS) + \
             " acc %016x spefscr %08x" % (st.acc, st.f)
-        # Where rA of 0 is the number, the register holds something else.
-        a.li32(0, rng.getrandbits(32) | 8)
+        # Where rA of 0 is the number, the register holds something else,
+        # and little: taken for the base it is still inside the window,
+        # where far from it a block hands the whole to the interpreter.
+        a.li32(0, rng.choice([1, 2, 4, 8, 8, 16]))
         for n in REGS:
             spe.set64(a, n, st.r[n])
         spe.set64(a, 13, st.acc)

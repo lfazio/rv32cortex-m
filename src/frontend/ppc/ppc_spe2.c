@@ -1490,6 +1490,22 @@ static bool access(ppc_cpu_t *c, uint32_t op, uint32_t pc, bool st)
     return true;
 }
 
+uint32_t ppc_spe2_dword(uint32_t op)
+{
+    const row_t *const q = &k_row[op & 0x3FFu];
+    const uint32_t arg = q->arg;
+    const bool st = K_FAM(q->key) == F_STORE;
+
+    if ((!st && K_FAM(q->key) != F_LOAD) || (arg & 15u) != 8u ||
+        (arg & (L_X | L_U)) == (L_X | L_U)) {
+        return 0u;
+    }
+    return PPC_SPE2_DW | (st ? PPC_SPE2_DW_STORE : 0u) |
+           ((arg & L_X) != 0u ? PPC_SPE2_DW_X : 0u) |
+           ((arg & L_U) != 0u ? PPC_SPE2_DW_U : 0u) |
+           (((arg >> 4) & 15u) == 1u ? PPC_SPE2_DW_B : 0u);
+}
+
 /* ------------------------------------------------------------------ */
 /* One instruction                                                     */
 /* ------------------------------------------------------------------ */

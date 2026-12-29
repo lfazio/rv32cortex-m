@@ -217,11 +217,40 @@ s2_mx_st_pc:
 	evstdd	%r7, 8(%r6)
 	blr
 
+/*
+ * Eight bytes at 8(at), by every form that has an offset: rD over ones
+ * into out[0:1], and rA after it into out[2]; or out[0:1] to memory.
+ */
+	.macro	EDGE op
+	.globl	s2_ld_\op, s2_st_\op
+s2_ld_\op:
+	evsplati %r8, -1
+	evld\op	%r8, 8(%r3)
+	evstdd	%r8, 0(%r4)
+	stw	%r3, 8(%r4)
+	blr
+s2_st_\op:
+	evldd	%r8, 0(%r4)
+	evstd\op	%r8, 8(%r3)
+	stw	%r3, 8(%r4)
+	blr
+	.endm
+
+	EDGE	d
+	EDGE	w
+	EDGE	h
+	EDGE	b
+	EDGE	du
+	EDGE	wu
+	EDGE	hu
+	EDGE	bu
+
 /* The program interrupt where spe_align_on put the alignment one: the
  * handler notes SRR0, DEAR and ESR and goes on past the instruction. */
 	.globl	s2_program_on
 s2_program_on:
 	mfspr	%r3, 405		/* IVOR5 */
 	mtspr	406, %r3		/* IVOR6 */
+	mtspr	402, %r3		/* IVOR2: past the end of the RAM */
 	isync
 	blr

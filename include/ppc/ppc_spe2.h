@@ -45,6 +45,19 @@ int32_t ppc_spe2_find(uint32_t w);
 /* One instruction, MSR[SPE] already asked. False when it raised. */
 bool ppc_spe2_exec(ppc_cpu_t *c, uint32_t op, uint32_t pc);
 
+/*
+ * What the translator makes of `op`: a load or a store of eight bytes as
+ * they are, of any element, from rA|0 + rB or an offset (the rB field,
+ * in doublewords), rA taking the address or not. 0 for everything else,
+ * the forms that modify rA by its control word among it.
+ */
+#define PPC_SPE2_DW 1u
+#define PPC_SPE2_DW_STORE 2u
+#define PPC_SPE2_DW_X 4u
+#define PPC_SPE2_DW_U 8u
+#define PPC_SPE2_DW_B 16u /* of bytes: aligned to nothing */
+uint32_t ppc_spe2_dword(uint32_t op);
+
 uint32_t ppc_spe2_rows(void);
 const char *ppc_spe2_name(uint32_t row);
 
