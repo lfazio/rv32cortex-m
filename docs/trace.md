@@ -25,7 +25,9 @@ with no file to keep; what an M7's was built with is [in its own
 registers](#what-the-m7s-was-built-with). The units beside it are in the
 ARMv7-M manual (DDI 0403E: the ITM C1.7, the DWT C1.8, the TPIU C1.10, and
 their packets, appendix D4) and in the Cortex-M7's
-(`docs/arm/DDI0489F_cortex_m7_trm.pdf`, chapters 9 to 13).
+(`docs/arm/DDI0489F_cortex_m7_trm.pdf`, chapters 9 to 13). The frames in which
+a TPIU puts two sources on one wire, 16 bytes with the source's number among
+them, are CoreSight's: IHI 0029G, chapter D4, with an example of one.
 
 ## RISC-V: E-Trace through the Trace Control Interface
 
