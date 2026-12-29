@@ -18,8 +18,7 @@ In `docs/riscv/`, as released:
 | `riscv-hart-trace-interface.pdf` | **RHTI** 1.0, ratified: the hart-to-encoder interface E-Trace 2.1 moved its signals to -- `itype`, `iretire`, ..., and `trigger[2:0]`, what Sdtrig's trace actions do and when (2.2.4) |
 
 The ARM side has ETMv4's architecture specification, ETMv4.0 to 4.6
-(`docs/arm/IHI0064H_b_etm_v4_architecture_specification.pdf`, a download of
-Arm's): the elements (chapter 5), the packets (6), the registers (7), examples
+(`docs/arm/IHI0064H_b_etm_v4_architecture_specification.pdf`): the elements (chapter 5), the packets (6), the registers (7), examples
 of trace (appendix A). The ETM-M7's Technical Reference Manual
 ([DDI0494](https://support.arm.com/documentation/ddi0494/d)) is web pages alone,
 with no file to keep; what an M7's was built with is [in its own
