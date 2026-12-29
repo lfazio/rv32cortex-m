@@ -4,7 +4,7 @@
 # fuzz.sh - build the fuzz tree and run an interpreter-against-JIT
 # fuzzer.
 #
-#   scripts/fuzz.sh [SECONDS] [rv32|armv6m|armv7m|armv8m|armv8m-tz|armv81m|armv81m-tz|g4mh|g4mh-smp|ppc|m68k|m68k-later|ir|rv32-mmu|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|telnet|all] [libFuzzer options...]
+#   scripts/fuzz.sh [SECONDS] [rv32|armv6m|armv7m|armv8m|armv8m-tz|armv81m|armv81m-tz|g4mh|g4mh-smp|ppc|ppc-spe2|m68k|m68k-later|ir|rv32-mmu|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|telnet|all] [libFuzzer options...]
 #
 # Configures build/fuzz (FUZZ_BUILD overrides) with clang and
 # -DEMU_FUZZ=ON, which builds the whole tree under ASan and UBSan with
@@ -57,14 +57,14 @@ T=${1:-rv32}
 [ $# -gt 0 ] && shift
 
 case $T in
-rv32 | rv32-vec | armv6m | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz | g4mh | g4mh-smp | ppc | m68k | m68k-later | ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | all) ;;
+rv32 | rv32-vec | armv6m | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz | g4mh | g4mh-smp | ppc | ppc-spe2 | m68k | m68k-later | ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | all) ;;
 *)
-    echo "fuzz: no target '$T' (rv32, rv32-vec, armv6m, armv7m, armv8m, armv8m-tz, armv81m, armv81m-tz, g4mh, g4mh-smp, ppc, m68k, m68k-later, ir, rv32-mmu, g4mh-mpu, armv6m-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet or all)"
+    echo "fuzz: no target '$T' (rv32, rv32-vec, armv6m, armv7m, armv8m, armv8m-tz, armv81m, armv81m-tz, g4mh, g4mh-smp, ppc, ppc-spe2, m68k, m68k-later, ir, rv32-mmu, g4mh-mpu, armv6m-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet or all)"
     exit 2
     ;;
 esac
 if [ "$T" = all ]; then
-    for t in rv32 armv6m armv7m armv8m armv8m-tz armv81m armv81m-tz g4mh ppc m68k m68k-later g4mh-smp ir rv32-mmu g4mh-mpu armv6m-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet; do
+    for t in rv32 armv6m armv7m armv8m armv8m-tz armv81m armv81m-tz g4mh ppc ppc-spe2 m68k m68k-later g4mh-smp ir rv32-mmu g4mh-mpu armv6m-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet; do
         "$0" "$SECS" "$t" "$@" || exit 1
     done
     exit 0
@@ -105,6 +105,14 @@ if [ "$T" = rv32-vec ]; then
     EXTRA="-DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON"
     B=${FUZZ_VEC_BUILD:-$ROOT/build/fuzz-vec}
 fi
+# The PowerPC fuzzer with SPE 2.1 (-DPPC_SPE2=ON), the e200z760n3's: its
+# own seeds, and programs that are mostly its instructions (CFG_ROWS).
+if [ "$T" = ppc-spe2 ]; then
+    ISA=ppc
+    BIN=fuzz-ppc-jit
+    EXTRA=-DPPC_SPE2=ON
+    B=${FUZZ_SPE2_BUILD:-$ROOT/build/fuzz-spe2}
+fi
 
 mkdir -p "$B"
 B=$(CDPATH='' cd -- "$B" && pwd) # the run is not started from here
@@ -122,6 +130,7 @@ armv7m) GUESTS="guest-armv7m-coremark guest-armv7m-dhrystone guest-armv7m-crypto
 armv8m | armv8m-tz) GUESTS="guest-armv8m-coremark guest-armv8m-dhrystone guest-armv8m-crypto guest-armv8m-stklim" ;;
 armv81m | armv81m-tz) GUESTS="guest-armv81m-coremark guest-armv81m-crypto guest-armv81m-stklim guest-armv81m-vloops guest-armv81m-vloops-clang" ;;
 ppc) GUESTS="guest-ppc-coremark guest-ppc-dhrystone guest-ppc-alu" ;;
+ppc-spe2) GUESTS="guest-ppc-spe2dsp guest-ppc-spedsp" ;;
 m68k | m68k-later) GUESTS="guest-m68k-sys guest-m68k-coremark guest-m68k-crypto" ;;
 *) GUESTS="" ;;
 esac
@@ -150,13 +159,16 @@ cp "$ROOT"/tests/fuzz/regressions/"$REG"/* "$C"/ 2>/dev/null || true
 # seed IMAGE NAME [CONFIG...]: 256-byte slices of IMAGE, each behind
 # each configuration word given as octal escapes for printf. A program
 # written to be a seed (dev-NAME) is one slice, however long: cut in three,
-# its handlers are three inputs and its interrupt none.
+# its handlers are three inputs and its interrupt none. But one of cases of
+# 64 bytes, each on its own (dev-NAME-edges), is written to be cut: a case
+# that traps ends its slice, and four cases with it, not all of them.
 seed() {
     img=$1 name=$2 slice=256
     shift 2
     [ -s "$img" ] || return 0
     rm -f "$B"/corpus/slice-*
     case $name in
+    dev-*-edges) ;;
     dev-*)
         slice=$((MAXLEN - 4))
         if [ "$(wc -c <"$img")" -gt "$slice" ]; then
@@ -222,6 +234,10 @@ asm() {
         CC_SEED=$(grep -m1 '^PPC_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
         FLAGS="-m32 -Wa,-a32,-mbig,-mregnames,-me500mc"
         ;;
+    ppc-spe2)
+        CC_SEED=$(grep -m1 '^PPC_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
+        FLAGS="-m32 -mcpu=8540 -Wa,-a32,-mbig,-mregnames,-mspe,-mspe2"
+        ;;
     m68k)
         CC_SEED=$(grep -m1 '^M68K_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
         FLAGS="-m68000"
@@ -237,7 +253,7 @@ asm() {
     # link scripts carry a `flash` region that 0x2000_0000 is not in.
     LD_EMU=
     [ "$T" = rv32 ] || [ "$T" = rv32-vec ] && LD_EMU="-m elf32lriscv"
-    [ "$T" = ppc ] && LD_EMU="-m elf32ppc"
+    case $T in ppc | ppc-spe2) LD_EMU="-m elf32ppc" ;; esac
     # Where the target runs its program: ARMv7-M's is the M7's flash.
     TEXT=0x20000000
     case $T in armv6m | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz) TEXT=0x08000000 ;; esac
@@ -394,6 +410,21 @@ ppc)
     # And rewriting themselves, on one core and on two.
     seeds "$SEEDS" '\001\000\000\000' '\001\010\000\000' '\001\002\000\000' \
         '\001\100\000\000' '\001\110\000\000'
+    ;;
+ppc-spe2)
+    # Book E, and VLE, whose opcode 4 is the same; with the SPE off (bit
+    # 2); rewriting itself; and any bytes as a program of SPE 2.1's
+    # instructions (CFG_ROWS, bit 15), rounding to nearest and up (bits 3
+    # and 4), for which the guest's text will do.
+    ROWS='\001\200\000\000'
+    for g in spe2dsp spedsp; do
+        text "$B/guest/ppc-$g.elf" "$B/corpus/ppc-$g.text" &&
+            seed "$B/corpus/ppc-$g.text" "$g" '\001\000\000\000' "$Z" \
+                '\005\000\000\000' '\001\100\000\000' "$ROWS" '\021\200\000\000'
+    done
+    seeds "$SEEDS" '\001\000\000\000' "$Z" '\005\000\000\000' \
+        '\001\100\000\000' '\021\000\000\000'
+    seeds ppc-jit '\001\000\000\000'
     ;;
 m68k)
     # As it is; with what a store to the device raises (CFG_IRQ, bit 7);

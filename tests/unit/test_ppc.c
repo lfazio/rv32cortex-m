@@ -1610,6 +1610,12 @@ static void test_spe2_two_pages(void)
     c->ivor[PPC_IVOR_DTLB_ERROR] = c->ivor[PPC_IVOR_DATA_STORAGE];
     spe_step(c, 20u);
     spe2_refused(c, 20u, PPC_ESR_SPE, end + 0x2000u, end + 0x2000u - 12u);
+    /* And from its first word on: refused where the page is asked for its
+     * byte order, before anything is read. */
+    spe2_set(c, 0u, end + 0x2000u - 8u, 0u);
+    c->ivor[PPC_IVOR_DTLB_ERROR] = c->ivor[PPC_IVOR_DATA_STORAGE];
+    spe_step(c, 20u);
+    spe2_refused(c, 20u, PPC_ESR_SPE, end + 0x2000u, end + 0x2000u - 8u);
 }
 #endif /* PPC_SPE2 */
 

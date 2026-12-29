@@ -53,10 +53,10 @@ def objdump(words, tmp):
 
 
 def numbers(text):
-    """An instruction's operands, registers and immediates alike."""
+    """An instruction's operands, a register's number 100 more: r5 is not 5."""
     p = text.split(None, 1)
     ops = p[1].split("<")[0] if len(p) > 1 else ""
-    ops = re.sub(r"\b(r|cr)(\d+)\b", r"\2", ops)
+    ops = re.sub(r"\b(?:r|cr)(\d+)\b", lambda m: str(100 + int(m.group(1))), ops)
     n = [int(x, 0) for x in re.findall(r"-?\b(?:0x[0-9a-f]+|\d+)\b", ops)]
     if p[0] in ("evnot", "evmr"):
         n.append(n[1])                  # rA is rB

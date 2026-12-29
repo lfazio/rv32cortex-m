@@ -57,8 +57,9 @@ def lanes(rng, w):
                             top >> 1, 3 * (top >> 1)])
         elif kind == 1:
             x = rng.randrange(-3, 4)
-        elif kind == 2:                 # a tie: half a unit of the upper half
+        elif kind == 2:                 # a tie: half a unit of the upper half,
             x = rng.getrandbits(w // 2) << (w // 2) | 1 << (w // 2 - 1)
+            x += rng.choice([0, 0, 0, 1, -1])           # or one from it
         else:
             x = rng.getrandbits(w)
         v = v << w | (x & (2 * top - 1))
@@ -96,6 +97,10 @@ class St(spe.St):
         a = value(rng)
         for n in REGS:
             self.r[n] = value(rng) if rng.random() < 0.4 else related(rng, a)
+        if rng.random() < 0.06:         # each element of each the lowest: two
+            w = rng.choice([8, 16, 32, 64])             # products pass 2^63
+            for n in REGS:
+                self.r[n] = sum(1 << (i + w - 1) for i in range(0, 64, w))
         self.acc = lanes(rng, rng.choice([16, 32, 64]))
         if rng.random() < 0.5:
             self.f ^= spe2pim.RM
@@ -134,6 +139,44 @@ def arithmetic(rng, st, insn, rc):
                 last = (st.r[n] >> 32) & 0xFFFF
                 st.r[n] = st.r[n] >> 32 << 32 | \
                     max(0, last - rng.choice([0, 0, 1, 7, last]))
+    if insn.name == "evmaxmagws" and rng.random() < 0.7:
+        # of two magnitudes that are one, the positive: x against -x
+        x = lanes(rng, 32)
+        for n in REGS:
+            st.r[n] = x if rng.random() < 0.5 else \
+                (-(x >> 32) & M32) << 32 | (-x & M32)
+    if insn.name.startswith("evdiv") and rng.random() < 0.7:
+        # the lowest by -1, by 0 and by itself, and what is just inside:
+        # of the width that it divides, and each pair in either order
+        w = 32 if "w" in insn.name[5:] else 64
+        x = rng.getrandbits(w)
+        some = [0, 1, M64, 1 << (w - 1), (1 << (w - 1)) - 1, (1 << (w - 1)) + 1,
+                x, -x, x + 1, 1 - x]
+        for n in REGS:
+            st.r[n] = sum((rng.choice(some) & ((1 << w) - 1)) << i
+                          for i in range(0, 64, w))
+    if re.match(r"ev(sl|sr|rl)", insn.name) and rng.random() < 0.6:
+        # by the element's own width, by one less and one more, and past it
+        w = {"b": 8, "h": 16}.get(insn.name.rstrip("us")[-1], 64)
+        for n in rng.sample(REGS, 3):
+            st.r[n] = sum((rng.choice([0, 1, w - 1, w, w, w + 1, 2 * w - 1]) |
+                           (rng.getrandbits(w) & -2 * w)) % (1 << w) << i
+                          for i in range(0, 64, w))
+    if insn.name.startswith("evdotpw") and rng.random() < 0.4:
+        # a product whose low half is half a unit, or near: b is that by
+        # a's inverse; and the other pair is -1.0 by -1.0, or the same
+        x, y = rng.getrandbits(32) | 1, rng.getrandbits(32) | 1
+        t = rng.choice([1 << 30, 1 << 30, (1 << 30) + 1, (1 << 30) - 1]
+                       if "c" in insn.name[7:] else
+                       [1 << 14, 1 << 14, (1 << 14) + 1, (1 << 14) - 1])
+        p, q = t * pow(x, -1, 1 << 32) & M32, t * pow(y, -1, 1 << 32) & M32
+        if rng.random() < 0.6:
+            y = q = 1 << 31
+        two = [x << 32 | y, p << 32 | q]
+        if rng.random() < 0.3:
+            two = [y << 32 | x, q << 32 | p]
+        for n in REGS:
+            st.r[n] = two[n & 1] if rng.random() < 0.9 else two[1 - (n & 1)]
     regs = REGS if rng.random() < 0.7 else rng.sample(REGS, 2)
     for o in insn.ops:
         if o == "x":
@@ -143,6 +186,8 @@ def arithmetic(rng, st, insn, rc):
             args.append(f)
             text.append(str(t))
             continue
+        elif insn.name.startswith("evlvs") and o == "a" and rng.random() < 0.3:
+            args.append(0)              # the number, not the register
         else:
             args.append(rng.choice(regs))
         text.append(str(args[-1]))
@@ -272,6 +317,8 @@ def build(mode, seed, each, names, book, buf):
             sys.exit("%s: no operands that the page defines" % name)
         before = " ".join("%016x" % st.r[n] for n in REGS) + \
             " acc %016x spefscr %08x" % (st.acc, st.f)
+        # Where rA of 0 is the number, the register holds something else.
+        a.li32(0, rng.getrandbits(32) | 8)
         for n in REGS:
             spe.set64(a, n, st.r[n])
         spe.set64(a, 13, st.acc)

@@ -54,6 +54,15 @@
  * core stays parked; what this exercises is the blocks, the reservation
  * path and the shared memory, not wake-ups.
  *
+ * SPE 2.1, in a build that has it (scripts/fuzz.sh ppc-spe2), and with
+ * CFG_ROWS: seven words in eight are made one of its instructions, which
+ * bytes at random hardly ever are. What they compute goes to r0-r15; an
+ * address is one of r16-r23, which point into RAM, and an index one of
+ * r24-r31, whose upper halves are control words of the modify mode. So a
+ * program is a run of them and not the way to its first fault. The
+ * registers are the word's own in the eighth word, and rD of a load is
+ * its rA one time in four.
+ *
  * Built only with -DEMU_FUZZ=ON; see scripts/fuzz.sh, docs/fuzzing.md
  * and fuzz_harness.h.
  */
@@ -68,6 +77,7 @@
 #include "ppc/ppc_decode.h"
 #include "ppc/ppc_disasm.h"
 #include "ppc/ppc_intc.h"
+#include "ppc/ppc_spe2.h"
 
 #include "fuzz_harness.h"
 
@@ -97,6 +107,7 @@
 #define CFG_ME (1u << 10) /* MSR[ME]                           */
 #define CFG_CORE1 (1u << 11) /* a second core, if the build has one */
 #define CFG_SMC (1u << 14) /* the program in RAM, written as it runs */
+#define CFG_ROWS (1u << 15) /* SPE 2.1: most of the words are its */
 
 typedef struct side {
     fz_side_t run; /* first: before_run is handed this */
@@ -291,6 +302,17 @@ static void build_core(side_t *sd, unsigned k)
     for (uint32_t i = 0; (g_cfg & CFG_SMC) != 0u && i < 6u; i++) {
         c->r[3u + i] = CODE_BASE + i * 32u;
     }
+#if PPC_SPE2
+    for (uint32_t i = 24u; (g_cfg & CFG_ROWS) != 0u && i < PPC_NGPR; i++) {
+        static const uint32_t k_ctl[8] = {
+            0x80080000u | 63u, 0x80F80000u | 255u, 0xA0000000u | 0xF8u,
+            0x00000000u,       0x80040000u | 31u,  0xA0000000u | 0x3Cu,
+            0x80200000u | 95u, 0x90080000u | 63u}; /* the last is reserved */
+
+        c->gprh[i] = k_ctl[i - 24u];
+        c->r[i] = (i - 24u) * 4u;
+    }
+#endif
     c->acc = 0x0123456789ABCDEFull;
     c->lr = LR_INIT;
     c->ctr = 16u;
@@ -511,6 +533,54 @@ static void compare(void)
     }
 }
 
+#if PPC_SPE2
+/* CFG_ROWS: the word at `p` an SPE 2.1 instruction. See the header. */
+static void as_row(uint8_t *p)
+{
+    const uint32_t raw = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+                         ((uint32_t)p[2] << 8) | p[3];
+    uint32_t w = 0x10000000u | (raw & 0x03FFFFFFu);
+    const char *name;
+    bool store;
+
+    if ((raw >> 29) == 7u) {
+        return;
+    }
+    for (uint32_t i = 0u; i < 0x800u && ppc_spe2_find(w) < 0; i++) {
+        w = (w & ~0x7FFu) | ((w + 1u) & 0x7FFu);
+    }
+    if (ppc_spe2_find(w) < 0) {
+        return; /* a compare's crfD, or an rB that no row has */
+    }
+    name = ppc_spe2_name((uint32_t)ppc_spe2_find(w));
+    store = strncmp(name, "evst", 4u) == 0;
+    if (store || (strncmp(name, "evl", 3u) == 0 && name[3] != 'v')) {
+        const bool index = strchr(ppc_spe2_form((uint32_t)ppc_spe2_find(w)),
+                                  'b') != NULL;
+        const bool modify = index && strstr(name, "mx") != NULL;
+
+        w = (w & ~0x00100000u) | 0x00100000u; /* rA: 16-31 */
+        w = (w & ~0x00080000u) | (modify ? 0x00080000u : 0u);
+        if (index) {
+            w = (w & ~0x0000C000u) | 0x00008000u | (modify ? 0u : 0x4000u);
+        }
+        if (!store) {
+            w &= ~0x02000000u; /* rD: 0-15, or rA */
+            if ((raw >> 27) == 1u) {
+                w = (w & ~0x03E00000u) | ((w & 0x001F0000u) << 5);
+            }
+        }
+    } else {
+        const uint32_t to = w & ~0x02000000u;
+
+        if (ppc_spe2_find(to) == ppc_spe2_find(w)) {
+            w = to;
+        }
+    }
+    put32be(p, w);
+}
+#endif
+
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     once();
@@ -532,6 +602,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     g_len &= (g_cfg & CFG_BOOKE) ? ~(size_t)3 : ~(size_t)1;
     memset(g_code, 0, CODE_SIZE);
     memcpy(g_code, data, g_len);
+#if PPC_SPE2
+    for (size_t i = 0u; (g_cfg & CFG_ROWS) != 0u && i + 4u <= g_len; i += 4u) {
+        as_row(&g_code[i]);
+    }
+#endif
     fill_wait(g_code + g_len, CODE_SIZE - g_len);
 
     build(&g_interp);
