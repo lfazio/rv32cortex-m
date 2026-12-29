@@ -37,7 +37,7 @@ both backends shared it.
 | `fuzz-armv81m-jit` | the interpreter; an STM32N6's Cortex-M55 for what it might have wrong (`run.py --board n6`) |
 | `fuzz-armv81m-tz-jit` | the interpreter; the same Cortex-M55, in its Secure state (`run.py --board n6 --suite tz`) |
 | `fuzz-g4mh-jit` | the interpreter and the manual, and nothing else: no RH850 is attached |
-| `fuzz-ppc-jit` | the interpreter and the manual, and nothing else: no e200 is attached |
+| `fuzz-ppc-jit` | the interpreter and the manual, and nothing else: no e200 is attached; built with `-DPPC_SPE2=ON` as the target `ppc-spe2`, SPE 2.1's ([below](#vector-programs-spe-21)) |
 | `fuzz-m68k-jit` | the interpreter; SingleStepTests, an instruction at a time, for what it might have wrong (`tests/m68k-check/sst.py`); no 68000 is attached |
 | `fuzz-m68k-later-jit` | the interpreter; a model written apart for what it might have wrong (`tests/m68k-check/later.py`, `fpu.py`); four more bytes say which part, and what its MMU and tables are; no such part is attached |
 | `fuzz-ir` | the IR interpreter on the block as built, before any pass; the rules both lowerings state in `emu_ir.h` for what it might have wrong |
@@ -1369,6 +1369,22 @@ Mutants (`scripts/fuzz-mutant.sh 120 ppc-tlb ...`):
 | the block key without PR | `ppc_cpu_ctx` | 61 s |
 | a misaligned load across pages of two byte orders | `load_xlate` | 26 s, once a step built such a pair and aimed at its boundary |
 
+## Vector programs: SPE 2.1
+
+`scripts/fuzz.sh SECS ppc-spe2` is fuzz-ppc-jit in a tree of its own,
+`build/fuzz-spe2`, with the e200z760n3's vector unit
+([frontend/ppc.md](frontend/ppc.md#spe-21-the-e200z760n3s)). Random words
+are seldom one of its 792 rows, so a bit of the configuration (`CFG_ROWS`)
+has seven words in eight made of a row and random registers; the seeds are
+`seeds/ppc-spe2-jit/*.S` and the two guests of the SPE. 132,957 inputs
+before its doubleword accesses were lowered and 235,791 after, with no
+divergence -- and both backends call one function for its arithmetic, so it
+is `spe2.py` that asks whether that is right.
+
+`fuzz.sh ppc`, and `all` with it, had refused to start since fb40d90e, and
+nobody had run them after it: a check that a hand-written seed fits one input
+was added for G4MH's seeds, and PowerPC's `*-edges` are made to be cut.
+
 ## Fetch, and the JIT's data TLB: RV32
 
 `fuzz-rv32-vm` (`tests/fuzz/fuzz_rv32_vm.c`) reaches what fuzz-rv32-mmu
@@ -1579,6 +1595,16 @@ Not reached: TFTP's packet parsing and SLIP's framing, which are lwIP's
 and two clients at once on the gdb stub, which the transport does not
 allow. Found writing it, and fixed since: a reload rebuilt the bus
 without the virtio devices ([host/README.md](host/README.md)).
+
+### The unit tests, under the same sanitizers
+
+`scripts/fuzz.sh 1 unit` is no fuzzer: it runs each unit test in a process
+of its own in the fuzzers' tree, 55 in a minute, and is the last of `all`.
+Nobody had run them so, and four read what was not theirs: a row of a table
+whose address was before the memory, indexed and then skipped; the fifth
+byte of `"rts"`; and, in the TT's and the Falcon's tests, an odd pc, which a
+68030 cannot have, given by the test itself. All four were in the tests and
+none in the emulator.
 
 ## The corpus on the board
 

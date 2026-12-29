@@ -49,22 +49,11 @@ off everything that was neither.
       ([frontend/rv32.md](frontend/rv32.md#profiles)).
 - [ ] **The vector extension past Zve32f**: Zve64x/f/d, then V and its
       `misa` bit ([frontend/rv32-vector.md](frontend/rv32-vector.md)), wanted
-      2026-12-29, after SPE2.1; the
-      UDB and Sail configurations wait for an arch-test pin with vector
+      2026-12-29 and next; the UDB and Sail configurations wait for an arch-test pin with vector
       suites.
 
 ## PowerPC
 
-- [ ] **SPE2.1**, the MPC5675K's own core's vector unit (the e200z760n3's,
-      where this frontend is an e200z759n3 with SPE 1.1 and EFPU2): byte and
-      doubleword elements, dot products, 768 mnemonics more. Wanted
-      2026-12-29, in progress on `wip/spe2`. The documents: its core manual
-      (`docs/ppc/e200z760RM.pdf`, a download that is not tracked, which lists
-      SPE2.1 as one-line tables), the definitions (`docs/nxp/SPE2PIM.pdf`,
-      Rev. 1.0-2, which is tracked: pseudo-code and no encodings), and the
-      encodings are binutils' (`as -mspe2`, `objdump -M spe,spe2`). That core
-      has 64 TLB entries where this one has 32, and another rule for what is
-      unaligned.
 - [ ] Use CTU and FlexPWM to implement the MPC5675K's GTM equivalent, and
       plug it into the PCIe framework.
 

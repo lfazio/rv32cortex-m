@@ -120,7 +120,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|all]
+./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-spe2|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|unit|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -128,7 +128,9 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # the data TLB against a walk from the spec;
                                 # `rv32-vm`: the same in S/U code, fetch and
                                 # the JIT's probe; `rv32-vec`: rv32 with
-                                # the vector unit; `*-mpu`, `ppc-tlb`: an
+                                # the vector unit, `ppc-spe2`: ppc with
+                                # SPE 2.1; `unit`: the unit tests, once, in
+                                # that tree; `*-mpu`, `ppc-tlb`: an
                                 # MPU or TLB against its manual, one
                                 # instruction a step; `elf`, `upload`,
                                 # `floppy`, `gdb`, `virtio`: what arrives
@@ -279,6 +281,16 @@ Each has cost more than one session, and every one recurred.
   all in parallel -- and what survives may break a line nothing reaches.
   Nor is a small draw a verdict: 14 of the DSP's 89 survivors died of 60,000
   cases in place of 2,000, in which LSL had been drawn three times.
+- **What a tool leaves out by name is asked by another that does not**:
+  `spe2.py` skipped `evsubfaddwxss`, its page having two names, and the core had
+  not got it; a sweep of 589,824 words against objdump did. And a tool of the build is built
+  with the build's options: `ppc-dis` was the default core's, and "0 apart" was
+  about SPE 1.1.
+- **A guard for one target's inputs is run on every target**: the check that a
+  seed fits one input stopped `fuzz.sh ppc` and `all`, whose `*-edges` are made to
+  be cut, and only a target added beside them showed it.
+- **Run the tests themselves under the sanitizers**: four of the unit tests read
+  what was not theirs, one from an odd pc that no 68030 has (`fuzz.sh unit`).
 - **A harness must not be compiled into what it tests**: its copy loops had
   become DLS and LE, whose meaning LTPSIZE changes.
 - **A harness narrower than the value passes against the bug.**
@@ -1390,6 +1402,10 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   fail loudly, its HAL config names fail silently.
 - **A reserved peripheral address HardFaults the emulator**, not the
   guest: test the window with registers that exist.
+- **The end of the RAM is asked for**: `spe2dsp` took the 4 KB above its stack
+  for it, right for each size the host was given and wrong on the F746, whose
+  guest has 131,200 bytes (`ram_end`) -- and read it from DEAR: the loop was an
+  `lwzu`, which refused leaves its register.
 - **Board sizes are not host sizes**: 192 KB of `.bss` on a 320 KB part;
   a frontend that allocates its own memory map works on a host and
   cannot be ported (docs/memory.md); 10 KB of loop-kernel tables were a
@@ -1688,6 +1704,10 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   Motorola's package on the emulated 68040, 376,000 cases, refused a frame's
   size, its condition codes and four constants of the 68881's ROM that two
   readings of the manuals had agreed on (`fpsp.py`).
+- **A manual's pseudo-code can be run**: 934 of SPE 2.1's pages, read out of the
+  PDF and executed, are the vendor's reading and not a second one of ours; 143
+  are wrong by their own prose, and each correction has its reason beside it
+  (`spe2pim.py`, `ERRATA`).
 - **Two readings by one author agree on the author's mistakes**: the
   DSP56001's C and its model, 1.2 million cases, on a modulo moved by nought
   that the manual works out with numbers. A model finds slips, a manual's

@@ -33,7 +33,7 @@ of them can catch is a shared misreading of the manual.
 | MMU: the 32-entry TLB, MAS0–4 and 6, PID0, MMUCSR0, the `tlb*` instructions, address spaces, per-page VLE and per-page byte order | implemented ([below](#the-mmu)) |
 | The SPE APU 1.1 (`ev*`, `brinc`): the 64-bit GPRs' upper halves, the accumulator, every one of chapter 6's 173 instructions | implemented, in the interpreter (`ppc_spe.c`); under the JIT translated where MSR[SPE] is on, the rest through `ppc_ir_spe` ([below](#the-spe-under-the-jit)) |
 | EFPU2's vector half (`evfs*`, 45 instructions: the scalar operations on each element, EFPU2's permuted sums, differences and products, the compares into all four bits of a CR field) | implemented: `ppc_fpu_vexec`, the scalar unit an element at a time, the high element's status in SPEFSCR's H bits ([below](#the-signal-processing-extension)) |
-| SPE2.1's additions on the MPC5675K's core | **not implemented** — SPE-unavailable while MSR[SPE] is clear, as the core does; an illegal-instruction program interrupt once it is set |
+| SPE 2.1, the vector unit of the MPC5675K's own core: byte and doubleword elements, dot products, permutations, SPEFSCR[RM], that core's rule for alignment | implemented behind `PPC_SPE2`, **off by default** ([below](#spe-21-the-e200z760n3s)). Off, its words are what they are on the e200z759n3: SPE-unavailable while MSR[SPE] is clear, an illegal instruction once it is set |
 | Classic floating point (`fadd` …) | not on this core |
 | Caches, the debug facility (IAC/DAC/DBCR do hold what is written) | not modelled |
 | gdb stub | `src/frontend/ppc/ppc_gdb.c`: r0..r31, pc, msr, cr, lr, ctr, xer as `org.gnu.gdb.power.core`, then ev0h..ev31h, acc and spefscr as `org.gnu.gdb.power.spe` (gdb makes ev0..ev31 of them), big-endian, as `powerpc:e500` -- the nearest core gdb has, which names the Book E SPRs and the SPE where `powerpc:common` named 603 BATs and AltiVec; not the SPRs ([../gdb.md](../gdb.md#the-guest-stub)) |
@@ -188,7 +188,8 @@ with its section beside it in the code; nothing here has met an e200.
 TLB" -- the revision history says "Corrected number of MMU TLB entries
 to 64" -- and SPE2.1 beside the EFPU, where the e200z759n3 manual
 this frontend follows gives 32 entries (TLB1CFG NENTRY `0x20`), EFPU2
-and SPE 1.1 (below). The peripherals (INTC, STM, SWT, two cores) are the MPC5675K's.
+and SPE 1.1 (below). `-DPPC_SPE2=ON` gives it the other core's vector
+unit and not its TLB. The peripherals (INTC, STM, SWT, two cores) are the MPC5675K's.
 So a guest written for that part that uses TLB entries 32 to 63 fails
 here; that the two agree on everything else about the MMU -- the 8-bit
 PID, pages from 1 KB to 4 GB, IPROT, the five instructions -- is the
@@ -496,7 +497,8 @@ reset.
 **The cores here are e200z759n3s, and the MPC5675K's are e200z760n3s**
 (1.4.1): a 64-entry TLB where this has 32, and SPE2.1 where the
 e200z759n3 has SPE 1.1 -- this implements 1.1
-([below](#the-signal-processing-extension)), which 2.1 contains. The
+([below](#the-signal-processing-extension)), which 2.1 contains, and
+2.1 when it is asked for ([below](#spe-21-the-e200z760n3s)). The
 e200z759n3 manual defines its version, **SPE 1.1, an instruction a page** -- chapter 6,
 about 170 of them, RTL and encoding each, the accumulator, SPEFSCR's
 overflow and saturation bits -- beside EFPU2's vector half in chapter 5;
@@ -1604,6 +1606,102 @@ file built on it. Each is put in on purpose now, and the three rerun are
 found; the last by the runner itself dying, since a mutant that lets it
 reach C's division traps the host.
 
+### SPE 2.1, the e200z760n3's
+
+`-DPPC_SPE2=ON`, off by default: `ppc_spe2.c` adds 792 encodings, 784
+mnemonics, to SPE 1.1's, and changes two rules of the ones there were.
+Off, none of it is built.
+
+**Two documents, and neither is enough.** Chapter 6 of the e200z760n3's
+manual has tables of a line each: which instructions there are, which
+write ACC, the addressing modes, what is misaligned. What each computes is
+in the *SPE2 Programming Interface Manual* alone (`docs/nxp/SPE2PIM.pdf`,
+PIM), a page of pseudo-code an instruction. Neither prints an encoding;
+those are binutils' (`as -mspe2`, `objdump -M spe,spe2`), asked and not
+copied. **No e200 has been asked anything**: the manuals are the only
+authority, here as everywhere in this frontend.
+
+**A row, not a function.** An instruction is a line of `ppc_spe2.def`:
+its word, one of 27 families, and the family's parameters -- the 326
+products are two families, which lanes meet which, signed or not,
+fractional, saturating, rounded, guarded, and what is accumulated. The
+decoder finds the row, and the backends hand the row and three register
+numbers to `ppc_spe2_exec`.
+
+What changes for SPE 1.1's:
+
+- **Alignment** (6.2.10.2). Only `evldd`, `evldw`, `evldh` and their
+  stores, with `x`, `u` and `ux`, fault, and **off a word**, where SPE
+  1.1's core wants each access's whole width; everything else is made
+  wherever it is. A doubleword off its own boundary is two words, and
+  what the second refuses is refused before the first is stored.
+- **SPEFSCR[RM]** (6.2.4) rounds the fractional results that round, but
+  for `evmhssfr`, `evmwhssfr` and `evrnd*`, which keep their own.
+
+**The modify forms** (`evldhmx`, `evstdhmx` ...) take rA's upper word for
+a control word: plain, circular (mode 8: rB a doubleword's, the length a
+multiple of 8 -- or an alignment interrupt) and bit-reversed (mode 10). The
+other modes are reserved, and a program interrupt with ESR[PUO], nothing
+done.
+
+**Where the two disagree, or a page with itself**: `evaddhx` is the PIM's
+page and not table 6-3 of the core's manual; the shifts of bytes keep
+four bits of their count, as their pseudo-code has it, where the prose
+says five; the forms that write rA back with rA = 0 are illegal, as each
+page's pseudo-code raises; and the instructions that only the PIM has
+(`evpopcntb` ...) are there. 143 pages' pseudo-code does not say what
+their prose and figures do -- a word's bits for a halfword's result, one
+product added twice and another left out, a doubleword written as `0:31`
+-- and each correction is in `spe2pim.py`'s `ERRATA` with its reason.
+
+#### How it is held
+
+- **`spe2.py` runs the manual.** `spe2pim.py` reads the pseudo-code out
+  of the PDF, subscripts and indents by their place on the page, and
+  executes it: 934 instructions, SPE 1.1's among them. So the reference
+  is the vendor's text and not a second reading by who wrote the first,
+  which is all `spe.py` can be. Ctest `ppc-spe2-manual`; both encodings,
+  and a little-endian page.
+- **`spe2enc.py`** asks 589,824 words of `ppc-dis` and of objdump:
+  228,130 are SPE 2.1's by both, with the same operands; 10,064 that
+  objdump names are reserved or not this core's, and 1,953 are the illegal
+  forms. It found `evsubfaddwxss` missing,
+  which `spe2.py` had left out by name.
+- **`spe2dsp`** (`tests/guest/ppc/spe2dsp.c`): nine kernels against C -- a
+  FIR over a circular buffer, a sum of absolute differences, a complex
+  multiply, a byte swap by `evperm`, a search, a bit-reversed copy -- then
+  the refused modes, and each doubleword form at every offset and at each
+  byte short of the RAM's end. 15,919 checks, both backends.
+- **`fuzz.sh ppc-spe2`**: programs that are seven eighths SPE 2.1.
+  132,957 inputs before the lowering and 235,791 after it, no divergence.
+- **Mutants.** 1,901 of `ppc_spe2.c`: 1,546 caught by the tools, 223 by
+  the unit tests, 9 that never ended, 8 that did not compile, 115 alive.
+  Those named what the draws lacked, `INT64_MIN / -1` once more, and 94
+  are left: loops a lane past the last, the width of an operand no form
+  uses, bits shifted out. 104 of the lowering: 22 left.
+
+#### Under the JIT, and what it costs
+
+The doubleword loads and stores are two words of IR, the plain, indexed and
+updating forms; `evldb` at an odd address is read from the memory itself.
+**All the arithmetic is a call**, decoded at translation, so a loop of it is
+worth 3.4 times the interpreter, where SPE 1.1's spedsp is 10.7.
+
+| F746, host cycles an instruction | interpreted | JIT |
+|---|---|---|
+| spe2dsp, 1,000 iterations, every form a call | 413.78 | 263.84 |
+| the same, the doubleword accesses in IR | | 118.67 |
+| **spe2dsp with the checks at the RAM's end, 3.86M instructions** | **374.41** (6.59 s) | **109.57** (1.93 s) |
+| spedsp, SPE 1.1's, `PPC_SPE2` off | | 18.28 |
+| the same, on: no doubleword boundary to ask | | 16.04 |
+| CoreMark, off, against the commit before all this | 117.70 to 117.66 | 9.83 to 9.83 |
+| CoreMark, on | 115.81 | 9.81 |
+
+On the host 66% of what is left of spe2dsp is `ppc_spe2_exec`: `evsetgtbu.`,
+`evsad4ubaaw`, two dot products and `evldhmx` are 454,040 of its calls. They could be
+IR as SPE 1.1's are; no guest here asks for it. The option is 31 KB of
+firmware (spedsp's, 210,576 bytes to 241,300).
+
 ## The JIT
 
 `--jit` selects `ppc_backend_jit`, built from `ppc_ir.c` through the
@@ -1900,6 +1998,7 @@ and says it skipped them when it does not.
 | `ppc-coremark-tlbmiss` | CoreMark with the TLB filled on demand by a miss handler in `crt0.S`, two refill entries for a working set of five pages: 26,652 `tlbwe` in a run |
 | `ppc-park` | a `wait` nothing may end: the run must stop there, and the line after it must not print |
 | `ppc-efpu2` | **compiled by clang for the FP unit**, the only guest that is: the four operations and three compares over every pair of 22 values chosen for EFPU2's defaults and the fast path's edges, conversions both ways, a polynomial, and the sticky bits -- 2,475 checks against `efpu.py`'s model, through `efpu2_want.py`. Built where a clang can emit EFPU2, skipped with a message where none can |
+| `ppc-spe2dsp` | nine kernels in SPE 2.1 and its refusals, 15,919 checks; built with `-DPPC_SPE2=ON` ([above](#how-it-is-held)) |
 | `ppc-coremark`, `ppc-crypto` | the shared benchmarks |
 | `ppc-dhrystone` | Dhrystone 2.1 by GCC, its report's doubles compiler-rt's: 577 instructions a run, where RV32 takes 472 and ARMv7-M 453 (retired over runs). The time base counts instructions, so "microseconds" are instructions and the figure is the same on both backends |
 | `ppc-whetstone` | Whetstone 1.2 by clang for the FPU, against the EFPU2 picolibc: 8,371,269 instructions at LOOP 100, where RV32 with F takes 10,665,816. `ppc-whetstone-digest` is LOOP 10 with the per-module reports |
@@ -1929,6 +2028,8 @@ will execute without complaint.
 | `check.py` | binutils: every encoding, both directions |
 | `cases.py` | a Python model on unbounded integers, the interpreter and the JIT, three ways |
 | `spe.py` | the SPE APU 1.1 against a model in its pages' RTL, the interpreter and the JIT |
+| `spe2.py` | SPE 2.1 against its manual's pseudo-code, read from the PDF and executed, the interpreter and the JIT |
+| `spe2enc.py` | binutils: which words are SPE 2.1's, and their operands |
 | `efpu.py` | exact rational arithmetic, scalar and vector |
 | `ppc-alu` | Python's integers, through a compiler |
 | `ppc-sys` | the manual, section by section |
@@ -1985,6 +2086,7 @@ probes them).
 |---|---|
 | 44 in the translator and the interpreter, against `cases.py` | 44 |
 | 46 in the SPE -- `ppc_spe.c`, its decode table, the MSR[SPE] gate -- against `spe.py`, `test_ppc.c` and `check.py` | 46, three only once `spe.py` put in the relations they need ([above](#the-signal-processing-extension)) |
+| 1,901 in SPE 2.1 -- every line of `ppc_spe2.c`, by `mutate-file.py` -- against `spe2.py` and `test_ppc.c` | all but 94, which change nothing ([above](#how-it-is-held)) |
 | 18 in EFPU2's vector half -- `ppc_fpu_vexec`, its decoding, the interpreter's case -- against `efpu.py`, `spe.py`, `test_ppc.c` and `check.py` | 18 |
 | 9 in the little-endian page's path, against `cases.py`'s `bl`, `vl` and `vf` | 9, the JIT's fetch only once its wrong reading was a valid instruction |
 | 30 in the FP unit, against `efpu.py` | 28; the other two change nothing observable |
@@ -2082,7 +2184,8 @@ existing rather than on the frontend being compiled in.
 - **Of the SPE under the JIT**, the `evfs*` are called and not lowered,
   and so is every load and store under a TLB, whose page may be of either
   byte order ([above](#the-spe-under-the-jit)); the halfword lanes'
-  unsigned saturating forms keep their sequences.
+  unsigned saturating forms keep their sequences. Of SPE 2.1's, all but
+  the doubleword loads and stores ([above](#spe-21-the-e200z760n3s)).
 - **The peripheral window is not inlined.** The other three's are
   little-endian, as the window is; here every access would be swapped, and
   no guest drives a board's peripherals.

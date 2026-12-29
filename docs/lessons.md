@@ -7827,3 +7827,46 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   single-shot control's. And an event
   came before the address of the branch in front of it as well, which no
   question had asked (`e.open`, `let_address`, `windows` in `etm.S`).
+- **An instruction left out twice.** `spe2.py` asks each mnemonic that has a page,
+  and had a list of two that it did not, with a reason: `evsubfaddwxss`, whose
+  page has one name in its title and another in its text. It was missing from the
+  table too, and nothing said so. The sweep of the words did, which has no list of
+  names: 589,824 words given to `ppc-dis` and to objdump. Before it, `check.py` had
+  said "0 apart" of the same core, and that was too good: `ppc-dis` was built
+  without `PPC_SPE2`, and the two agreed about SPE 1.1. And the sweep compared
+  operands as numbers with the `r` taken off, so that a register 5 was the
+  same as an immediate 5.
+- **`fuzz.sh ppc` no longer started.** Hand-written seeds had been cut at 256
+  bytes, their handlers apart, so a check was added that a seed fits one input.
+  PowerPC's `*-edges` seeds are 64-byte cases made to be cut, over the
+  length together, and the script refused them and stopped: `ppc`, and `all`, which
+  goes through it; the commit had run the target it was for (fb40d90e). It was found
+  the same day by adding a target beside it, and by nothing else. What is changed for one
+  target is run for each that shares the line.
+- **The lowest by minus one, once more.** `INT64_MIN / -1` is in `cases.py`'s
+  docstring, was missing from `spe.py`, and was missing from `spe2.py`, which draws
+  its operands in a function of its own. Two mutants of the doubleword divide lived.
+  It is drawn in three cases of ten of each divide now, and not by chance.
+- **The manual, executed.** A reading of 934 pages of pseudo-code by whoever wrote the
+  C would have been wrong where the C was. pdftohtml gives each word's place and size,
+  which is what tells a subscript from a factor and an `else` from its `if`, and the
+  pages can be parsed and run. 143 of them did not then agree with their own prose, with
+  their figure or with seven sisters: a word's bits for a halfword's result, four
+  products of which one is added twice. Each has its reason in `ERRATA`, and the C is
+  held to what is left. It is still one book: no part was asked.
+- **The RAM's end, on the board.** The checks of a doubleword at each byte short of the
+  RAM's end passed on the host at every size tried, with the end taken for the next
+  4 KB above the stack, and the F746 refused the first of them nine times where none
+  was due: its guest has 128 KB and 128 bytes. The figure beside it, 145.68 cycles an
+  instruction, was the time of printing failures. Then the end was looked for, word
+  by word until one is refused, and came out a word short: GCC had made the loop an
+  `lwzu`, and one that is refused does not move its register, while the handler goes on
+  behind it. DEAR has the address.
+- **The tests were not clean either.** The fuzzers' tree builds everything under ASan
+  and UBSan, and the unit tests in it had never been run. The first stopped in a
+  table's row whose memory it skipped a line later; then a string's fifth byte, of
+  `"rts"`; then a halfword read at an odd address by the bus, which read as a defect of
+  the 68030's fetch, and was a test that had added one to the pc to have an address
+  error. A jump to an odd address is the jump's fault there, and the pc is
+  never odd: the test takes a bus error by an instruction now. `fuzz.sh unit` runs
+  the 55, a process each, and `all` ends with it.
