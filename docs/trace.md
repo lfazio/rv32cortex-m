@@ -24,8 +24,8 @@ of trace (appendix A). The ETM-M7's Technical Reference Manual
 with no file to keep; what an M7's was built with is [in its own
 registers](#what-the-m7s-was-built-with). The units beside it are in the
 ARMv7-M manual (DDI 0403E: the ITM C1.7, the DWT C1.8, the TPIU C1.10, and
-their packets, appendix D4) and in the Cortex-M7's (DDI 0489F, chapters 9 to
-13).
+their packets, appendix D4) and in the Cortex-M7's
+(`docs/arm/DDI0489F_cortex_m7_trm.pdf`, chapters 9 to 13).
 
 ## RISC-V: E-Trace through the Trace Control Interface
 
