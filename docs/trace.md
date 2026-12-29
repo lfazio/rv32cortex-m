@@ -832,13 +832,21 @@ state, as TODO.md says, and the trace stream is ETMv4's packets -- trace
 info, trace on, addresses, atoms (E and N), exceptions -- from the same
 retirement points as RISC-V's.
 
-**The oracle is the open question.** The F746 has the real ETM, but its
-Nucleo's ST-LINK carries SWO alone, not the parallel trace port, so the
-board cannot be asked for an ETM capture without another probe; the
-N6's Cortex-M55 is ETMv4 too, and whether its trace buffer can be read
-through this probe is to be found out. Without a capture the
-specification's own decoding rules are the reference, which is the
-weaker position this project avoids where a board can answer.
+**The oracle is the boards, through gdbtrace.** This page said until
+2026-12-29 that no board could be asked: the Nucleo's ST-LINK carries SWO
+alone, not the parallel trace port. gdbtrace's documentation has a way on
+three of them, tested there and not yet tried from here:
+
+| board | core | the way out |
+|---|---|---|
+| F746 | M7, ETMv4 | the SWO pin, the core stalled to the pin's rate (`--etm-port swo --etm-stall`) |
+| N6 | M55, ETMv4.5 | the part's ETR, into a buffer in its RAM (`--etm-port etr`) |
+| RP2350 | M33, ETMv4.2 | the TPIU's capture FIFO, emptied into RAM by a DMA channel (`--etm-port etr`) |
+
+It decodes them itself, and holds its decoder to OpenCSD's. So the emulated
+unit's packets have a real one's to be compared with, for one program on both,
+as ARMv7-M's instructions have the M7's answers. The F446's is ETMv3, another
+protocol.
 
 ## Stages
 
@@ -848,4 +856,4 @@ weaker position this project avoids where a board can answer.
 | 2 | RV32's translated code reporting its transfers, the encoder walking the image, against stage 1 | done, [above](#stage-2-translated-code-reporting) (2026-12-02) |
 | -- | Sdtrig's trace actions, and the end of a session as 7.5.1 has it | done, [above](#sdtrigs-trace-actions) (2026-12-04) |
 | 3 | RISC-V data trace: chapter 15's packets, the interpreter feeding it, the JIT standing aside | done, [above](#stage-3-data-trace) (2026-12-28) |
-| 4 | ETMv4 for ARMv7-M, after IHI0064 and an answer to the oracle question | designed |
+| 4 | ETMv4 for ARMv7-M, once IHI0064 and DDI0494 are here | designed |

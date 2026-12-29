@@ -132,9 +132,10 @@ Nothing is open here alone. This page's first list -- `PREPARE` and
 `DISPOSE`, the unsigned loads, `CALLT`, the FPU, the MPU, user mode, the
 coprocessor bits, `ISPR` and `PMR`, the interrupt table, the register
 banks, a RAM per PE -- is all in, and
-[../../frontend/g4mh.md](../../frontend/g4mh.md) describes it; what is
-left, the guest modes, is in [../../TODO.md](../../TODO.md#rh850--g4mh); the
-debug level waits for a document that describes it.
+[../../frontend/g4mh.md](../../frontend/g4mh.md) describes it, the guest
+modes since 2026-12-29 too. The timers still wanted are in
+[../../TODO.md](../../TODO.md#rh850--g4mh); the debug level waits for a
+document that describes it.
 
 ## Discarded
 

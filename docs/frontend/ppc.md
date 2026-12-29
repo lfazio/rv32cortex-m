@@ -507,7 +507,7 @@ tracked), has SPE2.1, "fully backward compatible with the original SPE",
 adding byte and doubleword elements: about 530 mnemonics, but only as
 tables of a line each (6.2.8, 6.2.9) -- which exist, which write ACC,
 the circular and bit-reversed addressing modes -- with the definitions
-left to NXP's SPE2 Programming Interface Manual, which is not here. The
+left to NXP's SPE2 Programming Interface Manual (`docs/nxp/SPE2PIM.pdf`). The
 encodings of both are in binutils (`as -mspe2`; `objdump -M spe,spe2`
 -- `-M spe2` alone reads `evaddw` as AltiVec's `vaddubs`). The core
 modelled is still the one `docs/ppc/e200z759CRM.pdf` describes; the SoC

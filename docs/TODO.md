@@ -58,11 +58,12 @@ off everything that was neither.
       e200z760n3, whose peripherals are already here, is open. It has 64
       TLB entries where this frontend's e200z759n3 has 32, and SPE2.1
       where this one has SPE 1.1 and EFPU2: byte and doubleword elements,
-      ~530 mnemonics. The documents are in the tree: its core manual
-      (`docs/ppc/e200z760RM.pdf`, which lists SPE2.1 as one-line tables),
+      ~530 mnemonics. The documents are at hand: its core manual
+      (`docs/ppc/e200z760RM.pdf`, a download that is not tracked, which lists
+      SPE2.1 as one-line tables),
       the definitions (`docs/nxp/SPE2PIM.pdf`, Rev. 1.0-2: pseudo-code for
       853 intrinsics, no encodings), and the encodings are binutils' (`as
-      -mspe2`, `objdump -Mspe2`).
+      -mspe2`, `objdump -M spe,spe2`).
 - [ ] Use CTU and FlexPWM to implement the MPC5675K's GTM equivalent, and
       plug it into the PCIe framework.
 
@@ -74,11 +75,10 @@ off everything that was neither.
       unit's registers in the core state and the buffer in the JIT.
       Designed ([trace.md](trace.md#armv7-m-the-etm)): ETMv4, as the
       M7's, from the retirement points E-Trace's stage 2 reports. It waits
-      for two documents in `docs/arm/` -- IHI0064, the architecture and its
+      for two documents in `docs/arm/`: IHI0064, the architecture and its
       packets, and [DDI0494](https://support.arm.com/documentation/ddi0494/d/introduction),
-      the ETM-M7's registers and options -- and for an oracle -- the Nucleo's ST-LINK
-      has no parallel trace port, and whether the N6's trace buffer can be
-      read through its probe has not been asked.
+      the ETM-M7's registers and options. It no longer waits for an oracle:
+      gdbtrace captures the real ETM of three of the boards here.
 
 ## m68k
 
@@ -89,6 +89,10 @@ off everything that was neither.
 ## RH850 / G4MH
 
 - [ ] **TAUD on the RH850/U2B6**, built on the STM32 timers that remain
-      free and plugged into the PCIe framework.
+      free and plugged into the PCIe framework. The
+      [clocks](frontend/g4mh.md#the-clocks) and the
+      [ports](frontend/g4mh.md#the-ports) it would sit between are in; the
+      ports have no source yet for a timer's output, or for any alternative
+      function but the ECM's.
 - [ ] **An emulated GTM** for the STM32F746ZG and the STM32N657, plugged
       into the PCIe framework.
