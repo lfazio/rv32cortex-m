@@ -1596,9 +1596,10 @@ static bool rv_ir_vmem(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
         ((insn >> 20) & 31u) == 0x08u /* lumop: whole registers */ &&
         (nf == 0u || nf == 1u || nf == 3u || nf == 7u) &&
         vd % (nf + 1u) == 0u && (!store || width == 0u) &&
-        (width == 0u || width >= 5u) && width != 7u &&
+        (width == 0u || width >= 5u) && (width != 7u || RV_ELEN == 64) &&
         emu_ir_can_lower(EMU_IR_VMEM, 0u)) {
-        const uint32_t ew = (width == 0u) ? 0u : width - 4u; /* log2 bytes */
+        /* log2 bytes; a doubleword's as words, for the bytes are the same */
+        const uint32_t ew = (width == 0u) ? 0u : (width == 7u) ? 2u : width - 4u;
         const uint32_t glg = (nf == 0u) ? 0u : (nf == 1u) ? 1u : (nf == 3u) ? 2u : 3u;
 
         uint16_t vl = emu_ir_const(b, ((nf + 1u) * RV_VLENB) >> ew);
@@ -1632,6 +1633,14 @@ static bool rv_ir_vmem(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
     case 0u: eew = 0u; break;
     case 5u: eew = 1u; break;
     case 6u: eew = 2u; break;
+#if RV_ELEN == 64
+    case 7u: /* unit-stride, one field and unmasked, or the helper's */
+        if ((insn >> 25) != 1u) {
+            return false;
+        }
+        eew = 3u;
+        break;
+#endif
     default: return false; /* EEW 64: the helper's */
     }
     const uint32_t bytes = rv_vec_vlmax(g_vt) << eew;
@@ -1688,8 +1697,20 @@ static bool rv_ir_vmem(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
     vs_mark(b);
     (void)emu_ir_emit(b, EMU_IR_SETPC, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP, pc,
                       0u);
-    emu_ir_vmem(b, (uint8_t)RV_IR_HELPER_VEC, emu_ir_get(b, rv_rs1(insn)),
-                emu_ir_get(b, RV_IR_VL), emu_ir_const(b, insn),
+
+    /*
+     * Doublewords are twice as many words: the same bytes, none of which
+     * can fault where they are copied, and the helper, which is asked by
+     * the instruction, where they are not.
+     */
+    uint16_t vl = emu_ir_get(b, RV_IR_VL);
+
+    if (eew == 3u) {
+        vl = emu_ir_alu(b, EMU_IR_ADD, vl, vl);
+        eew = 2u;
+    }
+    emu_ir_vmem(b, (uint8_t)RV_IR_HELPER_VEC, emu_ir_get(b, rv_rs1(insn)), vl,
+                emu_ir_const(b, insn),
                 EMU_IR_VMEM_IMM(vd, glg, eew, store) | EMU_IR_VMEM_FRAC(frac) |
                     (vm ? 0u : EMU_IR_VMEM_MASK(0u)));
     return true;
@@ -2460,6 +2481,52 @@ static bool rv_ir_vec_inline(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
 }
 #endif
 
+#if RV_ELEN == 64
+/*
+ * SEW 64, unmasked: what is done to a doubleword by doing it to each of
+ * its words -- the logicals and vmv.v.v, and with an immediate where both
+ * words of it are the same, which 0 and -1 are -- is EMU_IR_VOP on twice
+ * as many of 32 bits.
+ */
+static bool rv_ir_vec64(emu_ir_block_t *b, uint32_t insn)
+{
+    const uint32_t f3 = (insn >> 12) & 7u;
+    const uint32_t vs2 = (insn >> 20) & 31u;
+    const uint32_t r1 = (insn >> 15) & 31u; /* vs1, or simm5 */
+    const uint32_t vd = (insn >> 7) & 31u;
+    const bool vv = f3 == 0u;
+    const uint32_t nlg = vt_nlg(); /* no fraction of one holds an element */
+    const uint32_t grp = 1u << nlg;
+    uint32_t vop;
+
+    if ((!vv && (f3 != 3u || (r1 != 0u && r1 != 31u))) || ((insn >> 25) & 1u) == 0u) {
+        return false;
+    }
+    switch (insn >> 26) {
+    case 0x09u: vop = EMU_IR_V_AND; break;
+    case 0x0Au: vop = EMU_IR_V_OR; break;
+    case 0x0Bu: vop = EMU_IR_V_XOR; break;
+    case 0x17u: vop = EMU_IR_V_MV; break;
+    default: return false;
+    }
+    const uint8_t aux = EMU_IR_VOP_AUX(vop, 2u, !vv);
+
+    if (vd % grp != 0u || (vv && r1 % grp != 0u) ||
+        (vop == EMU_IR_V_MV ? vs2 != 0u : vs2 % grp != 0u) ||
+        !emu_ir_can_lower(EMU_IR_VOP, aux)) {
+        return false;
+    }
+    vs_mark(b);
+    const uint16_t vl = emu_ir_get(b, RV_IR_VL);
+
+    (void)emu_ir_emit(b, EMU_IR_VOP, aux,
+                      vv ? EMU_IR_NO_TEMP : emu_ir_const(b, (r1 != 0u) ? ~0u : 0u),
+                      emu_ir_alu(b, EMU_IR_ADD, vl, vl),
+                      EMU_IR_VOP_IMM(vd, vs2, r1, nlg), 0u);
+    return true;
+}
+#endif
+
 #if RV_EXT_ZVE32X
 /* One of OP-V: emitted inline, or a call of its own function. */
 static bool rv_ir_vec(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
@@ -2468,12 +2535,12 @@ static bool rv_ir_vec(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
 
 #if RV_EXT_ZVE64X
     /*
-     * Elements of 64 bits are rv_vec.c's: no lowering below has them. Nor
-     * the 64-bit side of a widening or a narrowing at SEW 32, which each
-     * declines by its own test of SEW.
+     * Elements of 64 bits are rv_vec.c's but for what rv_ir_vec64 has. So
+     * is the 64-bit side of a widening or a narrowing at SEW 32, which
+     * each lowering below declines by its own test of SEW.
      */
     if (f3 != 7u && g_vt != RV_IR_VT_UNKNOWN && ((g_vt >> 3) & 7u) == 3u) {
-        return false;
+        return !h_vs_off(cpu) && rv_ir_vec64(b, insn);
     }
 #endif
     if (rv_ir_vec_inline(cpu, b, insn)) {

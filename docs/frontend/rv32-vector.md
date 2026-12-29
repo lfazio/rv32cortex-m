@@ -15,8 +15,9 @@ way there, each a whole extension a guest can be told about:
 2. **Zve32f** -- single-precision FP on top, through the scalar unit's
    SoftFloat as F's are. *Done* (below): `-DRV32_EXT_ZVE32F=ON`, with
    Zve32x and F, named `zve32f_zve32x_zvl128b`.
-3. **Zve64x, Zve64f, Zve64d** -- 64-bit elements.
-4. **V**, and the `misa` bit.
+3. **Zve64x, Zve64f, Zve64d** -- 64-bit elements. *In, being checked*
+   (below): `-DRV32_EXT_ZVE64X=ON`, `-DRV32_EXT_ZVE64D=ON`.
+4. **V**, and the `misa` bit. *In, being checked*: `-DRV32_EXT_V=ON`.
 
 VLEN is 128 on every platform: 512 bytes of registers a hart, which the
 boards can afford, and what Spike calls `zvl128b`.
@@ -100,6 +101,38 @@ chooses as Spike does**, which is what the probes compare against:
   destination may be the lowest register of its wider source, a mask
   the first register of the group it is computed from, and `viota`'s
   destination may not hold its source at all.
+
+### 64-bit elements
+
+`tests/guest/vecall.c` runs every encoding of OP-V and of the vector
+accesses there is and prints a checksum a line: 1,018 lines, the same as
+Spike's on both backends, and on the F746 under the JIT the same as the
+host's (V, `-DVECALL_CASES=4 -DVECALL_REPS=10`, 2026-12-29).
+`probes/vec-e64-fault.S` and `probes/vec-fp-e64.S` ask Spike the rest, and
+`scripts/fuzz.sh SECS rv32-v` holds one backend to the other.
+
+Under the JIT an instruction at SEW 64 is a call of `rv_hart_vec`, but for
+what is the same done to its words: a unit-stride or whole-register access
+of doublewords is `EMU_IR_VMEM` of twice as many words, and unmasked
+`vand`, `vor`, `vxor` and `vmv.v` with a vector, or with an immediate of 0
+or -1, `EMU_IR_VOP` at 32 bits (`rv_ir_vec64`). The 18 loops of
+`tests/guest/vloops64.h`, 100 rounds, in millions of host instructions
+(callgrind, x86-64), before that, with it, and built without vectors:
+
+| loop | all by the helper | now | scalar |
+|---|---|---|---|
+| `addl` | 43.2 | 19.2 | 13.4 |
+| `dotl` | 24.4 | 24.1 | 11.4 |
+| `clampl` | 49.2 | 32.9 | 12.4 |
+| `addd` | 48.0 | 24.0 | 65.7 |
+| `axpyd` | 61.4 | 37.2 | 78.3 |
+| `sumd` | 66.0 | 66.0 | 65.9 |
+| `dtoi` | 44.0 | 35.8 | 47.0 |
+
+Two elements a register do not pay for a call: a loop of 64-bit integers is
+still 1.4 to 2.9 times slower with vectors than without, and one of doubles,
+which a scalar core here computes by SoftFloat too, up to 2.9 times faster
+(`maxd`). Not timed on a board yet.
 
 ## The two backends
 

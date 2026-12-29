@@ -886,6 +886,21 @@ foreach(_v vloops vloops-s)
                           -DVLOOPS_ROUNDS=${VLOOPS_ROUNDS} -DVLOOPS_ONLY=${VLOOPS_ONLY})
 endforeach()
 
+# And its loops of 64-bit integers and doubles (vloops64.h).
+if(RV32_EXT_ZVE64D)
+    foreach(_v vloops64 vloops64-s)
+        # The scalar one with D, which zve64d names in the other.
+        string(REGEX REPLACE "^(rv32i?m?a?)fc" "\\1fdc" _march ${RV_GUEST_MARCH})
+        if(_v STREQUAL "vloops64")
+            set(_march ${RV_GUEST_MARCH}_zve64d_zvl128b)
+        endif()
+        add_guest_image(${_v} SOURCES start.S vloops.c
+                        FLAGS -march=${_march} -O3 -ffp-contract=off -DVLOOPS_64=1
+                              -DVLOOPS_ROUNDS=${VLOOPS_ROUNDS}
+                              -DVLOOPS_ONLY=${VLOOPS_ONLY})
+    endforeach()
+endif()
+
 # The vector unit's single precision on special values (vecfp.c), for
 # the board, where SoftFloat and the host-float comparisons run on an M7.
 add_guest_image(vecfp SOURCES start.S vecfp.c

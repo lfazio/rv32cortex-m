@@ -586,6 +586,17 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         set_tests_properties(guest-vloops-check PROPERTIES
             LABELS fast PASS_REGULAR_EXPRESSION "^PASS 39 loops")
     endif()
+    if(TARGET guest-vloops64 AND TARGET guest-vloops64-s
+       AND EMU_GUEST_ARCH_RV32)
+        add_test(NAME guest-vloops64-check
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${PROJECT_SOURCE_DIR}/tests/guest/vloops-check.py"
+                         $<TARGET_FILE:emu-host>
+                         "${CMAKE_BINARY_DIR}/guest/vloops64.bin"
+                         "${CMAKE_BINARY_DIR}/guest/vloops64-s.bin")
+        set_tests_properties(guest-vloops64-check PROPERTIES
+            LABELS fast PASS_REGULAR_EXPRESSION "^PASS 18 loops")
+    endif()
     # Every rounding mode on ties (vecround.c): one checksum, both backends.
     if(TARGET guest-vecround AND RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32)
         add_test(NAME guest-vecround-both

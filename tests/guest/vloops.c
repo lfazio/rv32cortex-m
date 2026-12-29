@@ -24,6 +24,9 @@
  * for Helium and for the scalar core, where GCC wants other operations --
  * tail-predicated loops, VPT blocks -- and the clock is SysTick, so both
  * figures are instructions.
+ *
+ * With -DVLOOPS_64=1, vloops64 and vloops64-s: the loops of vloops64.h, of
+ * 64-bit integers and doubles, in their place.
  */
 
 #include <stddef.h>
@@ -57,6 +60,16 @@ static int wanted(const char *name)
 }
 
 #define N 256
+#if VLOOPS_64
+#define WORDS (2 * (N + 16))
+#define LONGS                                                                  \
+    int64_t l[N + 16];                                                         \
+    uint64_t ul[N + 16];                                                       \
+    double d[N + 16];
+#else
+#define WORDS (N + 16)
+#define LONGS
+#endif
 #define R restrict
 #define LOOP static __attribute__((noinline)) void
 #define EXACT_FP                                                               \
@@ -199,7 +212,8 @@ static union {
     int16_t h[N * 2 + 32];
     uint16_t uh[N * 2 + 32];
     int32_t w[N + 16];
-    uint32_t uw[N + 16];
+    uint32_t uw[WORDS];
+    LONGS
 } g_a, g_b;
 static float g_fa[N + 16], g_fb[N + 16]; /* in [-2, 2) */
 static float g_fi[N + 16];               /* small integers: exact sums */
@@ -208,20 +222,26 @@ static union {
     int16_t h[N * 2 + 32];
     uint16_t uh[N * 2 + 32];
     int32_t w[N + 16];
-    uint32_t uw[N + 16];
+    uint32_t uw[WORDS];
     float f[N + 16];
+    LONGS
 } g_d;
 
 /* What a loop that returns a value puts it in. */
 static uint32_t g_ret;
 
-static uint32_t bits_of(float f)
+__attribute__((unused)) static uint32_t bits_of(float f)
 {
     uint32_t b;
 
     __builtin_memcpy(&b, &f, 4);
     return b;
 }
+
+#if VLOOPS_64
+static uint32_t rnd(void);
+#include "vloops64.h"
+#else
 
 /* --- integers ------------------------------------------------------- */
 
@@ -661,10 +681,15 @@ LOOP l_sqrtf(int n)
     }
 }
 
+#endif /* !VLOOPS_64 */
+
 static const struct {
     const char *name;
     void (*fn)(int n);
 } k_loops[] = {
+#if VLOOPS_64
+    VLOOPS_TABLE
+#else
     {"sum32", l_sum32},     {"dot8", l_dot8},       {"dot16", l_dot16},
     {"sad", l_sad},         {"max32", l_max32},     {"rev8", l_rev8},
     {"rev32", l_rev32},     {"count", l_count},     {"thresh", l_thresh},
@@ -678,6 +703,7 @@ static const struct {
     {"clampf", l_clampf},   {"fminmax", l_fminmax}, {"absf", l_absf},
     {"itof", l_itof},       {"ftoi", l_ftoi},       {"pcmtof", l_pcmtof},
     {"ftopcm", l_ftopcm},   {"mat4", l_mat4},       {"sqrtf", l_sqrtf},
+#endif
 };
 
 /* Trip counts: either side of a register and of a group, and the lot. */
@@ -732,6 +758,9 @@ int main(void)
         g_fb[i] = (float)((int32_t)(rnd() >> 12) - (1 << 19)) / (float)(1 << 18);
         g_fi[i] = (float)((int32_t)(rnd() >> 20) - (1 << 11));
     }
+#if VLOOPS_64
+    inputs64();
+#endif
 
     puts_("VLOOPS-START\n");
     for (size_t k = 0; k < sizeof(k_loops) / sizeof(k_loops[0]); k++) {
