@@ -1045,6 +1045,9 @@ What the part cannot be asked is held to IHI 0064 a byte at a time (`test_etm_*`
 `test_armv7m_tu.c`): how many instructions a count is of, here where a cycle is one,
 and that each packet is the shortest that says it -- every pattern of up to seven
 branches, and an address by each of its forms.
+Broken a line at a time (`scripts/mutate-file.py`), the ETM's file is caught by one
+or the other in 963 of 1,003 ways; the 40 left are sizes of arrays, loops a turn too
+long over a table's end, and values that nothing gives.
 
 Then GdbTrace, headless (`tests/armv7m-swo/instructions.py`, in ctest
 `armv7m-swo-gdbtrace`): the same program as stage 4's, by the pin, by the port and

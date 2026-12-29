@@ -1795,12 +1795,15 @@ static void test_etm_returns(void)
         0x4770,         /* bx  lr       */
     };
     static const uint16_t k_later[] = {
-        0xF000, 0xF802, /* bl  f        */
-        NOP,    NOP,    /*              */
-        NOP,            /* f: not traced */
-        TAKEN,          /*              */
-        0x4770,         /* bx  lr       */
+        0xF000, 0xF800, /* bl  to the next      */
+        0xF000, 0xF802, /* and bl f: two are in */
+        NOP,    NOP,    /*                      */
+        NOP,            /* f: not traced        */
+        TAKEN,          /*                      */
+        0x4700,         /* bx  r0: the first's  */
     };
+    static const uint16_t k_none[] = {TAKEN, NOP, NOP, NOP};
+    static const uint16_t k_never[] = {0xBFF8, 0xE7FF}; /* it "never", b */
     static const uint16_t k_long_way[] = {
         0xF000, 0xF802, /* bl  f        */
         NOP,    NOP,    /*              */
@@ -1825,13 +1828,27 @@ static void test_etm_returns(void)
              0x00, 0xF7, 0x96, 0x02, OFF);
     /* Nor is it there again a branch later, when addresses are said as ever. */
     etm(0x1000u);
-    poke(DWT_COMP0, CODE + 8u);
+    poke(DWT_COMP0, CODE + 12u);
     poke(DWT_FUNCTION0, 8u);
     poke(TRCRSCTLR2, (1u << 16) | (1u << 20) | 1u);
     poke(TRCVICTLR, 0x202u);
-    etm_run(k_later, 7u, 5u);
-    ETM_SAID("on again, and later", START, 0xF7, 0x2D, 0x01, 0x04, /**/
-             0x83, 0x05, 0x10, 0x00, 0x20, 0x00, 0xDB, 0x96, 0x02, OFF);
+    g_cpu.r[0] = CODE + 5u;
+    etm_run(k_later, 9u, 6u);
+    ETM_SAID("on again, and later", START, 0xDB, 0x2D, 0x01, 0x04, /**/
+             0x83, 0x07, 0x10, 0x00, 0x20, 0x00, 0xDB, 0x96, 0x02, 0xF7, OFF);
+    /* And with no branch there, there is none to be certain of. */
+    etm(0u);
+    poke(DWT_COMP0, CODE + 2u);
+    poke(DWT_FUNCTION0, 8u);
+    poke(TRCRSCTLR2, (1u << 16) | (1u << 20) | 1u);
+    poke(TRCVICTLR, 0x202u);
+    etm_run(k_none, 4u, 4u);
+    ETM_SAID("on again, for nothing", START, 0xF7, 0x2D, 0x01, 0x04, /**/
+             0x83, 0x02, 0x10, 0x00, 0x20, 0x00, 0x00, 0x03);
+    /* A condition of 15 is no other than 14. */
+    etm(0u);
+    etm_run(k_never, 2u, 2u);
+    ETM_SAID("never", START, 0xF7, OFF);
     /* A synchronization empties it too: the same loop, short of one and past it. */
     for (uint32_t past = 0u; past < 2u; past++) {
         const uint32_t turns = past != 0u ? 25000u : 1000u;
