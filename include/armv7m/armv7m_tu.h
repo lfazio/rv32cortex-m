@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * armv7m_tu.h - the Cortex-M7's trace units: the DWT, the ITM and the TPIU
- * (armv7m_tu.c, docs/trace.md).
+ * (armv7m_tu.c), and the ETM (armv7m_etm.c); docs/trace.md.
  *
  * **What they cost a guest that leaves them alone is a test where the run
  * loop begins, one at an exception's entry and one at its return.** The
@@ -75,14 +75,23 @@ bool armv7m_tu_waits(struct armv7m_cpu *c);
 void armv7m_tu_access(struct armv7m_cpu *c, uint32_t addr, uint32_t size,
                       uint32_t v, bool write);
 
-enum { ARMV7M_TU_ENTER = 1, ARMV7M_TU_EXIT = 2, ARMV7M_TU_RETURN = 3 };
+/* The first three are what the DWT's packets say; the last, that the FPU's
+ * registers are being put in the frame that had been left waiting for them. */
+enum {
+    ARMV7M_TU_ENTER = 1,
+    ARMV7M_TU_EXIT = 2,
+    ARMV7M_TU_RETURN = 3,
+    ARMV7M_TU_LAZY
+};
 void armv7m_tu_exception(struct armv7m_cpu *c, uint32_t what, uint32_t exc);
+/* Where the exception that is about to be entered returns to. */
+void armv7m_tu_from(uint32_t pc);
 
-/* 0xE000_0000, the ITM and then the DWT; and 0xE004_0000, the TPIU. */
+/* 0xE000_0000, the ITM and then the DWT; and 0xE004_0000, the TPIU, and the ETM. */
 #define ARMV7M_TU_BASE 0xE0000000u
 #define ARMV7M_TU_SIZE 0x2000u
 #define ARMV7M_TPIU_BASE 0xE0040000u
-#define ARMV7M_TPIU_SIZE 0x1000u
+#define ARMV7M_TPIU_SIZE 0x2000u
 extern const struct emu_dev_ops armv7m_tu_ops;
 extern const struct emu_dev_ops armv7m_tpiu_ops;
 

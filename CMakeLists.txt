@@ -1317,6 +1317,7 @@ if(_any_cortex_m)
         src/frontend/armv7m/armv7m_fpu.c
         src/frontend/armv7m/armv7m_nvic.c
         $<$<BOOL:${EMU_GUEST_ARCH_ARMV7M}>:src/frontend/armv7m/armv7m_tu.c>
+        $<$<BOOL:${EMU_GUEST_ARCH_ARMV7M}>:src/frontend/armv7m/armv7m_etm.c>
         $<$<BOOL:${EMU_GUEST_ARCH_ARMV6M}>:src/frontend/armv7m/armv6m.c>
         $<$<BOOL:${_any_armv8m}>:src/frontend/armv7m/armv8m_exc.c>
         $<$<BOOL:${_any_armv8m_tz}>:src/frontend/armv7m/armv8m_tz.c>

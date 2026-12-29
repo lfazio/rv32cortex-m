@@ -176,7 +176,7 @@ def build(out, target, suite="cases"):
     else:
         srcs = ([os.path.join(HERE, s) for s in BOARD.srcs] +
                 ["-T", os.path.join(HERE, BOARD.ld)])
-    if suite in ("sys", "swo"):
+    if suite in ("sys", "swo", "etm"):
         body = [os.path.join(HERE, suite + ".c"), os.path.join(HERE, suite + ".S")]
     else:
         body = [os.path.join(HERE, "harness.c"), os.path.join(out, "cases.S")]
@@ -187,7 +187,7 @@ def build(out, target, suite="cases"):
             body[1] = obj
     flags = (["-mcpu=" + BOARD.cpu] + CFLAGS + BOARD.cflags +
              ["-D" + d for d in DEFINES])
-    if suite in ("sys", "swo"):
+    if suite in ("sys", "swo", "etm"):
         # sys.c moves values through s0 itself; floats still travel in core
         # registers, so nothing else about the build changes.
         flags[flags.index("-mfloat-abi=soft")] = "-mfloat-abi=softfp"
@@ -253,19 +253,23 @@ def run_emu(out, emu, extra=()):
     return text
 
 
+# The suites whose answers come by the SWO as well, each with the module of its
+# name to read them, and whether the TPIU's formatter is on.
+PINS = {"swo": 0, "etm": 1}
+
+
 def whole(a, text):
     """What the emulator printed, and what a suite has from elsewhere."""
     if a.suite == "sys":
         text += emu_lockup(text)
-    if a.suite == "swo":
-        import swo
+    if a.suite in PINS:
         with open(os.path.join(a.out, "emu.swo"), "rb") as f:
-            text += "\n" + swo.lines(f.read())
+            text += "\n" + __import__(a.suite).lines(f.read())
     return text
 
 
 def ask_emu(a, extra):
-    if a.suite == "swo":
+    if a.suite in PINS:
         pin = os.path.join(a.out, "emu.swo")
         if os.path.exists(pin):
             os.remove(pin)      # not the run before's, if there is none
@@ -488,11 +492,10 @@ def run_board(out, port, baud, probe, timeout, lockup=False):
     return text
 
 
-def run_swo(out, port, baud, probe, timeout):
-    """swo.c on the F746, by OpenOCD, which has the ST-LINK read the pin: the
-    console's lines, and swo.py's of the pin's bytes."""
+def run_swo(out, port, baud, probe, timeout, suite):
+    """swo.c or etm.c on the F746, by OpenOCD, which has the ST-LINK read the pin: the
+    console's lines, and swo.py's or etm.py's of the pin's bytes."""
     import serial
-    import swo
 
     pin = os.path.join(out, "board.swo")
     if os.path.exists(pin):
@@ -508,8 +511,8 @@ def run_swo(out, port, baud, probe, timeout):
          "init; reset halt; program %s verify; reset halt" %
          os.path.join(out, "board.elf"), "-c",
          "stm32f7x.tpiu configure -protocol uart -traceclk 16000000 "
-         "-pin-freq 2000000 -formatter 0 -output %s; stm32f7x.tpiu enable; "
-         "resume" % pin],
+         "-pin-freq 2000000 -formatter %d -output %s; stm32f7x.tpiu enable; "
+         "resume" % (PINS[suite], pin)],
         stdout=open(os.path.join(out, "openocd.log"), "w"), stderr=subprocess.STDOUT)
     buf, t0 = b"", time.time()
     try:
@@ -523,7 +526,8 @@ def run_swo(out, port, baud, probe, timeout):
         ocd.wait()
         ser.close()
     text = buf.decode("latin1").replace("\r", "")
-    text = text[text.rfind("DIFF-BEGIN"):] + swo.lines(open(pin, "rb").read())
+    text = (text[text.rfind("DIFF-BEGIN"):] +
+            __import__(suite).lines(open(pin, "rb").read()))
     with open(os.path.join(out, "board.out"), "w") as f:
         f.write(text)
     return text
@@ -757,7 +761,8 @@ def main():
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--no-board", action="store_true")
-    ap.add_argument("--suite", choices=["cases", "sys", "raw", "mve", "tz", "swo"],
+    ap.add_argument("--suite", choices=["cases", "sys", "raw", "mve", "tz", "swo",
+                                        "etm"],
                     default="cases",
                     help="raw: encodings rather than instructions, see "
                          "rawgen.py; tz: the Security Extension, from the "
@@ -834,7 +839,7 @@ def main():
     NOT_ASKED.extend(a.leave)
     os.makedirs(a.out, exist_ok=True)
 
-    cmp = (lambda e, b: compare_sys(e, b)) if a.suite in ("sys", "tz", "swo") else \
+    cmp = (lambda e, b: compare_sys(e, b)) if a.suite in ("sys", "tz") + tuple(PINS) else \
         (lambda e, b: compare(a.out, e, b, a.limit))
 
     extra = a.emu_args.split()
@@ -908,7 +913,7 @@ def main():
         sys.exit(0 if self_check(a.out, a.emu) else 1)
     emu_text = ask_emu(a, extra)
     if a.no_board:
-        if a.suite in ("sys", "tz", "swo"):
+        if a.suite in ("sys", "tz") + tuple(PINS):
             print("\n".join(l for l in emu_text.splitlines()
                             if l.startswith(("t ", "SYS"))))
         else:
@@ -918,8 +923,8 @@ def main():
             print("\n".join(emu_text.splitlines()[-6:]))
         return
     build(a.out, "board", a.suite)
-    if a.suite == "swo":
-        board_text = run_swo(a.out, a.port, a.baud, a.probe, a.timeout)
+    if a.suite in PINS:
+        board_text = run_swo(a.out, a.port, a.baud, a.probe, a.timeout, a.suite)
     else:
         board_text = run_board(a.out, a.port, a.baud, a.probe, a.timeout,
                                lockup=(a.suite == "sys"))

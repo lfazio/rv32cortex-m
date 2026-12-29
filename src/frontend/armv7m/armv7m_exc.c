@@ -794,6 +794,11 @@ EMU_NOINLINE armv7m_exc_t armv7m_fp_lazy_save(armv7m_cpu_t *c)
         }
     }
     c->fpccr &= ~FPCCR_LSPACT;
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.exceptions)) {
+        armv7m_tu_exception(c, ARMV7M_TU_LAZY, 0u);
+    }
+#endif
     return OK;
 
 refused:
@@ -1011,6 +1016,11 @@ bool armv7m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
 #if ARMV8M_ANY
     if (armv7m_is_v8(c)) {
         return armv8m_take(c, exc, return_pc);
+    }
+#endif
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.exceptions)) {
+        armv7m_tu_from(return_pc);
     }
 #endif
     uint32_t d = push_stack(c, return_pc);

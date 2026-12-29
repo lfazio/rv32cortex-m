@@ -1,0 +1,691 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * etm.c - what a Cortex-M7's ETM says of a few instructions, by the bytes.
+ *
+ * On the part the bytes leave by the SWO, in the TPIU's frames, with those of the
+ * ITM, which numbers each test on port 31 (etm.py takes them apart). The ETM is on
+ * for one routine of etm.S's and the few instructions round it, so that each test's
+ * bytes begin with a synchronization and are what one sequence makes.
+ */
+#include "diff.h"
+
+#define REG(a) (*(volatile uint32_t *)(a))
+#define REG8(a) (*(volatile uint8_t *)(a))
+#define DEMCR REG(0xE000EDFCu)
+#define VTOR REG(0xE000ED08u)
+#define CFSR REG(0xE000ED28u)
+#define HFSR REG(0xE000ED2Cu)
+#define ICSR 0xE000ED04u
+#define STIM(n) REG(0xE0000000u + 4u * (n))
+#define ITM_TER REG(0xE0000E00u)
+#define ITM_TCR REG(0xE0000E80u)
+#define ITM_LAR REG(0xE0000FB0u)
+#define DWT_LAR REG(0xE0001FB0u)
+#define TPIU_FFCR REG(0xE0040304u)
+
+#define ETM 0xE0041000u
+#define TRC(off) REG(ETM + (off))
+#define PRGCTLR 0x004u
+#define STATR 0x00Cu
+#define CONFIGR 0x010u
+#define EVENTCTL0R 0x020u
+#define EVENTCTL1R 0x024u
+#define STALLCTLR 0x02Cu
+#define TSCTLR 0x030u
+#define SYNCPR 0x034u
+#define CCCTLR 0x038u
+#define BBCTLR 0x03Cu
+#define TRACEIDR 0x040u
+#define VICTLR 0x080u
+#define VIIECTLR 0x084u
+#define VISSCTLR 0x088u
+#define VIPCSSCTLR 0x08Cu
+#define CNTRLDVR0 0x140u
+#define CNTCTLR0 0x150u
+#define CNTVR0 0x160u
+#define RSCTLR(n) (0x200u + 4u * (n))
+#define SSCCR0 0x280u
+#define SSCSR0 0x2A0u
+#define SSPCICR0 0x2C0u
+#define LAR 0xFB0u
+#define LSR 0xFB4u
+
+/* CONFIGR */
+#define BB (1u << 3)
+#define CCI (1u << 4)
+#define COND(n) ((n) << 8)
+#define TS (1u << 11)
+#define RS (1u << 12)
+
+#define DWT_COMP(n) REG(0xE0001020u + 16u * (n))
+#define DWT_MASK(n) REG(0xE0001024u + 16u * (n))
+#define DWT_FUNCTION(n) REG(0xE0001028u + 16u * (n))
+
+typedef void op_t(uint32_t a, uint32_t b);
+typedef void trace_t(op_t *op, uint32_t a, uint32_t b, volatile uint32_t *prgctlr);
+
+extern const uint8_t etm_code[], etm_code_end[];
+#define OPS                                                                             \
+    X(trace) X(none) X(nops) X(loop) X(bits) X(straight) X(leaf) X(calls) X(nested)     \
+    X(deep) X(reg) X(two) X(it) X(cbz) X(barriers) X(table) X(loads) X(memory) X(svc)   \
+    X(svcs) X(pend) X(pend_loop) X(undefined) X(badload) X(branch_fault) X(sleep)       \
+    X(handler) X(busy) X(step_over) X(to_caller) X(nesting) X(pend_tail) X(jumps)       \
+    X(it_branches) X(it_svc) X(it_isb) X(conds) X(plain) X(user) X(into_user)           \
+    X(user_access) X(unready) X(float) X(uses_float) X(far) X(later) X(slowly)          \
+    X(returned) X(deeper) X(to_lr) X(at_target) X(not_target) X(paced) X(steps)         \
+    X(peek) X(pends_irq)
+#define X(n) extern void etm_##n(void);
+OPS
+#undef X
+
+/* Where the code runs, and a second place for a leaf, far from it. */
+static uint32_t pool[1024] __attribute__((section(".sram1"), aligned(1024)));
+static uint32_t vectors[32] __attribute__((section(".sram1"), aligned(128)));
+static uint32_t test;
+static uint32_t loose; /* where things fall in a trace is the time's */
+
+#define AT(n) ((uint32_t)pool + (((uint32_t)etm_##n & ~1u) - (uint32_t)etm_code))
+
+static void put_s(const char *s)
+{
+    while (*s != '\0') {
+        diff_putc(*s++);
+    }
+}
+
+static void put_x(uint32_t v)
+{
+    for (int i = 28; i >= 0; i -= 4) {
+        diff_putc("0123456789abcdef"[(v >> i) & 15u]);
+    }
+}
+
+static void say(const char *name, uint32_t v)
+{
+    put_s("t ");
+    put_s(name);
+    diff_putc(' ');
+    put_x(v);
+    diff_putc('\n');
+}
+
+/* Time for the pin, which is 2 MHz to the core's 16. */
+static void drain(uint32_t turns)
+{
+    for (volatile uint32_t i = 0u; i < turns; i++) {
+    }
+}
+
+static void idle(void)
+{
+    for (uint32_t i = 0u; i < 100000u && (TRC(STATR) & 1u) == 0u; i++) {
+    }
+}
+
+static void mark(void)
+{
+    STIM(31u) = ++test | loose << 15;
+    drain(300u);
+}
+
+/* As GdbTrace has it: all code, no comparator, and a trace ID of 2. */
+static void set_up(uint32_t configr)
+{
+    TRC(PRGCTLR) = 0u;
+    idle();
+    TRC(CONFIGR) = 1u | configr;
+    TRC(EVENTCTL0R) = 0u;
+    TRC(EVENTCTL1R) = 0u;
+    TRC(STALLCTLR) = 0x10Cu; /* the core waits for the pin, and nothing is lost */
+    TRC(TSCTLR) = 0u;
+    TRC(CCCTLR) = (configr & 0x10u) != 0u ? 4u : 0u;
+    TRC(BBCTLR) = 0u;
+    TRC(TRACEIDR) = 2u;
+    TRC(VICTLR) = 0x201u;
+    TRC(VIIECTLR) = 0u;
+    TRC(VISSCTLR) = 0u;
+    TRC(VIPCSSCTLR) = 0u;
+    loose = (configr & (CCI | TS)) != 0u ? 1u : 0u;
+}
+
+static void traced(const char *name, uint32_t op, uint32_t a, uint32_t b)
+{
+    mark();
+    ((trace_t *)(AT(trace) | 1u))((op_t *)(op | 1u), a, b, &TRC(PRGCTLR));
+    idle();
+    put_s("t is ");
+    put_x(test);
+    diff_putc(' ');
+    put_s(name);
+    diff_putc('\n');
+    drain(6000u);
+}
+
+#define T(n, a, b) traced(#n, AT(n), (a), (b))
+
+static void handler(uint32_t exc, uint32_t at)
+{
+    vectors[exc] = at | 1u;
+    __asm__ volatile("dsb; isb");
+}
+
+static void t_registers(void)
+{
+    static const uint16_t ids[] = {
+        0x180u, 0x184u, 0x188u, 0x18Cu, 0x190u, 0x194u, 0x1C0u, 0x1E0u, 0x1E4u, 0x1E8u,
+        0x1ECu, 0x1F0u, 0x1F4u, 0x1F8u, 0x1FCu, 0x304u, 0x310u, 0x314u, 0xFA8u, 0xFACu,
+        0xFB4u, 0xFB8u, 0xFBCu, 0xFC0u, 0xFC4u, 0xFC8u, 0xFCCu, 0xFD0u, 0xFD4u, 0xFD8u,
+        0xFDCu, 0xFE0u, 0xFE4u, 0xFE8u, 0xFECu, 0xFF0u, 0xFF4u, 0xFF8u, 0xFFCu};
+    static const uint16_t rw[] = {
+        0x008u, 0x010u, 0x018u, 0x020u, 0x024u, 0x02Cu, 0x030u, 0x034u, 0x038u, 0x03Cu,
+        0x040u, 0x044u, 0x080u, 0x084u, 0x088u, 0x08Cu, 0x0A0u, 0x100u, 0x118u, 0x11Cu,
+        0x120u, 0x140u, 0x144u, 0x150u, 0x154u, 0x160u, 0x164u, 0x200u, 0x204u, 0x208u,
+        0x20Cu, 0x210u, 0x280u, 0x284u, 0x2A0u, 0x2C0u, 0x310u, 0x400u, 0x480u, 0x600u,
+        0xF00u, 0xFA0u, 0xFA4u};
+
+    /* Neither is the reset's that a probe makes. */
+    TRC(LAR) = 0xC5ACCE55u;
+    TRC(SSCSR0) = 0u;
+    TRC(LAR) = 0u;
+    __asm__ volatile("dsb");
+    say("lsr-locked", TRC(LSR));
+    say("oslsr", TRC(0x304u));
+    TRC(0x300u) = 0u; /* TRCOSLAR */
+    TRC(LAR) = 0xC5ACCE55u;
+    __asm__ volatile("dsb");
+    say("lsr", TRC(LSR));
+    say("oslsr", TRC(0x304u));
+    TRC(PRGCTLR) = 0u;
+    __asm__ volatile("dsb");
+    idle();
+    say("statr", TRC(STATR));
+    for (uint32_t i = 0u; i < sizeof(ids) / sizeof(ids[0]); i++) {
+        say("id", (uint32_t)ids[i]);
+        say("id-is", TRC(ids[i]));
+    }
+    for (uint32_t i = 0u; i < sizeof(rw) / sizeof(rw[0]); i++) {
+        const uint32_t was = TRC(rw[i]);
+
+        say("rw", rw[i]);
+        TRC(rw[i]) = 0xFFFFFFFFu;
+        __asm__ volatile("dsb");
+        say("ones", TRC(rw[i]));
+        TRC(rw[i]) = 0u;
+        __asm__ volatile("dsb");
+        say("noughts", TRC(rw[i]));
+        TRC(rw[i]) = was;
+        __asm__ volatile("dsb");
+    }
+    TRC(0xF00u) = 0u;
+    TRC(0xFA4u) = 0xFFFFFFFFu;
+    /* With TRCENA off. */
+    TRC(VICTLR) = 0u;
+    DEMCR &= ~(1u << 24);
+    __asm__ volatile("dsb; isb");
+    say("off-idr1", TRC(0x1E4u));
+    TRC(VICTLR) = 0x201u;
+    __asm__ volatile("dsb");
+    say("off-victlr", TRC(VICTLR));
+    DEMCR |= 1u << 24;
+    __asm__ volatile("dsb; isb");
+    say("victlr", TRC(VICTLR));
+    /* A user's. */
+    handler(3u, AT(step_over));
+    handler(11u, AT(into_user));
+    TRC(VICTLR) = 0x200u;
+    CFSR = 0xFFFFFFFFu;
+    ((op_t *)(AT(user_access) | 1u))((uint32_t)&TRC(VICTLR), 0u);
+    say("user", CFSR);
+    CFSR = 0xFFFFFFFFu;
+    HFSR = 0xFFFFFFFFu;
+    handler(3u, AT(handler));
+    handler(11u, AT(handler));
+}
+
+static void t_flow(void)
+{
+    T(none, 0u, 0u);
+    T(nops, 0u, 0u);
+    for (uint32_t n = 1u; n <= 30u; n++) {
+        T(loop, n, 0u);
+    }
+    T(loop, 1000u, 0u);
+    static const uint32_t k_bits[] = {0u,          0xFFFFFFFFu, 0x55555555u, 0x33333333u,
+                                      0x0F0F0F0Fu, 0x12345678u, 0x9ABCDEF0u, 0xDEADBEEFu};
+    for (uint32_t i = 0u; i < 8u; i++) {
+        T(bits, k_bits[i], 0u);
+    }
+    for (uint32_t i = 0u; i < 256u; i += 5u) {
+        T(straight, i, 0u);
+    }
+    T(calls, 0u, 0u);
+    T(deep, 1u, 0u);
+    T(deep, 5u, 0u);
+    T(reg, 1u, AT(leaf) | 1u);
+    T(reg, 6u, AT(leaf) | 1u);
+    T(two, AT(leaf) | 1u, AT(handler) | 1u);
+    T(two, AT(leaf) | 1u, (uint32_t)&pool[1023] | 1u);
+    T(two, (uint32_t)&pool[1022] | 1u, (uint32_t)&pool[1023] | 1u);
+    T(it, 1u, 1u);
+    T(it, 1u, 2u);
+    T(cbz, 0u, 0u);
+    T(cbz, 1u, 0u);
+    T(barriers, 0u, 0u);
+    T(table, 0u, 0u);
+    T(table, 2u, 0u);
+    T(loads, 0u, 0u);
+    T(memory, 0u, 0u);
+    T(sleep, 0u, 0u);
+}
+
+static void t_exceptions(void)
+{
+    static const uint32_t k_handler[] = {0u, 1u};
+
+    for (uint32_t i = 0u; i < 2u; i++) {
+        for (uint32_t e = 1u; e < 32u; e++) {
+            handler(e, k_handler[i] == 0u ? AT(handler) : AT(busy));
+        }
+        T(svc, 0u, 0u);
+        T(svcs, 0u, 0u);
+        T(pend, ICSR, 1u << 28);
+        T(pend, ICSR, 1u << 26);
+        T(pend, ICSR, 1u << 28 | 1u << 26);
+        T(pend_loop, ICSR, 1u << 28);
+        /* An interrupt, by its set-enable and set-pending registers. */
+        REG(0xE000E100u) = 0xFFFFu;
+        __asm__ volatile("dsb");
+        T(pend, 0xE000E200u, 1u << 0);
+        T(pend, 0xE000E200u, 1u << 7);
+        T(pend, 0xE000E200u, 1u << 8);
+        T(pend, 0xE000E200u, 1u << 15);
+        REG(0xE000E180u) = 0xFFFFu;
+    }
+    handler(3u, AT(step_over));
+    T(undefined, 0u, 0u);
+    T(badload, 0x20080000u, 0u);
+    handler(3u, AT(to_caller));
+    T(branch_fault, 0x50000001u, 0u);
+    handler(3u, AT(handler));
+    REG(0xE000ED20u) = 0x00800000u; /* PendSV below SysTick */
+    handler(14u, AT(nesting));
+    T(pend, ICSR, 1u << 28);
+    REG(0xE000ED20u) = 0u;
+    handler(14u, AT(pend_tail));
+    T(pend, ICSR, 1u << 28);
+}
+
+/* One thing of the configuration at a time, over the same few routines. */
+static void t_options(void)
+{
+    static const uint32_t k_options[] = {BB, RS, BB | RS, COND(1u), COND(2u), COND(3u),
+                                         COND(7u), RS | COND(7u)};
+
+    T(jumps, 0u, 0u);
+    T(it_branches, 0u, 0u);
+    T(it_branches, 0u, 1u);
+    T(it_svc, 0u, 0u);
+    T(it_svc, 0u, 1u);
+    T(it_isb, 0u, 0u);
+    T(it_isb, 0u, 1u);
+    T(conds, 0u, 0u);
+    T(conds, 0u, 1u);
+    T(plain, 0u, 0u);
+    for (uint32_t i = 0u; i < sizeof(k_options) / sizeof(k_options[0]); i++) {
+        set_up(k_options[i]);
+        T(straight, 0x55u, 0u);
+        T(loop, 5u, 0u);
+        T(calls, 0u, 0u);
+        T(deep, 6u, 0u);
+        T(reg, 2u, AT(leaf) | 1u);
+        T(table, 1u, 0u);
+        T(loads, 0u, 0u);
+        T(barriers, 0u, 0u);
+        T(conds, 0u, 0u);
+        T(conds, 0u, 1u);
+        T(plain, 0u, 0u);
+        T(it_branches, 0u, 0u);
+        T(it_branches, 0u, 1u);
+        T(svc, 0u, 0u);
+    }
+    set_up(0u);
+}
+
+static void t_privilege(void)
+{
+    handler(11u, AT(into_user));
+    T(user, 0u, 0u);
+    handler(11u, AT(handler));
+    /* Levels left out: Thread, then Handler, then both. */
+    for (uint32_t i = 1u; i < 4u; i++) {
+        TRC(VICTLR) = 0x201u | (i & 1u) << 16 | (i >> 1) << 19;
+        T(svc, 0u, 0u);
+        T(undefined, 0u, 0u);
+    }
+    /* TRCRESET and TRCERR with Handler left out. */
+    TRC(VICTLR) = 0x201u | 1u << 19 | 1u << 11 | 1u << 10;
+    T(undefined, 0u, 0u);
+    T(svc, 0u, 0u);
+    set_up(0u);
+}
+
+/* The FPU's registers, kept where they are first used by another. */
+static void t_float(void)
+{
+    REG(0xE000ED88u) |= 0xFu << 20;
+    __asm__ volatile("dsb; isb");
+    handler(11u, AT(uses_float));
+    T(float, 0u, 0u);
+    __asm__ volatile("mrs r0, control; bic r0, #4; msr control, r0; isb" ::: "r0");
+    handler(11u, AT(handler));
+    T(float, 0u, 0u);
+    __asm__ volatile("mrs r0, control; bic r0, #4; msr control, r0; isb" ::: "r0");
+}
+
+static void left(void)
+{
+    say("victlr", TRC(VICTLR));
+    say("cntvr", TRC(CNTVR0));
+    say("sscsr", TRC(SSCSR0));
+    say("statr", TRC(STATR));
+}
+
+/* ViewInst, by the DWT's comparators and the resources. */
+static void t_filter(void)
+{
+    static const uint32_t k_function[] = {8u, 9u, 0xBu, 1u}; /* 4 would stop it */
+
+    TRC(VICTLR) = 0x200u; /* resource 0 is never */
+    T(calls, 0u, 0u);
+    left();
+    TRC(VICTLR) = 0x001u; /* not started */
+    T(calls, 0u, 0u);
+    left();
+    TRC(VICTLR) = 0x281u | 1u; /* a pair, of which 0 is false and 1 true */
+    T(calls, 0u, 0u);
+    TRC(VICTLR) = 0x280u;
+    T(calls, 0u, 0u);
+    for (uint32_t i = 0u; i < 4u; i++) {
+        DWT_COMP(0u) = AT(nested);
+        DWT_MASK(0u) = 0u;
+        DWT_FUNCTION(0u) = k_function[i];
+        DWT_COMP(1u) = AT(nested) + 6u;
+        DWT_MASK(1u) = 0u;
+        DWT_FUNCTION(1u) = k_function[i];
+        TRC(VICTLR) = 0x001u;
+        TRC(VIPCSSCTLR) = 1u | 2u << 16; /* on at the first, off at the second */
+        T(calls, 0u, 0u);
+        left();
+        TRC(VIPCSSCTLR) = 0u;
+    }
+    DWT_FUNCTION(0u) = 8u;
+    DWT_FUNCTION(1u) = 8u;
+    DWT_COMP(0u) = AT(leaf);
+    TRC(VIPCSSCTLR) = 3u | 3u << 16; /* both on and off */
+    TRC(VICTLR) = 0x001u;
+    T(calls, 0u, 0u);
+    left();
+    TRC(VIPCSSCTLR) = 2u << 16; /* off, of a trace that is on */
+    TRC(VICTLR) = 0x201u;
+    T(calls, 0u, 0u);
+    left();
+    TRC(VIPCSSCTLR) = 0u;
+    DWT_COMP(0u) = AT(nested);
+    /* A block of 8 bytes by a mask, as the event: traced where it is. */
+    DWT_COMP(0u) = AT(calls) & ~7u;
+    DWT_MASK(0u) = 3u;
+    TRC(RSCTLR(2u)) = 1u << 16 | 1u;
+    TRC(VICTLR) = 0x202u;
+    T(calls, 0u, 0u);
+    left();
+    TRC(RSCTLR(2u)) = 1u << 16 | 1u << 20 | 1u; /* and where it is not: INV */
+    T(calls, 0u, 0u);
+    /* A pair: the second's, and both. */
+    DWT_MASK(0u) = 4u;
+    DWT_COMP(0u) = AT(calls) & ~15u;
+    TRC(RSCTLR(2u)) = 1u << 16 | 1u;
+    TRC(RSCTLR(3u)) = 1u << 16 | 2u;
+    TRC(VICTLR) = 0x281u;
+    T(calls, 0u, 0u);
+    TRC(RSCTLR(2u)) = 1u << 21 | 1u << 16 | 1u; /* PAIRINV */
+    T(calls, 0u, 0u);
+    DWT_FUNCTION(0u) = 0u;
+    DWT_FUNCTION(1u) = 0u;
+    DWT_MASK(0u) = 0u;
+    set_up(0u);
+}
+
+/* Enough of it for the synchronization that comes by itself, and another's ID. */
+static void t_long(void)
+{
+    loose = 1u; /* where among the branches the synchronizations fall */
+    T(paced, 60000u, 0u);
+    T(slowly, 260u, (uint32_t)&pool[1023] | 1u);
+    loose = 0u;
+    TRC(TRACEIDR) = 0x55u;
+    T(calls, 0u, 0u);
+    TRC(TRACEIDR) = 0u;
+    T(calls, 0u, 0u);
+    TRC(TRACEIDR) = 2u;
+}
+
+#define LATER(n, a) traced(#n "-later", AT(later), AT(n) | 1u, (a))
+
+/* What waits for room: the cycles and the time. */
+static void t_time(void)
+{
+    static const uint32_t k_options[] = {0u, CCI, TS, CCI | TS};
+
+    handler(11u, AT(handler));
+    handler(14u, AT(handler));
+    for (uint32_t i = 0u; i < 4u; i++) {
+        set_up(k_options[i]);
+        LATER(leaf, 0u);
+        LATER(nops, 0u);
+        LATER(loop, 3u);
+        LATER(loop, 60u);
+        LATER(calls, 0u);
+        LATER(straight, 0x35u);
+        LATER(svc, 0u);
+        LATER(barriers, 0u);
+        LATER(it_isb, 0u);
+        LATER(pend, 0u);
+        handler(11u, AT(busy));
+        LATER(svcs, 0u);
+        handler(11u, AT(handler));
+    }
+    set_up(CCI);
+    TRC(CCCTLR) = 0x100u;
+    LATER(loop, 60u);
+    LATER(svc, 0u);
+    set_up(TS);
+    TRC(CNTRLDVR0) = 0x3FFu;
+    TRC(RSCTLR(2u)) = 2u << 16 | 1u;
+    TRC(TSCTLR) = 2u;
+    LATER(leaf, 0u);
+    set_up(0u);
+    TRC(EVENTCTL0R) = 2u;
+    TRC(EVENTCTL1R) = 1u;
+    TRC(CNTRLDVR0) = 0x3FFu;
+    loose = 1u;
+    LATER(leaf, 0u);
+    TRC(EVENTCTL0R) = 2u | 2u << 8;
+    TRC(EVENTCTL1R) = 3u;
+    LATER(leaf, 0u);
+    TRC(EVENTCTL1R) = 2u;
+    LATER(leaf, 0u);
+    TRC(RSCTLR(2u)) = 0u;
+    set_up(0u);
+}
+
+/* Which masks a comparator needs to be heard at all, and by whom. */
+static void t_masks(void)
+{
+    DWT_FUNCTION(0u) = 8u;
+    DWT_FUNCTION(1u) = 8u;
+    for (uint32_t m = 0u; m < 5u; m++) {
+        DWT_COMP(0u) = (AT(steps) + 2u * 9u) & ~((1u << m) - 1u);
+        DWT_MASK(0u) = m;
+        DWT_COMP(1u) = (AT(steps) + 2u * 17u) & ~((1u << m) - 1u);
+        DWT_MASK(1u) = m;
+        TRC(RSCTLR(2u)) = 1u << 16 | 1u;
+        TRC(VICTLR) = 0x202u;
+        T(steps, 0u, 0u);
+        TRC(VICTLR) = 0x001u;
+        TRC(VIPCSSCTLR) = 1u;
+        T(steps, 0u, 0u);
+        left();
+        TRC(VIPCSSCTLR) = 1u | 2u << 16;
+        TRC(VICTLR) = 0x001u;
+        T(steps, 0u, 0u);
+        left();
+        TRC(VIPCSSCTLR) = 1u << 16;
+        TRC(VICTLR) = 0x201u;
+        T(steps, 0u, 0u);
+        left();
+        TRC(VIPCSSCTLR) = 0u;
+        TRC(VICTLR) = 0x201u;
+        TRC(EVENTCTL0R) = 2u;
+        TRC(EVENTCTL1R) = 1u;
+        T(steps, 0u, 0u);
+        LATER(steps, 0u);
+        TRC(EVENTCTL0R) = 0u;
+        TRC(EVENTCTL1R) = 0u;
+        set_up(0u);
+    }
+    DWT_FUNCTION(0u) = 0u;
+    DWT_FUNCTION(1u) = 0u;
+    DWT_MASK(0u) = 0u;
+    DWT_MASK(1u) = 0u;
+    TRC(RSCTLR(2u)) = 0u;
+}
+
+static void t_returns(void)
+{
+    set_up(RS);
+    handler(11u, AT(to_lr));
+    T(returned, 0u, 0u);
+    handler(11u, AT(handler));
+    T(deeper, 0u, 0u);
+    handler(11u, AT(busy));
+    T(deeper, 0u, 0u);
+    set_up(COND(7u));
+    T(it_svc, 0u, 0u);
+    T(it_svc, 0u, 1u);
+    T(it_isb, 0u, 0u);
+    T(it_isb, 0u, 1u);
+    set_up(0u);
+}
+
+/* Where a comparator's start and stop fall, in code that does not branch away. */
+static void t_edges(void)
+{
+    static const struct {
+        uint32_t from, to;
+    } k[] = {{9u, 17u}, {10u, 18u}, {2u, 24u}, {9u, 9u}, {10u, 12u}, {10u, 14u}, {10u, 15u}};
+
+    DWT_FUNCTION(0u) = 8u;
+    DWT_FUNCTION(1u) = 8u;
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        DWT_COMP(0u) = AT(steps) + 2u * k[i].from;
+        DWT_COMP(1u) = AT(steps) + 2u * k[i].to;
+        TRC(VICTLR) = 0x001u;
+        TRC(VIPCSSCTLR) = 1u | 2u << 16;
+        T(steps, 0u, 0u);
+        TRC(VIPCSSCTLR) = 0u;
+        TRC(RSCTLR(2u)) = 1u << 16 | 3u;
+        TRC(VICTLR) = 0x202u; /* and as the event */
+        T(steps, 0u, 0u);
+        TRC(VICTLR) = 0x201u;
+        TRC(RSCTLR(2u)) = 1u << 16 | 3u;
+        TRC(EVENTCTL0R) = 2u;
+        TRC(EVENTCTL1R) = 1u;
+        T(steps, 0u, 0u);
+        TRC(EVENTCTL0R) = 0u;
+        TRC(EVENTCTL1R) = 0u;
+    }
+    DWT_FUNCTION(0u) = 0u;
+    DWT_FUNCTION(1u) = 0u;
+    TRC(RSCTLR(2u)) = 0u;
+    set_up(0u);
+}
+
+static void t_nested(void)
+{
+    volatile uint32_t *const seen = &pool[900];
+
+    handler(3u, AT(step_over));
+    T(at_target, 0u, 0u);
+    T(not_target, 0u, 0u);
+    /* PendSV below the others: it pends SysTick, whose handler pends an interrupt,
+     * which is entered from SysTick's return and goes back to PendSV's. */
+    REG(0xE000ED20u) = 0x00800000u;
+    REG(0xE000E100u) = 0x80u;
+    handler(14u, AT(nesting));
+    handler(15u, AT(pends_irq));
+    handler(23u, AT(handler));
+    T(pend, ICSR, 1u << 28);
+    set_up(RS);
+    T(pend, ICSR, 1u << 28);
+    set_up(COND(7u));
+    T(pend, ICSR, 1u << 28);
+    set_up(0u);
+    REG(0xE000ED20u) = 0u;
+    REG(0xE000E180u) = 0x80u;
+    handler(3u, AT(handler));
+    T(peek, (uint32_t)&TRC(STATR), (uint32_t)seen);
+    say("statr-on", seen[0]);
+    say("configr-on", seen[1]);
+}
+
+int main(void)
+{
+    put_s("DIFF-BEGIN\n");
+    for (uint32_t i = 0u; i < (uint32_t)(etm_code_end - etm_code) / 4u; i++) {
+        pool[i] = ((const uint32_t *)(const void *)etm_code)[i];
+    }
+    pool[1022] = pool[1023] = 0x47704770u; /* bx lr */
+    __asm__ volatile("dsb; isb");
+    const uint32_t was = VTOR;
+
+    for (uint32_t i = 0u; i < 32u; i++) {
+        vectors[i] = AT(handler) | 1u;
+    }
+    __asm__ volatile("mrs %0, msp" : "=r"(vectors[0]));
+    VTOR = (uint32_t)vectors;
+    DEMCR |= 1u << 24;
+    __asm__ volatile("dsb; isb");
+    ITM_LAR = 0xC5ACCE55u;
+    DWT_LAR = 0xC5ACCE55u;
+    say("code", (uint32_t)pool);
+    t_registers();
+    ITM_TER = 0xFFFFFFFFu;
+    ITM_TCR = 1u << 16 | 1u;
+    TPIU_FFCR = 0x102u;
+    set_up(0u);
+    STIM(31u) = 0xFFFFu; /* the first of all that leaves may not arrive */
+    drain(6000u);
+    t_flow();
+    t_exceptions();
+    handler(3u, AT(step_over));
+    t_options();
+    t_privilege();
+    t_float();
+    t_filter();
+    t_time();
+    t_masks();
+    t_returns();
+    t_edges();
+    t_nested();
+    t_long();
+    STIM(31u) = 0xFFFFu;
+    for (uint32_t i = 0u; i < 32u; i++) { /* the last frame is full, and is sent */
+        STIM(0u) = 0u;
+        drain(200u);
+    }
+    VTOR = was;
+    say("tests", test);
+    put_s("DIFF-END\n");
+    diff_stop();
+    return 0;
+}

@@ -2,7 +2,7 @@
 /*
  * armv7m_tu.c - the Cortex-M7's trace units: the DWT, which watches, the ITM,
  * which a program writes to and which makes the packets, and the TPIU, whose pin
- * they leave by (docs/trace.md).
+ * they leave by, and the ETM's, which is armv7m_etm.c (docs/trace.md).
  *
  * The registers and the packets are the ARMv7-M ARM's, chapters C1.7, C1.8 and
  * C1.10 and appendix D4. Where it leaves a choice, or says less than a debugger
@@ -20,6 +20,7 @@
  * probe on it. Those set MATCHED and nothing more, which the part was not asked.
  */
 #include "armv7m/armv7m_cpu.h"
+#include "armv7m/armv7m_etm.h"
 
 #include "emu/emu_bus.h"
 
@@ -115,9 +116,19 @@ static struct {
     uint32_t itctrl;
     uint32_t claim;
 
-    /* An exception was entered or left in this step, and to where. */
+    /* Its formatter: a frame of the two streams, and the byte that is held until
+     * it is known whose the next is. */
+    uint8_t frame[16];
+    uint32_t placed;
+    uint32_t stream; /* whose the bytes are that a frame has no name for */
+    bool waits;
+    uint8_t waiting;
+
+    /* An exception was entered or left in this step, and to where; and where the
+     * last that was entered returns to. */
     bool landed;
     uint32_t landed_at;
+    uint32_t from;
 
     /* An instruction's values, which follow all of its addresses; and a return's
      * pcs, which like its values follow the packet that says to where it was. */
@@ -133,12 +144,121 @@ static struct {
 /* Packets                                                             */
 /* ------------------------------------------------------------------ */
 
-static void say(const uint8_t *b, uint32_t n)
+static void leave(const uint8_t *b, uint32_t n)
 {
     /* SPPR 0 is the parallel port, and nothing leaves by this pin. */
     if (g_swo.fn != NULL && g.sppr != 0u) {
         g_swo.fn(g_swo.ctx, b, n);
         g.said = true;
+    }
+}
+
+/*
+ * Two bytes of a frame, or its last one alone (IHI 0029, chapter D4). The first is
+ * of the stream that there is, its lowest bit in the frame's sixteenth byte; or it
+ * says whose the next are, and that bit that the second is still of the one before.
+ */
+static void place(uint32_t first, uint32_t bit, uint32_t second)
+{
+    const uint32_t at = g.placed;
+
+    g.frame[at] = (uint8_t)first;
+    g.frame[15] |= (uint8_t)(bit << (at >> 1));
+    if (at < 14u) {
+        g.frame[at + 1u] = (uint8_t)second;
+        g.placed = at + 2u;
+    } else {
+        g.placed = 0u;
+        leave(g.frame, sizeof(g.frame));
+        memset(g.frame, 0, sizeof(g.frame));
+    }
+}
+
+static void place_data(uint8_t b, uint32_t second)
+{
+    place(b & 0xFEu, b & 1u, second);
+}
+
+static void place_id(uint32_t id, bool late, uint32_t second)
+{
+    g.stream = id;
+    place((id << 1) | 1u, late ? 1u : 0u, second);
+}
+
+static void put(uint32_t id, uint8_t b)
+{
+    if (g.waits) {
+        g.waits = false;
+        if (g.placed == 14u) {
+            place_data(g.waiting, 0u);
+        } else if (id == g.stream) {
+            place_data(g.waiting, b);
+            return;
+        } else {
+            place_id(id, true, g.waiting);
+        }
+    }
+    if (id != g.stream) {
+        const bool alone = g.placed == 14u;
+
+        place_id(id, false, b);
+        if (!alone) {
+            return;
+        }
+    }
+    g.waits = true;
+    g.waiting = b;
+}
+
+/* The frame as far as it is, sent: the rest of it is nobody's, whose number is 0. */
+static void complete(void)
+{
+    if (g.waits) {
+        g.waits = false;
+        if (g.placed == 14u) {
+            place_data(g.waiting, 0u);
+        } else {
+            place_id(0u, true, g.waiting);
+        }
+    }
+    if (g.placed != 0u && g.stream != 0u) {
+        place_id(0u, false, 0u);
+    }
+    while (g.placed != 0u) {
+        place_data(0u, 0u);
+    }
+}
+
+static bool formats(void)
+{
+    return (g.ffcr & 2u) != 0u;
+}
+
+static void format(uint32_t id, const uint8_t *b, uint32_t n)
+{
+    if (g_swo.fn == NULL || id == 0u) {
+        return;
+    }
+    g.said = true;
+    for (uint32_t i = 0u; i < n; i++) {
+        put(id, b[i]);
+    }
+}
+
+static void say(const uint8_t *b, uint32_t n)
+{
+    if (formats()) {
+        format((g.tcr >> 16) & 0x7Fu, b, n);
+    } else {
+        leave(b, n);
+    }
+}
+
+/* Without the formatter the ITM's bytes are the only ones that leave. */
+void armv7m_tu_etm_says(uint32_t id, const uint8_t *b, uint32_t n)
+{
+    if (formats()) {
+        format(id, b, n);
     }
 }
 
@@ -263,7 +383,8 @@ static void look(armv7m_cpu_t *c)
         }
     }
     g.samples = heard && counts && (g.ctrl & (PCSAMPLENA | CYCEVTENA)) != 0u;
-    g.step = data || g.pcs || (exceptions && stamps());
+    g.step = data || g.pcs || (exceptions && stamps()) ||
+             (g.on && armv7m_etm_enabled());
     c->tu.data = data;
     c->tu.exceptions = exceptions || g.step;
     c->tu.watch = g.step || g.samples || g.cycle;
@@ -558,6 +679,20 @@ armv7m_exc_t armv7m_tu_unaligned(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
     return x;
 }
 
+/* The ETM's question: which of them compare the pc, and have this one. */
+uint32_t armv7m_tu_matches(uint32_t pc)
+{
+    uint32_t which = 0u;
+
+    for (uint32_t n = 0u; n < COMPARATORS; n++) {
+        if ((g.function[n] & (FUNCTION | CYCMATCH)) == FUNCTION_PC &&
+            (pc & ~masked(n)) == g.comp[n]) {
+            which |= 1u << n;
+        }
+    }
+    return which;
+}
+
 static void pc_compared(uint32_t pc)
 {
     for (uint32_t n = 0u; n < COMPARATORS; n++) {
@@ -574,10 +709,34 @@ static void pc_compared(uint32_t pc)
 /* Exceptions, and the core run under watch                            */
 /* ------------------------------------------------------------------ */
 
+void armv7m_tu_from(uint32_t pc)
+{
+    g.from = pc;
+}
+
+static void etm_told(const armv7m_cpu_t *c, uint32_t what, uint32_t exc)
+{
+    if (what == ARMV7M_TU_ENTER) {
+        armv7m_etm_enter(c, exc, g.from);
+    } else if (what == ARMV7M_TU_EXIT) {
+        armv7m_etm_exit();
+    } else if (what == ARMV7M_TU_RETURN) {
+        armv7m_etm_return(c);
+    } else {
+        armv7m_etm_lazy();
+    }
+}
+
 void armv7m_tu_exception(armv7m_cpu_t *c, uint32_t what, uint32_t exc)
 {
     const bool say = dwt_speaks() && (g.ctrl & EXCTRCENA) != 0u;
 
+    if (armv7m_etm_enabled()) {
+        etm_told(c, what, exc);
+    }
+    if (what == ARMV7M_TU_LAZY) {
+        return;
+    }
     if (what == ARMV7M_TU_RETURN) { /* before what it loaded */
         if (say) {
             packet(0x0Eu, exc | (what << 12), 2u);
@@ -615,13 +774,19 @@ emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
 
         to_now(c);
         if (g.step) {
+            const bool returns =
+                armv7m_is_exc_return(c, pc) && armv7m_handler_mode(c);
+
             want = 1u;
             /* A return's loads are the instruction's before it. */
-            if (!(armv7m_is_exc_return(c, pc) && armv7m_handler_mode(c))) {
+            if (!returns) {
                 c->tu.pc = pc;
                 if (g.pcs) {
                     pc_compared(pc);
                 }
+            }
+            if (armv7m_etm_enabled()) {
+                armv7m_etm_next(c, pc, !returns);
             }
             if (c->tu.data) {
                 empty_paths(c);
@@ -632,6 +797,9 @@ emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
         }
         why = armv7m_run(c, want, &n);
         done += n;
+        if (n != 0u && armv7m_etm_enabled()) {
+            armv7m_etm_made(c);
+        }
         say_held();
         if (g.pcs && g.landed && c->r[ARMV7M_PC] != g.landed_at) {
             pc_compared(g.landed_at); /* its first instruction, gone by with it */
@@ -659,7 +827,11 @@ void armv7m_tu_slice(armv7m_cpu_t *c)
     if (g.on) {
         to_now(c);
     }
+    if (armv7m_etm_enabled()) {
+        armv7m_etm_flush();
+    }
     if (g.said) {
+        complete();
         g.said = false;
         g_swo.fn(g_swo.ctx, NULL, 0u);
     }
@@ -955,9 +1127,27 @@ static uint32_t tpiu_register(uint32_t r)
     }
 }
 
+/* The ETM is the page behind. */
+static emu_fault_t etm_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
+{
+    if (armv7m_tu_waits(c)) {
+        return EMU_FAULT_STORE;
+    }
+    to_now(c);
+    armv7m_etm_write(c, r, v, c->tu.mode == ARMV7M_TU_OUT);
+    look(c);
+    return EMU_FAULT_NONE;
+}
+
 static emu_fault_t tpiu_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
 {
-    (void)ctx;
+    if (off >= 0x1000u) {
+        const armv7m_cpu_t *const c = (const armv7m_cpu_t *)ctx;
+
+        *out = part_of(
+            armv7m_etm_read(off & 0xFFCu, c->tu.mode == ARMV7M_TU_OUT), off, size);
+        return EMU_FAULT_NONE;
+    }
     *out = part_of(tpiu_register(off & ~3u), off, size);
     return EMU_FAULT_NONE;
 }
@@ -966,7 +1156,9 @@ static emu_fault_t tpiu_write(void *ctx, uint32_t off, uint32_t size, uint32_t v
 {
     const uint32_t v = whole_of(val, off, size);
 
-    (void)ctx;
+    if (off >= 0x1000u) {
+        return etm_write((armv7m_cpu_t *)ctx, off & 0xFFCu, v);
+    }
     switch (off & ~3u) {
     case 0x004u:
         g.cspsr = v & PINS;
@@ -978,6 +1170,7 @@ static emu_fault_t tpiu_write(void *ctx, uint32_t off, uint32_t size, uint32_t v
         g.sppr = v & 3u;
         break;
     case 0x304u:
+        complete();
         g.ffcr = (v & 2u) | 0x100u;
         break;
     case 0xF00u:
@@ -1014,6 +1207,9 @@ void armv7m_tu_enable(armv7m_cpu_t *c, bool on)
     to_now(c);
     stamp_due();
     g.on = on;
+    if (!on) {
+        armv7m_etm_cut();
+    }
     g.stamped = g.at;
     look(c);
 }
@@ -1031,6 +1227,7 @@ void armv7m_tu_reset(armv7m_cpu_t *c)
 {
     memset(&g, 0, sizeof(g));
     memset(&c->tu, 0, sizeof(c->tu));
+    armv7m_etm_reset();
     g.at = c->retired;
     g.dwt_locked = true;
     g.itm_locked = true;

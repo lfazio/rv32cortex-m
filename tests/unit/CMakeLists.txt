@@ -704,10 +704,11 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # with every register, flag and fault, replayed with no board attached.
     if(EMU_GUEST_ARCH_ARMV7M)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        # And what left its trace pin (swo.c, 2026-12-29).
-        foreach(_ans sys cases raw swo)
+        # And what left its trace pin, the DWT's and the ITM's (swo.c), and
+        # with them the ETM's (etm.c), 2026-12-29.
+        foreach(_ans sys cases raw swo etm)
             set(_suite cases)
-            if(_ans STREQUAL sys OR _ans STREQUAL swo)
+            if(_ans MATCHES "^(sys|swo|etm)$")
                 set(_suite ${_ans})
             endif()
             foreach(_be "" -jit)
@@ -723,7 +724,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
                                  ${_jit})
                 set_tests_properties(armv7m-board-${_ans}${_be} PROPERTIES
                     LABELS "fast;oracle"
-                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran (211|856|1000)"
+                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran (211|856|1000|1118)"
                     FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
             endforeach()
         endforeach()
@@ -2325,6 +2326,9 @@ endif()
 # file. Skipped (77) where GdbTrace has no virtualenv.
 if(Python3_FOUND AND TARGET guest-armv7m-swotrace)
     foreach(_be "" -jit)
+        if(_be AND NOT EMU_JIT)
+            continue()
+        endif()
         string(REPLACE "-jit" "--jit" _jit "${_be}")
         add_test(NAME armv7m-swo-gdbtrace${_be}
                  COMMAND ${Python3_EXECUTABLE}
