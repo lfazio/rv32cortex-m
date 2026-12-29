@@ -19,8 +19,8 @@ RH850 or an e200 could say
 [frontend/ppc.md](frontend/ppc.md#not-done)), and the room left on each
 board ([memory.md](memory.md#the-room-left-on-each-board)). An item goes on
 this list when someone wants it done, and comes off it when it is done or
-decided against; the rounds of 2026-12-24 and 2026-12-26 took off everything
-that was neither.
+decided against; the rounds of 2026-12-24, 2026-12-26 and 2026-12-29 took
+off everything that was neither.
 
 ## Testing
 
@@ -68,10 +68,6 @@ that was neither.
 
 ## armvX-m
 
-ARMv6-M, ARMv7-M, ARMv8-M and ARMv8.1-M are in, the last two with TrustZone
-too: [armv6m.md](frontend/armv6m.md), [armv7m.md](frontend/armv7m.md),
-[armv8m.md](frontend/armv8m.md), [armv81m.md](frontend/armv81m.md).
-
 - [ ] **The ETMv3/v4 trace unit, and the trace buffer in the JIT**:
       capture a guest's execution -- its instructions, the values of its
       registers, its memory accesses -- with the BPU's and the trace
@@ -83,11 +79,6 @@ too: [armv6m.md](frontend/armv6m.md), [armv7m.md](frontend/armv7m.md),
       read through its probe has not been asked.
 
 ## m68k
-
-Every machine that was asked for is in, each with a page that says what it
-lacks: the [Atari ST](frontend/atarist.md), [TT](frontend/ataritt.md) and
-[Falcon](frontend/atarifalcon.md), and the [Amigas](frontend/amiga.md), with
-the [68881 and 68882](frontend/m68881.md) and the [68040](frontend/m68040.md).
 
 - [ ] **The Atari ST on a board**: a display, a disk and the RAM. The
       processor runs on all four
