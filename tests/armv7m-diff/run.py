@@ -176,8 +176,8 @@ def build(out, target, suite="cases"):
     else:
         srcs = ([os.path.join(HERE, s) for s in BOARD.srcs] +
                 ["-T", os.path.join(HERE, BOARD.ld)])
-    if suite == "sys":
-        body = [os.path.join(HERE, "sys.c"), os.path.join(HERE, "sys.S")]
+    if suite in ("sys", "swo"):
+        body = [os.path.join(HERE, suite + ".c"), os.path.join(HERE, suite + ".S")]
     else:
         body = [os.path.join(HERE, "harness.c"), os.path.join(out, "cases.S")]
         if BOARD.asm_cpu:
@@ -187,7 +187,7 @@ def build(out, target, suite="cases"):
             body[1] = obj
     flags = (["-mcpu=" + BOARD.cpu] + CFLAGS + BOARD.cflags +
              ["-D" + d for d in DEFINES])
-    if suite == "sys":
+    if suite in ("sys", "swo"):
         # sys.c moves values through s0 itself; floats still travel in core
         # registers, so nothing else about the build changes.
         flags[flags.index("-mfloat-abi=soft")] = "-mfloat-abi=softfp"
@@ -468,6 +468,47 @@ def run_board(out, port, baud, probe, timeout, lockup=False):
     return text
 
 
+def run_swo(out, port, baud, probe, timeout):
+    """swo.c on the F746, by OpenOCD, which has the ST-LINK read the pin: the
+    console's lines, and swo.py's of the pin's bytes."""
+    import serial
+    import swo
+
+    pin = os.path.join(out, "board.swo")
+    if os.path.exists(pin):
+        os.remove(pin)
+    ser = serial.Serial(port, baud, timeout=0.2)
+    ser.reset_input_buffer()
+    ocd = subprocess.Popen(
+        ["openocd", "-c", "source [find interface/stlink.cfg]", "-c",
+         "transport select hla_swd"] +
+        (["-c", "adapter serial " + probe.split(":")[-1]] if probe else []) +
+        ["-c", "source [find target/stm32f7x.cfg]", "-c",
+         "reset_config srst_only srst_nogate connect_assert_srst", "-c",
+         "init; reset halt; program %s verify; reset halt" %
+         os.path.join(out, "board.elf"), "-c",
+         "stm32f7x.tpiu configure -protocol uart -traceclk 16000000 "
+         "-pin-freq 2000000 -formatter 0 -output %s; stm32f7x.tpiu enable; "
+         "resume" % pin],
+        stdout=open(os.path.join(out, "openocd.log"), "w"), stderr=subprocess.STDOUT)
+    buf, t0 = b"", time.time()
+    try:
+        while time.time() - t0 < timeout and b"DIFF-END" not in buf:
+            buf += ser.read(65536)
+            if ocd.poll() is not None:
+                sys.exit("openocd ended: see %s/openocd.log" % out)
+        time.sleep(1.0)
+    finally:
+        ocd.terminate()
+        ocd.wait()
+        ser.close()
+    text = buf.decode("latin1").replace("\r", "")
+    text = text[text.rfind("DIFF-BEGIN"):] + swo.lines(open(pin, "rb").read())
+    with open(os.path.join(out, "board.out"), "w") as f:
+        f.write(text)
+    return text
+
+
 # What --rerun needs, and what a fixture holds: the image the board ran as
 # the emulator loads it, what the board answered, and the cases' text.
 PACKED = ("emu.bin", "board.out", "cases.txt")
@@ -683,7 +724,7 @@ def main():
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--no-board", action="store_true")
-    ap.add_argument("--suite", choices=["cases", "sys", "raw", "mve", "tz"],
+    ap.add_argument("--suite", choices=["cases", "sys", "raw", "mve", "tz", "swo"],
                     default="cases",
                     help="raw: encodings rather than instructions, see "
                          "rawgen.py; tz: the Security Extension, from the "
@@ -850,8 +891,11 @@ def main():
             print("\n".join(emu_text.splitlines()[-6:]))
         return
     build(a.out, "board", a.suite)
-    board_text = run_board(a.out, a.port, a.baud, a.probe, a.timeout,
-                           lockup=(a.suite == "sys"))
+    if a.suite == "swo":
+        board_text = run_swo(a.out, a.port, a.baud, a.probe, a.timeout)
+    else:
+        board_text = run_board(a.out, a.port, a.baud, a.probe, a.timeout,
+                               lockup=(a.suite == "sys"))
     sys.exit(0 if cmp(emu_text, board_text) else 1)
 
 
