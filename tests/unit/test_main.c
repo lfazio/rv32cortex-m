@@ -83,6 +83,7 @@ int main(int argc, char **argv)
     RUN(test_g4mh_tptm);
     RUN(test_g4mh_timers);
     RUN(test_g4mh_port);
+    RUN(test_g4mh_hv);
 #endif
 #if EMU_GUEST_ARCH_ARMV7M
     RUN(test_armv7m);

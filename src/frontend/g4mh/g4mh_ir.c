@@ -102,14 +102,26 @@ static const uint8_t k_g4mh_cond[16] = {
  * dispatcher charges a block what it retired plus this count's change
  * (emu_jit_hot_t::charged), so a run's total does not depend on which
  * backend took it, or where a block began.
+ *
+ * And the performance counters: the block's instructions reach `retired`
+ * once it has returned, and if the exception leaves a guest they are the
+ * guest's still. Whose is kept until the counters are next brought up to
+ * date, which is before another instruction of the host's
+ * (g4mh_jit_take_irq, since leaving a guest sets irq_dirty).
  */
 static void ir_raise(g4mh_cpu_t *c, g4mh_exc_t e)
 {
+    const uint32_t who = g4mh_pm_who(c);
+    const uint8_t vm = c->vm;
+
     c->ir_traps++;
     /* The exception saves PSW in EIPSW or FEPSW: the flags go back first. */
     g4mh_flags_pack(c);
     g4mh_cpu_exception(c, e, c->pc);
     g4mh_flags_unpack(c);
+    if (c->vm != vm) {
+        c->pm_late = who;
+    }
 }
 
 /*
@@ -157,9 +169,9 @@ static uint32_t g4mh_ir_store(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
  *
  *   - alignment: the backend's guard sends a misaligned access to the
  *     helper, which raises MAE with MEA set;
- *   - the MPU: no window while it is on. Any write to its registers bumps
- *     g4mh_jit_gen, so a block built with the window is discarded when the
- *     MPU is turned on rather than outliving it;
+ *   - the MPU: no window while it is on. MPM is in a block's key while it
+ *     is not nought (g4mh_jit_ctx_refresh), so one built with the window is
+ *     not found once the MPU is on, and is there when it is off again;
  *   - reservations: a store has to break any core's LDL.W reservation on
  *     its word. With one PE that is this core's own, and the store guard
  *     is ll_valid. With more, a core's inline store would test before it
@@ -501,8 +513,8 @@ static const void *const g4mh_ir_helpers[] = {
 #define G4MH_IR_HELPER_DIEI 7u
 
 /*
- * Whether the MPU was on for the block being translated. Any MPU write
- * discards every block (g4mh_jit_gen), so this is a property of the block.
+ * Whether the MPU was on for the block being translated: a property of the
+ * block, MPM being in its key where it is not nought (g4mh_jit_ctx_refresh).
  * Per core because cores translate at once under EMU_SMP.
  */
 static EMU_PER_CORE bool g_xl_mpu;
@@ -584,6 +596,39 @@ const emu_ir_target_t g4mh_ir_target = {
 static uint16_t sext16(emu_ir_block_t *b, uint16_t v)
 {
     return emu_ir_emit(b, EMU_IR_SEXT16, 0u, v, EMU_IR_NO_TEMP, 0u, 0u);
+}
+
+/*
+ * ROTL imm5/reg1, reg2, reg3, which is what CC-RH makes of the usual way to
+ * write a rotation in C. CY is bit 0 of the result, a count of 0 included.
+ * By a register's count it is two shifts on every host, EMU_IR_ROTL being
+ * x86-64's alone: what the boards run is then what the host's tests do.
+ */
+static void lower_rotl(emu_ir_block_t *b, uint16_t w0, uint16_t w1)
+{
+    const uint32_t k = (uint32_t)w0 & 0x1Fu;
+    const uint16_t v = emu_ir_get(b, ((uint32_t)w0 >> 11) & 0x1Fu);
+    uint16_t res = v;
+
+    if ((w1 & 2u) != 0u) {
+        const uint16_t n = emu_ir_emit(b, EMU_IR_ANDI, 0u, emu_ir_get(b, k),
+                                       EMU_IR_NO_TEMP, 31u, 0u);
+        /* right by 32 - n, which for 0 is by 0 */
+        const uint16_t m =
+            emu_ir_emit(b, EMU_IR_ANDI, 0u,
+                        emu_ir_alu(b, EMU_IR_SUB, emu_ir_const(b, 32u), n),
+                        EMU_IR_NO_TEMP, 31u, 0u);
+
+        res = emu_ir_alu(b, EMU_IR_OR, emu_ir_alu(b, EMU_IR_SHL, v, n),
+                         emu_ir_alu(b, EMU_IR_SHR, v, m));
+    } else if (k != 0u) {
+        res = emu_ir_emit(b, EMU_IR_ROTLI, 0u, v, EMU_IR_NO_TEMP, k, 0u);
+    }
+    emu_ir_put(b, ((uint32_t)w1 >> 11) & 0x1Fu, res);
+    (void)emu_ir_emit(b, EMU_IR_SETF, EMU_IR_FS_SHIFT, res,
+                      emu_ir_emit(b, EMU_IR_ANDI, 0u, res, EMU_IR_NO_TEMP, 1u,
+                                  0u),
+                      0u, F_ARITH);
 }
 
 static bool lower_one32(emu_ir_block_t *b, uint16_t w0, uint16_t w1,
@@ -1181,6 +1226,11 @@ static bool lower_one32(emu_ir_block_t *b, uint16_t w0, uint16_t w1,
      * reg3", which ran every `ld.w [rN]+` as an LDL.W that never advanced
      * the pointer.
      */
+    if (op == 0x3Fu && ((uint32_t)w1 & 0x07FDu) == 0x0C4u &&
+        emu_ir_can_lower(EMU_IR_ROTLI, 0u)) {
+        lower_rotl(b, w0, w1);
+        return true;
+    }
     if (op == 0x3Fu) {
         const uint32_t sub = (uint32_t)w1 & 0x07FFu;
         uint8_t shop;
@@ -1902,7 +1952,7 @@ uint32_t g4mh_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
          * an area lost its execute bit kept running.
          */
         if (EMU_UNLIKELY(c->mpu_active) &&
-            !g4mh_fetch_permitted(c, cur, (c->jit_ctx & 1u) != 0u)) {
+            !g4mh_fetch_permitted(c, cur, (c->jit_ctx & G4MH_CTX_UM) != 0u)) {
             break;
         }
 #endif
@@ -2031,6 +2081,9 @@ static bool g4mh_jit_take_irq(emu_cpu_t *cpu)
     }
     /* Cleared before the evaluation, not after; see the interpreter. */
     c->irq_dirty = false;
+    if (EMU_UNLIKELY(c->pm_late != 0u)) {
+        g4mh_pm_settle(c); /* a guest's last block, see ir_raise */
+    }
 
     /*
      * FE level first, exactly as the interpreter does it -- and the
@@ -2096,8 +2149,8 @@ extern const emu_backend_t g4mh_backend_interp;
  * block", on the ground that every translated instruction reads only its
  * own operands -- true of the instructions, and not of the *fetch*: the
  * MPU decides whether code may execute at all, by mode and by area, and
- * the translator answered that question for the whole block. So the mode
- * is the context and the MPU's configuration the generation; see
+ * the translator answered that question for the whole block. So the mode,
+ * MPM and SPID are the context and the MPU's entries the generation; see
  * jit_ctx in g4mh_cpu.h, and docs/jit/staleness.md for the rule.
  */
 static void g4mh_jit_bind(emu_cpu_t *cpu, emu_jit_hot_t *out)

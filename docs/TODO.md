@@ -74,7 +74,9 @@ off everything that was neither.
       unit's registers in the core state and the buffer in the JIT.
       Designed ([trace.md](trace.md#armv7-m-the-etm)): ETMv4, as the
       M7's, from the retirement points E-Trace's stage 2 reports. It waits
-      for IHI0064 in `docs/arm/` and for an oracle -- the Nucleo's ST-LINK
+      for two documents in `docs/arm/` -- IHI0064, the architecture and its
+      packets, and [DDI0494](https://support.arm.com/documentation/ddi0494/d/introduction),
+      the ETM-M7's registers and options -- and for an oracle -- the Nucleo's ST-LINK
       has no parallel trace port, and whether the N6's trace buffer can be
       read through its probe has not been asked.
 
@@ -88,7 +90,5 @@ off everything that was neither.
 
 - [ ] **TAUD on the RH850/U2B6**, built on the STM32 timers that remain
       free and plugged into the PCIe framework.
-- [ ] **The G4MH's guest modes and `GMCFG`** (section 3, the CPU system),
-      which the two virtualization manuals in `docs/renesas/` describe.
 - [ ] **An emulated GTM** for the STM32F746ZG and the STM32N657, plugged
       into the PCIe framework.

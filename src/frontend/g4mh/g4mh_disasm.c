@@ -463,6 +463,9 @@ size_t g4mh_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
         case 0x100:
             n = snprintf(buf, buflen, "trap %u", (unsigned)r1);
             break;
+        case 0x110:
+            n = snprintf(buf, buflen, "hvtrap %u", (unsigned)r1);
+            break;
         case 0x120:
             n = snprintf(buf, buflen, "halt");
             break;
@@ -479,7 +482,11 @@ size_t g4mh_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
              */
             switch (r2) {
             case 0x00u:
-                n = snprintf(buf, buflen, sel == 0x10u ? "resbank" : "di");
+                n = (sel == 0x12u || sel == 0x13u)
+                        ? snprintf(buf, buflen, "%s.gsr [%s]",
+                                   sel == 0x12u ? "stm" : "ldm", a)
+                        : snprintf(buf, buflen,
+                                   sel == 0x10u ? "resbank" : "di");
                 break;
             case 0x10u:
                 n = snprintf(buf, buflen, "ei");

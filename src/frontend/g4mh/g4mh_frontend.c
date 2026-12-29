@@ -125,6 +125,8 @@ static void g4mh_ecm_to_port(void *ctx)
 
 static g4mh_intercpu_port_t g_barr_port[G4MH_PE_COUNT];
 static g4mh_intercpu_port_t g_ipir_port[G4MH_PE_COUNT];
+/* PE [i]'s way to the INTC1 of PE [j], by its absolute address. */
+static g4mh_intc1_port_t g_intc1_port[G4MH_PE_COUNT][G4MH_PE_COUNT];
 static g4mh_intercpu_port_t g_tptm_port[G4MH_PE_COUNT];
 
 /*
@@ -209,6 +211,7 @@ G4MH_TIMED_OPS(g4mh_clock_awo_ops)
 #if EMU_SMP
 #define G4MH_LOCKED_OPS(inner) G4MH_TWIN_OPS(inner, (void)0, (void)0)
 G4MH_LOCKED_OPS(g4mh_intc1_ops)
+G4MH_LOCKED_OPS(g4mh_intc1_port_ops)
 G4MH_LOCKED_OPS(g4mh_intc2_ops)
 G4MH_LOCKED_OPS(g4mh_intif_ops)
 G4MH_LOCKED_OPS(g4mh_boot_ops)
@@ -255,6 +258,9 @@ static void devices_reset(uint32_t coreid, uint32_t reset_pc)
     g4mh_cpu_t *const c = &g_cpu[coreid];
     const emu_unmask_fn unmask = g_intc[coreid].unmask;
     void *const unmask_ctx = g_intc[coreid].unmask_ctx;
+    g4mh_options_t opts;
+
+    g4mh_option_read(g_option, &opts);
 
     /* PE0's instance holds the shared INTC2 half; the others point at it. */
     g4mh_intc_init(&g_intc[coreid], c, (coreid == 0u) ? NULL : &g_intc[0],
@@ -262,10 +268,7 @@ static void devices_reset(uint32_t coreid, uint32_t reset_pc)
     g4mh_intc_set_unmask(&g_intc[coreid], unmask, unmask_ctx);
 
     if (coreid == 0u) {
-        g4mh_options_t opts;
-
         devices_now(); /* a reset is at a time too */
-        g4mh_option_read(g_option, &opts);
         opts.clock.geared_up = reset_pc - G4MH_FLASH_BASE >= G4MH_FLASH_SIZE;
         g4mh_clock_reset(&g_clock, &opts.clock);
         g4mh_barrier_init(&g_barr);
@@ -307,6 +310,16 @@ static void devices_reset(uint32_t coreid, uint32_t reset_pc)
     g4mh_ipir_bind(&g_ipir, coreid, &g_intc[coreid]);
     g4mh_tptm_bind(&g_tptm, coreid, &g_intc[coreid]);
     g4mh_ecm_attach(&g_ecm, coreid, &g_intc[coreid]);
+
+    /*
+     * Virtualized or not, as OPBT9 has it for this PE: a part is shipped
+     * with the bit set for PE0 to PE2, and a program that wants the
+     * conventional operation clears HVCFG.HVE and IHVCFG.IHVE itself.
+     */
+    if (((opts.hve >> coreid) & 1u) != 0u) {
+        g_intc[coreid].ihvcfg = G4MH_IHVCFG_IHVE;
+        g4mh_hv_enable(c, true);
+    }
 }
 
 static void g4mh_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
@@ -414,15 +427,12 @@ static emu_run_reason_t g4mh_ops_run(emu_cpu_t *cpu, uint32_t budget,
      * effect added to the interpreter that the translated path bypasses.
      *
      * `retired` is maintained by both backends because the status line
-     * needs it, so the delta is the one quantity that is already correct
-     * either way, and taking it here costs nothing per instruction.
+     * needs it, so what it has moved by is the one quantity that is already
+     * correct either way, and taking it here costs nothing per instruction.
      *
-     * The price is granularity: the counters advance once per run slice,
-     * so a guest reading PMCOUNT with STSR sees the value as of the last
-     * slice boundary rather than as of the instruction before it. That is
-     * a real limitation and is why nothing here asserts an exact count.
+     * And wherever a guest could tell: before STSR reads a counter, LDSR
+     * writes one, or the core goes from a guest to the host (g4mh_pm.c).
      */
-    const uint64_t before = c->retired;
     const emu_run_reason_t why = g4mh_backend->run(cpu, budget, retired);
 
     /*
@@ -432,8 +442,8 @@ static emu_run_reason_t g4mh_ops_run(emu_cpu_t *cpu, uint32_t budget,
      */
     g4mh_flags_pack(c);
 
-    if (EMU_UNLIKELY(c->pm_active) && c->retired > before) {
-        g4mh_pm_tick(c, (uint32_t)(c->retired - before));
+    if (EMU_UNLIKELY(c->pm_active)) {
+        g4mh_pm_settle(c);
     }
     return why;
 }
@@ -676,9 +686,13 @@ static bool g4mh_ops_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
     for (unsigned pe = 0; pe < G4MH_PE_COUNT; pe++) {
         static const char *const nm[3] = {"intc1-pe0", "intc1-pe1",
                                           "intc1-pe2"};
+        g4mh_intc1_port_t *const port = &g_intc1_port[index][pe];
+
+        /* Another PE's, but in this one's mode: see g4mh_intc.h. */
+        *port = (g4mh_intc1_port_t){&g_intc[pe], &g_cpu[index]};
         if (!emu_bus_add_mmio(
                 bus, nm[pe], G4MH_INTC1_PE0_BASE + pe * G4MH_INTC1_PE_STRIDE,
-                G4MH_INTC1_SIZE, SHARED_OPS(g4mh_intc1_ops), &g_intc[pe])) {
+                G4MH_INTC1_SIZE, SHARED_OPS(g4mh_intc1_port_ops), port)) {
             return false;
         }
     }
@@ -865,8 +879,13 @@ static void g4mh_ops_status(const emu_cpu_t *cpu, emu_cpu_status_t *out)
      * this core. PSW.ID is not part of the test: HALT resumes on a pending
      * request whether or not interrupts are enabled, but a channel that is
      * masked at the controller can never become one.
+     *
+     * Asked of a parked core alone, for which alone it is read: it looks at
+     * every channel there is, and at each slice of a core that runs it was
+     * 11% of CoreMark under the JIT on a host.
      */
-    out->wakeable = g4mh_intc_wakeable(&g_intc[c->coreid], c->coreid);
+    out->wakeable = out->state != EMU_STATE_WFI ||
+                    g4mh_intc_wakeable(&g_intc[c->coreid], c->coreid);
     out->reset_by = c->reset_by;
 }
 
@@ -915,13 +934,25 @@ static const char *cause_name(uint32_t cause)
     if (G4MH_EXC_IS_SYSERR(cause)) {
         return "system error";
     }
+    if (G4MH_EXC_IS_HVTRAP(cause)) {
+        return "hypervisor call";
+    }
+    if (G4MH_EXC_IS_BG(cause)) {
+        return "another guest's interrupt";
+    }
     switch (cause) {
     case G4MH_EXC_MIP:
         return "instruction-fetch protection";
+    case G4MH_EXC_MIP | G4MH_EXC_BY_HOST:
+        return "instruction-fetch protection, the host's";
     case G4MH_EXC_MDP:
         return "data protection";
+    case G4MH_EXC_MDP | G4MH_EXC_BY_HOST:
+        return "data protection, the host's";
     case G4MH_EXC_MDP_TABLE:
         return "data protection, interrupt table";
+    case G4MH_EXC_MDP_TABLE | G4MH_EXC_BY_HOST:
+        return "data protection, interrupt table, the host's";
     case G4MH_EXC_RIE:
         return "reserved instruction";
     case G4MH_EXC_MAE:
@@ -979,6 +1010,10 @@ static void g4mh_ops_dump(const emu_cpu_t *cpu, emu_print_fn out, void *ctx)
     out(ctx, hex32(hb, c->pc));
     out(ctx, "\n  psw     ");
     out(ctx, hex32(hb, c->psw));
+    if (c->vm != G4MH_VM_OFF) { /* else nothing is virtualized */
+        out(ctx, c->vm == G4MH_VM_HOST ? "   host   pswh " : "   guest  pswh ");
+        out(ctx, hex32(hb, c->sr[0][G4MH_SR_PSWH]));
+    }
     out(ctx, "\n  eiic    ");
     out(ctx, hex32(hb, c->sr[0][G4MH_SR_EIIC]));
     out(ctx, "  (");

@@ -148,13 +148,24 @@ REG=$ISA-jit
 cp "$ROOT"/tests/fuzz/regressions/"$REG"/* "$C"/ 2>/dev/null || true
 
 # seed IMAGE NAME [CONFIG...]: 256-byte slices of IMAGE, each behind
-# each configuration word given as octal escapes for printf.
+# each configuration word given as octal escapes for printf. A program
+# written to be a seed (dev-NAME) is one slice, however long: cut in three,
+# its handlers are three inputs and its interrupt none.
 seed() {
-    img=$1 name=$2
+    img=$1 name=$2 slice=256
     shift 2
     [ -s "$img" ] || return 0
     rm -f "$B"/corpus/slice-*
-    split -b 256 -d -a 4 "$img" "$B/corpus/slice-"
+    case $name in
+    dev-*)
+        slice=$((MAXLEN - 4))
+        if [ "$(wc -c <"$img")" -gt "$slice" ]; then
+            echo "fuzz: the seed $name is over $slice bytes" >&2
+            exit 1
+        fi
+        ;;
+    esac
+    split -b "$slice" -d -a 4 "$img" "$B/corpus/slice-"
     for s in "$B"/corpus/slice-*; do
         if [ $# -eq 0 ]; then
             cp "$s" "$C/seed-$name-${s##*-}"
@@ -442,9 +453,11 @@ g4mh | g4mh-smp)
     # CC-RH's images are committed: the toolchain is not free to install.
     # So are the device seeds, from scripts/g4mh-build-seeds.sh. With
     # three PEs, each behind one PE and two (CFG_PE1, bit 11), and each of
-    # those rewriting itself.
-    CFGS="$Z $SMC"
-    [ "$T" = g4mh-smp ] && CFGS="$Z $SMC \000\010\000\000 \000\110\000\000"
+    # those rewriting itself. And virtualized, with the counters on: in the
+    # host's mode, and as guest 3 with the FPU and the FXU given to it.
+    CFGS="$Z $SMC \000\200\000\002 \000\200\207\003"
+    [ "$T" = g4mh-smp ] &&
+        CFGS="$Z $SMC \000\010\000\000 \000\110\000\000 \000\210\207\003"
     for f in "$ROOT"/tests/guest/g4mh/*.bin; do
         # shellcheck disable=SC2086 # a word list on purpose
         seed "$f" "$(basename "$f" .bin)" $CFGS

@@ -3,7 +3,8 @@
 """Break a source file in every small way there is, and list the breakages
 no unit test and no guest notices.
 
-    scripts/mutate-file.py BUILD FILE [--lines A-B] [--guest IMAGE.elf]...
+    scripts/mutate-file.py BUILD FILE [--lines A[-B][,C-D]...]
+                           [--changed REV] [--guest IMAGE.elf]...
                            [--every N] [--jobs J] [--log OUT]
                            [--test test_NAME]... [--again LOG]
                            [--emu-args "ARG..."] [--only REGEX]
@@ -27,6 +28,9 @@ of the test, and one made before the test was changed asks the old questions.
 
 --again tries only what an earlier run's --log says survived, for after the
 tests that were written because of it; FILE has to be as it was then.
+
+--changed asks only about the lines FILE has and REV had not (`HEAD`: what is
+not committed yet), for a change spread over a long file.
 
 --emu-args is what the guests need beside themselves (`--ram 0x82000`), and
 --only compares the output's lines that begin so: a suite whose own check
@@ -74,7 +78,15 @@ NUMBER = re.compile(r"\b(0x[0-9A-Fa-f]+|\d+)u?\b")
 FLAG = re.compile(r"\b[A-Z][A-Z0-9]*_(?:CCR|SR)_[A-Z]+\b")
 
 
-def mutants(lines, lo, hi):
+def changed(path, rev):
+    """The ranges of PATH's lines that REV does not have."""
+    diff = subprocess.run(["git", "diff", "-U0", rev, "--", path],
+                          capture_output=True, text=True, check=True).stdout
+    for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", diff, re.M):
+        yield int(m[1]), int(m[1]) + int(m[2] or 1) - 1
+
+
+def mutants(lines, ranges):
     """(line number, the new line, what was done)."""
     comment = False
     depth = 0
@@ -92,7 +104,8 @@ def mutants(lines, lo, hi):
         code = re.sub(r'"(?:\\.|[^"\\])*"', lambda m: '"' * len(m[0]), code)
         inside = depth > 0
         depth += code.count("{") - code.count("}")
-        if not inside or not lo <= n <= hi or code.lstrip().startswith("#"):
+        if not inside or code.lstrip().startswith("#") or \
+                not any(lo <= n <= hi for lo, hi in ranges):
             continue
         for pat, new in SWAPS:
             for m in re.finditer(pat, code):
@@ -160,6 +173,7 @@ def main():
     ap.add_argument("build")
     ap.add_argument("file")
     ap.add_argument("--lines", default="1-1000000")
+    ap.add_argument("--changed", metavar="REV")
     ap.add_argument("--guest", action="append", default=[])
     ap.add_argument("--every", type=int, default=1)
     ap.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) - 4))
@@ -173,11 +187,14 @@ def main():
                     metavar=("TARGET", "COMMAND"))
     ap.add_argument("--again", help="only what this log has")
     a = ap.parse_args()
-    lo, hi = (int(x) for x in a.lines.split("-"))
+    ranges = [(int(r.split("-")[0]), int(r.split("-")[-1]))
+              for r in a.lines.split(",")]
+    if a.changed:
+        ranges = list(changed(a.file, a.changed))
 
     with open(a.file, encoding="utf-8") as f:
         lines = f.read().split("\n")
-    todo = list(mutants(lines, lo, hi))[::a.every]
+    todo = list(mutants(lines, ranges))[::a.every]
     if a.again:
         with open(a.again, encoding="utf-8") as f:
             was = set(f.read().split("\n")) - {""}

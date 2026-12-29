@@ -100,11 +100,21 @@ struct g4mh_cpu;
 /*
  * EIBDn fields. PEID names the PE the channel is bound to -- 000 is PE0,
  * 001 PE1, 010 PE2 -- which is what turns INTC2 from a shared pending
- * array into a router. GPID and the GM/CST/BCP bits belong to the
- * virtualization and broadcast features and are stored but not acted on.
+ * array into a router; in INTC1's it is fixed. GM and GPID bind the
+ * channel to a guest of that PE's, and are software's to write while
+ * IHVCFG.IHVE is set. CST and BCP, broadcast, are stored and not acted on.
  */
 #define G4MH_EIBD_PEID_MASK 0x00000007u
 #define G4MH_EIBD_GPID_SHIFT 8u
+#define G4MH_EIBD_GPID_MASK 0x00000700u
+#define G4MH_EIBD_GM 0x00008000u
+#define G4MH_EIBD_BCP 0x03000000u
+#define G4MH_EIBD_CST 0x80000000u /* read-only where EICT is set       */
+
+/* EIBG's and I2EIBGm's BGPR, FIBG's BGE and IHVCFG's IHVE. */
+#define G4MH_EIBG_BGPR 0x0000003Fu
+#define G4MH_FIBG_BGE 0x00000001u
+#define G4MH_IHVCFG_IHVE 0x00000001u
 
 /* ------------------------------------------------------------------ */
 /* Channel state: one set of bits, three windows onto it                */
@@ -193,6 +203,8 @@ typedef struct g4mh_intc2 {
      */
     uint32_t pend[G4MH_INTC2_WORDS];
 
+    uint32_t i2eibg[G4MH_INTC2_PES]; /* BGPR for the channels bound to PEm */
+
     /*
      * The cores whose controllers share this, by PE number. A change to
      * a global channel is news to whichever core it is bound to, and to
@@ -280,6 +292,17 @@ typedef struct g4mh_intc {
  */
 extern const emu_dev_ops_t g4mh_intc1_ops;
 extern const emu_dev_ops_t g4mh_intc2_ops;
+
+/*
+ * INTC1 through a PE's absolute base, from another PE: what may be reached
+ * is by the mode of the one that asks (table 6.14), which at the SELF
+ * alias is the controller's own.
+ */
+typedef struct g4mh_intc1_port {
+    g4mh_intc_t *intc;
+    const struct g4mh_cpu *by;
+} g4mh_intc1_port_t;
+extern const emu_dev_ops_t g4mh_intc1_port_ops; /* ctx: one of these */
 extern const emu_dev_ops_t g4mh_intif_ops;
 extern const emu_dev_ops_t g4mh_fenc_ops; /* ctx: the global instance */
 
@@ -323,6 +346,33 @@ int g4mh_intc_pending_pri(const g4mh_intc_t *ic, unsigned pe,
                           unsigned *priority);
 
 /*
+ * Whose an interrupt is, to the core in the mode it is in: the host's --
+ * every one there is, where nothing is virtualized -- the guest's that is
+ * running, or another guest's which the host asks to hear of (EIBG, FIBG).
+ * In the host's mode a guest's is no request at all, as if masked.
+ */
+typedef enum g4mh_intc_for {
+    G4MH_FOR_NONE = 0,
+    G4MH_FOR_HOST,
+    G4MH_FOR_GUEST,
+    G4MH_FOR_OTHER
+} g4mh_intc_for_t;
+
+/*
+ * The search again, with whose the winner is. One of the host's goes
+ * before all of the guests', "with any interrupt priority" (R01UH0865EJ0140
+ * 9.2), and those are ranked together by EIP.
+ */
+int g4mh_intc_pending_for(const g4mh_intc_t *ic, unsigned pe,
+                          unsigned *priority, g4mh_intc_for_t *whose);
+
+/* Whose the FEINT is that is requested, or G4MH_FOR_NONE. */
+g4mh_intc_for_t g4mh_intc_fe_for(const g4mh_intc_t *ic);
+
+/* `channel`'s EIBDn. */
+uint32_t g4mh_intc_bind(const g4mh_intc_t *ic, uint32_t channel);
+
+/*
  * Is `channel` set to the table reference method (EEICn.EITB)?
  *
  * The core asks this when vectoring, because which of the two handler
@@ -358,7 +408,8 @@ void g4mh_intc_tptm(g4mh_intc_t *ic, unsigned pe, bool high);
 void g4mh_intc_raise_fe(g4mh_intc_t *ic, uint32_t source);
 
 /*
- * True if FEINT is requested: a flag that is not masked. The core taking it
+ * True if FEINT is requested, of the core in its mode: a flag that is not
+ * masked, bound to one it notifies (g4mh_intc_fe_for). The core taking it
  * clears nothing, so a handler that returns without FEINTC is taken again.
  */
 bool g4mh_intc_fe_pending(const g4mh_intc_t *ic);

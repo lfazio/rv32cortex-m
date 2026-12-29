@@ -56,7 +56,7 @@ endif()
 if(EMU_GUEST_ARCH_G4MH)
     target_sources(emu-unit PRIVATE test_g4mh.c test_g4mh_ecm.c
                                             test_g4mh_clock.c test_g4mh_tptm.c test_g4mh_timers.c
-                                            test_g4mh_port.c)
+                                            test_g4mh_port.c test_g4mh_hv.c)
 endif()
 if(EMU_GUEST_ARCH_PPC)
     target_sources(emu-unit PRIVATE test_ppc.c test_ppc_soc.c)
@@ -866,6 +866,15 @@ if(EMU_JIT AND Python3_EXECUTABLE)
                          "MMIOBENCH-"
                          --frontend g4mh --load 0x80000000 --max-insn 4000000)
         set_tests_properties(guest-g4mh-mmiobench-both PROPERTIES
+            LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
+        # A hypervisor and two guests, compiled: hyper.c's own checks, and
+        # each guest's instructions counted the same by both backends.
+        add_test(NAME guest-g4mh-hyper-both
+                 COMMAND ${Python3_EXECUTABLE} "${_both}" $<TARGET_FILE:emu-host>
+                         "${CMAKE_SOURCE_DIR}/tests/guest/g4mh/hyper.bin"
+                         "HYPER-END checks 34 failures 0"
+                         --frontend g4mh --load 0x80000000 --max-insn 4000000)
+        set_tests_properties(guest-g4mh-hyper-both PROPERTIES
             LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
     endif()
 endif()

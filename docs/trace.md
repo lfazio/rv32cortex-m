@@ -17,8 +17,10 @@ In `docs/riscv/`, as released:
 | `riscv-e-trace-encap-v1.0.pdf` | how a packet is framed in a sink: a header byte (length, flow, extend), an optional source ID and timestamp, the payload |
 | `riscv-hart-trace-interface.pdf` | **RHTI** 1.0, ratified: the hart-to-encoder interface E-Trace 2.1 moved its signals to -- `itype`, `iretire`, ..., and `trigger[2:0]`, what Sdtrig's trace actions do and when (2.2.4) |
 
-The ARM side needs ETMv4's architecture specification (IHI0064) and the
-Cortex-M7 TRM's ETM chapter; neither is in `docs/arm/` yet.
+The ARM side needs ETMv4's architecture specification (IHI0064), which has
+the packets, and the ETM-M7's Technical Reference Manual
+([DDI0494](https://support.arm.com/documentation/ddi0494/d/introduction)), which
+has what the M7's was built with; neither is in `docs/arm/` yet.
 
 ## RISC-V: E-Trace through the Trace Control Interface
 

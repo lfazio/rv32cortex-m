@@ -47,6 +47,9 @@
 #define G4MH_OPBT1_RUN(n) (0x01000000u << (n))
 /* OPBT3: "PEn is disabled", which PE0 has none of. */
 #define G4MH_OPBT3_DISABLE(pe) (0x01000000u << (pe))
+/* OPBT9: "PEn_HVE", what HVCFG.HVE and IHVCFG.IHVE are out of reset. */
+#define G4MH_OPBT9_HVE_SHIFT 8u
+#define G4MH_OPBT9_HVE_MASK 0x3Fu
 /* OPBT11: the clocks'. */
 #define G4MH_OPBT11_STARTUPPLL 0x10000000u /* 0: started by the reset */
 #define G4MH_OPBT11_CKDIVMD_SHIFT 30u
@@ -55,6 +58,7 @@ typedef struct g4mh_options {
     g4mh_wdtb_options_t wdtb[G4MH_WDTB_COUNT];
     g4mh_clock_options_t clock; /* geared_up is not theirs to say */
     uint32_t disabled;          /* a bit for each PE there is not */
+    uint32_t hve;               /* and for each that starts virtualized */
 } g4mh_options_t;
 
 /* A U2B6 as it is shipped (table 63.48). */

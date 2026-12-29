@@ -194,7 +194,9 @@ void g4mh_intc_init(g4mh_intc_t *ic, g4mh_cpu_t *cpu, g4mh_intc_t *global,
      */
     for (unsigned i = 0; i < G4MH_INTC1_CHANNELS; i++) {
         ic->chan[i] = G4MH_EEIC_RESET;
+        ic->eibd[i] = cpu->coreid & G4MH_EIBD_PEID_MASK; /* and stays so */
     }
+    ic->fibd = cpu->coreid & G4MH_EIBD_PEID_MASK;
     if (global == NULL) {
         memset(intc2, 0, sizeof(*intc2));
         for (unsigned i = 0; i < G4MH_INTC2_SLOTS; i++) {
@@ -258,11 +260,6 @@ static void g4mh_intc_ack_impl(g4mh_intc_t *ic, uint32_t channel)
     }
 }
 
-static int g4mh_intc_pending_impl(const g4mh_intc_t *ic, unsigned pe)
-{
-    return g4mh_intc_pending_pri(ic, pe, NULL);
-}
-
 static bool g4mh_intc_chan_is_table_impl(const g4mh_intc_t *ic,
                                          uint32_t channel)
 {
@@ -291,24 +288,60 @@ static bool g4mh_intc_chan_priority_impl(const g4mh_intc_t *ic,
  *
  * Six bits, not four: a channel configured through EEICn in 64-priority
  * mode carries EIP[5:4], and comparing only the low nibble would rank
- * priority 16 equal with priority 0.
+ * priority 16 equal with priority 0. A guest's interrupts rank after all
+ * of the host's, by a seventh bit.
  */
-static void consider(uint32_t word, int n, int *best, unsigned *best_pri)
+typedef struct {
+    int n;
+    unsigned rank;
+    g4mh_intc_for_t whose;
+} best_t;
+#define RANK_GUESTS 64u
+#define RANK_NONE 128u
+
+/* Bound to the guest that `by` runs, or would, by its PSWH. */
+static bool guest_of(const g4mh_cpu_t *by, uint32_t bind)
+{
+    return (bind & G4MH_EIBD_GM) != 0u &&
+           ((bind & G4MH_EIBD_GPID_MASK) >> G4MH_EIBD_GPID_SHIFT) ==
+               G4MH_PSWH_GPID(by->sr[0][G4MH_SR_PSWH]);
+}
+
+/*
+ * Whose an interrupt with this bind register is (R01UH0865EJ0140 table
+ * 9.1); `told`, whether the host has asked to hear of another guest's.
+ */
+static g4mh_intc_for_t whose(const g4mh_intc_t *ic, uint32_t bind, bool told)
+{
+    const g4mh_cpu_t *const c = ic->cpu;
+
+    if ((bind & G4MH_EIBD_GM) == 0u) {
+        return G4MH_FOR_HOST;
+    }
+    if (c->vm != G4MH_VM_GUEST) {
+        return G4MH_FOR_NONE;
+    }
+    if (guest_of(c, bind)) {
+        return G4MH_FOR_GUEST;
+    }
+    return told ? G4MH_FOR_OTHER : G4MH_FOR_NONE;
+}
+
+static void consider(const g4mh_intc_t *ic, uint32_t word, uint32_t bind,
+                     uint32_t bgpr, int n, best_t *best)
 {
     const unsigned pri = word & G4MH_EEIC_EIP_MASK;
+    const g4mh_intc_for_t w = whose(ic, bind, pri < bgpr);
+    const unsigned rank = pri + (w == G4MH_FOR_HOST ? 0u : RANK_GUESTS);
 
-    if (pri < *best_pri) {
-        *best_pri = pri;
-        *best = n;
+    if (w != G4MH_FOR_NONE && rank < best->rank) {
+        *best = (best_t){n, rank, w};
     }
 }
 
-static int g4mh_intc_pending_pri_impl(const g4mh_intc_t *ic, unsigned pe,
-                                      unsigned *priority)
+static best_t pending_impl(const g4mh_intc_t *ic, unsigned pe)
 {
-    int best = -1;
-    /* 64 levels, so no real priority can tie with "nothing found". */
-    unsigned best_pri = 64u;
+    best_t best = {-1, RANK_NONE, G4MH_FOR_NONE};
     const g4mh_intc2_t *const g = ic->intc2;
 
     /*
@@ -320,7 +353,7 @@ static int g4mh_intc_pending_pri_impl(const g4mh_intc_t *ic, unsigned pe,
     for (uint32_t bits = ic->pend; bits != 0u; bits &= bits - 1u) {
         const unsigned n = (unsigned)__builtin_ctz(bits);
 
-        consider(ic->chan[n], (int)n, &best, &best_pri);
+        consider(ic, ic->chan[n], ic->eibd[n], ic->eibg, (int)n, &best);
     }
     for (unsigned w = 0u; w < G4MH_INTC2_WORDS; w++) {
         for (uint32_t bits = g->pend[w]; bits != 0u; bits &= bits - 1u) {
@@ -329,13 +362,17 @@ static int g4mh_intc_pending_pri_impl(const g4mh_intc_t *ic, unsigned pe,
             if ((g->eibd[i] & G4MH_EIBD_PEID_MASK) != (uint32_t)pe) {
                 continue;
             }
-            consider(g->chan[i], (int)(i + G4MH_INTC1_CHANNELS), &best, &best_pri);
+            consider(ic, g->chan[i], g->eibd[i], g->i2eibg[pe % G4MH_INTC2_PES],
+                     (int)(i + G4MH_INTC1_CHANNELS), &best);
         }
     }
-    if (priority != NULL) {
-        *priority = best_pri;
-    }
     return best;
+}
+
+/* Could a request with this bind and priority reach the core, as it is? */
+static bool reaches(const g4mh_intc_t *ic, uint32_t bind, bool told)
+{
+    return whose(ic, bind, told) != G4MH_FOR_NONE;
 }
 
 static bool g4mh_intc_wakeable_impl(const g4mh_intc_t *ic, unsigned pe)
@@ -349,18 +386,28 @@ static bool g4mh_intc_wakeable_impl(const g4mh_intc_t *ic, unsigned pe)
      * ran it again (test_fenmi_wakes_halt). FEINT is as a channel: it can
      * come for as long as one of its sources is let through.
      */
-    if (ic->fenmi != 0u || (~ic->feintmsk & G4MH_FEINT_ALL) != 0u) {
+    if (ic->fenmi != 0u ||
+        ((~ic->feintmsk & G4MH_FEINT_ALL) != 0u &&
+         reaches(ic, ic->fibd, (ic->fibg & G4MH_FIBG_BGE) != 0u))) {
         return true;
     }
 
     for (unsigned n = 0u; n < G4MH_INTC1_CHANNELS; n++) {
-        if ((ic->chan[n] & G4MH_EEIC_EIMK) == 0u) {
+        const uint32_t c = ic->chan[n];
+
+        if ((c & G4MH_EEIC_EIMK) == 0u &&
+            reaches(ic, ic->eibd[n], (c & G4MH_EEIC_EIP_MASK) < ic->eibg)) {
             return true;
         }
     }
     for (unsigned i = 0u; i < G4MH_INTC2_SLOTS; i++) {
-        if ((g->chan[i] & G4MH_EEIC_EIMK) == 0u &&
-            (g->eibd[i] & G4MH_EIBD_PEID_MASK) == (uint32_t)pe) {
+        const uint32_t c = g->chan[i];
+
+        if ((c & G4MH_EEIC_EIMK) == 0u &&
+            (g->eibd[i] & G4MH_EIBD_PEID_MASK) == (uint32_t)pe &&
+            reaches(ic, g->eibd[i],
+                    (c & G4MH_EEIC_EIP_MASK) <
+                        g->i2eibg[pe % G4MH_INTC2_PES])) {
             return true;
         }
     }
@@ -437,12 +484,13 @@ static uint32_t imr_read(const g4mh_intc_t *ic, unsigned m)
     return v;
 }
 
-static void imr_write(g4mh_intc_t *ic, unsigned m, uint32_t val)
+/* `may`: the bits the core that writes may change; the rest are kept. */
+static void imr_write(g4mh_intc_t *ic, unsigned m, uint32_t val, uint32_t may)
 {
     for (unsigned b = 0; b < 32u; b++) {
         const unsigned ch = m * 32u + b;
 
-        if (ch >= G4MH_INT_CHANNELS) {
+        if (ch >= G4MH_INT_CHANNELS || ((may >> b) & 1u) == 0u) {
             continue;
         }
         const uint32_t cur = chan_get(ic, ch);
@@ -459,63 +507,176 @@ static void imr_write(g4mh_intc_t *ic, unsigned m, uint32_t val)
 /* INTC1: channels 0..31, core-local                                   */
 /* ------------------------------------------------------------------ */
 
+/*
+ * Who may do what (table 6.14), once IHVCFG.IHVE is set: the channels are a
+ * supervisor's, and in a guest's mode those bound to the guest alone; what
+ * binds them, and IHVCFG, are the host's. Before that anyone's.
+ *
+ * A refused access reads 0 and writes nothing. The manual calls it "an
+ * access violation to HV privilege" and does not say what comes of one, in
+ * the core or in a guard's registers. And the host is taken to be any
+ * supervisor outside a guest's mode, for a program that has set IHVE and
+ * not HVE, which it asks not to be done.
+ */
+static uint32_t channels_of(const g4mh_intc_t *ic, const g4mh_cpu_t *by)
+{
+    uint32_t m = 0u;
+
+    if ((ic->ihvcfg & G4MH_IHVCFG_IHVE) == 0u) {
+        return ~0u;
+    }
+    if ((by->psw & G4MH_PSW_UM) != 0u) {
+        return 0u;
+    }
+    if (by->vm != G4MH_VM_GUEST) {
+        return ~0u;
+    }
+    for (unsigned n = 0u; n < G4MH_INTC1_CHANNELS; n++) {
+        m |= guest_of(by, ic->eibd[n]) ? 1u << n : 0u;
+    }
+    return m;
+}
+
+static bool may_reach(const g4mh_intc_t *ic, const g4mh_cpu_t *by, uint32_t off)
+{
+    const bool ihve = (ic->ihvcfg & G4MH_IHVCFG_IHVE) != 0u;
+    const bool user = (by->psw & G4MH_PSW_UM) != 0u;
+
+    if (off < G4MH_INTC1_CHANNELS * 2u) {
+        return ((channels_of(ic, by) >> (off / 2u)) & 1u) != 0u;
+    }
+    if (off >= G4MH_INTC1_EEIC &&
+        off < G4MH_INTC1_EEIC + G4MH_INTC1_CHANNELS * 4u) {
+        return ((channels_of(ic, by) >> ((off - G4MH_INTC1_EEIC) / 4u)) & 1u) !=
+               0u;
+    }
+    if (off == G4MH_INTC1_IMR0) {
+        return !ihve || !user;
+    }
+    if (off == G4MH_INTC1_EIBG || off == G4MH_INTC1_FIBG) {
+        return ihve && !user && by->vm != G4MH_VM_GUEST;
+    }
+    return !ihve || (!user && by->vm != G4MH_VM_GUEST);
+}
+
+static uint32_t intc1_get(const g4mh_intc_t *ic, const g4mh_cpu_t *by,
+                          uint32_t off)
+{
+    if (!may_reach(ic, by, off)) {
+        return 0u;
+    }
+    if (off < G4MH_INTC1_CHANNELS * 2u) {
+        return chan_to_eic(ic->chan[off / 2u]);
+    }
+    if (off >= G4MH_INTC1_EIBD &&
+        off < G4MH_INTC1_EIBD + G4MH_INTC1_CHANNELS * 4u) {
+        return ic->eibd[(off - G4MH_INTC1_EIBD) / 4u];
+    }
+    if (off >= G4MH_INTC1_EEIC &&
+        off < G4MH_INTC1_EEIC + G4MH_INTC1_CHANNELS * 4u) {
+        return ic->chan[(off - G4MH_INTC1_EEIC) / 4u];
+    }
+    switch (off) {
+    case G4MH_INTC1_IMR0:
+        return imr_read(ic, 0u);
+    case G4MH_INTC1_FIBD:
+        return ic->fibd;
+    case G4MH_INTC1_EIBG:
+        return ic->eibg;
+    case G4MH_INTC1_FIBG:
+        return ic->fibg;
+    case G4MH_INTC1_IHVCFG:
+        return ic->ihvcfg;
+    default:
+        /* The reserved holes read as zero rather than faulting, which is
+         * what a reserved register does. */
+        return 0u;
+    }
+}
+
+/* A bind register of INTC1's: the PE is fixed, the guest IHVE's to open. */
+static uint32_t bind_merge(const g4mh_intc_t *ic, uint32_t cur, uint32_t val)
+{
+    const uint32_t m = (ic->ihvcfg & G4MH_IHVCFG_IHVE) != 0u
+                           ? (G4MH_EIBD_GM | G4MH_EIBD_GPID_MASK)
+                           : 0u;
+
+    return (cur & ~m) | (val & m);
+}
+
+static void intc1_put(g4mh_intc_t *ic, const g4mh_cpu_t *by, uint32_t off,
+                      uint32_t val)
+{
+    if (!may_reach(ic, by, off)) {
+        return;
+    }
+    if (off < G4MH_INTC1_CHANNELS * 2u) {
+        eic_write(ic, off / 2u, (uint16_t)val);
+        return;
+    }
+    if (off >= G4MH_INTC1_EEIC &&
+        off < G4MH_INTC1_EEIC + G4MH_INTC1_CHANNELS * 4u) {
+        eeic_write(ic, (off - G4MH_INTC1_EEIC) / 4u, val);
+        return;
+    }
+    if (off >= G4MH_INTC1_EIBD &&
+        off < G4MH_INTC1_EIBD + G4MH_INTC1_CHANNELS * 4u) {
+        uint32_t *const r = &ic->eibd[(off - G4MH_INTC1_EIBD) / 4u];
+
+        *r = bind_merge(ic, *r, val);
+    } else if (off == G4MH_INTC1_FIBD) {
+        ic->fibd = bind_merge(ic, ic->fibd, val);
+    } else if (off == G4MH_INTC1_IMR0) {
+        imr_write(ic, 0u, val, channels_of(ic, by));
+        return;
+    } else if (off == G4MH_INTC1_EIBG) {
+        ic->eibg = val & G4MH_EIBG_BGPR;
+    } else if (off == G4MH_INTC1_FIBG) {
+        ic->fibg = val & G4MH_FIBG_BGE;
+    } else if (off == G4MH_INTC1_IHVCFG) {
+        ic->ihvcfg = val & G4MH_IHVCFG_IHVE;
+    }
+    /* What may be taken now may be another. */
+    notify(ic, 0u);
+}
+
 static emu_fault_t intc1_read(void *ctx, uint32_t off, uint32_t size,
                               uint32_t *out)
 {
-    const g4mh_intc_t *ic = (const g4mh_intc_t *)ctx;
+    const g4mh_intc_t *const ic = (const g4mh_intc_t *)ctx;
     (void)size;
 
-    if (off < G4MH_INTC1_CHANNELS * 2u) {
-        *out = chan_to_eic(ic->chan[off / 2u]);
-    } else if (off == G4MH_INTC1_IMR0) {
-        *out = imr_read(ic, 0u);
-    } else if (off >= G4MH_INTC1_EIBD &&
-               off < G4MH_INTC1_EIBD + G4MH_INTC1_CHANNELS * 4u) {
-        *out = ic->eibd[(off - G4MH_INTC1_EIBD) / 4u];
-    } else if (off >= G4MH_INTC1_EEIC &&
-               off < G4MH_INTC1_EEIC + G4MH_INTC1_CHANNELS * 4u) {
-        *out = ic->chan[(off - G4MH_INTC1_EEIC) / 4u];
-    } else if (off == G4MH_INTC1_FIBD) {
-        *out = ic->fibd;
-    } else if (off == G4MH_INTC1_EIBG) {
-        *out = ic->eibg;
-    } else if (off == G4MH_INTC1_FIBG) {
-        *out = ic->fibg;
-    } else if (off == G4MH_INTC1_IHVCFG) {
-        *out = ic->ihvcfg;
-    } else {
-        /* The reserved holes read as zero rather than faulting, which is
-         * what a reserved register does. */
-        *out = 0u;
-    }
+    *out = intc1_get(ic, ic->cpu, off);
     return EMU_FAULT_NONE;
 }
 
 static emu_fault_t intc1_write(void *ctx, uint32_t off, uint32_t size,
                                uint32_t val)
 {
-    g4mh_intc_t *ic = (g4mh_intc_t *)ctx;
+    g4mh_intc_t *const ic = (g4mh_intc_t *)ctx;
     (void)size;
 
-    if (off < G4MH_INTC1_CHANNELS * 2u) {
-        eic_write(ic, off / 2u, (uint16_t)val);
-    } else if (off == G4MH_INTC1_IMR0) {
-        imr_write(ic, 0u, val);
-    } else if (off >= G4MH_INTC1_EIBD &&
-               off < G4MH_INTC1_EIBD + G4MH_INTC1_CHANNELS * 4u) {
-        ic->eibd[(off - G4MH_INTC1_EIBD) / 4u] = val;
-    } else if (off >= G4MH_INTC1_EEIC &&
-               off < G4MH_INTC1_EEIC + G4MH_INTC1_CHANNELS * 4u) {
-        eeic_write(ic, (off - G4MH_INTC1_EEIC) / 4u, val);
-    } else if (off == G4MH_INTC1_FIBD) {
-        ic->fibd = val;
-    } else if (off == G4MH_INTC1_EIBG) {
-        ic->eibg = val;
-    } else if (off == G4MH_INTC1_FIBG) {
-        ic->fibg = val;
-    } else if (off == G4MH_INTC1_IHVCFG) {
-        ic->ihvcfg = val;
-    }
+    intc1_put(ic, ic->cpu, off, val);
+    return EMU_FAULT_NONE;
+}
+
+static emu_fault_t intc1_port_read(void *ctx, uint32_t off, uint32_t size,
+                                   uint32_t *out)
+{
+    const g4mh_intc1_port_t *const p = (const g4mh_intc1_port_t *)ctx;
+    (void)size;
+
+    *out = intc1_get(p->intc, p->by, off);
+    return EMU_FAULT_NONE;
+}
+
+static emu_fault_t intc1_port_write(void *ctx, uint32_t off, uint32_t size,
+                                    uint32_t val)
+{
+    const g4mh_intc1_port_t *const p = (const g4mh_intc1_port_t *)ctx;
+    (void)size;
+
+    intc1_put(p->intc, p->by, off, val);
     return EMU_FAULT_NONE;
 }
 
@@ -549,6 +710,9 @@ static emu_fault_t intc2_read(void *ctx, uint32_t off, uint32_t size,
          */
         const unsigned m = (off - G4MH_INTC2_IMR) / 4u;
         *out = (m == 0u) ? 0u : imr_read(ic, m);
+    } else if (off >= G4MH_INTC2_I2EIBG &&
+               off < G4MH_INTC2_I2EIBG + 4u * G4MH_INTC2_PES) {
+        *out = ic->intc2->i2eibg[(off - G4MH_INTC2_I2EIBG) / 4u];
     } else if (off >= G4MH_INTC2_EIBD &&
                off < G4MH_INTC2_EIBD + G4MH_INT_CHANNELS * 4u) {
         const unsigned n = (off - G4MH_INTC2_EIBD) / 4u;
@@ -565,6 +729,29 @@ static emu_fault_t intc2_read(void *ctx, uint32_t off, uint32_t size,
     return EMU_FAULT_NONE;
 }
 
+/*
+ * EIBDn's bits: CST for an edge-detected channel, BCP and PEID; and GM and
+ * GPID "only if IHVCFG.IHVE = 1", which is a register each PE has while
+ * this one is for them all. Read here as the PE's that it is bound to, by
+ * the same write.
+ */
+static uint32_t intc2_bind(const g4mh_intc_t *ic, unsigned n, uint32_t val)
+{
+    const uint32_t cur = ic->intc2->eibd[n - G4MH_INTC1_CHANNELS];
+    const struct g4mh_cpu *const pe =
+        ic->intc2->cpu[val & G4MH_EIBD_PEID_MASK];
+    uint32_t m = G4MH_EIBD_BCP | G4MH_EIBD_PEID_MASK;
+
+    if ((chan_get(ic, n) & G4MH_EEIC_EICT) == 0u) {
+        m |= G4MH_EIBD_CST;
+    }
+    if (pe != NULL && pe->intc != NULL &&
+        (pe->intc->ihvcfg & G4MH_IHVCFG_IHVE) != 0u) {
+        m |= G4MH_EIBD_GM | G4MH_EIBD_GPID_MASK;
+    }
+    return (cur & ~m) | (val & m);
+}
+
 static emu_fault_t intc2_write(void *ctx, uint32_t off, uint32_t size,
                                uint32_t val)
 {
@@ -576,14 +763,22 @@ static emu_fault_t intc2_write(void *ctx, uint32_t off, uint32_t size,
     } else if (off >= G4MH_INTC2_IMR && off < G4MH_INTC2_IMR + 32u * 4u) {
         const unsigned m = (off - G4MH_INTC2_IMR) / 4u;
         if (m != 0u) {
-            imr_write(ic, m, val);
+            imr_write(ic, m, val, ~0u);
+        }
+    } else if (off >= G4MH_INTC2_I2EIBG &&
+               off < G4MH_INTC2_I2EIBG + 4u * G4MH_INTC2_PES) {
+        const unsigned m = (off - G4MH_INTC2_I2EIBG) / 4u;
+
+        if (ic->intc2->cpu[m] != NULL) { /* "R if PEm is hidden" */
+            ic->intc2->i2eibg[m] = val & G4MH_EIBG_BGPR;
+            notify(ic, G4MH_INTC1_CHANNELS);
         }
     } else if (off >= G4MH_INTC2_EIBD &&
                off < G4MH_INTC2_EIBD + G4MH_INT_CHANNELS * 4u) {
         const unsigned n = (off - G4MH_INTC2_EIBD) / 4u;
         if (n >= G4MH_INTC1_CHANNELS) {
             /* A pending request may now be another core's to take. */
-            ic->intc2->eibd[n - G4MH_INTC1_CHANNELS] = val;
+            ic->intc2->eibd[n - G4MH_INTC1_CHANNELS] = intc2_bind(ic, n, val);
             notify(ic, n);
         }
     } else if (off >= G4MH_INTC2_EEIC &&
@@ -603,6 +798,13 @@ static emu_fault_t intc2_write(void *ctx, uint32_t off, uint32_t size,
 static bool fe_requested(const g4mh_intc_t *ic)
 {
     return (ic->feintf & (uint8_t)~ic->feintmsk) != 0u;
+}
+
+static g4mh_intc_for_t fe_for(const g4mh_intc_t *ic)
+{
+    return fe_requested(ic)
+               ? whose(ic, ic->fibd, (ic->fibg & G4MH_FIBG_BGE) != 0u)
+               : G4MH_FOR_NONE;
 }
 
 /* After a flag or a mask has changed. */
@@ -740,6 +942,11 @@ const emu_dev_ops_t g4mh_intc1_ops = {
     .write = intc1_write,
     .tick = NULL,
 };
+const emu_dev_ops_t g4mh_intc1_port_ops = {
+    .read = intc1_port_read,
+    .write = intc1_port_write,
+    .tick = NULL,
+};
 const emu_dev_ops_t g4mh_intc2_ops = {
     .read = intc2_read,
     .write = intc2_write,
@@ -776,13 +983,41 @@ void g4mh_intc_ack(g4mh_intc_t *ic, uint32_t channel)
     emu_unlock(&g4mh_sys_lock);
 }
 
-int g4mh_intc_pending(const g4mh_intc_t *ic, unsigned pe)
+int g4mh_intc_pending_for(const g4mh_intc_t *ic, unsigned pe,
+                          unsigned *priority, g4mh_intc_for_t *for_whom)
 {
     emu_lock(&g4mh_sys_lock);
-    const int r = g4mh_intc_pending_impl(ic, pe);
+    const best_t r = pending_impl(ic, pe);
 
     emu_unlock(&g4mh_sys_lock);
-    return r;
+    *priority = (r.n < 0) ? 64u : r.rank % RANK_GUESTS;
+    *for_whom = r.whose;
+    return r.n;
+}
+
+int g4mh_intc_pending_pri(const g4mh_intc_t *ic, unsigned pe,
+                          unsigned *priority)
+{
+    g4mh_intc_for_t any;
+
+    return g4mh_intc_pending_for(ic, pe, priority, &any);
+}
+
+int g4mh_intc_pending(const g4mh_intc_t *ic, unsigned pe)
+{
+    unsigned any;
+
+    return g4mh_intc_pending_pri(ic, pe, &any);
+}
+
+uint32_t g4mh_intc_bind(const g4mh_intc_t *ic, uint32_t channel)
+{
+    if (channel >= (uint32_t)G4MH_INT_CHANNELS) {
+        return 0u;
+    }
+    return (channel < G4MH_INTC1_CHANNELS)
+               ? ic->eibd[channel]
+               : ic->intc2->eibd[channel - G4MH_INTC1_CHANNELS];
 }
 
 bool g4mh_intc_chan_is_table(const g4mh_intc_t *ic, uint32_t channel)
@@ -808,13 +1043,18 @@ void g4mh_intc_raise_fe(g4mh_intc_t *ic, uint32_t source)
     emu_unlock(&g4mh_sys_lock);
 }
 
-bool g4mh_intc_fe_pending(const g4mh_intc_t *ic)
+g4mh_intc_for_t g4mh_intc_fe_for(const g4mh_intc_t *ic)
 {
     emu_lock(&g4mh_sys_lock);
-    const bool r = fe_requested(ic);
+    const g4mh_intc_for_t r = fe_for(ic);
 
     emu_unlock(&g4mh_sys_lock);
     return r;
+}
+
+bool g4mh_intc_fe_pending(const g4mh_intc_t *ic)
+{
+    return g4mh_intc_fe_for(ic) != G4MH_FOR_NONE;
 }
 
 void g4mh_intc_raise_nmi(g4mh_intc_t *ic)
@@ -855,16 +1095,6 @@ bool g4mh_intc_chan_priority(const g4mh_intc_t *ic, uint32_t channel,
 {
     emu_lock(&g4mh_sys_lock);
     const bool r = g4mh_intc_chan_priority_impl(ic, channel, priority);
-
-    emu_unlock(&g4mh_sys_lock);
-    return r;
-}
-
-int g4mh_intc_pending_pri(const g4mh_intc_t *ic, unsigned pe,
-                          unsigned *priority)
-{
-    emu_lock(&g4mh_sys_lock);
-    const int r = g4mh_intc_pending_pri_impl(ic, pe, priority);
 
     emu_unlock(&g4mh_sys_lock);
     return r;

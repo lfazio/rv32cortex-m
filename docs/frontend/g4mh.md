@@ -218,9 +218,9 @@ is answered:
 
 - **alignment** -- the backend's guard sends a misaligned access to the
   helper, which raises MAE with MEA set;
-- **the MPU** -- no window while it is on, and any MPU register write
-  bumps `g4mh_jit_gen`, so a block built with one is discarded when the
-  MPU comes on. **One counter for every PE**, as PowerPC's is: it was a
+- **the MPU** -- no window while it is on, and MPM is in a block's key, so
+  a block built with one is not found once the MPU is on; what a write to an
+  area discards is [below](#mpu). **One counter for every PE** (`g4mh_jit_gen`), as PowerPC's is: it was a
   field of each core, and where the PEs take turns they share a table
   of blocks while the framework keeps one generation -- so once one PE
   wrote an MPU register, every switch between it and another flushed
@@ -355,6 +355,11 @@ count, and the saturating forms lowered as the extensions, which
 needed them in the test. fuzz-g4mh-jit, five minutes twice, no
 divergence, and it finds a LOOP without its flags and a swapped
 extension in seconds.
+
+**And ROTL, 2026-12-29**, which no guest here had used: the hypervisor's
+([below](#virtualization)) has a rotation written in C in its innermost loop,
+and 51,190 of its 585,713 instructions were the interpreter's for it, a block
+ended each. Lowered by either count, 1,839 are (`test_jit_rotl`).
 
 ### The flags apart from the PSW (2026-11-21)
 
@@ -1382,45 +1387,34 @@ of 8, 16 and 32 bits, at any stride):
 Of 270 mutants of `g4mh_tptm.c` six are left, all a loop's bound one past an
 array's end or a stride split elsewhere; 144 of 248 were, of the file before.
 
-**The performance counters are implemented, and the bank file was widened
-to reach them.** `PMCTRL0-7` and `PMCOUNT0-7` are at selID 14 and
-`PMUMCTRL` at selID 11, so with `G4MH_SR_BANKS` at 3 they were not merely
-unimplemented -- an `LDSR` to them had nowhere to be stored and
-`g4mh_sr_write` dropped it, which reads to a guest exactly like a register
-hardwired to zero. The file is 16 banks now: 2 KiB per PE against 384
-bytes, flat rather than sparse because the alternative is a switch on
-every `LDSR` and `STSR`.
+**The performance counters** (`g4mh_pm.c`): eight channels, `PMCTRLn` and
+`PMCOUNTn` at selID 14, `PMSUBCNDn` beside them, and who else may reach a
+channel in `PMUMCTRL` and `PMGMCTRL`. The bank file is 16 banks for them, 2 KiB
+a PE, flat since the alternative is a switch on every `LDSR` and `STSR`.
 
-Only two events are sourced -- cycles and instructions retired -- and that
-is deliberate. They are the two an emulator can report honestly; cache
-misses, branch mispredictions and stall cycles have no counterpart here,
-and a guest tuning against a fabricated miss rate would be tuning against
-nothing. Channels selecting them are left alone rather than counting
-something plausible.
+What is counted is what an emulator can report honestly: cycles, which are
+instructions here, instructions, and the exceptions it takes -- EIINT, FEINT,
+the terminating ones, the resumable and pending ones, and the two kinds of
+background interrupt, the four that have a channel or a guest to choose
+narrowed by `PMSUBCNDn`. Cache misses, branch mispredictions and stalls have no
+counterpart, and a guest tuning against a fabricated miss rate would be tuning
+against nothing: a channel that selects one stays at 0.
 
-Counting happens **once per run slice, from the retired delta**, not per
-instruction in the interpreter. That is not a shortcut, it is the fix for
-a real bug: ticking in the interpreter's retire path counts only
-*interpreted* instructions, and under the JIT that is a small and
-arbitrary subset. The same seven-instruction program counted 5
-interpreted and 2 translated -- and 2 is the worse answer, because it is
-plausible. `retired` is maintained by both backends, so the delta is the
-one quantity already correct either way, and taking it in
-`g4mh_ops_run` costs nothing per instruction.
+**Nothing is paid an instruction.** `retired` is right on both backends
+already, so a counter is brought up to it when something looks -- an `STSR`,
+an `LDSR`, an exception, a change of mode -- and between two of those the
+difference belongs to one mode. Ticking in the interpreter's retire path had
+counted only *interpreted* instructions, 5 of seven for one backend and 2 for
+the other, and once a slice, which came next, an `STSR` read the value of the
+slice before. An `STSR` reads the count of the instructions in front of it now.
 
-The price is granularity: an `STSR` reading `PMCOUNT` inside a slice sees
-the value as of the previous slice boundary, not as of the instruction
-before it. `test_perf_counters` asserts that rather than a precision the
-implementation does not have.
-
-`test_perf_counters_agree` runs the same program on both backends and
-compares. With no reference model, interpreter-against-JIT is the only
-cross-check this frontend has, and it is the only kind of test that could
-have caught the bug above -- no single-backend run can see it.
+`PMCTRLn`'s fields were in the wrong places until 2026-12-29: `CEN` is bit 0
+and `CND` bits 15:8, and the frontend had read the condition from bits 7:1, so
+a guest written from the manual counted nothing and the test, written from the
+code, passed (`test_events` and `test_a_span` have the manual's figures).
 
 **Architectural features not modelled:**
 
-- **`GMCFG` and the guest modes** (virtualization).
 - **Debug level.** No `DBPC`/`DBPSW`, `DBTRAP`/`DBRET` — the analogue of
   Sdtrig. No document in `docs/renesas/` describes them: the software
   manual never names them, and the E2 emulator manual (R20UT3538) is
@@ -1429,8 +1423,9 @@ have caught the bug above -- no single-backend run can see it.
   debug functions, and so is a limit and no item of [TODO.md](../TODO.md).
 - **The JIT's keys.** `g4mh_backend_jit` comes from the shared IR
   framework, on x86-64 (`emu-host --jit`) and on Thumb-2 alike. A block
-  is keyed on PSW.UM and discarded on any MPU register write, and the
-  translator checks execute permission per instruction as the
+  is keyed on PSW.UM -- and, while the MPU is on, on MPM, SPID and whether a
+  guest asks -- and discarded where a write changes who may execute what,
+  and the translator checks execute permission per instruction as the
   interpreter does. It bound neither until the question "can a cached
   block outlive the MPU" was asked and the answer was yes: code the MPU
   refused to user mode ran from a block translated in supervisor mode,
@@ -1654,6 +1649,15 @@ else (`something_counts`, `test_what_counts`). CoreMark on the F746 under the
 JIT is 11.73 host cycles an instruction, against 11.84 before the ECM, the
 clocks and the ports, and 12.01 with them told each time.
 
+**And a core that runs is not asked what could wake it** (2026-12-29). The run
+loop asks each core for its state once a slice, and part of the answer was
+`wakeable`, for which every channel of both controllers is looked at.
+It is read of a parked core alone, and is worked out for one alone now. That
+was 11% of CoreMark's host instructions under the JIT, and 10.80 cycles an
+instruction on the F746 are what is left of 11.72. It came with the
+controllers' 1,024 channels (fbac11f), and was found when virtualization made
+the look at each of them dearer, by 0.7% of CoreMark.
+
 **The part starts from its internal oscillator**, and everything counts a
 quarter as fast as a driver is written for until a program does figure 15.11:
 the main oscillator, 5 ms, the PLL, 222 us after it, the divider lowered, the
@@ -1690,10 +1694,11 @@ reset, and read-only to a guest, the flash sequencer not being here.
 |---|---|
 | OPBT1, 26, 27 | the watchdogs: counting from the reset or from the first trigger, the fixed code or the varying one, and WDTB0's settings |
 | OPBT3 | which cores there are; one that is disabled `BOOTCTRL` does not start |
+| OPBT9 | which cores come out of the reset with virtualization on ([below](#virtualization)): PE0 to PE2, as shipped, and what `IHVCFG.IHVE` starts as |
 | OPBT11 | the PLL started by the reset, which it is as shipped, and CLK_CPU's ratio |
 
 The others are for what is not here or has no such choice: WDTBA's (OPBT0),
-the FP-SIMD's enable (OPBT3), the hypervisor's (OPBT9), the crystal's
+the FP-SIMD's enable (OPBT3), the crystal's
 frequency, which changes no clock that is counted. The reset vectors are kept
 and not looked at: an image's entry point is where it starts. And a segment
 that falls in a RAM the frontend has is copied there on a board as well, where
@@ -2154,14 +2159,24 @@ span starting at 0 an error. The manual is the only authority, and this
 is a reading of it.
 
 Writing the setting-check registers -- or `MPIDX` -- does not discard
-translations: only `MPM`, an entry and `MPIDn` change what an access may
-do (`g4mh_mpu_reg_protects`). An OS calls the check per service request.
+translations. An OS calls the check per service request.
+
+**Nor does an area of data** (2026-12-29). With the MPU on a block takes one
+thing for granted, that its instructions might be fetched; each load and store
+in it is a helper's, which asks. So a write to an entry discards blocks only if
+the entry gives execute permission, before the write or after, and the write
+changes to whom or where; and a write to `MPIDn` or `MPCFG.HBE` if the value is
+another (`g4mh_mpu_fetch_moved`). An OS that gives each task its stack and its
+data, and writes the same code's area again, discards nothing at a change of
+task. Until then any of those writes did, right in every test and as dear as
+not translating ([the hypervisor](#virtualization) went from 196 flushes to 8).
+`test_what_discards` holds it from both sides: 20,000 writes at random, and
+every fetch there is asked before and after each, so that none which changes an
+answer keeps the blocks, and few of the others discard them.
 
 ### Not implemented
 
-`MPBK` reads 0 (one bank, which is what `MPCFG.NBK` reports). The
-host/guest entry split (`MPCFG.HBE`) is not enforced, because there is
-no hypervisor mode here to enforce it against. `CFALI` does not load or
+`MPBK` reads 0 (one bank, which is what `MPCFG.NBK` reports). `CFALI` does not load or
 lock anything, there being no cache; but it and `CHBII` are checked
 against the MPU, as a read of the 32-byte line their address falls in
 (tables 3.111, 3.117) -- an MDP with MEA the line's start. Neither was:
@@ -2322,8 +2337,8 @@ the core, `EIRET` into supervisor mode.
   is held to it too -- a reading: the manual names the registers, not
   the instructions.
 - **`SPID`** is a register: five bits, written only with an identifier
-  `SPIDLIST` lists (every one, here), and a change discards
-  translations, since the MPU's SPID group compares it. It reset to the
+  `SPIDLIST` lists (every one, here), and is in a block's key while the MPU
+  is on, since the MPU's SPID group compares it. It reset to the
   core id and nothing could change it.
 
 Found on the way, each with a test that fails without it:
@@ -2361,6 +2376,111 @@ the tables, written as data; `test_privileged_instructions`, `test_svlock`,
 rest, each on both backends. 28 mutants of this work, each a fix
 reverted or a rule broken, were each failed by them
 (`scripts/unit-mutant.sh`).
+
+## Virtualization
+
+R01UH0865EJ0140, chapters 2 to 6 for the core and R01UH0923EJ0130 for the two
+interrupt controllers and the counters (`g4mh_hv.c`, 2026-12-29). A core has
+three states: virtualization off, which is the core of every section above;
+the **host's mode**, a hypervisor's; and the **guest's mode**, in which up to
+eight guests take turns under a number of their own, `PSWH.GPID`.
+
+**The part comes with it on.** `HVCFG.HVE` is set out of the reset on PE0, PE1
+and PE2 by OPBT9's shipping value, so an ordinary program runs in the host's
+mode, and the difference it can see is small: a protection violation of the
+host's MPU entries has its own cause codes (`98H`, `99H` and `9DH` for `90H`,
+`91H` and `95H`). The guests here run in it; the unit tests of the sections
+above turn it off, and an image that has an OPBT9 of its own
+([the option bytes](#the-option-bytes)) chooses.
+
+| | |
+|---|---|
+| Registers | `HVCFG`, `GMCFG`, `PSWH`, `EIPSWH`, `FEPSWH`, `HVSB`, `DBGEN`, and selID 9, by which the host reaches the guest's twenty |
+| Instructions | `HVTRAP vector5`; `LDM.GSR` and `STM.GSR`, the 36 registers of a guest's context; `EIRET` and `FERET`, which go to a guest where `EIPSWH.GM` or `FEPSWH.GM` says so |
+| MPU | the entries from `MPCFG.HBE` up are the host's: a guest's access asks its own, and with `GMMPM.GMPE` the host's as well |
+| Interrupts | a channel is a guest's by `EIBDn.GM` and `GPID`; it reaches its guest while that one runs, and another as a *background* interrupt to the host, if `EIBGn`, `FIBG` and `IHVCFG` allow |
+| Exceptions | a guest's are its own, but for `HVTRAP`, FENMI and the host's interrupts, and for what `GMCFG` gives to the host: refusals by the guest's entries (`GMP`) or by the host's (`HMP`), and system errors (`GSYSE`) |
+| Counters | one enable bit for the host and one a guest in each `PMCTRLn` |
+
+**Twenty system registers are two each**, and an instruction never asks whose
+it is using. The ones in use are always in the ordinary place, `psw`, `spid`,
+MPM and `sr`; the other mode's wait in `sr[9]`, by the numbers the host knows
+the guest's by, and the two sets change places when the mode does
+(`g4mh_hv_enter`). So no path that an instruction runs has a test more than it
+had, and what an unvirtualized core pays is a comparison an exception.
+
+**What a refusal is called** depends on who refused, and both may: `91H` where
+the guest's own entries refuse, whatever the host's say, and `99H` where the
+host's alone do. Where an access is of several words or bytes the question is
+the whole access's: a doubleword whose halves are refused one by each is the
+guest's violation. An instruction is the exception, its halfwords being fetched
+in turn: the first one refused says whose it is (`test_violations_shared`).
+
+### What is not there
+
+- **The debugger's half**: `DBGEN` keeps what is written, and there is nothing
+  behind it.
+- **The guards of the bus**, by which the part keeps a guest from another's
+  peripherals: here what a guest may reach is the MPU's to say.
+- **HALT** ends when an interrupt can be taken; the manual ends it for a
+  terminating exception's request even where the acceptance conditions are not
+  met. That is as it was before the modes, and was found beside them.
+
+### What checks it
+
+There is no board and no model but ours, so three readings of the manual were
+made apart: the code; the unit tests, from the tables (`test_g4mh_hv.c`: the
+priority of the seven interrupts over their masks, the 1,200 combinations of
+the setting check, INTC1's access table, every register of selID 9); and
+fuzz-g4mh-mpu's reference, which has the three modes, with entries written by
+the host and by a guest ([fuzzing.md](../fuzzing.md#protection-g4mh)). The
+interpreter and the JIT are held to each other by fuzz-g4mh-jit, half of whose
+inputs may be virtualized, and five seeds, one a thing: a hypervisor's calls,
+a guest's interrupt, a background one, the counters, the areas of the MPU.
+
+**And a program**: `tests/guest/g4mh/hyper.c`, compiled by CC-RH, is a
+hypervisor of 300 lines and its two guests. They give up the processor to each
+other, raise each other's interrupts, which arrive in the background and change
+who runs, and store where their own entries refuse, where the host's do, and
+into a channel that is not theirs. Each computes a checksum, which has to be the
+one the host gets from the same function by itself, and what each ran is counted
+by a counter of its own: 142,549 instructions a guest, on both backends and on
+the F746 (`guest-g4mh-hyper-both`).
+
+```sh
+./build/g4/emu-host --frontend g4mh --load 0x80000000 tests/guest/g4mh/hyper.bin
+```
+
+**A hypervisor under a JIT.** MPM, SPID and the mode change at every trap, and
+are in a block's key. A change of guest writes the MPU's entries, and that
+discarded every block: 196 times in that run, 2,931 blocks translated for
+585,713 instructions, and on the F746 203 host cycles an instruction where the
+interpreter takes 211. Now that an area which executes nothing discards nothing
+([MPU](#mpu)), and with the guests' areas saying which is code, it is 8 times:
+203 blocks, and 22.6 cycles an instruction.
+
+What it costs a program that is not virtualized: nothing that is left. CoreMark
+on the F746, which runs none of it, had gone from 11.72 host cycles an
+instruction to 11.80 under the JIT and from 81.95 to 81.52 interpreted; looking
+for the first found [something larger](#the-clocks), and it is 10.82 and
+80.79 now, 10.80 and 80.78 at a second layout.
+
+Of the mutants of what this changed, each line's operators, constants and
+calls: 606 of `g4mh_hv.c` and 104 of `g4mh_pm.c`, 52 left; 652 in the other
+files, 66 left, each read and either equal to the line it stands for or a cost
+and no answer. Fuzz-g4mh-mpu's reference alone, given 500 files of random
+bytes, finds 84 of the 104 of `g4mh_mpu.c` that compile, and what it leaves is
+the setting check's edges, which the unit test has, and which writes discard
+translations.
+Readings, where the manual has more than one:
+
+| reading | why |
+|---|---|
+| an exception to the host clears `PSWH.GM` and leaves `GPID` | table 4.5 names GM alone as changed |
+| a host's EIINT that is masked keeps the guests' waiting | "host first" is the controller's rule, whatever the priority, and it reports one channel |
+| `LDM.GSR` reads every word before it writes a register | the manual lets some have been loaded, and asks only that it can be run again |
+| the `LDSR` that starts a counter is not counted, the one that stops it is | one of the two has to be, and `retired` moves behind the instruction |
+| `IMSR` shows the first condition that keeps an interrupt, not all | tables 3.8 and 3.9 are read as an order |
 
 ## What rests on the manuals alone
 

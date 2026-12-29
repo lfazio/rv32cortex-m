@@ -7691,3 +7691,53 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   are about the only cause its author expected. The one it had was a read of
   `FC0008`: it takes its random numbers from the ST's ROM. A message is the opinion
   of whoever wrote the handler; the frame on the stack has the address.
+- **A test that spells a register with the code's own macro.** G4MH's `PMCTRLn` has
+  the event in bits 15:8. The header had it in 7:1, the tests of the counters
+  built their word with `G4MH_PMCTRL_CND_SH`, and both had passed since they were
+  written, while a guest written from the manual counted nothing. What found it
+  was a second event to add, and the table open beside the header for that. The
+  words in the new tests are the manual's, in hexadecimal.
+- **The right words on the wrong line.** Three mutants of `cause_name` lived under a
+  test that asked for each name in the whole of what a stopped core prints: with
+  the case broken into `case 0`, the name was printed all the same, by EIIC,
+  which was 0. It asks for the register's own line now.
+- **Virtualization was the default.** The option byte that turns it on is set, for
+  three cores of the six, in the flash of every part that ships. The frontend
+  followed it, and 222 checks of the unit tests failed at once, each of a core
+  that had been the unvirtualized one without saying so. A default is read in the
+  product's manual, which is not where the feature is described.
+- **0.7% that was 7.9%.** Virtualization made CoreMark, which has none, 0.7% slower
+  under the JIT on the F746, with the same translated code and the same counters.
+  The first idea was where the buffer had moved, by 16 bytes: the old tree was
+  given the same 16 bytes and lost nothing. Callgrind named a function that nobody
+  suspects, `g4mh_ops_status`, the state a core tells the run loop once a slice.
+  A line of it asked whether any interrupt could still wake
+  the core, by looking at 1,024 channels; the new modes had made the look at each a
+  little dearer. The answer is read of a core that is parked, and it was worked
+  out for one that runs, since October. Asked of the parked alone, CoreMark is at
+  10.80 cycles an instruction for 11.72. Looking for a tenth of the cost had
+  found the rest of it.
+- **The hypervisor that gained nothing by being translated.** Its two guests agreed to
+  the instruction on both backends, 34 checks, and on the board the JIT took 203
+  cycles an instruction for the interpreter's 211. No test asks that. A guest's MPU
+  areas are written at each change of guest, and any write to an area discarded
+  every block, a rule from the day when nothing here had an MPU to write. What a
+  block takes for granted is that it might be fetched; its data is asked for at
+  each access. So the write now says whether it changed that. The guest had to be
+  told too: its areas were "everything but one word", with execute permission,
+  and no area of data can be recognised by somebody who has declared none.
+- **Seeds that were whole on the desk and in pieces in the corpus.** The three seeds
+  of a hypervisor had been run one by one and read, each reaching the interrupt
+  it was written for. Then a fourth was to be written, for the MPU, and its
+  subroutine was at 256 bytes, which is where `fuzz.sh` cuts: it was made to feed
+  a guest's image in slices, and a seed went the same way, a program in one
+  file and its vectors in the next. Fuzzed for minutes on eight processors, none of
+  the four had been in the corpus. The new one is found now by a mutant of the
+  rule it is for, through the script and not beside it.
+- **Three rows for what one build had passed.** 474 tests agreed, the board did, and
+  the matrix failed three rows of G4MH's: with three cores, a test of "one
+  generation for all" made its change by writing MPM, which had since moved from
+  what discards blocks to what a block is found by, and measured nothing; with 8
+  MPU entries for 32, a test and the hypervisor put the host's from the eighth up.
+  All were the tests', none the emulator's: one asked by a road that no longer
+  led there, the others were written with one configuration open.

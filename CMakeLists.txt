@@ -1361,6 +1361,8 @@ if(EMU_GUEST_ARCH_G4MH)
         src/frontend/g4mh/g4mh_boot.c
         src/frontend/g4mh/g4mh_intc.c
         src/frontend/g4mh/g4mh_mpu.c
+        src/frontend/g4mh/g4mh_hv.c
+        src/frontend/g4mh/g4mh_pm.c
         src/frontend/g4mh/g4mh_ipir.c
         src/frontend/g4mh/g4mh_interp.c
         src/frontend/g4mh/g4mh_fp.c

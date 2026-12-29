@@ -144,6 +144,15 @@ typedef struct g4mh_cpu {
     uint8_t state; /* emu_state_t */
 
     /*
+     * Whose execution it is: G4MH_VM_OFF, _HOST or _GUEST, from HVCFG.HVE
+     * and PSWH.GM. Written by g4mh_hv_enter alone, which exchanges the
+     * registers there are two of (g4mh_hv.c): the ones in use are always
+     * the ordinary ones, `psw` and `sr`, and the other mode's wait in
+     * sr[9] -- where the host reads and writes a guest's by their numbers.
+     */
+    uint8_t vm;
+
+    /*
      * True while any performance channel is enabled.
      *
      * Kept so the interpreter pays one flag test per instruction rather
@@ -215,6 +224,12 @@ typedef struct g4mh_cpu {
      * a block can reach through a helper, and the interpreter fallback,
      * where LDSR, EIRET and FERET run.
      *
+     * **While the MPU is on, all that its answer depends on but its
+     * entries**: MPM, SPID and whether it is a guest that asks. A
+     * hypervisor changes the three at every trap and at every guest it
+     * goes to, and a guest's OS changes SPID at a task switch; in the
+     * generation each of those would discard every block there is.
+     *
      * **And, with more than one PE, the PE.** A block inlines accesses to
      * the region the stack was in when it was built, by host address
      * (g4mh_fast_mem), and the stack of a U2B program is in local RAM
@@ -224,8 +239,8 @@ typedef struct g4mh_cpu {
      * read PE0's stack (test_mc_self_window_blocks). So each PE runs its
      * own blocks; with a thread each, they never shared.
      *
-     * What makes every block wrong -- a write to an MPU register, SPID,
-     * a reset -- is g4mh_jit_gen, one for all the PEs; see there.
+     * What makes every block wrong -- a write to one of the MPU's
+     * entries, a reset -- is g4mh_jit_gen, one for all the PEs; see there.
      */
     uint64_t jit_ctx;
 
@@ -256,6 +271,23 @@ typedef struct g4mh_cpu {
     const char *reset_by;
 
     /*
+     * The address the last refused access was of, for MEA: written there
+     * by the exception's entry and not by the access, because the entry is
+     * what decides whose MEA it is, the guest's or the host's.
+     */
+    uint32_t fault_addr;
+
+    /*
+     * The performance counters are brought up to `retired` when something
+     * reads them or changes what they count (g4mh_pm_settle): the count
+     * they were last brought up to; and, where a block's helper changed
+     * the mode before the block's instructions were counted, the PMCTRL
+     * bit of the mode those are to be billed to, or 0.
+     */
+    uint64_t pm_from;
+    uint32_t pm_late;
+
+    /*
      * Whether blocks inline the peripheral window: set by the JIT's bind
      * once this core's bus has counted EMU_JIT_PT_ARM_AT accesses the
      * blocks left to the helper, as RV32 and ARMv7-M do. Cleared at
@@ -275,8 +307,8 @@ typedef struct g4mh_cpu {
 } g4mh_cpu_t;
 
 /*
- * The JIT's generation: writes to the MPU's registers, SPID and resets,
- * on any PE, so every block is discarded when the configuration it was
+ * The JIT's generation: writes to the MPU's entries, and resets, on any
+ * PE, so every block is discarded when the configuration it was
  * checked against changes. **One for all of them**, as PowerPC's is:
  * where the PEs take turns they share a table of blocks, and the
  * framework compares the generation each binds with the last it saw --
@@ -333,12 +365,27 @@ static inline void g4mh_flags_unpack(g4mh_cpu_t *c)
     }
 }
 
+#define G4MH_CTX_UM 1u /* user mode                          */
+#define G4MH_CTX_GM 2u /* a guest's; matters with the MPU on */
+#define G4MH_CTX_PE_SH 2u /* six bits                           */
+#define G4MH_CTX_MPM_SH 8u /* MPE, SVP and GMPE, with the MPU on */
+#define G4MH_CTX_SPID_SH 16u /* five bits, likewise                */
+
 static inline void g4mh_jit_ctx_refresh(g4mh_cpu_t *c)
 {
-    c->jit_ctx = ((c->psw & G4MH_PSW_UM) != 0u) ? 1u : 0u;
-#if G4MH_PE_COUNT > 1
-    c->jit_ctx |= (uint64_t)c->coreid << 1;
+    uint64_t x = ((c->psw & G4MH_PSW_UM) != 0u) ? G4MH_CTX_UM : 0u;
+
+#if G4MH_EXT_MPU
+    if (EMU_UNLIKELY(c->mpu_active)) {
+        x |= (c->vm == G4MH_VM_GUEST ? G4MH_CTX_GM : 0u) |
+             (uint64_t)c->mpu->mpm << G4MH_CTX_MPM_SH |
+             (uint64_t)c->spid << G4MH_CTX_SPID_SH;
+    }
 #endif
+#if G4MH_PE_COUNT > 1
+    x |= (uint64_t)c->coreid << G4MH_CTX_PE_SH;
+#endif
+    c->jit_ctx = x;
 }
 
 /* ------------------------------------------------------------------ */
@@ -402,6 +449,13 @@ g4mh_exc_t g4mh_cpu_irq_vector(g4mh_cpu_t *c, uint32_t channel,
  */
 void g4mh_cpu_take_eiint(g4mh_cpu_t *c, uint32_t ch, unsigned pri, uint32_t pc);
 
+/*
+ * EIRET and FERET (`fe`), after their privilege check: the pc to go on at.
+ * PSW comes back, and in the host's mode PSWH with it, which is the one
+ * way into a guest; EIRET drops the priority ceiling besides.
+ */
+uint32_t g4mh_cpu_eret(g4mh_cpu_t *c, bool fe);
+
 /* RESBANK, after its privilege check: G4MH_EXC_NONE, or SYSERR 1DH with
  * no bank in use, or the MDP a read took. */
 g4mh_exc_t g4mh_resbank(g4mh_cpu_t *c);
@@ -432,10 +486,16 @@ void g4mh_cpu_eiret_priority(g4mh_cpu_t *c);
  * True if an FE-level interrupt is pending and deliverable. Honours
  * PSW.NP and *not* PSW.ID, which is the point of the level: a guest that
  * has masked EI interrupts still takes this one.
+ *
+ * And, in a guest, a BGEIINT: of the two that take a guest's place for
+ * another's interrupt it is the one of EI level, but like the other it is
+ * an exception with a fixed vector and no acknowledgement, and it comes
+ * before a guest's own FEINT. So what g4mh_cpu_pending_irq_pri answers is
+ * a channel, and all the rest is here.
  */
 bool g4mh_cpu_pending_fe(const g4mh_cpu_t *c);
 
-/* Take a pending FENMI or FEINT at `pc`, both backends; false if none. */
+/* Take one of those at `pc`, both backends; false if none. */
 bool g4mh_cpu_take_fe(g4mh_cpu_t *c, uint32_t pc);
 
 /* ------------------------------------------------------------------ */
@@ -474,12 +534,26 @@ g4mh_exc_t g4mh_load_qw(g4mh_cpu_t *c, uint32_t addr, uint32_t w[4]);
 g4mh_exc_t g4mh_store_qw(g4mh_cpu_t *c, uint32_t addr, const uint32_t w[4]);
 
 /*
- * The MDP cause for a refusal, with table 3.115's detail: the read and
- * write bits of the current mode for what was refused, and `kind`
- * (G4MH_EXC_D_RMW, G4MH_EXC_D_BL or 0) for the instruction.
+ * The MDP cause for an access of `size` bytes at `addr` that the MPU
+ * refuses, with table 3.115's detail: the read and write bits of the
+ * current mode for what was refused of what was wanted, `rd` and `wr`, and
+ * `kind` (G4MH_EXC_D_RMW, G4MH_EXC_D_BL or 0) for the instruction. It asks
+ * the MPU again, whose entries refused being part of the cause; and leaves
+ * the address for MEA.
  */
-g4mh_exc_t g4mh_mdp(const g4mh_cpu_t *c, bool rd_bad, bool wr_bad,
-                    uint32_t kind);
+g4mh_exc_t g4mh_mdp(g4mh_cpu_t *c, uint32_t addr, uint32_t size, bool rd,
+                    bool wr, uint32_t kind);
+
+/* MIP, for an instruction at `pc` that g4mh_fetch_permitted refused. */
+g4mh_exc_t g4mh_mip(g4mh_cpu_t *c, uint32_t pc);
+
+/*
+ * What an access the bus refused is, there being nothing at `addr` or
+ * nothing that allows it: the code an MPU violation gets, which is this
+ * model's choice, a real one having no such answer; and the host's where
+ * there is one, so that GMCFG.HMP says who hears of it.
+ */
+g4mh_exc_t g4mh_fault(g4mh_cpu_t *c, emu_fault_t f, uint32_t addr);
 
 /*
  * An exception from one word of PREPARE, DISPOSE, PUSHSP or POPSP, while
@@ -489,7 +563,7 @@ static inline g4mh_exc_t g4mh_exc_block(g4mh_cpu_t *c, g4mh_exc_t e,
                                         uint32_t reg)
 {
     c->mei_reg = (uint8_t)reg;
-    return (G4MH_EXC_CODE(e) == G4MH_EXC_MDP) ? (e | G4MH_EXC_D_BL) : e;
+    return G4MH_EXC_IS_MDP(G4MH_EXC_CODE(e)) ? (e | G4MH_EXC_D_BL) : e;
 }
 
 /*
@@ -592,8 +666,77 @@ g4mh_exc_t g4mh_sr_access(const g4mh_cpu_t *c, unsigned bank, unsigned reg,
  * bodies.
  */
 g4mh_exc_t g4mh_ldsr(g4mh_cpu_t *c, unsigned bank, unsigned reg, uint32_t val);
-g4mh_exc_t g4mh_stsr(const g4mh_cpu_t *c, unsigned bank, unsigned reg,
+g4mh_exc_t g4mh_stsr(g4mh_cpu_t *c, unsigned bank, unsigned reg,
                      uint32_t *out);
+
+/* ------------------------------------------------------------------ */
+/* Virtualization (g4mh_hv.c)                                          */
+/* ------------------------------------------------------------------ */
+
+/* HVCFG.HVE as a guest leaves it, or as the part's option bytes do: a
+ * reset has it 0 until this is called (g4mh_frontend.c). */
+void g4mh_hv_enable(g4mh_cpu_t *c, bool on);
+
+/* The function's registers as a reset leaves them. */
+void g4mh_hv_reset(g4mh_cpu_t *c);
+
+/* Go to the host's mode or a guest's: the registers there are two of
+ * exchanged, and what the MPU and the blocks are asked by with them. */
+void g4mh_hv_enter(g4mh_cpu_t *c, unsigned vm);
+
+/* Is `cause`, raised in a guest, the host's to handle (GMCFG)? */
+bool g4mh_hv_takes(const g4mh_cpu_t *c, g4mh_exc_t cause);
+
+/* An interrupt a guest's execution can end at, in the order they are
+ * accepted in (R01UH0865EJ0140 table 4.1). */
+typedef enum g4mh_hv_irq {
+    G4MH_HV_NONE = 0,
+    G4MH_HV_FENMI,
+    G4MH_HV_FEINT, /* the host's                            */
+    G4MH_HV_EIINT,
+    G4MH_HV_BGFEINT, /* another guest's: the host is told     */
+    G4MH_HV_BGEIINT,
+    G4MH_HV_GMFEINT, /* this guest's own                      */
+    G4MH_HV_GMEIINT
+} g4mh_hv_irq_t;
+
+/* The one to be accepted now, in a guest, and an EI one's channel and
+ * priority. */
+g4mh_hv_irq_t g4mh_hv_pending(const g4mh_cpu_t *c, int *ch, unsigned *pri);
+
+/* The cause a BGFEINT or a BGEIINT gives the host. */
+uint32_t g4mh_hv_bg_cause(const g4mh_cpu_t *c, g4mh_hv_irq_t what, int ch);
+
+/* Would an EI interrupt of priority `pri` pass this ceiling: ISPR or a
+ * PSW's EIMASK as an INTCFG says, and a PLMR. */
+bool g4mh_ceiling_admits(uint32_t intcfg, uint32_t plmr, uint32_t psw,
+                         uint32_t ispr, unsigned pri);
+
+/* IMSR: what keeps the interrupts that are waiting from being taken. */
+uint32_t g4mh_imsr(const g4mh_cpu_t *c);
+
+/* LDM.GSR and STM.GSR (`store`): a guest's registers and memory. */
+g4mh_exc_t g4mh_gsr(g4mh_cpu_t *c, uint32_t adr, bool store);
+
+/*
+ * The system registers, where the virtualization function is on: what an
+ * LDSR or STSR may reach (PIE, or G4MH_EXC_NONE), after the coprocessors'
+ * question; `user_ok` is whether user mode may, by the U2B's tables.
+ */
+g4mh_exc_t g4mh_hv_access(const g4mh_cpu_t *c, unsigned bank, unsigned reg,
+                          bool write, bool user_ok);
+
+/* The CU bits a guest's PSW may have (GMCFG.GCUn). */
+uint32_t g4mh_hv_guest_cu(const g4mh_cpu_t *c);
+
+/* A write to a register of the function's own or to one of sr[9]'s; false
+ * for any other. */
+bool g4mh_hv_write(g4mh_cpu_t *c, unsigned bank, unsigned reg, uint32_t val);
+
+/* What a register that the function changes the meaning of reads as; false
+ * for one it does not. */
+bool g4mh_hv_read(const g4mh_cpu_t *c, unsigned bank, unsigned reg,
+                  uint32_t *out);
 
 /* ------------------------------------------------------------------ */
 /* Floating point                                                      */
@@ -646,8 +789,30 @@ g4mh_exc_t g4mh_fxu_exec48(g4mh_cpu_t *c, uint32_t w0, uint32_t w1,
  * where they drift apart.
  */
 
-/* Advance the enabled performance channels by `insns` events. */
-void g4mh_pm_tick(g4mh_cpu_t *c, uint32_t insns);
+/* ------------------------------------------------------------------ */
+/* Performance counters (g4mh_pm.c)                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Bring the counters up to `retired`, in the mode the core is in, or up to
+ * the count given: an instruction that changes what they count, or whose
+ * time it is, has itself been counted by the old rule, and is not in
+ * `retired` yet. Called at a slice's end, before one of their registers is
+ * read or written, and before the mode changes; nothing is paid by any
+ * other instruction.
+ */
+void g4mh_pm_settle(g4mh_cpu_t *c);
+void g4mh_pm_settle_at(g4mh_cpu_t *c, uint64_t upto);
+
+/* An exception has been entered: the events that are counted by them. */
+void g4mh_pm_exception(g4mh_cpu_t *c, uint32_t cause);
+
+/* `pm_active`, after a PMCTRLn has been written. */
+void g4mh_pm_refresh(g4mh_cpu_t *c);
+
+/* PMCTRLn's enable bit for the mode the core is in; 0 in the conventional
+ * mode, which has none and counts always. */
+uint32_t g4mh_pm_who(const g4mh_cpu_t *c);
 
 /* ------------------------------------------------------------------ */
 /* Code flash                                                          */

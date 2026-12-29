@@ -141,7 +141,8 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # file broken in turn; what nothing noticed;
                                 # --test test_NAME: that unit test alone,
                                 # and the next when given again;
-                                # --again LOG: what survived before
+                                # --again LOG: what survived before;
+                                # --changed HEAD: the lines not committed yet
 ./scripts/probe-mutant.sh BUILD FILE OLD NEW PROBE.S...  # and for the
                                 # probes, both backends: the registers named
 ./scripts/fuzz-dict.py [--check] # the device dictionaries' tokens, from
@@ -346,6 +347,10 @@ Each has cost more than one session, and every one recurred.
   twice their size; 500 files of 700 random bytes find it in five seconds
   (`fuzz-armv6m-mpu`). And what faults first hides what is behind it: 59% of
   its instructions faulted, unaligned or in no memory, before the MPU was asked.
+- **A test that builds a register with the code's macro has the code's mistake**:
+  `PMCTRLn`'s event was read from bits 7:1, where the manual has 15:8, and the
+  counters' tests passed (`test_events`: the words are the manual's). And one that
+  looks for a word in all that is printed finds it on another line (`test_dump`).
 - **State a harness leaves at nought is a question it never asks**: 385
   instructions ran by both with FPCR 0, and with any in it translated code
   noted FPIAR for BSUN, which the interpreter does not (`any_unit`).
@@ -581,7 +586,9 @@ Each has cost more than one session, and every one recurred.
   dictionary's own sequence took its interrupt and passed under a
   dispatcher that never takes one -- only interpreted code followed the
   enable. And a dictionary gives the words, not the sentence: it
-  multiplied device reach and found no mutant the seeds find.
+  multiplied device reach and found no mutant the seeds find. And as the driver
+  hands it over: run alone, three G4MH seeds did what they were for, and
+  `fuzz.sh` had cut each at 256 bytes, its handlers apart (`dev-*`).
 - **A differential fuzzer cannot see what both sides share, and a seed
   is a test: run each alone and read what it did** (`FUZZ_SHOW=1`).
   Nor can it reach what random words do not spell: four mutants of
@@ -854,7 +861,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   PFLUSH discarded every block, right in 640,000 cases, and Linux was 2.3x
   slower translated than interpreted. A block is for its root, and the pages
   blocks came from are asked: 9 of 5,993 times one had moved
-  (`m68k_code_tables`, `test_two_users`).
+  (`m68k_code_tables`, `test_two_users`). Nor does a write to an MPU: a G4MH
+  hypervisor's areas of data discarded every block at each change of guest, and
+  it ran as fast interpreted; 196 flushes to 8 (`g4mh_mpu_fetch_moved`).
 - **Re-derive on the interpreter fallback, never per dispatch**, and
   remember a trap is not always an instruction the interpreter ran:
   `rv_hart_trap` refreshes the context.
@@ -1275,6 +1284,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   a comment calling payloads unverified, and broke eight more of its
   rules -- flushing, E, tininess before rounding, cause bits only on an
   exception (`g4mh_fp.c`, both units).
+- **What there are two of changes places when the mode does**: G4MH's host and
+  guest have twenty registers each; the ones in use stay where every instruction
+  looks, and nothing on its path asks whose they are (`g4mh_hv_enter`).
 - **Two registers that are views of one thing are held as one thing**
   (G4MH IMR and EIC, FPSR and FPST/FPCC/FPCFG), and a threshold that
   counts what is *allowed* is `p < value` (PLMR, EIMASK).
@@ -1561,7 +1573,9 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   every 4,096 instructions, ten 64-bit divisions among it, were 1,100 cycles
   and 2.3% of CoreMark, committed in three parts and found by the last one's
   A/B. Told only while a timer runs that would speak by itself, 0.9% better
-  than before there were any (`something_counts`, `test_what_counts`).
+  than before there were any (`something_counts`, `test_what_counts`). And an
+  answer only a parked core's is read for was worked out for one that runs, by a
+  look at each of 1,024 channels: 7.9% of CoreMark's (`wakeable`).
 - **Anything on the fetch path is paid by every guest**: give the
   features one branch (`fetch_guard`, 9.3% to 2.7%), and measure a
   feature's cost by compiling it out (Sdtrig 14.8 host cycles an

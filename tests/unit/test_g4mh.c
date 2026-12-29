@@ -407,6 +407,18 @@ static bool load_and_run_hooked(const uint16_t *hw, unsigned n, uint32_t budget,
         .dtb = 0u, /* no device tree: these guests are compiled for the map */
     };
     emu_core_boot(&g_core, &boot);
+    {
+        /*
+         * As a program does first that is not a hypervisor: the part comes
+         * out of a reset with HVE and IHVE set (OPBT9), and everything
+         * here is about the conventional mode. test_g4mh_hv.c has the
+         * rest.
+         */
+        g4mh_cpu_t *const c = (g4mh_cpu_t *)(void *)g_core.cpu;
+
+        g4mh_hv_enable(c, false);
+        c->intc->ihvcfg = 0u;
+    }
     if (g_pre_run != NULL) {
         g_pre_run();
     }
@@ -953,7 +965,7 @@ static void test_gdb_layout(void)
 static void test_perf_counters(void)
 {
     /*
-     *   mov  <ctl>, r10          ; CE set, CND = retired instructions
+     *   mov  <ctl>, r10          ; CEN set, CND = 10H, every instruction
      *   ldsr r10, 0, 14          ; PMCTRL0
      *   mov  1, r11              ; three instructions that should count
      *   mov  2, r12
@@ -962,7 +974,7 @@ static void test_perf_counters(void)
      *   halt
      */
     const uint32_t ctl =
-        G4MH_PMCTRL_CE | (G4MH_PM_CND_INSN << G4MH_PMCTRL_CND_SH);
+        G4MH_PMCTRL_CEN | (G4MH_PM_CND_INSN << G4MH_PMCTRL_CND_SH);
     const uint16_t prog[] = {
         W0(OP_MOVEA, 10, 0),
         (uint16_t)(ctl & 0xFFFFu),
@@ -994,23 +1006,13 @@ static void test_perf_counters(void)
     CHECK_EQ(sreg(G4MH_SELID_PM, G4MH_SR_PMCTRL0), ctl);
 
     /*
-     * The channel counted everything retired after it was enabled, and
-     * nothing before.
-     *
-     * The exact figure is checked because it is now derivable: the
-     * program is LDSR, three MOVs, STSR and HALT, and all six retire
-     * after the channel is on. It was *not* checked at first, and that
-     * was right at the time -- the count was 2 under the JIT and 5 under
-     * the interpreter, and asserting either would have frozen a bug.
-     *
-     * `reg(14)` is 0 rather than the count, and that is the documented
-     * granularity: the counters advance once per run slice, so an STSR
-     * inside the slice reads the value as of the previous boundary. A
-     * test that asserted otherwise would be asserting a precision this
-     * does not have.
+     * "The LDSR instruction which starts counting is not included": the
+     * three MOVs, which is what the STSR reads, and then the STSR itself.
+     * HALT does not retire here. It was 6 once, and the STSR read 0: the
+     * whole slice, the MOV before the LDSR and all, counted at its end.
      */
-    CHECK_EQ(sreg(G4MH_SELID_PM, G4MH_SR_PMCOUNT0), 6u);
-    CHECK_EQ(reg(14), 0u);
+    CHECK_EQ(reg(14), 3u);
+    CHECK_EQ(sreg(G4MH_SELID_PM, G4MH_SR_PMCOUNT0), 4u);
 
     /* A disabled channel must stay put. */
     CHECK_EQ(sreg(G4MH_SELID_PM, G4MH_SR_PMCOUNT0 + 1u), 0u);
@@ -1063,7 +1065,7 @@ static void test_perf_umctrl_bank(void)
 static void test_perf_counters_agree(void)
 {
     const uint32_t ctl =
-        G4MH_PMCTRL_CE | (G4MH_PM_CND_INSN << G4MH_PMCTRL_CND_SH);
+        G4MH_PMCTRL_CEN | (G4MH_PM_CND_INSN << G4MH_PMCTRL_CND_SH);
     const uint16_t prog[] = {
         W0(OP_MOVEA, 10, 0),
         (uint16_t)(ctl & 0xFFFFu),
@@ -1781,7 +1783,7 @@ static void test_irq_vector_methods(void)
     c->sr[1][G4MH_SR_RBASE] = base;
     c->sr[1][G4MH_SR_INTBP] = 0xE0000000u; /* nothing mapped here */
     CHECK_EQ(g4mh_cpu_irq_vector(c, chan, &vec), G4MH_EXC_MDP_TABLE);
-    CHECK_EQ(c->sr[2][G4MH_SR_MEA], 0xE0000000u + chan * 4u);
+    CHECK_EQ(c->fault_addr, 0xE0000000u + chan * 4u);
 
     /* A channel not set to table reference never reads memory, so an
      * unmapped INTBP cannot affect it. */
@@ -3387,28 +3389,29 @@ static void test_mc_self_window_blocks(void)
  * and the framework compares the generation it is handed with the last
  * it saw, flushing on a difference. Each PE handed its own counter: once
  * PE0 wrote an MPU register, PE0's was ahead of the others' and every
- * switch between it and another PE flushed every block. PE0 writes MPM
- * once -- MPE stays clear, so no access is decided differently -- and
+ * switch between it and another PE flushed every block. PE0 writes MPID0
+ * once -- the MPU is off, so no access is decided differently -- and
  * then all of them run a loop of 200 at a quantum of 16.
  *
  *   stsr htcfg0, r10 ; cmp 0, r10 ; bne 1f
- *   ldsr r0, mpm                      ; PE0 alone
+ *   mov 1, r12 ; ldsr r12, mpid0      ; PE0 alone
  * 1: movea 200, r0, r13
  * 2: add 1, r14 ; add -1, r13 ; cmp 0, r13 ; bne 2b
  *   halt
  */
-static uint32_t one_generation_run(bool write_mpm, uint64_t *retired)
+static uint32_t one_generation_run(bool write_mpu, uint64_t *retired)
 {
     uint16_t prog[] = {
         W0(OP_SYSTEM, G4MH_SR_HTCFG0, 10),
         (uint16_t)((2u << 11) | SUB_STSR),
         F2(OP_CMPI5, 0, 10),
-        BCOND(0xAu, 6), /* bne past the ldsr */
-        W0(OP_SYSTEM, 0, G4MH_SR_MPM),
+        BCOND(0xAu, 8), /* bne past the ldsr */
+        F2(OP_MOVI, 1, 12),
+        W0(OP_SYSTEM, 12, G4MH_SR_MPID0),
         (uint16_t)((G4MH_SR_SEL_MPU << 11) | SUB_LDSR),
         W0(OP_MOVEA, 0, 13),
         200u,
-        F2(OP_ADDI5, 1, 14), /* loop, halfword 8 */
+        F2(OP_ADDI5, 1, 14), /* loop, halfword 9 */
         F2(OP_ADDI5, -1, 13),
         F2(OP_CMPI5, 0, 13),
         BCOND(0xAu, -6), /* bne loop */
@@ -3417,8 +3420,8 @@ static uint32_t one_generation_run(bool write_mpm, uint64_t *retired)
     };
     uint32_t flushes = 0u;
 
-    if (!write_mpm) {
-        prog[4] = prog[5] = 0x0000u; /* two NOPs */
+    if (!write_mpu) {
+        prog[5] = prog[6] = 0x0000u; /* two NOPs */
     }
 #if EMU_HAVE_JIT
     emu_jit_stats_t before, after;
@@ -3446,9 +3449,10 @@ static void test_mc_one_generation(void)
     const uint32_t with = one_generation_run(true, &retired);
 
     /* Every PE ran its loop to the HALT: stsr, cmp, bne, movea, 200 x
-     * 4 and the halt -- and PE0 the LDSR, or the two NOPs in its place. */
-    CHECK_EQ64(base_retired, G4MH_PE_COUNT * 805u + 2u);
-    CHECK_EQ64(retired, G4MH_PE_COUNT * 805u + 1u);
+     * 4 and the halt -- and PE0 the MOV and the LDSR, or the two NOPs in
+     * its place. */
+    CHECK_EQ64(base_retired, G4MH_PE_COUNT * 805u + 3u);
+    CHECK_EQ64(retired, G4MH_PE_COUNT * 805u + 2u);
 #if EMU_HAVE_JIT
     if (with > base + 1u) {
         fprintf(stderr, "  one generation: %u flushes against %u\n", with,
@@ -8517,6 +8521,66 @@ static void fxu_setw(fp_state_t *s, unsigned r, const uint32_t v[4])
  * case on both backends, the JIT handing the interpreter nothing but the
  * HALT.
  */
+/*
+ * ROTL by the count in the word and by a register's, which CC-RH makes of a
+ * rotation written in C, and which cost a guest an interpreted instruction a
+ * turn of its loop until it was lowered. The expectations are worked by hand.
+ */
+static void test_jit_rotl(void)
+{
+    static const struct {
+        uint32_t v, n, res, flags;
+    } k[] = {
+        {0x80000001u, 1u, 0x00000003u, G4MH_PSW_CY},
+        {0x80000001u, 0u, 0x80000001u, G4MH_PSW_CY | G4MH_PSW_S},
+        {0x7FFFFFFEu, 0u, 0x7FFFFFFEu, 0u},
+        {0x00000000u, 7u, 0x00000000u, G4MH_PSW_Z},
+        {0x12345678u, 4u, 0x23456781u, G4MH_PSW_CY},
+        {0x12345678u, 31u, 0x091A2B3Cu, 0u},
+        {0x00000001u, 31u, 0x80000000u, G4MH_PSW_S},
+        {0x00010000u, 16u, 0x00000001u, G4MH_PSW_CY},
+    };
+
+    for (unsigned i = 0u; i < 4u * sizeof(k) / sizeof(k[0]); i++) {
+        const bool reg = (i & 1u) != 0u;
+        const unsigned pass = (i >> 1) & 1u;
+        const unsigned at = i >> 2;
+        /* rotl N, r5, r6 or rotl r7, r5, r6; then rotl r7, r8, r8, whose
+         * source is what it writes, with the flags the last ones. */
+        const uint16_t code[] = {
+            (uint16_t)(5u << 11 | 0x07E0u | (reg ? 7u : k[at].n)),
+            (uint16_t)(6u << 11 | (reg ? 0x0C6u : 0x0C4u)),
+        };
+        const uint16_t same[] = {8u << 11 | 0x07E0u | 7u, 8u << 11 | 0x0C6u};
+        fp_state_t s = fp_state();
+        const g4mh_cpu_t *c;
+
+        s.psw |= G4MH_PSW_FLAGS;
+        fp_r(&s, 5, k[at].v);
+        fp_r(&s, 6, 0xDEADBEEFu);
+        fp_r(&s, 7, k[at].n | 0xFFFFFFE0u); /* five bits of it */
+        fp_r(&s, 8, k[at].v);
+        c = fp_run(code, 2u, &s, pass);
+        if (c == NULL) {
+            return;
+        }
+        CHECK_EQ(c->r[5], k[at].v);
+        CHECK_EQ(c->r[6], k[at].res);
+        CHECK_EQ(c->psw & G4MH_PSW_FLAGS, k[at].flags);
+#if EMU_HAVE_JIT
+        if (pass == 1u) {
+            CHECK_EQ(g_fp_fallbacks, 1u); /* the HALT alone */
+        }
+#endif
+        c = fp_run(same, 2u, &s, pass);
+        if (c == NULL) {
+            return;
+        }
+        CHECK_EQ(c->r[8], k[at].res);
+        CHECK_EQ(c->psw & G4MH_PSW_FLAGS, k[at].flags);
+    }
+}
+
 static void test_jit_cc_rh_loops_and_extensions(void)
 {
     /* zxb r5, sxb r6, zxh r7, sxh r8, mulh r9,r10, mulh -3,r11,
@@ -11085,8 +11149,9 @@ static void test_ctret_restores_flags_only(void)
 }
 
 /*
- * SPID: five bits, read back, and a change discards translations (the
- * MPU's SPID group compares it). SPIDLIST reads every identifier.
+ * SPID: five bits, read back, and discarding no translation: the MPU's
+ * SPID group compares it, and while the MPU is on it is part of what a
+ * block is for (test_spid_is_a_context). SPIDLIST reads every identifier.
  */
 static uint32_t g_spid_gen;
 
@@ -11117,8 +11182,7 @@ static void test_spid_register(void)
         CHECK_EQ(reg(9), 0xFFFFFFFFu);
 #if G4MH_EXT_MPU
         CHECK_EQ(((const g4mh_cpu_t *)(const void *)g_core.cpu)->spid, 5u);
-        CHECK(g4mh_jit_gen !=
-              g_spid_gen);
+        CHECK_EQ(g4mh_jit_gen, g_spid_gen);
 #endif
     }
 }
@@ -11264,7 +11328,7 @@ static void test_table_reads_as_supervisor(void)
         syscall_mpu_setup(c);
         CHECK_EQ(g4mh_cpu_irq_vector(c, chan, &vec),
                  G4MH_EXC_MDP_TABLE | G4MH_EXC_D_SR);
-        CHECK_EQ(sreg(2, G4MH_SR_MEA), EMU_GUEST_RAM_BASE + 0x800u + chan * 4u);
+        CHECK_EQ(c->fault_addr, EMU_GUEST_RAM_BASE + 0x800u + chan * 4u);
         CHECK((c->psw & G4MH_PSW_UM) != 0u); /* the mode is put back */
     }
 }
@@ -11757,6 +11821,12 @@ static void test_feint_wakes_halt(void)
         CHECK_EQ(devrd(FEINC0(G4MH_FEINC_FEINTF)), 4u);
         emu_core_status(&g_core, &st);
         CHECK(!st.wakeable);
+        /* A core that runs needs nothing to wake it, and is not asked: the
+         * question is a look at each of its channels, at every slice. */
+        c->state = EMU_STATE_RUNNING;
+        emu_core_status(&g_core, &st);
+        CHECK(st.wakeable);
+        c->state = EMU_STATE_WFI;
         devwr(FEINC0(G4MH_FEINC_FEINTMSK), 6u); /* another's */
         (void)emu_core_run(&g_core, 64u, &retired);
         CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + 4u);
@@ -12628,6 +12698,7 @@ void test_g4mh(void)
     test_fp_input_flag();
     test_fp_status_registers();
 #if G4MH_EXT_FXU
+    test_jit_rotl();
     test_jit_cc_rh_loops_and_extensions();
     test_jit_sign_overflow_jarl_ei();
     test_fxu_instructions();

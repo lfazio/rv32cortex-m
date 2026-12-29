@@ -63,6 +63,7 @@ void test_g4mh_clock(void);
 void test_g4mh_tptm(void);
 void test_g4mh_timers(void);
 void test_g4mh_port(void);
+void test_g4mh_hv(void);
 #endif
 #if EMU_GUEST_ARCH_ARMV7M
 void test_armv7m(void);

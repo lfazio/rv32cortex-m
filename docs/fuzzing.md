@@ -129,7 +129,8 @@ change, because a block built under one value of it is exactly what to
 check: ARMv7-M's privilege, stack, CCR traps, FPU access and modes,
 Handler mode, masks and fault enables; G4MH's user mode, FPU and FPSR
 -- and with them PE0's FXU and FXSR, whose 32 vector registers start
-full of numbers and are compared like the rest; PowerPC's encoding (VLE
+full of numbers and are compared like the rest -- and virtualization, which
+guest it begins as and what `GMCFG` leaves it, and the counters; PowerPC's encoding (VLE
 or Book E), user state, SPE and SPEFSCR -- and the SPE's upper halves
 and ACC start distinct and are compared like the rest; RV32's
 `CFG_SMC` and nothing else, since its programs start in M and can set
@@ -137,7 +138,15 @@ the rest themselves. Each target's source lists the
 bits. `seeds/g4mh-jit/fxu.asm` is a vector kernel -- the loads and
 stores, the pairing forms, a comparison, a mask, a shuffle, TRFSRV --
 run on its own once to see it reach the HALT with per-way flags in
-FXXP.
+FXXP. Four more are for virtualization, `hv-calls`, `hv-guest-interrupt`,
+`hv-background` and `pm-counts`; run so, three of the four had stopped short of
+what they were written for, and both backends agreed about it. And three of
+them were cut: `fuzz.sh` puts a guest's image in the corpus by slices of 256
+bytes, and did the same to a seed of 800, whose handlers became inputs of their
+own and whose interrupt had none. A seed goes in whole now, or the script stops.
+`mpu-areas` is for what a write to the MPU discards
+([frontend/g4mh.md](frontend/g4mh.md#mpu)). `FUZZ_STATS=1` says how much of a
+corpus was virtualized, and how it moved between the modes.
 
 ### Programs that rewrite themselves
 
@@ -1019,7 +1028,10 @@ setting check (`LDSR` to `MCC`, `STSR` from `MCR`). Between them the
 input writes entries through the `MPIDX` window, `MPM`, `MPIDn`, the
 core's SPID and mode, or builds the areas a program would have:
 executable code, readable-writable data, two areas end to end, one over
-all of memory. Each step runs on two cores, one per backend, with the
+all of memory. And it is one of three machines: virtualization off, the
+host's mode, or a guest's, with `MPCFG.HBE` dividing the entries, `GMMPM.GMPE`
+putting the guest behind the host's too, and `GMCFG` saying which refusals are
+the host's to handle. Each step runs on two cores, one per backend, with the
 JIT's blocks discarded first, and is compared with the reference on
 where the core stopped, PSW, FEPC, FEPSW, FEIC with its detail half,
 MEA, MEI, the registers, MCR and all of memory. MEI is the reference's
@@ -1047,6 +1059,13 @@ holds each reading against the second document where there is one.
 ```sh
 scripts/fuzz.sh 600 g4mh-mpu   # its regressions are tests/fuzz/regressions/g4mh-mpu/
 ```
+
+For the guests' half the reference was the one in error: it cleared
+`PSWH.GPID` with `GM` at an exception to the host, where table 4.5 names `GM`
+alone, and stopped at its first input. A minute since is 160,731 instructions,
+10,036 refused by a core's own entries and 4,774 by its host's, 12,659 of the
+two the host's to handle, and 1,780 of the 3,364 entries a guest wrote not its
+to write; nothing found.
 
 What it found -- and a note on *how*: every one of these was found
 **while writing the reference**, by reading the manual's rule next to

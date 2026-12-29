@@ -11,6 +11,12 @@
  * codes), and the instruction pages of the G4MH software manual
  * R01US0209EJ0220 for what each instruction does around an access.
  *
+ * And the same virtualized (R01UH0865EJ0140): in the host's mode, whose
+ * entries are those from MPCFG.HBE up, and in a guest's, whose own are the
+ * ones below and which the host's are asked about as well (tables 5.1 to
+ * 5.9); with the violation the host's to handle or the guest's, by GMCFG
+ * (table 4.2), and what the exception keeps and where (table 4.12).
+ *
  * The input is a sequence of steps. A step either writes the MPU
  * through its system-register window -- MPIDX, MPLA, MPUA, MPAT, MPM,
  * MPIDn -- or changes the core's SPID and mode, or runs one instruction:
@@ -31,8 +37,12 @@
  *
  * Entry 31 is the harness's: supervisor-executable over the vector
  * table, so every exception can reach its handler's HALT whatever the
- * input did to the other thirty-one. The JIT's blocks are discarded
- * before every step, because the step rewrites the code.
+ * input did to the other thirty-one. Entry 0 is as well once there is a
+ * guest, for its own handlers, and HBE is 1 to 31 so that each side has
+ * one (0 and 32 are test_g4mh_hv's). Between two steps the cores are in
+ * the host's mode or virtualized not at all; an instruction of a guest's
+ * is entered by EIRET and left when it is over. The JIT's blocks are
+ * discarded before every step, because the step rewrites the code.
  *
  * Built only with -DEMU_FUZZ=ON; see docs/fuzzing.md.
  */
@@ -87,6 +97,20 @@
 #define SENT_FEIC 0x0000DEADu
 #define SENT_MEA 0x0BAD0BADu
 #define SENT_MEI 0x0BADBAD0u /* reserved bits set: never a result */
+#define SENT_FEPSWH 0x80000600u
+#define SENT_OTHER 0x00440000u /* on top, for the context not running */
+
+/* The guest's registers as the host names them (bank 9), and the host's
+ * for as long as a guest runs: table 2.6. */
+#define GM_FEPC 2u
+#define GM_FEPSW 3u
+#define GM_PSW 5u
+#define GM_MEA 6u
+#define GM_MEI 8u
+#define GM_FEIC 14u
+#define GM_SPID 16u
+#define GM_EBASE 19u
+#define GM_MPM 25u
 
 typedef struct side {
     const char *name;
@@ -110,11 +134,22 @@ static bool g_um; /* the mode the input last chose */
 /* The reference                                                       */
 /* ------------------------------------------------------------------ */
 
+typedef enum { M_OFF, M_HOST, M_GUEST } mode_t_;
+
+typedef struct {
+    uint32_t psw, fepc, fepsw, feic, mea, mei;
+} ctx_t;
+
 static struct {
     uint32_t r[32];
     uint32_t pc, psw;
     uint32_t fepc, fepsw, feic, mea, mei;
     uint32_t mcr;
+    /* Virtualization: the mode the input chose and the one that a step is
+     * in, which an exception may change; the context not running. */
+    mode_t_ mode, vm;
+    ctx_t other;
+    uint32_t gpid, hbe, gmcfg, gmpm, gspid, hpsw, pswh, fepswh;
     uint8_t low[LOW_SIZE], code[CODE_SIZE], data[DATA_SIZE], top[TOP_SIZE];
     /* The MPU as software reads it back. */
     uint32_t mpla[32], mpua[32], mpat[32], mpid[8], mpm;
@@ -134,6 +169,7 @@ static struct {
     uint64_t inputs, steps, insns, completed, mip, mdp, mdp_detail, mae, pie;
     uint64_t straddles, mcc, mcc_ov, mcc_some, translations, entries;
     uint64_t partial;
+    uint64_t host, guest, own, hosts, to_host, tried, kept;
 } g_st;
 
 static void print_stats(void)
@@ -145,6 +181,9 @@ static void print_stats(void)
             "%llu fetches across a word into another area's decision, "
             "%llu block transfers stopped partway; "
             "%llu setting checks (%llu OV, %llu with a bit set); "
+            "%llu in the host's mode, %llu in a guest's: %llu refused by its "
+            "own entries, %llu by the host's, %llu of them the host's to "
+            "handle; %llu entries written by a guest, %llu of them not its; "
             "jit %llu translations, %llu block entries\n",
             (unsigned long long)g_st.inputs, (unsigned long long)g_st.steps,
             (unsigned long long)g_st.insns, (unsigned long long)g_st.completed,
@@ -153,6 +192,10 @@ static void print_stats(void)
             (unsigned long long)g_st.pie, (unsigned long long)g_st.straddles,
             (unsigned long long)g_st.partial, (unsigned long long)g_st.mcc,
             (unsigned long long)g_st.mcc_ov, (unsigned long long)g_st.mcc_some,
+            (unsigned long long)g_st.host, (unsigned long long)g_st.guest,
+            (unsigned long long)g_st.own, (unsigned long long)g_st.hosts,
+            (unsigned long long)g_st.to_host, (unsigned long long)g_st.tried,
+            (unsigned long long)g_st.kept,
             (unsigned long long)g_st.translations,
             (unsigned long long)g_st.entries);
 }
@@ -248,37 +291,68 @@ static bool area_permits(unsigned i, acc_t acc, bool um, uint32_t spid)
            spid_ok(at, acc == A_WRITE, spid);
 }
 
-static bool ref_permits(uint32_t addr, uint32_t size, acc_t acc)
+static bool entries_permit(unsigned from, unsigned to, uint32_t addr,
+                           uint32_t size, acc_t acc)
 {
     const bool um = (R.psw & G4MH_PSW_UM) != 0u;
     const uint64_t last = (uint64_t)addr + size - 1u;
 
-    if ((R.mpm & 1u) == 0u || (!um && (R.mpm & 2u) == 0u)) {
-        return true;
-    }
     if (last > 0xFFFFFFFFull) {
         return false;
     }
-    for (unsigned i = 0; i < 32u; i++) {
+    for (unsigned i = from; i < to; i++) {
         const uint64_t lo = R.mpla[i] & ~3u, hi = R.mpua[i] | 3u;
 
         if ((R.mpat[i] & (1u << 7)) != 0u && addr >= lo && last <= hi &&
-            area_permits(i, acc, um, R.spid)) {
+            area_permits(i, acc, um, R.vm == M_GUEST ? R.gspid : R.spid)) {
             return true;
         }
     }
     return false;
 }
 
-/* The halfwords of an instruction, each where the MPU puts it. */
-static bool ref_fetch_ok(uint32_t pc, uint32_t len)
+/*
+ * Whose entries refuse it, and whose are asked: without virtualization
+ * them all, as one; the host's mode those from HBE up, which are its own
+ * and say so by 98H and 99H; a guest its own, under its MPE and SVP, and
+ * then, with GMPE, the host's in either of its modes (R01UH0865EJ0140
+ * 5.1.4, tables 5.1, 5.3 and 5.4). "The guest management entry" first,
+ * where both refuse.
+ */
+typedef enum { BY_NONE, BY_OWN, BY_HOST } by_t;
+
+static by_t ref_refused(uint32_t addr, uint32_t size, acc_t acc)
 {
-    for (uint32_t off = 0; off < len; off += 2u) {
-        if (!ref_permits(pc + off, 2u, A_FETCH)) {
-            return false;
-        }
+    const uint32_t mpm = (R.vm == M_GUEST) ? R.gmpm : R.mpm;
+    const bool on = (mpm & 1u) != 0u &&
+                    ((R.psw & G4MH_PSW_UM) != 0u || (mpm & 2u) != 0u);
+
+    if (R.vm == M_OFF) {
+        return on && !entries_permit(0u, 32u, addr, size, acc) ? BY_OWN
+                                                               : BY_NONE;
     }
-    return true;
+    if (R.vm == M_HOST) {
+        return on && !entries_permit(R.hbe, 32u, addr, size, acc) ? BY_HOST
+                                                                  : BY_NONE;
+    }
+    if (on && !entries_permit(0u, R.hbe, addr, size, acc)) {
+        return BY_OWN;
+    }
+    return (mpm & 4u) != 0u && !entries_permit(R.hbe, 32u, addr, size, acc)
+               ? BY_HOST
+               : BY_NONE;
+}
+
+/* The halfwords of an instruction, each where the MPU puts it: whose
+ * refusal the first refused one is. */
+static by_t ref_fetch(uint32_t pc, uint32_t len)
+{
+    by_t by = BY_NONE;
+
+    for (uint32_t off = 0; off < len && by == BY_NONE; off += 2u) {
+        by = ref_refused(pc + off, 2u, A_FETCH);
+    }
+    return by;
 }
 
 /*
@@ -287,20 +361,15 @@ static bool ref_fetch_ok(uint32_t pc, uint32_t len)
  * permission, with MCI as the SPID, whatever PSW.UM is. OV for a span
  * passing 0xFFFFFFFF -> 0 or 0x7FFFFFFF -> 0x80000000.
  */
-static uint32_t ref_check(uint32_t mca, uint32_t mcs, uint32_t mci)
+static uint32_t entries_give(unsigned from, unsigned to, uint64_t lo,
+                             uint64_t hi, uint32_t mci)
 {
-    const uint32_t sv = (R.mpm & 2u) == 0u ? 0x38u : 0u;
-    const uint64_t lo = mca;
-    const uint64_t hi = (uint64_t)mca + (mcs == 0u ? 0x100000000ull : mcs) - 1u;
     uint32_t r = 0u;
 
-    if ((R.mpm & 1u) == 0u) {
-        return 0x3Fu;
-    }
     if (hi > 0xFFFFFFFFull || (lo < 0x80000000ull && hi >= 0x80000000ull)) {
-        return 0x100u | sv;
+        return 0u;
     }
-    for (unsigned i = 0; i < 32u; i++) {
+    for (unsigned i = from; i < to; i++) {
         if ((R.mpat[i] & (1u << 7)) == 0u || lo < (R.mpla[i] & ~3u) ||
             hi > (R.mpua[i] | 3u)) {
             continue;
@@ -316,16 +385,70 @@ static uint32_t ref_check(uint32_t mca, uint32_t mcs, uint32_t mci)
             }
         }
     }
-    return r | sv;
+    return r;
 }
 
-/* Table 3.103's cause, with table 3.115's detail for MDP and MIP. */
-static uint32_t mdp_cause(bool rd, bool wr, uint32_t kind)
+/*
+ * With virtualization, each side's answer by itself -- bits 21:16 the
+ * guest's entries' and 29:24 the host's, a side that is not asked giving
+ * everything -- and in the low six what both give (R01UH0865EJ0140 tables
+ * 3.15 and 5.7 to 5.9).
+ */
+static uint32_t ref_check(uint32_t mca, uint32_t mcs, uint32_t mci)
+{
+    const uint32_t mpm = (R.vm == M_GUEST) ? R.gmpm : R.mpm;
+    const uint64_t lo = mca;
+    const uint64_t hi = (uint64_t)mca + (mcs == 0u ? 0x100000000ull : mcs) - 1u;
+    const bool ov =
+        hi > 0xFFFFFFFFull || (lo < 0x80000000ull && hi >= 0x80000000ull);
+    const uint32_t sv = (mpm & 2u) == 0u ? 0x38u : 0u;
+    uint32_t own = 0x3Fu, hosts = 0x3Fu;
+
+    if ((mpm & 1u) != 0u) {
+        own = sv | entries_give(R.vm == M_HOST ? R.hbe : 0u,
+                                R.vm == M_GUEST ? R.hbe : 32u, lo, hi, mci);
+    }
+    if (R.vm == M_OFF) {
+        return own | ((mpm & 1u) != 0u && ov ? 0x100u : 0u);
+    }
+    if (R.vm == M_HOST) {
+        return own | ((mpm & 1u) != 0u && ov ? 0x100u : 0u) | (own << 24) |
+               (0x3Fu << 16);
+    }
+    if ((mpm & 4u) != 0u) {
+        hosts = entries_give(R.hbe, 32u, lo, hi, mci);
+    }
+    return (own & hosts) | ((mpm & 5u) != 0u && ov ? 0x100u : 0u) |
+           (own << 16) | (hosts << 24);
+}
+
+/*
+ * Table 3.103's cause, with table 3.115's detail for MDP and MIP; the
+ * host's entries' code is 8 more (R01UH0865EJ0140 table 5.5). Of an access
+ * that reads and writes, the detail is of the side the code names (table
+ * 5.6, note 6).
+ */
+static uint32_t mdp_cause(by_t rd, by_t wr, uint32_t kind)
 {
     const bool um = (R.psw & G4MH_PSW_UM) != 0u;
+    const by_t by = (rd == BY_OWN || wr == BY_OWN) ? BY_OWN : BY_HOST;
 
-    return 0x91u | kind | (rd ? (um ? 1u << 16 : 1u << 19) : 0u) |
-           (wr ? (um ? 1u << 17 : 1u << 20) : 0u);
+    return (by == BY_OWN ? 0x91u : 0x99u) | kind |
+           (rd == by ? (um ? 1u << 16 : 1u << 19) : 0u) |
+           (wr == by ? (um ? 1u << 17 : 1u << 20) : 0u);
+}
+
+static uint32_t mip_cause(by_t by)
+{
+    return (by == BY_OWN ? 0x90u : 0x98u) |
+           ((R.psw & G4MH_PSW_UM) != 0u ? 1u << 18 : 1u << 21);
+}
+
+/* What this frontend makes of a bus that refuses, which is outside the
+ * guest: MDP with no detail, and with virtualization the host's. */
+static uint32_t bus_cause(void)
+{
+    return R.vm == M_OFF ? 0x91u : 0x99u;
 }
 
 /*
@@ -344,20 +467,45 @@ static uint32_t g_mei;
 
 /*
  * FE-level entry (R01UH0865EJ0140 2.1.3.3), then the handler's HALT. MDP
- * and MAE leave MEI (table 3.37); MIP and PIE do not.
+ * and MAE leave MEI (table 3.37); MIP and PIE do not. A guest's violation
+ * is the host's to handle where GMCFG.GMP or HMP says so, by whose entry
+ * refused (table 4.2): then everything is saved in the host's registers,
+ * its own PSW among it, and PSWH in FEPSWH (table 4.12), and the guest's
+ * stay. FEPSWH is written by an exception to the host alone, and of PSWH
+ * it is GM that goes: GPID stays as it was (table 4.5).
  */
 static void ref_trap(uint32_t cause, uint32_t ret_pc, bool set_mea,
                      uint32_t mea)
 {
     const uint32_t code = cause & 0xFFFFu;
+    const bool mpu = (code & ~9u) == 0x90u;
 
+    if (R.mode == M_GUEST && mpu) {
+        g_st.own += (code & 8u) == 0u;
+        g_st.hosts += (code & 8u) != 0u;
+    }
+    if (R.vm == M_HOST) {
+        R.fepswh = R.pswh;
+    } else if (R.vm == M_GUEST && mpu &&
+               (R.gmcfg & ((code & 8u) != 0u ? 2u : 1u)) != 0u) {
+        const ctx_t host = R.other;
+
+        R.other = (ctx_t){R.psw, R.fepc, R.fepsw, R.feic, R.mea, R.mei};
+        R.psw = host.psw;
+        R.mea = host.mea;
+        R.mei = host.mei;
+        R.fepswh = R.pswh;
+        R.pswh &= ~0x80000000u;
+        R.vm = M_HOST;
+        g_st.to_host++;
+    }
     R.fepc = ret_pc;
     R.fepsw = R.psw;
     R.feic = cause;
     if (set_mea) {
         R.mea = mea;
     }
-    if (code == 0x91u || code == 0xC0u) {
+    if ((code & ~8u) == 0x91u || code == 0xC0u) {
         R.mei = g_mei;
     }
     R.psw = (R.psw | G4MH_PSW_NP | G4MH_PSW_EP | G4MH_PSW_ID) & ~G4MH_PSW_UM;
@@ -366,9 +514,9 @@ static void ref_trap(uint32_t cause, uint32_t ret_pc, bool set_mea,
             : (code == 0xA0u) ? VEC_PIE
                               : VEC_MPU) +
            4u;
-    if (code == 0x90u) {
+    if ((code & ~8u) == 0x90u) {
         g_st.mip++;
-    } else if (code == 0x91u) {
+    } else if ((code & ~8u) == 0x91u) {
         g_st.mdp++;
         g_st.mdp_detail += (cause >> 16) != 0u;
     } else if (code == 0xA0u) {
@@ -473,6 +621,10 @@ static void read_back(void)
         R.mpid[n] = g4mh_sr_read(c, 5u, G4MH_SR_MPID0 + n);
     }
     R.mpm = g4mh_sr_read(c, 5u, G4MH_SR_MPM);
+    if (R.mode != M_OFF) {
+        R.hbe = (g4mh_sr_read(c, 5u, G4MH_SR_MPCFG) >> 8) & 0x3Fu;
+        R.gmpm = g4mh_sr_read(c, 9u, GM_MPM);
+    }
 }
 
 static void sr_write_both(unsigned reg, uint32_t val)
@@ -482,12 +634,106 @@ static void sr_write_both(unsigned reg, uint32_t val)
     }
 }
 
+static void bank_write_both(unsigned bank, unsigned reg, uint32_t val)
+{
+    for (unsigned s = 0; s < 2u; s++) {
+        g4mh_sr_write(&g_side[s].cpu, bank, reg, val);
+    }
+}
+
+/* MPM of the mode the instructions run in; GMPE is the host's to give. */
+static void set_mpm(uint32_t v)
+{
+    bank_write_both(R.mode == M_GUEST ? 9u : 5u,
+                    R.mode == M_GUEST ? GM_MPM : G4MH_SR_MPM, v);
+}
+
+/* As the host's program goes into a guest. */
+static void to_guest(g4mh_cpu_t *c, uint32_t pc)
+{
+    g4mh_sr_write(c, 0u, G4MH_SR_EIPSWH, 0x80000000u | (R.gpid << 8));
+    g4mh_sr_write(c, 0u, G4MH_SR_EIPSW, G4MH_PSW_ID);
+    g4mh_sr_write(c, 0u, G4MH_SR_EIPC, pc);
+    (void)g4mh_cpu_eret(c, false);
+}
+
+/* And out of it with no exception, as no program can. */
+static void to_host(g4mh_cpu_t *c)
+{
+    if (c->vm == G4MH_VM_GUEST) {
+        c->sr[0][G4MH_SR_PSWH] &= ~0x80000000u;
+        g4mh_hv_enter(c, G4MH_VM_HOST);
+    }
+}
+
+/* The harness's own entries are not the input's to write. */
+static unsigned pick_entry(uint32_t v)
+{
+    const unsigned i = v % TRAP_ENTRY;
+
+    return (R.mode != M_OFF && i == 0u) ? 1u : i;
+}
+
 static void write_entry(unsigned i, uint32_t la, uint32_t ua, uint32_t at)
 {
     sr_write_both(G4MH_SR_MPIDX, i);
     sr_write_both(G4MH_SR_MPLA, la);
     sr_write_both(G4MH_SR_MPUA, ua);
     sr_write_both(G4MH_SR_MPAT, at);
+}
+
+/*
+ * The same by a guest's own LDSRs. "The host management entry" is not its
+ * to change, and nothing says so but the entry (table 5.2).
+ */
+static void write_entry_as_guest(unsigned i, uint32_t la, uint32_t ua,
+                                 uint32_t at)
+{
+    const uint32_t was[3] = {R.mpla[i], R.mpua[i], R.mpat[i]};
+
+    for (unsigned s = 0; s < 2u; s++) {
+        to_guest(&g_side[s].cpu, CODE_BASE);
+    }
+    write_entry(i, la, ua, at);
+    for (unsigned s = 0; s < 2u; s++) {
+        to_host(&g_side[s].cpu);
+    }
+    R.pswh = R.gpid << 8;
+    read_back();
+    g_st.tried++;
+    g_st.kept += i >= R.hbe;
+    if (i >= R.hbe ? (R.mpla[i] != was[0] || R.mpua[i] != was[1] ||
+                      R.mpat[i] != was[2])
+                   : ((R.mpla[i] ^ la) & ~3u) != 0u) {
+        fprintf(stderr,
+                "fuzz-g4mh-mpu: a guest wrote entry %u with HBE %u: it reads "
+                "0x%08x, was 0x%08x\n",
+                i, R.hbe, R.mpla[i], was[0]);
+        abort();
+    }
+}
+
+/* In a guest: the same area on the other side of HBE, less what a byte of
+ * the input takes away, since both are asked. */
+static void write_twin(in_t *in, unsigned i, uint32_t la, uint32_t ua,
+                       uint32_t at)
+{
+    unsigned j;
+
+    if (R.mode != M_GUEST) {
+        return;
+    }
+    if (i >= R.hbe) {
+        j = (R.hbe > 1u) ? 1u + i % (R.hbe - 1u) : TRAP_ENTRY;
+    } else {
+        j = (R.hbe < TRAP_ENTRY) ? R.hbe + i % (TRAP_ENTRY - R.hbe)
+                                 : TRAP_ENTRY;
+    }
+    if (j != TRAP_ENTRY) {
+        const uint32_t sel = byte(in);
+
+        write_entry(j, la, ua, at & ~((sel & 3u) ? 0u : (sel >> 2)));
+    }
 }
 
 static void put16(uint8_t *p, uint16_t v)
@@ -519,6 +765,7 @@ static void build_side(side_t *sd)
     g4mh_cpu_reset(c, CODE_BASE);
     c->sr[1][G4MH_SR_RBASE] = TRAP_BASE;
     c->sr[1][G4MH_SR_EBASE] = TRAP_BASE;
+    c->sr[9][GM_EBASE] = TRAP_BASE;
     memcpy(sd->low, R.low, LOW_SIZE);
     memcpy(sd->code, R.code, CODE_SIZE);
     memcpy(sd->data, R.data, DATA_SIZE);
@@ -707,14 +954,17 @@ static bool ref_access(uint32_t pc, uint32_t addr, uint32_t size,
         ref_trap(0xC0u, pc, true, addr);
         return false;
     }
-    if (!ref_permits(addr, size, acc)) {
-        ref_trap(mdp_cause(acc == A_READ, acc == A_WRITE, kind), pc, true,
-                 addr);
+    const by_t by = ref_refused(addr, size, acc);
+
+    if (by != BY_NONE) {
+        ref_trap(mdp_cause(acc == A_READ ? by : BY_NONE,
+                           acc == A_WRITE ? by : BY_NONE, kind),
+                 pc, true, addr);
         return false;
     }
     if (acc == A_READ ? !ref_read(addr, size, val)
                       : !ref_write(addr, size, *val)) {
-        ref_trap(0x91u | kind, pc, true, addr);
+        ref_trap(bus_cause() | kind, pc, true, addr);
         return false;
     }
     return true;
@@ -733,19 +983,22 @@ static bool ref_dw(uint32_t pc, uint32_t addr, bool store, uint32_t rd)
         ref_trap(0xC0u, pc, true, addr);
         return false;
     }
-    if (!ref_permits(addr, 8u, acc)) {
+    const by_t by = ref_refused(addr, 8u, acc);
+
+    if (by != BY_NONE) {
         /* MS for a word boundary that is not a doubleword one
          * (R01UH0865EJ0140 table 5.6 note 5). */
-        ref_trap(mdp_cause(!store, store, (addr & 4u) ? 1u << 24 : 0u), pc,
-                 true, addr);
+        ref_trap(mdp_cause(store ? BY_NONE : by, store ? by : BY_NONE,
+                           (addr & 4u) ? 1u << 24 : 0u),
+                 pc, true, addr);
         return false;
     }
     if (store ? !ref_write(addr, 4u, lo) : !ref_read(addr, 4u, &lo)) {
-        ref_trap(0x91u, pc, true, addr);
+        ref_trap(bus_cause(), pc, true, addr);
         return false;
     }
     if (store ? !ref_write(addr + 4u, 4u, hi) : !ref_read(addr + 4u, 4u, &hi)) {
-        ref_trap(0x91u, pc, true, addr + 4u);
+        ref_trap(bus_cause(), pc, true, addr + 4u);
         return false;
     }
     if (!store) {
@@ -766,13 +1019,10 @@ static bool ref_rmw_ok(uint32_t pc, uint32_t addr, uint32_t size)
         ref_trap(0xC0u, pc, true, addr);
         return false;
     }
-    if ((R.mpm & 1u) == 0u) {
-        return true;
-    }
-    const bool rd = !ref_permits(addr, size, A_READ);
-    const bool wr = !ref_permits(addr, size, A_WRITE);
+    const by_t rd = ref_refused(addr, size, A_READ);
+    const by_t wr = ref_refused(addr, size, A_WRITE);
 
-    if (rd || wr) {
+    if (rd != BY_NONE || wr != BY_NONE) {
         ref_trap(mdp_cause(rd, wr, 1u << 22), pc, true, addr);
         return false;
     }
@@ -1008,6 +1258,12 @@ static void dump(void)
     fprintf(stderr, "  step %u: %s at 0x%08x, mode %s, SPID %u, MPM %u\n",
             g_cur.step, g_cur.what, g_cur.pc,
             (R.psw & G4MH_PSW_UM) ? "user" : "supervisor", R.spid, R.mpm);
+    if (R.mode != M_OFF) {
+        fprintf(stderr,
+                "  %s, HBE %u, GMCFG %u, guest %u's MPM %u and SPID %u\n",
+                R.mode == M_HOST ? "the host's mode" : "a guest", R.hbe,
+                R.gmcfg, R.gpid, R.gmpm, R.gspid);
+    }
     for (unsigned i = 0; i < g_cur.nhw && i < 4u; i++) {
         insn |= (uint64_t)g_cur.hw[i] << (16u * i);
     }
@@ -1067,6 +1323,9 @@ static void run_side(side_t *sd, uint32_t pc, uint32_t psw,
     uint32_t total = 0u;
     emu_jit_stats_t before, after;
 
+    if (R.mode == M_GUEST) {
+        to_guest(c, pc);
+    }
     c->pc = pc;
     c->psw = psw;
     c->jit_split = false; /* PSW is the copy (jit_flags): bind unpacks it */
@@ -1076,6 +1335,13 @@ static void run_side(side_t *sd, uint32_t pc, uint32_t psw,
     c->sr[0][G4MH_SR_FEIC] = SENT_FEIC;
     c->sr[2][G4MH_SR_MEA] = SENT_MEA;
     c->sr[2][G4MH_SR_MEI] = SENT_MEI;
+    c->sr[0][G4MH_SR_FEPSWH] = SENT_FEPSWH;
+    c->sr[9][GM_PSW] = R.hpsw;
+    c->sr[9][GM_FEPC] = SENT_FEPC + SENT_OTHER;
+    c->sr[9][GM_FEPSW] = SENT_FEPSW + SENT_OTHER;
+    c->sr[9][GM_FEIC] = SENT_FEIC + SENT_OTHER;
+    c->sr[9][GM_MEA] = SENT_MEA + SENT_OTHER;
+    c->sr[9][GM_MEI] = SENT_MEI + SENT_OTHER;
     c->state = EMU_STATE_RUNNING;
     memcpy(c->r, regs, sizeof(c->r));
     g4mh_jit_ctx_refresh(c);
@@ -1116,6 +1382,16 @@ static void compare(const side_t *sd)
     expect(sd, "mea", 0u, c->sr[2][G4MH_SR_MEA], R.mea);
     expect(sd, "mei", 0u, c->sr[2][G4MH_SR_MEI], R.mei);
     expect(sd, "mcr", 0u, g4mh_sr_read(c, 5u, G4MH_SR_MCR), R.mcr);
+    expect(sd, "mode", 0u, c->vm, (uint32_t)R.vm);
+    expect(sd, "pswh", 0u, c->sr[0][G4MH_SR_PSWH],
+           R.pswh);
+    expect(sd, "fepswh", 0u, c->sr[0][G4MH_SR_FEPSWH], R.fepswh);
+    expect(sd, "o.psw", 0u, c->sr[9][GM_PSW], R.other.psw);
+    expect(sd, "o.fepc", 0u, c->sr[9][GM_FEPC], R.other.fepc);
+    expect(sd, "o.feps", 0u, c->sr[9][GM_FEPSW], R.other.fepsw);
+    expect(sd, "o.feic", 0u, c->sr[9][GM_FEIC], R.other.feic);
+    expect(sd, "o.mea", 0u, c->sr[9][GM_MEA], R.other.mea);
+    expect(sd, "o.mei", 0u, c->sr[9][GM_MEI], R.other.mei);
     for (unsigned i = 1; i < 32u; i++) {
         expect(sd, "r", i, c->r[i], R.r[i]);
     }
@@ -1226,6 +1502,7 @@ static void do_insn(in_t *in, unsigned k, uint32_t flags)
         sr_write_both(G4MH_SR_MCA, mca);
         sr_write_both(G4MH_SR_MCS, mcs);
         sr_write_both(G4MH_SR_MCI, mci);
+        R.vm = R.mode;
         mcr_new = ref_check(mca, mcs, mci);
     }
     /*
@@ -1234,8 +1511,13 @@ static void do_insn(in_t *in, unsigned k, uint32_t flags)
      * being supervisor's.
      */
     psw = ((g_um && k != K_MCC) ? G4MH_PSW_UM : 0u) | (flags & G4MH_PSW_FLAGS) |
-          G4MH_PSW_ID | G4MH_PSW_CU0;
+          G4MH_PSW_ID |
+          (R.mode == M_GUEST ? G4MH_PSW_EBV : G4MH_PSW_CU0); /* table 3.44 */
     R.psw = psw;
+    R.vm = R.mode;
+    if (R.mode == M_GUEST) {
+        R.pswh = 0x80000000u | (R.gpid << 8);
+    }
 
     g_cur.what = k_name[k];
     g_cur.pc = pc;
@@ -1261,19 +1543,29 @@ static void do_insn(in_t *in, unsigned k, uint32_t flags)
     R.feic = SENT_FEIC;
     R.mea = SENT_MEA;
     R.mei = SENT_MEI;
+    R.fepswh = SENT_FEPSWH;
+    R.other = (ctx_t){R.hpsw,
+                      SENT_FEPC + SENT_OTHER,
+                      SENT_FEPSW + SENT_OTHER,
+                      SENT_FEIC + SENT_OTHER,
+                      SENT_MEA + SENT_OTHER,
+                      SENT_MEI + SENT_OTHER};
+    g_st.host += R.mode == M_HOST;
+    g_st.guest += R.mode == M_GUEST;
     {
         const bool um = (R.psw & G4MH_PSW_UM) != 0u;
         /* Its halfwords, or (for MCC) the two instructions' each. */
         const uint32_t ilen = (k == K_MCC) ? 4u : len;
+        by_t by = ref_fetch(pc, ilen);
         bool ok = true;
 
         if (ilen > 2u && ((pc ^ (pc + ilen - 1u)) & ~3u) != 0u &&
-            ref_permits(pc, 2u, A_FETCH) !=
-                ref_permits(pc + ilen - 2u, 2u, A_FETCH)) {
+            ref_refused(pc, 2u, A_FETCH) !=
+                ref_refused(pc + ilen - 2u, 2u, A_FETCH)) {
             g_st.straddles++;
         }
-        if (!ref_fetch_ok(pc, ilen)) {
-            ref_trap(0x90u | (um ? 1u << 18 : 1u << 21), pc, true, pc);
+        if (by != BY_NONE) {
+            ref_trap(mip_cause(by), pc, true, pc);
             ok = false;
         } else if (k == K_MCC) {
             /* The check ran: STSR at pc + 4, its own fetch first. */
@@ -1281,8 +1573,9 @@ static void do_insn(in_t *in, unsigned k, uint32_t flags)
             g_st.mcc++;
             g_st.mcc_ov += (R.mcr & 0x100u) != 0u;
             g_st.mcc_some += (R.mcr & 0x3Fu) != 0u;
-            if (!ref_fetch_ok(pc + 4u, 4u)) {
-                ref_trap(0x90u | (1u << 21), pc + 4u, true, pc + 4u);
+            by = ref_fetch(pc + 4u, 4u);
+            if (by != BY_NONE) {
+                ref_trap(mip_cause(by), pc + 4u, true, pc + 4u);
                 ok = false;
             } else {
                 ref_set(a, R.mcr);
@@ -1293,8 +1586,9 @@ static void do_insn(in_t *in, unsigned k, uint32_t flags)
         if (ok) {
             const uint32_t halt = pc + len;
 
-            if (!ref_fetch_ok(halt, 4u)) {
-                ref_trap(0x90u | (um ? 1u << 18 : 1u << 21), halt, true, halt);
+            by = ref_fetch(halt, 4u);
+            if (by != BY_NONE) {
+                ref_trap(mip_cause(by), halt, true, halt);
             } else if (um) {
                 ref_trap(0xA0u, halt, false, 0u); /* HALT is SV's */
                 g_st.completed++;
@@ -1307,10 +1601,15 @@ static void do_insn(in_t *in, unsigned k, uint32_t flags)
     for (unsigned s = 0; s < 2u; s++) {
         run_side(&g_side[s], pc, psw, regs);
         compare(&g_side[s]);
+        to_host(&g_side[s].cpu);
+        if (R.mode != M_OFF) { /* what the sentinels stood on */
+            g_side[s].cpu.sr[9][GM_SPID] = R.gspid;
+        }
     }
     if (g_fails != 0u) {
         abort();
     }
+    R.pswh &= ~0x80000000u;
     g_st.insns++;
 }
 
@@ -1324,7 +1623,7 @@ static void do_step(in_t *in)
     case 0:
     case 1:
     case 2: { /* an entry */
-        const unsigned i = byte(in) % TRAP_ENTRY;
+        const unsigned i = pick_entry(byte(in));
         const uint32_t la = pick_near(in);
         const uint32_t sel = byte(in);
         const uint32_t ua =
@@ -1334,12 +1633,16 @@ static void do_step(in_t *in)
         if ((sel & 0x80u) == 0u) {
             at |= 1u << 7; /* enabled, mostly */
         }
+        if (R.mode == M_GUEST && (sel & 0x40u) != 0u) {
+            write_entry_as_guest(i, la, ua, at);
+            break;
+        }
         write_entry(i, la, ua, at);
         read_back();
         break;
     }
     case 3: /* MPM */
-        sr_write_both(G4MH_SR_MPM, byte(in));
+        set_mpm(byte(in));
         read_back();
         break;
     case 4: { /* an MPIDn */
@@ -1352,7 +1655,7 @@ static void do_step(in_t *in)
     }
     case 6: /* an area a program would have: code, executable */
     case 7: { /* or data, readable and writable */
-        const unsigned i = byte(in) % TRAP_ENTRY;
+        const unsigned i = pick_entry(byte(in));
         const uint32_t sel = byte(in);
         const uint32_t base = (op % 24u == 6u) ? CODE_BASE : DATA_BASE;
         const uint32_t la = base + (half(in) % 0x1000u) * 4u % 0x1000u;
@@ -1364,25 +1667,28 @@ static void do_step(in_t *in)
 
         at &= ~((sel & 0x7u) ? 0u : (uint32_t)(sel >> 3));
         write_entry(i, la, ua, at);
-        sr_write_both(G4MH_SR_MPM, (sel & 0x80u) ? 1u : 3u);
+        write_twin(in, i, la, ua, at);
+        set_mpm(((sel & 0x80u) ? 1u : 3u) | ((sel & 0x40u) ? 0u : 4u));
         read_back();
         break;
     }
     case 8: { /* two areas end to end, or one over all of memory */
-        const unsigned i = byte(in) % TRAP_ENTRY;
-        const unsigned j = (i + 1u + byte(in) % (TRAP_ENTRY - 1u)) % TRAP_ENTRY;
+        const unsigned i = pick_entry(byte(in));
+        const unsigned j =
+            pick_entry(i + 1u + byte(in) % (TRAP_ENTRY - 1u));
         const uint32_t sel = byte(in);
         const uint32_t at = (1u << 7) | (1u << 14) | (1u << 15) | 0x3Fu;
 
         if ((sel & 1u) != 0u) {
             write_entry(i, 0u, 0xFFFFFFFCu, at);
+            write_twin(in, i, 0u, 0xFFFFFFFCu, at);
         } else {
             const uint32_t mid = pick_near(in) & ~3u;
 
             write_entry(i, mid - 0x40u, mid - 4u, at);
             write_entry(j, mid, mid + 0x3Cu, at);
         }
-        sr_write_both(G4MH_SR_MPM, (sel & 2u) ? 1u : 3u);
+        set_mpm(((sel & 2u) ? 1u : 3u) | ((sel & 4u) ? 0u : 4u));
         read_back();
         break;
     }
@@ -1393,11 +1699,42 @@ static void do_step(in_t *in)
          * every identifier in SPIDLIST. */
         const uint32_t v = (sel & 0x80u) ? (sel >> 2) : (sel >> 2) & 3u;
 
-        R.spid = v & 0x1Fu;
-        for (unsigned s = 0; s < 2u; s++) {
-            g4mh_sr_write(&g_side[s].cpu, 1u, G4MH_SR_SPID, v);
+        if (R.mode == M_GUEST) {
+            R.gspid = v & 0x1Fu;
+            bank_write_both(9u, GM_SPID, v);
+        } else {
+            R.spid = v & 0x1Fu;
+            bank_write_both(1u, G4MH_SR_SPID, v);
         }
         g_um = (sel & 1u) != 0u;
+        break;
+    }
+    case 23: { /* virtualized or not, and as whom */
+        const uint32_t sel = byte(in);
+        const uint32_t hbe = 1u + byte(in) % 31u;
+        const uint32_t mpm = byte(in);
+        const uint32_t who = byte(in);
+
+        R.mode = (sel & 3u) == 0u   ? M_OFF
+                 : (sel & 3u) == 1u ? M_HOST
+                                    : M_GUEST;
+        bank_write_both(1u, G4MH_SR_HVCFG, R.mode != M_OFF);
+        if (R.mode == M_OFF) {
+            R.pswh = 0u;
+        }
+        if (R.mode != M_OFF) {
+            write_entry(0u, TRAP_BASE, TRAP_BASE + TRAP_SIZE - 4u,
+                        (1u << 7) | (1u << 5) | (1u << 3) | (1u << 14));
+            sr_write_both(G4MH_SR_MPCFG, hbe << 8);
+            R.gmcfg = (sel >> 2) & 3u;
+            bank_write_both(1u, G4MH_SR_GMCFG, R.gmcfg);
+            sr_write_both(G4MH_SR_MPM, mpm & 3u);
+            bank_write_both(9u, GM_MPM, (mpm >> 2) & 7u);
+            R.gpid = who & 7u;
+            R.hpsw = G4MH_PSW_ID | G4MH_PSW_CU0 | ((who >> 3) & 0xFu) |
+                     ((who & 0x80u) ? G4MH_PSW_UM : 0u);
+        }
+        read_back();
         break;
     }
     default: {
@@ -1456,6 +1793,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 (1u << 7) | (1u << 5) | (1u << 3) | (1u << 14));
     read_back();
     R.mcr = g4mh_sr_read(&g_side[0].cpu, 5u, G4MH_SR_MCR);
+    R.hpsw = G4MH_PSW_ID;
     g_cur.step = 0u;
     g_fails = 0u;
     g_um = false;

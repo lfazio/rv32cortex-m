@@ -59,6 +59,17 @@ typedef uint32_t g4mh_exc_t;
  * detail is SR.
  */
 #define G4MH_EXC_MDP_TABLE 0x0095u
+/*
+ * The same three, 98H, 99H and 9DH, when it was the host's entries that
+ * refused (R01UH0865EJ0140 tables 5.3 and 5.5): in guest mode, where the
+ * two kinds are told apart, and always in host mode, whose accesses the
+ * host's entries alone judge. So MIP and MDP are ranges too.
+ */
+#define G4MH_EXC_BY_HOST 0x0008u
+#define G4MH_EXC_IS_MIP(code) (((code) & ~G4MH_EXC_BY_HOST) == G4MH_EXC_MIP)
+#define G4MH_EXC_IS_MDP(code) (((code) & ~G4MH_EXC_BY_HOST) == G4MH_EXC_MDP)
+#define G4MH_EXC_IS_MDP_TABLE(code)                                            \
+    (((code) & ~G4MH_EXC_BY_HOST) == G4MH_EXC_MDP_TABLE)
 #define G4MH_EXC_RIE 0x0060u /* reserved instruction         */
 #define G4MH_EXC_MAE 0x00C0u /* misaligned access            */
 #define G4MH_EXC_UCPOP 0x0080u /* coprocessor unusable, +CUn   */
@@ -136,9 +147,21 @@ typedef uint32_t g4mh_exc_t;
 
 /*
  * An EI interrupt's cause is 0x1000 + channel. The frontend's INTC raises
- * these; the platform sees only a channel number.
+ * these; the platform sees only a channel number. A guest's own, GMFEINT
+ * and GMEIINT, have FEINT's and EIINT's codes, in the guest's registers.
  */
 #define G4MH_EXC_EIINT_BASE 0x1000u
+
+/*
+ * What comes to the host from a guest, all at EI level (R01UH0865EJ0140
+ * tables 4.5 and 4.6): an interrupt of another guest's, "background", with
+ * that guest's number in bits 18:16, and HVTRAP.
+ */
+#define G4MH_EXC_BGEIINT 0xD000u /* +channel                     */
+#define G4MH_EXC_BGFEINT 0xD800u /* +channel                     */
+#define G4MH_EXC_IS_BG(code) (((code) & 0xF000u) == G4MH_EXC_BGEIINT)
+#define G4MH_EXC_HVTRAP 0xF000u /* HVTRAP 0..31, +vector        */
+#define G4MH_EXC_IS_HVTRAP(code) (((code) & 0xFFE0u) == G4MH_EXC_HVTRAP)
 
 /*
  * Map a bus fault onto the G4MH exception that reports it.
@@ -236,7 +259,7 @@ static EMU_ALWAYS_INLINE g4mh_exc_t g4mh_exc_from_fault(emu_fault_t f)
 #define G4MH_SR_SPID 0u
 #define G4MH_SR_SPIDLIST 1u
 #define G4MH_SR_SVLOCK 8u
-#define G4MH_SPIDLIST_VALUE 0xFFFFFFFFu
+#define G4MH_SPIDLIST_RESET 0xFFFFFFFFu
 #define G4MH_SVLOCK_SVL (1u << 0)
 #define G4MH_MCTL_UIC (1u << 0)
 #define G4MH_SR_RBASE 2u
@@ -292,6 +315,7 @@ static EMU_ALWAYS_INLINE g4mh_exc_t g4mh_exc_from_fault(emu_fault_t f)
 #define G4MH_MEI_BIT 0x09u /* SET1 / CLR1 / NOT1 / TST1          */
 #define G4MH_MEI_PREPARE 0x0Cu /* PREPARE / DISPOSE                  */
 #define G4MH_MEI_PUSHSP 0x0Du /* PUSHSP / POPSP                     */
+#define G4MH_MEI_GSR 0x0Eu /* STM.GSR / LDM.GSR                  */
 #define G4MH_MEI_MP 0x0Fu /* STM.MP / LDM.MP                    */
 #define G4MH_MEI_SWITCH 0x10u
 #define G4MH_MEI_CALLT 0x11u
@@ -302,7 +326,7 @@ static EMU_ALWAYS_INLINE g4mh_exc_t g4mh_exc_from_fault(emu_fault_t f)
 #define G4MH_MEI_FXV 0x1Du /* LDV / STV                          */
 #define G4MH_MEI_FXVZ 0x1Fu /* LDVZ.H4 / STVZ.H4                 */
 #define G4MH_SR_ISPR 10u
-#define G4MH_SR_PMR 11u /* the manual calls this IMSR         */
+#define G4MH_SR_IMSR 11u /* what keeps an interrupt waiting    */
 #define G4MH_SR_ICSR 12u
 #define G4MH_SR_INTCFG 13u
 #define G4MH_SR_PLMR 14u
@@ -330,6 +354,8 @@ static EMU_ALWAYS_INLINE g4mh_exc_t g4mh_exc_from_fault(emu_fault_t f)
  */
 #define G4MH_PID_FXU 0x07840F01u
 #define G4MH_PID_NO_FXU 0x07840701u
+#define G4MH_PID_HAS_FXU (1u << 11)
+#define G4MH_PID_HV (1u << 23) /* the virtualization function  */
 
 /* The bank all five of the above live in. */
 #define G4MH_SELID_INT 2u
@@ -356,6 +382,66 @@ static EMU_ALWAYS_INLINE g4mh_exc_t g4mh_exc_from_fault(emu_fault_t f)
 
 #define G4MH_PLMR_PLM_MASK 0x3Fu
 #define G4MH_PLMR_RESET 0x00000010u /* 16: priorities 0..15 pass    */
+
+/* ------------------------------------------------------------------ */
+/* The virtualization support function (R01UH0865EJ0140)               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * What a PE's execution is: with HVCFG.HVE clear, the conventional mode
+ * and nothing of what follows; with it set, the host's, a hypervisor, or
+ * one of eight guests', PSWH.GM and GPID.
+ */
+#define G4MH_VM_OFF 0u
+#define G4MH_VM_HOST 1u
+#define G4MH_VM_GUEST 2u
+
+/* selID 0 */
+#define G4MH_SR_PSWH 15u /* GM and GPID; EIRET and FERET alone set it */
+#define G4MH_SR_EIPSWH 18u
+#define G4MH_SR_FEPSWH 19u
+#define G4MH_SR_SNZCFG 21u
+#define G4MH_PSWH_GM (1u << 31)
+#define G4MH_PSWH_GPID(v) (((v) >> 8) & 7u)
+#define G4MH_PSWH_MASK 0x80000700u
+
+/* selID 1 */
+#define G4MH_SR_HVCFG 16u
+#define G4MH_SR_GMCFG 17u
+#define G4MH_SR_HVSB 20u /* a word from the host to its guests          */
+#define G4MH_HVCFG_HVE (1u << 0)
+#define G4MH_GMCFG_GMP (1u << 0) /* a guest's entry refused: to the host */
+#define G4MH_GMCFG_HMP (1u << 1) /* a host's entry refused a guest: too  */
+#define G4MH_GMCFG_GSYSE (1u << 4) /* a guest's SYSERR: too               */
+#define G4MH_GMCFG_GCU0 (1u << 16) /* PSW.CU0 is the guest's to set       */
+#define G4MH_GMCFG_GCU1 (1u << 17)
+#define G4MH_GMCFG_MASK 0x00030013u
+
+/* selID 3, and selID 11's two of the counters'. */
+#define G4MH_SELID_DBG 3u
+#define G4MH_SR_DBGEN 0u
+#define G4MH_DBGEN_RESET 0x000001FFu
+#define G4MH_SR_TSCTRL 2u
+#define G4MH_SR_PMGMCTRL 9u
+
+/*
+ * selID 9: the guest context registers, by which the host reaches what a
+ * guest calls EIPC, PSW, PLMR ... -- twenty registers that are two each
+ * (section 2.5.7; g4mh_hv.c has which is whose).
+ */
+#define G4MH_SELID_GUEST 9u
+#define G4MH_SR_GMEIPSW 1u
+#define G4MH_SR_GMFEPSW 3u
+#define G4MH_SR_GMPSW 5u
+#define G4MH_SR_GMSPID 16u
+#define G4MH_SR_GMSPIDLIST 17u
+#define G4MH_SR_GMEBASE 19u
+#define G4MH_SR_GMINTBP 20u
+#define G4MH_SR_GMINTCFG 21u
+#define G4MH_SR_GMPLMR 22u
+#define G4MH_SR_GMMPM 25u
+#define G4MH_SR_GMPEID 30u
+#define G4MH_GMINTCFG_RESET 0x000F0002u /* EPL is fixed to 1            */
 
 /*
  * The FPU system registers, selID 0. Numbering from the U2B hardware
@@ -408,15 +494,32 @@ static EMU_ALWAYS_INLINE g4mh_exc_t g4mh_exc_from_fault(emu_fault_t f)
 #define G4MH_FXXP_WRITABLE 0x1F1F1F1Fu
 
 /*
- * PMCTRLn. CND selects what the channel counts; CE enables it. The event
- * numbering is the part's, and only the two this emulator can source
- * honestly are implemented -- see g4mh_pm_tick().
+ * PMCTRLn: CEN enables the channel and CND says what it counts, by the
+ * part's numbers, of which this emulator has those that it can source
+ * honestly -- see g4mh_pm.c. OVF is set when the count passes
+ * 2^32 and stays until it is written. With HVE set, HE and GE7-GE0 say in
+ * whose time it counts: the host's, and each guest's.
+ *
+ * CND was at bits 7:1 here and all instructions event 01H: a layout from
+ * nowhere, which the tests shared, so that a channel set up by the manual
+ * counted cycles, whatever it was asked.
  */
-#define G4MH_PMCTRL_CE (1u << 0)
-#define G4MH_PMCTRL_CND_SH 1u
-#define G4MH_PMCTRL_CND_MSK 0x7Fu
+#define G4MH_PMCTRL_CEN (1u << 0)
+#define G4MH_PMCTRL_OVF (1u << 1)
+#define G4MH_PMCTRL_CND_SH 8u
+#define G4MH_PMCTRL_CND_MSK 0xFFu
+#define G4MH_PMCTRL_GE(gpid) (1u << (16u + (gpid)))
+#define G4MH_PMCTRL_HE (1u << 24)
+#define G4MH_PMCTRL_MASK 0x01FFFF03u
+#define G4MH_PMCTRL_MASK_NO_HV 0x0000FF03u /* with HVE clear        */
 #define G4MH_PM_CND_CYCLE 0x00u /* every clock cycle                 */
-#define G4MH_PM_CND_INSN 0x01u /* every instruction retired         */
+#define G4MH_PM_CND_INSN 0x10u /* every instruction                 */
+#define G4MH_PM_CND_EIINT 0x20u /* EIINT taken; GMEIINT in a guest's */
+#define G4MH_PM_CND_FEINT 0x21u /* FEINT; GMFEINT                    */
+#define G4MH_PM_CND_TERMINATING 0x22u /* those, BG*, FENMI, 1CH, 95H */
+#define G4MH_PM_CND_RESUMABLE 0x23u /* every other exception         */
+#define G4MH_PM_CND_BG_ENDED 0x24u /* a guest put aside by a BG*      */
+#define G4MH_PM_CND_BG_OF 0x25u /* a BG* that was a guest's          */
 
 /*
  * FPSR, from the same table.

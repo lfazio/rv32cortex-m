@@ -377,7 +377,8 @@ static EMU_ALWAYS_INLINE uint32_t do_sar(g4mh_cpu_t *c, uint32_t v, uint32_t n)
 /*
  * CACHE (and CLL, a cacheop inside it), out of the loop: rare, and the
  * loop's size is the F746 interpreter's cost (g4mh_ldsr). PIE for an SV
- * operation in user mode, or none.
+ * operation in user mode, or none; and in a guest's, the four that reach
+ * what the guests share being the host's then (R01UH0865EJ0140 5.2.7).
  */
 static EMU_NOINLINE g4mh_exc_t cache_op(g4mh_cpu_t *c, uint32_t r2,
                                         uint32_t sel, uint32_t addr)
@@ -389,7 +390,7 @@ static EMU_NOINLINE g4mh_exc_t cache_op(g4mh_cpu_t *c, uint32_t r2,
         return G4MH_EXC_NONE;
     }
     if ((cop == 0x20u || cop == 0x40u || cop == 0x60u || cop == 0x61u) &&
-        (c->psw & G4MH_PSW_UM) != 0u) {
+        ((c->psw & G4MH_PSW_UM) != 0u || c->vm == G4MH_VM_GUEST)) {
         return G4MH_EXC_PIE; /* CIBII CFALI CISTI CILDI */
     }
 #if G4MH_EXT_MPU
@@ -405,8 +406,7 @@ static EMU_NOINLINE g4mh_exc_t cache_op(g4mh_cpu_t *c, uint32_t r2,
         const bool um = (c->psw & G4MH_PSW_UM) != 0u;
 
         if (!g4mh_mpu_permits(c->mpu, line, 32u, G4MH_MPU_READ, um, c->spid)) {
-            c->sr[2][G4MH_SR_MEA] = line;
-            return g4mh_mdp(c, true, false, 0u);
+            return g4mh_mdp(c, line, 32u, true, false, 0u);
         }
     }
 #else
@@ -416,6 +416,26 @@ static EMU_NOINLINE g4mh_exc_t cache_op(g4mh_cpu_t *c, uint32_t r2,
         g4mh_invalidate(c, 0u, 0xFFFFFFFFu);
     }
     return G4MH_EXC_NONE;
+}
+
+/*
+ * HVTRAP, STM.GSR and LDM.GSR, out of the loop likewise. The three are
+ * there while HVCFG.HVE is set and reserved instructions otherwise; the
+ * second and third are the host's, and the first any supervisor's.
+ */
+static EMU_NOINLINE g4mh_exc_t hv_op(g4mh_cpu_t *c, uint32_t w0, uint32_t w1)
+{
+    const uint32_t sel = w1 >> 11;
+    const bool trap = (w1 & 0x7FFu) == 0x110u;
+
+    if (c->vm == G4MH_VM_OFF || g4mh_reg2(w0) != 0u || (trap && sel != 0u)) {
+        return G4MH_EXC_RIE;
+    }
+    if ((c->psw & G4MH_PSW_UM) != 0u || (!trap && c->vm == G4MH_VM_GUEST)) {
+        return G4MH_EXC_PIE;
+    }
+    return trap ? G4MH_EXC_HVTRAP + g4mh_reg1(w0)
+                : g4mh_gsr(c, c->r[g4mh_reg1(w0)], sel == 0x12u);
 }
 
 /* An exception whose return address is the *following* instruction:
@@ -510,18 +530,15 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
          * area (3.2.5.1(3)(d)). fuzz-g4mh-mpu found it.
          */
         if (EMU_UNLIKELY(c->mpu_active)) {
-            const bool um = (c->psw & G4MH_PSW_UM) != 0u;
-
-            if (!g4mh_fetch_permitted(c, pc, um)) {
-                c->sr[2][G4MH_SR_MEA] = pc;
-                EXC(G4MH_EXC_MIP | (um ? G4MH_EXC_D_UX : G4MH_EXC_D_SX));
+            if (!g4mh_fetch_permitted(c, pc, (c->psw & G4MH_PSW_UM) != 0u)) {
+                EXC(g4mh_mip(c, pc));
             }
         }
 #endif
         uint16_t w0;
         emu_fault_t f = emu_bus_fetch16(c->bus, pc, &w0);
         if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-            EXC(g4mh_exc_from_fault(f));
+            EXC(g4mh_fault(c, f, pc));
         }
 
         unsigned len = g4mh_insn_len(w0);
@@ -532,7 +549,7 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
             uint16_t h;
             f = emu_bus_fetch16(c->bus, pc + 2u, &h);
             if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-                EXC(g4mh_exc_from_fault(f));
+                EXC(g4mh_fault(c, f, pc));
             }
             w1 = h;
             /* Only now can a 48-bit form be told from a 32-bit one. */
@@ -540,7 +557,7 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
                 len = 6u;
                 f = emu_bus_fetch16(c->bus, pc + 4u, &h);
                 if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-                    EXC(g4mh_exc_from_fault(f));
+                    EXC(g4mh_fault(c, f, pc));
                 }
                 w2 = h;
                 /* And only PREPARE's imm32 form goes further. */
@@ -548,7 +565,7 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
                     len = 8u;
                     f = emu_bus_fetch16(c->bus, pc + 6u, &h);
                     if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-                        EXC(g4mh_exc_from_fault(f));
+                        EXC(g4mh_fault(c, f, pc));
                     }
                     w3 = h;
                 }
@@ -1839,7 +1856,9 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
                                      * block built on the half-written
                                      * entry.
                                      */
-                                    g4mh_jit_gen_bump();
+                                    if (g4mh_mpu_fetch_moved(c->mpu)) {
+                                        g4mh_jit_gen_bump();
+                                    }
                                 }
                             } else {
                                 e = g4mh_store(c, adr, 4u, *ent[k]);
@@ -1894,6 +1913,15 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
                 const uint32_t base =
                     (r1 < 16u) ? G4MH_EXC_TRAP0 : G4MH_EXC_TRAP1;
                 EXC_AFTER(base + (r1 & 0xFu));
+            }
+
+            case 0x110: { /* HVTRAP vector5   */
+                const g4mh_exc_t e = hv_op(c, w0, w1);
+
+                if (!G4MH_EXC_IS_HVTRAP(e)) {
+                    EXC(e);
+                }
+                EXC_AFTER(e);
             }
 
             case 0x120: /* HALT / SNOOZE    */
@@ -1952,22 +1980,12 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
 
             case 0x148: /* EIRET            */
                 SV_ONLY();
-                /*
-                 * The ceiling comes down *before* the PSW is restored,
-                 * because the ISPR rule is conditional on PSW.EP as it
-                 * stands during EIRET -- "if PSW.EP is 0 when the EIRET
-                 * instruction is executed" -- which is the handler's EP,
-                 * not the one being returned to.
-                 */
-                g4mh_cpu_eiret_priority(c);
-                pc = c->sr[0][G4MH_SR_EIPC] & ~1u;
-                g4mh_sr_write(c, 0u, G4MH_SR_PSW, c->sr[0][G4MH_SR_EIPSW]);
+                pc = g4mh_cpu_eret(c, false);
                 goto retired_insn;
 
             case 0x14A: /* FERET            */
                 SV_ONLY();
-                pc = c->sr[0][G4MH_SR_FEPC] & ~1u;
-                g4mh_sr_write(c, 0u, G4MH_SR_PSW, c->sr[0][G4MH_SR_FEPSW]);
+                pc = g4mh_cpu_eret(c, true);
                 goto retired_insn;
 
             case 0x160:
@@ -1994,6 +2012,14 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
                             if (e != G4MH_EXC_NONE) {
                                 EXC(e);
                             }
+                        }
+                        break;
+                    }
+                    if (sel == 0x12u || sel == 0x13u) { /* STM.GSR LDM.GSR */
+                        const g4mh_exc_t e = hv_op(c, w0, w1);
+
+                        if (e != G4MH_EXC_NONE) {
+                            EXC(e);
                         }
                         break;
                     }
@@ -2065,8 +2091,8 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
                     /*
                      * The only exception here whose handler address is
                      * *read from memory* rather than computed from RBASE,
-                     * which is why it does not go through
-                     * g4mh_cpu_exception: the table lives at SCBP, the
+                     * which is why it brings its own to
+                     * g4mh_cpu_exception_at: the table lives at SCBP, the
                      * entry is a word offset from SCBP, and the result is
                      * added back to SCBP.
                      *
@@ -2082,7 +2108,6 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
                     const uint32_t size = c->sr[1][G4MH_SR_SCCFG] & 0xFFu;
                     const uint32_t adr =
                         (vec <= size) ? (scbp + (vec << 2)) : scbp;
-                    const uint32_t tmp = c->psw;
                     uint32_t ent;
                     /* "subject to memory protection with the supervisor
                      * privilege" (caution 2): the mode moves first. */
@@ -2092,12 +2117,10 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
                         EXC(e);
                     }
 
-                    c->sr[0][G4MH_SR_EIPC] = next;
-                    c->sr[0][G4MH_SR_EIPSW] = tmp;
-                    c->sr[0][G4MH_SR_EIIC] = G4MH_EXC_SYSCALL + vec;
-                    c->psw = (tmp & ~G4MH_PSW_UM) | G4MH_PSW_EP | G4MH_PSW_ID;
-                    c->sr[0][G4MH_SR_PSW] = c->psw;
-                    pc = (scbp + ent) & ~1u; /* PC0 is fixed to 0, as CALLT */
+                    /* PC0 is fixed to 0, as CALLT's. */
+                    g4mh_cpu_exception_at(c, G4MH_EXC_SYSCALL + vec, next,
+                                          (scbp + ent) & ~1u);
+                    pc = c->pc;
                     goto retired_insn;
                 }
 

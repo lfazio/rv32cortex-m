@@ -67,9 +67,11 @@ struct g4mh_cpu;
 
 #define G4MH_SR_SEL_MPU 5u /* the selID all of them live in  */
 
-/* MPM. Everything above bit 1 is reserved and reads zero. */
+/* MPM. Everything above bit 1 is reserved and reads zero -- but for a
+ * guest's, whose GMPE the host alone writes (GMMPM). */
 #define G4MH_MPM_MPE (1u << 0) /* protection enabled       */
 #define G4MH_MPM_SVP (1u << 1) /* apply SX/SW/SR in SV mode */
+#define G4MH_MPM_GMPE (1u << 2) /* a guest is held to the host's entries */
 
 /*
  * MPAT. The permission bits come in two independent groups and both have
@@ -94,7 +96,13 @@ struct g4mh_cpu;
 #define G4MH_MPAT_RMPID_SHIFT 16u
 #define G4MH_MPAT_WMPID_SHIFT 24u
 
-/* MPCFG is read-only and reports what this build has. */
+/*
+ * MPCFG reports what this build has, and HBE is the one field of it that
+ * can be written, where the virtualization function is on: the entries
+ * below it are the guests', it and those above the host's.
+ */
+#define G4MH_MPCFG_HBE_SH 8u
+#define G4MH_MPCFG_HBE_MASK 0x3Fu
 #define G4MH_MPCFG_ARCH 2u /* RH850 v2.1 MPU                 */
 #define G4MH_MPCFG_VALUE                                                       \
     (((G4MH_MPU_ENTRIES - 1u) & 0x1Fu) | (G4MH_MPCFG_ARCH << 16))
@@ -111,6 +119,10 @@ struct g4mh_cpu;
 #define G4MH_MCR_SXE (1u << 5)
 #define G4MH_MCR_ATTR 0x3Fu
 #define G4MH_MCR_OV (1u << 8)
+/* The same six of the guest's entries alone, and of the host's
+ * (R01UH0865EJ0140 table 3.15), where virtualization is on. */
+#define G4MH_MCR_GUEST_SH 16u
+#define G4MH_MCR_HOST_SH 24u
 
 /* ------------------------------------------------------------------ */
 /* State                                                               */
@@ -134,6 +146,21 @@ typedef struct g4mh_mpu {
 
     /* The setting-check function: a write to MCC computes MCR. */
     uint32_t mca, mcs, mcr, mci;
+
+    /*
+     * Virtualization: MPCFG.HBE, the first of the host's entries; whose
+     * execution it is (G4MH_VM_*); and the first entry an access is asked
+     * of, which is not 0 in the host's -- "the entry used for the
+     * determination is limited to the host management entry". So the
+     * conventional mode and the host's are one loop, and a guest's, asked
+     * of both kinds, leaves by one branch in front of it.
+     */
+    uint8_t hbe;
+    uint8_t vm;
+    uint8_t first;
+
+    /* See g4mh_mpu_fetch_moved. */
+    bool fetch_moved;
 } g4mh_mpu_t;
 
 /* ------------------------------------------------------------------ */
@@ -169,6 +196,26 @@ bool g4mh_mpu_permits(const g4mh_mpu_t *m, uint32_t addr, uint32_t size,
                       g4mh_mpu_acc_t acc, bool user_mode, uint32_t spid);
 
 /*
+ * Whose entries refuse it, for the exception's code (R01UH0865EJ0140
+ * tables 5.3 and 5.5): a guest's own before the host's, which is the
+ * order of figure 5.3 and what a refusal by both is reported as. In the
+ * conventional mode there is one kind of entry, and it is OWN.
+ */
+typedef enum g4mh_mpu_by {
+    G4MH_MPU_BY_NONE = 0, /* permitted */
+    G4MH_MPU_BY_OWN,
+    G4MH_MPU_BY_HOST
+} g4mh_mpu_by_t;
+
+g4mh_mpu_by_t g4mh_mpu_refuser(const g4mh_mpu_t *m, uint32_t addr,
+                               uint32_t size, g4mh_mpu_acc_t acc,
+                               bool user_mode, uint32_t spid);
+
+/* Whose execution it is from here on, G4MH_VM_*. MPM is the caller's to
+ * change with it, being one of the registers there are two of. */
+void g4mh_mpu_set_vm(g4mh_mpu_t *m, unsigned vm);
+
+/*
  * Recompute what the fetch and access paths test. Call after anything
  * that could change MPM -- there is exactly one writer, the system
  * register path.
@@ -189,13 +236,24 @@ void g4mh_mpu_entry_write(g4mh_mpu_t *m, unsigned e, unsigned reg,
                           uint32_t val);
 
 /*
- * Whether a write to `reg` can change what an access is allowed: MPM,
- * an entry's three registers, MPIDn. Not MPIDX, which only moves the
- * window, and not the setting-check registers -- an OS calls the check
- * on every service request, and each call discarding every translation
- * would be a flush per system call.
+ * Whether a write since this was last asked may have changed what can be
+ * *fetched*, by something a block's key has not: an area that gives execute
+ * permission, before the write or after, MPIDn, MPCFG.HBE. That is all of the
+ * MPU that a block has taken for granted, its loads and stores being asked of
+ * it by a helper while it is on.
+ *
+ * An OS writes areas at every change of task, and a hypervisor at every change
+ * of guest: a stack's, some data's, and the same code's again. None of those
+ * is a reason to discard a block, and while any write to an area was, a
+ * hypervisor ran as fast interpreted as translated.
  */
-bool g4mh_mpu_reg_protects(unsigned reg);
+static inline bool g4mh_mpu_fetch_moved(g4mh_mpu_t *m)
+{
+    const bool moved = m->fetch_moved;
+
+    m->fetch_moved = false;
+    return moved;
+}
 
 #ifdef __cplusplus
 }

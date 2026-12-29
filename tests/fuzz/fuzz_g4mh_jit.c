@@ -47,6 +47,13 @@
  *   - No timer is mapped: the OSTM and TPTM count time, which does not
  *     pass here.
  *
+ *   - The machine is not virtualized unless CFG_HVE says so; then it
+ *     starts in the host's mode, or with CFG_GUEST in a guest's, whose
+ *     vectors are the same HALTs. MPM and MPCFG.HBE start at nought: a
+ *     program that wants the MPU turns it on, and fuzz-g4mh-mpu asks the
+ *     rest. With CFG_PM the eight counters run, each of another event
+ *     and three for one mode alone, and what they hold is compared.
+ *
  * A second PE, in a build with more than one (scripts/fuzz.sh SECS
  * g4mh-smp), when the configuration asks for it: both PEs run the same
  * program, PE1 once PE0 parks, each with its own bus, MPU, INTC1 and
@@ -106,6 +113,11 @@
 #define CFG_XE_SHIFT 6 /* FPSR.XE: five exception enables   */
 #define CFG_PE1 (1u << 11) /* a second PE, if the build has one */
 #define CFG_SMC (1u << 14) /* the program in RAM, written as it runs */
+#define CFG_HVE (1u << 15) /* virtualized                       */
+#define CFG_GUEST (1u << 16) /* and started in a guest's mode   */
+#define CFG_GPID_SHIFT 17 /* which one, three bits             */
+#define CFG_GMCFG_SHIFT 20 /* GMP, HMP, GSYSE, GCU0, GCU1    */
+#define CFG_PM (1u << 25) /* the performance counters running  */
 
 typedef struct side {
     fz_side_t run; /* first: before_run is handed this */
@@ -118,6 +130,7 @@ typedef struct side {
     /* One per mapping, so each knows whose bus it is on. */
     fz_dev_t intc1_self_dev[NCORES];
     fz_dev_t intc1_pe_dev[NCORES][NCORES];
+    g4mh_intc1_port_t intc1_port[NCORES][NCORES]; /* [who][whose] */
     fz_dev_t intc2_dev[NCORES];
     fz_dev_t ipir_dev[NCORES];
     emu_bus_t bus[NCORES];
@@ -164,6 +177,7 @@ static void before_run(fz_side_t *run)
 static void after_run(emu_cpu_t *cpu)
 {
     g4mh_flags_pack((g4mh_cpu_t *)(void *)cpu);
+    g4mh_pm_settle((g4mh_cpu_t *)(void *)cpu); /* its run op does, too */
 }
 
 /* The bytes an instruction takes, from its first two halfwords. */
@@ -236,6 +250,24 @@ static void fill_halt(uint8_t *p, size_t n)
     }
 }
 
+/* How many of the runs compared had what the configuration's upper bits
+ * ask for: FUZZ_STATS prints it below the harness's own line. */
+static struct {
+    uint64_t virtualized, in_guest, to_host, to_guest, counting;
+} g_hv;
+
+static void print_hv(void)
+{
+    fprintf(stderr,
+            "%s: %llu compared were virtualized, %llu ended in a guest's mode, "
+            "%llu had gone to the host by an exception and %llu into a guest "
+            "by EIRET or FERET of their own; %llu with counters running\n",
+            g_target.name, (unsigned long long)g_hv.virtualized,
+            (unsigned long long)g_hv.in_guest, (unsigned long long)g_hv.to_host,
+            (unsigned long long)g_hv.to_guest,
+            (unsigned long long)g_hv.counting);
+}
+
 static void once(void)
 {
     static bool done;
@@ -254,6 +286,9 @@ static void once(void)
     g_interp.run.cpu = g_interp.run.cores[0];
     g_jit.run.cpu = g_jit.run.cores[0];
     fz_start(&g_target, &g4mh_backend_jit, g_jit.run.cpu);
+    if (getenv("FUZZ_STATS") != NULL) {
+        atexit(print_hv);
+    }
 }
 
 /*
@@ -333,16 +368,63 @@ static void build_bus(side_t *sd, unsigned k)
          map_device(sd, k, &sd->ipir_dev[k], "ipir", G4MH_IPIR_BASE,
                     G4MH_IPIR_SIZE, &g4mh_ipir_ops, &sd->ipir_port[k]);
     for (unsigned pe = 0; ok && pe < NCORES; pe++) {
+        sd->intc1_port[k][pe] =
+            (g4mh_intc1_port_t){.intc = &sd->intc[pe], .by = &sd->cpu[k]};
         ok = emu_bus_add_ram(bus, lnm[pe], G4MH_LRAM_PE_BASE(pe), sd->lram[pe],
                              LRAM_SIZE) &&
              map_device(sd, k, &sd->intc1_pe_dev[k][pe], inm[pe],
                         G4MH_INTC1_PE0_BASE + pe * G4MH_INTC1_PE_STRIDE,
-                        G4MH_INTC1_SIZE, &g4mh_intc1_ops, &sd->intc[pe]);
+                        G4MH_INTC1_SIZE, &g4mh_intc1_port_ops,
+                        &sd->intc1_port[k][pe]);
     }
     if (!ok) {
         fprintf(stderr, "%s: could not build PE%u's bus\n", g_target.name, k);
         abort();
     }
+}
+
+/*
+ * The modes: HVE, and into the guest by the EIRET a host does it with,
+ * so that the two sets of registers are the core's to have exchanged.
+ */
+static void virtualize(g4mh_cpu_t *c, g4mh_intc_t *ic)
+{
+    static const uint16_t cnd[G4MH_PM_CHANNELS] = {
+        G4MH_PM_CND_INSN,        G4MH_PM_CND_CYCLE,     G4MH_PM_CND_INSN,
+        G4MH_PM_CND_TERMINATING, G4MH_PM_CND_RESUMABLE, G4MH_PM_CND_EIINT,
+        G4MH_PM_CND_BG_ENDED,    G4MH_PM_CND_RESUMABLE};
+    const uint32_t gm = g_cfg >> CFG_GMCFG_SHIFT;
+    const uint32_t psw = c->psw;
+    const uint32_t pc = c->pc;
+
+    if ((g_cfg & CFG_HVE) != 0u) {
+        g4mh_hv_enable(c, true);
+        ic->ihvcfg = G4MH_IHVCFG_IHVE;
+    }
+    for (unsigned n = 0u; (g_cfg & CFG_PM) != 0u && n < G4MH_PM_CHANNELS;
+         n++) {
+        const uint32_t who = n == 0u   ? G4MH_PMCTRL_HE
+                             : n == 2u ? 0xFFu << 16
+                             : n == 7u ? G4MH_PMCTRL_HE
+                                       : G4MH_PMCTRL_HE | 0xFFu << 16;
+
+        g4mh_sr_write(c, G4MH_SELID_PM, G4MH_SR_PMCTRL0 + n,
+                      G4MH_PMCTRL_CEN | (uint32_t)cnd[n] << 8 | who);
+    }
+    if ((g_cfg & CFG_HVE) == 0u || (g_cfg & CFG_GUEST) == 0u) {
+        return;
+    }
+    c->psw = 0u;
+    g4mh_sr_write(c, 1u, G4MH_SR_GMCFG,
+                  (gm & 3u) | (gm & 4u) << 2 | (gm & 0x18u) << 13);
+    g4mh_sr_write(c, G4MH_SELID_GUEST, G4MH_SR_GMEBASE, TRAP_BASE);
+    g4mh_sr_write(c, G4MH_SELID_GUEST, G4MH_SR_GMINTBP, TRAP_BASE);
+    g4mh_sr_write(c, G4MH_SELID_GUEST, G4MH_SR_GMPSW, psw);
+    g4mh_sr_write(c, 0u, G4MH_SR_EIPSW, G4MH_PSW_CU0 | G4MH_PSW_CU1);
+    g4mh_sr_write(c, 0u, G4MH_SR_EIPSWH,
+                  G4MH_PSWH_GM | ((g_cfg >> CFG_GPID_SHIFT) & 7u) << 8);
+    g4mh_sr_write(c, 0u, G4MH_SR_EIPC, pc);
+    c->pc = g4mh_cpu_eret(c, false);
 }
 
 /* The same machine on each side, from the same state. */
@@ -423,6 +505,7 @@ static void build(side_t *sd)
         }
 #endif
         g4mh_jit_ctx_refresh(c);
+        virtualize(c, &sd->intc[k]);
     }
     sd->run.ncores = g_ncores;
 }
@@ -509,6 +592,8 @@ static void compare_pe(unsigned k)
         SAME(ll_addr);
     }
     SAME(mpu_active);
+    SAME(vm);
+    SAME(pm_active);
 #if G4MH_EXT_FXU
     fz_diff_mem(&g_target, pe(k, "wr"), (const uint8_t *)g_interp.cpu[k].wr,
                 (const uint8_t *)g_jit.cpu[k].wr, sizeof(g_jit.cpu[k].wr));
@@ -540,6 +625,10 @@ static void compare(void)
                 (const uint8_t *)g_jit.intc2.chan, sizeof(g_jit.intc2.chan));
     fz_diff_mem(&g_target, "intc2.eibd", (const uint8_t *)g_interp.intc2.eibd,
                 (const uint8_t *)g_jit.intc2.eibd, sizeof(g_jit.intc2.eibd));
+    fz_diff_mem(&g_target, "intc2.i2eibg",
+                (const uint8_t *)g_interp.intc2.i2eibg,
+                (const uint8_t *)g_jit.intc2.i2eibg,
+                sizeof(g_jit.intc2.i2eibg));
     fz_diff_mem(&g_target, "ipir", (const uint8_t *)&g_interp.ipir,
                 (const uint8_t *)&g_jit.ipir,
                 offsetof(g4mh_ipir_t, intc) & ~(size_t)3);
@@ -551,6 +640,17 @@ static void compare(void)
         fprintf(stderr, "  (sr[100b + n] is selID b, regID n)\n");
     }
     fz_verdict(&g_target, &g_interp.run, &g_jit.run);
+    {
+        const g4mh_cpu_t *const c = &g_interp.cpu[0];
+        const bool began = (g_cfg & (CFG_HVE | CFG_GUEST)) ==
+                           (CFG_HVE | CFG_GUEST);
+
+        g_hv.virtualized += c->vm != G4MH_VM_OFF;
+        g_hv.in_guest += c->vm == G4MH_VM_GUEST;
+        g_hv.to_guest += c->vm == G4MH_VM_GUEST && !began;
+        g_hv.to_host += c->vm == G4MH_VM_HOST && began;
+        g_hv.counting += c->pm_active;
+    }
     /* EIIC names an EIINT channel from 0x1000; FEIC 0xF0 is FEINT. */
     for (unsigned k = 0; k < g_ncores; k++) {
         if (g_interp.cpu[k].sr[0][G4MH_SR_EIIC] >= 0x1000u ||

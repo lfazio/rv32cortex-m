@@ -307,6 +307,11 @@ static bool mei_3f(uint32_t w0, uint32_t w1, uint32_t block_reg,
     case 0x160u:
         switch (r2) {
         case 0x00u: /* RESBANK (reg3 16): a read of the bank; DI is not */
+            if (r3 == 0x12u || r3 == 0x13u) { /* STM.GSR, LDM.GSR */
+                *out = G4MH_MEI(4u, 0u, 2u, 0u, G4MH_MEI_GSR,
+                                r3 == 0x12u ? 1u : 0u);
+                return true;
+            }
             if (r3 != 0x10u) {
                 return false;
             }
@@ -478,6 +483,12 @@ const char *g4mh_sr_name(unsigned bank, unsigned reg)
             return "fewr";
         case G4MH_SR_BSEL:
             return "bsel";
+        case G4MH_SR_PSWH:
+            return "pswh";
+        case G4MH_SR_EIPSWH:
+            return "eipswh";
+        case G4MH_SR_FEPSWH:
+            return "fepswh";
         default:
             break;
         }
@@ -503,6 +514,12 @@ const char *g4mh_sr_name(unsigned bank, unsigned reg)
             return "sccfg";
         case G4MH_SR_SCBP:
             return "scbp";
+        case G4MH_SR_HVCFG:
+            return "hvcfg";
+        case G4MH_SR_GMCFG:
+            return "gmcfg";
+        case G4MH_SR_HVSB:
+            return "hvsb";
         default:
             break;
         }
@@ -518,12 +535,14 @@ const char *g4mh_sr_name(unsigned bank, unsigned reg)
             return "mei";
         case G4MH_SR_ISPR:
             return "ispr";
-        case G4MH_SR_PMR:
-            return "pmr";
+        case G4MH_SR_IMSR:
+            return "imsr";
         case G4MH_SR_ICSR:
             return "icsr";
         case G4MH_SR_INTCFG:
             return "intcfg";
+        case G4MH_SR_PLMR:
+            return "plmr";
         default:
             break;
         }

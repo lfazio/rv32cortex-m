@@ -72,6 +72,8 @@ void g4mh_option_read(const uint32_t area[G4MH_OPTION_WORDS],
         .start_pll = (clocks & G4MH_OPBT11_STARTUPPLL) == 0u,
         .geared_up = false,
     };
+    out->hve =
+        (area[G4MH_OPBT(9u)] >> G4MH_OPBT9_HVE_SHIFT) & G4MH_OPBT9_HVE_MASK;
     out->disabled = 0u;
     for (unsigned pe = 1u; pe < G4MH_WDTB_COUNT; pe++) {
         if ((area[G4MH_OPBT(3u)] & G4MH_OPBT3_DISABLE(pe)) != 0u) {

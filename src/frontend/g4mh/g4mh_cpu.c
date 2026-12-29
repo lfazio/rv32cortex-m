@@ -66,6 +66,8 @@ void g4mh_cpu_reset(g4mh_cpu_t *c, uint32_t reset_pc)
 #if G4MH_EXT_MPU
     c->spid = c->sr[1][G4MH_SR_SPID];
 #endif
+    /* Without virtualization, until HVCFG.HVE says otherwise. */
+    g4mh_hv_reset(c);
 
 #if G4MH_EXT_MPU
     /*
@@ -139,6 +141,9 @@ void g4mh_cpu_reset(g4mh_cpu_t *c, uint32_t reset_pc)
     g4mh_ll_drop(c);
     c->pt_armed = false;
     c->retired = 0u;
+    c->pm_from = 0u;
+    c->pm_late = 0u;
+    c->pm_active = false;
     c->reset_by = NULL;
     /*
      * **Only PE0 starts at reset release.** The others are held until
@@ -178,6 +183,13 @@ void g4mh_cpu_boot(g4mh_cpu_t *c, uint32_t ram_base, uint32_t ram_size)
 /* Exceptions                                                          */
 /* ------------------------------------------------------------------ */
 
+/* The MPU's, whichever entries refused and whatever was asked. */
+static bool is_protection(uint32_t code)
+{
+    return G4MH_EXC_IS_MIP(code) || G4MH_EXC_IS_MDP(code) ||
+           G4MH_EXC_IS_MDP_TABLE(code);
+}
+
 bool g4mh_exc_is_fe(g4mh_exc_t cause)
 {
     /*
@@ -195,13 +207,10 @@ bool g4mh_exc_is_fe(g4mh_exc_t cause)
      * By the code alone: MIP and MDP carry detail in the top half.
      */
     cause = G4MH_EXC_CODE(cause);
-    if (G4MH_EXC_IS_SYSERR(cause)) {
+    if (G4MH_EXC_IS_SYSERR(cause) || is_protection(cause)) {
         return true;
     }
     switch (cause) {
-    case G4MH_EXC_MIP:
-    case G4MH_EXC_MDP:
-    case G4MH_EXC_MDP_TABLE:
     case G4MH_EXC_RIE:
     case G4MH_EXC_MAE:
     case G4MH_EXC_UCPOP:
@@ -291,6 +300,15 @@ static uint32_t handler_address(const g4mh_cpu_t *c, g4mh_exc_t cause)
     if (cause == G4MH_EXC_FENMI) {
         return table + 0x00E0u;
     }
+    if (is_protection(cause)) {
+        return table + 0x0090u;
+    }
+    if (G4MH_EXC_IS_HVTRAP(cause)) {
+        return table + 0x0020u; /* R01UH0865EJ0140 table 4.13, as is BG*  */
+    }
+    if (G4MH_EXC_IS_BG(cause)) {
+        return table + 0x00D0u;
+    }
     /*
      * R01UH0923EJ0130 table 3.106, and confirmed against the vector table
      * in Renesas' own board package, which is the thing a real guest is
@@ -302,8 +320,8 @@ static uint32_t handler_address(const g4mh_cpu_t *c, g4mh_exc_t cause)
      *
      * That is the worst shape a vector bug takes: the handler exists, so
      * something runs and the guest carries on reporting the wrong cause,
-     * rather than failing where the mistake is. 0x20, 0xB0 and 0xD0 are
-     * reserved; 0xE0 is FENMI's, above.
+     * rather than failing where the mistake is. 0xB0 is reserved, and 0x20
+     * and 0xD0 are what a hypervisor's guests come back by, above.
      */
     switch (cause) {
     case G4MH_EXC_RIE:
@@ -315,11 +333,6 @@ static uint32_t handler_address(const g4mh_cpu_t *c, g4mh_exc_t cause)
     case G4MH_EXC_UCPOP + 1u:
     case G4MH_EXC_UCPOP + 2u:
         return table + 0x0080u;
-    case G4MH_EXC_MIP:
-        return table + 0x0090u;
-    case G4MH_EXC_MDP:
-    case G4MH_EXC_MDP_TABLE:
-        return table + 0x0090u;
     case G4MH_EXC_PIE:
         return table + 0x00A0u;
     case G4MH_EXC_MAE:
@@ -378,8 +391,9 @@ g4mh_exc_t g4mh_cpu_irq_vector(g4mh_cpu_t *c, uint32_t channel,
          * Its own code, 95H, with the detail of a supervisor read: "these
          * are executed only in supervisor mode" (table 3.115 note 6). It
          * was 91H with no detail, the code an instruction's access gets.
+         * 9DH where the host's entries refused, 99H's.
          */
-        return G4MH_EXC_MDP_TABLE | (e & ~0xFFFFu);
+        return e + (G4MH_EXC_MDP_TABLE - G4MH_EXC_MDP);
     }
     /*
      * Less bit 0: "PC0 ... is fixed to 0, and branching to an odd number
@@ -404,7 +418,7 @@ static EMU_NOINLINE uint32_t mei_for(const g4mh_cpu_t *c, g4mh_exc_t cause,
     uint16_t hw[4] = {0u, 0u, 0u, 0u};
     uint32_t mei;
 
-    if (G4MH_EXC_CODE(cause) == G4MH_EXC_MDP_TABLE) {
+    if (G4MH_EXC_IS_MDP_TABLE(G4MH_EXC_CODE(cause))) {
         /* The table read, or the save onto a register bank after it:
          * the same code, 95H, and the same kind of access but for its
          * type and direction (table 3.38). */
@@ -436,21 +450,25 @@ static void exception_to(g4mh_cpu_t *c, g4mh_exc_t cause, uint32_t ret_pc,
                          uint32_t handler)
 {
     const bool fe = g4mh_exc_is_fe(cause);
+    const uint32_t code = G4MH_EXC_CODE(cause);
 
-    switch (G4MH_EXC_CODE(cause)) {
-    case G4MH_EXC_MDP:
-    case G4MH_EXC_MAE:
-    case G4MH_EXC_MDP_TABLE:
-        c->sr[2][G4MH_SR_MEI] = mei_for(c, cause, ret_pc);
-        break;
-    case G4MH_EXC_FPP:
+    if (is_protection(code) || code == G4MH_EXC_MAE) {
+        /* The address the access left, in the MEA of who is told. */
+        c->sr[2][G4MH_SR_MEA] = c->fault_addr;
+        if (!G4MH_EXC_IS_MIP(code)) {
+            c->sr[2][G4MH_SR_MEI] = mei_for(c, cause, ret_pc);
+        }
+    } else if (code == G4MH_EXC_FPP) {
         /* "The PC of the floating-point instruction that caused the
          * exception" (table 3.52); bit 0 reads 0. Nothing wrote it. The
          * FXU has no counterpart. */
         c->sr[0][G4MH_SR_FPEPC] = ret_pc & ~1u;
-        break;
-    default:
-        break;
+    }
+    if (EMU_UNLIKELY(c->vm == G4MH_VM_HOST)) {
+        /* PSWH with the PSW: where from, a guest or the host itself, and
+         * this is the host's now. GPID stays as it was. */
+        c->sr[0][fe ? G4MH_SR_FEPSWH : G4MH_SR_EIPSWH] = c->sr[0][G4MH_SR_PSWH];
+        c->sr[0][G4MH_SR_PSWH] &= ~G4MH_PSWH_GM;
     }
 
     if (fe) {
@@ -517,9 +535,19 @@ static void exception_to(g4mh_cpu_t *c, g4mh_exc_t cause, uint32_t ret_pc,
      */
     g4mh_ll_drop(c);
 
+    if (EMU_UNLIKELY(c->pm_active)) {
+        g4mh_pm_exception(c, cause);
+    }
 #if EMU_ENABLE_STATS
     c->exc_count++;
 #endif
+}
+
+/* A guest is left, for something that is the host's. */
+static void to_host(g4mh_cpu_t *c)
+{
+    g4mh_pm_settle(c);
+    g4mh_hv_enter(c, G4MH_VM_HOST);
 }
 
 /*
@@ -529,6 +557,11 @@ static void exception_to(g4mh_cpu_t *c, g4mh_exc_t cause, uint32_t ret_pc,
  */
 void g4mh_cpu_exception(g4mh_cpu_t *c, g4mh_exc_t cause, uint32_t ret_pc)
 {
+    /* Before the handler's address, which is by the PSW and the base
+     * register of the mode that handles it. */
+    if (EMU_UNLIKELY(c->vm == G4MH_VM_GUEST) && g4mh_hv_takes(c, cause)) {
+        to_host(c);
+    }
     exception_to(c, cause, ret_pc, handler_address(c, cause));
 }
 
@@ -549,21 +582,18 @@ void g4mh_cpu_exception_at(g4mh_cpu_t *c, g4mh_exc_t cause, uint32_t ret_pc,
  * the other way is off by one everywhere and admits priority 63, which
  * the architecture never acknowledges.
  */
-static bool int_ceiling_admits(const g4mh_cpu_t *c, unsigned pri)
+bool g4mh_ceiling_admits(uint32_t cfg, uint32_t plmr, uint32_t psw,
+                         uint32_t ispr, unsigned pri)
 {
-    const uint32_t cfg = c->sr[G4MH_SELID_INT][G4MH_SR_INTCFG];
-    const uint32_t plm =
-        c->sr[G4MH_SELID_INT][G4MH_SR_PLMR] & G4MH_PLMR_PLM_MASK;
-
     /* PLMR applies in both modes. */
-    if (pri >= plm) {
+    if (pri >= plmr) {
         return false;
     }
 
     if ((cfg & G4MH_INTCFG_EPL) != 0u) {
         /* 64-priority mode: ISPR is disabled and EIMASK is the ceiling. */
         const uint32_t eimask =
-            (c->psw & G4MH_PSW_EIMASK_MASK) >> G4MH_PSW_EIMASK_SHIFT;
+            (psw & G4MH_PSW_EIMASK_MASK) >> G4MH_PSW_EIMASK_SHIFT;
         return pri < eimask;
     }
 
@@ -576,11 +606,10 @@ static bool int_ceiling_admits(const g4mh_cpu_t *c, unsigned pri)
      * table 3.44), which falls out of the same mask once every bit below
      * 16 is considered: the mask below is all sixteen when pri >= 15.
      */
-    const uint32_t ispr = c->sr[G4MH_SELID_INT][G4MH_SR_ISPR] & 0xFFFFu;
     const unsigned n = (pri < G4MH_ISPR_LEVELS) ? (pri + 1u) : G4MH_ISPR_LEVELS;
     const uint32_t blocking = (n >= 32u) ? 0xFFFFFFFFu : ((1u << n) - 1u);
 
-    return (ispr & blocking) == 0u;
+    return (ispr & 0xFFFFu & blocking) == 0u;
 }
 
 int g4mh_cpu_pending_irq(const g4mh_cpu_t *c)
@@ -591,6 +620,13 @@ int g4mh_cpu_pending_irq(const g4mh_cpu_t *c)
 
 int g4mh_cpu_pending_irq_pri(const g4mh_cpu_t *c, unsigned *priority)
 {
+    if (EMU_UNLIKELY(c->vm == G4MH_VM_GUEST)) {
+        int ch;
+        const g4mh_hv_irq_t what = g4mh_hv_pending(c, &ch, priority);
+
+        return (what == G4MH_HV_EIINT || what == G4MH_HV_GMEIINT) ? ch : -1;
+    }
+
     /*
      * PSW.ID masks EI interrupts and PSW.NP masks them during an FE
      * exception. Either alone is enough to refuse delivery, and testing
@@ -613,7 +649,11 @@ int g4mh_cpu_pending_irq_pri(const g4mh_cpu_t *c, unsigned *priority)
     unsigned pri = 64u;
     const int ch = g4mh_intc_pending_pri(c->intc, c->coreid, &pri);
 
-    if (ch < 0 || !int_ceiling_admits(c, pri)) {
+    if (ch < 0 ||
+        !g4mh_ceiling_admits(
+            c->sr[G4MH_SELID_INT][G4MH_SR_INTCFG],
+            c->sr[G4MH_SELID_INT][G4MH_SR_PLMR] & G4MH_PLMR_PLM_MASK, c->psw,
+            c->sr[G4MH_SELID_INT][G4MH_SR_ISPR], pri)) {
         return -1;
     }
     *priority = pri;
@@ -692,8 +732,54 @@ void g4mh_cpu_eiret_priority(g4mh_cpu_t *c)
     c->sr[G4MH_SELID_INT][G4MH_SR_ISPR] = ispr & (ispr - 1u);
 }
 
+/*
+ * EIRET is supervisor and restores the whole PSW; FERET is the same from
+ * the FE pair. In the host's mode PSWH comes back too, "transferred to
+ * PSWH" from EIPSWH or FEPSWH (section 3.10(4)), and with GM set there the
+ * guest that GPID names goes on: the PSW just restored is then the host's
+ * for as long as the guest runs, whose own ID and NP say which of the
+ * host's interrupts are let in, and the guest's own waits in GMPSW, as it
+ * was left or as the host wrote it. In a guest, only the guest's.
+ */
+uint32_t g4mh_cpu_eret(g4mh_cpu_t *c, bool fe)
+{
+    const uint32_t pc = c->sr[0][fe ? G4MH_SR_FEPC : G4MH_SR_EIPC] & ~1u;
+
+    if (!fe) {
+        /*
+         * Before PSW is overwritten: whether the ceiling drops depends on
+         * PSW.EP *as it was in the handler*, and EIRET is about to replace
+         * it with EIPSW.
+         */
+        g4mh_cpu_eiret_priority(c);
+    }
+    g4mh_sr_write(c, 0u, G4MH_SR_PSW,
+                  c->sr[0][fe ? G4MH_SR_FEPSW : G4MH_SR_EIPSW]);
+    if (EMU_UNLIKELY(c->vm == G4MH_VM_HOST)) {
+        const uint32_t h =
+            c->sr[0][fe ? G4MH_SR_FEPSWH : G4MH_SR_EIPSWH] & G4MH_PSWH_MASK;
+
+        c->sr[0][G4MH_SR_PSWH] = h;
+        if ((h & G4MH_PSWH_GM) != 0u) {
+            /* The return is an instruction of the host's (3.8, note 2). */
+            g4mh_pm_settle_at(c, c->retired + 1u);
+            g4mh_hv_enter(c, G4MH_VM_GUEST);
+        }
+    }
+    return pc;
+}
+
 bool g4mh_cpu_pending_fe(const g4mh_cpu_t *c)
 {
+    if (EMU_UNLIKELY(c->vm == G4MH_VM_GUEST)) {
+        int ch;
+        unsigned pri;
+        const g4mh_hv_irq_t what = g4mh_hv_pending(c, &ch, &pri);
+
+        return what != G4MH_HV_NONE && what != G4MH_HV_EIINT &&
+               what != G4MH_HV_GMEIINT;
+    }
+
     /*
      * **PSW.ID is not consulted, and that is the whole difference.** An
      * FE-level interrupt is refused only while PSW.NP is set -- that is,
@@ -725,6 +811,31 @@ bool g4mh_cpu_take_fe(g4mh_cpu_t *c, uint32_t pc)
 {
     if (c->intc == NULL) {
         return false;
+    }
+    if (EMU_UNLIKELY(c->vm == G4MH_VM_GUEST)) {
+        int ch;
+        unsigned pri;
+        const g4mh_hv_irq_t what = g4mh_hv_pending(c, &ch, &pri);
+
+        switch (what) {
+        case G4MH_HV_FENMI:
+            break; /* as in any mode, below: g4mh_hv_takes knows it */
+        case G4MH_HV_FEINT:
+            to_host(c);
+            g4mh_cpu_exception(c, G4MH_EXC_FEINT, pc);
+            return true;
+        case G4MH_HV_BGFEINT:
+        case G4MH_HV_BGEIINT:
+            /* The host is told and nothing is acknowledged: the interrupt
+             * is that guest's to take, once the host has let it run. */
+            g4mh_cpu_exception(c, g4mh_hv_bg_cause(c, what, ch), pc);
+            return true;
+        case G4MH_HV_GMFEINT:
+            g4mh_cpu_exception(c, G4MH_EXC_FEINT, pc);
+            return true;
+        default:
+            return false;
+        }
     }
     if (g4mh_intc_fenmi_pending(c->intc)) {
         g4mh_intc_ack_fenmi(c->intc);
@@ -852,19 +963,46 @@ void g4mh_ll_drop(g4mh_cpu_t *c)
  * violation" and the W bit for "a write violation", and a read-modify-
  * write can be both; that both appear together is this file's reading.
  */
-g4mh_exc_t g4mh_mdp(const g4mh_cpu_t *c, bool rd_bad, bool wr_bad,
-                    uint32_t kind)
+EMU_NOINLINE g4mh_exc_t g4mh_mdp(g4mh_cpu_t *c, uint32_t addr, uint32_t size,
+                                 bool rd, bool wr, uint32_t kind)
 {
     const bool um = (c->psw & G4MH_PSW_UM) != 0u;
-    uint32_t d = kind;
+    const uint32_t r = um ? G4MH_EXC_D_UR : G4MH_EXC_D_SR;
+    const uint32_t w = um ? G4MH_EXC_D_UW : G4MH_EXC_D_SW;
 
-    if (rd_bad) {
-        d |= um ? G4MH_EXC_D_UR : G4MH_EXC_D_SR;
+    c->fault_addr = addr;
+#if G4MH_EXT_MPU
+    {
+        /* A bit under whoever refused it: a guest's own entries come
+         * before the host's (R01UH0865EJ0140 table 5.4), so that where
+         * one permission was refused by each it is the guest's that is
+         * reported, with its own bit. */
+        uint32_t d[3] = {0u, 0u, 0u};
+
+        if (rd) {
+            d[g4mh_mpu_refuser(c->mpu, addr, size, G4MH_MPU_READ, um,
+                               c->spid)] |= r;
+        }
+        if (wr) {
+            d[g4mh_mpu_refuser(c->mpu, addr, size, G4MH_MPU_WRITE, um,
+                               c->spid)] |= w;
+        }
+        return d[G4MH_MPU_BY_OWN] != 0u
+                   ? (G4MH_EXC_MDP | kind | d[G4MH_MPU_BY_OWN])
+                   : (G4MH_EXC_MDP | G4MH_EXC_BY_HOST | kind |
+                      d[G4MH_MPU_BY_HOST]);
     }
-    if (wr_bad) {
-        d |= um ? G4MH_EXC_D_UW : G4MH_EXC_D_SW;
-    }
-    return G4MH_EXC_MDP | d;
+#else
+    (void)size;
+    return G4MH_EXC_MDP | kind | (rd ? r : 0u) | (wr ? w : 0u);
+#endif
+}
+
+EMU_NOINLINE g4mh_exc_t g4mh_fault(g4mh_cpu_t *c, emu_fault_t f, uint32_t addr)
+{
+    c->fault_addr = addr;
+    return g4mh_exc_from_fault(f) |
+           (c->vm != G4MH_VM_OFF ? G4MH_EXC_BY_HOST : 0u);
 }
 
 #if G4MH_EXT_MPU
@@ -884,39 +1022,76 @@ g4mh_exc_t g4mh_mdp(const g4mh_cpu_t *c, bool rd_bad, bool wr_bad,
  * with the MPU on; a halfword the bus cannot fetch is left to the fetch
  * that follows, which reports it.
  */
-EMU_NOINLINE bool g4mh_fetch_permitted(const g4mh_cpu_t *c, uint32_t pc,
-                                       bool user)
+static EMU_ALWAYS_INLINE g4mh_mpu_by_t halfword(const g4mh_cpu_t *c,
+                                                uint32_t at, bool user,
+                                                bool who)
+{
+    if (who) {
+        return g4mh_mpu_refuser(c->mpu, at, 2u, G4MH_MPU_FETCH, user, c->spid);
+    }
+    return g4mh_mpu_permits(c->mpu, at, 2u, G4MH_MPU_FETCH, user, c->spid)
+               ? G4MH_MPU_BY_NONE
+               : G4MH_MPU_BY_OWN;
+}
+
+/* `who`: say which entries refused, or only that some did, which is asked
+ * of every instruction interpreted. */
+static EMU_ALWAYS_INLINE g4mh_mpu_by_t fetch_refused(const g4mh_cpu_t *c,
+                                                     uint32_t pc, bool user,
+                                                     bool who)
 {
     uint16_t w0, w1;
+    g4mh_mpu_by_t by = halfword(c, pc, user, who);
 
-    if (!g4mh_mpu_permits(c->mpu, pc, 2u, G4MH_MPU_FETCH, user, c->spid)) {
-        return false;
+    if (by != G4MH_MPU_BY_NONE) {
+        return by;
     }
     if (emu_bus_fetch16(c->bus, pc, &w0) != EMU_FAULT_NONE ||
         g4mh_insn_len(w0) == 2u ||
         emu_bus_fetch16(c->bus, pc + 2u, &w1) != EMU_FAULT_NONE) {
-        return true;
+        return G4MH_MPU_BY_NONE;
     }
     const uint32_t len = !g4mh_insn_is_48(w0, w1) ? 4u
                          : g4mh_insn_is_64(w0, w1) ? 8u
                                                    : 6u;
 
     for (uint32_t off = 2u; off < len; off += 2u) {
-        if (!g4mh_mpu_permits(c->mpu, pc + off, 2u, G4MH_MPU_FETCH, user,
-                              c->spid)) {
-            return false;
+        by = halfword(c, pc + off, user, who);
+        if (by != G4MH_MPU_BY_NONE) {
+            return by;
         }
     }
-    return true;
+    return G4MH_MPU_BY_NONE;
+}
+
+EMU_NOINLINE bool g4mh_fetch_permitted(const g4mh_cpu_t *c, uint32_t pc,
+                                       bool user)
+{
+    return fetch_refused(c, pc, user, false) == G4MH_MPU_BY_NONE;
 }
 #endif
+
+/* The violation is the first refused halfword's, from the lowest up. */
+EMU_NOINLINE g4mh_exc_t g4mh_mip(g4mh_cpu_t *c, uint32_t pc)
+{
+    const bool um = (c->psw & G4MH_PSW_UM) != 0u;
+    uint32_t e = G4MH_EXC_MIP | (um ? G4MH_EXC_D_UX : G4MH_EXC_D_SX);
+
+    c->fault_addr = pc;
+#if G4MH_EXT_MPU
+    if (fetch_refused(c, pc, um, true) == G4MH_MPU_BY_HOST) {
+        e |= G4MH_EXC_BY_HOST;
+    }
+#endif
+    return e;
+}
 
 uint8_t *g4mh_rmw_ptr(g4mh_cpu_t *c, uint32_t addr, uint32_t size, bool write,
                       g4mh_exc_t *exc)
 {
     *exc = G4MH_EXC_NONE;
     if (EMU_UNLIKELY((addr & (size - 1u)) != 0u)) {
-        c->sr[2][G4MH_SR_MEA] = addr;
+        c->fault_addr = addr;
         *exc = G4MH_EXC_MAE;
         return NULL;
     }
@@ -930,10 +1105,9 @@ uint8_t *g4mh_rmw_ptr(g4mh_cpu_t *c, uint32_t addr, uint32_t size, bool write,
                                                        c->spid);
 
         if (rd_bad || wr_bad) {
-            c->sr[2][G4MH_SR_MEA] = addr;
             /* Only SET1/NOT1/CLR1 and CAXI raise what this reports:
              * STC's caller takes the ordinary store on a refusal. */
-            *exc = g4mh_mdp(c, rd_bad, wr_bad, G4MH_EXC_D_RMW);
+            *exc = g4mh_mdp(c, addr, size, true, write, G4MH_EXC_D_RMW);
             return NULL;
         }
     }
@@ -971,7 +1145,7 @@ G4MH_ACCESS_PLACE g4mh_exc_t g4mh_load(g4mh_cpu_t *c, uint32_t addr,
                                        uint32_t *out)
 {
     if (EMU_UNLIKELY((addr & (size - 1u)) != 0u)) {
-        c->sr[2][G4MH_SR_MEA] = addr;
+        c->fault_addr = addr;
         return G4MH_EXC_MAE;
     }
 #if G4MH_EXT_MPU
@@ -985,16 +1159,14 @@ G4MH_ACCESS_PLACE g4mh_exc_t g4mh_load(g4mh_cpu_t *c, uint32_t addr,
     if (EMU_UNLIKELY(c->mpu_active) &&
         !g4mh_mpu_permits(c->mpu, addr, size, G4MH_MPU_READ,
                           (c->psw & G4MH_PSW_UM) != 0u, c->spid)) {
-        c->sr[2][G4MH_SR_MEA] = addr;
-        return g4mh_mdp(c, true, false, 0u);
+        return g4mh_mdp(c, addr, size, true, false, 0u);
     }
 #endif
 
     uint32_t v;
     const emu_fault_t f = emu_bus_read(c->bus, addr, size, &v);
     if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-        c->sr[2][G4MH_SR_MEA] = addr;
-        return g4mh_exc_from_fault(f);
+        return g4mh_fault(c, f, addr);
     }
 
     if (sign_extend && size < 4u) {
@@ -1008,7 +1180,7 @@ G4MH_ACCESS_PLACE g4mh_exc_t g4mh_store(g4mh_cpu_t *c, uint32_t addr,
                                         uint32_t size, uint32_t val)
 {
     if (EMU_UNLIKELY((addr & (size - 1u)) != 0u)) {
-        c->sr[2][G4MH_SR_MEA] = addr;
+        c->fault_addr = addr;
         return G4MH_EXC_MAE;
     }
 #if G4MH_EXT_MPU
@@ -1021,15 +1193,13 @@ G4MH_ACCESS_PLACE g4mh_exc_t g4mh_store(g4mh_cpu_t *c, uint32_t addr,
     if (EMU_UNLIKELY(c->mpu_active) &&
         !g4mh_mpu_permits(c->mpu, addr, size, G4MH_MPU_WRITE,
                           (c->psw & G4MH_PSW_UM) != 0u, c->spid)) {
-        c->sr[2][G4MH_SR_MEA] = addr;
-        return g4mh_mdp(c, false, true, 0u);
+        return g4mh_mdp(c, addr, size, false, true, 0u);
     }
 #endif
 
     const emu_fault_t f = emu_bus_write(c->bus, addr, size, val);
     if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-        c->sr[2][G4MH_SR_MEA] = addr;
-        return g4mh_exc_from_fault(f);
+        return g4mh_fault(c, f, addr);
     }
 
     /*
@@ -1104,6 +1274,8 @@ static unsigned bank_reg(unsigned k, unsigned words)
  * Does an interrupt on `ch` of priority `pri` use a register bank: the
  * table reference method (the controller asks for it and DV does not
  * override it), and RBCR0.BE for its priority -- bit 15 for 15 and up.
+ * Not the host's: "in host mode, the register bank function cannot be used
+ * when an interrupt (EIINTn) is acknowledged" (R01UH0865EJ0140 4.5.1).
  */
 static bool irq_uses_bank(const g4mh_cpu_t *c, uint32_t ch, unsigned pri)
 {
@@ -1111,7 +1283,7 @@ static bool irq_uses_bank(const g4mh_cpu_t *c, uint32_t ch, unsigned pri)
                                                   : c->sr[1][G4MH_SR_RBASE];
     const unsigned bit = pri < 15u ? pri : 15u;
 
-    return (base & G4MH_BASE_DV) == 0u &&
+    return c->vm != G4MH_VM_HOST && (base & G4MH_BASE_DV) == 0u &&
            g4mh_intc_chan_is_table(c->intc, ch) &&
            ((c->sr[G4MH_SELID_INT][G4MH_SR_RBCR0] >> bit) & 1u) != 0u;
 }
@@ -1141,8 +1313,8 @@ static g4mh_exc_t bank_save(g4mh_cpu_t *c, uint32_t pc, uint32_t cause)
             /* Terminating, 95H, as the table read's: "the exception
              * cause code of this MDP exception differs from that of
              * resumable-type MDP exceptions" (table 3.110 note 2). */
-            return (G4MH_EXC_CODE(e) == G4MH_EXC_MDP)
-                       ? (G4MH_EXC_MDP_TABLE | (e & ~0xFFFFu))
+            return G4MH_EXC_IS_MDP(G4MH_EXC_CODE(e))
+                       ? e + (G4MH_EXC_MDP_TABLE - G4MH_EXC_MDP)
                        : e;
         }
     }
@@ -1163,20 +1335,36 @@ static g4mh_exc_t bank_save(g4mh_cpu_t *c, uint32_t pc, uint32_t cause)
  * then the save can each take an MDP 95H, with the interrupt held too
  * -- so the controller is acknowledged only once all of it succeeded.
  * An interrupt that saved onto a bank runs with PSW.ID as RBCR1.NC says.
+ *
+ * In a guest it may be the host's, which goes there first: the table is
+ * the host's then, and read as the host.
  */
 EMU_NOINLINE void g4mh_cpu_take_eiint(g4mh_cpu_t *c, uint32_t ch, unsigned pri,
                                       uint32_t pc)
 {
-    const bool bank = irq_uses_bank(c, ch, pri);
     uint32_t vec;
     g4mh_exc_t e;
+    bool bank;
 
+    if (EMU_UNLIKELY(c->vm == G4MH_VM_GUEST) &&
+        (g4mh_intc_bind(c->intc, ch) & G4MH_EIBD_GM) == 0u) {
+        to_host(c);
+    }
+    bank = irq_uses_bank(c, ch, pri);
     if (bank) {
         const uint32_t bn = c->sr[G4MH_SELID_INT][G4MH_SR_RBNR] & 0x3Fu;
         const uint32_t ulnr =
             G4MH_INTCFG_ULNR(c->sr[G4MH_SELID_INT][G4MH_SR_INTCFG]);
 
         if (bn > ulnr || bn == 63u) {
+            /* Its condition is the NP of the mode that handles it (table
+             * 4.1): a guest's is clear, or there were no interrupt, and
+             * the host's may not be. It waits, and the interrupt too. */
+            if (c->vm == G4MH_VM_GUEST &&
+                g4mh_hv_takes(c, G4MH_EXC_SYSERR_BANK) &&
+                (c->sr[G4MH_SELID_GUEST][G4MH_SR_GMPSW] & G4MH_PSW_NP) != 0u) {
+                return;
+            }
             g4mh_cpu_exception(c, G4MH_EXC_SYSERR_BANK, pc);
             return;
         }
@@ -1278,7 +1466,6 @@ static bool span_refused(g4mh_cpu_t *c, uint32_t addr, uint32_t size,
     if (EMU_UNLIKELY(c->mpu_active) &&
         !g4mh_mpu_permits(c->mpu, addr, size, acc,
                           (c->psw & G4MH_PSW_UM) != 0u, c->spid)) {
-        c->sr[2][G4MH_SR_MEA] = addr;
         return true;
     }
 #else
@@ -1299,21 +1486,20 @@ g4mh_exc_t g4mh_load_dw(g4mh_cpu_t *c, uint32_t addr, uint32_t *lo,
                         uint32_t *hi)
 {
     if (EMU_UNLIKELY((addr & 3u) != 0u)) {
-        c->sr[2][G4MH_SR_MEA] = addr;
+        c->fault_addr = addr;
         return G4MH_EXC_MAE;
     }
     if (dw_refused(c, addr, G4MH_MPU_READ)) {
-        return g4mh_mdp(c, true, false, (addr & 4u) ? G4MH_EXC_D_MS : 0u);
+        return g4mh_mdp(c, addr, 8u, true, false,
+                        (addr & 4u) ? G4MH_EXC_D_MS : 0u);
     }
     emu_fault_t f = emu_bus_read(c->bus, addr, 4u, lo);
     if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-        c->sr[2][G4MH_SR_MEA] = addr;
-        return g4mh_exc_from_fault(f);
+        return g4mh_fault(c, f, addr);
     }
     f = emu_bus_read(c->bus, addr + 4u, 4u, hi);
     if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-        c->sr[2][G4MH_SR_MEA] = addr + 4u;
-        return g4mh_exc_from_fault(f);
+        return g4mh_fault(c, f, addr + 4u);
     }
     return G4MH_EXC_NONE;
 }
@@ -1322,11 +1508,12 @@ g4mh_exc_t g4mh_store_dw(g4mh_cpu_t *c, uint32_t addr, uint32_t lo,
                          uint32_t hi)
 {
     if (EMU_UNLIKELY((addr & 3u) != 0u)) {
-        c->sr[2][G4MH_SR_MEA] = addr;
+        c->fault_addr = addr;
         return G4MH_EXC_MAE;
     }
     if (dw_refused(c, addr, G4MH_MPU_WRITE)) {
-        return g4mh_mdp(c, false, true, (addr & 4u) ? G4MH_EXC_D_MS : 0u);
+        return g4mh_mdp(c, addr, 8u, false, true,
+                        (addr & 4u) ? G4MH_EXC_D_MS : 0u);
     }
     /* The MPU has passed both words; the bus decides each. */
     g4mh_exc_t e = g4mh_store(c, addr, 4u, lo);
@@ -1345,18 +1532,17 @@ g4mh_exc_t g4mh_store_dw(g4mh_cpu_t *c, uint32_t addr, uint32_t lo,
 g4mh_exc_t g4mh_load_qw(g4mh_cpu_t *c, uint32_t addr, uint32_t w[4])
 {
     if (EMU_UNLIKELY((addr & 15u) != 0u)) {
-        c->sr[2][G4MH_SR_MEA] = addr;
+        c->fault_addr = addr;
         return G4MH_EXC_MAE;
     }
     if (span_refused(c, addr, 16u, G4MH_MPU_READ)) {
-        return g4mh_mdp(c, true, false, 0u);
+        return g4mh_mdp(c, addr, 16u, true, false, 0u);
     }
     for (unsigned n = 0u; n < 4u; n++) {
         const emu_fault_t f = emu_bus_read(c->bus, addr + 4u * n, 4u, &w[n]);
 
         if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-            c->sr[2][G4MH_SR_MEA] = addr + 4u * n;
-            return g4mh_exc_from_fault(f);
+            return g4mh_fault(c, f, addr + 4u * n);
         }
     }
     return G4MH_EXC_NONE;
@@ -1365,11 +1551,11 @@ g4mh_exc_t g4mh_load_qw(g4mh_cpu_t *c, uint32_t addr, uint32_t w[4])
 g4mh_exc_t g4mh_store_qw(g4mh_cpu_t *c, uint32_t addr, const uint32_t w[4])
 {
     if (EMU_UNLIKELY((addr & 15u) != 0u)) {
-        c->sr[2][G4MH_SR_MEA] = addr;
+        c->fault_addr = addr;
         return G4MH_EXC_MAE;
     }
     if (span_refused(c, addr, 16u, G4MH_MPU_WRITE)) {
-        return g4mh_mdp(c, false, true, 0u);
+        return g4mh_mdp(c, addr, 16u, false, true, 0u);
     }
     for (unsigned n = 0u; n < 4u; n++) {
         const g4mh_exc_t e = g4mh_store(c, addr + 4u * n, 4u, w[n]);
@@ -1385,74 +1571,14 @@ g4mh_exc_t g4mh_store_qw(g4mh_cpu_t *c, uint32_t addr, const uint32_t w[4])
 /* System registers                                                    */
 /* ------------------------------------------------------------------ */
 
-/* ------------------------------------------------------------------ */
-/* Performance measurement                                             */
-/* ------------------------------------------------------------------ */
-
-/*
- * Advance the enabled performance channels.
- *
- * Eight channels, each a PMCTRLn saying whether it counts and what, and a
- * PMCOUNTn holding the total. Only two events are sourced, and that is
- * deliberate: an emulator can honestly report instructions retired and
- * its own notion of cycles, and everything else on a real part -- cache
- * misses, branch mispredictions, stall cycles -- has no counterpart here.
- * Reporting zero for those is better than reporting a plausible number,
- * because a guest tuning against a fabricated miss rate would be tuning
- * against nothing.
- *
- * Called once per retired instruction from the interpreter, and only when
- * `pm_active` says some channel is enabled -- a loop over eight channels
- * on every instruction is exactly the per-instruction cost the contract
- * forbids, and the overwhelmingly common case is that none is on.
- */
-void g4mh_pm_tick(g4mh_cpu_t *c, uint32_t insns)
-{
-    for (unsigned n = 0; n < G4MH_PM_CHANNELS; n++) {
-        const uint32_t ctl = c->sr[G4MH_SELID_PM][G4MH_SR_PMCTRL0 + n];
-
-        if ((ctl & G4MH_PMCTRL_CE) == 0u) {
-            continue;
-        }
-        switch ((ctl >> G4MH_PMCTRL_CND_SH) & G4MH_PMCTRL_CND_MSK) {
-        case G4MH_PM_CND_CYCLE:
-        case G4MH_PM_CND_INSN:
-            /*
-             * One cycle per instruction is what this interpreter's own
-             * `cycles` counter already assumes, so the two events give
-             * the same number here rather than a fabricated difference.
-             */
-            c->sr[G4MH_SELID_PM][G4MH_SR_PMCOUNT0 + n] += insns;
-            break;
-        default:
-            /* An event this emulator cannot source. Left alone. */
-            break;
-        }
-    }
-}
-
-/* True if any channel is enabled. Maintained on write, not recomputed. */
-static void pm_refresh(g4mh_cpu_t *c)
-{
-    bool on = false;
-
-    for (unsigned n = 0; n < G4MH_PM_CHANNELS; n++) {
-        if ((c->sr[G4MH_SELID_PM][G4MH_SR_PMCTRL0 + n] & G4MH_PMCTRL_CE) !=
-            0u) {
-            on = true;
-            break;
-        }
-    }
-    c->pm_active = on;
-}
-
 /*
  * Figure 3.3, before the register is reached: is it a coprocessor's
  * whose CUn is clear (UCPOP), then is it SV in user mode (PIE). The
  * permissions are tables 3.9, 3.43, 3.50, 3.57, 3.64, 3.78, 3.86, 3.94
  * and 3.102 of R01UH0923EJ0130; every register not named as UM there is
  * SV, and one not listed at all "is handled as having the SV
- * permission" (3.2.2.5(4)). So this lists what user mode may reach.
+ * permission" (3.2.2.5(4)). So this lists what user mode may reach, and
+ * g4mh_hv_access what the host's supervisor alone may.
  */
 g4mh_exc_t g4mh_sr_access(const g4mh_cpu_t *c, unsigned bank, unsigned reg,
                           bool write)
@@ -1503,6 +1629,9 @@ g4mh_exc_t g4mh_sr_access(const g4mh_cpu_t *c, unsigned bank, unsigned reg,
     if (cu < 3u && (c->psw & (G4MH_PSW_CU0 << cu)) == 0u) {
         return G4MH_EXC_UCPOP + cu;
     }
+    if (EMU_UNLIKELY(c->vm != G4MH_VM_OFF)) {
+        return g4mh_hv_access(c, bank, reg, write, user_ok);
+    }
     if ((c->psw & G4MH_PSW_UM) != 0u && !user_ok) {
         return G4MH_EXC_PIE;
     }
@@ -1516,6 +1645,11 @@ g4mh_exc_t g4mh_sr_access(const g4mh_cpu_t *c, unsigned bank, unsigned reg,
  * CoreMark 2.2% on the F746 (91.20 to 93.20 host cycles an instruction,
  * at three layouts), for instructions CoreMark never runs.
  */
+static bool counters(unsigned bank)
+{
+    return bank == G4MH_SELID_PM || bank == G4MH_SELID_PMSUB;
+}
+
 EMU_NOINLINE g4mh_exc_t g4mh_ldsr(g4mh_cpu_t *c, unsigned bank, unsigned reg,
                                   uint32_t val)
 {
@@ -1531,16 +1665,24 @@ EMU_NOINLINE g4mh_exc_t g4mh_ldsr(g4mh_cpu_t *c, unsigned bank, unsigned reg,
     if (bank == 0u && reg == G4MH_SR_PSW && (c->psw & G4MH_PSW_UM) != 0u) {
         val = (c->psw & ~0x1Fu) | (val & 0x1Fu);
     }
+    if (counters(bank)) {
+        /* "The LDSR which starts counting is not included, but the LDSR
+         * which stops counting is": it is counted as things were. */
+        g4mh_pm_settle_at(c, c->retired + 1u);
+    }
     g4mh_sr_write(c, bank, reg, val);
     return G4MH_EXC_NONE;
 }
 
-EMU_NOINLINE g4mh_exc_t g4mh_stsr(const g4mh_cpu_t *c, unsigned bank,
-                                  unsigned reg, uint32_t *out)
+EMU_NOINLINE g4mh_exc_t g4mh_stsr(g4mh_cpu_t *c, unsigned bank, unsigned reg,
+                                  uint32_t *out)
 {
     const g4mh_exc_t e = g4mh_sr_access(c, bank, reg, false);
 
     if (e == G4MH_EXC_NONE) {
+        if (counters(bank)) {
+            g4mh_pm_settle(c); /* the instructions before this one */
+        }
         *out = g4mh_sr_read(c, bank, reg);
     }
     return e;
@@ -1603,14 +1745,18 @@ uint32_t g4mh_sr_read(const g4mh_cpu_t *c, unsigned bank, unsigned reg)
     if (bank == 0u && reg == G4MH_SR_PSW) {
         return c->psw;
     }
-    if (bank == 1u && reg == G4MH_SR_SPIDLIST) {
-        return G4MH_SPIDLIST_VALUE;
-    }
 #if G4MH_EXT_MPU
     if (bank == 1u && reg == G4MH_SR_SPID) {
         return c->spid;
     }
 #endif
+    {
+        uint32_t v;
+
+        if (g4mh_hv_read(c, bank, reg, &v)) {
+            return v;
+        }
+    }
 #if G4MH_EXT_MPU
     {
         uint32_t v;
@@ -1637,7 +1783,11 @@ uint32_t g4mh_sr_read(const g4mh_cpu_t *c, unsigned bank, unsigned reg)
  * PSW's writable bits, which EIPSW and FEPSW share (tables 3.11, 3.13,
  * 3.14): UM, EIMASK while INTCFG.EPL is set, CU1 where there is an FXU,
  * CU0, EBV, NP, EP, ID and the five flags. CU2 is fixed to 0, as is a
- * CU bit whose coprocessor the PE does not have.
+ * CU bit whose coprocessor the PE does not have. In a guest PSW.EBV stays
+ * 1, and GMCFG says which CU bits it may have; EIPSW and FEPSW hold what is
+ * written, and a return leaves out of PSW what PSW does not take
+ * (R01UH0865EJ0140 tables 3.53, 3.55 and 3.56, whose "CU2 to CU0 ... fixed
+ * to 0" is read here as CU2's alone, the other two being R/W beside it).
  */
 static uint32_t psw_writable(const g4mh_cpu_t *c)
 {
@@ -1646,7 +1796,7 @@ static uint32_t psw_writable(const g4mh_cpu_t *c)
     if (G4MH_EXT_FPU) {
         m |= G4MH_PSW_CU0;
     }
-    if (G4MH_EXT_FXU && (c->sr[1][G4MH_SR_PID] & (1u << 11)) != 0u) {
+    if (G4MH_EXT_FXU && (c->sr[1][G4MH_SR_PID] & G4MH_PID_HAS_FXU) != 0u) {
         m |= G4MH_PSW_CU1;
     }
     if ((c->sr[G4MH_SELID_INT][G4MH_SR_INTCFG] & G4MH_INTCFG_EPL) != 0u) {
@@ -1666,6 +1816,12 @@ static uint32_t sr_writable(const g4mh_cpu_t *c, unsigned bank, unsigned reg)
     case 0u:
         switch (reg) {
         case G4MH_SR_PSW:
+            if (c->vm == G4MH_VM_GUEST) {
+                return psw_writable(c) &
+                       ~(G4MH_PSW_EBV |
+                         ((G4MH_PSW_CU0 | G4MH_PSW_CU1) & ~g4mh_hv_guest_cu(c)));
+            }
+            return psw_writable(c);
         case G4MH_SR_EIPSW:
         case G4MH_SR_FEPSW:
             return psw_writable(c);
@@ -1715,8 +1871,10 @@ static uint32_t sr_writable(const g4mh_cpu_t *c, unsigned bank, unsigned reg)
         switch (reg) {
         case G4MH_SR_HTCFG0: /* PEID */
             return 0u;
-        case G4MH_SR_INTCFG:
-            return 0x003F0003u; /* ULNR, EPL, ISPC */
+        case G4MH_SR_INTCFG: /* ULNR; EPL and ISPC, a guest's being fixed */
+            return c->vm == G4MH_VM_GUEST ? 0x003F0000u : 0x003F0003u;
+        case G4MH_SR_PLMR:
+            return G4MH_PLMR_PLM_MASK;
         case G4MH_SR_RBCR0:
             return G4MH_RBCR0_MD | 0xFFFFu;
         case G4MH_SR_RBCR1:
@@ -1738,6 +1896,9 @@ EMU_NOINLINE void g4mh_sr_write(g4mh_cpu_t *c, unsigned bank, unsigned reg,
 {
     if (bank >= G4MH_SR_BANKS || reg >= G4MH_SR_PER_BANK) {
         return; /* reserved: writes dropped */
+    }
+    if (g4mh_hv_write(c, bank, reg, val)) {
+        return;
     }
 
     {
@@ -1781,25 +1942,23 @@ EMU_NOINLINE void g4mh_sr_write(g4mh_cpu_t *c, unsigned bank, unsigned reg,
              * Five bits, and only an identifier SPIDLIST lists; "if an
              * attempt is made to set an illegal system protection
              * identifier, the SPID register is not updated" (table
-             * 3.24). It is what the MPU's SPID group compares, so a
-             * change is a change to every block's fetch decision.
+             * 3.24). It is what the MPU's SPID group compares, and so in
+             * what a block is for: g4mh_jit_ctx_refresh, which follows
+             * every LDSR.
              */
             const uint32_t v = val & 0x1Fu;
 
-            if (((G4MH_SPIDLIST_VALUE >> v) & 1u) == 0u) {
+            if (((c->sr[1][G4MH_SR_SPIDLIST] >> v) & 1u) == 0u) {
                 return;
             }
             c->sr[1][G4MH_SR_SPID] = v;
 #if G4MH_EXT_MPU
-            if (c->spid != v) {
-                c->spid = v;
-                g4mh_jit_gen_bump();
-            }
+            c->spid = v;
 #endif
             return;
         }
         case G4MH_SR_SPIDLIST:
-            return; /* read-only, set outside the CPU */
+            return; /* read-only: set outside the CPU, a guest's by the host */
         case G4MH_SR_SVLOCK:
             c->sr[1][G4MH_SR_SVLOCK] = val & G4MH_SVLOCK_SVL;
             return;
@@ -1826,14 +1985,9 @@ EMU_NOINLINE void g4mh_sr_write(g4mh_cpu_t *c, unsigned bank, unsigned reg,
          * test, and this is the only path to MPM.
          */
         c->mpu_active = g4mh_mpu_is_active(c->mpu);
-        /*
-         * Any register that decides an access, not only MPM: an area's
-         * bounds or attributes change what a translated block was
-         * allowed to fetch. A guest reprograms the MPU at a task switch,
-         * not per instruction -- but it may run the setting check per
-         * system call, and that changes nothing a block depends on.
-         */
-        if (g4mh_mpu_reg_protects(reg)) {
+        /* What a block was allowed to fetch, and is in no block's key as
+         * MPM and SPID are (jit_ctx). */
+        if (g4mh_mpu_fetch_moved(c->mpu)) {
             g4mh_jit_gen_bump();
         }
         return;
@@ -1879,15 +2033,10 @@ EMU_NOINLINE void g4mh_sr_write(g4mh_cpu_t *c, unsigned bank, unsigned reg,
         c->irq_dirty = true;
     }
 
-    /*
-     * Enabling a channel is the only thing that can turn counting on, so
-     * the flag is maintained here rather than tested per instruction.
-     * Same shape as the RV32 side's fetch_guard: the check that costs is
-     * the one on the hot path, so keep it to a single load of a flag
-     * whose writers are few and known.
-     */
+    /* What an exception's entry and a slice's end ask is one flag. */
     if (bank == G4MH_SELID_PM && reg < G4MH_PM_CHANNELS) {
-        pm_refresh(c);
+        c->sr[bank][reg] = val & G4MH_PMCTRL_MASK;
+        g4mh_pm_refresh(c);
     }
 }
 
