@@ -62,7 +62,7 @@ if(EMU_GUEST_ARCH_PPC)
     target_sources(emu-unit PRIVATE test_ppc.c test_ppc_soc.c)
 endif()
 if(EMU_GUEST_ARCH_ARMV7M)
-    target_sources(emu-unit PRIVATE test_armv7m.c)
+    target_sources(emu-unit PRIVATE test_armv7m.c test_armv7m_tu.c)
 endif()
 if(EMU_GUEST_ARCH_ARMV6M)
     target_sources(emu-unit PRIVATE test_armv6m.c)
@@ -723,7 +723,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
                                  ${_jit})
                 set_tests_properties(armv7m-board-${_ans}${_be} PROPERTIES
                     LABELS "fast;oracle"
-                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran (211|384|1000)"
+                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran (211|856|1000)"
                     FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
             endforeach()
         endforeach()

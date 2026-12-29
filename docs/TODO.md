@@ -79,8 +79,10 @@ off everything that was neither.
       [what its own was built with](trace.md#what-the-m7s-was-built-with), and
       gdbtrace captures the real one of three of the boards. The M7's traces
       instructions alone; its accesses go [by the DWT, the ITM and the
-      TPIU](trace.md#the-accesses-the-dwt-through-the-itm), which come first.
-      The values of registers are traced by neither.
+      TPIU](trace.md#stage-4-the-dwt-the-itm-and-the-tpiu-and-the-pin), which
+      are done, on a port that GdbTrace reads (`--swo`). What is left is the
+      ETM's packets, and the formatter that puts them on the same pin. The
+      values of registers are traced by neither.
 
 ## m68k
 

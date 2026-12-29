@@ -156,3 +156,30 @@ swo_loop:
     .global swo_handler
 swo_handler:
     bx      lr
+
+    /* A handler that uses what its caller had in r0 and r1, from its first
+     * instruction. */
+    .balign 4
+    .thumb_func
+    .global swo_loading
+swo_loading:
+    ldr     r2, [r0]
+    dsb                         /* or its value comes after the next one's pc */
+    str     r1, [r0]
+    bx      lr
+
+    /* One access of the size named, that a fault's handler can step over. */
+    .macro  ONE name, insn:vararg
+    .balign 4
+    .thumb_func
+    .global \name
+\name:
+    \insn
+    dsb
+    bx      lr
+    .endm
+
+    ONE swo_get1, ldrb.w r0, [r0]
+    ONE swo_get2, ldrh.w r0, [r0]
+    ONE swo_put1, strb.w r1, [r0]
+    ONE swo_put2, strh.w r1, [r0]

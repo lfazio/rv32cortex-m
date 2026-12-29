@@ -431,6 +431,10 @@ Each has cost more than one session, and every one recurred.
   EPSR.T is looked at (`sysret.h`). And ask the younger what its elder
   answered: a stub that opens the gates lets a frontend with TrustZone be
   given every stored answer of the core without (`run.py --behind-gate`).
+- **A board's answers hold what was asked of the board**: 253 of 882 mutants of the
+  M7's trace units gave back all 384 lines of the F746's, and the questions that
+  they named found five defects, a comparator with a bit set under its mask, which
+  matches nothing, among them (`address-masked`, `swo.c`).
 - **A reset written through two views is written twice**: the suite's cleared
   FPCCR by the Non-secure alias last, and took LSPEN, which both states share,
   off again; three tests of the lazy save never had one, and 3,404 lines agreed
@@ -729,6 +733,9 @@ Each has cost more than one session, and every one recurred.
   (`Zicntr-csrrc` failed past 11,000), and a guest that prints the time
   retires more for a longer number: `guest-coremark-v-both` differed by
   15 under `ctest -j16` until its clock read seconds (`--timer-hz`).
+- **A timestamp is of what is before it, or of what is behind**: ask which. A
+  trace's exceptions of 5 instructions read 65 in a tool that took the other
+  (docs/trace.md, stage 4).
 - **A diagnostic printed during a run is sampled with it**: the JIT
   dump's snapshots took PowerPC's whole PC profile (0.3% left in
   translated code); the firmware puts the sample count back now.
@@ -1439,6 +1446,9 @@ image of no bytes, a division by zero (`stx-track-image-of-no-bytes`).
   fitted test_gdb's (no description)
   and gdb-check's (no flash), and every board, which has both, wrote 12
   bytes past it.
+- **Who opens a port and hangs up is not the client**: GdbTrace knocks before it has
+  gdb connect, and the guest held for a debugger ran to its end between the two
+  (`said_something`, host_gdb.c).
 - **Two clients of one resource need an owner**: TFTP and gdb shared
   the upload's start, and one's uncommitted bytes ran as part of the
   other's image. And a deferred write is counted when it is accepted
@@ -1592,6 +1602,10 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   PowerPC's reservation code, G4MH's LDSR permission checks 2.2% on the
   F746 -- 0.4% once out of line; ARMv7-M's exception-return faults,
   1.5%, by pushing `t32_dp_reg` out of the loop in their place).
+- **A test in front of a rare loop can put the loop in the common path**: asking
+  "is this watched?" before an unaligned access's bytes made the M7 interpret 7%
+  slower, GCC having inlined the bytes; out of line, ARMv8-M gained 4%, and asks
+  nothing (`rd_parts`, `wr_parts`).
 - **A new call site of something the loop inlines is a decision handed to
   LTO**; check `nm` and measure on the board (21% on the F746; 14.8% when
   E-Trace's walk called `rv_decode_expand_c`, and `expand_q0` left ITCM)

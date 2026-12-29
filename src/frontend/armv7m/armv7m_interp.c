@@ -397,31 +397,66 @@ static EMU_ALWAYS_INLINE X load_write_sp_pc(armv7m_cpu_t *c, uint32_t rt,
 #define RD_WR_PLACE EMU_INTERP_HELPER
 #endif
 
+/*
+ * And the sequence itself out of line, always: left to the compiler it was,
+ * until the trace units' question grew it, and then it was in rd_u and wr_u,
+ * twice their size, and interpreted CoreMark 6.7% slower on the F746 -- 0.5%
+ * faster than before the units with it out here.
+ */
+static EMU_NOINLINE X rd_parts(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
+                               bool unpriv, uint32_t *out)
+{
+    uint32_t v = 0u;
+
+    if ((c->ccr & CCR_UNALIGN_TRP) != 0u) {
+        return ARMV7M_X_UNALIGNED;
+    }
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.data)) {
+        return armv7m_tu_unaligned(c, addr, size, unpriv, out, false);
+    }
+#endif
+    for (uint32_t i = 0u; i < size; i++) {
+        uint32_t b = 0u;
+        const X x = armv7m_mem_read(c, addr + i, 1u, unpriv, &b);
+
+        if (x != OK) {
+            return x;
+        }
+        v |= (b & 0xFFu) << (8u * i);
+    }
+    *out = v;
+    return OK;
+}
+
+static EMU_NOINLINE X wr_parts(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
+                               bool unpriv, uint32_t v)
+{
+    if ((c->ccr & CCR_UNALIGN_TRP) != 0u) {
+        return ARMV7M_X_UNALIGNED;
+    }
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.data)) {
+        uint32_t whole = v; /* not v's own address, which would keep it in memory */
+
+        return armv7m_tu_unaligned(c, addr, size, unpriv, &whole, true);
+    }
+#endif
+    for (uint32_t i = 0u; i < size; i++) {
+        const X x = armv7m_mem_write(c, addr + i, 1u, unpriv, (v >> (8u * i)) & 0xFFu);
+
+        if (x != OK) {
+            return x;
+        }
+    }
+    return OK;
+}
+
 static RD_WR_PLACE X rd_u(armv7m_cpu_t *c, uint32_t addr, uint32_t size, bool unpriv,
               uint32_t *out)
 {
     if (size > 1u && (addr & (size - 1u)) != 0u) {
-        uint32_t v = 0u;
-
-        if ((c->ccr & CCR_UNALIGN_TRP) != 0u) {
-            return ARMV7M_X_UNALIGNED;
-        }
-#if ARMV7M_TU
-        if (EMU_UNLIKELY(c->tu.data)) {
-            return armv7m_tu_unaligned(c, addr, size, unpriv, out, false);
-        }
-#endif
-        for (uint32_t i = 0u; i < size; i++) {
-            uint32_t b = 0u;
-            const X x = armv7m_mem_read(c, addr + i, 1u, unpriv, &b);
-
-            if (x != OK) {
-                return x;
-            }
-            v |= (b & 0xFFu) << (8u * i);
-        }
-        *out = v;
-        return OK;
+        return rd_parts(c, addr, size, unpriv, out);
     }
     return armv7m_mem_read(c, addr, size, unpriv, out);
 }
@@ -430,23 +465,7 @@ static RD_WR_PLACE X wr_u(armv7m_cpu_t *c, uint32_t addr, uint32_t size, bool un
               uint32_t v)
 {
     if (size > 1u && (addr & (size - 1u)) != 0u) {
-        if ((c->ccr & CCR_UNALIGN_TRP) != 0u) {
-            return ARMV7M_X_UNALIGNED;
-        }
-#if ARMV7M_TU
-        if (EMU_UNLIKELY(c->tu.data)) {
-            return armv7m_tu_unaligned(c, addr, size, unpriv, &v, true);
-        }
-#endif
-        for (uint32_t i = 0u; i < size; i++) {
-            const X x =
-                armv7m_mem_write(c, addr + i, 1u, unpriv, (v >> (8u * i)) & 0xFFu);
-
-            if (x != OK) {
-                return x;
-            }
-        }
-        return OK;
+        return wr_parts(c, addr, size, unpriv, v);
     }
     return armv7m_mem_write(c, addr, size, unpriv, v);
 }

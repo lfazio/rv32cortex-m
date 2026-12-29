@@ -887,6 +887,89 @@ traces one that is not stored. A guest can write it to a stimulus port.
 same TPIU, the comparators are the ETM's own inputs, and the SWO that the
 ST-LINK reads is the oracle for both.
 
+### Stage 4: the DWT, the ITM and the TPIU, and the pin
+
+```sh
+emu-host --gdb 1234 --swo 3344 program.elf
+gdbtrace program.elf --remote 127.0.0.1:1234 --no-load \
+         --swo 127.0.0.1:3344 --swo-config --cpu-hz 1000000
+```
+
+The three units are at their own addresses (`armv7m_tu.c`), for the guest to
+set up or for a debugger, and `--swo` is their pin: with a number, a port of
+localhost's on which the bytes are those a probe's server gives; with a name, a
+file of them, which GdbTrace reads again by `--swo-file`. GdbTrace knows of no
+emulator in this: it writes the registers it would write on a board. `--cpu-hz
+1000000` is this emulator's clock, an instruction a microsecond.
+
+| what | how it is made | the JIT |
+|---|---|---|
+| text and words on the stimulus ports | a store, from translated code too | runs |
+| exceptions entered, left and returned to | by the core as it takes them | runs, without timestamps |
+| the same with local timestamps | the core stepped an instruction at a time | stands aside |
+| values and addresses of a comparator's accesses, its matches | the same | stands aside |
+| samples of the pc, a match of the cycle counter | the core stopped at each moment that counts | stands aside |
+
+**The time is instructions retired**, as SysTick's is, so what a debugger shows
+as a duration is a count of instructions. A block of translated code writes its
+count down when it ends, so an access that needs the time -- `CYCCNT`, a
+register being set up, a port whose words are stamped -- is refused once inside
+of one, and the instruction made again with the count known
+(`ARMV7M_X_AGAIN`). Both backends give the same bytes.
+
+**Nothing is lost.** The part drops packets when its pin is slower than what is
+said and puts an Overflow in their place; the emulator waits for whoever reads,
+and the guest, whose clock is its instructions, does not see it. What leaves
+before anybody has come is kept, up to a megabyte.
+
+Not modelled: global timestamps; the DWT's counters of lost cycles, which are
+storage and never overflow, an instruction being one cycle; the halt a
+comparator asks for with a probe on the part (functions 4 to 7 set `MATCHED`
+alone, and this was not asked of the board); the formatter, until the ETM's
+packets need it. A sample of a core asleep does not come, WFI ending at once.
+
+**How it was checked.** The F746 first, before the emulator had a line of it:
+`swo.c` sets the units up in 169 ways and OpenOCD has the ST-LINK read the pin.
+Of its 856 lines three are answered otherwise here, on purpose and by name
+(`run.py`'s `PERMITTED`): two of a core asleep, and one of a unit turned off
+while it had packets waiting, which the part then sends when it is turned on
+again. On both backends, ctest `armv7m-board-swo`. It is where the manual is
+silent that the part was worth asking: a comparator sees the bytes of an access
+that are in its first word and no others; several that match say one address
+and one value between them, each from the lowest that asks; an exception's own
+stacking is seen, with the pc of the last instruction before it.
+
+**More than half of those lines came second**, and were what the mutants asked for: of 882
+of `armv7m_tu.c`'s, 253 passed the first 384 lines. Put to the board, their
+questions found five things that the emulator had wrong:
+
+- a mask takes the low bits of the address or of the pc, and not the
+  comparator's: with one of those bits set, or bit 0 of a pc, it matches nothing
+  (72 lines of `address-masked`);
+- a return says to where it goes *before* the pcs and values of the words it
+  loads -- and after their addresses;
+- a byte or a halfword written to a register of the units writes the word, the
+  rest of it 0;
+- `TPIU_CSPSR` takes 1, 2 or 4 pins and is 0 for any other;
+- `TPIU_ITCTRL` has two bits.
+
+What the board cannot say -- a time in instructions, what a debugger's own access
+finds, functions 4 to 7 -- is `test_armv7m_tu`'s, by bytes written from the
+manual.
+
+Then GdbTrace itself (`tests/armv7m-swo/check.py`, ctest
+`armv7m-swo-gdbtrace`, where it is installed), on a program that says how much
+it does: 41 lines of text, 41 values of a variable and who wrote them, as many
+interrupts as its handler counted, 2,000 instructions apart, and a function's
+share of the samples, three times another's; live, and from a file. **A
+duration it gives for an exception is not to be believed**: a local timestamp
+is of the packets before it, and GdbTrace takes each packet's time from the
+timestamp before, so handlers of 5 instructions read 65 on average. The bytes
+have the 5, and a board's would be read the same way.
+
+What it cost the firmware is [with the
+interpreter's figures](frontend/armv7m.md#the-trace-units-cost).
+
 ### The oracle
 
 **The boards, through gdbtrace.** This page said until
@@ -913,5 +996,5 @@ protocol.
 | 2 | RV32's translated code reporting its transfers, the encoder walking the image, against stage 1 | done, [above](#stage-2-translated-code-reporting) (2026-12-02) |
 | -- | Sdtrig's trace actions, and the end of a session as 7.5.1 has it | done, [above](#sdtrigs-trace-actions) (2026-12-04) |
 | 3 | RISC-V data trace: chapter 15's packets, the interpreter feeding it, the JIT standing aside | done, [above](#stage-3-data-trace) (2026-12-28) |
-| 4 | ARMv7-M's DWT, ITM and TPIU: the accesses, the exceptions, the pc's samples and a program's own words | designed (2026-12-29) |
+| 4 | ARMv7-M's DWT, ITM and TPIU: the accesses, the exceptions, the pc's samples and a program's own words | done, [above](#stage-4-the-dwt-the-itm-and-the-tpiu-and-the-pin) (2026-12-29) |
 | 5 | ETMv4 for ARMv7-M: instruction trace, as the M7's own | designed; the documents and an oracle are here (2026-12-29) |

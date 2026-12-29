@@ -57,6 +57,15 @@ that are the sum of the widths before, not `regno * reg_bytes`.
 two 32-bit ones; the mutant that computes offsets the old way, and the
 one that ignores the table, each fail it.
 
+**A word or a halfword is one access**, where it is asked for by itself and at
+its own address: a register takes its value whole or not at all, as ARM's lock
+access registers do. Anything else goes a byte at a time, and so does a word
+that the bus refuses as one.
+
+**The guest waits for a client that says something** (`--gdb` on the host). A
+tool may knock first, to see whether the port is open, and hang up: GdbTrace
+does, and the guest had run to its end by the time the debugger itself came.
+
 **The memory map is the platform's, built from the bus.** It used to be
 a string in two targets: RV32's named flash at 0x8000_0000, where guest
 code has not lived since images moved to execute in place at

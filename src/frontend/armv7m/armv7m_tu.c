@@ -61,8 +61,15 @@
 
 #define UNLOCK 0xC5ACCE55u
 
-/* The most words one instruction or one frame moves: VLDM's. */
+/* The most words one instruction or one frame moves: VLDM's; and a frame. */
 #define VALUES 34u
+#define FRAME 26u
+
+struct held {
+    uint32_t v;
+    uint8_t head;
+    uint8_t size;
+};
 
 static struct {
     emu_swo_fn fn;
@@ -112,13 +119,14 @@ static struct {
     bool landed;
     uint32_t landed_at;
 
-    /* An instruction's values, which follow all of its addresses. */
+    /* An instruction's values, which follow all of its addresses; and a return's
+     * pcs, which like its values follow the packet that says to where it was. */
+    bool returning;
     uint32_t values;
-    struct {
-        uint32_t v;
-        uint8_t head;
-        uint8_t size;
-    } value[VALUES];
+    uint32_t pcs_held;
+    uint32_t held_pc;
+    struct held value[VALUES];
+    uint8_t pc_head[FRAME];
 } g;
 
 /* ------------------------------------------------------------------ */
@@ -178,9 +186,6 @@ static void packet(uint32_t head, uint32_t v, uint32_t size)
                           (uint8_t)(v >> 16), (uint8_t)(v >> 24)};
 
     if (stamps()) {
-        if (g.due_at != g.at) {
-            stamp_due();
-        }
         g.due = true;
         g.due_at = g.at;
     }
@@ -198,18 +203,29 @@ static bool dwt_speaks(void)
     return g.on && (g.tcr & TXENA) != 0u;
 }
 
-static void say_values(void)
+static void say_held(void)
 {
+    for (uint32_t i = 0u; i < g.pcs_held; i++) {
+        packet(g.pc_head[i], g.held_pc, 4u);
+    }
     for (uint32_t i = 0u; i < g.values; i++) {
         packet(g.value[i].head, g.value[i].v, g.value[i].size);
     }
+    g.pcs_held = 0u;
     g.values = 0u;
+    g.returning = false;
 }
 
+/* The pc of the access that comparator n has. */
 static void say_pc(uint32_t n, uint32_t pc)
 {
-    if (dwt_speaks()) {
-        packet(0x47u | (n << 4), pc, 4u);
+    const uint8_t head = (uint8_t)(0x47u | (n << 4));
+
+    if (g.returning && g.pcs_held < FRAME) {
+        g.held_pc = pc; /* the return's own, for each of its words */
+        g.pc_head[g.pcs_held++] = head;
+    } else {
+        packet(head, pc, 4u);
     }
 }
 
@@ -238,7 +254,7 @@ static void look(armv7m_cpu_t *c)
         if (fn == 0u) {
             continue;
         }
-        if (n == 0u && (g.function[0] & CYCMATCH) != 0u) {
+        if ((g.function[n] & CYCMATCH) != 0u) { /* which only the first has */
             g.cycle = counts;
         } else if (fn == FUNCTION_PC || fn == 4u) {
             g.pcs = true;
@@ -323,9 +339,6 @@ static void to_now(const armv7m_cpu_t *c)
         if (sync != 0u) {
             step = least(step, until_turn(sync));
         }
-        if (g.cycle && g.comp[0] != g.cyccnt) {
-            step = least(step, (uint32_t)(g.comp[0] - g.cyccnt));
-        }
         if (stamps()) {
             step = least(step, g.stamped + IDLE_STAMP - g.at);
         }
@@ -345,12 +358,12 @@ static void to_now(const armv7m_cpu_t *c)
 
             say(k_sync, sizeof(k_sync));
         }
-        if (g.cycle && g.cyccnt == g.comp[0]) {
+        if (g.cycle && g.cyccnt == g.comp[0]) { /* the loop stopped there: undisturbed */
             /* The pc, or MATCHED alone; no other function does anything. */
             const uint32_t fn = g.function[0] & FUNCTION;
 
-            if (fn == 1u) {
-                say_pc(0u, c->r[ARMV7M_PC]);
+            if (fn == 1u && dwt_speaks()) {
+                packet(0x47u, c->r[ARMV7M_PC], 4u);
             }
             if (fn == 1u || fn == FUNCTION_PC) {
                 g.function[0] |= MATCHED;
@@ -394,12 +407,19 @@ bool armv7m_tu_waits(armv7m_cpu_t *c)
 /* The comparators                                                     */
 /* ------------------------------------------------------------------ */
 
+/* A mask takes the low bits of what is compared, and never of the comparator:
+ * one with any of those set matches nothing (swo.c `address-masked`). */
+static uint32_t masked(uint32_t n)
+{
+    return (1u << g.mask[n]) - 1u;
+}
+
 /* Bytes `lo` to `hi`, against an address of comparator n's. */
 static bool touches(uint32_t n, uint32_t lo, uint32_t hi)
 {
-    const uint32_t m = (g.mask[n] >= 32u) ? 0xFFFFFFFFu : (1u << g.mask[n]) - 1u;
+    const uint32_t m = masked(n);
 
-    return lo <= (g.comp[n] | m) && hi >= (g.comp[n] & ~m);
+    return (g.comp[n] & m) == 0u && lo <= (g.comp[n] | m) && hi >= g.comp[n];
 }
 
 /* Functions 5, 9, 12 and 14 are of reads, those after them of writes. */
@@ -463,7 +483,7 @@ void armv7m_tu_access(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
         const uint32_t fn = f & FUNCTION;
 
         if (fn == 0u || fn == 4u || fn == FUNCTION_PC || !concerns(fn, write) ||
-            (n == 0u && (f & CYCMATCH) != 0u)) {
+            (f & CYCMATCH) != 0u) {
             continue;
         }
         if (n == 1u && (f & DATAVMATCH) != 0u) {
@@ -502,14 +522,12 @@ void armv7m_tu_access(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
         }
     }
     if (value < COMPARATORS) {
-        if (g.values == VALUES) {
-            say_values();
+        if (g.values == VALUES) { /* an instruction's, and of the frame it faulted to */
+            say_held();
         }
-        g.value[g.values].head =
-            (uint8_t)(0x84u | (value << 4) | (write ? 8u : 0u) | ss(size));
-        g.value[g.values].v = v;
-        g.value[g.values].size = (uint8_t)size;
-        g.values++;
+        g.value[g.values++] = (struct held){
+            v, (uint8_t)(0x84u | (value << 4) | (write ? 8u : 0u) | ss(size)),
+            (uint8_t)size};
     }
 }
 
@@ -531,7 +549,6 @@ armv7m_exc_t armv7m_tu_unaligned(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
         }
     }
     look(c);
-    empty_paths(c);
     if (x == ARMV7M_X_NONE) {
         if (!write) {
             *v = got;
@@ -545,11 +562,9 @@ static void pc_compared(uint32_t pc)
 {
     for (uint32_t n = 0u; n < COMPARATORS; n++) {
         const uint32_t fn = g.function[n] & FUNCTION;
-        const uint32_t m = (1u << (g.mask[n] & 31u)) - 1u;
 
-        if ((fn == FUNCTION_PC || fn == 4u) &&
-            !(n == 0u && (g.function[0] & CYCMATCH) != 0u) &&
-            ((pc ^ g.comp[n]) & ~m & ~1u) == 0u) {
+        if ((fn == FUNCTION_PC || fn == 4u) && (g.function[n] & CYCMATCH) == 0u &&
+            (pc & ~masked(n)) == g.comp[n]) {
             g.function[n] |= MATCHED;
         }
     }
@@ -561,11 +576,22 @@ static void pc_compared(uint32_t pc)
 
 void armv7m_tu_exception(armv7m_cpu_t *c, uint32_t what, uint32_t exc)
 {
-    say_values(); /* the frame's */
-    if (dwt_speaks() && (g.ctrl & EXCTRCENA) != 0u) {
-        packet(0x0Eu, exc | (what << 12), 2u);
+    const bool say = dwt_speaks() && (g.ctrl & EXCTRCENA) != 0u;
+
+    if (what == ARMV7M_TU_RETURN) { /* before what it loaded */
+        if (say) {
+            packet(0x0Eu, exc | (what << 12), 2u);
+        }
+        say_held();
+    } else {
+        say_held(); /* the frame's */
+        if (say) {
+            packet(0x0Eu, exc | (what << 12), 2u);
+        }
     }
-    if (what != ARMV7M_TU_EXIT) {
+    if (what == ARMV7M_TU_EXIT) {
+        g.returning = true;
+    } else {
         g.landed = true;
         g.landed_at = c->r[ARMV7M_PC];
         c->tu.pc = g.landed_at;
@@ -606,11 +632,10 @@ emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
         }
         why = armv7m_run(c, want, &n);
         done += n;
-        say_values();
+        say_held();
         if (g.pcs && g.landed && c->r[ARMV7M_PC] != g.landed_at) {
             pc_compared(g.landed_at); /* its first instruction, gone by with it */
         }
-        to_now(c);
         if (n == 0u) {
             break; /* it does not run at all */
         }
@@ -664,6 +689,12 @@ static bool refuses(const armv7m_cpu_t *c, bool locked)
     return locked && c->tu.mode != ARMV7M_TU_OUT;
 }
 
+/* Whose register: less than COMPARATORS, or nobody's. */
+static uint32_t comparator(uint32_t r)
+{
+    return (r - 0x20u) >> 4;
+}
+
 static uint32_t itm_read(const armv7m_cpu_t *c, uint32_t r)
 {
     if (r < 0x80u) {
@@ -694,8 +725,8 @@ static uint32_t dwt_read(const armv7m_cpu_t *c, uint32_t r)
     if (r >= 0x08u && r < 0x1Cu) {
         return g.count[(r - 0x08u) >> 2];
     }
-    if (r >= 0x20u && r < 0x20u + 16u * COMPARATORS) {
-        const uint32_t n = (r - 0x20u) >> 4;
+    if (comparator(r) < COMPARATORS) {
+        const uint32_t n = comparator(r);
 
         switch (r & 0xCu) {
         case 0x0u:
@@ -750,10 +781,10 @@ static void dwt_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
         g.cyccnt = v;
     } else if (r >= 0x08u && r < 0x1Cu) {
         g.count[(r - 0x08u) >> 2] = v & 0xFFu;
-    } else if (r >= 0x20u && r < 0x20u + 16u * COMPARATORS) {
+    } else if (comparator(r) < COMPARATORS) {
         static const uint32_t k_function[COMPARATORS] = {0xAFu, 0x00033D2Fu, 0x2Fu,
                                                          0x2Fu};
-        const uint32_t n = (r - 0x20u) >> 4;
+        const uint32_t n = comparator(r);
 
         switch (r & 0xCu) {
         case 0x0u:
@@ -795,7 +826,6 @@ static void itm_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
     } else if (r == 0xE40u && c->access_priv) {
         g.tpr = v & 0xFu;
     } else if (r == 0xE80u && c->access_priv) {
-        stamp_due();
         if (!stamps()) {
             g.stamped = g.at; /* where the times begin, if they do now */
         }
@@ -822,12 +852,10 @@ static uint32_t part_of(uint32_t v, uint32_t off, uint32_t size)
     return size == 4u ? v : v & ((1u << (8u * size)) - 1u);
 }
 
-static uint32_t whole_of(uint32_t was, uint32_t off, uint32_t size, uint32_t v)
+/* A byte or a halfword written is a word, and the rest of it is 0 (swo.c `parts`). */
+static uint32_t whole_of(uint32_t v, uint32_t off, uint32_t size)
 {
-    const uint32_t at = 8u * (off & 3u);
-    const uint32_t field = size == 4u ? 0xFFFFFFFFu : ((1u << (8u * size)) - 1u) << at;
-
-    return (was & ~field) | ((v << at) & field);
+    return size == 4u ? v : (v & ((1u << (8u * size)) - 1u)) << (8u * (off & 3u));
 }
 
 static emu_fault_t tu_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
@@ -842,7 +870,7 @@ static emu_fault_t tu_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out
     }
     if (g.on && dwt) {
         /* CYCCNT, and MATCHED of a comparator that has it. */
-        if (r == 0x04u || (r >= 0x20u && r < 0x60u)) {
+        if (r == 0x04u || comparator(r) < COMPARATORS) {
             if (armv7m_tu_waits(c)) {
                 return EMU_FAULT_LOAD;
             }
@@ -880,15 +908,9 @@ static emu_fault_t tu_write(void *ctx, uint32_t off, uint32_t size, uint32_t val
     if (off < 0x80u) {
         stimulus(c, off, size, val);
     } else if (dwt) {
-        if (size != 4u) {
-            val = whole_of(dwt_read(c, r), off, size, val);
-        }
-        dwt_write(c, r, val);
+        dwt_write(c, r, whole_of(val, off, size));
     } else {
-        if (size != 4u) {
-            val = whole_of(itm_read(c, r), off, size, val);
-        }
-        itm_write(c, r, val);
+        itm_write(c, r, whole_of(val, off, size));
     }
     return EMU_FAULT_NONE;
 }
@@ -898,14 +920,16 @@ const struct emu_dev_ops armv7m_tu_ops = {
     .write = tu_write,
 };
 
+#define PINS 0x0Bu /* SSPSR, and what CSPSR takes: 1, 2 or 4 of them */
+
 static uint32_t tpiu_register(uint32_t r)
 {
     if (r >= 0xFD0u) {
         return id_register(r, 0xB9A9u, 0x90u);
     }
     switch (r) {
-    case 0x000u: /* SSPSR: 1, 2 and 4 pins */
-        return 0x0Bu;
+    case 0x000u:
+        return PINS;
     case 0x004u:
         return g.cspsr;
     case 0x010u:
@@ -940,13 +964,12 @@ static emu_fault_t tpiu_read(void *ctx, uint32_t off, uint32_t size, uint32_t *o
 
 static emu_fault_t tpiu_write(void *ctx, uint32_t off, uint32_t size, uint32_t val)
 {
-    const uint32_t r = off & ~3u;
-    const uint32_t v = whole_of(tpiu_register(r), off, size, val);
+    const uint32_t v = whole_of(val, off, size);
 
     (void)ctx;
-    switch (r) {
+    switch (off & ~3u) {
     case 0x004u:
-        g.cspsr = v;
+        g.cspsr = v & PINS;
         break;
     case 0x010u:
         g.acpr = v & 0x1FFFu;
@@ -958,13 +981,13 @@ static emu_fault_t tpiu_write(void *ctx, uint32_t off, uint32_t size, uint32_t v
         g.ffcr = (v & 2u) | 0x100u;
         break;
     case 0xF00u:
-        g.itctrl = v & 1u;
+        g.itctrl = v & 3u;
         break;
     case 0xFA0u:
-        g.claim |= val & 0xFu;
+        g.claim |= v & 0xFu;
         break;
     case 0xFA4u:
-        g.claim &= ~val;
+        g.claim &= ~v;
         break;
     default:
         break;

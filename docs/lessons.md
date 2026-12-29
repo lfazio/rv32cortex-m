@@ -7766,3 +7766,39 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   before the compiled code did it again. An ST's window starts past its first
   2 KB, which is why nothing had said so. It reads now only where the compiled
   code would have without a call, alignment and all.
+
+## The Cortex-M7's trace units (2026-12-29)
+
+- **The board had agreed with all it was asked.** The F746 was asked before the
+  emulator had a line of these units, 384 lines, and the code written from its
+  answers gave every one of them back. Broken line by line, 253 mutants of 882
+  gave them back too. Half did nothing but look more often than was needed. The
+  others were each a question nobody had put: every comparator with a mask had been
+  given an address with those bits clear, every register had been written as a
+  word, no pc had been watched in a handler, no exception's packets had stood
+  beside its frame's. Put to the board, in five seconds, they found the emulator
+  wrong in five ways. A comparator with a bit set under its mask matches nothing at
+  all, where the code had masked both sides, as anybody would. A return says where
+  it goes before it says what it loaded. A byte written to a register clears the
+  other three. Tests written from the code would have held all five in place.
+- **A question asked of nobody cost 7%.** An access under watch has to be told
+  whole, and the interpreter makes an unaligned one a byte at a time, so `rd_u` and
+  `wr_u` were given a test in front of that loop. CoreMark's interpreter went from
+  136.4 to 145.6 cycles an instruction on the F746, Dhrystone's from 159.5 to 171.7,
+  with nothing watched and hardly an unaligned access in either. The test was not
+  the cost: with it, GCC put the byte loop inside both functions, and they grew in
+  the loop that calls them. Out of line (`rd_parts`, `wr_parts`) they are 135.7 and
+  158.9, and ARMv8-M's, which has no such units, went from 152.5 to 145.9: the
+  loop had been there to take out all along.
+- **Somebody knocked, and it was not the debugger.** GdbTrace opens the gdb port to
+  see that something listens, closes it, and has gdb open it again. The emulator
+  holds the guest until a debugger comes; one came and left, so the guest was let
+  go and had run to its end when gdb arrived. It said "Connection timed out", which
+  is what a port that nobody answers says too. A client is one that has said
+  something now (`said_something`).
+- **Five instructions that took 65.** GdbTrace gave the handlers of a guest that
+  length, with a period that was right to the instruction. The bytes were read by
+  hand: a local timestamp follows the packets it is the time of (D4.2.4), and the
+  tool gives a packet the time of the last one before it, so an entry has the time
+  of whatever was said before the exception. The emulator was right and has
+  been left so; the figure is named in [trace.md](trace.md) as one not to believe.

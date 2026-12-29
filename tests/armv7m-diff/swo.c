@@ -46,7 +46,10 @@ extern char swo_ops[];
 extern op_t op_ldr, op_ldrh, op_ldrb, op_str, op_strh, op_strb, op_ldrd, op_strd,
     op_ldm4, op_stm4, op_ldm2, op_ldm3, op_vldr, op_vldrd, op_vstrd, op_ldrex, op_pld,
     op_ldrne, op_svc, op_svc_at, op_user_str, op_user_ldr, op_loop;
-extern void swo_handler(void), swo_privileged(void), swo_fault(void), swo_nesting(void);
+extern void swo_handler(void), swo_privileged(void), swo_fault(void), swo_nesting(void),
+    swo_loading(void);
+extern uint32_t swo_get1(uint32_t addr), swo_get2(uint32_t addr);
+extern void swo_put1(uint32_t addr, uint32_t v), swo_put2(uint32_t addr, uint32_t v);
 volatile uint32_t swo_faults;
 
 static uint32_t buf[64] __attribute__((aligned(256)));
@@ -172,7 +175,7 @@ static void t_registers(void)
     say("stim-off", REG(STIM));
     DWT_CTRL = CYCCNTENA;
     DWT_CYCCNT = 0x1000u;
-    __asm__ volatile("nop; nop; nop; nop");
+    op_loop(100u, 0u);
     say("cyccnt-moves", DWT_CYCCNT > 0x1000u && DWT_CYCCNT < 0x2000u);
     DWT_CTRL = 0u;
     DWT_CYCCNT = 0x77u;
@@ -617,6 +620,288 @@ static void t_times(uint32_t *n)
     ITM_TCR = 1u << 16 | 1u << 3 | 1u;
 }
 
+static uint32_t all_vectors(void (*handler)(void))
+{
+    const uint32_t was = VTOR;
+
+    for (uint32_t i = 0u; i < 32u; i++) {
+        vectors[i] = (uint32_t)handler | 1u;
+    }
+    VTOR = (uint32_t)vectors;
+    __asm__ volatile("dsb; isb");
+    return was;
+}
+
+/* A handler's own accesses and pcs, from its first instruction on. */
+static void t_handlers(uint32_t *n)
+{
+    const uint32_t was = all_vectors(swo_loading);
+
+    for (uint32_t i = 0u; i < 4u; i++) { /* a pc, by comparator 1 */
+        quiet();
+        watch(1u, ((uint32_t)swo_loading & ~1u) + 2u * i, 0u, 8u);
+        go(op_svc, AT(0x10u), 0x44u);
+        say("handler-pc", DWT_FUNCTION(1));
+    }
+    for (uint32_t f = 1u; f <= 3u; f++) {
+        mark(++*n);
+        watch(0u, AT(0x10u), 0u, f);
+        go(op_svc, AT(0x10u), 0x45u);
+    }
+    mark(++*n); /* the table that the entry has just read */
+    vectors[16] = 0x12345678u;
+    watch(0u, (uint32_t)vectors, 7u, 0x22u);
+    go(op_svc, (uint32_t)&vectors[16], 0x9ABCDEF0u);
+    for (uint32_t w = 0u; w < 4u; w++) { /* a frame's words beside the exception's */
+        static const uint8_t k_f[] = {2u, 1u, 0x21u};
+
+        if (w == 2u) {
+            continue; /* r12 and lr, which are the image's */
+        }
+        for (uint32_t f = 0u; f < sizeof(k_f) / sizeof(k_f[0]); f++) {
+            mark(++*n);
+            DWT_CTRL = CYCCNTENA | EXCTRCENA;
+            watch(0u, AT(0x80u) + 8u * w, 3u, k_f[f]);
+            go(op_svc_at, AT(0xA0u), 0x46u);
+        }
+    }
+    mark(++*n); /* the exceptions first, and then those who may say them */
+    ITM_TCR = 1u << 16 | 1u;
+    DWT_CTRL = CYCCNTENA | EXCTRCENA;
+    ITM_TCR = 1u << 16 | 1u << 3 | 1u;
+    go(op_svc, AT(0x10u), 0x47u);
+
+    /* Which pcs a comparator has: bit 0, and a mask. */
+    static const struct {
+        int8_t off;
+        uint8_t mask;
+    } k_pc[] = {{0, 0u}, {1, 0u}, {2, 0u}, {4, 0u}, {2, 1u}, {2, 2u}, {6, 2u}, {6, 3u},
+                {8, 3u}, {5, 3u}, {12, 4u}, {0, 1u}, {0, 2u}, {0, 3u}, {0, 4u}, {-8, 4u},
+                {-8, 3u}, {-7, 4u}, {-4, 4u}, {-8, 5u}, {-8, 31u}};
+
+    say("op-ldrb", (uint32_t)op_ldrb & 31u); /* 8 past a multiple of 16 */
+    for (uint32_t i = 0u; i < sizeof(k_pc) / sizeof(k_pc[0]); i++) {
+        quiet();
+        watch(1u, ((uint32_t)op_ldrb & ~1u) + (uint32_t)k_pc[i].off, k_pc[i].mask, 8u);
+        go(op_ldrb, AT(0x10u), 0u);
+        say("pc-masked", DWT_FUNCTION(1));
+    }
+    /* And of an address, with bits set that the mask takes away. */
+    for (uint32_t mask = 0u; mask <= 4u; mask++) {
+        for (uint32_t off = 0u; off < 8u; off++) {
+            static op_t *const k_op[] = {op_strb, op_strh, op_str};
+
+            for (uint32_t i = 0u; i < 3u; i++) {
+                uint32_t had = 0u;
+
+                quiet();
+                watch(1u, AT(0x20u) + off, mask, 0x0Au);
+                for (uint32_t at = 0u; at < 16u; at += 1u << i) {
+                    (void)DWT_FUNCTION(1);
+                    k_op[i](AT(0x20u) + at, 0u);
+                    __asm__ volatile("dsb");
+                    had |= (DWT_FUNCTION(1) >> 24 & 1u) << at;
+                }
+                say("address-masked", had);
+            }
+        }
+    }
+    VTOR = was;
+    __asm__ volatile("dsb; isb");
+}
+
+/* An access across two words, from each place in one, and who has the next word;
+ * and one instruction that a comparator has the pc of, and another an address. */
+static void t_across(uint32_t *n)
+{
+    static op_t *const k_op[] = {op_str, op_strh, op_ldr, op_ldrh};
+
+    for (uint32_t i = 0u; i < sizeof(k_op) / sizeof(k_op[0]); i++) {
+        for (uint32_t off = 0u; off < 12u; off++) {
+            quiet();
+            watch(1u, AT(0x20u), 2u, 11u);
+            watch(2u, AT(0x24u), 2u, 11u);
+            watch(3u, AT(0x28u), 2u, 11u);
+            go(k_op[i], AT(0x20u + off), 0u);
+            say("across", (DWT_FUNCTION(1) >> 24 & 1u) | (DWT_FUNCTION(2) >> 23 & 2u) |
+                              (DWT_FUNCTION(3) >> 22 & 4u));
+        }
+    }
+    static const uint8_t k_f[][2] = {{1u, 0x21u}, {0x21u, 1u}, {3u, 0x21u}, {0x21u, 3u},
+                                     {2u, 1u}, {1u, 2u}, {2u, 0x21u}, {0x21u, 2u},
+                                     {0x22u, 1u}, {1u, 0x22u}};
+
+    for (uint32_t i = 0u; i < sizeof(k_f) / sizeof(k_f[0]); i++) {
+        for (uint32_t k = 0u; k < 2u; k++) {
+            mark(++*n);
+            buf[16] = 0x10101010u;
+            buf[17] = 0x20202020u;
+            watch(0u, AT(0x40u), 2u, k_f[i][0]);
+            watch(1u, AT(0x44u), 2u, k_f[i][1]);
+            go(k == 0u ? op_ldm2 : op_strd, AT(0x40u), 0x30303030u);
+        }
+    }
+}
+
+static void t_more_values(void)
+{
+    static const uint32_t k_v[] = {0x00000011u, 0x00001100u, 0x11000000u, 0x00000111u,
+                                   0x00001111u, 0x11110000u, 0x00111100u, 0x01111110u,
+                                   0x11111111u, 0x91111111u};
+
+    for (uint32_t wide = 0u; wide < 3u; wide++) {
+        quiet();
+        DWT_COMP(1) = 0x11111111u;
+        DWT_FUNCTION(1) = 0x10Bu | wide << 10 | 1u << 12 | 1u << 16;
+        for (uint32_t i = 0u; i < sizeof(k_v) / sizeof(k_v[0]); i++) {
+            (void)DWT_FUNCTION(1);
+            go(op_str, AT(0x60u), k_v[i]);
+            say("value-of", DWT_FUNCTION(1));
+        }
+    }
+    for (uint32_t link = 0u; link < 16u; link++) {
+        quiet();
+        DWT_COMP(0) = AT(0x60u);
+        DWT_COMP(2) = AT(0x68u);
+        DWT_COMP(3) = AT(0x6Cu);
+        DWT_COMP(1) = 0x5A5A5A5Au;
+        DWT_FUNCTION(1) = 0x90Bu | (link & 3u) << 12 | (link >> 2) << 16;
+        for (uint32_t off = 0x60u; off <= 0x6Cu; off += 4u) {
+            (void)DWT_FUNCTION(1);
+            go(op_str, AT(off), 0x5A5A5A5Au);
+            say("link", DWT_FUNCTION(1));
+        }
+    }
+}
+
+/* A register's bytes and halfwords, read and written. */
+static void parts(const char *name, uint32_t addr)
+{
+    REG(addr) = 0x1122B344u;
+    __asm__ volatile("dsb");
+    for (uint32_t i = 0u; i < 4u; i++) {
+        say(name, swo_get1(addr + i));
+    }
+    say(name, swo_get2(addr));
+    say(name, swo_get2(addr + 2u));
+    swo_put1(addr + 1u, 0xA5u);
+    say(name, REG(addr));
+    swo_put2(addr + 2u, 0xC6D7u);
+    say(name, REG(addr));
+    say(name, swo_faults);
+}
+
+static void t_fields(uint32_t *n)
+{
+    static const uint16_t k_ids[] = {0xFD4u, 0xFD8u, 0xFDCu};
+    const uint32_t was = all_vectors(swo_fault);
+
+    quiet();
+    for (uint32_t i = 0u; i < sizeof(k_ids) / sizeof(k_ids[0]); i++) {
+        say("itm-id-more", REG(0xE0000000u + k_ids[i]));
+        say("dwt-id-more", REG(0xE0001000u + k_ids[i]));
+        say("tpiu-id-more", REG(0xE0040000u + k_ids[i]));
+    }
+    DWT_COMP(0) = 0x76543210u;
+    REG(0xE000101Cu) = 0x55u; /* PCSR, which is not to be written */
+    __asm__ volatile("dsb");
+    say("comp0-beside-pcsr", DWT_COMP(0));
+    say("dwt-hole-in", REG(0xE000102Cu));
+    say("itm-hole-low", REG(0xE0000080u));
+    REG(0xE000102Cu) = 0xFFFFFFFFu;
+    __asm__ volatile("dsb");
+    say("dwt-hole-in", REG(0xE000102Cu));
+    swo_faults = 0u;
+    parts("dwt-parts", 0xE0001020u);
+    parts("dwt-parts-3", 0xE0001050u);
+    quiet();
+    mark(++*n);
+    parts("itm-parts", 0xE0000E00u);
+    ITM_TER = 0xFFFFFFFFu;
+
+    /* The groups of ports that a user may open and close. */
+    vectors[11] = (uint32_t)swo_privileged | 1u;
+    __asm__ volatile("dsb");
+    for (uint32_t t = 0u; t < 16u; t += 1u) {
+        ITM_TPR = t;
+        ITM_TER = 0xFFFFFFFFu;
+        go(op_user_str, 0xE0000E00u, 0x24242424u);
+        say("user-ter-of", ITM_TER);
+    }
+    ITM_TPR = 0u;
+    ITM_TER = 0xFFFFFFFFu;
+    VTOR = was;
+    __asm__ volatile("dsb; isb");
+}
+
+/* The TPIU's own, when nobody listens any longer. */
+static void t_tpiu(void)
+{
+    static const struct {
+        const char *name;
+        uint16_t r;
+    } k[] = {{"tpiu-cspsr-w", 0x004u}, {"tpiu-acpr-w", 0x010u}, {"tpiu-sppr-w", 0x0F0u},
+             {"tpiu-ffcr-w", 0x304u}, {"tpiu-itctrl-w", 0xF00u}};
+    const uint32_t was = all_vectors(swo_fault);
+
+    vectors[11] = (uint32_t)swo_privileged | 1u;
+    __asm__ volatile("dsb");
+    swo_faults = 0u;
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        const uint32_t addr = 0xE0040000u + k[i].r;
+        const uint32_t kept = REG(addr);
+
+        for (uint32_t v = 0u; v < 34u; v++) {
+            REG(addr) = v < 32u ? 1u << v : v == 32u ? 0xFFFFFFFFu : 0u;
+            __asm__ volatile("dsb");
+            if (v < 5u || v > 31u || REG(addr) != 0u) {
+                say(k[i].name, REG(addr));
+            }
+        }
+        if (k[i].r == 0x010u) {
+            parts("tpiu-parts", addr);
+        }
+        REG(addr) = kept;
+        __asm__ volatile("dsb");
+    }
+    REG(0xE0040FA0u) = 0xFFFFFFFFu;
+    __asm__ volatile("dsb");
+    say("tpiu-claimset", REG(0xE0040FA0u));
+    say("tpiu-claimclr", REG(0xE0040FA4u));
+    REG(0xE0040FA4u) = 5u;
+    __asm__ volatile("dsb");
+    say("tpiu-claimset", REG(0xE0040FA0u));
+    say("tpiu-claimclr", REG(0xE0040FA4u));
+    REG(0xE0040FA0u) = 1u;
+    __asm__ volatile("dsb");
+    say("tpiu-claimclr", REG(0xE0040FA4u));
+    REG(0xE0040FA4u) = 0xFu;
+    __asm__ volatile("dsb");
+    say("tpiu-claimclr", REG(0xE0040FA4u));
+    say("tpiu-lsr", REG(0xE0040FB4u));
+    say("tpiu-hole", REG(0xE0040008u));
+    say("tpiu-faults", swo_faults);
+    const uint32_t kept = REG(0xE0040010u);
+
+    REG(0xE0040010u) = 0x123u;
+    __asm__ volatile("dsb");
+    go(op_user_str, 0xE0040010u, 0x77u);
+    say("user-tpiu", swo_faults);
+    say("user-tpiu-is", REG(0xE0040010u));
+    DEMCR &= ~(1u << 24); /* and without TRCENA */
+    __asm__ volatile("dsb; isb");
+    say("tpiu-off", REG(0xE0040010u));
+    REG(0xE0040010u) = 0x99u;
+    __asm__ volatile("dsb");
+    say("tpiu-off", REG(0xE0040010u));
+    DEMCR |= 1u << 24;
+    __asm__ volatile("dsb; isb");
+    say("tpiu-on-again", REG(0xE0040010u));
+    REG(0xE0040010u) = kept;
+    VTOR = was;
+    __asm__ volatile("dsb; isb");
+}
+
 int main(void)
 {
     uint32_t n = 0u;
@@ -655,7 +940,13 @@ int main(void)
     t_samples(&n);
     t_times(&n);
     t_switches(&n);
+    t_handlers(&n);
+    t_more_values();
+    t_across(&n);
+    t_fields(&n);
     mark(0xFFFFu);
+    drain();
+    t_tpiu();
     say("tests", n);
     put_s("DIFF-END\n");
     diff_stop();

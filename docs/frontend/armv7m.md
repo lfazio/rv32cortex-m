@@ -33,7 +33,8 @@ silicon was asked.
 | NVIC (98 lines, 4 priority bits), SysTick | implemented |
 | The NMI pin, from outside: `--nmi-at N` (`emu_cpu_ops_t::set_nmi`), pending the NMI as ICSR.NMIPENDSET does | implemented; `guest-armv7m-nmi-pin` on both backends |
 | Local exclusive monitor | implemented; keeps no address, as the M7's does |
-| Caches, the debug architecture, DWT/ITM | not modelled |
+| DWT, ITM and TPIU: data trace, pc samples, exceptions, a program's own words, on `--swo` ([trace.md](../trace.md#stage-4-the-dwt-the-itm-and-the-tpiu-and-the-pin)) | asked of the F746 (`swo.c`); the Cortex-M7's alone, not the other cores' |
+| Caches, breakpoints and the halting debug registers | not modelled |
 
 ---
 
@@ -438,6 +439,27 @@ binary measured as the base -- and the interpreter-only build takes the
 gain. Why an ITCM move costs the JIT build again is not known; this is
 the second time, at about the same size, and it was left there. That left the interpreter
 about 2.4% above 375f9bf's 143.44.
+
+<a id="the-trace-units-cost"></a>**The trace units (`armv7m_tu.c`,
+2026-12-29), and `rd_u` once more.** Nothing of theirs runs while nothing is
+traced but a test of a flag where an access has already left the fast path, and
+two at the end of a run of instructions. The F746, against dd285460, host
+cycles an instruction:
+
+| | before | as first written | shipped |
+|---|---|---|---|
+| CoreMark, interpreted | 136.40 | 145.57 | **135.68** |
+| Dhrystone, interpreted | 159.45 | 171.74 | **158.86** |
+| CoreMark under the JIT | 13.12 | 13.07 | 13.15 |
+| Dhrystone under the JIT | 14.55 | 14.61 | 14.54 |
+| ARMv8-M's CoreMark, interpreted | 152.45 | -- | **145.87** |
+
+The 6.7% was in none of the new code: a third question in the byte-at-a-time
+path of an unaligned access had GCC put that path inside `rd_u` and `wr_u`, which
+every load and store goes through, 206 and 234 bytes grown to 374 and 426. Kept
+out of line by name (`rd_parts`, `wr_parts`) they are smaller than they ever were.
+`t32_dual_excl` forced back into the loop beside that measured 133.90, for 2.4 KB
+more of ITCM, and was not kept: that room is every frontend's. 5.6 KB of flash.
 
 **Then a profile, before a fourth decode cache** (2026-11-14,
 `-DEMU_PC_PROFILE`, CoreMark x40 interpreted, 8,000 samples): the decode

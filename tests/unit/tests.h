@@ -67,6 +67,7 @@ void test_g4mh_hv(void);
 #endif
 #if EMU_GUEST_ARCH_ARMV7M
 void test_armv7m(void);
+void test_armv7m_tu(void);
 #endif
 #if EMU_GUEST_ARCH_ARMV6M
 void test_armv6m(void);
