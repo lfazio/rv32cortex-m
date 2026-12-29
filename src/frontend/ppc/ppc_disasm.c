@@ -10,6 +10,7 @@
 
 #include "ppc/ppc_disasm.h"
 #include "ppc/ppc_decode.h"
+#include "ppc/ppc_spe2.h"
 
 #if PPC_ENABLE_DISASM
 
@@ -66,6 +67,27 @@ static void mnemonic(out_t *o, const ppc_insn_t *d)
     }
 }
 
+#if PPC_SPE2
+static void spe2(out_t *o, uint32_t row, uint32_t w)
+{
+    const char *sep = " ";
+
+    put(o, "%s", ppc_spe2_name(row));
+    for (const char *f = ppc_spe2_form(row); *f != '\0'; f++) {
+        const int n = (int)ppc_spe2_operand(row, w, *f);
+
+        if (*f == 'd' || *f == 'a' || *f == 'b') {
+            put(o, "%sr%d", sep, n);
+        } else if (*f == 'm') {
+            put(o, "%s%d(r%u)", sep, n, (unsigned)((w >> 16) & 31u));
+        } else {
+            put(o, (*f == 'c') ? "%scr%d" : "%s%d", sep, n);
+        }
+        sep = ",";
+    }
+}
+#endif
+
 size_t ppc_disasm_mode(char *buf, size_t buflen, uint32_t pc, uint32_t insn,
                        unsigned len, bool vle)
 {
@@ -106,6 +128,12 @@ size_t ppc_disasm_mode(char *buf, size_t buflen, uint32_t pc, uint32_t insn,
         break;
     }
 
+#if PPC_SPE2
+    if (d.id == PPC_M_SPE2) {
+        spe2(o, d.imm & 0x3FFu, insn);
+        return out.len;
+    }
+#endif
     mnemonic(o, &d);
     switch (ppc_mn_format(d.id)) {
     case PPC_F_NONE:

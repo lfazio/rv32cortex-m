@@ -751,6 +751,10 @@ set(G4MH_MPU_ENTRIES "32" CACHE STRING "G4MH MPU entries (1..32)")
 option(G4MH_ENABLE_DISASM "Build the G4MH disassembler" ON)
 option(ARMV7M_ENABLE_DISASM "Build the ARMv7-M disassembler" ON)
 option(PPC_ENABLE_DISASM "Build the e200z7 disassembler" ON)
+# The e200z760n3's signal processing extension in place of the z759n3's:
+# 780 instructions more, SPEFSCR's rounding mode, and its own rule for
+# what is misaligned (docs/frontend/ppc.md).
+option(PPC_SPE2 "SPE 2.1, the e200z760n3's, in place of SPE 1.1" OFF)
 option(M68K_ENABLE_DISASM "Build the 68000 disassembler" ON)
 # The Atari ST round the 68000 (docs/frontend/atarist.md), as a frontend
 # of its own. Off on a board until one runs it.
@@ -1189,6 +1193,7 @@ if(EMU_GUEST_ARCH_PPC)
         src/frontend/ppc/ppc_intc.c
         src/frontend/ppc/ppc_mmu.c
         src/frontend/ppc/ppc_spe.c
+        $<$<BOOL:${PPC_SPE2}>:src/frontend/ppc/ppc_spe2.c>
         src/frontend/ppc/ppc_sscm.c
         src/frontend/ppc/ppc_stm.c
         src/frontend/ppc/ppc_swt.c
@@ -1202,6 +1207,7 @@ if(EMU_GUEST_ARCH_PPC)
 
     target_compile_definitions(emucore PUBLIC
         PPC_ENABLE_DISASM=$<BOOL:${PPC_ENABLE_DISASM}>
+        PPC_SPE2=$<BOOL:${PPC_SPE2}>
         PPC_CORE_COUNT=${PPC_CORE_COUNT}u
     )
 endif()
@@ -1870,7 +1876,11 @@ if(EMU_GUEST_ARCH_PPC)
     else()
         set(_ppc_cores "${PPC_CORE_COUNT} cores")
     endif()
-    list(APPEND _frontends "ppc (e200z7, Book E and VLE, big-endian, ${_ppc_cores})")
+    set(_ppc_spe "SPE 1.1")
+    if(PPC_SPE2)
+        set(_ppc_spe "SPE 2.1")
+    endif()
+    list(APPEND _frontends "ppc (e200z7, Book E and VLE, ${_ppc_spe}, big-endian, ${_ppc_cores})")
 endif()
 if(EMU_GUEST_ARCH_ARMV7M)
     list(APPEND _frontends "armv7m (ARMv7E-M, Thumb-2)")

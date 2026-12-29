@@ -28,6 +28,7 @@
 
 #include "ppc/ppc_cpu.h"
 #include "ppc/ppc_decode.h"
+#include "ppc/ppc_spe2.h"
 
 #include "emu/emu_bus.h"
 
@@ -553,6 +554,16 @@ static bool fault(ppc_cpu_t *c, uint32_t pc, bool store, ppc_ivor_t x)
  */
 static bool aligned(ppc_cpu_t *c, uint32_t pc, uint32_t ea, uint32_t size, bool store)
 {
+#if PPC_SPE2
+    /*
+     * The e200z760n3's rule is another (6.2.10.2): evldd, evldw, evldh and
+     * the stores beside them "not aligned to a 32-bit boundary", and no
+     * other access.
+     */
+    if (size != 8u || (ea & 3u) == 0u) {
+        return true;
+    }
+#endif
     if ((ea & (size - 1u)) == 0u) {
         return true;
     }
@@ -590,7 +601,7 @@ static ppc_exc_t page_of(ppc_cpu_t *c, uint32_t ea, bool store, uint32_t *pa, bo
 static bool store_refused(ppc_cpu_t *c, uint32_t ea, uint32_t pa0, uint32_t size,
                           uint32_t width)
 {
-    const uint8_t wbit = (width == 2u) ? EMU_W16 : EMU_W32;
+    const uint8_t wbit = (width == 1u) ? EMU_W8 : (width == 2u) ? EMU_W16 : EMU_W32;
 
     for (uint32_t off = 0u; off < size; off += width) {
         const uint32_t pa = pa0 + off;
@@ -605,6 +616,60 @@ static bool store_refused(ppc_cpu_t *c, uint32_t ea, uint32_t pa0, uint32_t size
     }
     return false;
 }
+
+#if PPC_SPE2
+/*
+ * The same for an access that may be unaligned, and so in two pages: a
+ * unit at a time, an element where they are aligned and otherwise a
+ * byte, as ppc_store splits them.
+ */
+bool ppc_spe_store_ok(ppc_cpu_t *c, uint32_t pc, uint32_t ea, uint32_t size,
+                      uint32_t width, bool *le)
+{
+    const uint32_t unit = ((ea & (width - 1u)) == 0u) ? width : 1u;
+
+    for (uint32_t off = 0u; off < size; off += unit) {
+        uint32_t pa;
+        bool e;
+        const ppc_exc_t x = page_of(c, ea + off, true, &pa, &e);
+
+        if (x != PPC_EXC_NONE) {
+            return fault(c, pc, true, (ppc_ivor_t)x);
+        }
+        if (off == 0u) {
+            *le = e;
+        }
+        if (store_refused(c, ea + off, pa, unit, unit)) {
+            return fault(c, pc, true, PPC_IVOR_DATA_STORAGE);
+        }
+    }
+    return true;
+}
+
+bool ppc_spe_aligned(ppc_cpu_t *c, uint32_t pc, uint32_t ea, uint32_t size,
+                     uint32_t el, bool store)
+{
+    return el == 1u || aligned(c, pc, ea, size, store);
+}
+
+bool ppc_spe_page(ppc_cpu_t *c, uint32_t pc, uint32_t ea, bool *le)
+{
+    uint32_t pa;
+    const ppc_exc_t x = page_of(c, ea, false, &pa, le);
+
+    return x == PPC_EXC_NONE || fault(c, pc, false, (ppc_ivor_t)x);
+}
+
+bool ppc_spe_fault(ppc_cpu_t *c, uint32_t pc, bool store, ppc_ivor_t x)
+{
+    return fault(c, pc, store, x);
+}
+
+void ppc_spe_overflow(ppc_cpu_t *c, bool ovh, bool ovl)
+{
+    overflow(c, ovh, ovl);
+}
+#endif
 
 static bool ev_load(ppc_cpu_t *c, const I *d, uint32_t pc)
 {
@@ -766,17 +831,24 @@ static bool ev_store(ppc_cpu_t *c, const I *d, uint32_t pc)
     if (!aligned(c, pc, ea, d->size, true)) {
         return false;
     }
+#if PPC_SPE2
+    (void)pa;
+    if (!ppc_spe_store_ok(c, pc, ea, n * width, width, &le)) {
+        return false;
+    }
+#else
     if ((x = page_of(c, ea, true, &pa, &le)) != PPC_EXC_NONE) {
         return fault(c, pc, true, (ppc_ivor_t)x);
     }
+    if (store_refused(c, ea, pa, n * width, width)) {
+        return fault(c, pc, true, PPC_IVOR_DATA_STORAGE);
+    }
+#endif
     if (le && (d->id == PPC_M_EVSTDD || d->id == PPC_M_EVSTDDX)) {
         const uint32_t t = v[0];
 
         v[0] = v[1];
         v[1] = t;
-    }
-    if (store_refused(c, ea, pa, n * width, width)) {
-        return fault(c, pc, true, PPC_IVOR_DATA_STORAGE);
     }
     for (uint32_t i = 0u; i < n; i++) {
         if ((x = ppc_store(c, ea + i * width, width, v[i])) != PPC_EXC_NONE) {

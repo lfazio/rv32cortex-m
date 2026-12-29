@@ -26,6 +26,7 @@
  */
 
 #include "ppc/ppc_decode.h"
+#include "ppc/ppc_spe2.h"
 
 typedef ppc_insn_t I;
 
@@ -1651,6 +1652,22 @@ static void d_4(uint32_t w, I *d)
     if (d_ev(w, xo, d)) {
         return;
     }
+#if PPC_SPE2
+    /* Its own slots, and SPE 1.1's one-operand forms' where rB is not 0. */
+    {
+        const int32_t row = ppc_spe2_find(w);
+
+        if (row >= 0) {
+            set(d, PPC_M_SPE2);
+            d->imm = ppc_spe2_op((uint32_t)row, w);
+            return;
+        }
+        if (row == PPC_SPE2_RESERVED) {
+            set(d, PPC_M_SPE);
+            return;
+        }
+    }
+#endif
     if ((k_spe_xo[xo >> 5] & (1u << (xo & 31u))) != 0u) {
         set(d, PPC_M_SPE); /* the EFPU's vector half, and reserved SPE forms */
     }

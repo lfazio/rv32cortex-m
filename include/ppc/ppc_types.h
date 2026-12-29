@@ -61,6 +61,7 @@ extern "C" {
 #define PPC_ESR_PPR (1u << 26)   /* bit  5: privileged instruction  */
 #define PPC_ESR_PTR (1u << 25)   /* bit  6: trap                    */
 #define PPC_ESR_ST (1u << 23)    /* bit  8: the access was a store  */
+#define PPC_ESR_PUO (1u << 18)   /* bit 13: unimplemented           */
 #define PPC_ESR_BO (1u << 17)    /* bit 14: byte ordering/mismatch  */
 #define PPC_ESR_SPE (1u << 7)    /* bit 24: SPE/EFPU operation      */
 #define PPC_ESR_VLEMI (1u << 5)  /* bit 26: a VLE instruction       */
@@ -108,8 +109,14 @@ extern "C" {
 #define PPC_SPEFSCR_FOVFE (1u << 2)
 #define PPC_SPEFSCR_FRMC 3u /* 0 RN, 1 RZ, 2 RP, 3 RM */
 
-/* Every implemented bit: bits 8:9 and 24 are reserved, MODE reads 0. */
+/* Every implemented bit: bits 8:9 and 24 are reserved, MODE reads 0.
+ * Bit 9 is RM with SPE 2.1: half a unit added, or the nearest even. */
+#define PPC_SPEFSCR_RM (1u << 22)
+#if defined(PPC_SPE2) && PPC_SPE2
+#define PPC_SPEFSCR_IMPL 0xFF7EFF7Fu
+#else
 #define PPC_SPEFSCR_IMPL 0xFF3EFF7Fu
+#endif
 
 /*
  * Condition register. Eight 4-bit fields, CR0..CR7, numbered from the

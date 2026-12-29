@@ -50,6 +50,7 @@
 #include "ppc/ppc_cpu.h"
 #include "ppc/ppc_decode.h"
 #include "ppc/ppc_fpu.h"
+#include "ppc/ppc_spe2.h"
 
 #include "emu/emu_ir.h"
 #include "emu/emu_jit.h"
@@ -382,6 +383,7 @@ PPC_IR_EFS_FAST(ppc_ir_efsdiv, ppc_fpu_div_fast, ppc_fpu_div)
 #define SPE_IDX (1u << 28)
 #define SPE_EVFS (1u << 29)
 #define SPE_UI_NEG (1u << 30)
+#define SPE_SPE2 (1u << 31) /* the rest is ppc_spe2.h's op */
 #define SPE_AUX_SET 0x80u
 
 /* A compound literal, the rest zero: a memset call was 7% of spebench. */
@@ -413,6 +415,19 @@ static uint32_t ppc_ir_spe(emu_cpu_t *cpu, uint32_t a, uint32_t pc, uint32_t aux
     ppc_cpu_t *const c = (ppc_cpu_t *)cpu;
     I d;
 
+#if PPC_SPE2
+    if ((a & SPE_SPE2) != 0u) {
+        if ((c->msr & PPC_MSR_SPE) == 0u) {
+            ppc_cpu_raise(c, PPC_IVOR_SPE_UNAVAIL, pc, PPC_ESR_SPE);
+            return raised(c);
+        }
+        if (!ppc_spe2_exec(c, a & PPC_SPE2_OP_MASK, pc)) {
+            return raised(c);
+        }
+        c->pc = pc + 4u;
+        return 0u;
+    }
+#endif
     spe_unpack(a, aux, &d);
     if ((c->msr & PPC_MSR_SPE) == 0u && d.id != PPC_M_BRINC) {
         ppc_cpu_raise(c, PPC_IVOR_SPE_UNAVAIL, pc, PPC_ESR_SPE);
@@ -2798,7 +2813,10 @@ static void lower_spe(T *t, const I *d)
     uint32_t a;
     uint32_t aux;
 
-    if (!spe_pack(d, &a, &aux)) {
+    if (d->sem == PPC_S_SPE2) {
+        a = SPE_SPE2 | d->imm;
+        aux = SPE_AUX_SET;
+    } else if (!spe_pack(d, &a, &aux)) {
         lower_helper(t);
         return;
     }
@@ -2979,7 +2997,8 @@ uint32_t ppc_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
                 t.counted = false;
                 if (is_efs(&d)) {
                     lower_efs(&t, &d);
-                } else if (d.sem == PPC_S_EV || d.sem == PPC_S_EVFS) {
+                } else if (d.sem == PPC_S_EV || d.sem == PPC_S_EVFS ||
+                           d.sem == PPC_S_SPE2) {
                     lower_spe(&t, &d);
                 } else {
                     lower_helper(&t);

@@ -239,7 +239,7 @@ ERRATA = [
                     'temp[16:31])')],
      'its first halfword is left out: as evaddhx and evaddhxus have it'),
     # an operand or a variable that is another
-    ('evavgwu', [('EXTS(b', 'EXTZ(b')], 'the unsigned average'),
+    ('evavgwu evavgwur', [('EXTS(b', 'EXTZ(b')], 'the unsigned average'),
     ('evsad4ub', [('raA[', 'a[')], 'a register\'s name'),
     ('evmbeumiaah evmboumiaah', [('rD[', 'd[')], 'a register\'s name'),
     ('evabsds', [('| ovl', '| ov')], 'ov is the page\'s one flag'),
@@ -270,6 +270,8 @@ ERRATA = [
     ('evilveoh', [('a[0:15] || b[0:15] || a[32:47] || b[32:47]',
                    'a[0:15] || b[16:31] || a[32:47] || b[48:63]')],
      'evilveh\'s operands; the prose has rB\'s odd halfwords'),
+    ('evdotpwxgssmfaa3', [('EXTS[66](temph[0:64]) + ', 'EXTS[66](temph[0:64]) - ')],
+     'a difference, by its title, its figure and the other three'),
     ('evdotpwcssfraaw3', [('b[32:63]×[sf] a[0:31]', 'b[32:63]×[sf] c[0:31]')],
      'a is what is added to; the test under it is of c'),
     ('evsrwis', [('b[32:63', 'a[32:63')], 'b is the count'),
@@ -278,6 +280,59 @@ ERRATA = [
      [('if A = 1 then ACC', 'ACC'), ('mov | ov', 'ov')],
      'accumulating, it always writes ACC; an integer product has no mov'),
     ('evdotpwassiaa3', [('mov | ov', 'ov')], 'the same'),
+    ('evdotp4hgasumi evdotp4hgasumiaa', [('EXTS(temp1[0:31]) + EXTS(temp1[0:31])',
+      'EXTS(temp0[0:31]) + EXTS(temp1[0:31])')],
+     'four products, of which it adds one twice'),
+    ('evdotp4hgaumi evdotp4hgaumiaa', [('EXTZ(temp1[0:31]) + EXTZ(temp1[0:31])',
+      'EXTZ(temp0[0:31]) + EXTZ(temp1[0:31])')],
+     'four products, of which it adds one twice'),
+    ('evdotp4hgasumiaa3', [('EXTS[64](temp1[0:31]) + EXTS[64](temp1[0:31])',
+      'EXTS[64](temp0[0:31]) + EXTS[64](temp1[0:31])')],
+     'four products, of which it adds one twice'),
+    ('evdotp4hgaumiaa3', [('EXTZ[64](temp1[0:31]) + EXTZ[64](temp1[0:31])',
+      'EXTZ[64](temp0[0:31]) + EXTZ[64](temp1[0:31])')],
+     'four products, of which it adds one twice'),
+    ('evdotpbasumiaaw3', [('b[32:39]×[sui] a[32:39]', 'b[32:39]×[sui] c[32:39]')],
+     'c is the other factor of all the others'),
+    ('evdotpbaumiaaw', [('a[0:7]×[ui] a[0:7]', 'a[0:7]×[ui] b[0:7]')],
+     'and b here'),
+    ('evaddsubfw', [('a[32:63] - b[32:63]', 'b[32:63] - a[32:63]')],
+     'a is subtracted from b, by its title, its text and the other seven'),
+    ('evsl', [('EXTZ(a[0:63-sh])', 'SL(a[0:63], sh)')], 'to the left'),
+    ('evsli', [('EXTZ(a[0:63-n])', 'SL(a[0:63], n)')], 'to the left'),
+    ('evmhoumianw', [('a[0:15]×[ui] b[0:15]', 'a[16:31]×[ui] b[16:31]'),
+                     ('a[32:47]×[ui] b[32:47]', 'a[48:63]×[ui] b[48:63]')],
+     'the odd halfwords: these are evmheumianw\'s lines'),
+    ('evlbbsplatbx', [('d[23:31]', 'd[24:31]')], 'a byte'),
+    ('evdotphihcssfraaw3 evdotplohcssfraaw3',
+     [('ovl ← chk_ovf(temph[30:32])', 'ovl ← chk_ovf(templ[30:32])')],
+     'the low sum\'s own overflow, as without the third operand'),
+    ('evdotphasusi', _POS32, 'a signed word\'s greatest value'),
+    ('evdotphasusiaaw evdotphassfaaw',
+     [('temph[31]⊕ temph[32]', 'chk_ovf(temph[30:32])'),
+      ('templ[31]⊕ templ[32]', 'chk_ovf(templ[30:32])'),
+      ('(ovh, temph[31]', '(ovh, temph[30]'),
+      ('(ovl, templ[31]', '(ovl, templ[30]')],
+     'three words\' sum is more than two bits can tell, and the forms of '
+     'three operands look at three'),
+    ('evdotphasusiaaw', _POS32, 'as evdotphasusi'),
+    ('evmwhssfaaw3',
+     [('a[32:63]← 0x7FFF_FFFF_FFFF_FFFF', 'templ[0:63]← 0x7FFF_FFFF_FFFF_FFFF')],
+     'the low product, as temph is the high one'),
+    ('evmwohgsmfan', [('0x0000_8000_0000_0000 + ACC[0:63]',
+                       'ACC[0:63] - 0x0000_8000_0000_0000')],
+     'negated: the line is evmwohgsmfaa\'s'),
+    ('evsetgtbs', [('c1 ← (d[0:7]', 'c1 ← (a[0:7]')], 'a, as c0 and c3 have'),
+    ('evmhegsmfaa evmhegsmfan evmhogsmfaa evmhogsmfan',
+     [('temp[0:63]← EXTS(temp[0:31])', 'temp[0:63]← EXTS(temp[0:32])'),
+      ('temp[0:31]←', 'temp[0:32]←')],
+     '-1.0 squared is +1.0, as the e200z759n3\'s manual has it and as every '
+     'guarded product of this book\'s own is; the 33rd bit has the sign'),
+    ('evsrois evsroiu', [('a[n:63]', 'a[0:63-n]')],
+     'to the right, as in figures 3-666 and 3-667'),
+    ('evpksdsws', [('then ovh=1 else', 'then ovh=1\nelse ovh=0'), ('ovh=0;', ''),
+                   ('then ovl=1 else', 'then ovl=1\nelse ovl=0'), ('ovl=0;', '')],
+     'the line goes on'),
     ('evdotp4hgasmi evdotp4hgasmiaa', [('EXTS(temp1[0:31]) + EXTS(temp1[0:31])',
                                     'EXTS(temp0[0:31]) + EXTS(temp1[0:31])')],
      'four products, of which it adds one twice'),
@@ -312,11 +367,13 @@ ERRATA = [
      'a digit too many, and a bracket'),
     ('evdotphassf evdotphassfaaw evdotphassi evdotphassiaaw evdotphsssiaaw',
      _POS32, 'a signed word\'s greatest value, as in the aaw3 forms'),
-    ('evmaxhpuw', [('MAX[si]', 'MAX[ui]')], 'the unsigned maximum'),
+    ('evmaxhpuw evmaxbpuh', [('MAX[si]', 'MAX[ui]')], 'the unsigned maximum'),
     ('evsetltwu', [('[16]1', '[32]1'), ('[16]0', '[32]0')],
      'a word of ones, as evsetgtwu\'s'),
     ('evclrbe', [('& ([8](mask[3])', '& (¬[8](mask[3])')],
      'the other three are complemented'),
+    ('evclrbo', [('(¬[8]1 || [8](mask', '([8]1 || ¬[8](mask')],
+     'the complement is the mask\'s, as in figure 3-89 and in evclrbe'),
     ('evsubfusiaa', [('0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff',
                       '0x0, 0x0')],
      'the only way out of range is below nought, and the word form '
@@ -398,6 +455,11 @@ class B:
 
     def __repr__(self):
         return f'{self.v:#x}:{self.w}'
+
+
+class Sign(B):
+    """A field shifted out to nothing: its sign, to who asks for one."""
+    __slots__ = ()
 
 
 def uv(x):
@@ -646,6 +708,8 @@ class Parser:
                 self.nx()
                 a.append(self.expr())
             self.need(')')
+            if k in ('EXTS', 'EXTZ') and idx and kind is None:
+                kind = idx[0]                  # their width, as a subscript
             return ('f', k, kind, a)
         return ('v', k, kind or idx)
 
@@ -674,6 +738,7 @@ class Run:
         self.mem = mem
         self.K = {}                            # SPEFSCR's four flags
         self.access = []                       # (ea, bytes, value or None)
+        self.legal = False                     # who calls has asked already
 
     def num(self, x):
         return sv(x) if self.S else uv(x)
@@ -690,7 +755,7 @@ class Run:
                                uv(self.ev(q[4]))):
                     self.V[q[1]] = i
                     self.go(q[5])
-            else:
+            elif not self.legal:
                 raise Illegal
 
     def assign(self, l, x):
@@ -756,7 +821,20 @@ class Run:
             return B(~x.v, x.w) if isinstance(x, B) else int(not x)
         if o == 'f':
             return self.fn(e[1], e[2], [self.ev(a) for a in e[3]])
+        if e[1] == '||':
+            return self.binary(e[1], e[2], self.piece(e[3]), self.piece(e[4]))
         return self.binary(e[1], e[2], self.ev(e[3]), self.ev(e[4]))
+
+    def piece(self, e):
+        """What is joined to something has a width."""
+        x = self.ev(e)
+        if isinstance(x, B):
+            return x
+        if e[0] == 'f' and e[1] in ('EXTS', 'EXTZ') and e[2]:
+            return B(x, uv(self.ev(e[2])))
+        if x not in (0, 1):
+            raise PimError(f'{x} joined, of no width')
+        return B(x, 1)
 
     def value(self, n, idx):
         if isinstance(idx, str):
@@ -771,7 +849,7 @@ class Run:
         i, j = self.range(idx)
         if isinstance(v, Var):
             if j < i:                          # shifted out to nothing
-                return B(-v.get(i, i).v, 1) if i == 0 or i % 8 == 0 else B(0, 0)
+                return Sign(v.get(i, i).v, 1) if i % 8 == 0 else B(0, 0)
             return v.get(i, j)
         if isinstance(v, B) and 0 <= i <= j < v.w:
             return B(v.v >> (v.w - 1 - j), j - i + 1)
@@ -780,8 +858,6 @@ class Run:
     def binary(self, op, kind, a, b):
         num = self.num
         if op == '||':
-            a = a if isinstance(a, B) else B(a, 1)
-            b = b if isinstance(b, B) else B(b, 1)
             return B(a.v << b.w | b.v, a.w + b.w)
         if op == '+':
             return num(a) + num(b)
@@ -836,7 +912,7 @@ class Run:
         if n == 'EXTS':
             return sv(a[0])
         if n == 'EXTZ':
-            return uv(a[0])
+            return 0 if isinstance(a[0], Sign) else uv(a[0])
         if n == 'ABS':
             return abs(self.num(a[0]))
         if n == 'NEG':
@@ -861,12 +937,11 @@ class Run:
             r = (x + h) >> k
             if self.rm and x & ((1 << k) - 1) == h:
                 r &= ~1
-            return B(r << k, a[0].w if isinstance(a[0], B) else 64)
+            return B(r << k, a[0].w) if isinstance(a[0], B) else r << k
         if n == 'MEM':
             ea, k = uv(a[0]) & 0xFFFFFFFF, uv(a[1])
             self.access.append((ea, k, None))
-            return B(int.from_bytes(bytes(self.mem(ea + i) for i in range(k)),
-                                    'big'), 8 * k)
+            return B(self.mem(ea, k), 8 * k)
         if n in ('calc_a_update', 'calc_b_update'):
             return modify(self.V[n[5]].get(0, 63).v,
                           self.V['b' if n[5] == 'a' else 'c'].get(32, 63).v)
@@ -967,6 +1042,7 @@ class Insn:
 
     def run(self, args, regs, acc, spefscr, mem=None, rc=0):
         """args: a register's number or an immediate each, as written.
+        mem(ea, n) is the n bytes there, as a number.
         Returns (registers written, ACC, SPEFSCR, CR field or None,
         accesses)."""
         r = Run(self.signed, 1 if spefscr & RM else 0, mem)
@@ -996,6 +1072,8 @@ class Insn:
         if (self.mem or self.name == 'evlvsl' or self.name == 'evlvsr' or
                 self.indexed()):
             base = self.base()
+            # "if a=0": the register's number, and not what is in it
+            r.legal = where[base] != 0
             if where[base] == 0:
                 if self.second:
                     raise Illegal
@@ -1013,6 +1091,8 @@ class Insn:
             out[where['d']] = r.V['d'].get(0, 63).v
         if self.second and (self.mem or self.indexed()):
             b = self.base()
+            if where[b] in out:                 # rD's upper word stays
+                r.V[b].set(0, 31, out[where[b]] >> 32)
             out[where[b]] = r.V[b].get(0, 63).v
         for n, b in FLAG.items():
             spefscr = spefscr | b if r.K[n] else spefscr & ~b

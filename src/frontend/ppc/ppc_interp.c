@@ -28,6 +28,7 @@
 #include "ppc/ppc_decode.h"
 #include "ppc/ppc_fpu.h"
 #include "ppc/ppc_pairstats.h"
+#include "ppc/ppc_spe2.h"
 
 #include <stdint.h>
 
@@ -391,6 +392,18 @@ static EMU_COLD_NOINLINE bool exec_rare(ppc_cpu_t *c, const I *d, uint32_t pc,
         }
         c->pc = next;
         return true;
+#if PPC_SPE2
+    case PPC_S_SPE2:
+        if (!spe_on) {
+            ppc_cpu_raise(c, PPC_IVOR_SPE_UNAVAIL, pc, PPC_ESR_SPE);
+            return false;
+        }
+        if (!ppc_spe2_exec(c, d->imm, pc)) {
+            return false;
+        }
+        c->pc = next;
+        return true;
+#endif
     case PPC_S_SPE:
         /*
          * An SPE opcode this core does not have (binutils' extra

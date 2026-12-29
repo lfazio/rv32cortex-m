@@ -160,7 +160,9 @@ static EMU_ALWAYS_INLINE uint32_t ppc_se_sd4(uint16_t w, uint32_t size)
     /* the EFPU's vector half, evfs*: ppc_fpu_vexec                       */  \
     X(EVFS)                                                                    \
     /* an SPE opcode this core does not have, or with a reserved field set */ \
-    X(SPE)
+    X(SPE)                                                                     \
+    /* SPE 2.1's own: ppc_spe2.c, whose row and registers are in `imm` */       \
+    X(SPE2)
 
 typedef enum {
 #define X(n) PPC_S_##n,
@@ -773,7 +775,8 @@ enum {
     X(EVFSTSTEQ, "evfststeq", EVFS, CRF_A_B)                                  \
     X(EVFSTSTGT, "evfststgt", EVFS, CRF_A_B)                                  \
     X(EVFSTSTLT, "evfststlt", EVFS, CRF_A_B)                                  \
-    X(SPE, "spe", SPE, RAW)
+    X(SPE, "spe", SPE, RAW)                                                   \
+    X(SPE2, "spe2", SPE2, RAW)
 
 typedef enum {
 #define X(id, name, sem, fmt) PPC_M_##id,
