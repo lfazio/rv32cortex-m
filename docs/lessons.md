@@ -7802,3 +7802,13 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   tool gives a packet the time of the last one before it, so an entry has the time
   of whatever was said before the exception. The emulator was right and has
   been left so; the figure is named in [trace.md](trace.md) as one not to believe.
+- **Kinder than the part, and unreadable.** The TPIU sends a frame of 16 bytes when it
+  is full, and the emulator sent what there was, padded, at each end of a run, so that
+  whoever stopped the core had it all. 1,118 lines of the F746's agreed, a frame's
+  padding being nobody's bytes. GdbTrace had not one instruction. With a breakpoint set
+  the stub steps where one could be, every step was an end of a run, and 101 KB of
+  trace went out in 1.37 MB of frames: GdbTrace finds where frames begin by the ITM's
+  bytes in 64 of them, asks for 64 such bytes, and there were eight. Its own source
+  said how the part has it, measured on an F746: the last frame waits for what
+  is behind it, whatever FFCR is told, and a debugger pushes. Now a stop
+  sends nothing and the program's end does (`test_held`).

@@ -128,13 +128,13 @@ static bool open_port(uint32_t port)
            listen(g.listen, 1) == 0;
 }
 
-bool host_swo_start(emu_system_t *sys, const char *where, bool wait)
+bool host_swo_start(emu_system_t *sys, bool parallel, const char *where, bool wait)
 {
     const emu_core_t *const core = &sys->core[0];
     const size_t digits = strspn(where, "0123456789");
 
     if (core->ops->set_swo == NULL ||
-        !core->ops->set_swo(core->cpu, swo_bytes, NULL)) {
+        !core->ops->set_swo(core->cpu, parallel, swo_bytes, NULL)) {
         emu_console_printf("emu: --swo: this guest's part has no trace pin\n");
         return false;
     }
@@ -151,7 +151,8 @@ bool host_swo_start(emu_system_t *sys, const char *where, bool wait)
             emu_console_printf("emu: --swo %s: not a port to be had\n", where);
             return false;
         }
-        emu_console_printf("emu: the trace pin is on localhost:%s\n", where);
+        emu_console_printf("emu: the trace p%s is on localhost:%s\n",
+                           parallel ? "ort" : "in", where);
         /* A guest is over in milliseconds, and nobody would have come. */
         while (wait && !reader()) {
             struct pollfd p = {.fd = g.listen, .events = POLLIN};

@@ -1449,6 +1449,9 @@ image of no bytes, a division by zero (`stx-track-image-of-no-bytes`).
 - **Who opens a port and hangs up is not the client**: GdbTrace knocks before it has
   gdb connect, and the guest held for a debugger ran to its end between the two
   (`said_something`, host_gdb.c).
+- **What the part does not do for a tool, the tool does, and is upset to find done**: a
+  TPIU's frame padded at every stop was 1.37 MB for 101 KB, in which GdbTrace found no
+  frame; the F746 holds it until more comes (`test_held`).
 - **Two clients of one resource need an owner**: TFTP and gdb shared
   the upload's start, and one's uncommitted bytes ran as part of the
   other's image. And a deferred write is counted when it is accepted

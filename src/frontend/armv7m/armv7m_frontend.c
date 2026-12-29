@@ -359,16 +359,17 @@ static bool armv7m_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
                             &armv7m_scs_ops, cpu_of(cpu));
 }
 
-/* Who listens to the trace pin (docs/trace.md). */
-static bool armv7m_ops_set_swo(emu_cpu_t *cpu, emu_swo_fn fn, void *ctx)
+/* Who listens to the trace pin, or to the port (docs/trace.md). */
+static bool armv7m_ops_set_swo(emu_cpu_t *cpu, bool parallel, emu_swo_fn fn, void *ctx)
 {
 #if ARMV7M_TU
     if (armv7m_has_tu(cpu_of(cpu))) {
-        armv7m_tu_set_swo(cpu_of(cpu), fn, ctx);
+        armv7m_tu_set_swo(cpu_of(cpu), parallel, fn, ctx);
         return true;
     }
 #endif
     (void)cpu;
+    (void)parallel;
     (void)fn;
     (void)ctx;
     return false;

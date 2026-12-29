@@ -232,6 +232,7 @@ void emu_args_usage(void)
         "  --gdb [port]         serve a gdb stub on localhost (default 1234)",
         "  --swo PORT|FILE      the part's trace pin, on a port of localhost or",
         "                       in a file (ARMv7-M; docs/trace.md)",
+        "  --trace-port PORT|FILE  the same of its parallel trace port",
         "  --pins-udp HOST:PORT report what the guest's part puts on its",
         "                       pins, a datagram a change (docs/network.md)",
 #if EMU_NET
@@ -484,7 +485,8 @@ bool emu_args_parse(int argc, char **argv, emu_args_t *opt, int *status)
                 }
                 continue;
             }
-            if (strcmp(a, "--swo") == 0) {
+            if (strcmp(a, "--swo") == 0 || strcmp(a, "--trace-port") == 0) {
+                opt->trace_port = a[2] == 't';
                 opt->swo = argv[++i];
                 if (opt->swo == NULL) {
                     emu_args_usage();

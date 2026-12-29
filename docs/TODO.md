@@ -69,20 +69,11 @@ off everything that was neither.
 
 ## armvX-m
 
-- [ ] **The ETMv3/v4 trace unit, and the trace buffer in the JIT**:
-      capture a guest's execution -- its instructions, the values of its
-      registers, its memory accesses -- with the BPU's and the trace
-      unit's registers in the core state and the buffer in the JIT.
-      Designed ([trace.md](trace.md#armv7-m-the-etm)): ETMv4, as the
-      M7's, from the retirement points E-Trace's stage 2 reports. **It waits
-      for nothing now**: the architecture (IHI0064) is here, the F746 has said
-      [what its own was built with](trace.md#what-the-m7s-was-built-with), and
-      gdbtrace captures the real one of three of the boards. The M7's traces
-      instructions alone; its accesses go [by the DWT, the ITM and the
-      TPIU](trace.md#stage-4-the-dwt-the-itm-and-the-tpiu-and-the-pin), which
-      are done, on a port that GdbTrace reads (`--swo`). What is left is the
-      ETM's packets, and the formatter that puts them on the same pin. The
-      values of registers are traced by neither.
+- [ ] **The trace buffer in the JIT, for the Cortex-M7's ETM**: the ETM
+      itself is [done](trace.md#stage-5-the-etm-and-the-formatter), and
+      GdbTrace reads it, but the JIT stands aside while it is on. What is
+      left is translated code that reports its branches, as RV32's does for
+      E-Trace ([stage 2](trace.md#stage-2-translated-code-reporting)).
 
 ## m68k
 

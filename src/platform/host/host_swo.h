@@ -10,10 +10,10 @@
 #include <stdbool.h>
 
 /*
- * `where` is a port of localhost's if it is a number, and a file's name if not.
+ * The pin, or the `parallel` port. `where` is a port of localhost's if it is a number, and a file's name if not.
  * With `wait`, returns once somebody has come to the port. False, having said
  * why, if there is nowhere, or no pin.
  */
-bool host_swo_start(emu_system_t *sys, const char *where, bool wait);
+bool host_swo_start(emu_system_t *sys, bool parallel, const char *where, bool wait);
 
 #endif /* HOST_SWO_H */

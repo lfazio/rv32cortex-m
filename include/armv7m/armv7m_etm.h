@@ -21,8 +21,7 @@ void armv7m_etm_cut(void);
 
 /* Registers, `off` from 0xE004_1000. A program has the lock to open first. */
 uint32_t armv7m_etm_read(uint32_t off, bool debugger);
-void armv7m_etm_write(struct armv7m_cpu *c, uint32_t off, uint32_t v,
-                      bool debugger);
+void armv7m_etm_write(uint32_t off, uint32_t v, bool debugger);
 
 /*
  * The instruction at `pc` comes next -- or none, `any` false: it is an EXC_RETURN --

@@ -13,6 +13,7 @@
 #include "tests.h"
 
 #include "armv7m/armv7m_cpu.h"
+#include "armv7m/armv7m_etm.h"
 #include "emu/emu_bus.h"
 
 #include <string.h>
@@ -38,6 +39,24 @@
 #define DWT_LSR (DWT + 0xFB4u)
 #define TPIU_SPPR 0xE00400F0u
 #define TPIU_FFCR 0xE0040304u
+#define TRCPRGCTLR 0xE0041004u
+#define TRCCONFIGR 0xE0041010u
+#define TRCEVENTCTL0R 0xE0041020u
+#define TRCEVENTCTL1R 0xE0041024u
+#define TRCTSCTLR 0xE0041030u
+#define TRCCCCTLR 0xE0041038u
+#define TRCTRACEIDR 0xE0041040u
+#define TRCVICTLR 0xE0041080u
+#define TRCCNTRLDVR0 0xE0041140u
+#define TRCRSCTLR2 0xE0041208u
+#define TRCRSCTLR3 0xE004120Cu
+#define TRCSSCCR0 0xE0041280u
+#define TRCSSCSR0 0xE00412A0u
+#define TRCSSPCICR0 0xE00412C0u
+#define TRCCLAIMSET 0xE0041FA0u
+#define TRCCLAIMCLR 0xE0041FA4u
+#define TRCLAR 0xE0041FB0u
+#define TRCLSR 0xE0041FB4u
 
 static uint8_t g_ram[RAM_SIZE];
 static armv7m_cpu_t g_cpu;
@@ -114,7 +133,7 @@ static void fresh(void)
     c->r[ARMV7M_PC] = CODE;
     c->access_priv = true;
     memset(&g_pin, 0, sizeof(g_pin));
-    armv7m_tu_set_swo(c, pin, NULL);
+    armv7m_tu_set_swo(c, false, pin, NULL);
     armv7m_tu_enable(c, true);
     g_began = c->retired;
 }
@@ -142,7 +161,7 @@ static void said(const char *what, const uint8_t *want, uint32_t n)
     if (!same) {
         fprintf(stderr, "  %s: %u bytes for %u:", what, (unsigned)g_pin.n,
                 (unsigned)n);
-        for (uint32_t i = 0u; i < g_pin.n && i < 24u; i++) {
+        for (uint32_t i = 0u; i < g_pin.n && i < 64u; i++) {
             fprintf(stderr, " %02x", (unsigned)g_pin.b[i]);
         }
         fprintf(stderr, "\n");
@@ -391,14 +410,14 @@ static void test_as_a_debugger(void)
     /* NRZ and no formatter, set for whoever listens, a reset or not. */
     CHECK_EQ(peek(TPIU_SPPR), 2u);
     CHECK_EQ(peek(TPIU_FFCR), 0x100u);
-    armv7m_tu_set_swo(&g_cpu, NULL, NULL);
+    armv7m_tu_set_swo(&g_cpu, false, NULL, NULL);
     armv7m_reset_state(&g_cpu);
     g_cpu.bus = &g_bus;
     CHECK_EQ(peek(TPIU_SPPR), 1u);
     CHECK_EQ(peek(TPIU_FFCR), 0x102u);
     CHECK_EQ(peek(DWT), 0u); /* TRCENA is off, and nothing answers */
 
-    armv7m_tu_set_swo(&g_cpu, pin, NULL);
+    armv7m_tu_set_swo(&g_cpu, false, pin, NULL);
     CHECK_EQ(peek(TPIU_SPPR), 2u);
     CHECK_EQ(peek(TPIU_FFCR), 0x100u);
 
@@ -439,11 +458,9 @@ static void test_as_a_debugger(void)
     poke(TPIU_SPPR, 2u);
     letter(0x42u);
     CHECK_EQ(g_pin.n, 2u);
-    CHECK_EQ(g_pin.ends, 0u);
-    run(1u, 1u);
-    CHECK_EQ(g_pin.ends, 1u); /* once, and not for a slice that said nothing */
-    run(1u, 1u);
-    CHECK_EQ(g_pin.ends, 1u);
+    CHECK_EQ(g_pin.ends, 1u); /* at once: nothing runs that would end */
+    run(2u, 1u);
+    CHECK_EQ(g_pin.ends, 1u); /* and not for a slice that said nothing */
 }
 
 /* A trace is what the program did, not how it was cut up. */
@@ -519,14 +536,14 @@ static void test_watched(void)
             const bool deaf = (k[i].want & DEAF) != 0u;
 
             fresh();
-            armv7m_tu_set_swo(&g_cpu, NULL, NULL);
+            armv7m_tu_set_swo(&g_cpu, false, NULL, NULL);
             for (uint32_t step = 0u; step < 3u; step++) {
                 switch ((order + step) % 3u) {
                 case 0u:
                     poke(ITM_TCR, k[i].tcr);
                     break;
                 case 1u:
-                    armv7m_tu_set_swo(&g_cpu, deaf ? NULL : pin, NULL);
+                    armv7m_tu_set_swo(&g_cpu, false, deaf ? NULL : pin, NULL);
                     break;
                 default:
                     poke(DWT, k[i].ctrl);
@@ -927,8 +944,938 @@ static void test_reset(void)
     CHECK_EQ(g_pin.n, 0u);
 }
 
+/*
+ * The formatter's frames, read as IHI 0029 chapter D4 has them read and with nothing
+ * of the writer's: sixteen bytes, of which the even ones are a stream's name or a byte
+ * whose lowest bit is in the last.
+ */
+static struct {
+    uint8_t b[64u * 1024u];
+    uint8_t of[64u * 1024u];
+    uint32_t n;
+    uint32_t frames;
+    uint32_t marks; /* full synchronizations */
+} g_read;
+
+static void read_frames(void)
+{
+    uint32_t id = 0u;
+    uint32_t at = 0u;
+
+    memset(&g_read, 0, sizeof(g_read));
+    while (at < g_pin.n) {
+        const uint8_t *const f = &g_pin.b[at];
+
+        if (g_pin.n - at >= 4u && f[0] == 0xFFu && f[1] == 0xFFu && f[2] == 0xFFu &&
+            f[3] == 0x7Fu) {
+            g_read.marks++;
+            at += 4u;
+            continue;
+        }
+        CHECK(g_pin.n - at >= 16u);
+        if (g_pin.n - at < 16u) {
+            break;
+        }
+        for (uint32_t i = 0u; i < 15u; i++) {
+            uint32_t v = f[i];
+            uint32_t whose = id;
+
+            if ((i & 1u) == 0u) {
+                const uint32_t bit = (f[15] >> (i / 2u)) & 1u;
+
+                if ((v & 1u) != 0u) {
+                    id = v >> 1;
+                    if (bit == 0u || i == 14u) {
+                        continue;
+                    }
+                    /* The next byte is of the stream before still. */
+                    i++;
+                    v = f[i];
+                } else {
+                    v |= bit;
+                }
+            }
+            if (whose != 0u && g_read.n < sizeof(g_read.b)) {
+                g_read.b[g_read.n] = (uint8_t)v;
+                g_read.of[g_read.n++] = (uint8_t)whose;
+            }
+        }
+        g_read.frames++;
+        at += 16u;
+    }
+    g_pin.n = 0u;
+}
+
+/* The ITM's on, its stream `id`, behind the formatter. */
+static void formatted(uint32_t id)
+{
+    fresh();
+    poke(TPIU_FFCR, 0x102u);
+    poke(ITM_TER, 1u);
+    poke(ITM_TCR, 1u | (id << 16));
+}
+
+/* The program's end, at a BKPT. */
+static void halt(void)
+{
+    static const uint16_t k_bkpt[] = {0xBE00u};
+    uint32_t did = 0u;
+
+    code(k_bkpt, 1u);
+    g_cpu.r[ARMV7M_PC] = CODE;
+    CHECK_EQ(armv7m_run(&g_cpu, 1u, &did), EMU_RUN_HALTED);
+    armv7m_tu_slice(&g_cpu);
+}
+
+static void test_frames(void)
+{
+    /* By hand: whose they are, three packets of two bytes, and nobody's to the end. */
+    static const uint8_t k_three[16] = {0x03, 0x01, 0x40, 0x01, 0x42, 0x01, 0x01, 0x43,
+                                        0,    0,    0,    0,    0,    0,    0,    0x0A};
+    /* An even number of bytes, whose end is a name with nothing late about it. */
+    static const uint8_t k_word[16] = {0x03, 0x03, 0x44, 0x33, 0x22, 0x11, 0x01, 0,
+                                       0,    0,    0,    0,    0,    0,    0,    0};
+
+    formatted(1u);
+    letter(0x41u);
+    letter(0x42u);
+    letter(0x43u);
+    CHECK_EQ(g_pin.n, 0u);
+    halt();
+    said("three packets", k_three, sizeof(k_three));
+    formatted(1u);
+    poke(ITM, 0x11223344u);
+    halt();
+    said("a word", k_word, 16u);
+
+    /* Two streams whose turns are of any length: each byte is its own stream's, in
+     * order, and a frame has 15 but for the names. */
+    static uint8_t want[8000];
+    static uint8_t of[8000];
+    uint32_t seed = 12345u;
+
+    for (uint32_t most = 1u; most < 40u; most += most < 6u ? 1u : 11u) {
+        uint32_t n = 0u;
+        uint32_t turns = 0u;
+
+        formatted(1u);
+        while (n < 7900u) {
+            uint8_t b[40];
+            const uint32_t id = (turns & 1u) != 0u ? 0x45u : 2u;
+
+            seed = seed * 1103515245u + 12345u;
+            const uint32_t len = 1u + (seed >> 16) % most;
+
+            for (uint32_t i = 0u; i < len; i++) {
+                seed = seed * 1103515245u + 12345u;
+                b[i] = (uint8_t)(seed >> 16);
+                want[n] = b[i];
+                of[n++] = (uint8_t)id;
+            }
+            armv7m_tu_etm_says(id, b, len);
+            turns++;
+        }
+        const uint32_t before = g_pin.n;
+
+        CHECK_EQ(before % 16u, 0u);
+        halt();
+        CHECK_EQ(g_pin.n, before + 16u);
+        read_frames();
+        CHECK_EQ(g_read.n, n);
+        CHECK(memcmp(g_read.b, want, n) == 0 && memcmp(g_read.of, of, n) == 0);
+        CHECK_EQ(g_read.marks, 0u); /* the part's pin has none */
+        /* A name a turn, and at most a byte beside it where it falls ill. */
+        CHECK(g_read.frames * 15u < n + 2u * turns + 32u);
+        CHECK(g_read.frames * 15u >= n);
+    }
+    /* One stream alone needs its name once: 14 bytes and then 15 a frame. */
+    formatted(1u);
+    for (uint32_t i = 0u; i < 15u * 10u; i++) {
+        static const uint8_t k_byte = 0xA5u;
+
+        armv7m_tu_etm_says(2u, &k_byte, 1u);
+    }
+    CHECK_EQ(g_pin.n, 160u);
+
+    /* However many they are, no more frames than hold them and their name. */
+    for (uint32_t n = 1u; n <= 64u; n++) {
+        formatted(1u);
+        for (uint32_t i = 0u; i < n; i++) {
+            const uint8_t b = (uint8_t)(0x91u + i);
+
+            armv7m_tu_etm_says(2u, &b, 1u);
+        }
+        halt();
+        read_frames();
+        CHECK_EQ(g_read.n, n);
+        CHECK_EQ(g_read.frames, (n + 15u) / 15u);
+        for (uint32_t i = 0u; i < n; i++) {
+            CHECK(g_read.b[i] == (uint8_t)(0x91u + i) && g_read.of[i] == 2u);
+        }
+    }
+
+    /* A stream with no number is nobody's. */
+    formatted(0u);
+    letter(0x41u);
+    armv7m_tu_etm_says(0u, k_word, 16u);
+    halt();
+    CHECK_EQ(g_pin.n, 0u);
+}
+
+/*
+ * A stop is not the end. What the ETM holds, and a frame that is not full, stay where
+ * they are however often the run is cut, as they do on the part; a debugger that wants
+ * them turns the ETM off and sends something behind, and has it then and not at the
+ * next step (which is GdbTrace's way).
+ */
+static void test_held(void)
+{
+    static const uint8_t k_start[] = {
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80,  /* synchronization */
+        0x01, 0x05, 0x00, 0x00,                 /* and what there is to know: nothing */
+        0x04,                                   /* on */
+        0x83, 0x00, 0x10, 0x00, 0x20, 0x00,     /* at CODE, Thread mode */
+        0xC0,                                   /* round, four times */
+        0x2D, 0x01,                             /* off: that was certain */
+        0x00, 0x03,                             /* and what is behind it is no trace */
+    };
+
+    for (uint32_t stride = 1u; stride <= 200u; stride += 199u) {
+        formatted(1u);
+        poke(TRCTRACEIDR, 2u);
+        poke(TRCVICTLR, 0x201u);
+        poke(TRCPRGCTLR, 1u);
+        run(4u * RING, stride);
+        CHECK_EQ(g_pin.n, 16u); /* of the 23 before the first of the atoms */
+        g_pin.ends = 0u;
+        poke(TRCPRGCTLR, 0u);
+        CHECK(g_pin.n <= 32u);
+        for (uint32_t i = 0u; i < 8u; i++) {
+            poke(ITM, 0x48535550u);
+        }
+        CHECK(g_pin.ends != 0u); /* it is told of each frame that leaves */
+        const uint32_t ends = g_pin.ends;
+
+        poke(ITM_TER, 1u); /* and of nothing else */
+        CHECK_EQ(g_pin.ends, ends);
+        read_frames();
+        uint32_t n = 0u;
+
+        for (uint32_t i = 0u; i < g_read.n; i++) {
+            if (g_read.of[i] == 2u) {
+                CHECK(n < sizeof(k_start) && g_read.b[i] == k_start[n]);
+                n++;
+            }
+        }
+        CHECK_EQ(n, sizeof(k_start));
+    }
+
+    /* The program's end is: nothing more will come. */
+    formatted(1u);
+    poke(TRCTRACEIDR, 2u);
+    poke(TRCVICTLR, 0x201u);
+    poke(TRCPRGCTLR, 1u);
+    run(4u * RING, 1000u);
+    halt();
+    read_frames();
+    CHECK(g_read.n >= 24u && memcmp(g_read.b, k_start, 24u) == 0);
+
+    /* And the formatter's: what is in it leaves before what does not go through. */
+    formatted(1u);
+    letter(0x41u);
+    poke(TPIU_FFCR, 0x102u); /* again, which is no change */
+    CHECK_EQ(g_pin.n, 0u);
+    poke(TPIU_FFCR, 0x100u);
+    CHECK_EQ(g_pin.n, 16u);
+    CHECK_EQ(g_pin.ends, 1u);
+    letter(0x42u);
+    CHECK_EQ(g_pin.n, 18u);
+    poke(TPIU_FFCR, 0x100u);
+    CHECK_EQ(g_pin.n, 18u);
+    poke(TPIU_FFCR, 0x102u);
+    letter(0x43u);
+    poke(TPIU_FFCR, 0x101u); /* triggers alone, which do not turn it on */
+    CHECK_EQ(g_pin.n, 34u);
+}
+
+/*
+ * The ETM's packets, a byte at a time from IHI 0064's chapter 6. The part has said
+ * which come and in what order (etm.c, tests/armv7m-diff); what it cannot be asked is
+ * what these ask: a time, which here is instructions, and which of its forms a packet
+ * takes, which is the shortest.
+ */
+#define NOP 0xBF00u
+#define TAKEN 0xD0FFu /* beq to the next, Z being set */
+#define NOT 0xD1FFu   /* bne to the next              */
+#define ASYNC 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80
+#define AT_CODE 0x83, 0x00, 0x10, 0x00, 0x20, 0x00
+#define BEGUN ASYNC, 0x01, 0x05, 0x00, 0x00, 0x04 /* no option */
+#define START BEGUN, AT_CODE
+#define OFF 0x2D, 0x01, 0x00, 0x03 /* the last was certain; and no trace behind */
+
+/* Set up, and yet to be turned on. */
+static void etm(uint32_t configr)
+{
+    formatted(1u);
+    poke(TRCTRACEIDR, 2u);
+    poke(TRCVICTLR, 0x201u);
+    poke(TRCCONFIGR, configr);
+    g_cpu.xpsr |= ARMV7M_Z;
+}
+
+/* `n` instructions of those, and all that the ETM has said of them, in g_pin. */
+static void etm_run(const uint16_t *hw, uint32_t count, uint32_t n)
+{
+    code(hw, count);
+    poke(TRCPRGCTLR, 1u);
+    run(n, 7u);
+    poke(TRCPRGCTLR, 0u);
+    for (uint32_t i = 0u; i < 8u; i++) {
+        poke(ITM, 0u);
+    }
+    read_frames();
+    for (uint32_t i = 0u; i < g_read.n; i++) {
+        if (g_read.of[i] == 2u) {
+            g_pin.b[g_pin.n++] = g_read.b[i];
+        }
+    }
+}
+
+#define ETM_SAID(what, ...)                                                             \
+    do {                                                                                \
+        static const uint8_t k_want[] = {__VA_ARGS__};                                  \
+                                                                                        \
+        said(what, k_want, sizeof(k_want));                                             \
+    } while (0)
+
+/* The atoms of a byte, the oldest in bit 0, and how many; 0 of what is no atom. */
+static uint32_t atoms_of(uint32_t h, uint32_t *v)
+{
+    static const uint8_t k_four[] = {0x0E, 0x00, 0x0A, 0x05};
+
+    if ((h & 0xC0u) != 0xC0u) {
+        return 0u;
+    }
+    *v = h;
+    if ((h & 0xFEu) == 0xF6u) {
+        return 1u;
+    }
+    if ((h & 0xFCu) == 0xD8u) {
+        return 2u;
+    }
+    if ((h & 0xF8u) == 0xF8u) {
+        return 3u;
+    }
+    if ((h & 0xFCu) == 0xDCu) {
+        *v = k_four[h & 3u];
+        return 4u;
+    }
+    if (h == 0xF5u || (h >= 0xD5u && h <= 0xD7u)) {
+        *v = h == 0xF5u ? 0x1Eu : h == 0xD5u ? 0u : h == 0xD6u ? 0x0Au : 0x15u;
+        return 5u;
+    }
+    if ((h & 0x1Fu) <= 0x14u) { /* so many taken, and one more or one that is not */
+        const uint32_t n = (h & 0x1Fu) + 3u;
+
+        *v = ((1u << n) - 1u) | ((h & 0x20u) != 0u ? 0u : 1u << n);
+        return n + 1u;
+    }
+    return 0u;
+}
+
+static void test_etm_atoms(void)
+{
+    static const uint8_t k_start[] = {START};
+    static const uint8_t k_off[] = {OFF};
+    uint32_t seed = 99u;
+
+    for (uint32_t n = 1u; n <= 24u; n++) {
+        const uint32_t all = (1u << n) - 1u;
+
+        for (uint32_t i = 0u; i < (n <= 7u ? all + 1u : 24u); i++) {
+            uint16_t hw[24];
+            uint32_t wanted = i;
+            uint32_t got = 0u;
+            uint32_t have = 0u;
+            bool one = false; /* packet has them all */
+
+            if (n > 7u) {
+                seed = seed * 1103515245u + 12345u;
+                wanted = i == 0u ? all : i == 1u ? all >> 1 : (seed >> 7) & all;
+            }
+            for (uint32_t b = 0u; b < n; b++) {
+                hw[b] = (wanted >> b & 1u) != 0u ? TAKEN : NOT;
+            }
+            etm(0u);
+            etm_run(hw, n, n);
+            CHECK(g_pin.n > sizeof(k_start) + sizeof(k_off) &&
+                  memcmp(g_pin.b, k_start, sizeof(k_start)) == 0 &&
+                  memcmp(&g_pin.b[g_pin.n - sizeof(k_off)], k_off, sizeof(k_off)) == 0);
+            const uint32_t bytes = g_pin.n - sizeof(k_start) - sizeof(k_off);
+
+            for (uint32_t b = 0u; b < bytes && have < n; b++) {
+                uint32_t v = 0u;
+                const uint32_t more = atoms_of(g_pin.b[sizeof(k_start) + b], &v);
+
+                CHECK(more != 0u);
+                got |= (v & ((1u << more) - 1u)) << have;
+                have += more;
+            }
+            CHECK_EQ(have, n);
+            CHECK_EQ(got, wanted);
+            for (uint32_t h = 0xC0u; h < 0x100u; h++) {
+                uint32_t v = 0u;
+
+                one = one || (atoms_of(h, &v) == n && (v & all) == wanted);
+            }
+            CHECK(!one || bytes == 1u);
+            g_pin.n = 0u;
+        }
+    }
+}
+
+static uint16_t g_long[0x6400];
+
+/* Branches that far from each other, the first at once. */
+static uint32_t apart(const uint16_t *distance, uint32_t n)
+{
+    uint32_t at = 0u;
+
+    for (uint32_t i = 0u; i < sizeof(g_long) / sizeof(g_long[0]); i++) {
+        g_long[i] = NOP;
+    }
+    for (uint32_t i = 0u; i < n; i++) {
+        at += distance[i];
+        g_long[at - 1u] = TAKEN;
+    }
+    return at;
+}
+
+/* Cycle counts, from 4 up, which is what they are counted from. */
+static void test_etm_counts(void)
+{
+    static const uint16_t k_far[] = {1,  4,   5,   7,    8,    19, 20,
+                                     131, 132, 4095, 4096, 3,  1,  6};
+    static const uint16_t k_wide[] = {1, 99, 100, 101};
+    uint32_t n = apart(k_far, 14u);
+
+    etm(0x10u);
+    poke(TRCCCCTLR, 4u);
+    etm_run(g_long, n, n);
+    ETM_SAID("cycle counts", ASYNC, 0x01, 0x0D, 0x01, 0x00, 0x04, 0x04, AT_CODE, /**/
+             0xF7, 0x0F, 0x01,                      /* since when, nobody knows   */
+             0xF7, 0x10, 0xF7, 0x11, 0xF7, 0x13,    /* 4, 5, 7                    */
+             0xF7, 0x0C, 0x04, 0xF7, 0x0C, 0x0F,    /* 8, 19                      */
+             0xF7, 0x0E, 0x01, 0x10,                /* 20                         */
+             0xF7, 0x0E, 0x01, 0x7F,                /* 131                        */
+             0xF7, 0x0E, 0x01, 0x80, 0x01,          /* 132                        */
+             0xF7, 0x0E, 0x01, 0xFB, 0x1F,          /* 4095                       */
+             0xF7, 0x0F, 0x01,                      /* one more than 12 bits have */
+             0xDB, 0x10,                            /* 3, too few; and one        */
+             0xF7, 0x12, 0x00, 0x03);               /* each certain already       */
+    n = apart(k_wide, 4u);
+    etm(0x10u);
+    poke(TRCCCCTLR, 100u);
+    etm_run(g_long, n, n);
+    ETM_SAID("from 100", ASYNC, 0x01, 0x0D, 0x01, 0x00, 0x64, 0x04, AT_CODE, 0xF7, 0x0F,
+             0x01, 0xDB, 0x0E, 0x01, 0x63, 0xF7, 0x11, 0x00, 0x03);
+}
+
+/* A timestamp, of 0: behind the first branch, an ISB, and what TRCTSCTLR asks; an
+ * exception and its return at once. With counts, the cycles since the last one. */
+static void test_etm_times(void)
+{
+    static const uint16_t k_code[] = {TAKEN,  NOP,    TAKEN, 0xF3BF, 0x8F6F, TAKEN,
+                                      0xBF18, 0xF3BF, 0x8F6F, NOP,    TAKEN};
+    uint16_t many[40];
+
+    etm(0x800u);
+    etm_run(k_code, 11u, 9u);
+    ETM_SAID("times", START, 0xF7, 0x02, 0x00, 0xDB, 0x02, 0x00, 0xFD, OFF);
+    etm(0x810u);
+    poke(TRCCCCTLR, 4u);
+    etm_run(k_code, 11u, 9u);
+    ETM_SAID("times and counts", ASYNC, 0x01, 0x0D, 0x01, 0x00, 0x04, 0x04, AT_CODE, /**/
+             0xF7, 0x0F, 0x01, 0x03, 0x00, 0x00, /**/
+             0xDB, 0x03, 0x00, 0x03,             /* 3 behind the count             */
+             0xF7, 0x10, 0xDA, 0x10, 0x00, 0x03);
+
+    for (uint32_t i = 0u; i < 40u; i++) {
+        many[i] = TAKEN;
+    }
+    etm(0x800u);
+    poke(TRCRSCTLR3, (2u << 16) | 1u); /* the counter's, at each 10 */
+    poke(TRCCNTRLDVR0, 9u);
+    poke(TRCTSCTLR, 3u);
+    etm_run(many, 40u, 25u);
+    ETM_SAID("times by a counter", START, 0xF7, 0x02, 0x00, 0xC6, 0x02, 0x00, 0xC6, 0x02,
+             0x00, 0xC0, OFF);
+    /* What the counter's first bit does not name is nobody. */
+    etm(0x800u);
+    poke(TRCRSCTLR3, (2u << 16) | 2u);
+    poke(TRCCNTRLDVR0, 9u);
+    poke(TRCTSCTLR, 3u);
+    etm_run(many, 40u, 24u);
+    ETM_SAID("times by nothing", START, 0xF7, 0x02, 0x00, 0xD3, OFF);
+}
+
+/* Events, of a trace that is off and has begun for them; and in one that is on. */
+static void test_etm_events(void)
+{
+    uint16_t ring[RING];
+
+    for (uint32_t i = 0u; i < RING; i++) {
+        ring[i] = NOP;
+    }
+    ring[RING - 1u] = 0xE7CDu; /* b back to the first */
+    etm(0u);
+    poke(TRCVICTLR, 0x200u);
+    poke(TRCRSCTLR2, (2u << 16) | 1u);
+    poke(TRCCNTRLDVR0, 9u);
+    poke(TRCEVENTCTL0R, 2u);
+    poke(TRCEVENTCTL1R, 1u);
+    etm_run(ring, RING, 35u);
+    ETM_SAID("events alone", ASYNC, 0x01, 0x05, 0x00, 0x00, 0x71, 0x71, 0x71, 0x00,
+             0x03);
+
+    /* The single-shot control's, the second event: once, and then each time. */
+    for (uint32_t again = 0u; again < 2u; again++) {
+        etm(0u);
+        poke(DWT_COMP0, CODE + 4u);
+        poke(DWT_FUNCTION0, 8u);
+        poke(TRCRSCTLR3, (3u << 16) | 1u);
+        poke(TRCEVENTCTL0R, 3u << 8);
+        poke(TRCEVENTCTL1R, 2u);
+        poke(TRCSSPCICR0, 1u);
+        poke(TRCSSCCR0, again << 24);
+        CHECK_EQ(peek(TRCSSCSR0), 8u);
+        etm_run(ring, RING, 110u);
+        if (again == 0u) {
+            ETM_SAID("one shot", BEGUN, 0x72, AT_CODE, 0xDB, OFF);
+        } else {
+            ETM_SAID("each shot", BEGUN, 0x72, AT_CODE, 0xF7, 0x72, 0xF7, 0x72, OFF);
+        }
+        CHECK_EQ(peek(TRCSSCSR0), 0x80000008u);
+        poke(TRCSSCSR0, 0u);
+        CHECK_EQ(peek(TRCSSCSR0), 8u);
+    }
+    /* Both at once, and neither one's that nobody names. */
+    etm(0u);
+    poke(TRCRSCTLR2, (2u << 16) | 1u);
+    poke(TRCCNTRLDVR0, 9u);
+    poke(TRCEVENTCTL0R, 0x0202u);
+    poke(TRCEVENTCTL1R, 3u);
+    etm_run(ring, RING, 11u);
+    ETM_SAID("both", ASYNC, 0x01, 0x05, 0x00, 0x00, 0x04, 0x73, AT_CODE, 0x00, 0x03);
+    etm(0u);
+    poke(DWT_COMP0, CODE + 4u);
+    poke(DWT_FUNCTION0, 8u);
+    poke(TRCSSPCICR0, 1u);
+    poke(TRCRSCTLR2, (3u << 16) | 2u);
+    poke(TRCEVENTCTL0R, 2u);
+    poke(TRCEVENTCTL1R, 1u);
+    etm_run(ring, RING, 11u);
+    ETM_SAID("nobody's", ASYNC, 0x01, 0x05, 0x00, 0x00, 0x04, AT_CODE, 0x00, 0x03);
+}
+
+/* Traced where two comparators' blocks are both, and where they are not. */
+static void test_etm_pairs(void)
+{
+    uint16_t hw[16];
+
+    for (uint32_t i = 0u; i < 16u; i++) {
+        hw[i] = TAKEN;
+    }
+    for (uint32_t out = 0u; out < 2u; out++) {
+        etm(0u);
+        poke(DWT_COMP0, CODE);
+        poke(DWT_MASK0, 4u); /* 8 of them    */
+        poke(DWT_FUNCTION0, 8u);
+        poke(DWT_COMP0 + 16u, CODE + 8u);
+        poke(DWT_MASK0 + 16u, 3u); /* and 4, within */
+        poke(DWT_FUNCTION0 + 16u, 8u);
+        poke(TRCRSCTLR2, (1u << 16) | 1u | (out << 21));
+        poke(TRCRSCTLR3, (1u << 16) | 2u);
+        poke(TRCVICTLR, 0x281u);
+        etm_run(hw, 16u, 16u);
+        if (out == 0u) {
+            ETM_SAID("both blocks", ASYNC, 0x01, 0x05, 0x00, 0x00, 0x04, /**/
+                     0x83, 0x04, 0x10, 0x00, 0x20, 0x00, 0xC0, OFF);
+        } else {
+            ETM_SAID("but for both", START, 0xC0, 0x2D, 0x01, 0x04, /**/
+                     0x83, 0x08, 0x10, 0x00, 0x20, 0x00, 0xC4, OFF);
+        }
+    }
+    /* A resource, and a pair, that are not there. */
+    for (uint32_t n = 2u; n < 8u; n++) {
+        etm(0u);
+        poke(TRCRSCTLR2, (1u << 16) | (1u << 20));
+        poke(TRCRSCTLR3, (1u << 16) | (1u << 20));
+        poke(TRCVICTLR, 0x200u | n);
+        etm_run(hw, 16u, 4u);
+        if (n < 4u) {
+            ETM_SAID("another that is", START, 0xC0, OFF);
+        } else {
+            CHECK_EQ(g_pin.n, 0u);
+        }
+        etm(0u);
+        poke(TRCVICTLR, 0x280u | n);
+        etm_run(hw, 16u, 4u);
+        CHECK_EQ(g_pin.n, 0u);
+    }
+}
+
+/* What came of conditional instructions: one, two in a packet padded, and seven. */
+static void test_etm_results(void)
+{
+    static const uint16_t k_one[] = {0xBF08, 0x4408};         /* it eq: add */
+    static const uint16_t k_two[] = {0xBF0C, 0x4408, 0x4408}; /* ite eq     */
+    static const uint16_t k_seven[] = {0xBF01, 0x4408, 0x4408, 0x4408, 0x4408,
+                                       0xBF1A, 0x4408, 0x4408, 0x4408, TAKEN};
+
+    etm(0x700u);
+    etm_run(k_one, 2u, 2u);
+    ETM_SAID("a result", ASYNC, 0x01, 0x05, 0x0E, 0x00, 0x04, AT_CODE, 0x49, 0x00, 0x03);
+    etm(0x700u);
+    etm_run(k_two, 3u, 3u);
+    ETM_SAID("two results", ASYNC, 0x01, 0x05, 0x0E, 0x00, 0x04, AT_CODE, 0x51, 0xFF,
+             0x00, 0x03); /* the oldest lowest, and nobody's below, as the part has it */
+    /* Yes four times, no twice, and yes. */
+    etm(0x700u);
+    etm_run(k_seven, 10u, 10u);
+    ETM_SAID("seven", ASYNC, 0x01, 0x05, 0x0E, 0x00, 0x04, AT_CODE, 0x50, 0x55, 0xF7,
+             0x49, OFF);
+}
+
+static void jump(uint8_t *ram, uint32_t at, uint32_t reg)
+{
+    ram[at] = (uint8_t)(reg << 3);
+    ram[at + 1u] = 0x47u; /* bx */
+}
+
+/* An address in as few bytes as say it: one of the last three, the bits that differ,
+ * or all of them; and of the last three, those there have been none of are 0. */
+static void test_etm_addresses(void)
+{
+    static uint8_t low[0x100];
+    static uint8_t high[0x2000];
+    static const uint16_t k_hw[] = {0x4700, 0x4710}; /* bx r0; bx r2 */
+
+    etm(0u);
+    CHECK(emu_bus_add_ram(&g_bus, "low", 0u, low, sizeof(low)));
+    CHECK(emu_bus_add_ram(&g_bus, "high", RAM_BASE + RAM_SIZE, high, sizeof(high)));
+    jump(low, 0u, 1u);
+    jump(g_ram, 0x1080u, 3u);
+    jump(g_ram, 0x1200u, 4u);
+    jump(high, 0x1200u, 5u);
+    g_cpu.r[0] = 1u;
+    g_cpu.r[1] = CODE + 3u;
+    g_cpu.r[2] = CODE + 0x81u;
+    g_cpu.r[3] = CODE + 0x201u;
+    g_cpu.r[4] = RAM_BASE + RAM_SIZE + 0x1201u;
+    g_cpu.r[5] = CODE + 0x81u;
+    etm_run(k_hw, 2u, 8u);
+    ETM_SAID("addresses", START, 0xF7, 0x91,          /* to 0, which is not said yet */
+             0xF7, 0x9B, 0x01, 0x10, 0x00, 0x20,      /* CODE + 2                    */
+             0xF7, 0x96, 0x40,                        /* + 80                        */
+             0xF7, 0x96, 0x80, 0x12,                  /* + 200                       */
+             0xF7, 0x9B, 0x00, 0x12, 0x01, 0x20,      /* one bit, the 17th           */
+             0xF7, 0x92,                              /* + 80 again                  */
+             0xF7, 0x92, 0xF7, OFF);                  /* + 200; the last is not run  */
+    etm(0u);
+    jump(g_ram, 0x1200u, 4u);
+    g_cpu.r[0] = CODE + 0x201u;
+    g_cpu.r[4] = CODE + 0x201u;
+    etm_run(k_hw, 1u, 3u);
+    ETM_SAID("where it is", START, 0xF7, 0x96, 0x80, 0x12, 0xF7, 0x90, 0xF7, OFF);
+}
+
+/* Each 1,024 bytes the trace is begun again, for whoever comes then: what is held
+ * goes before, the last branch is not certain yet, and the address is said again. */
+static void test_etm_sync(void)
+{
+    static const uint8_t k_start[] = {START};
+    static const uint8_t k_again[] = {0xF7, ASYNC, 0x01, 0x05, 0x00, 0x01,
+                                      0xF7, 0x83,  0x1A, 0x10, 0x00, 0x20,
+                                      0x00};
+    uint16_t ring[RING];
+    uint32_t n = 0u;
+
+    for (uint32_t i = 0u; i < RING - 1u; i++) {
+        ring[i] = TAKEN;
+    }
+    ring[RING - 1u] = 0xE7CDu;
+    etm(0u);
+    /* 23 bytes, 1,001 of 24 branches, one more, and the one that it is seen at. */
+    etm_run(ring, RING, 24024u + 2u + 25u);
+    CHECK_EQ(g_pin.n, 23u + 1001u + sizeof(k_again) + 2u + 4u);
+    CHECK(memcmp(g_pin.b, k_start, 23u) == 0);
+    for (n = 23u; n < 1024u; n++) {
+        CHECK_EQ(g_pin.b[n], 0xD4u);
+    }
+    CHECK(memcmp(&g_pin.b[1024], k_again, sizeof(k_again)) == 0);
+    CHECK_EQ(g_pin.b[1024u + sizeof(k_again)], 0xD4u);
+    CHECK_EQ(g_pin.b[1024u + sizeof(k_again) + 1u], 0xF7u);
+    g_pin.n = 0u;
+}
+
+/* The return stack is empty where a trace is on again, and where a handler begins. */
+static void test_etm_returns(void)
+{
+    static const uint16_t k_off[] = {
+        0xF000, 0xF802, /* bl  f        */
+        NOP,    NOP,    /*              */
+        NOP,            /* f: not traced */
+        0x4770,         /* bx  lr       */
+    };
+    static const uint16_t k_svc[] = {
+        0xF000, 0xF801, /* bl  f      */
+        NOP,            /*            */
+        0xDF00,         /* f: svc #0  */
+        0x4700,         /* handler: bx r0, to behind the bl */
+    };
+
+    etm(0x1000u);
+    poke(DWT_COMP0, CODE + 8u);
+    poke(DWT_FUNCTION0, 8u);
+    poke(TRCRSCTLR2, (1u << 16) | (1u << 20) | 1u);
+    poke(TRCVICTLR, 0x202u);
+    etm_run(k_off, 6u, 4u);
+    ETM_SAID("on again", START, 0xF7, 0x2D, 0x01, 0x04, 0x83, 0x05, 0x10, 0x00, 0x20,
+             0x00, 0xF7, 0x96, 0x02, OFF);
+    etm(0x1000u);
+    poke(TRCRSCTLR2, 0u);
+    etm_run(k_off, 6u, 4u);
+    ETM_SAID("with none between", START, 0xDB, OFF);
+
+    etm(0x1000u);
+    poke(RAM_BASE + 4u * 11u, CODE + 9u);
+    g_cpu.r[0] = CODE + 5u;
+    etm_run(k_svc, 5u, 4u);
+    ETM_SAID("in a handler", START, 0xF7, 0x06, 0x17, 0x96, 0x04, /* from CODE + 8 */
+             0x90, 0x81, 0x03, 0xF7, 0x96, 0x02, OFF);
+}
+
+/* Exceptions, with the time at once; one behind another that is an interrupt; and one
+ * that is the last there is. */
+static void test_etm_exceptions(void)
+{
+    static const uint16_t k_code[] = {
+        0xDF00, /* svc #0       */
+        NOP,    /*              */
+        NOP,    /*              */
+        0x4770, /* handler: bx lr */
+    };
+
+    etm(0x800u);
+    poke(RAM_BASE + 4u * 11u, CODE + 7u);
+    etm_run(k_code, 4u, 3u);
+    ETM_SAID("an exception", START, 0x06, 0x17, 0x96, 0x01, /* back to CODE + 2 */
+             0x96, 0x03, 0x81, 0x03, 0x02, 0x00,            /* the handler      */
+             0xF7, 0x07, 0x02, 0x00, 0x91, 0x81, 0x00, OFF);
+    etm(0u);
+    poke(RAM_BASE + 4u * 11u, CODE + 7u);
+    etm_run(k_code, 4u, 1u);
+    ETM_SAID("the last", START, 0x06, 0x17, 0x96, 0x01, OFF);
+
+    etm(0u);
+    poke(RAM_BASE + 4u * 11u, CODE + 7u);
+    poke(RAM_BASE + 4u * 40u, CODE + 3u);
+    code(k_code, 4u);
+    poke(TRCPRGCTLR, 1u);
+    run(1u, 1u);
+    g_cpu.enabled[0] = 1u << 24;
+    armv7m_set_pending(&g_cpu, 40u, true);
+    etm_run(k_code, 4u, 2u);
+    ETM_SAID("an interrupt behind", START, 0x06, 0x17, 0x96, 0x01, /**/
+             0x96, 0x03, 0x81, 0x03, 0xF7, 0x07,                   /* and back, but no */
+             0x06, 0xF0, 0x10, 0x83, 0x7F, 0xFF, 0xFF, 0xFF, 0x00, /**/
+             0x92, 0x81, 0x03, OFF);
+}
+
+/* A program's own hand, a debugger's, and a reset. */
+static void test_etm_registers(void)
+{
+    fresh();
+    CHECK_EQ(peek(TRCLSR), 0u);
+    poke(TRCCLAIMSET, 0xFFFFFFFFu);
+    CHECK_EQ(peek(TRCCLAIMSET), 15u);
+    CHECK_EQ(peek(TRCCLAIMCLR), 15u);
+    poke(TRCCLAIMCLR, 5u);
+    CHECK_EQ(peek(TRCCLAIMCLR), 10u);
+    poke(TRCCLAIMSET, 1u);
+    CHECK_EQ(peek(TRCCLAIMCLR), 11u);
+    poke(TRCTRACEIDR, 0x7Fu);
+    CHECK_EQ(emu_bus_write(&g_bus, TRCTRACEIDR + 1u, 1u, 0x12u), EMU_FAULT_NONE);
+    CHECK_EQ(peek(TRCTRACEIDR), 0u); /* a word written, the rest of it 0 */
+    poke(TRCTRACEIDR, 0x7Fu);
+    CHECK_EQ(peek(TRCPRGCTLR), 0u);
+    poke(TRCPRGCTLR, 1u);
+    CHECK_EQ(peek(TRCPRGCTLR), 1u);
+    CHECK_EQ(peek(0xE004100Cu), 0u);
+    poke(TRCTRACEIDR, 1u); /* not now */
+    CHECK_EQ(peek(TRCTRACEIDR), 0x7Fu);
+    poke(TRCPRGCTLR, 2u);
+    CHECK_EQ(peek(TRCPRGCTLR), 0u);
+    CHECK_EQ(peek(0xE004100Cu), 3u);
+    poke(TRCPRGCTLR, 1u);
+    armv7m_tu_enable(&g_cpu, false); /* TRCENA is its clock */
+    armv7m_tu_enable(&g_cpu, true);
+    CHECK_EQ(peek(TRCPRGCTLR), 0u);
+    CHECK_EQ(peek(TRCTRACEIDR), 0x7Fu);
+
+    poke(TRCLAR, 0xC5ACCE55u);
+    armv7m_reset_state(&g_cpu);
+    g_cpu.bus = &g_bus;
+    armv7m_tu_enable(&g_cpu, true);
+    CHECK_EQ(peek(TRCTRACEIDR), 0u);
+    CHECK_EQ(peek(TRCCLAIMCLR), 0u);
+    CHECK_EQ(peek(TRCCONFIGR), 1u);
+
+    /* str r0, [r1]; ldr r2, [r3]; twice, and the lock between. */
+    static const uint16_t k_code[] = {0x6008, 0x680A, 0x681B, 0x6025,
+                                      0x6008, 0x680A, 0x6823};
+
+    fresh();
+    poke(TRCLAR, 0u);
+    code(k_code, 7u);
+    g_cpu.r[0] = 0x33u;
+    g_cpu.r[1] = TRCTRACEIDR;
+    g_cpu.r[3] = TRCLSR;
+    g_cpu.r[4] = TRCLAR;
+    g_cpu.r[5] = 0xC5ACCE55u;
+    run(3u, 3u);
+    CHECK_EQ(g_cpu.r[2], 0u);
+    CHECK_EQ(g_cpu.r[3], 3u); /* there is a lock, and it is on */
+    run(3u, 3u);
+    CHECK_EQ(g_cpu.r[2], 0x33u);
+    g_cpu.r[4] = TRCLSR;
+    run(1u, 1u);
+    CHECK_EQ(g_cpu.r[3], 1u);
+}
+
+static uint32_t g_touched;
+
+static emu_fault_t touch(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
+{
+    (void)ctx;
+    (void)off;
+    (void)size;
+    g_touched++;
+    *out = 0xBF00BF00u;
+    return EMU_FAULT_NONE;
+}
+
+static emu_fault_t touched(void *ctx, uint32_t off, uint32_t size, uint32_t v)
+{
+    (void)ctx;
+    (void)off;
+    (void)size;
+    (void)v;
+    g_touched++;
+    return EMU_FAULT_NONE;
+}
+
+/* To know what is run next it is read, and where nothing can be run it is not: that
+ * would be a device's register, which a read may change. */
+static void test_etm_reads_no_device(void)
+{
+    static const struct emu_dev_ops k_ops = {.read = touch, .write = touched};
+    static const uint32_t k_at[] = {0x40000000u, 0x5FFFFFFCu, 0xA0000000u, 0xDFFFFFFCu};
+
+    for (uint32_t i = 0u; i < 4u; i++) {
+        uint32_t did = 0u;
+
+        etm(0u);
+        poke(RAM_BASE + 4u * 3u, CODE + 1u);
+        CHECK(emu_bus_add_mmio(&g_bus, "device", k_at[i] & ~0xFFFu, 0x1000u, &k_ops,
+                               NULL));
+        poke(TRCPRGCTLR, 1u);
+        g_cpu.r[ARMV7M_PC] = k_at[i];
+        g_touched = 0u;
+        (void)armv7m_run(&g_cpu, 3u, &did);
+        CHECK_EQ(g_touched, 0u);
+        CHECK((g_cpu.cfsr & 1u) != 0u); /* IACCVIOL */
+    }
+}
+
+/* The parallel port: its own listener, always formatted, and marks between frames. */
+static void test_parallel(void)
+{
+    static const uint8_t k_mark[] = {0xFF, 0xFF, 0xFF, 0x7F, 0x03, 0x01};
+
+    formatted(1u);
+    g_pin.n = 0u;
+    armv7m_tu_set_swo(&g_cpu, true, pin, NULL);
+    CHECK_EQ(peek(TPIU_SPPR), 0u);
+    poke(TPIU_FFCR, 0x100u); /* which it does not ask */
+    for (uint32_t i = 0u; i < 100u; i++) {
+        letter(i);
+    }
+    CHECK(g_pin.n > 200u && memcmp(g_pin.b, k_mark, sizeof(k_mark)) == 0);
+    halt();
+    read_frames();
+    CHECK_EQ(g_read.marks, 1u);
+    CHECK_EQ(g_read.n, 200u);
+    for (uint32_t i = 0u; i < 200u; i++) {
+        CHECK_EQ(g_read.b[i], (i & 1u) != 0u ? i / 2u : 1u);
+    }
+
+    /* The DWT's synchronization ends the frame, and marks the next. */
+    formatted(1u);
+    armv7m_tu_set_swo(&g_cpu, true, pin, NULL);
+    poke(ITM_TCR, 1u | 4u | (1u << 16));
+    poke(DWT, 1u | (1u << 10));
+    letter(0x41u);
+    poke(DWT_CYCCNT, (1u << 24) - 5u);
+    run(10u, 10u);
+    CHECK_EQ(g_pin.n, 4u + 16u);
+    letter(0x42u);
+    halt();
+    CHECK_EQ(g_pin.n, 2u * 20u);
+    CHECK(memcmp(&g_pin.b[20], k_mark, sizeof(k_mark)) == 0);
+    read_frames();
+    CHECK_EQ(g_read.n, 10u); /* two letters', and six of the ITM's own */
+
+    /* The other pin has another listener, and it had the other's. */
+    formatted(1u);
+    armv7m_tu_set_swo(&g_cpu, true, pin, NULL);
+    letter(0x41u);
+    poke(TPIU_SPPR, 1u);
+    CHECK_EQ(g_pin.n, 20u);
+    for (uint32_t i = 0u; i < 100u; i++) {
+        letter(i);
+    }
+    CHECK_EQ(g_pin.n, 20u);
+    poke(TPIU_SPPR, 0u); /* a mark again: who knows what was between */
+    letter(0x42u);
+    poke(TPIU_SPPR, 0u);
+    CHECK_EQ(g_pin.n, 24u);
+    halt();
+    read_frames();
+    CHECK_EQ(g_read.marks, 2u);
+    CHECK_EQ(g_read.n, 4u);
+    armv7m_reset_state(&g_cpu);
+    CHECK_EQ(peek(TPIU_SPPR), 0u);
+}
+
 void test_armv7m_tu(void)
 {
+    test_frames();
+    test_held();
+    test_etm_atoms();
+    test_etm_counts();
+    test_etm_times();
+    test_etm_events();
+    test_etm_pairs();
+    test_etm_results();
+    test_etm_addresses();
+    test_etm_sync();
+    test_etm_returns();
+    test_etm_exceptions();
+    test_etm_registers();
+    test_etm_reads_no_device();
+    test_parallel();
     test_stamps();
     test_syncs();
     test_samples();
@@ -946,7 +1893,7 @@ void test_armv7m_tu(void)
     test_stamped_by_a_program();
     test_values_of_a_fault();
     test_reset();
-    armv7m_tu_set_swo(&g_cpu, NULL, NULL);
+    armv7m_tu_set_swo(&g_cpu, false, NULL, NULL);
 }
 #else
 void test_armv7m_tu(void)

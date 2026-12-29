@@ -277,7 +277,8 @@ Useful flags: `--dump` (register file on exit), `--max-insn N`,
 (RSP stub on :1234, waits for a client), `--fb-dump FILE` (the last
 frame a guest presented, as a PPM at exit -- the picture from a run
 with no window), `--swo PORT|FILE` (an ARMv7-M guest's trace pin, for a
-debugger that reads a board's, GdbTrace for one: docs/trace.md),
+debugger that reads a board's, GdbTrace for one: docs/trace.md) and
+`--trace-port PORT|FILE` (its parallel trace port),
 `--pins-udp HOST:PORT` (what a G4MH guest puts on its
 part's port pins, a datagram a change: docs/network.md), `--nmi-at N` (assert the NMI pin once N instructions
 have retired: G4MH's FENMI, ARMv7-M's NMI; a frontend without the pin

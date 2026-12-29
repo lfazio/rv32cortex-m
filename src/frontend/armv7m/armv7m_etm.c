@@ -26,6 +26,7 @@
 
 #include "emu/emu_bus.h"
 
+#include <stddef.h>
 #include <string.h>
 
 #if ARMV7M_TU
@@ -120,12 +121,13 @@ struct insn {
     uint32_t after;
 };
 
-static struct {
+static struct etm {
     uint32_t reg[REGISTERS];
     uint32_t claim;
     bool locked;
     bool enabled;
 
+    /* From here on it is new each time that it is turned on. */
     struct insn k;
     bool spent; /* the step's one instruction was made before the exception  */
     bool chain; /* a handler has returned, and it is not known yet to where  */
@@ -350,19 +352,30 @@ static void let_go(void)
     let_address();
 }
 
+/* The cycles since the last count, or that they are not known: there was none, or the
+ * counter's 12 bits (TRCIDR2) have been past their end. */
+static bool since_count(uint32_t *n)
+{
+    const uint64_t cycles = e.time - e.count_at;
+
+    *n = (uint32_t)cycles;
+    return e.counted && cycles < 4096u;
+}
+
 static void say_count(void)
 {
     const uint32_t least = e.reg[CCCTLR];
-    const uint64_t n = e.time - e.count_at;
-    uint8_t b[7] = {0x0Eu, 1u};
+    uint32_t n;
+    const bool known = since_count(&n);
+    uint8_t b[4] = {0x0Eu, 1u};
     uint32_t size = 2u;
 
-    if (e.counted && n < least) {
+    if (known && n < least) {
         return;
     }
     let_atoms();
-    if (!e.counted) {
-        b[0] = 0x0Fu; /* since when is not known */
+    if (!known) {
+        b[0] = 0x0Fu;
     } else if (n - least < 4u) {
         b[0] = (uint8_t)(0x10u | (n - least));
         size = 1u;
@@ -370,7 +383,7 @@ static void say_count(void)
         b[0] = 0x0Cu;
         b[1] = (uint8_t)(n - least);
     } else {
-        size += sevens(&b[2], (uint32_t)(n - least));
+        size += sevens(&b[2], n - least);
     }
     out(b, size);
     e.counted = true;
@@ -380,28 +393,20 @@ static void say_count(void)
 
 static void say_time(void)
 {
-    uint8_t b[7] = {0x02u, 0u};
+    uint8_t b[4] = {0x02u, 0u};
     uint32_t n = 2u;
+    uint32_t cycles;
 
     if (!e.time_due || !option(TIMES)) {
         return;
     }
     let_atoms();
-    if (option(CYCLES)) {
+    if (option(CYCLES) && since_count(&cycles)) {
         b[0] = 0x03u;
-        n += sevens(&b[2], e.counted ? (uint32_t)(e.time - e.count_at) : 0u);
+        n += sevens(&b[2], cycles);
     }
     out(b, n);
     e.time_due = false;
-}
-
-/* Before a branch or an exception is said. */
-static void element(void)
-{
-    if (e.since >= SYNC_AT) {
-        let_go();
-        synchronize();
-    }
 }
 
 static void go_to(uint32_t at, uint32_t level)
@@ -420,10 +425,8 @@ static void start(void)
 {
     if (!e.begun) {
         e.begun = true;
-        e.uncommitted = false;
         synchronize();
         e.time_due = true;
-        e.counted = false;
     }
 }
 
@@ -432,7 +435,6 @@ static void trace_on(const struct insn *k)
     start();
     out1(0x04u);
     e.tracing = true;
-    e.uncommitted = false;
     e.afresh = true;
     e.depth = 0u;
     go_to(k->pc, k->level);
@@ -453,7 +455,6 @@ static void trace_off(void)
 {
     let_go();
     commit();
-    e.due = false;
     e.tracing = false;
 }
 
@@ -484,16 +485,14 @@ static bool resource(uint32_t n, uint32_t matches)
     return on != (((r >> 20) & 1u) != 0u);
 }
 
-/* An event field: one resource, or a pair of them together. */
+/* An event field: one resource, or a pair of them together. What is not there, past
+ * the second pair, is never true. */
 static uint32_t selected(uint32_t field, uint32_t matches)
 {
     const uint32_t n = field & 7u;
 
     if ((field & 0x80u) == 0u) {
-        return n < 4u && resource(n, matches);
-    }
-    if (n > 1u) {
-        return 0u;
+        return resource(n, matches);
     }
     return (resource(2u * n, matches) && resource(2u * n + 1u, matches)) !=
            (n == 1u && ((e.reg[RSCTLR2] >> 21) & 1u) != 0u);
@@ -540,7 +539,10 @@ static void trace(const struct insn *k, uint32_t to, bool returns)
     if (!k->branch) {
         return;
     }
-    element();
+    if (e.since >= SYNC_AT) { /* there is no other place: no program is without one */
+        let_go();
+        synchronize();
+    }
     if (e.due || e.held == ATOMS) {
         let_address();
     }
@@ -697,7 +699,9 @@ static void wide(const armv7m_cpu_t *c, uint32_t w, uint32_t w1, struct insn *k)
         return;
     }
     k->branch = false;
-    if ((w & 0xFE00u) == 0xE800u || (w & 0xFE00u) == 0xF800u ||
+    if ((w & 0xFE50u) == 0xF810u && (w1 >> 12) == 15u) {
+        k->kind = 4u; /* PLD and PLI, which load nothing */
+    } else if ((w & 0xFE00u) == 0xE800u || (w & 0xFE00u) == 0xF800u ||
         ((w & 0xFE00u) == 0xEC00u && (w & 0xFFE0u) != 0xEC40u)) {
         k->kind = (w & 0x10u) != 0u ? 1u : 2u;
     } else {
@@ -753,12 +757,10 @@ static void exception(uint32_t type, uint32_t from, uint32_t level)
     uint8_t b[3] = {0x06u, (uint8_t)((type & 31u) << 1), (uint8_t)(type >> 5)};
     bool where = true; /* from where it returns to is where a branch had gone */
 
-    element();
     let_go();
     if (e.chain) {
         /* a handler's, that it goes on from as if there had been a return */
     } else if (e.due) {
-        e.due = false;
         from = e.due_at;
         level = e.due_level;
     } else {
@@ -809,12 +811,10 @@ void armv7m_etm_enter(const armv7m_cpu_t *c, uint32_t exc, uint32_t from)
 
 void armv7m_etm_exit(void)
 {
-    e.k.valid = false;
     e.chain = true;
     e.due = false;
     e.depth = 0u;
     if (e.tracing) {
-        element();
         let_go();
         out1(0x07u);
         e.time_due = true;
@@ -835,7 +835,7 @@ void armv7m_etm_return(const armv7m_cpu_t *c)
 
 void armv7m_etm_lazy(void)
 {
-    if (e.tracing && e.k.valid) {
+    if (e.tracing) {
         exception(LAZY_SAVE, e.k.pc, e.k.level);
         go_to(e.k.pc, e.k.level);
     }
@@ -859,28 +859,15 @@ bool armv7m_etm_enabled(void)
 
 static void turn_on(void)
 {
+    memset(&e.k, 0, sizeof(e) - offsetof(struct etm, k));
     e.enabled = true;
-    e.k.valid = false;
-    e.chain = false;
-    e.tracing = false;
-    e.begun = false;
-    e.uncommitted = false;
-    e.due = false;
-    e.held = 0u;
-    e.atoms = 0u;
-    e.tokens_held = 0u;
-    e.time_due = false;
     e.counter = e.reg[CNTRLDVR0];
-    e.fires = false;
 }
 
-static void turn_off(uint32_t next)
+static void turn_off(void)
 {
     static const uint8_t k_discard[2] = {0u, 3u};
 
-    if (e.k.valid) {
-        made(next, false); /* the instruction that says so */
-    }
     if (e.tracing) {
         trace_off();
     }
@@ -930,7 +917,7 @@ uint32_t armv7m_etm_read(uint32_t off, bool debugger)
     }
 }
 
-void armv7m_etm_write(armv7m_cpu_t *c, uint32_t off, uint32_t v, bool debugger)
+void armv7m_etm_write(uint32_t off, uint32_t v, bool debugger)
 {
     if (off == 0xFB0u) {
         e.locked = v != 0xC5ACCE55u;
@@ -943,7 +930,7 @@ void armv7m_etm_write(armv7m_cpu_t *c, uint32_t off, uint32_t v, bool debugger)
         if ((v & 1u) != 0u && !e.enabled) {
             turn_on();
         } else if ((v & 1u) == 0u && e.enabled) {
-            turn_off(c->r[ARMV7M_PC]);
+            turn_off();
         }
     } else if (off == 0xFA0u) {
         e.claim |= v & 15u;

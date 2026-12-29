@@ -73,13 +73,14 @@ extern const uint8_t etm_code[], etm_code_end[];
     X(it_branches) X(it_svc) X(it_isb) X(conds) X(plain) X(user) X(into_user)           \
     X(user_access) X(unready) X(float) X(uses_float) X(far) X(later) X(slowly)          \
     X(returned) X(deeper) X(to_lr) X(at_target) X(not_target) X(paced) X(steps)         \
-    X(peek) X(pends_irq)
+    X(peek) X(pends_irq) X(over) X(one) X(one_insn) X(flags) X(flags_it) X(flags_b) X(flags_w)
 #define X(n) extern void etm_##n(void);
 OPS
 #undef X
 
-/* Where the code runs, and a second place for a leaf, far from it. */
-static uint32_t pool[1024] __attribute__((section(".sram1"), aligned(1024)));
+/* Where the code runs, and a second place for a leaf, far from it; and behind that
+ * t_time's stretch without a branch. */
+static uint32_t pool[1024 + 2600] __attribute__((section(".sram1"), aligned(1024)));
 static uint32_t vectors[32] __attribute__((section(".sram1"), aligned(128)));
 static uint32_t test;
 static uint32_t loose; /* where things fall in a trace is the time's */
@@ -498,6 +499,19 @@ static void t_time(void)
     TRC(CCCTLR) = 0x100u;
     LATER(loop, 60u);
     LATER(svc, 0u);
+    /* A count that its 12 bits do not hold, and one that they do: each instruction
+     * waits for the one before, and there is no branch among them. */
+    static const uint32_t k_long[] = {900u, 5100u};
+    volatile uint16_t *const sled = (volatile uint16_t *)&pool[1024];
+
+    for (uint32_t i = 0u; i < 2u; i++) {
+        for (uint32_t n = 0u; n < k_long[i]; n++) {
+            sled[n] = 0x4352u; /* muls r2, r2 */
+        }
+        sled[k_long[i]] = 0x4770u;
+        __asm__ volatile("dsb; isb");
+        T(over, (uint32_t)sled | 1u, 0u);
+    }
     set_up(TS);
     TRC(CNTRLDVR0) = 0x3FFu;
     TRC(RSCTLR(2u)) = 2u << 16 | 1u;
@@ -610,6 +624,61 @@ static void t_edges(void)
     set_up(0u);
 }
 
+/* Which instructions are a load, a store or another to TRCCONFIGR.COND, and which are
+ * a branch: each alone in an IT block, and not made. */
+static void t_kinds(void)
+{
+    static const uint32_t k[] = {
+        /* 16 bits */
+        0x0000u, 0x1840u, 0x2001u, 0x4000u, 0x4340u, 0x4408u, 0x4608u, 0x4800u, 0x4F01u,
+        0x5008u, 0x5208u, 0x5408u, 0x5608u, 0x5808u, 0x5A08u, 0x5C08u, 0x5E08u, 0x6008u,
+        0x6808u, 0x7008u, 0x7808u, 0x8008u, 0x8808u, 0x9000u, 0x9800u, 0xA000u, 0xA801u,
+        0xB001u, 0xB081u, 0xB208u, 0xB401u, 0xB501u, 0xBA08u, 0xBC01u, 0xBF00u, 0xBF20u,
+        0xBF30u, 0xC002u, 0xC802u,
+        /* 32: of several words, exclusive */
+        0xE8A00006u, 0xE8B00006u, 0xE9200006u, 0xE9300006u, 0xE9C01200u, 0xE9D01200u,
+        0xE8401200u, 0xE8501F00u, 0xE8C01F42u, 0xE8D01F4Fu,
+        /* arithmetic, and the system's */
+        0xEA400000u, 0xF0400001u, 0xF2400000u, 0xF3BF8F5Fu, 0xF3BF8F4Fu, 0xF3EF8000u,
+        0xF3808800u, 0xF3AF8000u, 0xFA00F000u, 0xFB00F000u, 0xFB800100u, 0xFBB0F0F0u,
+        0xFAB0F080u,
+        /* of one */
+        0xF8001000u, 0xF8101000u, 0xF8201000u, 0xF8301000u, 0xF8401000u, 0xF8501000u,
+        0xF8801000u, 0xF8901000u, 0xF8C01000u, 0xF8D01000u, 0xF8DF1000u, 0xF9101000u,
+        0xF9901000u, 0xF9B01000u, 0xF890F000u, 0xF810FC00u, 0xF910F000u,
+        0xF8B0F000u, 0xF810F000u, 0xF830F000u, 0xF81FF000u, 0xF990F000u, 0xF9B0F000u,
+        /* the FPU's */
+        0xED800A00u, 0xED900A00u, 0xEC800A01u, 0xEC900A01u, 0xED200A01u, 0xED300A01u,
+        0xEC410B10u, 0xEC510B10u, 0xEC410A10u, 0xEC510A10u, 0xEE000A10u, 0xEE100A10u,
+        0xEE300A00u, 0xEEF10A10u, 0xEEF1FA10u, 0xEEB00A40u,
+        /* branches */
+        0x4700u, 0x4780u, 0x4487u, 0x4687u, 0xBD00u, 0xBD02u, 0xE000u, 0xF000B800u,
+        0xF000F800u, 0xF8D0F000u, 0xF850F000u, 0xF85DFB04u, 0xE8B08002u, 0xE9308002u,
+        0xE8D0F001u, 0xE8D0F011u};
+    static const uint32_t k_cond[] = {1u, 2u, 7u};
+    volatile uint16_t *const at = (volatile uint16_t *)AT(one_insn);
+
+    for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        at[0] = (uint16_t)(k[i] >> 16 != 0u ? k[i] >> 16 : k[i]);
+        at[1] = (uint16_t)(k[i] >> 16 != 0u ? k[i] : 0xBF00u);
+        __asm__ volatile("dsb; isb");
+        say("insn", k[i]);
+        for (uint32_t c = 0u; c < 3u; c++) {
+            set_up(COND(k_cond[c]));
+            T(one, 0u, 1u);
+        }
+    }
+    for (uint32_t c = 0u; c < 14u; c++) {
+        *(volatile uint16_t *)AT(flags_it) = (uint16_t)(0xBF08u | c << 4);
+        *(volatile uint16_t *)AT(flags_b) = (uint16_t)(0xD0FFu | c << 8);
+        *(volatile uint16_t *)AT(flags_w) = (uint16_t)(0xF000u | c << 6);
+        __asm__ volatile("dsb; isb");
+        loose = 1u; /* the results leave when the part has six, branches held or not */
+        T(flags, 0u, 0u);
+    }
+    set_up(0u);
+}
+
 static void t_nested(void)
 {
     volatile uint32_t *const seen = &pool[900];
@@ -676,6 +745,7 @@ int main(void)
     t_masks();
     t_returns();
     t_edges();
+    t_kinds();
     t_nested();
     t_long();
     STIM(31u) = 0xFFFFu;

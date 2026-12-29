@@ -1,10 +1,10 @@
 # Trace units
 
-A RISC-V trace peripheral, and an ARMv7-M ETM still to come
-([TODO.md](TODO.md)), each with "the trace buffer in the JIT", capturing a
-guest's execution -- the instructions, the registers, the memory
-accesses. This page is the design, written before the code, and the
-status of each stage.
+A RISC-V trace peripheral, and an ARMv7-M's: the Cortex-M7's ETM and the units
+beside it, which a debugger reads as a board's
+([TODO.md](TODO.md) has what is left). They capture a guest's execution --
+the instructions, the memory accesses. This page is the design, written before
+the code, and the status of each stage.
 
 ## The documents
 
@@ -833,13 +833,8 @@ CSR's operand compared (42 accesses): on Spike the guest writes 0 there.
 The M7's ETM is ETMv4 (ETM-M7), instruction trace only, its registers at
 `0xE004_1000` in the PPB -- the frontend's own space, as the SCS is --
 and its output through the TPIU to the trace pins: the M7 has no on-chip
-trace buffer. So the emulated one needs a sink the guest can read, a
-CoreSight TMC in ETB mode at an address of the frontend's choosing, or a
-host-side capture. The breakpoint unit (the FPB at `0xE000_2000`, the
-"BPU" of the request) and the ETM's registers belong in the core's
-state, as TODO.md says, and the trace stream is ETMv4's packets -- trace
-info, trace on, addresses, atoms (E and N), exceptions -- from the same
-retirement points as RISC-V's.
+trace buffer, and the emulated one has none either. Its sink is the host's end of
+those pins ([stage 5](#stage-5-the-etm-and-the-formatter)).
 
 ### What the M7's was built with
 
@@ -925,8 +920,7 @@ before anybody has come is kept, up to a megabyte.
 Not modelled: global timestamps; the DWT's counters of lost cycles, which are
 storage and never overflow, an instruction being one cycle; the halt a
 comparator asks for with a probe on the part (functions 4 to 7 set `MATCHED`
-alone, and this was not asked of the board); the formatter, until the ETM's
-packets need it. A sample of a core asleep does not come, WFI ending at once.
+alone, and this was not asked of the board). A sample of a core asleep does not come, WFI ending at once.
 
 **How it was checked.** The F746 first, before the emulator had a line of it:
 `swo.c` sets the units up in 169 ways and OpenOCD has the ST-LINK read the pin.
@@ -970,12 +964,94 @@ have the 5, and a board's would be read the same way.
 What it cost the firmware is [with the
 interpreter's figures](frontend/armv7m.md#the-trace-units-cost).
 
+### Stage 5: the ETM, and the formatter
+
+```sh
+emu-host --gdb 1234 --swo 3344 program.elf
+gdbtrace program.elf --remote 127.0.0.1:1234 --no-load \
+         --swo 127.0.0.1:3344 --etm-config --etm-port swo --etm-stall --cpu-hz 1000000
+
+emu-host --gdb 1234 --trace-port 3344 program.elf
+gdbtrace program.elf --remote 127.0.0.1:1234 --no-load \
+         --trace 127.0.0.1:3344 --swo-config --etm-config --cpu-hz 1000000
+```
+
+The ETM is at its own address, the page behind the TPIU's (`armv7m_etm.c`), and says
+every branch that is taken or not, every exception, and where each went: from
+those and the program's image GdbTrace has the instructions, the calls, the
+coverage and the times. `--swo` is the one pin that the ST-LINK reads;
+`--trace-port` is the port of four, for which GdbTrace's option is `--trace`.
+
+**The formatter** puts two streams on either: frames of 16 bytes, the ETM's and the
+ITM's, each byte with its stream's number known (IHI 0029, chapter D4). So one
+capture has the instructions, a program's text and a variable's values. On the pin
+it is `TPIU_FFCR`'s to ask for, and without it the ETM's bytes go nowhere, as on the
+part. The parallel port has it always, and a full synchronization in front of the
+first frame and at each of the DWT's; the pin has none, an F746's never showing one.
+
+**A stop is not the end of a trace.** The ETM holds up to 24 branches for one
+packet, and a frame leaves when it is full: both stay as they are while a debugger
+has the core stopped, which is what the part does, and what is behind them pushes
+them out. GdbTrace knows (it turns the ETM off, and writes eight words to a
+stimulus port); on the parallel port it does not, and the last instructions
+are missing until more is run. Only when the program is over, at its last `BKPT`,
+is the rest sent, padded. The first version sent it at every stop: a debugger with a
+breakpoint set steps near it, each step had a frame to itself, 1.37 MB for
+101 KB of trace, and GdbTrace, which finds where frames begin by the ITM's bytes in 64
+of them, never found any.
+
+**The clock is instructions**, one a cycle, so a cycle count in this trace counts
+instructions, and nothing is ever lost: there is no Overflow packet, and
+`TRCSTALLCTLR` has nothing to do. A timestamp is 0, the part's own answer. **The JIT
+stands aside** while the ETM is on, and is back when it is off.
+
+**How it was checked.** The F746 first again, whose ST-LINK reads the formatted pin:
+`etm.c` asks 768 questions, and its 1,969 lines are the same from the board and
+from the emulator, on both backends, with nothing permitted (ctest
+`armv7m-board-etm`). The ST-LINK loses bytes of a capture now and then, a
+line's or a hundred's, never the same ones: `run.py` is given another until one is
+whole. What the manual leaves to the part, and it said:
+
+- the first packets are a synchronization, the trace's parameters, "on" and an
+  address of 32 bits with its context; and again after each 1,024 bytes;
+- it speculates by one: a branch is certain when the next is there, or when a
+  `Commit` says so at the end;
+- its return stack is two deep;
+- an exception's type is its number up to 23 and `200H` more than the
+  interrupt's above; one that is tail-chained comes from `FFFFFFFEH`;
+- the FPU's registers put away late, for a handler that uses it, are an exception
+  of their own, `19H`, which returns to where it was;
+- its cycle counter has 12 bits, and a count that they do not hold is "not known";
+- to a trace of conditional instructions a `PLD` or a `PLI` is no load;
+- with `TRCTRACEIDR` at 0 nothing comes;
+- its registers are not written while it is on.
+
+**What is not the part's**, and is not compared: which atoms share a packet, and
+where among them a cycle count, a timestamp, a synchronization or what came of a
+conditional instruction falls, which on the part is a matter of its buffer and of
+cycles (`etm.py` merges the atoms, and
+`loosely` compares what a test of the time has and not where); that the M7, running
+two instructions at once, takes a pair whole at a comparator that starts or stops
+the trace, the second beside the first; and that its single-shot control acts an
+instruction later than here.
+
+What the part cannot be asked is held to IHI 0064 a byte at a time (`test_etm_*`,
+`test_armv7m_tu.c`): how many instructions a count is of, here where a cycle is one,
+and that each packet is the shortest that says it -- every pattern of up to seven
+branches, and an address by each of its forms.
+
+Then GdbTrace, headless (`tests/armv7m-swo/instructions.py`, in ctest
+`armv7m-swo-gdbtrace`): the same program as stage 4's, by the pin, by the port and
+from a file. It has every one of the 172,615 instructions that the emulator counted, none
+unknown and no gap, up to the call that it stopped in; 86 interrupts, as many as
+the handler counted; and each function's calls, as many as the program makes.
+
 ### The oracle
 
 **The boards, through gdbtrace.** This page said until
 2026-12-29 that no board could be asked: the Nucleo's ST-LINK carries SWO
 alone, not the parallel trace port. gdbtrace's documentation has a way on
-three of them, tested there and not yet tried from here:
+three of them, and the F746's is what stages 4 and 5 were held to:
 
 | board | core | the way out |
 |---|---|---|
@@ -983,10 +1059,8 @@ three of them, tested there and not yet tried from here:
 | N6 | M55, ETMv4.5 | the part's ETR, into a buffer in its RAM (`--etm-port etr`) |
 | RP2350 | M33, ETMv4.2 | the TPIU's capture FIFO, emptied into RAM by a DMA channel (`--etm-port etr`) |
 
-It decodes them itself, and holds its decoder to OpenCSD's. So the emulated
-unit's packets have a real one's to be compared with, for one program on both,
-as ARMv7-M's instructions have the M7's answers. The F446's is ETMv3, another
-protocol.
+It decodes them itself, and holds its decoder to OpenCSD's. The F446's is ETMv3,
+another protocol.
 
 ## Stages
 
@@ -997,4 +1071,4 @@ protocol.
 | -- | Sdtrig's trace actions, and the end of a session as 7.5.1 has it | done, [above](#sdtrigs-trace-actions) (2026-12-04) |
 | 3 | RISC-V data trace: chapter 15's packets, the interpreter feeding it, the JIT standing aside | done, [above](#stage-3-data-trace) (2026-12-28) |
 | 4 | ARMv7-M's DWT, ITM and TPIU: the accesses, the exceptions, the pc's samples and a program's own words | done, [above](#stage-4-the-dwt-the-itm-and-the-tpiu-and-the-pin) (2026-12-29) |
-| 5 | ETMv4 for ARMv7-M: instruction trace, as the M7's own | designed; the documents and an oracle are here (2026-12-29) |
+| 5 | ETMv4 for ARMv7-M: instruction trace, as the M7's own, and the TPIU's formatter; the JIT standing aside | done, [above](#stage-5-the-etm-and-the-formatter) (2026-12-29) |

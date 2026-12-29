@@ -446,11 +446,11 @@ typedef struct emu_cpu_ops {
 
     /*
      * Listen to the part's trace pin, a Cortex-M7's SWO (docs/trace.md), as a
-     * probe does; NULL to stop. False where this core has none, and the member
+     * probe does, or to its `parallel` port of several; NULL to stop. False where this core has none, and the member
      * is NULL for a frontend with no such part. What is given stays for as long
      * as the process does: a reload changes the guest, not who listens.
      */
-    bool (*set_swo)(emu_cpu_t *cpu, emu_swo_fn fn, void *ctx);
+    bool (*set_swo)(emu_cpu_t *cpu, bool parallel, emu_swo_fn fn, void *ctx);
 
     /* Called when the guest enables a source. May be left uninstalled. */
     void (*set_unmask_hook)(emu_cpu_t *cpu, emu_unmask_fn fn, void *ctx);

@@ -57,6 +57,12 @@ def fmt_atoms(h):
     return None
 
 
+def fmt_results(token, bits):
+    """The results of conditional instructions in a field of tokens of two bits, the
+    oldest first (table 6-17: this ETM traces pass or fail)."""
+    return "".join("FP?."[token >> k & 3] for k in range(0, bits, 2)).rstrip(".")
+
+
 class Cut(Exception):
     pass
 
@@ -197,6 +203,10 @@ class Packets:
             return ("cancel1+mis", ("", "E", "EE", "N")[h & 3])
         if h & 0xF8 == 0x38:
             return ("cancel%d+mis" % ((h >> 1 & 3) + 2), "E" if h & 1 else "")
+        if h & 0xF8 == 0x48:
+            return ("cond", fmt_results(h, 2) + ("/skip" if h & 4 else ""))
+        if h & 0xF0 == 0x50:
+            return ("cond", fmt_results((h & 15) << 8 | self.byte(), 12))
         if h == 0x70:
             return ("ignore", None)
         if 0x71 <= h <= 0x7F:
@@ -305,7 +315,7 @@ def loosely(packets, base):
     their order, the first timestamp's place, and then whether there were cycle
     counts, others of the timestamps, events, and synchronizations on the way -- with
     how each of those is, up to the address that it needs."""
-    out, atoms, seen, sync = [], "", {}, None
+    out, atoms, seen, sync, results = [], "", {}, None, ""
     for i, p in enumerate(packets):
         name = p[0]
         if name == "atom":
@@ -321,8 +331,13 @@ def loosely(packets, base):
                 seen["again " + " ".join(sync)] = 1
                 sync = None
             continue
+        if name == "cond":
+            results += p[1]
+            continue
         if name in ("cc1", "cc2", "cc3"):
-            seen["counts"] = 1
+            known = name != "cc1" or p[1][1] is not None
+            seen["counts" if known else "counts from nowhere" if "counts" not in seen
+                 else "counts lost"] = 1
             continue
         if name == "ts" and "ts" in seen or name == "event":
             seen[name if name == "ts" else text(p)] = 1
@@ -341,6 +356,8 @@ def loosely(packets, base):
                        if name == "exc" else place(p[1][1], base))
         else:
             out.append(text(p, base))
+    if results:
+        seen["results " + results] = 1
     return " ".join(out + ([atoms] if atoms else []) + ["; " + ", ".join(sorted(seen))])
 
 

@@ -75,6 +75,7 @@ struct held {
 static struct {
     emu_swo_fn fn;
     void *ctx;
+    bool parallel; /* and not the pin */
 } g_swo;
 
 static struct {
@@ -123,6 +124,7 @@ static struct {
     uint32_t stream; /* whose the bytes are that a frame has no name for */
     bool waits;
     uint8_t waiting;
+    bool synced; /* on the parallel port, by which there is a mark between frames */
 
     /* An exception was entered or left in this step, and to where; and where the
      * last that was entered returns to. */
@@ -146,12 +148,16 @@ static struct {
 
 static void leave(const uint8_t *b, uint32_t n)
 {
-    /* SPPR 0 is the parallel port, and nothing leaves by this pin. */
-    if (g_swo.fn != NULL && g.sppr != 0u) {
+    /* SPPR 0 is the parallel port: other pins, and other listeners. */
+    if (g_swo.fn != NULL && (g.sppr == 0u) == g_swo.parallel) {
         g_swo.fn(g_swo.ctx, b, n);
         g.said = true;
     }
 }
+
+/* Where frames begin, for who came late: the parallel port's alone, an M7 having none
+ * on its serial one. */
+static const uint8_t k_full_sync[] = {0xFFu, 0xFFu, 0xFFu, 0x7Fu};
 
 /*
  * Two bytes of a frame, or its last one alone (IHI 0029, chapter D4). The first is
@@ -161,6 +167,11 @@ static void leave(const uint8_t *b, uint32_t n)
 static void place(uint32_t first, uint32_t bit, uint32_t second)
 {
     const uint32_t at = g.placed;
+
+    if (at == 0u && g.sppr == 0u && !g.synced) {
+        g.synced = true;
+        leave(k_full_sync, sizeof(k_full_sync));
+    }
 
     g.frame[at] = (uint8_t)first;
     g.frame[15] |= (uint8_t)(bit << (at >> 1));
@@ -210,7 +221,11 @@ static void put(uint32_t id, uint8_t b)
     g.waiting = b;
 }
 
-/* The frame as far as it is, sent: the rest of it is nobody's, whose number is 0. */
+/*
+ * The frame as far as it is, sent: the rest of it is nobody's, whose number is 0. The
+ * part never does it, whatever FFCR is told, and there the end of a trace is seen when
+ * something comes behind it. Here nothing does once the program is over.
+ */
 static void complete(void)
 {
     if (g.waits) {
@@ -229,9 +244,19 @@ static void complete(void)
     }
 }
 
+/* Whoever listens may have what has left. */
+static void hand_on(void)
+{
+    if (g.said) {
+        g.said = false;
+        g_swo.fn(g_swo.ctx, NULL, 0u);
+    }
+}
+
+/* The parallel port has no other way. */
 static bool formats(void)
 {
-    return (g.ffcr & 2u) != 0u;
+    return g.sppr == 0u || (g.ffcr & 2u) != 0u;
 }
 
 static void format(uint32_t id, const uint8_t *b, uint32_t n)
@@ -239,7 +264,6 @@ static void format(uint32_t id, const uint8_t *b, uint32_t n)
     if (g_swo.fn == NULL || id == 0u) {
         return;
     }
-    g.said = true;
     for (uint32_t i = 0u; i < n; i++) {
         put(id, b[i]);
     }
@@ -478,6 +502,10 @@ static void to_now(const armv7m_cpu_t *c)
             static const uint8_t k_sync[] = {0u, 0u, 0u, 0u, 0u, 0x80u};
 
             say(k_sync, sizeof(k_sync));
+            if (g.sppr == 0u) {
+                complete();
+                g.synced = false; /* and the next one has one in front of it */
+            }
         }
         if (g.cycle && g.cyccnt == g.comp[0]) { /* the loop stopped there: undisturbed */
             /* The pc, or MATCHED alone; no other function does anything. */
@@ -821,20 +849,19 @@ emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
     return why;
 }
 
+/* A stop is not the end: what the ETM and the formatter hold stays with them, as the
+ * part's does until there is more, and a debugger that wants it sends some. */
 void armv7m_tu_slice(armv7m_cpu_t *c)
 {
     c->tu.mode = ARMV7M_TU_OUT;
     if (g.on) {
         to_now(c);
     }
-    if (armv7m_etm_enabled()) {
+    if (c->state == EMU_STATE_HALTED) {
         armv7m_etm_flush();
-    }
-    if (g.said) {
         complete();
-        g.said = false;
-        g_swo.fn(g_swo.ctx, NULL, 0u);
     }
+    hand_on();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1087,9 +1114,23 @@ static emu_fault_t tu_write(void *ctx, uint32_t off, uint32_t size, uint32_t val
     return EMU_FAULT_NONE;
 }
 
+/* A debugger writes while nothing runs, whose end would hand the bytes on. */
+static emu_fault_t and_hand_on(const armv7m_cpu_t *c, emu_fault_t f)
+{
+    if (c->tu.mode == ARMV7M_TU_OUT) {
+        hand_on();
+    }
+    return f;
+}
+
+static emu_fault_t tu_device_write(void *ctx, uint32_t off, uint32_t size, uint32_t val)
+{
+    return and_hand_on((const armv7m_cpu_t *)ctx, tu_write(ctx, off, size, val));
+}
+
 const struct emu_dev_ops armv7m_tu_ops = {
     .read = tu_read,
-    .write = tu_write,
+    .write = tu_device_write,
 };
 
 #define PINS 0x0Bu /* SSPSR, and what CSPSR takes: 1, 2 or 4 of them */
@@ -1134,7 +1175,7 @@ static emu_fault_t etm_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
         return EMU_FAULT_STORE;
     }
     to_now(c);
-    armv7m_etm_write(c, r, v, c->tu.mode == ARMV7M_TU_OUT);
+    armv7m_etm_write(r, v, c->tu.mode == ARMV7M_TU_OUT);
     look(c);
     return EMU_FAULT_NONE;
 }
@@ -1167,10 +1208,16 @@ static emu_fault_t tpiu_write(void *ctx, uint32_t off, uint32_t size, uint32_t v
         g.acpr = v & 0x1FFFu;
         break;
     case 0x0F0u:
+        if ((g.sppr == 0u) != ((v & 3u) == 0u)) {
+            complete();
+            g.synced = false;
+        }
         g.sppr = v & 3u;
         break;
     case 0x304u:
-        complete();
+        if (formats() && (v & 2u) == 0u) {
+            complete();
+        }
         g.ffcr = (v & 2u) | 0x100u;
         break;
     case 0xF00u:
@@ -1188,9 +1235,15 @@ static emu_fault_t tpiu_write(void *ctx, uint32_t off, uint32_t size, uint32_t v
     return EMU_FAULT_NONE;
 }
 
+static emu_fault_t tpiu_device_write(void *ctx, uint32_t off, uint32_t size,
+                                     uint32_t val)
+{
+    return and_hand_on((const armv7m_cpu_t *)ctx, tpiu_write(ctx, off, size, val));
+}
+
 const struct emu_dev_ops armv7m_tpiu_ops = {
     .read = tpiu_read,
-    .write = tpiu_write,
+    .write = tpiu_device_write,
 };
 
 /* ------------------------------------------------------------------ */
@@ -1214,11 +1267,11 @@ void armv7m_tu_enable(armv7m_cpu_t *c, bool on)
     look(c);
 }
 
-/* What a probe sets before it listens: NRZ, and no formatter between. */
+/* What a probe sets before it listens: NRZ, and no formatter between; or its port. */
 static void listened(void)
 {
     if (g_swo.fn != NULL) {
-        g.sppr = 2u;
+        g.sppr = g_swo.parallel ? 0u : 2u;
         g.ffcr = 0x100u;
     }
 }
@@ -1238,8 +1291,9 @@ void armv7m_tu_reset(armv7m_cpu_t *c)
     look(c);
 }
 
-void armv7m_tu_set_swo(armv7m_cpu_t *c, emu_swo_fn fn, void *ctx)
+void armv7m_tu_set_swo(armv7m_cpu_t *c, bool parallel, emu_swo_fn fn, void *ctx)
 {
+    g_swo.parallel = parallel;
     g_swo.fn = fn;
     g_swo.ctx = ctx;
     listened();

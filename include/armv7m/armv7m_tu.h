@@ -53,8 +53,8 @@ typedef struct {
 
 struct armv7m_cpu;
 
-/* Where the trace pin's bytes go; NULL for nowhere. */
-void armv7m_tu_set_swo(struct armv7m_cpu *c, emu_swo_fn fn, void *ctx);
+/* Where the trace pin's bytes go, or the parallel port's; NULL for nowhere. */
+void armv7m_tu_set_swo(struct armv7m_cpu *c, bool parallel, emu_swo_fn fn, void *ctx);
 
 void armv7m_tu_reset(struct armv7m_cpu *c);
 /* The run is over: the time is told, and the bytes are handed on. */

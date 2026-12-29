@@ -338,6 +338,44 @@ etm_\name:
     add     sp, sp, #8
     bx      lr
 
+    OP over                 /* a stretch of code at r0 between two branches */
+    push    {r4, lr}
+    movs    r2, #3
+    b       1f
+1:  blx     r0
+    pop     {r4, pc}
+
+    OP one                  /* an instruction that t_kinds puts in, and is not made */
+    cmp     r0, r1
+    it      eq
+    .global etm_one_insn
+etm_one_insn:
+    nop
+    nop
+    nop
+    bx      lr
+
+    OP flags                /* three conditions, put in, under each of the flags */
+    push    {r4}
+    movs    r2, #0
+1:  lsl     r3, r2, #28
+    msr     apsr_nzcvq, r3
+    .global etm_flags_it
+etm_flags_it:
+    it      eq
+    addeq   r4, r4, r4
+    .global etm_flags_b
+etm_flags_b:
+    .hword  0xD0FF          /* beq to the next */
+    .global etm_flags_w
+etm_flags_w:
+    .hword  0xF000, 0x8000  /* beq.w to the next */
+    adds    r2, #1
+    cmp     r2, #16
+    bne     1b
+    pop     {r4}
+    bx      lr
+
     OP plain                /* no condition, but of the kinds that have one */
     movs    r2, #1
     add     r2, r2, r2
