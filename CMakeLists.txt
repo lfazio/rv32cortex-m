@@ -696,15 +696,43 @@ option(RV32_EXT_ZVE32X "Zve32x vector integer subset, Zvl128b" OFF)
 # Zve32f, the vector unit's single-precision floating point: Zve32x and F
 # both, rv_vec.c's OPFVV and OPFVF through rv_fpu.c's arithmetic.
 option(RV32_EXT_ZVE32F "Zve32f vector single-precision FP (needs Zve32x, F)" OFF)
+# Elements of 64 bits: Zve64x's integers -- with Zve32f, Zve64f -- Zve64d's
+# doubles, and V, which is those and the products of 128 bits, and has
+# misa's bit. Each needs the one before.
+option(RV32_EXT_ZVE64X "Zve64x vector 64-bit integers (needs Zve32x)" OFF)
+option(RV32_EXT_ZVE64D "Zve64d vector doubles (needs Zve64x, Zve32f, D)" OFF)
+option(RV32_EXT_V "V, the whole vector extension (needs Zve64d)" OFF)
 option(RV32_EXT_ZBS "Zbs single-bit operations" ON)
 option(RV32_EXT_F "Single-precision floating point" ON)
 if(RV32_EXT_ZVE32F AND NOT (RV32_EXT_ZVE32X AND RV32_EXT_F))
     message(FATAL_ERROR "RV32_EXT_ZVE32F needs RV32_EXT_ZVE32X and RV32_EXT_F")
 endif()
+if(RV32_EXT_ZVE64X AND NOT RV32_EXT_ZVE32X)
+    message(FATAL_ERROR "RV32_EXT_ZVE64X needs RV32_EXT_ZVE32X")
+endif()
+if(RV32_EXT_V AND NOT RV32_EXT_ZVE64D)
+    message(FATAL_ERROR "RV32_EXT_V needs RV32_EXT_ZVE64D")
+endif()
 # Double precision. FLEN becomes 64 and single values are NaN-boxed, so
 # this changes what *F* reads and writes as well as adding instructions
 # -- see the note on rv_hart_t.f.
 option(RV32_EXT_D "Double-precision floating point (requires F)" ON)
+if(RV32_EXT_ZVE64D AND NOT (RV32_EXT_ZVE64X AND RV32_EXT_ZVE32F AND RV32_EXT_D))
+    message(FATAL_ERROR "RV32_EXT_ZVE64D needs RV32_EXT_ZVE64X, RV32_EXT_ZVE32F and RV32_EXT_D")
+endif()
+# The vector unit there is, by the name -march and Spike have for it: what
+# the vector tests are built and compared at. Empty without one.
+set(RV32_VECTOR_LEVEL "")
+foreach(_l "ZVE32X:zve32x" "ZVE32F:zve32f" "ZVE64X:zve64x" "ZVE64D:zve64d" "V:v")
+    string(REPLACE ":" ";" _l "${_l}")
+    list(GET _l 0 _o)
+    if(RV32_EXT_${_o})
+        list(GET _l 1 RV32_VECTOR_LEVEL)
+    endif()
+endforeach()
+if(RV32_VECTOR_LEVEL STREQUAL "zve64x" AND RV32_EXT_ZVE32F)
+    set(RV32_VECTOR_LEVEL "zve64f")
+endif()
 option(RV32_EXT_M "Integer multiply/divide" ON)
 option(RV32_EXT_A "Atomics" ON)
 option(RV32_EXT_C "Compressed instructions" ON)
@@ -1153,6 +1181,9 @@ if(EMU_GUEST_ARCH_RV32)
         RV_EXT_ZKR=$<BOOL:${RV32_EXT_ZKR}>
         RV_EXT_ZVE32X=$<BOOL:${RV32_EXT_ZVE32X}>
         RV_EXT_ZVE32F=$<BOOL:${RV32_EXT_ZVE32F}>
+        RV_EXT_ZVE64X=$<BOOL:${RV32_EXT_ZVE64X}>
+        RV_EXT_ZVE64D=$<BOOL:${RV32_EXT_ZVE64D}>
+        RV_EXT_V=$<BOOL:${RV32_EXT_V}>
         RV_EXT_ZBS=$<BOOL:${RV32_EXT_ZBS}>
         RV_EXT_PMP=$<BOOL:${RV32_EXT_PMP}>
         RV_MISALIGNED_OK=$<BOOL:${RV32_MISALIGNED}>
@@ -1484,7 +1515,9 @@ if((EMU_GUEST_ARCH_RV32 AND RV32_EXT_F) OR (EMU_GUEST_ARCH_G4MH AND G4MH_EXT_FPU
     if(EMU_GUEST_ARCH_G4MH AND G4MH_EXT_FPU)
         set(_need_f64 ON)
     endif()
-    if(EMU_GUEST_ARCH_RV32 AND RV32_EXT_F AND RV32_EXT_D)
+    # -- and without D, Zve64f's singles to and from 64-bit integers.
+    if(EMU_GUEST_ARCH_RV32 AND RV32_EXT_F AND
+       (RV32_EXT_D OR (RV32_EXT_ZVE64X AND RV32_EXT_ZVE32F)))
         set(_need_f64 ON)
     endif()
     # The e200's EFPU2 is single precision, and computes in double: that
@@ -1798,6 +1831,9 @@ if(EMU_GUEST_ARCH_RV32)
     if(RV32_EXT_ZBA AND RV32_EXT_ZBB AND RV32_EXT_ZBS)
         string(APPEND _isa "B")
     endif()
+    if(RV32_EXT_V)
+        string(APPEND _isa "V")
+    endif()
     #
     # The multi-letter extensions, in canonical order -- which is the
     # order RV32_ISA_STRING uses in rv32_frontend.c, and that is the
@@ -1850,7 +1886,19 @@ if(EMU_GUEST_ARCH_RV32)
         string(APPEND _isa "_zve32f")
     endif()
     if(RV32_EXT_ZVE32X)
-        string(APPEND _isa "_zve32x_zvl128b")
+        string(APPEND _isa "_zve32x")
+    endif()
+    if(RV32_EXT_ZVE64D)
+        string(APPEND _isa "_zve64d")
+    endif()
+    if(RV32_EXT_ZVE64X AND RV32_EXT_ZVE32F)
+        string(APPEND _isa "_zve64f")
+    endif()
+    if(RV32_EXT_ZVE64X)
+        string(APPEND _isa "_zve64x")
+    endif()
+    if(RV32_EXT_ZVE32X)
+        string(APPEND _isa "_zvl128b")
     endif()
     # Sscofpmf and Svinval follow S and Zihpm, which have no option:
     # rv_config.h turns them on.

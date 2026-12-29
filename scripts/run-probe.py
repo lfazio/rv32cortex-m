@@ -122,6 +122,21 @@ def run_sail(sail, elf, tmp, limit):
     return regs
 
 
+def with_vector(isa, level):
+    """A vector probe's Spike ISA at the level the emulator was built for.
+
+    The probes name the least they need, zve32x or zve32f; a build with
+    more allows vtypes that they ask to be refused.
+    """
+    isa = re.sub(r"_zve32[xf]", "", isa)
+    base, _, rest = isa.partition("_")
+    if level == "v":  # a single letter, and D with it
+        base = re.sub(r"^(rv32ima)(?:fd)?c", r"\1fdc", base) + "v"
+    else:
+        rest += "_" + level
+    return base + "_" + rest
+
+
 def run_spike(spike, isa, elf):
     r = subprocess.run([spike, "--isa=" + isa, "-m0x80000000:0x800000",
                         "-l", "--log-commits", elf],
@@ -143,6 +158,8 @@ def main():
     ap.add_argument("probe")
     ap.add_argument("--emu", default=os.path.join(ROOT, "build/host/emu-host"))
     ap.add_argument("--emu-arg", action="append", default=[])
+    ap.add_argument("--vector", help="the vector unit the emulator has, for "
+                    "Spike: zve64x, zve64f, zve64d or v")
     a = ap.parse_args()
 
     h = headers(a.probe)
@@ -186,6 +203,8 @@ def main():
                 got[m] = run_sail(tools[m], elf, tmp, limit)
             else:
                 isa = (h.get("spike-isa") or ["rv32imac_zicsr"])[0]
+                if a.vector and "_zve32" in isa:
+                    isa = with_vector(isa, a.vector)
                 got[m] = run_spike(tools[m], isa, elf)
 
     cols = ["emu"] + present

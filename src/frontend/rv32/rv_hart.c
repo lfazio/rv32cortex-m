@@ -54,6 +54,9 @@ uint32_t rv_hart_misa(void)
 #if RV_EXT_U
     misa |= MISA_EXT('U');
 #endif
+#if RV_EXT_V /* the whole of it: an embedded subset has no bit */
+    misa |= MISA_EXT('V');
+#endif
     return misa;
 }
 
@@ -701,7 +704,7 @@ static rv_exc_t mem_wide(rv_hart_t *h, uint32_t va, uint32_t size,
 #define DATA_MADE(h, dtype, size, addr, data, operand) (void)0
 #endif
 
-#if RV_EXT_D
+#if RV_EXT_D || RV_EXT_ZVE64X
 /*
  * Sdtrig matches an access by its address, and a doubleword used to be
  * two accesses with two addresses. Both are still offered, so a trigger
@@ -763,7 +766,7 @@ rv_exc_t rv_hart_store64(rv_hart_t *h, uint32_t addr, uint64_t val,
     }
     return exc;
 }
-#endif /* RV_EXT_D */
+#endif /* RV_EXT_D || RV_EXT_ZVE64X */
 
 #if RV_MISALIGNED_OK && RV_EXT_SV32
 /*

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * rv_vec.h - the vector unit (Zve32x, in progress; rv_vec.c).
+ * rv_vec.h - the vector unit (Zve32x to V; rv_vec.c).
  */
 #ifndef RV32_RV_VEC_H
 #define RV32_RV_VEC_H
@@ -90,6 +90,44 @@ uint32_t rv_vf32_reg(const rv_hart_t *h, uint32_t r);
 void rv_vf32_set_reg(rv_hart_t *h, uint32_t r, uint32_t v);
 /* An instruction's flags, into fflags, FS Dirty if they change it. */
 void rv_vf32_accrue(rv_hart_t *h, uint32_t flags);
+
+#if RV_EXT_ZVE64D
+/* The same of doubles: the arithmetic, the comparisons, the class and the
+ * estimates. Its conversions are rv_vf_cvt's. */
+uint64_t rv_vf64(rv_vf_op_t op, uint64_t a, uint64_t b, uint64_t c, uint32_t rm,
+                 uint32_t *flags);
+uint64_t rv_vf64_reg(const rv_hart_t *h, uint32_t r);
+void rv_vf64_set_reg(rv_hart_t *h, uint32_t r, uint64_t v);
+#endif
+
+#if RV_EXT_ZVE64F
+/*
+ * The conversions with 64 bits on a side, from and to a format: a single
+ * or a double, an integer signed or not. Those from RV_VF_CVT_DOUBLE on
+ * have a double on one, and are Zve64d's alone.
+ */
+typedef enum {
+    RV_VF_CVT_NONE,
+    RV_VF_F32_I64,
+    RV_VF_F32_U64,
+    RV_VF_I64_F32,
+    RV_VF_U64_F32,
+    RV_VF_CVT_DOUBLE,
+    RV_VF_F64_I64 = RV_VF_CVT_DOUBLE,
+    RV_VF_F64_U64,
+    RV_VF_I64_F64,
+    RV_VF_U64_F64,
+    RV_VF_F64_I32,
+    RV_VF_F64_U32,
+    RV_VF_I32_F64,
+    RV_VF_U32_F64,
+    RV_VF_F32_F64,
+    RV_VF_F64_F32,
+    RV_VF_F64_F32_ROD, /* rounded to odd, whatever rm */
+} rv_vf_cvt_t;
+
+uint64_t rv_vf_cvt(rv_vf_cvt_t op, uint64_t a, uint32_t rm, uint32_t *flags);
+#endif
 
 /* RV_VF_TO_I16 or TO_U16 towards zero, n elements from s to d. */
 void rv_vf_trunc16(uint8_t *d, const uint8_t *s, uint32_t n, bool is_signed,

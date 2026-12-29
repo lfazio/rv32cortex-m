@@ -606,9 +606,9 @@ rv_exc_t rv_hart_load(rv_hart_t *h, uint32_t addr, uint32_t size,
 rv_exc_t rv_hart_store(rv_hart_t *h, uint32_t addr, uint32_t size,
                        uint32_t val);
 
-#if RV_EXT_D
+#if RV_EXT_D || RV_EXT_ZVE64X
 /*
- * A doubleword, for FLD and FSD.
+ * A doubleword, for FLD and FSD, and for a vector's element of 64 bits.
  *
  * One access of eight bytes, which is not what two word accesses are:
  * it is aligned to eight, PMP has to hold all eight in one entry, and

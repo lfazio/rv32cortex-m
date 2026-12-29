@@ -123,7 +123,7 @@ enum { Q_NO_CHANGE = 0, Q_ENDED_REP = 1, Q_ENDED_NTR = 3 };
 #define PEND_DATA 2u
 
 /* data_width_p: what one access moves at most, fld's or amocas.d's. */
-#define DATA_W ((RV_EXT_D || RV_EXT_ZACAS) ? 64u : 32u)
+#define DATA_W ((RV_EXT_D || RV_EXT_ZACAS || RV_EXT_ZVE64X) ? 64u : 32u)
 
 /* The build's choice, or in a host build EMU_ETRACE_DATA's, 0 or 1. */
 static bool data_support(void)

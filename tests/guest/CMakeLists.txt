@@ -819,6 +819,27 @@ foreach(_v "" "-f")
                           -DVECGEN_CASES=${VECGEN_CASES}u)
 endforeach()
 
+# Every encoding of the vector unit there is, the reserved ones with them,
+# against Spike (vecall.c): built for the level the emulator has, and for
+# Zve32x where it has none. The f registers are what they are here, not the
+# soft-float guests': a NaN box is part of what is asked.
+set(_vecall_fd "")
+if(RV32_EXT_F)
+    set(_vecall_fd "f")
+    if(RV32_EXT_D)
+        set(_vecall_fd "fd")
+    endif()
+endif()
+set(_vecall_v "${RV32_VECTOR_LEVEL}")
+if(NOT _vecall_v)
+    set(_vecall_v "zve32x")
+endif()
+set(VECALL_CASES "16" CACHE STRING "vecall cases of each encoding")
+set(VECALL_REPS "1" CACHE STRING "vecall runs of each case (10 on a board)")
+add_guest_image(vecall SOURCES start.S vecall.c
+                FLAGS -march=rv32ima${_vecall_fd}c_zicsr_zifencei_${_vecall_v}
+                      -DVECALL_CASES=${VECALL_CASES}u -DVECALL_REPS=${VECALL_REPS}u)
+
 # The fixed-point rounding modes on data made of ties (vecround.c): what
 # random words hardly reach, so the JIT's lowerings of rne, rdn and rod
 # get a checksum to agree with -- on the host's two backends, and on the

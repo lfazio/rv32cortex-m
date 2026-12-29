@@ -224,7 +224,7 @@
 #endif
 /*
  * Zve32x, the vector extension's embedded integer subset, VLEN 128
- * (Zvl128b) and ELEN 32: off by default, and named in the ISA string
+ * (Zvl128b) and ELEN 32 unless RV_EXT_ZVE64X makes it 64: off by default, and named in the ISA string
  * when on -- it has no misa bit, which is V's. The vector unit is
  * rv_vec.c, held to Spike by tests/arch-test/probes/vec-*.S; both
  * backends reach it (docs/frontend/rv32-vector.md).
@@ -234,7 +234,21 @@
 #endif
 #define RV_VLEN 128u
 #define RV_VLENB (RV_VLEN / 8u)
+/*
+ * Zve64x: elements of 64 bits, integers. With Zve32f that is Zve64f, whose
+ * only 64-bit operations are the conversions between them and singles.
+ */
+#ifndef RV_EXT_ZVE64X
+#define RV_EXT_ZVE64X 0
+#endif
+#if RV_EXT_ZVE64X && !RV_EXT_ZVE32X
+#error "RV_EXT_ZVE64X needs RV_EXT_ZVE32X"
+#endif
+#if RV_EXT_ZVE64X
+#define RV_ELEN 64u
+#else
 #define RV_ELEN 32u
+#endif
 #if RV_EXT_ZVE32X && !RV_EXT_ZICSR
 #error "RV_EXT_ZVE32X: vl and vtype are CSRs"
 #endif
@@ -247,6 +261,25 @@
 #endif
 #if RV_EXT_ZVE32F && !(RV_EXT_ZVE32X && RV_EXT_F)
 #error "RV_EXT_ZVE32F needs RV_EXT_ZVE32X and RV_EXT_F"
+#endif
+#define RV_EXT_ZVE64F (RV_EXT_ZVE64X && RV_EXT_ZVE32F)
+/* Zve64d: doubles, and the widening arithmetic from singles to them. */
+#ifndef RV_EXT_ZVE64D
+#define RV_EXT_ZVE64D 0
+#endif
+#if RV_EXT_ZVE64D && !(RV_EXT_ZVE64F && RV_EXT_D)
+#error "RV_EXT_ZVE64D needs RV_EXT_ZVE64X, RV_EXT_ZVE32F and RV_EXT_D"
+#endif
+/*
+ * V, misa's bit 21: Zve64d, Zvl128b, and the two 64-bit operations that
+ * the embedded subsets leave out, the high half of a 128-bit product
+ * (vmulh, vmulhu, vmulhsu) and vsmul.
+ */
+#ifndef RV_EXT_V
+#define RV_EXT_V 0
+#endif
+#if RV_EXT_V && !RV_EXT_ZVE64D
+#error "RV_EXT_V needs RV_EXT_ZVE64D"
 #endif
 /*
  * Physical memory protection. Costs nothing until a guest locks an entry:

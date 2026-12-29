@@ -37,6 +37,12 @@ def main():
         print("SKIP: no Spike at", spike)
         return 77
 
+    # Ours at once with Spike's, which is the slow one of the three.
+    runs = [(args, subprocess.Popen([emu] + args + [image], text=True,
+                                    stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.PIPE,
+                                    stderr=subprocess.DEVNULL, errors="replace"))
+            for args in ([], ["--jit"])]
     p = subprocess.Popen([spike, "--isa=" + isa,
                           "-m0x80000000:0x800000,0x20000000:0x100000", elf],
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
@@ -50,6 +56,7 @@ def main():
     finally:
         p.kill()
         p.wait()
+    outs = [(args, r.communicate(timeout=300)[0]) for args, r in runs]
     want = lines_of(text, end)
     if want is None or len(want) < 10:
         print("FAIL: Spike did not reach", end)
@@ -57,10 +64,8 @@ def main():
         return 1
 
     bad = 0
-    for args in ([], ["--jit"]):
-        r = subprocess.run([emu] + args + [image], capture_output=True, text=True,
-                           errors="replace", timeout=300)
-        got = lines_of(r.stdout, end) or []
+    for args, out in outs:
+        got = lines_of(out, end) or []
         if len(got) != len(want):
             print("FAIL:", args, len(got), "lines, Spike", len(want))
             bad += 1

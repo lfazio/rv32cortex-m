@@ -1632,7 +1632,7 @@ static bool rv_ir_vmem(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
     case 0u: eew = 0u; break;
     case 5u: eew = 1u; break;
     case 6u: eew = 2u; break;
-    default: return false; /* EEW 64: past ELEN */
+    default: return false; /* EEW 64: the helper's */
     }
     const uint32_t bytes = rv_vec_vlmax(g_vt) << eew;
 
@@ -1702,8 +1702,8 @@ static bool rv_ir_vmem(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
  * vwredsum (OPIVV, 0x30 and 0x31) -- to EMU_IR_VRED: vd[0] from vs1[0]
  * and vs2's group, masked or not, vd any register, v0 included. vstart
  * is 0 wherever this block knows vtype. vs2's group misaligned, and a
- * widening sum from 32 bits (64 is past ELEN), are the helper's illegal
- * instruction.
+ * widening sum from 32 bits, whose 64 it has where ELEN is 64, are the
+ * helper's.
  */
 static bool rv_ir_vred(emu_ir_block_t *b, uint32_t f3, uint32_t f6, bool vm,
                        uint32_t vd, uint32_t vs2, uint32_t vs1)
@@ -1831,7 +1831,7 @@ static bool rv_ir_vfn(emu_ir_block_t *b, uint32_t f3, uint32_t f6, bool vm,
     if (!vm && vd == 0u) {
         return false;
     }
-    if (f3 == 2u && f6 == 0x12u) { /* vzext, vsext: vf8 is past ELEN */
+    if (f3 == 2u && f6 == 0x12u) { /* vzext, vsext: vf8 has SEW 64 */
         const uint32_t lf = 4u - (r1 >> 1);
         const int32_t slg = lg - (int32_t)lf;
 
@@ -2466,6 +2466,16 @@ static bool rv_ir_vec(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn)
 {
     const uint32_t f3 = (insn >> 12) & 7u;
 
+#if RV_EXT_ZVE64X
+    /*
+     * Elements of 64 bits are rv_vec.c's: no lowering below has them. Nor
+     * the 64-bit side of a widening or a narrowing at SEW 32, which each
+     * declines by its own test of SEW.
+     */
+    if (f3 != 7u && g_vt != RV_IR_VT_UNKNOWN && ((g_vt >> 3) & 7u) == 3u) {
+        return false;
+    }
+#endif
     if (rv_ir_vec_inline(cpu, b, insn)) {
         return true;
     }

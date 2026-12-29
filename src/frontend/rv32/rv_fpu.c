@@ -473,6 +473,61 @@ static uint32_t f_cmp32(uint32_t a, uint32_t b, uint32_t kind, uint32_t *flags)
     return (kind == 0u) ? (x <= y) : (kind == 1u) ? (x < y) : (x == y);
 }
 
+#if RV_EXT_D
+/* f_fma32, f_minmax32 and f_cmp32 for doubles, by the same rules. */
+static uint64_t f_fma64(uint64_t a, uint64_t b, uint64_t c, uint32_t rm,
+                        uint32_t *flags)
+{
+    if (d_is_snan(a) || d_is_snan(b) || d_is_snan(c)) {
+        *flags |= FFLAG_NV;
+        return D_CANON_NAN;
+    }
+    if ((d_is_zero(a) && d_is_inf(b)) || (d_is_inf(a) && d_is_zero(b))) {
+        *flags |= FFLAG_NV;
+        return D_CANON_NAN;
+    }
+    if (d_is_nan(a) || d_is_nan(b) || d_is_nan(c)) {
+        return D_CANON_NAN;
+    }
+    f_begin(rm);
+    return d_end(f64_mulAdd(d_v(a), d_v(b), d_v(c)), flags);
+}
+
+static uint64_t f_minmax64(uint64_t a, uint64_t b, bool max, uint32_t *flags)
+{
+    if (d_is_snan(a) || d_is_snan(b)) {
+        *flags |= FFLAG_NV;
+    }
+    if (d_is_nan(a) && d_is_nan(b)) {
+        return D_CANON_NAN;
+    }
+    if (d_is_nan(a)) {
+        return b;
+    }
+    if (d_is_nan(b)) {
+        return a;
+    }
+    /* -0 is less than +0, which f64_lt treats as equal */
+    if (d_is_zero(a) && d_is_zero(b)) {
+        return ((D_SIGN(a) != 0u) == !max) ? a : b;
+    }
+    return (f64_lt(d_v(a), d_v(b)) == !max) ? a : b;
+}
+
+static uint32_t f_cmp64(uint64_t a, uint64_t b, uint32_t kind, uint32_t *flags)
+{
+    if (d_is_nan(a) || d_is_nan(b)) {
+        if (kind != 2u || d_is_snan(a) || d_is_snan(b)) {
+            *flags |= FFLAG_NV;
+        }
+        return 0u;
+    }
+    return (kind == 0u)   ? f64_le(d_v(a), d_v(b))
+           : (kind == 1u) ? f64_lt(d_v(a), d_v(b))
+                          : f64_eq(d_v(a), d_v(b));
+}
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Instruction execution                                               */
 /* ------------------------------------------------------------------ */
@@ -587,55 +642,16 @@ static rv_exc_t fp_op_d(rv_hart_t *h, uint32_t insn, uint32_t funct5,
             *tval = insn;
             return RV_EXC_ILLEGAL_INSN;
         }
-        if (d_is_snan(a) || d_is_snan(b)) {
-            flags |= FFLAG_NV;
-        }
-        /* One NaN operand is ignored; two give the canonical NaN. And
-         * -0 is less than +0, which f64_lt treats as equal. */
-        if (d_is_nan(a) && d_is_nan(b)) {
-            res = D_CANON_NAN;
-        } else if (d_is_nan(a)) {
-            res = b;
-        } else if (d_is_nan(b)) {
-            res = a;
-        } else if (d_is_zero(a) && d_is_zero(b)) {
-            const bool want_neg = (rm == 0u);
-            res = ((D_SIGN(a) != 0u) == want_neg) ? a : b;
-        } else {
-            const bool lt = f64_lt(d_v(a), d_v(b));
-            res = ((rm == 0u) == lt) ? a : b;
-        }
+        res = f_minmax64(a, b, rm == 1u, &flags);
         break;
 
     case 0x14u: { /* FLE.D / FLT.D / FEQ.D -- result to an X register */
-        uint32_t r;
-
-        if (d_is_nan(a) || d_is_nan(b)) {
-            /* FEQ is quiet: only a signalling NaN raises invalid. */
-            if (rm == 2u) {
-                if (d_is_snan(a) || d_is_snan(b)) {
-                    flags |= FFLAG_NV;
-                }
-            } else {
-                flags |= FFLAG_NV;
-            }
-            r = 0u;
-        } else {
-            switch (rm) {
-            case 0:
-                r = f64_le(d_v(a), d_v(b));
-                break;
-            case 1:
-                r = f64_lt(d_v(a), d_v(b));
-                break;
-            case 2:
-                r = f64_eq(d_v(a), d_v(b));
-                break;
-            default:
-                *tval = insn;
-                return RV_EXC_ILLEGAL_INSN;
-            }
+        if (rm > 2u) {
+            *tval = insn;
+            return RV_EXC_ILLEGAL_INSN;
         }
+        const uint32_t r = f_cmp64(a, b, rm, &flags); /* FLE, FLT, FEQ */
+
         f_accrue(h, flags);
         h->x[rd] = r;
         h->x[0] = 0u;
@@ -971,44 +987,25 @@ rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
         if (fmt == 1u) {
             const uint64_t a = fr64(h, rs1), b = fr64(h, rs2);
             const uint64_t c = fr64(h, rs3);
-            uint64_t dres;
 
             if (!f_rm_valid(f_rm(h, rm))) {
                 *tval = insn;
                 return RV_EXC_ILLEGAL_INSN;
             }
-            if (d_is_snan(a) || d_is_snan(b) || d_is_snan(c)) {
-                flags |= FFLAG_NV;
-                dres = D_CANON_NAN;
-            } else if ((d_is_zero(a) && d_is_inf(b)) ||
-                       (d_is_inf(a) && d_is_zero(b))) {
-                /* 0 * inf is invalid even plus a quiet NaN: the F
-                 * chapter's rule, Sail's and Spike's (probes/fmanv.S) */
-                flags |= FFLAG_NV;
-                dres = D_CANON_NAN;
-            } else if (d_is_nan(a) || d_is_nan(b) || d_is_nan(c)) {
-                dres = D_CANON_NAN;
-            } else {
-                /*
-                 * f64_mulAdd rounds once, which is the whole content of
-                 * the instruction -- the same reason the single form
-                 * uses f32_mulAdd rather than a multiply and an add.
-                 *
-                 * The sign flips are applied to the *operands*, not to
-                 * the result: negating afterwards would give the wrong
-                 * answer for a zero result, whose sign the rounding
-                 * decides.
-                 */
-                const uint64_t sa = (opcode == OP_NMSUB || opcode == OP_NMADD)
-                                        ? (a ^ UINT64_C(0x8000000000000000))
-                                        : a;
-                const uint64_t sc = (opcode == OP_MSUB || opcode == OP_NMADD)
-                                        ? (c ^ UINT64_C(0x8000000000000000))
-                                        : c;
+            /*
+             * One rounding (f_fma64), and the sign flips on the
+             * *operands*, not on the result: negating afterwards would
+             * give the wrong answer for a zero, whose sign the rounding
+             * decides.
+             */
+            const uint64_t sa = (opcode == OP_NMSUB || opcode == OP_NMADD)
+                                    ? (a ^ UINT64_C(0x8000000000000000))
+                                    : a;
+            const uint64_t sc = (opcode == OP_MSUB || opcode == OP_NMADD)
+                                    ? (c ^ UINT64_C(0x8000000000000000))
+                                    : c;
+            const uint64_t dres = f_fma64(sa, b, sc, f_rm(h, rm), &flags);
 
-                f_begin(f_rm(h, rm));
-                dres = d_end(f64_mulAdd(d_v(sa), d_v(b), d_v(sc)), &flags);
-            }
             fw64(h, rd, dres);
             h->fcsr |= flags;
             f_dirty(h);
@@ -1499,5 +1496,198 @@ void rv_vf32_accrue(rv_hart_t *h, uint32_t flags)
     f_accrue(h, flags);
 }
 #endif /* RV_EXT_ZVE32F */
+
+#if RV_EXT_ZVE64F
+/* ------------------------------------------------------------------ */
+/* And its 64 bits: Zve64f's conversions, Zve64d's doubles              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * SoftFloat's converters have RISC-V's answers for a NaN and for what is
+ * out of range, as f_to_int says; `exact` has them raise inexact.
+ */
+uint64_t rv_vf_cvt(rv_vf_cvt_t op, uint64_t a, uint32_t rm, uint32_t *flags)
+{
+    const uint_fast8_t m = (uint_fast8_t)rm;
+    const float32_t s = f_v((uint32_t)a);
+    uint64_t r;
+
+    f_begin(rm);
+    switch (op) {
+    case RV_VF_F32_I64: r = (uint64_t)f32_to_i64(s, m, true); break;
+    case RV_VF_F32_U64: r = f32_to_ui64(s, m, true); break;
+    case RV_VF_I64_F32: r = i64_to_f32((int64_t)a).v; break;
+    case RV_VF_U64_F32: r = ui64_to_f32(a).v; break;
+#if RV_EXT_ZVE64D
+    case RV_VF_F64_I64: r = (uint64_t)f64_to_i64(d_v(a), m, true); break;
+    case RV_VF_F64_U64: r = f64_to_ui64(d_v(a), m, true); break;
+    case RV_VF_I64_F64: r = i64_to_f64((int64_t)a).v; break;
+    case RV_VF_U64_F64: r = ui64_to_f64(a).v; break;
+    case RV_VF_F64_I32: r = (uint32_t)f64_to_i32(d_v(a), m, true); break;
+    case RV_VF_F64_U32: r = (uint32_t)f64_to_ui32(d_v(a), m, true); break;
+    case RV_VF_I32_F64: r = i32_to_f64((int32_t)(uint32_t)a).v; break;
+    case RV_VF_U32_F64: r = ui32_to_f64((uint32_t)a).v; break;
+    case RV_VF_F32_F64: r = f32_to_f64(s).v; break;
+    case RV_VF_F64_F32: r = f64_to_f32(d_v(a)).v; break;
+    case RV_VF_F64_F32_ROD:
+        /*
+         * To odd: towards zero, and the last bit set if anything was
+         * lost. Past the largest single that is what towards zero gives,
+         * whose last bit is set already.
+         */
+        f_begin(FRM_RTZ);
+        r = f64_to_f32(d_v(a)).v;
+        if ((softfloat_exceptionFlags & softfloat_flag_inexact) != 0u) {
+            r |= 1u;
+        }
+        break;
+#endif
+    default: return 0u;
+    }
+    *flags |= (uint32_t)softfloat_exceptionFlags;
+    return r;
+}
+#endif /* RV_EXT_ZVE64F */
+
+#if RV_EXT_ZVE64D
+/* f_normalise, f_rec7 and f_rsqrt7 for doubles, on the same tables. */
+static void d_normalise(uint64_t a, int32_t *exp, uint64_t *frac)
+{
+    int32_t e = (int32_t)D_EXP(a);
+    uint64_t f = D_MANT(a);
+
+    if (e == 0) {
+        while ((f & UINT64_C(0x0008000000000000)) == 0u) {
+            f <<= 1;
+            e--;
+        }
+        f = (f << 1) & UINT64_C(0x000FFFFFFFFFFFFF);
+    }
+    *exp = e;
+    *frac = f;
+}
+
+static uint64_t d_rec7(uint64_t a, uint32_t rm, uint32_t *flags)
+{
+    const uint64_t inf = UINT64_C(0x7FF0000000000000);
+    const uint64_t sign = D_SIGN(a);
+
+    if (d_is_nan(a)) {
+        if (d_is_snan(a)) {
+            *flags |= FFLAG_NV;
+        }
+        return D_CANON_NAN;
+    }
+    if (d_is_inf(a)) {
+        return sign; /* +-0 */
+    }
+    if (d_is_zero(a)) {
+        *flags |= FFLAG_DZ;
+        return sign | inf;
+    }
+    int32_t e;
+    uint64_t f;
+
+    d_normalise(a, &e, &f);
+    if (e < -1) { /* its reciprocal overflows, as f_rec7's */
+        const bool to_inf = rm == FRM_RNE || rm == FRM_RMM ||
+                            (rm == FRM_RUP && sign == 0u) ||
+                            (rm == FRM_RDN && sign != 0u);
+
+        *flags |= FFLAG_OF | FFLAG_NX;
+        return sign | (to_inf ? inf : inf - 1u);
+    }
+    int32_t oe = 2 * 1023 - 1 - e;
+    uint64_t of = (uint64_t)rv_vf_rec7_table[f >> 45] << 45;
+
+    if (oe <= 0) { /* a subnormal result: the leading 1 shifted in */
+        of = (of | UINT64_C(0x0010000000000000)) >> (uint32_t)(1 - oe);
+        oe = 0;
+    }
+    return sign | ((uint64_t)oe << 52) | of;
+}
+
+static uint64_t d_rsqrt7(uint64_t a, uint32_t *flags)
+{
+    const uint64_t sign = D_SIGN(a);
+
+    if (d_is_nan(a)) {
+        if (d_is_snan(a)) {
+            *flags |= FFLAG_NV;
+        }
+        return D_CANON_NAN;
+    }
+    if (d_is_zero(a)) {
+        *flags |= FFLAG_DZ;
+        return sign | UINT64_C(0x7FF0000000000000);
+    }
+    if (sign != 0u) { /* below zero, infinity included */
+        *flags |= FFLAG_NV;
+        return D_CANON_NAN;
+    }
+    if (d_is_inf(a)) {
+        return 0u;
+    }
+    int32_t e;
+    uint64_t f;
+
+    d_normalise(a, &e, &f);
+    const uint32_t idx = (((uint32_t)e & 1u) << 6) | (uint32_t)(f >> 46);
+    const int32_t oe = (3 * 1023 - 1 - e) / 2;
+
+    return ((uint64_t)oe << 52) | ((uint64_t)rv_vf_rsqrt7_table[idx] << 45);
+}
+
+uint64_t rv_vf64(rv_vf_op_t op, uint64_t a, uint64_t b, uint64_t c, uint32_t rm,
+                 uint32_t *flags)
+{
+    uint64_t res;
+
+    switch (op) {
+    case RV_VF_ADD:
+    case RV_VF_SUB:
+    case RV_VF_MUL:
+    case RV_VF_DIV: {
+        if (d_nan_result(a, b, &res, flags)) {
+            return res;
+        }
+        float64_t r;
+
+        f_begin(rm);
+        switch (op) {
+        case RV_VF_ADD: r = f64_add(d_v(a), d_v(b)); break;
+        case RV_VF_SUB: r = f64_sub(d_v(a), d_v(b)); break;
+        case RV_VF_MUL: r = f64_mul(d_v(a), d_v(b)); break;
+        default: r = f64_div(d_v(a), d_v(b)); break;
+        }
+        return d_end(r, flags);
+    }
+    case RV_VF_SQRT:
+        f_begin(rm);
+        return d_end(f64_sqrt(d_v(a)), flags);
+    case RV_VF_MIN: return f_minmax64(a, b, false, flags);
+    case RV_VF_MAX: return f_minmax64(a, b, true, flags);
+    case RV_VF_FMA: return f_fma64(a, b, c, rm, flags);
+    case RV_VF_LE: return f_cmp64(a, b, 0u, flags);
+    case RV_VF_LT: return f_cmp64(a, b, 1u, flags);
+    case RV_VF_EQ: return f_cmp64(a, b, 2u, flags);
+    case RV_VF_CLASS: return d_classify(a);
+    case RV_VF_REC7: return d_rec7(a, rm, flags);
+    case RV_VF_RSQRT7: return d_rsqrt7(a, flags);
+    default: return 0u; /* the conversions, which are rv_vf_cvt's */
+    }
+}
+
+uint64_t rv_vf64_reg(const rv_hart_t *h, uint32_t r)
+{
+    return fr64(h, r);
+}
+
+void rv_vf64_set_reg(rv_hart_t *h, uint32_t r, uint64_t v)
+{
+    fw64(h, r, v);
+    f_dirty(h);
+}
+#endif /* RV_EXT_ZVE64D */
 
 #endif /* RV_EXT_F */

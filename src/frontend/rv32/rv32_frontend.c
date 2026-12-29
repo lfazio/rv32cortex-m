@@ -186,12 +186,23 @@
 #define RV32_S_ZKT ""
 #endif
 /* Zv after Zk: v comes after k among the single letters. */
-#if RV_EXT_ZVE32F
+#if RV_EXT_ZVE64D
+#define RV32_S_ZVE "_zve32f_zve32x_zve64d_zve64f_zve64x_zvl128b"
+#elif RV_EXT_ZVE64F
+#define RV32_S_ZVE "_zve32f_zve32x_zve64f_zve64x_zvl128b"
+#elif RV_EXT_ZVE64X
+#define RV32_S_ZVE "_zve32x_zve64x_zvl128b"
+#elif RV_EXT_ZVE32F
 #define RV32_S_ZVE "_zve32f_zve32x_zvl128b"
 #elif RV_EXT_ZVE32X
 #define RV32_S_ZVE "_zve32x_zvl128b"
 #else
 #define RV32_S_ZVE ""
+#endif
+#if RV_EXT_V
+#define RV32_S_V "V"
+#else
+#define RV32_S_V ""
 #endif
 #if RV_EXT_SSCOFPMF
 #define RV32_S_SSCOFPMF "_sscofpmf"
@@ -213,7 +224,7 @@
  * is what it was checked against.
  */
 #define RV32_ISA_STRING                                                        \
-    "RV32I" RV32_S_M RV32_S_A RV32_S_F RV32_S_D RV32_S_C RV32_S_B              \
+    "RV32I" RV32_S_M RV32_S_A RV32_S_F RV32_S_D RV32_S_C RV32_S_B RV32_S_V     \
         RV32_S_ZIC64B RV32_S_ZICBOM                                            \
     "_zicbop" RV32_S_ZICBOZ RV32_S_ZICNTR RV32_S_ZICOND RV32_S_ZICSR           \
         RV32_S_ZIFENCEI RV32_S_ZIHINT RV32_S_ZIHPM RV32_S_ZACAS RV32_S_ZALASR  \

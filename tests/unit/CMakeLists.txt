@@ -521,6 +521,24 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         set_tests_properties(guest-vecmaskop-f-both PROPERTIES
             LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
     endif()
+    # The ISA this build has, for Spike to run a vector guest under.
+    set(_spike_isa "")
+    if(RV32_EXT_F)
+        set(_spike_isa "f")
+        if(RV32_EXT_D)
+            set(_spike_isa "fd")
+        endif()
+    endif()
+    set(_spike_isa "rv32ima${_spike_isa}c")
+    if(RV32_VECTOR_LEVEL STREQUAL "v")
+        string(APPEND _spike_isa "v_zicsr_zifencei_zba_zbb_zbc_zbs")
+    else()
+        string(APPEND _spike_isa
+               "_zicsr_zifencei_zba_zbb_zbc_zbs_${RV32_VECTOR_LEVEL}_zvl128b")
+    endif()
+    if(RV32_MISALIGNED)
+        string(APPEND _spike_isa "_zicclsm") # Spike's word for it
+    endif()
     # What compilers reach for, encodings made at run time (vecgen.c).
     foreach(_v "" "-f")
         if(TARGET guest-vecgen${_v} AND EMU_GUEST_ARCH_RV32 AND
@@ -538,11 +556,23 @@ if(EMU_JIT AND Python3_EXECUTABLE)
                              $<TARGET_FILE:emu-host>
                              "${CMAKE_BINARY_DIR}/guest/vecgen${_v}.bin"
                              "${CMAKE_BINARY_DIR}/guest/vecgen${_v}.elf" VECGEN-END
-                             rv32imafdcb_zicsr_zifencei_zve32f_zvl128b)
+                             ${_spike_isa})
             set_tests_properties(guest-vecgen${_v}-spike PROPERTIES
                 LABELS "fast;oracle" SKIP_RETURN_CODE 77)
         endif()
     endforeach()
+    # And every encoding there is, at the level there is (vecall.c).
+    if(TARGET guest-vecall AND RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32)
+        add_test(NAME guest-vecall-spike
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${PROJECT_SOURCE_DIR}/tests/guest/same-as-spike.py"
+                         $<TARGET_FILE:emu-host>
+                         "${CMAKE_BINARY_DIR}/guest/vecall.bin"
+                         "${CMAKE_BINARY_DIR}/guest/vecall.elf" VECALL-END
+                         ${_spike_isa})
+        set_tests_properties(guest-vecall-spike PROPERTIES
+            LABELS "fast;oracle" SKIP_RETURN_CODE 77)
+    endif()
     # Loops a compiler vectorised (vloops.c), interpreted and translated,
     # against the same source built without the vector unit.
     if(TARGET guest-vloops AND TARGET guest-vloops-s AND RV32_EXT_ZVE32F
@@ -1550,12 +1580,18 @@ if(EMU_GUEST_ARCH_RV32 AND RV32_EXT_PMP AND TARGET emu-host)
         if(NOT RV32_EXT_ZVE32F)
             list(FILTER _probes EXCLUDE REGEX "/vec-fp[a-z0-9-]*\\.S$")
         endif()
+        # The vector probes are Zve32x's and Zve32f's; past those, Spike
+        # is told what this build has.
+        set(_vector "")
+        if(RV32_EXT_ZVE64X)
+            set(_vector --vector ${RV32_VECTOR_LEVEL})
+        endif()
         foreach(_p IN LISTS _probes)
             get_filename_component(_n "${_p}" NAME_WE)
             add_test(NAME probe-${_n}
                      COMMAND ${Python3_EXECUTABLE}
                              "${CMAKE_SOURCE_DIR}/scripts/run-probe.py"
-                             --emu $<TARGET_FILE:emu-host> "${_p}")
+                             --emu $<TARGET_FILE:emu-host> ${_vector} "${_p}")
             set_tests_properties(probe-${_n} PROPERTIES
                 LABELS "fast;probe" SKIP_RETURN_CODE 77)
             if(EMU_JIT)
@@ -1563,7 +1599,7 @@ if(EMU_GUEST_ARCH_RV32 AND RV32_EXT_PMP AND TARGET emu-host)
                          COMMAND ${Python3_EXECUTABLE}
                                  "${CMAKE_SOURCE_DIR}/scripts/run-probe.py"
                                  --emu $<TARGET_FILE:emu-host> --emu-arg=--jit
-                                 "${_p}")
+                                 ${_vector} "${_p}")
                 set_tests_properties(probe-${_n}-jit PROPERTIES
                     LABELS "fast;probe" SKIP_RETURN_CODE 77)
             endif()
