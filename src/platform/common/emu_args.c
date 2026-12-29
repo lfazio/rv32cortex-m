@@ -230,6 +230,8 @@ void emu_args_usage(void)
         "                       evicted N times; 0 never gives up",
 #endif
         "  --gdb [port]         serve a gdb stub on localhost (default 1234)",
+        "  --swo PORT|FILE      the part's trace pin, on a port of localhost or",
+        "                       in a file (ARMv7-M; docs/trace.md)",
         "  --pins-udp HOST:PORT report what the guest's part puts on its",
         "                       pins, a datagram a change (docs/network.md)",
 #if EMU_NET
@@ -476,6 +478,15 @@ bool emu_args_parse(int argc, char **argv, emu_args_t *opt, int *status)
             if (strcmp(a, "--fb-dump") == 0) {
                 opt->fb_dump = argv[++i];
                 if (opt->fb_dump == NULL) {
+                    emu_args_usage();
+                    *status = 2;
+                    return false;
+                }
+                continue;
+            }
+            if (strcmp(a, "--swo") == 0) {
+                opt->swo = argv[++i];
+                if (opt->swo == NULL) {
                     emu_args_usage();
                     *status = 2;
                     return false;

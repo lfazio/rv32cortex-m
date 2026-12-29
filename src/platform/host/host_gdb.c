@@ -122,7 +122,31 @@ bool host_gdb_start(emu_core_t *core, const emu_gdb_target_t *target, int port)
  * debugger can type the connect command -- the whole program is
  * milliseconds. The board does not need it because a human is already
  * late by the time it boots.
+ *
+ * **One who says something.** A tool may knock first, to see whether the port
+ * is open, and hang up (GdbTrace does): taken for the debugger, it let the
+ * guest go, and the debugger that came next found it finished.
  */
+static bool said_something(void)
+{
+    char c;
+
+    for (;;) {
+        const ssize_t n = recv(g_conn, &c, 1, MSG_PEEK);
+
+        if (n > 0) {
+            return true;
+        }
+        if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+            (void)close(g_conn);
+            g_conn = -1;
+            emu_gdb_detach(&g_gdb);
+            return false;
+        }
+        usleep(1000);
+    }
+}
+
 void host_gdb_wait(void)
 {
     if (!g_ready || g_conn >= 0) {
@@ -131,7 +155,7 @@ void host_gdb_wait(void)
     fprintf(stderr, "gdb: waiting for a connection...\n");
     for (;;) {
         host_gdb_poll();
-        if (g_conn >= 0) {
+        if (g_conn >= 0 && said_something()) {
             return;
         }
         usleep(1000);

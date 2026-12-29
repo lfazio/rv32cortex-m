@@ -346,8 +346,42 @@ static bool armv7m_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
                                 &armv6m_scs_ops, cpu_of(cpu));
     }
 #endif
+#if ARMV7M_TU
+    if (armv7m_has_tu(cpu_of(cpu)) &&
+        !(emu_bus_add_mmio(bus, "itm-dwt", ARMV7M_TU_BASE, ARMV7M_TU_SIZE,
+                           &armv7m_tu_ops, cpu_of(cpu)) &&
+          emu_bus_add_mmio(bus, "tpiu", ARMV7M_TPIU_BASE, ARMV7M_TPIU_SIZE,
+                           &armv7m_tpiu_ops, cpu_of(cpu)))) {
+        return false;
+    }
+#endif
     return emu_bus_add_mmio(bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,
                             &armv7m_scs_ops, cpu_of(cpu));
+}
+
+/* Who listens to the trace pin (docs/trace.md). */
+static bool armv7m_ops_set_swo(emu_cpu_t *cpu, emu_swo_fn fn, void *ctx)
+{
+#if ARMV7M_TU
+    if (armv7m_has_tu(cpu_of(cpu))) {
+        armv7m_tu_set_swo(cpu_of(cpu), fn, ctx);
+        return true;
+    }
+#endif
+    (void)cpu;
+    (void)fn;
+    (void)ctx;
+    return false;
+}
+
+/* Nothing runs now, and whoever looks at the units has the time. */
+static void trace_units_rest(armv7m_cpu_t *c)
+{
+#if ARMV7M_TU
+    armv7m_tu_slice(c);
+#else
+    (void)c;
+#endif
 }
 
 /*
@@ -377,6 +411,7 @@ static emu_run_reason_t armv7m_ops_run(emu_cpu_t *cpu, uint32_t budget,
      * interpreter, which never leaves the flags anywhere else.
      */
     armv7m_flags_pack(cpu_of(cpu));
+    trace_units_rest(cpu_of(cpu));
     return why;
 }
 
@@ -423,6 +458,7 @@ static emu_run_reason_t armv7m_ops_step(emu_cpu_t *cpu)
         why = armv7m_run(cpu_of(cpu), 1u, &n);
     }
     armv7m_flags_pack(cpu_of(cpu));
+    trace_units_rest(cpu_of(cpu));
     return why;
 }
 
@@ -688,6 +724,7 @@ static void armv7m_report(emu_print_fn out, void *ctx)
         .invalidate = armv7m_ops_invalidate, .status = armv7m_ops_status,     \
         .add_core_devices = armv7m_add_core_devices,                          \
         .set_irq = armv7m_ops_set_irq, .set_nmi = armv7m_ops_set_nmi,         \
+        .set_swo = armv7m_ops_set_swo,                                        \
         .dump = armv7m_dump, .reg_name = armv7m_reg_name,                     \
         .reg_read = armv7m_reg_read, .reg_write = armv7m_reg_write,           \
         .gdb_target = a_gdb, .disasm = A_DISASM(a_disasm),                    \

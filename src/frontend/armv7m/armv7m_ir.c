@@ -162,6 +162,11 @@ static uint32_t ir_fault(armv7m_cpu_t *c, X x)
     uint16_t w0 = 0u;
     uint16_t w1 = 0u;
 
+    if (x == ARMV7M_X_AGAIN) {
+        /* A trace unit's register, which needs the time: the block stops
+         * before the instruction, and the interpreter makes it. */
+        return 1u;
+    }
     c->fault_pc = pc;
     if (armv7m_fetch_probe(c, pc, &w0)) {
         if (armv7m_is_32bit(w0) && armv7m_fetch_probe(c, pc + 2u, &w1)) {
@@ -2649,6 +2654,10 @@ static void a7_after_interp(emu_cpu_t *cpu)
     armv7m_flags_unpack(c);
     c->jit_ctx = armv7m_jit_ctx(c);
     c->irq_maybe = true;
+#if ARMV7M_TU
+    c->tu.mode = ARMV7M_TU_LOOSE;
+    c->jit_blocked = c->tu.watch;
+#endif
 }
 
 static void a7_bind(emu_cpu_t *cpu, emu_jit_hot_t *out)
@@ -2685,6 +2694,13 @@ static void a7_bind(emu_cpu_t *cpu, emu_jit_hot_t *out)
     out->state = (const uint8_t *)&c->state;
     out->generation = &c->jit_gen;
     out->context = &c->jit_ctx;
+#if ARMV7M_TU
+    /* Blocks count themselves when they end, so the time is not to be had
+     * inside of one; and none runs while a unit watches. */
+    c->tu.mode = ARMV7M_TU_LOOSE;
+    c->jit_blocked = c->tu.watch;
+    out->blocked = &c->jit_blocked;
+#endif
 }
 
 const emu_ir_frontend_t armv7m_ir_frontend = {

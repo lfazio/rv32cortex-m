@@ -134,6 +134,14 @@ typedef void (*emu_trace_fn)(emu_cpu_t *cpu, uint32_t pc, uint64_t insn,
  */
 typedef void (*emu_unmask_fn)(void *ctx, uint32_t source);
 
+/*
+ * Bytes that left by the guest's trace pin, in their order. Called with none,
+ * `bytes` NULL, at the end of a run in which some did: what has been given may
+ * be handed on then. The guest does not run while this does, so whoever reads
+ * slowly loses nothing.
+ */
+typedef void (*emu_swo_fn)(void *ctx, const uint8_t *bytes, uint32_t n);
+
 /* ------------------------------------------------------------------ */
 /* Status                                                              */
 /* ------------------------------------------------------------------ */
@@ -435,6 +443,14 @@ typedef struct emu_cpu_ops {
      * for as long as the process lives.
      */
     struct emu_pins *(*pins)(void);
+
+    /*
+     * Listen to the part's trace pin, a Cortex-M7's SWO (docs/trace.md), as a
+     * probe does; NULL to stop. False where this core has none, and the member
+     * is NULL for a frontend with no such part. What is given stays for as long
+     * as the process does: a reload changes the guest, not who listens.
+     */
+    bool (*set_swo)(emu_cpu_t *cpu, emu_swo_fn fn, void *ctx);
 
     /* Called when the guest enables a source. May be left uninstalled. */
     void (*set_unmask_hook)(emu_cpu_t *cpu, emu_unmask_fn fn, void *ctx);

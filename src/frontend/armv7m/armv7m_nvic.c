@@ -48,6 +48,8 @@
 #define SCB_BFAR 0xD38u
 #define SCB_AFSR 0xD3Cu
 #define SCB_CPACR 0xD88u
+#define SCB_DEMCR 0xDFCu
+#define DEMCR_TRCENA (1u << 24)
 #define MPU_TYPE 0xD90u
 #define MPU_CTRL 0xD94u
 #define MPU_RNR 0xD98u
@@ -490,6 +492,11 @@ SCS_WORD bool scs_word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
     case SCB_CPACR:
         *out = c->cpacr;
         return true;
+#if ARMV7M_TU
+    case SCB_DEMCR: /* of which the trace units' enable is all there is */
+        *out = armv7m_has_tu(c) && armv7m_tu_enabled() ? DEMCR_TRCENA : 0u;
+        return true;
+#endif
     case MPU_TYPE:
         *out = ARMV7M_MPU_REGIONS_OF(c) << 8;
         return true;
@@ -630,6 +637,17 @@ SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
     case SCB_VTOR:
         c->vtor = v & 0xFFFFFF80u;
         return true;
+#if ARMV7M_TU
+    case SCB_DEMCR:
+        if (!armv7m_has_tu(c)) {
+            return true;
+        }
+        if (armv7m_tu_waits(c)) {
+            return false;
+        }
+        armv7m_tu_enable(c, (v & DEMCR_TRCENA) != 0u);
+        return true;
+#endif
     case SCB_AIRCR:
         if ((v >> 16) == 0x05FAu) {
             c->prigroup = (v >> 8) & 7u;

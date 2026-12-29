@@ -1,0 +1,1029 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * armv7m_tu.c - the Cortex-M7's trace units: the DWT, which watches, the ITM,
+ * which a program writes to and which makes the packets, and the TPIU, whose pin
+ * they leave by (docs/trace.md).
+ *
+ * The registers and the packets are the ARMv7-M ARM's, chapters C1.7, C1.8 and
+ * C1.10 and appendix D4. Where it leaves a choice, or says less than a debugger
+ * sees, this is what an STM32F746 answered (tests/armv7m-diff/swo.c): which of an
+ * access's bytes are compared, which comparator's number a packet has when
+ * several match, what a user may write.
+ *
+ * **The time is instructions retired**, one a cycle, here as in SysTick: a
+ * duration read from these packets counts instructions. Nothing is ever lost --
+ * whoever takes the bytes is waited for -- so there is no Overflow packet.
+ *
+ * Not modelled: global timestamps; the counters of cycles lost (CPICNT and the
+ * four after it are storage, and never overflow), an instruction being one cycle;
+ * and a comparator's debug event, functions 4 to 7, which halts a core that has a
+ * probe on it. Those set MATCHED and nothing more, which the part was not asked.
+ */
+#include "armv7m/armv7m_cpu.h"
+
+#include "emu/emu_bus.h"
+
+#include <string.h>
+
+#if ARMV7M_TU
+
+#define COMPARATORS 4u
+
+/* DWT_CTRL */
+#define CYCCNTENA 1u
+#define CYCTAP (1u << 9)
+#define PCSAMPLENA (1u << 12)
+#define EXCTRCENA (1u << 16)
+#define CYCEVTENA (1u << 22)
+#define CTRL_WRITABLE 0x007F1FFFu
+#define POSTINIT_FIELD 0x000001E0u
+#define FOUR_COMPARATORS 0x40000000u
+
+/* DWT_FUNCTIONn */
+#define FUNCTION 0xFu
+#define EMITRANGE (1u << 5)
+#define CYCMATCH (1u << 7)
+#define DATAVMATCH (1u << 8)
+#define LNK1ENA (1u << 9)
+#define MATCHED (1u << 24)
+#define FUNCTION_PC 8u /* and 4: a comparator of the pc */
+
+/* ITM_TCR */
+#define ITMENA 1u
+#define TSENA 2u
+#define SYNCENA 4u
+#define TXENA 8u
+#define TCR_WRITABLE 0x007F0C0Fu
+
+/* The local timestamp is sent when it has come to this with nothing else to
+ * say: the F746's, which does not wait for the counter's 28 bits. */
+#define IDLE_STAMP 1999999u
+
+#define UNLOCK 0xC5ACCE55u
+
+/* The most words one instruction or one frame moves: VLDM's. */
+#define VALUES 34u
+
+static struct {
+    emu_swo_fn fn;
+    void *ctx;
+} g_swo;
+
+static struct {
+    bool on;   /* DEMCR.TRCENA */
+    bool said; /* since the last slice's end */
+
+    /* What is on, worked out when a register is written (look). */
+    bool step;    /* each instruction has to be seen */
+    bool samples; /* a moment of the cycle counter has */
+    bool cycle;   /* comparator 0 compares CYCCNT */
+    bool pcs;     /* one compares the pc */
+
+    uint64_t at; /* of `retired`, how far these have been brought */
+
+    /* The DWT */
+    uint32_t ctrl;
+    uint32_t cyccnt;
+    uint32_t postcnt;
+    uint32_t count[5];
+    uint32_t comp[COMPARATORS];
+    uint32_t mask[COMPARATORS];
+    uint32_t function[COMPARATORS];
+    bool dwt_locked;
+
+    /* The ITM */
+    uint32_t ter;
+    uint32_t tpr;
+    uint32_t tcr;
+    bool itm_locked;
+    uint64_t stamped; /* the last timestamp's time              */
+    uint64_t due_at;  /* and of the packets that have none yet  */
+    bool due;
+
+    /* The TPIU */
+    uint32_t cspsr;
+    uint32_t acpr;
+    uint32_t sppr;
+    uint32_t ffcr;
+    uint32_t itctrl;
+    uint32_t claim;
+
+    /* An exception was entered or left in this step, and to where. */
+    bool landed;
+    uint32_t landed_at;
+
+    /* An instruction's values, which follow all of its addresses. */
+    uint32_t values;
+    struct {
+        uint32_t v;
+        uint8_t head;
+        uint8_t size;
+    } value[VALUES];
+} g;
+
+/* ------------------------------------------------------------------ */
+/* Packets                                                             */
+/* ------------------------------------------------------------------ */
+
+static void say(const uint8_t *b, uint32_t n)
+{
+    /* SPPR 0 is the parallel port, and nothing leaves by this pin. */
+    if (g_swo.fn != NULL && g.sppr != 0u) {
+        g_swo.fn(g_swo.ctx, b, n);
+        g.said = true;
+    }
+}
+
+static bool stamps(void)
+{
+    return g.on && (g.tcr & (ITMENA | TSENA)) == (ITMENA | TSENA);
+}
+
+/* A local timestamp: what went by since the one before, up to `t`. */
+static void stamp(uint64_t t)
+{
+    uint32_t v = (uint32_t)(t - g.stamped);
+    uint8_t b[5];
+    uint32_t n = 1u;
+
+    if (v >= 1u && v <= 6u) {
+        b[0] = (uint8_t)(v << 4);
+    } else {
+        b[0] = 0xC0u;
+        do {
+            b[n] = (uint8_t)(v & 0x7Fu);
+            v >>= 7;
+            if (v != 0u) {
+                b[n] |= 0x80u;
+            }
+            n++;
+        } while (v != 0u);
+    }
+    say(b, n);
+    g.stamped = t;
+}
+
+/* One time for all the packets of one instruction, behind them. */
+static void stamp_due(void)
+{
+    if (g.due) {
+        g.due = false;
+        stamp(g.due_at);
+    }
+}
+
+static void packet(uint32_t head, uint32_t v, uint32_t size)
+{
+    const uint8_t b[5] = {(uint8_t)head, (uint8_t)v, (uint8_t)(v >> 8),
+                          (uint8_t)(v >> 16), (uint8_t)(v >> 24)};
+
+    if (stamps()) {
+        if (g.due_at != g.at) {
+            stamp_due();
+        }
+        g.due = true;
+        g.due_at = g.at;
+    }
+    say(b, 1u + size);
+}
+
+/* The size field: 1, 2 and 3 for 1, 2 and 4 bytes. */
+static uint32_t ss(uint32_t size)
+{
+    return size == 4u ? 3u : size;
+}
+
+static bool dwt_speaks(void)
+{
+    return g.on && (g.tcr & TXENA) != 0u;
+}
+
+static void say_values(void)
+{
+    for (uint32_t i = 0u; i < g.values; i++) {
+        packet(g.value[i].head, g.value[i].v, g.value[i].size);
+    }
+    g.values = 0u;
+}
+
+static void say_pc(uint32_t n, uint32_t pc)
+{
+    if (dwt_speaks()) {
+        packet(0x47u | (n << 4), pc, 4u);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* What has to be watched                                              */
+/* ------------------------------------------------------------------ */
+
+static void empty_paths(armv7m_cpu_t *c)
+{
+    c->bus->data_span = 0u;
+    c->bus->rodata_span = 0u;
+}
+
+static void look(armv7m_cpu_t *c)
+{
+    const bool heard = g_swo.fn != NULL && dwt_speaks();
+    const bool counts = g.on && (g.ctrl & CYCCNTENA) != 0u;
+    const bool exceptions = heard && (g.ctrl & EXCTRCENA) != 0u;
+    bool data = false;
+
+    g.pcs = false;
+    g.cycle = false;
+    for (uint32_t n = 0u; g.on && n < COMPARATORS; n++) {
+        const uint32_t fn = g.function[n] & FUNCTION;
+
+        if (fn == 0u) {
+            continue;
+        }
+        if (n == 0u && (g.function[0] & CYCMATCH) != 0u) {
+            g.cycle = counts;
+        } else if (fn == FUNCTION_PC || fn == 4u) {
+            g.pcs = true;
+        } else {
+            data = true;
+        }
+    }
+    g.samples = heard && counts && (g.ctrl & (PCSAMPLENA | CYCEVTENA)) != 0u;
+    g.step = data || g.pcs || (exceptions && stamps());
+    c->tu.data = data;
+    c->tu.exceptions = exceptions || g.step;
+    c->tu.watch = g.step || g.samples || g.cycle;
+    c->jit_blocked = c->tu.watch;
+}
+
+/* ------------------------------------------------------------------ */
+/* The time                                                            */
+/* ------------------------------------------------------------------ */
+
+static uint32_t tap_bit(void)
+{
+    return (g.ctrl & CYCTAP) != 0u ? 10u : 6u;
+}
+
+/* The bit of CYCCNT whose turning sends a synchronization packet, or 0. */
+static uint32_t sync_bit(void)
+{
+    const uint32_t tap = (g.ctrl >> 10) & 3u;
+
+    return (tap == 0u || (g.tcr & (ITMENA | SYNCENA)) != (ITMENA | SYNCENA))
+               ? 0u
+               : 22u + 2u * tap;
+}
+
+static uint32_t until_turn(uint32_t bit)
+{
+    return (1u << bit) - (g.cyccnt & ((1u << bit) - 1u));
+}
+
+static uint64_t least(uint64_t a, uint64_t b)
+{
+    return a < b ? a : b;
+}
+
+/* POSTCNT's clock, and at the end of its count a sample or an event. */
+static void tick(const armv7m_cpu_t *c)
+{
+    if (g.postcnt != 0u) {
+        g.postcnt--;
+        return;
+    }
+    g.postcnt = (g.ctrl >> 1) & 15u;
+    if (!dwt_speaks()) {
+        return;
+    }
+    if ((g.ctrl & PCSAMPLENA) != 0u) {
+        const uint32_t pc = c->r[ARMV7M_PC];
+
+        packet(0x17u,
+               armv7m_is_exc_return(c, pc) && armv7m_handler_mode(c) ? c->tu.pc : pc,
+               4u);
+    } else {
+        packet(0x05u, 0x20u, 1u);
+    }
+}
+
+/* Brought up to now: what the cycle counter did meanwhile, and the times. */
+static void to_now(const armv7m_cpu_t *c)
+{
+    const uint64_t now = c->retired;
+    const bool counts = g.on && (g.ctrl & CYCCNTENA) != 0u;
+    const bool ticks = counts && (g.ctrl & (PCSAMPLENA | CYCEVTENA)) != 0u;
+    const uint32_t sync = counts ? sync_bit() : 0u;
+
+    while (g.at < now) {
+        uint64_t step = now - g.at;
+
+        stamp_due();
+        if (ticks) {
+            step = least(step, until_turn(tap_bit()));
+        }
+        if (sync != 0u) {
+            step = least(step, until_turn(sync));
+        }
+        if (g.cycle && g.comp[0] != g.cyccnt) {
+            step = least(step, (uint32_t)(g.comp[0] - g.cyccnt));
+        }
+        if (stamps()) {
+            step = least(step, g.stamped + IDLE_STAMP - g.at);
+        }
+        g.at += step;
+        if (stamps() && g.at == g.stamped + IDLE_STAMP) {
+            stamp(g.at);
+        }
+        if (!counts) {
+            continue;
+        }
+
+        const uint32_t was = g.cyccnt;
+
+        g.cyccnt += (uint32_t)step;
+        if (sync != 0u && ((was ^ g.cyccnt) >> sync & 1u) != 0u) {
+            static const uint8_t k_sync[] = {0u, 0u, 0u, 0u, 0u, 0x80u};
+
+            say(k_sync, sizeof(k_sync));
+        }
+        if (g.cycle && g.cyccnt == g.comp[0]) {
+            /* The pc, or MATCHED alone; no other function does anything. */
+            const uint32_t fn = g.function[0] & FUNCTION;
+
+            if (fn == 1u) {
+                say_pc(0u, c->r[ARMV7M_PC]);
+            }
+            if (fn == 1u || fn == FUNCTION_PC) {
+                g.function[0] |= MATCHED;
+            }
+        }
+        if (ticks && ((was ^ g.cyccnt) >> tap_bit() & 1u) != 0u) {
+            tick(c);
+        }
+    }
+}
+
+/* How long nothing but the loop is needed, where only moments are watched. */
+static uint32_t undisturbed(void)
+{
+    uint64_t n = 0x40000000u;
+
+    if (g.samples) {
+        n = least(n, until_turn(tap_bit()) + ((uint64_t)g.postcnt << tap_bit()));
+    }
+    if (g.cycle && g.comp[0] != g.cyccnt) {
+        n = least(n, (uint32_t)(g.comp[0] - g.cyccnt));
+    }
+    return (uint32_t)n;
+}
+
+/*
+ * Has it to wait, a register that needs the time? For the loop to write its
+ * count down, or for a translated block to end: see armv7m_tu.h.
+ */
+bool armv7m_tu_waits(armv7m_cpu_t *c)
+{
+    if (c->tu.mode != ARMV7M_TU_LOOSE) {
+        return false;
+    }
+    c->tu.again = true;
+    c->jit_blocked = true;
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* The comparators                                                     */
+/* ------------------------------------------------------------------ */
+
+/* Bytes `lo` to `hi`, against an address of comparator n's. */
+static bool touches(uint32_t n, uint32_t lo, uint32_t hi)
+{
+    const uint32_t m = (g.mask[n] >= 32u) ? 0xFFFFFFFFu : (1u << g.mask[n]) - 1u;
+
+    return lo <= (g.comp[n] | m) && hi >= (g.comp[n] & ~m);
+}
+
+/* Functions 5, 9, 12 and 14 are of reads, those after them of writes. */
+static bool concerns(uint32_t fn, bool write)
+{
+    switch (fn) {
+    case 5u:
+    case 9u:
+    case 12u:
+    case 14u:
+        return !write;
+    case 6u:
+    case 10u:
+    case 13u:
+    case 15u:
+        return write;
+    default:
+        return true;
+    }
+}
+
+/*
+ * Comparator 1 with DATAVMATCH: a value of DATAVSIZE at any place of the
+ * access's, in an access that comparators it is linked to have the address of. Its
+ * own number is no link.
+ */
+static bool value_matches(uint32_t lo, uint32_t hi, uint32_t size, uint32_t v)
+{
+    const uint32_t f = g.function[1];
+    const uint32_t wide = 1u << ((f >> 10) & 3u);
+    const uint32_t field = wide == 4u ? 0xFFFFFFFFu : (1u << (8u * wide)) - 1u;
+    const uint32_t a = (f >> 12) & 3u;
+    const uint32_t b = (f >> 16) & 3u;
+    bool found = false;
+
+    if ((a != 1u || b != 1u) && !(a != 1u && touches(a, lo, hi)) &&
+        !(b != 1u && touches(b, lo, hi))) {
+        return false;
+    }
+    for (uint32_t at = 0u; at + wide <= size; at++) {
+        found = found || ((v >> (8u * at)) & field) == (g.comp[1] & field);
+    }
+    return found;
+}
+
+/*
+ * One access. Several comparators may have it, and say one pc or address and one
+ * value between them, each from the lowest that asks for it.
+ */
+void armv7m_tu_access(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
+                      bool write)
+{
+    /* Those of its bytes that are in its first word are what is compared. */
+    const uint32_t hi = (addr & 3u) + size > 4u ? addr | 3u : addr + size - 1u;
+    uint32_t place = COMPARATORS;
+    uint32_t value = COMPARATORS;
+
+    empty_paths(c);
+    for (uint32_t n = 0u; n < COMPARATORS; n++) {
+        const uint32_t f = g.function[n];
+        const uint32_t fn = f & FUNCTION;
+
+        if (fn == 0u || fn == 4u || fn == FUNCTION_PC || !concerns(fn, write) ||
+            (n == 0u && (f & CYCMATCH) != 0u)) {
+            continue;
+        }
+        if (n == 1u && (f & DATAVMATCH) != 0u) {
+            /* Which says nothing, and only in functions that say nothing. */
+            if (((fn >= 9u && fn <= 11u) || (fn >= 5u && fn <= 7u)) &&
+                value_matches(addr, hi, size, v)) {
+                g.function[n] |= MATCHED;
+            }
+            continue;
+        }
+        if (!touches(n, addr, hi)) {
+            continue;
+        }
+        g.function[n] |= MATCHED;
+
+        const bool range = (f & EMITRANGE) != 0u;
+
+        if (n < place && (fn == 1u || fn == 3u || fn >= 14u ||
+                          (range && (fn == 2u || fn >= 12u)))) {
+            place = n;
+        }
+        /* 1 has none, and 12 and 13 with EMITRANGE have the address alone. */
+        if (n < value && (fn == 2u || fn == 3u || fn >= 14u ||
+                          (!range && fn >= 12u))) {
+            value = n;
+        }
+    }
+    if (!dwt_speaks()) {
+        return;
+    }
+    if (place < COMPARATORS) {
+        if ((g.function[place] & EMITRANGE) != 0u) {
+            packet(0x4Eu | (place << 4), addr & 0xFFFFu, 2u);
+        } else {
+            say_pc(place, c->tu.pc);
+        }
+    }
+    if (value < COMPARATORS) {
+        if (g.values == VALUES) {
+            say_values();
+        }
+        g.value[g.values].head =
+            (uint8_t)(0x84u | (value << 4) | (write ? 8u : 0u) | ss(size));
+        g.value[g.values].v = v;
+        g.value[g.values].size = (uint8_t)size;
+        g.values++;
+    }
+}
+
+armv7m_exc_t armv7m_tu_unaligned(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
+                                 bool unpriv, uint32_t *v, bool write)
+{
+    armv7m_exc_t x = ARMV7M_X_NONE;
+    uint32_t got = 0u;
+
+    c->tu.data = false; /* a byte of it is not an access */
+    for (uint32_t i = 0u; i < size && x == ARMV7M_X_NONE; i++) {
+        if (write) {
+            x = armv7m_mem_write(c, addr + i, 1u, unpriv, (*v >> (8u * i)) & 0xFFu);
+        } else {
+            uint32_t b = 0u;
+
+            x = armv7m_mem_read(c, addr + i, 1u, unpriv, &b);
+            got |= (b & 0xFFu) << (8u * i);
+        }
+    }
+    look(c);
+    empty_paths(c);
+    if (x == ARMV7M_X_NONE) {
+        if (!write) {
+            *v = got;
+        }
+        armv7m_tu_access(c, addr, size, *v, write);
+    }
+    return x;
+}
+
+static void pc_compared(uint32_t pc)
+{
+    for (uint32_t n = 0u; n < COMPARATORS; n++) {
+        const uint32_t fn = g.function[n] & FUNCTION;
+        const uint32_t m = (1u << (g.mask[n] & 31u)) - 1u;
+
+        if ((fn == FUNCTION_PC || fn == 4u) &&
+            !(n == 0u && (g.function[0] & CYCMATCH) != 0u) &&
+            ((pc ^ g.comp[n]) & ~m & ~1u) == 0u) {
+            g.function[n] |= MATCHED;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Exceptions, and the core run under watch                            */
+/* ------------------------------------------------------------------ */
+
+void armv7m_tu_exception(armv7m_cpu_t *c, uint32_t what, uint32_t exc)
+{
+    say_values(); /* the frame's */
+    if (dwt_speaks() && (g.ctrl & EXCTRCENA) != 0u) {
+        packet(0x0Eu, exc | (what << 12), 2u);
+    }
+    if (what != ARMV7M_TU_EXIT) {
+        g.landed = true;
+        g.landed_at = c->r[ARMV7M_PC];
+        c->tu.pc = g.landed_at;
+        if (c->tu.data) {
+            empty_paths(c); /* the vector's read filled them */
+        }
+    }
+}
+
+emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
+                               uint32_t *retired)
+{
+    emu_run_reason_t why = EMU_RUN_BUDGET;
+    uint32_t done = 0u;
+
+    c->tu.watching = true;
+    while (done < budget && c->tu.watch && why == EMU_RUN_BUDGET) {
+        const uint32_t pc = c->r[ARMV7M_PC];
+        uint32_t want = budget - done;
+        uint32_t n = 0u;
+
+        to_now(c);
+        if (g.step) {
+            want = 1u;
+            /* A return's loads are the instruction's before it. */
+            if (!(armv7m_is_exc_return(c, pc) && armv7m_handler_mode(c))) {
+                c->tu.pc = pc;
+                if (g.pcs) {
+                    pc_compared(pc);
+                }
+            }
+            if (c->tu.data) {
+                empty_paths(c);
+            }
+            g.landed = false;
+        } else {
+            want = (uint32_t)least(want, undisturbed());
+        }
+        why = armv7m_run(c, want, &n);
+        done += n;
+        say_values();
+        if (g.pcs && g.landed && c->r[ARMV7M_PC] != g.landed_at) {
+            pc_compared(g.landed_at); /* its first instruction, gone by with it */
+        }
+        to_now(c);
+        if (n == 0u) {
+            break; /* it does not run at all */
+        }
+    }
+    c->tu.watching = false;
+    if (done < budget && !c->tu.watch && why == EMU_RUN_BUDGET) {
+        uint32_t n = 0u;
+
+        why = armv7m_run(c, budget - done, &n); /* and no longer has to be */
+        done += n;
+    }
+    if (retired != NULL) {
+        *retired = done;
+    }
+    return why;
+}
+
+void armv7m_tu_slice(armv7m_cpu_t *c)
+{
+    c->tu.mode = ARMV7M_TU_OUT;
+    if (g.on) {
+        to_now(c);
+    }
+    if (g.said) {
+        g.said = false;
+        g_swo.fn(g_swo.ctx, NULL, 0u);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Registers                                                           */
+/* ------------------------------------------------------------------ */
+
+/* PIDR4 to 7, 0 to 3 and CIDR0 to 3, from 0xFD0. */
+static uint32_t id_register(uint32_t r, uint32_t part, uint32_t class_)
+{
+    const uint8_t k_id[12] = {4u, 0u, 0u, 0u, (uint8_t)part, (uint8_t)(part >> 8),
+                              0x0Bu, 0u, 0x0Du, (uint8_t)class_, 0x05u, 0xB1u};
+
+    return k_id[(r - 0xFD0u) >> 2];
+}
+
+/* The lock is for programs: a debugger's writes pass, and it reads no lock. */
+static uint32_t lock_status(const armv7m_cpu_t *c, bool locked)
+{
+    return c->tu.mode == ARMV7M_TU_OUT ? 0u : locked ? 3u : 1u;
+}
+
+static bool refuses(const armv7m_cpu_t *c, bool locked)
+{
+    return locked && c->tu.mode != ARMV7M_TU_OUT;
+}
+
+static uint32_t itm_read(const armv7m_cpu_t *c, uint32_t r)
+{
+    if (r < 0x80u) {
+        return 1u; /* room for one more, whether the port is on or not */
+    }
+    if (r >= 0xFD0u) {
+        return id_register(r, 0xB001u, 0xE0u);
+    }
+    switch (r) {
+    case 0xE00u:
+        return g.ter;
+    case 0xE40u:
+        return g.tpr;
+    case 0xE80u:
+        return g.tcr;
+    case 0xFB4u:
+        return lock_status(c, g.itm_locked);
+    default:
+        return 0u;
+    }
+}
+
+static uint32_t dwt_read(const armv7m_cpu_t *c, uint32_t r)
+{
+    if (r >= 0xFD0u) {
+        return id_register(r, 0xB002u, 0xE0u);
+    }
+    if (r >= 0x08u && r < 0x1Cu) {
+        return g.count[(r - 0x08u) >> 2];
+    }
+    if (r >= 0x20u && r < 0x20u + 16u * COMPARATORS) {
+        const uint32_t n = (r - 0x20u) >> 4;
+
+        switch (r & 0xCu) {
+        case 0x0u:
+            return g.comp[n];
+        case 0x4u:
+            return g.mask[n];
+        case 0x8u: {
+            const uint32_t f = g.function[n] | (n == 1u ? LNK1ENA : 0u);
+
+            g.function[n] &= ~MATCHED;
+            return f;
+        }
+        default:
+            return 0u;
+        }
+    }
+    switch (r) {
+    case 0x00u:
+        return FOUR_COMPARATORS | g.ctrl;
+    case 0x04u:
+        return g.cyccnt;
+    case 0x1Cu: /* PCSR, "unknown" to a debugger that has the core halted */
+        return c->tu.mode == ARMV7M_TU_OUT ? 0xFFFFFFFFu : c->r[ARMV7M_PC];
+    case 0xFB4u:
+        return lock_status(c, g.dwt_locked);
+    default:
+        return 0u;
+    }
+}
+
+static void dwt_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
+{
+    if (r == 0xFB0u) {
+        g.dwt_locked = v != UNLOCK;
+        return;
+    }
+    if (refuses(c, g.dwt_locked)) {
+        return;
+    }
+    if (r == 0x00u) {
+        v &= CTRL_WRITABLE;
+        if ((v & PCSAMPLENA) != 0u) {
+            v &= ~CYCEVTENA; /* one of the two, and reads as such */
+        }
+        if ((g.ctrl & (PCSAMPLENA | CYCEVTENA)) != 0u) {
+            v = (v & ~POSTINIT_FIELD) | (g.ctrl & POSTINIT_FIELD);
+        } else {
+            g.postcnt = (v & POSTINIT_FIELD) >> 5;
+        }
+        g.ctrl = v;
+    } else if (r == 0x04u) {
+        g.cyccnt = v;
+    } else if (r >= 0x08u && r < 0x1Cu) {
+        g.count[(r - 0x08u) >> 2] = v & 0xFFu;
+    } else if (r >= 0x20u && r < 0x20u + 16u * COMPARATORS) {
+        static const uint32_t k_function[COMPARATORS] = {0xAFu, 0x00033D2Fu, 0x2Fu,
+                                                         0x2Fu};
+        const uint32_t n = (r - 0x20u) >> 4;
+
+        switch (r & 0xCu) {
+        case 0x0u:
+            g.comp[n] = v;
+            break;
+        case 0x4u:
+            g.mask[n] = v & 0x1Fu;
+            break;
+        case 0x8u:
+            g.function[n] = (g.function[n] & MATCHED) | (v & k_function[n]);
+            break;
+        default:
+            break;
+        }
+    }
+    look(c);
+}
+
+static void itm_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
+{
+    if (r == 0xFB0u) {
+        if (c->access_priv) {
+            g.itm_locked = v != UNLOCK;
+        }
+        return;
+    }
+    if (refuses(c, g.itm_locked)) {
+        return;
+    }
+    if (r == 0xE00u) {
+        uint32_t open = 0xFFFFFFFFu;
+
+        for (uint32_t i = 0u; !c->access_priv && i < 4u; i++) {
+            if (((g.tpr >> i) & 1u) != 0u) {
+                open &= ~(0xFFu << (8u * i)); /* a user has the other groups */
+            }
+        }
+        g.ter = (g.ter & ~open) | (v & open);
+    } else if (r == 0xE40u && c->access_priv) {
+        g.tpr = v & 0xFu;
+    } else if (r == 0xE80u && c->access_priv) {
+        stamp_due();
+        if (!stamps()) {
+            g.stamped = g.at; /* where the times begin, if they do now */
+        }
+        g.tcr = v & TCR_WRITABLE;
+        look(c);
+    }
+}
+
+/* A stimulus port. The lock is not for these. */
+static void stimulus(const armv7m_cpu_t *c, uint32_t off, uint32_t size, uint32_t v)
+{
+    const uint32_t port = off >> 2;
+
+    /* Past a port's first byte there is nothing. */
+    if ((g.tcr & ITMENA) != 0u && ((g.ter >> port) & 1u) != 0u && (off & 3u) == 0u &&
+        (c->access_priv || ((g.tpr >> (port >> 3)) & 1u) == 0u)) {
+        packet((port << 3) | ss(size), v, size);
+    }
+}
+
+static uint32_t part_of(uint32_t v, uint32_t off, uint32_t size)
+{
+    v >>= 8u * (off & 3u);
+    return size == 4u ? v : v & ((1u << (8u * size)) - 1u);
+}
+
+static uint32_t whole_of(uint32_t was, uint32_t off, uint32_t size, uint32_t v)
+{
+    const uint32_t at = 8u * (off & 3u);
+    const uint32_t field = size == 4u ? 0xFFFFFFFFu : ((1u << (8u * size)) - 1u) << at;
+
+    return (was & ~field) | ((v << at) & field);
+}
+
+static emu_fault_t tu_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
+{
+    armv7m_cpu_t *const c = (armv7m_cpu_t *)ctx;
+    const uint32_t r = off & 0xFFCu;
+    const bool dwt = off >= 0x1000u;
+    uint32_t v = 0u;
+
+    if (dwt && !c->access_priv) {
+        return EMU_FAULT_LOAD;
+    }
+    if (g.on && dwt) {
+        /* CYCCNT, and MATCHED of a comparator that has it. */
+        if (r == 0x04u || (r >= 0x20u && r < 0x60u)) {
+            if (armv7m_tu_waits(c)) {
+                return EMU_FAULT_LOAD;
+            }
+            to_now(c);
+        }
+        v = dwt_read(c, r);
+    } else if (g.on) {
+        v = itm_read(c, r);
+    }
+    *out = part_of(v, off, size);
+    return EMU_FAULT_NONE;
+}
+
+static emu_fault_t tu_write(void *ctx, uint32_t off, uint32_t size, uint32_t val)
+{
+    armv7m_cpu_t *const c = (armv7m_cpu_t *)ctx;
+    const uint32_t r = off & 0xFFCu;
+    const bool dwt = off >= 0x1000u;
+
+    if (dwt && !c->access_priv) {
+        return EMU_FAULT_STORE;
+    }
+    if (!g.on) {
+        return EMU_FAULT_NONE;
+    }
+    /* A port needs the time only to say it. */
+    if (off < 0x80u && !stamps()) {
+        stimulus(c, off, size, val);
+        return EMU_FAULT_NONE;
+    }
+    if (armv7m_tu_waits(c)) {
+        return EMU_FAULT_STORE;
+    }
+    to_now(c);
+    if (off < 0x80u) {
+        stimulus(c, off, size, val);
+    } else if (dwt) {
+        if (size != 4u) {
+            val = whole_of(dwt_read(c, r), off, size, val);
+        }
+        dwt_write(c, r, val);
+    } else {
+        if (size != 4u) {
+            val = whole_of(itm_read(c, r), off, size, val);
+        }
+        itm_write(c, r, val);
+    }
+    return EMU_FAULT_NONE;
+}
+
+const struct emu_dev_ops armv7m_tu_ops = {
+    .read = tu_read,
+    .write = tu_write,
+};
+
+static uint32_t tpiu_register(uint32_t r)
+{
+    if (r >= 0xFD0u) {
+        return id_register(r, 0xB9A9u, 0x90u);
+    }
+    switch (r) {
+    case 0x000u: /* SSPSR: 1, 2 and 4 pins */
+        return 0x0Bu;
+    case 0x004u:
+        return g.cspsr;
+    case 0x010u:
+        return g.acpr;
+    case 0x0F0u:
+        return g.sppr;
+    case 0x300u: /* FFSR: a formatter that cannot be stopped */
+        return 0x08u;
+    case 0x304u:
+        return g.ffcr;
+    case 0xF00u:
+        return g.itctrl;
+    case 0xFA0u:
+        return 0xFu;
+    case 0xFA4u:
+        return g.claim;
+    case 0xFC8u: /* DEVID: NRZ, Manchester, and an ETM's trace beside the ITM's */
+        return 0xCA1u;
+    case 0xFCCu:
+        return 0x11u;
+    default:
+        return 0u;
+    }
+}
+
+static emu_fault_t tpiu_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
+{
+    (void)ctx;
+    *out = part_of(tpiu_register(off & ~3u), off, size);
+    return EMU_FAULT_NONE;
+}
+
+static emu_fault_t tpiu_write(void *ctx, uint32_t off, uint32_t size, uint32_t val)
+{
+    const uint32_t r = off & ~3u;
+    const uint32_t v = whole_of(tpiu_register(r), off, size, val);
+
+    (void)ctx;
+    switch (r) {
+    case 0x004u:
+        g.cspsr = v;
+        break;
+    case 0x010u:
+        g.acpr = v & 0x1FFFu;
+        break;
+    case 0x0F0u:
+        g.sppr = v & 3u;
+        break;
+    case 0x304u:
+        g.ffcr = (v & 2u) | 0x100u;
+        break;
+    case 0xF00u:
+        g.itctrl = v & 1u;
+        break;
+    case 0xFA0u:
+        g.claim |= val & 0xFu;
+        break;
+    case 0xFA4u:
+        g.claim &= ~val;
+        break;
+    default:
+        break;
+    }
+    return EMU_FAULT_NONE;
+}
+
+const struct emu_dev_ops armv7m_tpiu_ops = {
+    .read = tpiu_read,
+    .write = tpiu_write,
+};
+
+/* ------------------------------------------------------------------ */
+/* From outside                                                        */
+/* ------------------------------------------------------------------ */
+
+bool armv7m_tu_enabled(void)
+{
+    return g.on;
+}
+
+void armv7m_tu_enable(armv7m_cpu_t *c, bool on)
+{
+    to_now(c);
+    stamp_due();
+    g.on = on;
+    g.stamped = g.at;
+    look(c);
+}
+
+/* What a probe sets before it listens: NRZ, and no formatter between. */
+static void listened(void)
+{
+    if (g_swo.fn != NULL) {
+        g.sppr = 2u;
+        g.ffcr = 0x100u;
+    }
+}
+
+void armv7m_tu_reset(armv7m_cpu_t *c)
+{
+    memset(&g, 0, sizeof(g));
+    memset(&c->tu, 0, sizeof(c->tu));
+    g.at = c->retired;
+    g.dwt_locked = true;
+    g.itm_locked = true;
+    g.cspsr = 1u;
+    g.sppr = 1u;
+    g.ffcr = 0x102u;
+    listened();
+    look(c);
+}
+
+void armv7m_tu_set_swo(armv7m_cpu_t *c, emu_swo_fn fn, void *ctx)
+{
+    g_swo.fn = fn;
+    g_swo.ctx = ctx;
+    listened();
+    look(c);
+}
+
+#endif /* ARMV7M_TU */

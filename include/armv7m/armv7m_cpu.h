@@ -69,6 +69,8 @@
 #define EMU_GUEST_ARCH_ARMV7M 1
 #endif
 
+#include "armv7m/armv7m_tu.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -222,6 +224,8 @@ typedef enum {
     ARMV7M_X_SECURE,     /* SecureFault, SFSR's bits already set   */
     ARMV7M_X_FORCED,     /* `tz_exc`, whichever state is in use    */
     ARMV7M_X_PENDED,     /* nothing to add: it has been pended     */
+    ARMV7M_X_AGAIN,      /* no exception: once more, with the time told
+                          * (armv7m_tu.h)                          */
 } armv7m_exc_t;
 
 #if ARMV8M_TZ_ANY
@@ -532,6 +536,14 @@ typedef struct armv7m_cpu {
      */
     uint32_t ir_charged;
 
+#if ARMV7M_TU
+    /* The trace units' part of the core's state, and whether translated
+     * code has to stand aside for them, for now or for as long as they
+     * watch. Cold, and at the end. */
+    armv7m_tu_hot_t tu;
+    bool jit_blocked;
+#endif
+
 #if ARMV6M_ANY
     /* A Cortex-M0+, where a build has another (armv7m_is_v6); set by init
      * and kept by a reset. */
@@ -667,6 +679,25 @@ static inline bool armv7m_is_v6(const armv7m_cpu_t *c)
 }
 #else
 #define armv7m_is_v6(c) (ARMV6M_ANY != 0)
+#endif
+
+/* The trace units are the Cortex-M7's (armv7m_tu.h). */
+#if ARMV7M_TU
+#define armv7m_has_tu(c) (!armv7m_is_v8(c) && !armv7m_is_v6(c))
+
+/* An access that is not aligned, made and then told of whole: the core makes
+ * it a byte at a time. */
+armv7m_exc_t armv7m_tu_unaligned(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
+                                 bool unpriv, uint32_t *v, bool write);
+
+/* Was an access refused for want of the time, and not for good? */
+static inline bool armv7m_tu_again(armv7m_cpu_t *c)
+{
+    const bool again = c->tu.again;
+
+    c->tu.again = false;
+    return again;
+}
 #endif
 
 /* The bits an ARMv6-M xPSR has: NZCV, T, and six of exception number. */

@@ -704,10 +704,11 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # with every register, flag and fault, replayed with no board attached.
     if(EMU_GUEST_ARCH_ARMV7M)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        foreach(_ans sys cases raw)
+        # And what left its trace pin (swo.c, 2026-12-29).
+        foreach(_ans sys cases raw swo)
             set(_suite cases)
-            if(_ans STREQUAL sys)
-                set(_suite sys)
+            if(_ans STREQUAL sys OR _ans STREQUAL swo)
+                set(_suite ${_ans})
             endif()
             foreach(_be "" -jit)
                 set(_jit "")
@@ -722,7 +723,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
                                  ${_jit})
                 set_tests_properties(armv7m-board-${_ans}${_be} PROPERTIES
                     LABELS "fast;oracle"
-                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran (211|1000)"
+                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran (211|384|1000)"
                     FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
             endforeach()
         endforeach()
@@ -2317,6 +2318,22 @@ if(GDB_MULTIARCH AND TARGET emu-host)
         # The exit status is the verdict: 0 only when at least one
         # frontend ran and every one passed, 77 when none could run.
         FAIL_REGULAR_EXPRESSION "    FAIL ")
+endif()
+
+# The Cortex-M7's trace pin, set up and read by GdbTrace as a board's would be:
+# its text, its interrupts, a variable's values and a profile, live and from a
+# file. Skipped (77) where GdbTrace has no virtualenv.
+if(Python3_FOUND AND TARGET guest-armv7m-swotrace)
+    foreach(_be "" -jit)
+        string(REPLACE "-jit" "--jit" _jit "${_be}")
+        add_test(NAME armv7m-swo-gdbtrace${_be}
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/armv7m-swo/check.py"
+                         $<TARGET_FILE:emu-host>
+                         "${CMAKE_BINARY_DIR}/guest/armv7m-swotrace.elf" ${_jit})
+        set_tests_properties(armv7m-swo-gdbtrace${_be} PROPERTIES
+            LABELS gdb SKIP_RETURN_CODE 77)
+    endforeach()
 endif()
 
 #

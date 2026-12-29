@@ -40,6 +40,7 @@ add_executable(emu-host
     # emucore; only the sockets are platform.
     host_gdb.c
     host_pins.c
+    host_swo.c
 
     # The guest execution loop, shared with the firmware -- see
     # src/platform/common/emu_run.c. What a CLI and a board differ in is

@@ -167,6 +167,7 @@ typedef struct emu_args {
 
     int gdb_port; /* 0: no stub                          */
     const char *pins_udp; /* HOST:PORT for the pins' reports, or NULL */
+    const char *swo; /* a port or a file for the trace pin, or NULL */
     bool ppp; /* the IP stack, over a pty            */
     const char *ppp_dev; /* an existing device instead          */
 

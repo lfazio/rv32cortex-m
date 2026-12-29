@@ -31,6 +31,7 @@
 #include "emu_args.h"
 
 void host_rate_init(bool quiet, bool force);
+bool host_swo_start(emu_system_t *sys, const char *where, bool wait);
 #include "emu/emu_virtio.h"
 #include "emu_image.h"
 #include "emu/emu_elf.h"
@@ -215,6 +216,16 @@ __attribute__((weak)) void host_rate_init(bool quiet, bool force)
 {
     (void)quiet;
     (void)force;
+}
+
+/* And a board has a trace pin of its own, on which its own probe listens. */
+__attribute__((weak)) bool host_swo_start(emu_system_t *sys, const char *where,
+                                          bool wait)
+{
+    (void)sys;
+    (void)where;
+    (void)wait;
+    return false;
 }
 
 void emu_raise_irq(uint32_t source, bool level)
@@ -650,6 +661,11 @@ static int emu_main_body(int argc, char **argv)
     }
 
     board_irqs_init();
+    /* Before a debugger is waited for, which may well be who listens. */
+    if (args.swo != NULL && !host_swo_start(&g_sys, args.swo, args.gdb_port == 0)) {
+        emu_board_fatal(&status);
+        return status;
+    }
     emu_debug_start(&g_sys, g_cfg.ops);
     emu_pinout_start(g_cfg.ops);
 

@@ -1,0 +1,89 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+/*
+ * armv7m_tu.h - the Cortex-M7's trace units: the DWT, the ITM and the TPIU
+ * (armv7m_tu.c, docs/trace.md).
+ *
+ * **What they cost a guest that leaves them alone is a test where the run
+ * loop begins, one at an exception's entry and one at its return.** The
+ * registers are a device on the bus; everything else is arranged so that the
+ * loop never asks:
+ *
+ *   - the time is instructions retired, which the loop counts in a register and
+ *     a block when it ends. A register that needs it to the instruction refuses
+ *     the access the first time (ARMV7M_X_AGAIN), and the loop writes the count
+ *     down and makes the instruction again, the last of a budget cut to it;
+ *   - what has to see each access, each exception at its time or a moment of the
+ *     cycle counter is run by armv7m_tu_run, an instruction or a stretch at a
+ *     time. The JIT stands aside while that is so (`jit_blocked`), and the bus's
+ *     fast paths are emptied so that each access reaches the checked functions.
+ */
+#ifndef ARMV7M_TU_H
+#define ARMV7M_TU_H
+
+#include "emu/emu_cpu.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* The units are the Cortex-M7's, and this frontend's alone. */
+#ifndef EMU_ARMV7M_TU
+#define EMU_ARMV7M_TU 1
+#endif
+#define ARMV7M_TU (EMU_GUEST_ARCH_ARMV7M && EMU_ARMV7M_TU)
+
+/* Who asks a register, and whether `retired` is right as they do. */
+enum {
+    ARMV7M_TU_OUT = 0, /* nothing runs: a debugger, or the platform */
+    ARMV7M_TU_LOOSE,   /* the guest, in the middle of a count       */
+    ARMV7M_TU_EXACT    /* the guest, with the count written down    */
+};
+
+/* The few things the core reads; the units' own state is armv7m_tu.c's. */
+typedef struct {
+    uint8_t mode;    /* ARMV7M_TU_*                                        */
+    bool watch;      /* armv7m_tu_run runs, and not the loop by itself     */
+    bool watching;   /* ...and is running it now                           */
+    bool data;       /* each access is to be told (armv7m_tu_access)       */
+    bool exceptions; /* each entry, exit and return is                     */
+    bool again;      /* an access has been refused for want of the time    */
+    uint32_t told;   /* of the loop's count, what `retired` has already    */
+    uint32_t full;   /* the budget, while it is cut to one instruction     */
+    uint32_t pc;     /* of the instruction that accesses are now made by   */
+} armv7m_tu_hot_t;
+
+struct armv7m_cpu;
+
+/* Where the trace pin's bytes go; NULL for nowhere. */
+void armv7m_tu_set_swo(struct armv7m_cpu *c, emu_swo_fn fn, void *ctx);
+
+void armv7m_tu_reset(struct armv7m_cpu *c);
+/* The run is over: the time is told, and the bytes are handed on. */
+void armv7m_tu_slice(struct armv7m_cpu *c);
+/* armv7m_run, with the units watching. */
+emu_run_reason_t armv7m_tu_run(struct armv7m_cpu *c, uint32_t budget,
+                               uint32_t *retired);
+
+/* DEMCR.TRCENA, which the System Control Space has. */
+bool armv7m_tu_enabled(void);
+void armv7m_tu_enable(struct armv7m_cpu *c, bool on);
+
+/* Is the time not to be had yet? The access is to be refused then, and the
+ * core makes the instruction again. */
+bool armv7m_tu_waits(struct armv7m_cpu *c);
+
+/* An access made, of 1, 2 or 4 bytes. */
+void armv7m_tu_access(struct armv7m_cpu *c, uint32_t addr, uint32_t size,
+                      uint32_t v, bool write);
+
+enum { ARMV7M_TU_ENTER = 1, ARMV7M_TU_EXIT = 2, ARMV7M_TU_RETURN = 3 };
+void armv7m_tu_exception(struct armv7m_cpu *c, uint32_t what, uint32_t exc);
+
+/* 0xE000_0000, the ITM and then the DWT; and 0xE004_0000, the TPIU. */
+#define ARMV7M_TU_BASE 0xE0000000u
+#define ARMV7M_TU_SIZE 0x2000u
+#define ARMV7M_TPIU_BASE 0xE0040000u
+#define ARMV7M_TPIU_SIZE 0x1000u
+extern const struct emu_dev_ops armv7m_tu_ops;
+extern const struct emu_dev_ops armv7m_tpiu_ops;
+
+#endif /* ARMV7M_TU_H */

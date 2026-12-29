@@ -406,6 +406,11 @@ static RD_WR_PLACE X rd_u(armv7m_cpu_t *c, uint32_t addr, uint32_t size, bool un
         if ((c->ccr & CCR_UNALIGN_TRP) != 0u) {
             return ARMV7M_X_UNALIGNED;
         }
+#if ARMV7M_TU
+        if (EMU_UNLIKELY(c->tu.data)) {
+            return armv7m_tu_unaligned(c, addr, size, unpriv, out, false);
+        }
+#endif
         for (uint32_t i = 0u; i < size; i++) {
             uint32_t b = 0u;
             const X x = armv7m_mem_read(c, addr + i, 1u, unpriv, &b);
@@ -428,6 +433,11 @@ static RD_WR_PLACE X wr_u(armv7m_cpu_t *c, uint32_t addr, uint32_t size, bool un
         if ((c->ccr & CCR_UNALIGN_TRP) != 0u) {
             return ARMV7M_X_UNALIGNED;
         }
+#if ARMV7M_TU
+        if (EMU_UNLIKELY(c->tu.data)) {
+            return armv7m_tu_unaligned(c, addr, size, unpriv, &v, true);
+        }
+#endif
         for (uint32_t i = 0u; i < size; i++) {
             const X x =
                 armv7m_mem_write(c, addr + i, 1u, unpriv, (v >> (8u * i)) & 0xFFu);
@@ -2805,7 +2815,7 @@ bool armv7m_step_insn(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
     }
     if (x == ARMV7M_X_BKPT) {
         c->state = EMU_STATE_HALTED;
-    } else {
+    } else if (x != ARMV7M_X_AGAIN) { /* which the dispatcher sees to */
         armv7m_raise(c, x, (x == ARMV7M_X_SVC) ? pc + len : pc);
     }
     return false;
@@ -2840,6 +2850,13 @@ EMU_INTERP_TEXT emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget,
 {
     uint32_t done = 0u;
 
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.watch) && !c->tu.watching) {
+        return armv7m_tu_run(c, budget, retired);
+    }
+    c->tu.mode = (budget == 1u) ? ARMV7M_TU_EXACT : ARMV7M_TU_LOOSE;
+again:
+#endif
     while (done < budget) {
         if (c->state != EMU_STATE_RUNNING) {
             break;
@@ -2955,6 +2972,18 @@ EMU_INTERP_TEXT emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget,
             continue;
         }
         if (x != OK) {
+#if ARMV7M_TU
+            if (x == ARMV7M_X_AGAIN) {
+                /* The count written down, and this instruction once more,
+                 * the last of what is left to do for now. */
+                c->retired += done - c->tu.told;
+                c->tu.told = done;
+                c->tu.full = budget;
+                c->tu.mode = ARMV7M_TU_EXACT;
+                budget = done + 1u;
+                continue;
+            }
+#endif
             armv7m_raise(c, x, pc);
             continue;
         }
@@ -2990,7 +3019,32 @@ EMU_INTERP_TEXT emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget,
      * reads the count while this loop runs (the status report and the
      * JIT's count, between runs).
      */
+#if ARMV7M_TU
+    c->retired += done - c->tu.told;
+    c->tu.told = 0u;
+    if (EMU_UNLIKELY(c->tu.full != 0u)) {
+        /* It has been made: the rest, as what it wrote now asks. */
+        budget = c->tu.full;
+        c->tu.full = 0u;
+        if (!c->tu.watch) {
+            c->tu.told = done;
+            c->tu.mode = ARMV7M_TU_LOOSE;
+            goto again;
+        }
+        if (!c->tu.watching && done < budget) {
+            uint32_t n = 0u;
+            const emu_run_reason_t why = armv7m_tu_run(c, budget - done, &n);
+
+            if (retired != NULL) {
+                *retired = done + n;
+            }
+            return why;
+        }
+    }
+    c->tu.mode = ARMV7M_TU_OUT;
+#else
     c->retired += done;
+#endif
     if (retired != NULL) {
         *retired = done;
     }

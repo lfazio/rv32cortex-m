@@ -253,6 +253,26 @@ def run_emu(out, emu, extra=()):
     return text
 
 
+def whole(a, text):
+    """What the emulator printed, and what a suite has from elsewhere."""
+    if a.suite == "sys":
+        text += emu_lockup(text)
+    if a.suite == "swo":
+        import swo
+        with open(os.path.join(a.out, "emu.swo"), "rb") as f:
+            text += "\n" + swo.lines(f.read())
+    return text
+
+
+def ask_emu(a, extra):
+    if a.suite == "swo":
+        pin = os.path.join(a.out, "emu.swo")
+        if os.path.exists(pin):
+            os.remove(pin)      # not the run before's, if there is none
+        extra = list(extra) + ["--swo", pin]
+    return whole(a, run_emu(a.out, a.emu, extra))
+
+
 # DHCSR, CFSR, HFSR, FPCCR: what the lazy save's lockup leaves, read
 # with the core locked up -- attached without a reset, which would clear
 # them. S_LOCKUP is DHCSR bit 19.
@@ -555,6 +575,16 @@ def parse(text):
     return cases, extra
 
 
+# What the emulator says otherwise than the F746, on purpose: its answer, and why.
+# Anything else than this answer is a difference like any other.
+PERMITTED = {
+    "slept": ("00000000", "WFI ends at once here, and nothing is slept"),
+    "swo-126": ("0-for-2147483648", "nor a sample taken asleep"),
+    "swo-130": ("stim0.1=9", "with TXENA off the part keeps the DWT's packets "
+                "for when it is on again, those it has room for"),
+}
+
+
 def compare_sys(emu_text, board_text):
     """The system suite: one line per test, compared by name -- and by
     which of that name it is: a table asked in a loop prints one each."""
@@ -578,6 +608,9 @@ def compare_sys(emu_text, board_text):
         print("not compared: %s" % name)
         del brd[name]
     for name in brd:
+        if name in PERMITTED and emu.get(name) == [PERMITTED[name][0]] != brd[name]:
+            print("permitted: %s: %s" % (name, PERMITTED[name][1]))
+            continue
         if emu.get(name) != brd[name]:
             bad += 1
             print("test %s" % name)
@@ -801,7 +834,7 @@ def main():
     NOT_ASKED.extend(a.leave)
     os.makedirs(a.out, exist_ok=True)
 
-    cmp = (lambda e, b: compare_sys(e, b)) if a.suite in ("sys", "tz") else \
+    cmp = (lambda e, b: compare_sys(e, b)) if a.suite in ("sys", "tz", "swo") else \
         (lambda e, b: compare(a.out, e, b, a.limit))
 
     extra = a.emu_args.split()
@@ -819,17 +852,13 @@ def main():
         for need in ("emu.bin", "board.out"):
             if not os.path.exists(os.path.join(a.out, need)):
                 sys.exit("--rerun: no %s in %s" % (need, a.out))
-        emu_text = run_emu(a.out, a.emu, extra)
-        if a.suite == "sys":
-            emu_text += emu_lockup(emu_text)
+        emu_text = ask_emu(a, extra)
         board_text = open(os.path.join(a.out, "board.out"),
                           encoding="latin1").read()
         sys.exit(0 if cmp(emu_text, board_text) else 1)
 
     if a.reuse:
-        emu_text = open(os.path.join(a.out, "emu.out")).read()
-        if a.suite == "sys":
-            emu_text += emu_lockup(emu_text)
+        emu_text = whole(a, open(os.path.join(a.out, "emu.out")).read())
         board_text = open(os.path.join(a.out, "board.out"),
                           encoding="latin1").read()
         sys.exit(0 if cmp(emu_text, board_text) else 1)
@@ -877,11 +906,9 @@ def main():
     build(a.out, "emu", a.suite)
     if a.self_check:
         sys.exit(0 if self_check(a.out, a.emu) else 1)
-    emu_text = run_emu(a.out, a.emu, extra)
-    if a.suite == "sys":
-        emu_text += emu_lockup(emu_text)
+    emu_text = ask_emu(a, extra)
     if a.no_board:
-        if a.suite in ("sys", "tz"):
+        if a.suite in ("sys", "tz", "swo"):
             print("\n".join(l for l in emu_text.splitlines()
                             if l.startswith(("t ", "SYS"))))
         else:

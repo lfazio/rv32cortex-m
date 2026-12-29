@@ -285,6 +285,8 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
         # An execute-never function, called where the MPU applies and at
         # the priorities where it does not.
         add_armv7m_guest(execprio NO_V6 SOURCES start.S execprio.c)
+        # Something of each kind for a trace to show (tests/armv7m-swo).
+        add_armv7m_guest(swotrace V7_ONLY SOURCES start.S swotrace.c)
         # What a Cortex-M0+ refuses, faults and masks, execprio's among it.
         add_armv7m_guest(v6m V6_ONLY SOURCES start.S v6m.c)
         # ARMv8-M's stack limits: every way sp moves down, one address

@@ -166,6 +166,9 @@ void armv7m_reset_state(armv7m_cpu_t *c)
         c->fpdscr = 0x00040000u;
     }
 #endif
+#if ARMV7M_TU
+    armv7m_tu_reset(c);
+#endif
 #if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) {
         tz_reset(c);
@@ -540,6 +543,11 @@ armv7m_exc_t armv7m_mem_read_checked(armv7m_cpu_t *c, uint32_t addr,
     c->access_priv = priv;
     if (emu_bus_read(c->bus, addr, size, out) != EMU_FAULT_NONE) {
         c->access_priv = true;
+#if ARMV7M_TU
+        if (armv7m_tu_again(c)) {
+            return ARMV7M_X_AGAIN;
+        }
+#endif
         fault_at(c, BFSR_PRECISERR, BFSR_BFARVALID, addr);
         if (bus_error_ignored(c)) {
             *out = 0u;
@@ -548,6 +556,11 @@ armv7m_exc_t armv7m_mem_read_checked(armv7m_cpu_t *c, uint32_t addr,
         return ARMV7M_X_BUSFAULT;
     }
     c->access_priv = true;
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.data)) {
+        armv7m_tu_access(c, addr, size, *out, false);
+    }
+#endif
     return OK;
 }
 
@@ -603,6 +616,11 @@ armv7m_exc_t armv7m_mem_write_checked(armv7m_cpu_t *c, uint32_t addr,
     c->access_priv = priv;
     if (emu_bus_write(c->bus, addr, size, v) != EMU_FAULT_NONE) {
         c->access_priv = true;
+#if ARMV7M_TU
+        if (armv7m_tu_again(c)) {
+            return ARMV7M_X_AGAIN;
+        }
+#endif
         if (armv7m_is_v6(c) ||
             (armv7m_is_v8(c) &&
              (!armv7m_is_v81(c) || (addr >> 20) == 0xE00u))) {
@@ -618,6 +636,11 @@ armv7m_exc_t armv7m_mem_write_checked(armv7m_cpu_t *c, uint32_t addr,
     }
     c->access_priv = true;
     armv7m_wrote(c, addr);
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.data)) {
+        armv7m_tu_access(c, addr, size, v, true);
+    }
+#endif
     return OK;
 }
 
@@ -701,6 +724,11 @@ static bool push_word(armv7m_cpu_t *c, uint32_t addr, uint32_t v, bool priv)
         return true;
     }
     armv7m_wrote(c, addr);
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.data)) {
+        armv7m_tu_access(c, addr, 4u, v, true);
+    }
+#endif
     return true;
 }
 
@@ -758,6 +786,11 @@ EMU_NOINLINE armv7m_exc_t armv7m_fp_lazy_save(armv7m_cpu_t *c)
             bus_error_imprecise(c);
         } else {
             armv7m_wrote(c, addr);
+#if ARMV7M_TU
+            if (EMU_UNLIKELY(c->tu.data)) {
+                armv7m_tu_access(c, addr, 4u, i < 16u ? c->s[i] : c->fpscr, true);
+            }
+#endif
         }
     }
     c->fpccr &= ~FPCCR_LSPACT;
@@ -934,6 +967,11 @@ static bool exception_taken(armv7m_cpu_t *c, uint32_t exc)
     bit_put(c->active, exc, true);
     pending_put(c, exc, false);
     c->excl_open = false;
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.exceptions)) {
+        armv7m_tu_exception(c, ARMV7M_TU_ENTER, exc);
+    }
+#endif
     return true;
 }
 
@@ -1104,6 +1142,11 @@ static void deactivate(armv7m_cpu_t *c, uint32_t exc)
         bit_get(c->line, exc - ARMV7M_EXC_EXTERNAL)) {
         pending_put(c, exc, true);
     }
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.exceptions)) {
+        armv7m_tu_exception(c, ARMV7M_TU_EXIT, exc);
+    }
+#endif
 }
 
 /*
@@ -1167,6 +1210,11 @@ A7_SHARED bool pop_word(armv7m_cpu_t *c, uint32_t addr, uint32_t *v, bool priv)
         c->cfsr |= BFSR_UNSTKERR;
         return false;
     }
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.data)) {
+        armv7m_tu_access(c, addr, 4u, *v, false);
+    }
+#endif
     return true;
 }
 
@@ -1399,5 +1447,10 @@ armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
         sp_load(c);
     }
     c->excl_open = false;
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.exceptions)) {
+        armv7m_tu_exception(c, ARMV7M_TU_RETURN, c->xpsr & ARMV7M_IPSR_MASK);
+    }
+#endif
     return OK;
 }

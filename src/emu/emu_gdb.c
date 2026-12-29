@@ -296,6 +296,43 @@ static bool break_any(const emu_gdb_t *g)
 /* ------------------------------------------------------------------ */
 
 /*
+ * A word or a halfword asked for by itself, at its own address, is one access:
+ * a register takes its value whole, or not at all -- ARM's lock access
+ * registers want all 32 bits of a key at once. As bytes in memory's order,
+ * whatever the guest's. False where that is not what is asked for or the bus
+ * has no such access there, and then it is made as any other is.
+ */
+static bool mem_read_whole(emu_gdb_t *g, uint32_t addr, uint32_t len, uint8_t *out)
+{
+    const bool big = reg_big_endian(g);
+    uint32_t v = 0;
+
+    if ((len != 4u && len != 2u) || (addr & (len - 1u)) != 0u ||
+        emu_bus_read(g->core->bus, addr, len, &v) != EMU_FAULT_NONE) {
+        return false;
+    }
+    for (uint32_t i = 0; i < len; i++) {
+        out[i] = (uint8_t)(v >> (8u * (big ? len - 1u - i : i)));
+    }
+    return true;
+}
+
+static bool mem_write_whole(emu_gdb_t *g, uint32_t addr, uint32_t len,
+                            const uint8_t *in)
+{
+    const bool big = reg_big_endian(g);
+    uint32_t v = 0;
+
+    if ((len != 4u && len != 2u) || (addr & (len - 1u)) != 0u) {
+        return false;
+    }
+    for (uint32_t i = 0; i < len; i++) {
+        v |= (uint32_t)in[i] << (8u * (big ? len - 1u - i : i));
+    }
+    return emu_bus_write(g->core->bus, addr, len, v) == EMU_FAULT_NONE;
+}
+
+/*
  * One byte at a time through the bus, so that a read of an MMIO window
  * goes through the device model and a read of guest ROM works. Slow, and
  * it does not matter: gdb reads a few hundred bytes to draw a stack
@@ -308,10 +345,14 @@ static bool break_any(const emu_gdb_t *g)
  */
 static bool mem_read(emu_gdb_t *g, uint32_t addr, uint32_t len, char *hexout)
 {
-    for (uint32_t i = 0; i < len; i++) {
-        uint32_t v = 0;
+    uint8_t whole[4];
+    const bool one = mem_read_whole(g, addr, len, whole);
 
-        if (emu_bus_read(g->core->bus, addr + i, 1u, &v) != EMU_FAULT_NONE) {
+    for (uint32_t i = 0; i < len; i++) {
+        uint32_t v = one ? whole[i] : 0u;
+
+        if (!one &&
+            emu_bus_read(g->core->bus, addr + i, 1u, &v) != EMU_FAULT_NONE) {
             return false;
         }
         *hexout++ = hex_digit((unsigned)((v >> 4) & 0xFu));
@@ -323,7 +364,21 @@ static bool mem_read(emu_gdb_t *g, uint32_t addr, uint32_t len, char *hexout)
 static bool mem_write(emu_gdb_t *g, uint32_t addr, uint32_t len,
                       const uint8_t *hexin)
 {
-    for (uint32_t i = 0; i < len; i++) {
+    uint8_t whole[4];
+    bool one = false;
+
+    if (len == 2u || len == 4u) {
+        one = true;
+        for (uint32_t i = 0; i < len; i++) {
+            const int hi = hex_val(hexin[2u * i]);
+            const int lo = hex_val(hexin[2u * i + 1u]);
+
+            one = one && hi >= 0 && lo >= 0;
+            whole[i] = (uint8_t)((unsigned)hi << 4 | (unsigned)lo);
+        }
+        one = one && mem_write_whole(g, addr, len, whole);
+    }
+    for (uint32_t i = 0; !one && i < len; i++) {
         const int hi = hex_val(hexin[2u * i]);
         const int lo = hex_val(hexin[2u * i + 1u]);
 
@@ -641,7 +696,9 @@ static void cmd_mem_write_bin(emu_gdb_t *g, const uint8_t *p, uint32_t len)
         send_err(g, 1);
         return;
     }
-    for (uint32_t i = 0; i < n; i++) {
+    const bool one = mem_write_whole(g, addr, n, &p[used]);
+
+    for (uint32_t i = 0; !one && i < n; i++) {
         if (emu_bus_write(g->core->bus, addr + i, 1u, (uint32_t)p[used + i]) !=
             EMU_FAULT_NONE) {
             send_err(g, 14);
