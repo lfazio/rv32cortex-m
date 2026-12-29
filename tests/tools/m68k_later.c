@@ -44,6 +44,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(EMU_JIT_DIFF)
+/* What the platform has in emu_diag.c, which this program is without. A line
+ * that no case is written as, so later.py stops at it. */
+void emu_jit_diff_report(uint32_t pc, uint32_t off, uint32_t want,
+                         uint32_t got);
+void emu_jit_diff_report(uint32_t pc, uint32_t off, uint32_t want,
+                         uint32_t got)
+{
+    printf("jit-diff pc 0x%08x +%u want 0x%08x got 0x%08x\n", (unsigned)pc,
+           (unsigned)off, (unsigned)want, (unsigned)got);
+}
+#endif
+
 #define SIZE 0x10000u
 #define VBR 0xE000u
 

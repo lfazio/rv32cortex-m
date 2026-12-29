@@ -149,7 +149,7 @@ n6-rv32|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF|the Armv8.1-M
 n6-g4|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON|the contract check on the newest platform: a frontend swap must need nothing from src/platform/
 n6-m68k|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_M68K=ON|the 68000 on the M55, in a 128 KB code buffer that holds what it translates
 n6-zve32x|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DRV32_EXT_ZVE32X=ON|**the vector unit on the M55**: the Helium (MVE) lowerings, and the ROM/RAM line moved to hold them (EMU_N6_ROM_KIB)
-n6-zve32f-net|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON -DEMU_NET=ON|**the tightest link there is**: every vector lowering and the network in AXISRAM2, 10 KiB of its 511 to spare
+n6-zve32f-net|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON -DEMU_NET=ON|**the tightest link there is**: every vector lowering and the network in AXISRAM2, 13 KiB of its 511 to spare
 n6-armv81m|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M=ON|a Cortex-M55 on a Cortex-M55: MVE lowered back to MVE
 n6-armv81m-tz|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=ON|a Cortex-M55 with TrustZone on a Cortex-M55
 rp2350-rv32|rp2350|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF|**the first part that is not an STM32**: a Cortex-M33, no vendor HAL, its own start-up code and link script, and a console in SRAM a probe reads

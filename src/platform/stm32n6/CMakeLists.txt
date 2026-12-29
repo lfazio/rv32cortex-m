@@ -318,8 +318,10 @@ endif()
 # The vector unit's was 320 until 2026-12-23, when the rest of its
 # lowerings put the build with the default guest 1,472 bytes over: 321
 # KiB of code, 329 with Zve32f, 82 of RAM. With the network as well, 390
-# and 111, 10 to spare in the whole 511: hence 44 more and not 64
-# (build-matrix's n6-zve32f-net).
+# and 111, 10 to spare in the whole 511. The permutations and the widening
+# as instructions (abfe4322) made it 413, and 10 over: the network's own 24
+# KiB of buffers went to the top of the guest's too (`.netram`), and it is
+# 413 and 85, 13 to spare (build-matrix's n6-zve32f-net).
 #
 # ARMv8.1-M's frontend has the vector lowerings as well, and MVE's own
 # decoder and helpers: 317 KiB of code and 80 of RAM, so the same line.
@@ -335,8 +337,10 @@ elseif(EMU_GUEST_ARCH_RV32)
 else()
     set(_n6_rom_kib 260)
 endif()
-if(EMU_NET AND _n6_rom_kib GREATER_EQUAL 352)
+if(EMU_NET AND _n6_rom_kib GREATER 352)
     math(EXPR _n6_rom_kib "${_n6_rom_kib} + 44")
+elseif(EMU_NET AND _n6_rom_kib EQUAL 352)
+    math(EXPR _n6_rom_kib "${_n6_rom_kib} + 68")
 elseif(EMU_NET)
     math(EXPR _n6_rom_kib "${_n6_rom_kib} + 64")
 endif()
@@ -349,10 +353,16 @@ if(EMU_JIT AND EMU_JIT_CODE_BYTES GREATER 32768)
 else()
     set(_n6_jit_kib 0)
 endif()
+# And the network's buffers beside it, which nothing zeroes at the start.
+set(_n6_top_kib ${_n6_jit_kib})
+if(EMU_NET)
+    math(EXPR _n6_top_kib "${_n6_jit_kib} + 28")
+    target_compile_definitions(lwip PRIVATE MEMP_MEM_INIT=1)
+endif()
 target_link_options(emu-stm32n6 PRIVATE
     -Os $<$<CONFIG:RelWithDebInfo>:-O2>
     -Wl,--defsym=__emu_rom_k=${EMU_N6_ROM_KIB}
-    -Wl,--defsym=__emu_jit_k=${_n6_jit_kib}
+    -Wl,--defsym=__emu_top_k=${_n6_top_kib}
     -T${CMAKE_CURRENT_SOURCE_DIR}/stm32n657xx_lrun.ld
     -Wl,-Map=${CMAKE_BINARY_DIR}/emu-stm32n6.map
     -Wl,--print-memory-usage

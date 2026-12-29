@@ -77,11 +77,14 @@ kept because every part of it was carried out: the shared runner
   most, which the firmware's code and its RAM share: the line is
   `EMU_N6_ROM_KIB` (passed to the linker script as `__emu_rom_k`), by
   what the build holds -- 280 KiB for RV32, 352 with the vector unit or for
-  ARMv8.1-M, 260 for the others, and 64 more with the network (44 where it is
-  352, ROM and RAM together leaving 10 KiB of the 511). **The JIT's 128 KB buffer
+  ARMv8.1-M, 260 for the others, and 64 more with the network (68 where it is
+  352, ROM and RAM together leaving 13 KiB of the 511). **The JIT's 128 KB buffer
   is not in that RAM** (2026-11-28): it is at the top of what was the
   guest's AXISRAM, just below the image (`.jitram`, `__emu_jit_k`), and
-  the guest has 1,407 KiB where it had 1,535. With the buffer in
+  the guest has 1,407 KiB where it had 1,535, and 1,379 with the network, whose
+  heap, pools, rings and stack are beside it (`.netram`, 28 KiB, 2026-12-29:
+  ping, telnet and gdb over SLIP, asked with `check-host-net.sh --board DEV
+  BUILD -- CMD`). With the buffer in
   AXISRAM2 the network build -- 298.5 KiB of code, 112 KiB of RAM --
   could not fit at all, 549,096 bytes against 523,264, and the default
   build had 2 KiB of ROM left; now 85% of its 280 KiB, and the network

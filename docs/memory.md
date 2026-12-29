@@ -230,12 +230,15 @@ links.
 | `f746-rv32`, with the network | 298,848 of 1 MB | 163,552 | **ITCM: 14,992 of 16,384** |
 | `f746-g4`, with the network | 233,020 | 103,728 | **ITCM: 14,784** |
 | `n6-rv32` | 254,272 of 280 KB | 1,440,768 | ROM: 89% |
-| `n6-zve32f-net` | 403,168 of 396 KB (405,504) | 1,440,768 | **ROM: 99.4%**, the emulator's RAM 93% |
+| `n6-zve32f-net` | 422,656 of 420 KB (430,080) | 1,412,096 | **ROM: 98.3%**, the emulator's RAM 93% |
 | `rp2350-rv32` | 229,140 of 4 MB | 326,264 | |
 
 Two are walls: the next thing placed in the F746's ITCM may not fit, and a
 build with the network off, some 1 KB lighter there, does not show it; and
-the N6 with the vector unit and the network has 2,336 bytes of ROM left. The
+the N6 with the vector unit and the network has 7,424 bytes of ROM left, and
+6,656 of RAM, since 2026-12-29: the vector permutations as instructions had put
+it 17,216 past its ROM, and the network's own 24 KB of buffers went to the top
+of the guest's memory, beside the JIT's (`.netram`). The
 F746's is a wall for a build type too: all of these are the default's,
 `RelWithDebInfo`, and at `Release`'s `-O3` what goes in ITCM is 20,400 bytes
 with RV32 and 17,008 with G4MH, which do not link (2026-12-28). The

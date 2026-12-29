@@ -190,11 +190,14 @@ MEMORY
    * below the image. In AXISRAM2's RAM it was 128 of its 271 KiB -- the
    * network build did not fit at all, 549,096 bytes against the 511 KiB
    * the boot ROM loads -- and the guest had 1,535 KiB it does not use.
+   *
+   * With the network, its buffers beside it (`.netram`, __emu_net_k): the
+   * two shares are __emu_top_k, always given by the build.
    */
-  JITRAM (xrw)    : ORIGIN = 0x34180000 - (DEFINED(__emu_jit_k) ? __emu_jit_k * 1K : 0),
-                    LENGTH = DEFINED(__emu_jit_k) ? __emu_jit_k * 1K : 0
+  JITRAM (xrw)    : ORIGIN = 0x34180000 - __emu_top_k * 1K,
+                    LENGTH = __emu_top_k * 1K
   GUEST  (xrw)    : ORIGIN = 0x34000400,
-                    LENGTH = 1535K - (DEFINED(__emu_jit_k) ? __emu_jit_k * 1K : 0)
+                    LENGTH = 1535K - __emu_top_k * 1K
   ITCM   (rwx)    : ORIGIN = 0x10000000,   LENGTH = 64K
 }
 
@@ -407,6 +410,24 @@ SECTIONS
     . = ALIGN(8);
     *(.jitram)
     *(.bss.g_static_code*)
+    . = ALIGN(8);
+  } >JITRAM
+
+  /*
+   * What the network keeps bytes in: lwIP's heap and pools, two rings and
+   * its task's stack. By name, and before .bss for the same reason. Nothing
+   * zeroes them: a ring is read where it was written, FreeRTOS lays out a
+   * stack, and lwIP clears its pools itself (MEMP_MEM_INIT, which is for
+   * this and which the build sets).
+   */
+  .netram (NOLOAD) :
+  {
+    . = ALIGN(8);
+    *(.bss.ram_heap)
+    *(.bss.memp_memory_*)
+    *(.bss.g_net_stack .bss.g_net_stack.lto_priv*)
+    *(.bss.g_tx .bss.g_tx.lto_priv*)
+    *(.bss.g_txq .bss.g_txq.lto_priv*)
     . = ALIGN(8);
   } >JITRAM
 
