@@ -4,7 +4,7 @@
 # fuzz.sh - build the fuzz tree and run an interpreter-against-JIT
 # fuzzer.
 #
-#   scripts/fuzz.sh [SECONDS] [rv32|armv6m|armv7m|armv8m|armv8m-tz|armv81m|armv81m-tz|g4mh|g4mh-smp|ppc|ppc-spe2|m68k|m68k-later|ir|rv32-mmu|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|telnet|unit|all] [libFuzzer options...]
+#   scripts/fuzz.sh [SECONDS] [rv32|rv32-vec|rv32-v|armv6m|armv7m|armv8m|armv8m-tz|armv81m|armv81m-tz|g4mh|g4mh-smp|ppc|ppc-spe2|m68k|m68k-later|ir|rv32-mmu|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|telnet|unit|all] [libFuzzer options...]
 #
 # Configures build/fuzz (FUZZ_BUILD overrides) with clang and
 # -DEMU_FUZZ=ON, which builds the whole tree under ASan and UBSan with
@@ -59,14 +59,14 @@ T=${1:-rv32}
 [ $# -gt 0 ] && shift
 
 case $T in
-rv32 | rv32-vec | armv6m | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz | g4mh | g4mh-smp | ppc | ppc-spe2 | m68k | m68k-later | ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | unit | all) ;;
+rv32 | rv32-vec | rv32-v | armv6m | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz | g4mh | g4mh-smp | ppc | ppc-spe2 | m68k | m68k-later | ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | unit | all) ;;
 *)
-    echo "fuzz: no target '$T' (rv32, rv32-vec, armv6m, armv7m, armv8m, armv8m-tz, armv81m, armv81m-tz, g4mh, g4mh-smp, ppc, ppc-spe2, m68k, m68k-later, ir, rv32-mmu, g4mh-mpu, armv6m-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet, unit or all)"
+    echo "fuzz: no target '$T' (rv32, rv32-vec, rv32-v, armv6m, armv7m, armv8m, armv8m-tz, armv81m, armv81m-tz, g4mh, g4mh-smp, ppc, ppc-spe2, m68k, m68k-later, ir, rv32-mmu, g4mh-mpu, armv6m-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet, unit or all)"
     exit 2
     ;;
 esac
 if [ "$T" = all ]; then
-    for t in rv32 armv6m armv7m armv8m armv8m-tz armv81m armv81m-tz g4mh ppc ppc-spe2 m68k m68k-later g4mh-smp ir rv32-mmu g4mh-mpu armv6m-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet unit; do
+    for t in rv32 rv32-v armv6m armv7m armv8m armv8m-tz armv81m armv81m-tz g4mh ppc ppc-spe2 m68k m68k-later g4mh-smp ir rv32-mmu g4mh-mpu armv6m-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet unit; do
         "$0" "$SECS" "$t" "$@" || exit 1
     done
     exit 0
@@ -106,6 +106,15 @@ if [ "$T" = rv32-vec ]; then
     BIN=fuzz-rv32-jit
     EXTRA="-DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON"
     B=${FUZZ_VEC_BUILD:-$ROOT/build/fuzz-vec}
+fi
+# And with the whole of V: elements of 64 bits beside the narrower ones,
+# and the fractions of a register that ELEN 64 allows. Both sets of seeds.
+if [ "$T" = rv32-v ]; then
+    ISA=rv32
+    BIN=fuzz-rv32-jit
+    EXTRA="-DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON -DRV32_EXT_ZVE64X=ON \
+        -DRV32_EXT_ZVE64D=ON -DRV32_EXT_V=ON"
+    B=${FUZZ_V_BUILD:-$ROOT/build/fuzz-v}
 fi
 # The PowerPC fuzzer with SPE 2.1 (-DPPC_SPE2=ON), the e200z760n3's: its
 # own seeds, and programs that are mostly its instructions (CFG_ROWS).
@@ -153,7 +162,7 @@ if [ "$T" = unit ]; then
 fi
 case $T in
 rv32 | elf) GUESTS="guest-isatest guest-coremark guest-dhrystone" ;;
-rv32-vec) GUESTS="guest-vecbench" ;;
+rv32-vec | rv32-v) GUESTS="guest-vecbench" ;;
 armv6m) GUESTS="guest-armv6m-coremark guest-armv6m-dhrystone guest-armv6m-crypto guest-armv6m-v6m" ;;
 armv7m) GUESTS="guest-armv7m-coremark guest-armv7m-dhrystone guest-armv7m-crypto" ;;
 armv8m | armv8m-tz) GUESTS="guest-armv8m-coremark guest-armv8m-dhrystone guest-armv8m-crypto guest-armv8m-stklim" ;;
@@ -243,6 +252,10 @@ asm() {
         CC_SEED=$(grep -m1 '^RISCV_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
         FLAGS="-march=rv32imafc_zicsr_zifencei_zve32f -mabi=ilp32"
         ;;
+    rv32-v)
+        CC_SEED=$(grep -m1 '^RISCV_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
+        FLAGS="-march=rv32imafdcv_zicsr_zifencei -mabi=ilp32"
+        ;;
     armv6m)
         CC_SEED=$(command -v arm-none-eabi-gcc || true)
         FLAGS="-mcpu=cortex-m0plus -mthumb"
@@ -281,7 +294,7 @@ asm() {
     # Assembled by the driver, linked by ld itself: the drivers' default
     # link scripts carry a `flash` region that 0x2000_0000 is not in.
     LD_EMU=
-    [ "$T" = rv32 ] || [ "$T" = rv32-vec ] && LD_EMU="-m elf32lriscv"
+    case $T in rv32 | rv32-vec | rv32-v) LD_EMU="-m elf32lriscv" ;; esac
     case $T in ppc | ppc-spe2) LD_EMU="-m elf32ppc" ;; esac
     # Where the target runs its program: ARMv7-M's is the M7's flash.
     TEXT=0x20000000
@@ -319,6 +332,12 @@ rv32-vec)
     text "$B/guest/vecbench.elf" "$B/corpus/vecbench.text" &&
         seed "$B/corpus/vecbench.text" vecbench "$Z" "$SMC"
     seeds "$SEEDS" "$Z" "$SMC"
+    ;;
+rv32-v)
+    text "$B/guest/vecbench.elf" "$B/corpus/vecbench.text" &&
+        seed "$B/corpus/vecbench.text" vecbench "$Z" "$SMC"
+    seeds "$SEEDS" "$Z" "$SMC"
+    seeds rv32-vec-jit "$Z" "$SMC"
     ;;
 rv32)
     for g in isatest coremark dhrystone; do

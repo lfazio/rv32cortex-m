@@ -261,7 +261,12 @@ keeps, and all of data RAM. Then, per target:
   vl, the averages and multiply-adds under a vxrm that changes between
   trips, masked operations and merges under four masks, reductions and
   strided accesses, the widening sum from e32 that is reserved) and
-  vecbench's text. The averages' seed finds vxrm dropped from the block's context
+  vecbench's text. `rv32-v` is the same with the whole of V built in
+  (build/fuzz-v), and two seeds more in `seeds/rv32-v-jit/`: elements of
+  64 bits between narrower ones in a block, with the fractions of a
+  register that ELEN 64 alone has, and each kind of access of a
+  doubleword, the last leaving RAM. Its first seven minutes, 124,830
+  inputs compared, had no divergence. The averages' seed finds vxrm dropped from the block's context
   in 10 s.
 - **ARMv7-M.** The flags translated code keeps in four words are packed
   into xPSR before comparing. The core's own retired count is compared,

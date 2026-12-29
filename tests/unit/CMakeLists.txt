@@ -1580,8 +1580,14 @@ if(EMU_GUEST_ARCH_RV32 AND RV32_EXT_PMP AND TARGET emu-host)
         if(NOT RV32_EXT_ZVE32F)
             list(FILTER _probes EXCLUDE REGEX "/vec-fp[a-z0-9-]*\\.S$")
         endif()
-        # The vector probes are Zve32x's and Zve32f's; past those, Spike
-        # is told what this build has.
+        if(NOT RV32_EXT_ZVE64X)
+            list(FILTER _probes EXCLUDE REGEX "/vec-e64[a-z0-9-]*\\.S$")
+        endif()
+        if(NOT RV32_EXT_ZVE64D)
+            list(FILTER _probes EXCLUDE REGEX "/vec-fp-e64\\.S$")
+        endif()
+        # The others are Zve32x's and Zve32f's; past those, Spike is told
+        # what this build has.
         set(_vector "")
         if(RV32_EXT_ZVE64X)
             set(_vector --vector ${RV32_VECTOR_LEVEL})

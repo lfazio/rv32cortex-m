@@ -120,7 +120,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-spe2|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|unit|all]
+./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|rv32-v|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-spe2|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|unit|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -128,7 +128,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # the data TLB against a walk from the spec;
                                 # `rv32-vm`: the same in S/U code, fetch and
                                 # the JIT's probe; `rv32-vec`: rv32 with
-                                # the vector unit, `ppc-spe2`: ppc with
+                                # Zve32f, `rv32-v` with V, `ppc-spe2`: ppc with
                                 # SPE 2.1; `unit`: the unit tests, once, in
                                 # that tree; `*-mpu`, `ppc-tlb`: an
                                 # MPU or TLB against its manual, one
@@ -144,7 +144,8 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # --test test_NAME: that unit test alone,
                                 # and the next when given again;
                                 # --again LOG: what survived before;
-                                # --changed HEAD: the lines not committed yet
+                                # --changed HEAD: the lines not committed yet;
+                                # --in SRC.c: for a FILE it includes
 ./scripts/probe-mutant.sh BUILD FILE OLD NEW PROBE.S...  # and for the
                                 # probes, both backends: the registers named
 ./scripts/fuzz-dict.py [--check] # the device dictionaries' tokens, from

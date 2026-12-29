@@ -18,6 +18,7 @@
  * between a load of the 32 registers and a store of them. One line an
  * encoding: a checksum of every case's registers, scalar results, vl,
  * fflags, vxsat, and for a store the memory; and how many were refused.
+ * The floating-point ones have four times the cases.
  *
  * -DVECALL_SHOW=n prints the cases of line n one by one, for finding
  * which of them differs. A board whose code buffer has compacted
@@ -157,9 +158,11 @@ static const uint32_t k_fl[24] = {
     0xC0200000u, 0x4F000000u, 0xCF000000u, 0x5F000000u, 0x5F800000u, 0xDF000000u,
     0xCF000001u, 0x00000001u, 0x80000001u, 0x7F7FFFFFu, 0x007FFFFFu, 0xBEFFFFFFu,
 };
-/* The doubles' the same, high word first; the last six at a single's ends:
- * its largest, half a step past it, its smallest normal and subnormal. */
-static const uint32_t k_db[32][2] = {
+/* The doubles' the same, high word first; six at a single's ends: its
+ * largest, half a step past it, its smallest normal and subnormal; and
+ * what a reciprocal overflows from and is subnormal for. */
+#define NDB 40u
+static const uint32_t k_db[NDB][2] = {
     {0x00000000u, 0u}, {0x80000000u, 0u}, {0x3FF00000u, 0u}, {0xBFF00000u, 0u},
     {0x7FF80000u, 0u}, {0x7FF00000u, 1u}, {0xFFF80000u, 1u}, {0xFFF00000u, 1u},
     {0x7FF00000u, 0u}, {0xFFF00000u, 0u}, {0x3FE00000u, 0u}, {0x3FF80000u, 0u},
@@ -169,6 +172,8 @@ static const uint32_t k_db[32][2] = {
     {0x7FEFFFFFu, 0xFFFFFFFFu}, {0x3FF00000u, 1u}, {0x47EFFFFFu, 0xE0000000u},
     {0x47EFFFFFu, 0xF0000000u}, {0x38100000u, 0u}, {0x380FFFFFu, 0xF0000000u},
     {0x36A00000u, 0u}, {0x36800000u, 0u},
+    {0x00080000u, 0u}, {0x80040000u, 0u}, {0x0003FFFFu, 0xFFFFFFFFu}, {0x80020000u, 0u},
+    {0x7FD00000u, 0u}, {0xFFE00000u, 0u}, {0x7FC80000u, 0u}, {0x00100000u, 0u},
 };
 
 /* All 32 registers in, the stub, all 32 out, and x12 and f12. */
@@ -277,9 +282,18 @@ static void fill(uint32_t what)
         } else if (what == 2u || (r & 0x70u) == 0u) { /* singles */
             in[i] = k_fl[k % 24u];
             in[i + 1u] = k_fl[(r >> 16) % 24u];
+            if ((r >> 24) % 4u == 0u) { /* that exponent, any fraction */
+                in[i] ^= rnd() & 0x7FFFFFu;
+            }
         } else {
-            in[i] = k_db[k][1];
-            in[i + 1u] = k_db[k][0];
+            const uint32_t d = (r >> 8) % NDB;
+
+            in[i] = k_db[d][1];
+            in[i + 1u] = k_db[d][0];
+            if ((r >> 24) % 4u == 0u) {
+                in[i] ^= rnd();
+                in[i + 1u] ^= rnd() & 0xFFFFFu;
+            }
         }
     }
     /* v0: all, none, or as it came */
@@ -293,7 +307,7 @@ static void fill(uint32_t what)
 static void show(uint32_t j, const shape_t *s, uint32_t line)
 {
     puts_("  case ");
-    puthex(j, 2);
+    puthex(j, 3);
     puts_(" insn ");
     puthex(g_stub[1], 8);
     puts_(" vtype ");
@@ -413,8 +427,8 @@ static uint32_t one_op(uint32_t line, uint32_t f3, uint32_t f6, uint32_t ext,
     }
     /* f11: a double's corner, a boxed single's, or a single that is not */
     if ((k & 3u) == 0u || sew == 3u) {
-        f[0] = k_db[(k >> 8) % 32u][1];
-        f[1] = k_db[(k >> 8) % 32u][0];
+        f[0] = k_db[(k >> 8) % NDB][1];
+        f[1] = k_db[(k >> 8) % NDB][0];
     } else {
         f[0] = k_fl[(k >> 8) % 24u];
         f[1] = ((k & 0x70u) == 0u) ? 0u : 0xFFFFFFFFu;
@@ -529,17 +543,24 @@ static void end(uint32_t line, uint32_t a, uint32_t b, uint32_t c)
     puts_(" ");
     puthex(line, 8);
     puts_(" ");
-    puthex(g_refused / VECALL_REPS, 2);
+    puthex(g_refused / VECALL_REPS, 3);
     puts_("\n");
     g_sum = mix(g_sum, line);
     g_all_refused += g_refused / VECALL_REPS;
     g_line++;
 }
 
-/* One line's cases, or if it is the one to show, each on its own. */
-#define CASES(expr)                                                            \
+/*
+ * One line's cases, or if it is the one to show, each on its own. Of a line
+ * whose first VECALL_CASES were all refused, no more: it is no operation.
+ */
+#define CASES(n, expr)                                                         \
     do {                                                                       \
-        for (uint32_t j = 0; j < VECALL_CASES; j++) {                          \
+        for (uint32_t j = 0; j < (n); j++) {                                   \
+            if (j == VECALL_CASES && g_line != VECALL_SHOW &&                  \
+                g_refused == j * VECALL_REPS) {                                \
+                break;                                                         \
+            }                                                                  \
             if (g_line == VECALL_SHOW) {                                       \
                 const shape_t none = {0u, 0u, g_stub[0] >> 20, 0u, 0u, 0u, 0}; \
                 shape_t s = none;                                              \
@@ -578,7 +599,9 @@ int main(void)
                 const uint32_t ext = each ? e : 0xFFu;
                 uint32_t line = begin();
 
-                CASES(one_op(line, f3, f6, ext, j));
+                /* floating point has the corners, and five roundings */
+                CASES((f3 == FVV || f3 == FVF) ? 4u * VECALL_CASES : VECALL_CASES,
+                      one_op(line, f3, f6, ext, j));
                 end(line, f3, f6, ext);
             }
         }
@@ -594,7 +617,7 @@ int main(void)
                               (store ? 0x27u : 0x07u);
         uint32_t line = begin();
 
-        CASES(one_access(line, form, j));
+        CASES(VECALL_CASES, one_access(line, form, j));
         end(line, 7u + (store ? 1u : 0u), (mode << 4) | nf, w);
         if (store) { /* a load after it reads what was here before */
             for (uint32_t k = 0; k < sizeof(g_mem) / 4u; k++) {

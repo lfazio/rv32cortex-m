@@ -8,7 +8,7 @@ no unit test and no guest notices.
                            [--every N] [--jobs J] [--log OUT]
                            [--test test_NAME]... [--again LOG]
                            [--emu-args "ARG..."] [--only REGEX]
-                           [--tool TARGET "COMMAND..."]...
+                           [--tool TARGET "COMMAND..."]... [--in SRC.c]
 
 unit-mutant.sh asks about one line somebody chose; this asks about all of
 them. Each mutant is one change to one line of FILE -- an operator for its
@@ -31,6 +31,9 @@ tests that were written because of it; FILE has to be as it was then.
 
 --changed asks only about the lines FILE has and REV had not (`HEAD`: what is
 not committed yet), for a change spread over a long file.
+
+--in SRC.c is for a FILE that is not compiled but included, as the vector
+unit's template is: SRC.c is compiled with the mutant in the original's place.
 
 --emu-args is what the guests need beside themselves (`--ram 0x82000`), and
 --only compares the output's lines that begin so: a suite whose own check
@@ -186,6 +189,8 @@ def main():
     ap.add_argument("--tool", nargs=2, action="append", default=[],
                     metavar=("TARGET", "COMMAND"))
     ap.add_argument("--again", help="only what this log has")
+    ap.add_argument("--in", dest="within", metavar="SRC.c",
+                    help="the source that includes FILE")
     a = ap.parse_args()
     ranges = [(int(r.split("-")[0]), int(r.split("-")[-1]))
               for r in a.lines.split(",")]
@@ -208,6 +213,12 @@ def main():
     if r is None or r.returncode:
         sys.exit("mutate-file: %s does not build" % a.build)
     cc = flags_of(a.build, "emucore", a.file)
+    within = None
+    if a.within:
+        with open(a.within, encoding="utf-8") as f:
+            within = f.read()
+        if '#include "%s"' % os.path.basename(a.file) not in within:
+            sys.exit("mutate-file: %s does not include it" % a.within)
     unit = link_of(a.build, "tests/unit", "emu-unit")
     host = link_of(a.build, "src/platform/host", "emu-host")
     tools = [(link_of(a.build, *os.path.split(target)), command)
@@ -246,8 +257,12 @@ def main():
     def try_one(text, d):
         """What became of a source: None if nothing noticed."""
         src, obj = d + "/m.c", d + "/m.o"
+        if within is not None: # found first beside what includes it
+            with open(os.path.join(d, os.path.basename(a.file)), "w",
+                      encoding="utf-8") as f:
+                f.write(text)
         with open(src, "w", encoding="utf-8") as f:
-            f.write(text)
+            f.write(text if within is None else within)
         # the compiler that links it: clang, for a fuzz tree's flags
         r = run([unit[1][0], *cc, "-w", "-c", src, "-o", obj], limit=120)
         if r is None or r.returncode:
