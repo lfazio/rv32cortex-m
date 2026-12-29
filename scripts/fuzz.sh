@@ -4,7 +4,7 @@
 # fuzz.sh - build the fuzz tree and run an interpreter-against-JIT
 # fuzzer.
 #
-#   scripts/fuzz.sh [SECONDS] [rv32|armv6m|armv7m|armv8m|armv8m-tz|armv81m|armv81m-tz|g4mh|g4mh-smp|ppc|ppc-spe2|m68k|m68k-later|ir|rv32-mmu|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|telnet|all] [libFuzzer options...]
+#   scripts/fuzz.sh [SECONDS] [rv32|armv6m|armv7m|armv8m|armv8m-tz|armv81m|armv81m-tz|g4mh|g4mh-smp|ppc|ppc-spe2|m68k|m68k-later|ir|rv32-mmu|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|telnet|unit|all] [libFuzzer options...]
 #
 # Configures build/fuzz (FUZZ_BUILD overrides) with clang and
 # -DEMU_FUZZ=ON, which builds the whole tree under ASan and UBSan with
@@ -28,7 +28,9 @@
 # runs. `floppy` is fuzz-floppy: disk images, .MSA, .ST and .STX, read as
 # the host runner and the Atari's controller do. `gdb` is fuzz-gdb: the
 # gdb stub's packets, as a board serves them. `virtio` is fuzz-virtio:
-# the virtio devices, following rings a guest wrote.
+# the virtio devices, following rings a guest wrote. `unit` is no fuzzer:
+# it is the unit tests, each once, in the same tree under ASan and UBSan,
+# whatever SECONDS says.
 # g4mh-smp is fuzz-g4mh-jit built with three PEs,
 # in build/fuzz-smp (FUZZ_SMP_BUILD overrides): G4MH's translated stores
 # are built differently for one PE and for several, so a second PE is
@@ -57,14 +59,14 @@ T=${1:-rv32}
 [ $# -gt 0 ] && shift
 
 case $T in
-rv32 | rv32-vec | armv6m | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz | g4mh | g4mh-smp | ppc | ppc-spe2 | m68k | m68k-later | ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | all) ;;
+rv32 | rv32-vec | armv6m | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz | g4mh | g4mh-smp | ppc | ppc-spe2 | m68k | m68k-later | ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | unit | all) ;;
 *)
-    echo "fuzz: no target '$T' (rv32, rv32-vec, armv6m, armv7m, armv8m, armv8m-tz, armv81m, armv81m-tz, g4mh, g4mh-smp, ppc, ppc-spe2, m68k, m68k-later, ir, rv32-mmu, g4mh-mpu, armv6m-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet or all)"
+    echo "fuzz: no target '$T' (rv32, rv32-vec, armv6m, armv7m, armv8m, armv8m-tz, armv81m, armv81m-tz, g4mh, g4mh-smp, ppc, ppc-spe2, m68k, m68k-later, ir, rv32-mmu, g4mh-mpu, armv6m-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet, unit or all)"
     exit 2
     ;;
 esac
 if [ "$T" = all ]; then
-    for t in rv32 armv6m armv7m armv8m armv8m-tz armv81m armv81m-tz g4mh ppc ppc-spe2 m68k m68k-later g4mh-smp ir rv32-mmu g4mh-mpu armv6m-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet; do
+    for t in rv32 armv6m armv7m armv8m armv8m-tz armv81m armv81m-tz g4mh ppc ppc-spe2 m68k m68k-later g4mh-smp ir rv32-mmu g4mh-mpu armv6m-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet unit; do
         "$0" "$SECS" "$t" "$@" || exit 1
     done
     exit 0
@@ -121,6 +123,33 @@ if ! CC=${CC:-clang} cmake -S "$ROOT" -B "$B" -DEMU_FUZZ=ON $EXTRA \
         -DCMAKE_BUILD_TYPE=RelWithDebInfo >"$B.cfg.log" 2>&1; then
     echo "fuzz: configure failed, see $B.cfg.log"
     exit 1
+fi
+if [ "$T" = unit ]; then
+    if ! cmake --build "$B" -j"$(nproc 2>/dev/null || echo 4)" --target emu-unit \
+            >"$B.build.log" 2>&1; then
+        echo "fuzz: build failed, see $B.build.log"
+        tail -n 5 "$B.build.log"
+        exit 1
+    fi
+    # Each test a process: together they are three minutes, side by side
+    # the longest of them.
+    O=$(mktemp -d)
+    trap 'rm -rf "$O"' EXIT
+    export O B
+    sed -n 's/^ *RUN(\(test_[a-z0-9_]*\));$/\1/p' "$ROOT/tests/unit/test_main.c" >"$O/names"
+    # shellcheck disable=SC2016 # the child's variables
+    xargs -P "$(($(nproc 2>/dev/null || echo 4) / 2 + 1))" -I{} sh -c '
+        if "$B/tests/unit/emu-unit" {} >"$O/{}.txt" 2>&1; then
+            : >"$O/{}.ok"
+        else
+            echo "FAIL {}"
+            grep -a -m3 "runtime error\|SUMMARY\|FAIL" "$O/{}.txt" || tail -n 3 "$O/{}.txt"
+        fi' <"$O/names"
+    n=$(wc -l <"$O/names")
+    ok=$(find "$O" -name '*.ok' | wc -l)
+    echo "unit: $ok of $n tests clean under ASan and UBSan"
+    [ "$n" -gt 0 ] && [ "$ok" -eq "$n" ]
+    exit
 fi
 case $T in
 rv32 | elf) GUESTS="guest-isatest guest-coremark guest-dhrystone" ;;
