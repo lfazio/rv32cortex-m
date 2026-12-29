@@ -2780,7 +2780,9 @@ static void test_lower_span(void)
         const uint32_t way = (n / 3u) % NWAYS;
         const uint32_t kind = n % 3u; /* 2: interpreted */
         const uint32_t end = k[c].bytes;
-        const uint8_t *const at = &before[k[c].addr - SPAN_BASE];
+        /* Below the memory there is nothing to compare with. */
+        const uint8_t *const at =
+            (k[c].addr < SPAN_BASE) ? before : &before[k[c].addr - SPAN_BASE];
         const bool asks = k[c].asks && !(k[c].readonly && way == WINDOW);
         uint32_t want13 = 0u;
 

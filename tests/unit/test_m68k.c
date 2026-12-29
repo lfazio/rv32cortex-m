@@ -1598,7 +1598,7 @@ static void test_every_access_refused(void)
             /* A0 has moved for the read refused; A1 for the one before */
             const bool two = strstr(k[i].i.what, "),-(%a") != NULL;
             const bool read = strstr(k[i].i.what, " -(%a1),") != NULL;
-            const uint32_t by = (k[i].i.what[4] == '.') ? 2u : 1u;
+            const uint32_t by = (strstr(k[i].i.what, "x.w ") != NULL) ? 2u : 1u;
 
             CHECK_EQ(c->r[j],
                      r[j] - (((j == 9u && read) || (j == 8u && two && !rom)) ? by : 0u));

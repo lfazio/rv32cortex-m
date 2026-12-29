@@ -2,8 +2,8 @@
 /*
  * tos_mmu.h - the 68030's table of translations as TOS 3 and TOS 4 make it,
  * at 000700, a program written over it, and `--machine mmu=off`: for the
- * tests of the TT and of the Falcon, whose `c`, `g_ram`, `put32`, `fresh`
- * and `run_insns` it takes.
+ * tests of the TT and of the Falcon, whose `c`, `g_ram`, `g_rom`, `put32`,
+ * `fresh` and `run_insns` it takes.
  */
 #ifndef TOS_MMU_H
 #define TOS_MMU_H
@@ -63,7 +63,9 @@ static void test_mmu_option(void)
     fresh(NULL);
     tos_table();
     c->r[M68K_SP] = 0xF08000u;
-    c->pc++;
+    c->r[8] = 0xF08000u;
+    g_rom[LOOP] = 0x4Au; /* tst.w (%a0) */
+    g_rom[LOOP + 1u] = 0x50u;
     run_insns(1u);
     CHECK_EQ(c->state, EMU_STATE_HALTED);
     CHECK(strcmp(c->halt_why, "a bus or address error while taking one") == 0);
