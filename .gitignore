@@ -52,3 +52,7 @@ __pycache__/
 
 # Quake's game data: id Software's, not this repository's to ship
 *.pak
+
+# The games, the ROMs and the disks that a user brings: their owners', and
+# never this repository's to ship. docs/ says which file each command wants.
+/roms/
