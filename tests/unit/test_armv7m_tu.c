@@ -2301,6 +2301,37 @@ static void test_etm_exceptions(void)
              0x92, 0x81, 0x03, OFF);
 }
 
+/* The FPU's state saved late, in a handler, which this ETM calls an exception: said where
+ * the handler is traced, and nothing at all where nothing is. */
+static void test_etm_lazy(void)
+{
+    static const uint16_t k_code[] = {
+        0xDF00,         /* svc #0                    */
+        NOP,            /*                           */
+        0xEE30, 0x0A00, /* handler: vadd.f32 s0, s0, s0 */
+        NOP,
+    };
+
+    for (uint32_t traced = 0u; traced < 2u; traced++) {
+        uint32_t late = 0u;
+
+        etm(0u);
+        poke(TRCVICTLR, traced != 0u ? 0x201u : 0x001u);
+        g_cpu.cpacr = 0xFu << 20;
+        g_cpu.control |= ARMV7M_CONTROL_FPCA;
+        g_cpu.fpccr = 3u << 30; /* the frame has its place, and is filled later */
+        poke(RAM_BASE + 4u * 11u, CODE + 5u);
+        etm_run(k_code, 5u, 3u);
+        CHECK_EQ(g_cpu.r[ARMV7M_PC], CODE + 10u);
+        for (uint32_t i = 0u; i + 1u < g_pin.n; i++) {
+            late += g_pin.b[i] == 0x06u && g_pin.b[i + 1u] == 0x72u;
+        }
+        CHECK_EQ(late, traced);
+        CHECK(traced != 0u || g_pin.n <= 16u); /* where it begins, and its end */
+        g_pin.n = 0u;
+    }
+}
+
 /* A program's own hand, a debugger's, and a reset. */
 static void test_etm_registers(void)
 {
@@ -2508,6 +2539,7 @@ void test_armv7m_tu(void)
 #endif
     test_etm_returns();
     test_etm_exceptions();
+    test_etm_lazy();
     test_etm_registers();
     test_etm_reads_no_device();
     test_parallel();

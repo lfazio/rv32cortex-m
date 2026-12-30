@@ -28,7 +28,9 @@ for ARMv7-M; there is no TCM.
 | PMSAv8: 8 regions of base and limit, MAIR held and not used | implemented |
 | The identification registers | the M33 r1p0's, less the Security Extension and the coprocessors |
 | The Security Extension: SAU, the banked registers, SG as a gate, BXNS, BLXNS, TTA | absent, as on a core built without it: SG is a NOP, the rest UNDEFINED. With it: [armv8m-tz.md](armv8m-tz.md) |
-| DWT, FPB, the trace units, the RP2350's own coprocessors | not modelled; what the part's ETM does otherwise than the M7's is [asked and kept](../trace.md#the-cortex-m33s-and-the-m55s) |
+| The ETM, the DWT's comparators and the ITM | the M7's ([trace.md](../trace.md#stage-5-the-etm-and-the-formatter)), with [what the M33 does otherwise](../trace.md#the-cortex-m33s-and-the-m55s), asked of the RP2350 |
+| The DWT's comparators of an access's address or value | kept as written, and match nothing |
+| FPB, the RP2350's own coprocessors | not modelled |
 
 ## The reference: an RP2350's Cortex-M33
 

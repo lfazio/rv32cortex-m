@@ -915,8 +915,8 @@ static X fp_ldst(armv7m_cpu_t *c, uint32_t w0, uint32_t w1, uint32_t pc)
         if (wb) {
             c->r[rn] = end;
         }
-        if (load) {
-            memcpy(&c->s[first], vals, n * sizeof vals[0]);
+        for (uint32_t i = 0u; load && i < n; i++) { /* first is past them where n is 0 */
+            c->s[first + i] = vals[i];
         }
         return OK;
     }

@@ -77,6 +77,10 @@
  * fuzz_armv81m_tz_jit.c is both, and has two configuration words: the first
  * is fuzz_armv8m_tz_jit.c's, the second what only fuzz_armv81m_jit.c's has.
  *
+ * fuzz_armv8m_tz_etm_jit.c and fuzz_armv81m_tz_etm_jit.c are the two of the
+ * Security Extension with the ETM on, whose bytes both backends have to say:
+ * the M7's configuration word has bits for it, and theirs is one more.
+ *
  * fuzz_armv6m_jit.c is it for a Cortex-M0+ (FUZZ_ARMV6M), which has none of
  * what most of the word sets: no trap to turn on or off in CCR, no FPU, no
  * FAULTMASK, BASEPRI or SHCSR. An unaligned access always faults there, and
@@ -112,6 +116,9 @@
 #endif
 #ifndef FUZZ_ARMV8M_TZ
 #define FUZZ_ARMV8M_TZ 0
+#endif
+#ifndef FUZZ_ETM_WORD
+#define FUZZ_ETM_WORD 0u
 #endif
 #if FUZZ_ARMV8M_TZ
 #include "../../src/frontend/armv7m/armv8m_tz.h"
@@ -173,8 +180,9 @@
 
 /* FUZZ_ARMV81M: how the program is written, and where a loop and a VPT
  * block had got to. In a word of its own beside FUZZ_ARMV8M_TZ. */
-#define CFG_WORDS ((FUZZ_ARMV81M && FUZZ_ARMV8M_TZ) ? 2u : 1u)
-#define g_cfg81 g_cfgs[CFG_WORDS - 1u]
+#define CFG_WORDS                                                              \
+    (1u + ((FUZZ_ARMV81M && FUZZ_ARMV8M_TZ) ? 1u : 0u) + FUZZ_ETM_WORD)
+#define g_cfg81 g_cfgs[(FUZZ_ARMV81M && FUZZ_ARMV8M_TZ) ? 1u : 0u]
 #define CFG_ROWS (1u << 17)
 #define CFG_LTPSIZE(c) ((((c) >> 18) & 7u) ^ 4u) /* 0 is 4, no predication */
 #define CFG_LR (1u << 21) /* lr a number of lanes, in the next four */
@@ -182,8 +190,10 @@
 #define CFG_VPT (1u << 26)
 #define CFG_VPR(c) ((c) >> 27)
 
-/* The Cortex-M7's alone, which has the units: what the ETM is to do. */
-#define FUZZ_ETM (ARMV7M_TU && !FUZZ_ARMV8M && !FUZZ_ARMV6M)
+/* What the ETM is to do: in the Cortex-M7's word, and in one more, the last,
+ * for ARMv8-M's, whose own have no bit left (FUZZ_ETM_WORD). */
+#define FUZZ_ETM (ARMV7M_TU && (FUZZ_ETM_WORD || (!FUZZ_ARMV8M && !FUZZ_ARMV6M)))
+#define g_cfgetm g_cfgs[CFG_WORDS - 1u]
 #define CFG_ETM (1u << 15)
 #define CFG_ETM_BRANCHES (1u << 16) /* TRCCONFIGR: an address each branch */
 #define CFG_ETM_CYCLES (1u << 17)
@@ -238,7 +248,7 @@ typedef struct side {
 
 static uint8_t g_code[CODE_SIZE];
 static size_t g_len;
-static uint32_t g_cfgs[2];
+static uint32_t g_cfgs[3];
 #define g_cfg g_cfgs[0]
 static uint8_t g_vec[VEC_SIZE];
 static uint8_t g_ram_init[RAM_SIZE];
@@ -263,6 +273,8 @@ static void dump_program(void);
 #define TRCVIPCSSCTLR 0x08Cu
 #define TRCCNTRLDVR0 0x140u
 #define TRCRSCTLR2 0x208u
+#define TRCSSCCR0 0x280u
+#define TRCSSPCICR0 0x2C0u
 #define VIEW_ALL 0x201u /* TRCVICTLR: started, and resource 1, which is true */
 
 /*
@@ -273,6 +285,11 @@ static const struct {
     uint16_t at;
     uint32_t v;
 } k_more_etm[16][3] = {
+    [1] = {{TRCRSCTLR2, 0x00010001u}, {TRCVICTLR, 0x202u}}, /* one pc alone */
+    [2] = {{TRCVICTLR, 1u}, {TRCVIPCSSCTLR, 0x00020001u}}, /* from one to another */
+    [3] = {{TRCRSCTLR2, 0x00030001u}, {TRCEVENTCTL0R, 2u}, {TRCEVENTCTL1R, 1u}},
+    [4] = {{TRCRSCTLR2, 0x00110001u}, {TRCVICTLR, 0x202u}}, /* all but one pc */
+    [5] = {{TRCRSCTLR2, 0x00030001u}, {TRCTSCTLR, 2u}}, /* 3 and 5: the first, once */
     [6] = {{TRCVICTLR, VIEW_ALL | (1u << 19)}}, /* no Handler mode */
     [7] = {{TRCVICTLR, VIEW_ALL | (1u << 16)}}, /* no Thread mode  */
     [8] = {{TRCTSCTLR, 1u}},                    /* a time at each branch */
@@ -340,11 +357,11 @@ static void etm_set(armv7m_cpu_t *c, uint32_t r, uint32_t v)
 static void etm_on(side_t *sd)
 {
     armv7m_cpu_t *const c = &sd->cpu;
-    const uint32_t more = CFG_ETM_MORE(g_cfg);
-    uint32_t configr = 1u | ((g_cfg & CFG_ETM_BRANCHES) ? 1u << 3 : 0u) |
-                       ((g_cfg & CFG_ETM_CYCLES) ? 1u << 4 : 0u) |
-                       ((g_cfg & CFG_ETM_TIMES) ? 1u << 11 : 0u) |
-                       ((g_cfg & CFG_ETM_RETURNS) ? 1u << 12 : 0u);
+    const uint32_t more = CFG_ETM_MORE(g_cfgetm);
+    uint32_t configr = 1u | ((g_cfgetm & CFG_ETM_BRANCHES) ? 1u << 3 : 0u) |
+                       ((g_cfgetm & CFG_ETM_CYCLES) ? 1u << 4 : 0u) |
+                       ((g_cfgetm & CFG_ETM_TIMES) ? 1u << 11 : 0u) |
+                       ((g_cfgetm & CFG_ETM_RETURNS) ? 1u << 12 : 0u);
 
     /* The time is how many instructions there are behind a branch, which a
      * program that writes over them has made anybody's guess. */
@@ -357,23 +374,23 @@ static void etm_on(side_t *sd)
     sd->stream = 0u;
     armv7m_tu_reset(c);
     armv7m_tu_set_swo(c, true, etm_heard, sd);
-    if ((g_cfg & CFG_ETM) == 0u) {
+    if ((g_cfgetm & CFG_ETM) == 0u) {
         return;
     }
     armv7m_tu_enable(c, true);
     (void)armv7m_tpiu_ops.write(c, TPIU_FFCR, 4u, 0x102u);
-    if (g_cfg & (CFG_ETM_EXCEPTIONS | CFG_ETM_STAMPS)) {
+    if (g_cfgetm & (CFG_ETM_EXCEPTIONS | CFG_ETM_STAMPS)) {
         (void)armv7m_tu_ops.write(c, 0xFB0u, 4u, 0xC5ACCE55u);
         (void)armv7m_tu_ops.write(c, 0x1FB0u, 4u, 0xC5ACCE55u);
         (void)armv7m_tu_ops.write(c, 0xE00u, 4u, 0xFFFFFFFFu);
         (void)armv7m_tu_ops.write(
-            c, 0xE80u, 4u, 0x00010009u | ((g_cfg & CFG_ETM_STAMPS) ? 2u : 0u));
+            c, 0xE80u, 4u, 0x00010009u | ((g_cfgetm & CFG_ETM_STAMPS) ? 2u : 0u));
         (void)armv7m_tu_ops.write(
-            c, 0x1000u, 4u, (g_cfg & CFG_ETM_EXCEPTIONS) ? 1u << 16 : 0u);
+            c, 0x1000u, 4u, (g_cfgetm & CFG_ETM_EXCEPTIONS) ? 1u << 16 : 0u);
     }
     etm_set(c, TRCTRACEIDR, 2u);
     etm_set(c, TRCVICTLR, VIEW_ALL);
-    etm_set(c, TRCCCCTLR, (g_cfg & CFG_ETM_THRESHOLD) ? 6u : 0u);
+    etm_set(c, TRCCCCTLR, (g_cfgetm & CFG_ETM_THRESHOLD) ? 6u : 0u);
     for (uint32_t i = 0u; i < 3u && k_more_etm[more][i].at != 0u; i++) {
         if (k_more_etm[more][i].at == TRCCONFIGR) {
             configr |= k_more_etm[more][i].v;
@@ -381,10 +398,16 @@ static void etm_on(side_t *sd)
             etm_set(c, k_more_etm[more][i].at, k_more_etm[more][i].v);
         }
     }
-    if (more == 15u) {
+    if (more == 15u || (more != 0u && more <= 5u)) { /* comparators of the pc */
         (void)armv7m_tu_ops.write(c, 0x1FB0u, 4u, 0xC5ACCE55u);
         (void)armv7m_tu_ops.write(c, 0x1020u, 4u, CODE_BASE + 8u);
-        (void)armv7m_tu_ops.write(c, 0x1028u, 4u, 8u);
+        (void)armv7m_tu_ops.write(c, 0x1028u, 4u, FUZZ_ARMV8M ? 2u : 8u);
+        (void)armv7m_tu_ops.write(c, 0x1030u, 4u, CODE_BASE + 24u);
+        (void)armv7m_tu_ops.write(c, 0x1038u, 4u, FUZZ_ARMV8M ? 2u : 8u);
+    }
+    if (more == 3u || more == 5u) { /* each time that it is, or the first alone */
+        etm_set(c, TRCSSPCICR0, 1u);
+        etm_set(c, TRCSSCCR0, more == 3u ? 1u << 24 : 0u);
     }
     etm_set(c, TRCCONFIGR, configr);
     etm_set(c, TRCPRGCTLR, 1u);
@@ -413,14 +436,16 @@ static void after_run(emu_cpu_t *cpu)
 {
     armv7m_flags_pack((armv7m_cpu_t *)(void *)cpu);
 #if FUZZ_ETM
-    if (g_cfg & CFG_ETM) {
+    if (g_cfgetm & CFG_ETM) {
         etm_off((armv7m_cpu_t *)(void *)cpu);
     }
 #endif
 }
 
 static const fz_target_t g_target = {
-    .name = CFG_WORDS == 2u  ? "fuzz-armv81m-tz-jit"
+    .name = FUZZ_ETM_WORD ? (FUZZ_ARMV81M ? "fuzz-armv81m-tz-etm-jit"
+                                          : "fuzz-armv8m-tz-etm-jit")
+            : CFG_WORDS == 2u ? "fuzz-armv81m-tz-jit"
             : FUZZ_ARMV81M   ? "fuzz-armv81m-jit"
             : FUZZ_ARMV8M_TZ ? "fuzz-armv8m-tz-jit"
             : FUZZ_ARMV8M    ? "fuzz-armv8m-jit"
@@ -628,7 +653,7 @@ static void build(side_t *sd)
                              ARMV7M_SCS_SIZE, &fz_dev_ops, &sd->scs_ns_dev)
 #endif
 #if FUZZ_ETM
-        || ((g_cfg & CFG_ETM) != 0u &&
+        || ((g_cfgetm & CFG_ETM) != 0u &&
             (!emu_bus_add_mmio(&sd->bus, "itm-dwt", ARMV7M_TU_BASE, ARMV7M_TU_SIZE,
                                &fz_dev_ops, &sd->tu_dev) ||
              !emu_bus_add_mmio(&sd->bus, "tpiu", ARMV7M_TPIU_BASE,

@@ -1007,8 +1007,9 @@ stood aside while the ETM was on until
 [stage 6](#stage-6-translated-code-tells-the-etm).
 
 **How it was checked.** The F746 first again, whose ST-LINK reads the formatted pin:
-`etm.c` asks 862 questions, and its 2,190 lines are the same from the board and
-from the emulator, on both backends, with nothing permitted (ctest
+`etm.c` asks 903 questions, and of its 2,357 lines 2,352 are the same from the board and
+from the emulator, on both backends; the five others are
+[permitted by name](#the-cortex-m33s-and-the-m55s) (ctest
 `armv7m-board-etm`). The ST-LINK loses bytes of a capture now and then, a
 line's or a hundred's, never the same ones: `run.py` is given another until one is
 whole. What the manual leaves to the part, and it said:
@@ -1089,7 +1090,7 @@ same count retired, and fewer than one instruction in 60 left to the interpreter
 F746's answers and GdbTrace's reading, stages 4's and 5's, are replayed under the JIT as
 before. And the fuzzer: `fuzz-armv7m-jit` turns the units on by a bit of its
 configuration, with options drawn beside it, and holds the two traces to the same bytes, the ITM's and
-the ETM's each by itself ([fuzzing.md](fuzzing.md#the-m7s-trace)). It found three things,
+the ETM's each by itself ([fuzzing.md](fuzzing.md#the-trace-of-the-cortex-ms)). It found three things,
 two of them older than this stage and in nothing that a test had compared:
 
 - an interrupt that the JIT's dispatcher takes, between two blocks, had its packet stamped
@@ -1111,11 +1112,30 @@ the same 55,637,066 instructions; the 0.4% is not explained. Interpreted, nothin
 
 ### The Cortex-M33's and the M55's
 
-Both parts have one, and the emulated cores have not. The same questions were put to an
-RP2350's M33 and an STM32N657's M55 on 2026-12-30, by
-`tests/armv7m-diff/run.py --suite etm --board rp2350|n6 --no-emu`, and the 2,190 lines of
-each are kept, for the day that it is written (`answers/m33-etm.tar.xz`,
-`m55-etm.tar.xz`). Neither board has a wire for the trace. The program takes its own into
+Both parts have one, and since 2026-12-30 so have the emulated cores: the same file
+(`armv7m_etm.c`), with what the two do otherwise, and the DWT's comparators and the ITM
+beside it. The questions put to the F746 were put to an RP2350's M33 and an STM32N657's M55,
+and then those of `etm8.S`: when an exception that is let in comes, the Security Extension's
+calls, and ARMv8.1-M's loops.
+
+| | questions | lines | the same, to the letter | permitted, each by its exact answer |
+|---|---|---|---|---|
+| M7 | 903 | 2,357 | 2,352 | 5 |
+| M33 | 1,057 | 2,851 | 2,739 | 112 |
+| M55 | 1,183 | 3,230 | 3,199 | 31 |
+
+by the interpreter and by translated code alike (ctest `armv7m-board-etm`,
+`armv8m-tz-board-etm`, `armv81m-tz-board-etm`, and each `-jit`).
+
+**A permitted line** is in `etm-permitted.txt` with what makes one answer of the other, and
+the sum of the emulator's answer: that answer and no other passes, so what is permitted once
+does not hide the next defect. `run.py` works the reason out of the two traces, and permits
+nothing by itself. An exception that the part takes some instructions later (61 lines), two
+instructions done at once with a window's edge between them (58), a synchronization where the
+part's port asks for one (23), the same past a branch (4), the last of a trace lost with the
+unit switched off (2).
+
+Neither board has a wire for the trace. The program takes its own into
 its memory and prints it: from the TPIU's FIFO by a DMA channel on the RP2350
 (`rp2350_pin.c`), by the ETR on the N6 (`n6_pin.c`), both in the Secure state.
 
@@ -1151,11 +1171,28 @@ named:
 10. **Their comparators are pairs**, the second being the end of what the first begins, and
     what the ETM hears is the second's: `etm.c`'s `watch()` has both kinds.
 
-With these set aside, 20 of the M55's 862 answers are not the M7's and 70 of the M33's, and
-each is of what is not compared here either: which two instructions a core runs at once, for a
-comparator that has one of them has both, and where a synchronization falls -- or of rules 5, 6
-and 9, which are theirs. **So an ETM for ARMv8-M is the M7's with those rules**, and has
-its answers waiting.
+And what only they have:
+
+11. **A loop's end is a branch** (M55): `LE` and `LETP` are direct branches, taken while there
+    are turns left; `WLS` and `WLSTP` one that is taken where there are none; `DLS`, `LCTP`
+    and the branch futures are none.
+12. **A call into the other state, and the return from it, are branches like any other**: to an
+    address, and to `FNC_RETURN` and then to where the caller goes on. Nothing in the trace
+    says which state an address is of.
+13. **BX, BLX, TBB and ISB are what they are whatever their should-be bits say**, which these
+    two cores do not look at. The boards were not asked; the fuzzer was, the first time it ran.
+
+**What an M55 refuses in an IT block** came of the same questions, an instruction there being
+one that a trace of conditions tells of. Each of 740 words was put in one (`in-it.py`):
+55 may be there, and the rest is UNDEFINED **where the condition does not hold too** -- all of
+MVE but its moves of a register's lanes, half precision, `VSEL` and the rest of FP's
+unconditional ones, `CSEL` and its kin, the loops but `LCTP`, `CSDB`
+(`armv81m_not_in_it`). The emulator had run them. The M33 refuses none of the 34 it was asked.
+
+**Translated code** tells the ETM as the M7's does ([stage 6](#stage-6-translated-code-tells-the-etm)),
+and the loops and the return to the Secure state with it. A block that is traced stops where a
+store of its own raises an exception that is taken at once: the rest of it would have come before,
+which nobody could tell but a trace. That is the M7's too now, and four of its lines asked for it.
 
 **Three things that asking them needed**, none in a manual that was read:
 
@@ -1205,6 +1242,31 @@ conditional and watched stops were right too. What came of it:
 All three are in GdbTrace since the same day (`16c45da`, `3837f29`): a refused resume
 is a stop that says why, and the L4's option bytes are read as RM0351 has them (3.7.8
 to 3.7.16), never written.
+
+**GdbTrace on two boards that have no trace** (2026-12-30; GdbTrace at `3837f29`): an
+STM32VLDISCOVERY, a Cortex-M3 r1p1 (STM32F100RB) behind an ST-LINK/V1, and a Nucleo-L031K6, a
+Cortex-M0+ r0p1. Neither core has an ETM, an MTB or a pin for the ITM, and each part has 8 KB of
+RAM. What is asked of an F072's M0 was asked of both, and the faults and the semihosting: 27
+tests of the M3 pass and 31 of the M0+. Each board had its own program back after it, read and
+compared. What came of it:
+
+- **the RAM's log of the tasks was read after the RAM had been written over.** With no source
+  of trace, the trace was never joined to the session, did not hear that the part had been
+  programmed, and gave the tasks names from where the flash loader had been;
+- **a breakpoint on the second half of a word does not stop where the first half has one**: this
+  M3's FPB (version 1) compares words, and the two ask for one comparator to do both. Stopping on
+  a fault is a breakpoint on each handler where the probe keeps no vector catch, and of two short
+  handlers side by side the second stopped nothing, without a word. The M0+ does stop;
+- an ST-LINK/V1 has no serial number that is text, does not drive NRST, and the kernel takes it
+  for a disk: the configuration names it by its USB number and resets by the core;
+- from a stop to the next is 0.22 s on the L031, whose link OpenOCD keeps at 240 kHz, against
+  0.11 s on the F100, at 1 MHz: a breakpoint that only says something, and goes on, says it
+  three times in 1.5 s there, where the test wanted five;
+- a probe that is no longer plugged in was said to be another program's;
+- the option bytes of an F1 and of an L0 were not decoded.
+
+They are in no GdbTrace yet: three commits wait on a branch of a copy (`build/f103/gt`), each
+correction with its test.
 
 ## Stages
 

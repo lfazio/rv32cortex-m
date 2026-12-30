@@ -8056,3 +8056,64 @@ answered ([trace.md](trace.md#the-cortex-m33s-and-the-m55s)).
   (25), and the part's FIFO between its two cores why: a word of the other core's, which `reset
   halt` does not take away. The start-up empties it, and was tried with the FIFO's error mark
   set on purpose.
+
+## The trace of the emulated M33 and M55
+
+The ETM of ARMv8-M's cores, held to the answers of the RP2350 and the N6 ([trace.md](trace.md#the-cortex-m33s-and-the-m55s)),
+and then told by translated code.
+
+- **2,357, 2,851 and 3,230 lines given back, by both backends, and the first minute of a
+  fuzzer found the interpreter wrong.** An M33 does not look at most should-be bits; the
+  decoder has known since it was asked, 2,107 forms of it. The ETM reads the encodings again, by
+  itself, for what is a branch, and had the M7's masks: a `BX` with a low bit set was run as a
+  branch and traced as none. The two backends differed because translated code tells the ETM from
+  what the decoder said. None of the 1,183 questions has a wrong bit in it, being written by an
+  assembler. A second reader of the encodings needs the first one's exceptions
+  (`armv8m_canonical`), or to be given its answer.
+- **The same run found an array's end passed by a copy of no bytes.** `VLDM` of a list that
+  begins past S31 moves no register, and the `memcpy` of nothing had `&c->s[36]` for its
+  address. Undefined, if nothing was read or written; the M55's other targets had not come to
+  it.
+- **A store that raises an exception ends its block, if somebody is reading the order.** An
+  interrupt that a block's own store pends is taken at the block's end, which the
+  architecture permits and nothing in the registers shows. In a trace the instructions behind
+  the store come before the exception, and four lines of the M7's answers differed. Traced
+  blocks stop there (`raised`); the others go on as they did.
+- **What may differ is written with its exact answer, or it hides the next difference.** 148
+  lines of the 8,438 are not the part's. Each is in `etm-permitted.txt` with the reason
+  and with what the emulator says, to the byte; a permitted line that changes is a
+  failure as any other is. "Permitted: this question" would have kept the BX quiet, had one been
+  asked there.
+- **An IT block's refusals were a list of three kinds in the code, and 740 words asked one at a time
+  found 55 that may be there.** The rest is UNDEFINED where the condition does not hold as well,
+  which no test of an instruction's result can see: it was the trace of conditions that had
+  a question about it (`in-it.py`).
+- **The N6's trace buffer goes on from where a run cut short had left it**, so that a program of
+  another size read the last one's trace as its own. The buffer has a fixed address now
+  (`n6_s.ld`).
+- **376 mutants of the unit, and two of the 14 that lived were code to take out**: a flag
+  cleared twice, a term that is always so. The rest asked for what ARMv8-M and the M55 add
+  to each kind of instruction (`test_kinds`, `test_selects`) and for one thing of the M7's: an FPU's state put
+  away late, with nothing traced (`test_etm_lazy`).
+
+## GdbTrace on two boards without a trace
+
+An STM32F100 behind an ST-LINK/V1 and an STM32L031 ([trace.md](trace.md#the-oracle)).
+
+- **The card was not the one it was said to be**, nor was the other, and the parts said so:
+  `DBGMCU_IDCODE` gave an F100 for an F103 and an L031 for an L011. The first's own program
+  puts its stack at `20005000H`, past its 8 KB, and faults as it starts; it was put back as it
+  was. Read the part's number before its manual.
+- **Two breakpoints in one word stop on the first alone.** The FPB of this Cortex-M3 (version 1)
+  compares words and says which half; two comparators on one word do not add up. The
+  probe's software gave both as set. Stopping on a fault put one on each handler, of which two
+  are 2 bytes apart in the demo, and the fault in the second ran on without a word. Seen only by asking
+  whether it stopped, not whether it was set.
+- **A thing joined only where it had something to do missed what it was told there.** The trace
+  was joined to the session if there was a trace. It is also what forgets the log of the tasks
+  when the part is programmed, and with no trace it did not hear of it: the names of tasks were
+  read from where the flash loader had been, and were its code.
+- **An OpenOCD configuration that names no probe takes the first there is**: `stlink-v1.cfg` opened
+  a Nucleo beside it. By its USB number, then, since the V1's serial number is not text. And a
+  probe unplugged between two runs was "taken by another program": what was
+  searched for was the absence of an answer, and an absent probe has the same.

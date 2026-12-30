@@ -129,9 +129,8 @@ hardware.
 
 ## armvX-m
 
-- [ ] **The trace units of the Cortex-M33 and M55**: the ETM's first of all, then
-      the DWT and the ITM, which are the M7's alone here. Both parts have answered
-      the M7's questions about it, and what they do otherwise is ten rules
+- [ ] **The rest of the trace units**: the DWT's comparators of an access's address
+      and value on the M33 and the M55, whose registers are not the M7's
       ([trace.md](trace.md#the-cortex-m33s-and-the-m55s)); and the M0+'s MTB
       ([frontend/armv6m.md](frontend/armv6m.md)).
 - [ ] **The scalar floating point in translated code**, on every Cortex-M: the
@@ -208,7 +207,9 @@ hardware.
       conditions are not met ([frontend/g4mh.md](frontend/g4mh.md#what-is-not-there)).
       *Small.*
 - [ ] **The debug level**, `DBTRAP` and `DBRET`: waits for a document that
-      describes it ([frontend/g4mh.md](frontend/g4mh.md)).
+      describes it ([frontend/g4mh.md](frontend/g4mh.md)). Information can be found in
+      https://github.com/kaikozlov/ghidra_rh850/blob/main/docs/tooling/processor-module-audit.md
+      and https://github.com/kaikozlov/ghidra_rh850/blob/main/docs/tooling/.
 - [ ] **An emulated GTM** for the STM32F746ZG and the STM32N657, plugged
       into the PCIe framework.
 

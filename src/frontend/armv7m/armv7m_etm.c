@@ -23,6 +23,7 @@
 #include "armv7m/armv7m_etm.h"
 
 #include "armv7m/armv7m_cpu.h"
+#include "armv7m/armv7m_decode.h"
 
 #include "emu/emu_bus.h"
 
@@ -388,7 +389,6 @@ static void let_context(uint32_t level)
     if (e.again && !e.afresh) {
         let_atoms();
         out(c, 2u);
-        e.again = false;
     }
 }
 
@@ -650,7 +650,7 @@ static void trace(const struct insn *k, uint32_t to, bool returns)
     }
     e.time_due = e.time_due || (k->isb && k->done);
     e.again = e.part != M7 && k->isb;
-    e.moved = e.moved && !e.again; /* nothing has been run behind it */
+    e.moved = false; /* nothing has been run behind it */
     say_time();
 }
 
@@ -756,8 +756,9 @@ static void narrow(const armv7m_cpu_t *c, uint32_t w, struct insn *k)
         k->done = (c->r[w & 7u] == 0u) != ((w & 0x0800u) != 0u);
     } else if ((w & 0xF800u) == 0xE000u) {
         /* B */
-    } else if ((w & 0xFF07u) == 0x4700u || (e.part != M7 && (w & 0xFF07u) == 0x4704u)) {
-        k->indirect = true; /* BX and BLX, and to the Non-secure state */
+    } else if ((w & 0xFF07u) == 0x4700u || (e.part != M7 && (w & 0xFF00u) == 0x4700u)) {
+        k->indirect = true; /* BX and BLX, whose last bits an ARMv8-M does not look
+                             * at, and to the Non-secure state */
         k->link = (w & 0x80u) != 0u;
     } else if ((w & 0xFD87u) == 0x4487u || (w & 0xFF00u) == 0xBD00u) {
         k->indirect = true; /* ADD and MOV to the pc, and POP */
@@ -793,6 +794,16 @@ static void loops(const armv7m_cpu_t *c, uint32_t w, uint32_t w1, struct insn *k
 static void wide(const armv7m_cpu_t *c, uint32_t w, uint32_t w1, struct insn *k)
 {
     k->branch = true;
+#if ARMV8M_ANY
+    if (e.part != M7 && ((w & 0xFFF0u) == 0xE8D0u || (w & 0xFFF0u) == 0xF3B0u)) {
+        uint16_t n = (uint16_t)w; /* TBB's and ISB's should-be bits, which an ARMv8-M */
+        uint16_t n1 = (uint16_t)w1; /* does not look at */
+
+        (void)armv8m_canonical(&n, &n1);
+        w = n;
+        w1 = n1;
+    }
+#endif
 #if ARMV81M_ANY
     if (e.part == M55 && (w & 0xF800u) == 0xF000u && (w1 & 0xD001u) == 0xC001u) {
         loops(c, w, w1, k);
@@ -1010,7 +1021,7 @@ static void exception(uint32_t type, uint32_t from, uint32_t level)
     if (e.moved) {
         let_context(e.level);
     }
-    e.again = false; /* what comes behind an exception says it */
+    e.again = false; /* said, or what comes behind the exception says it */
     if (e.chain) {
         /* a handler's, that it goes on from as if there had been a return */
     } else if (e.due) {

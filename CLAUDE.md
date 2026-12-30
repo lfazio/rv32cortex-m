@@ -120,7 +120,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|rv32-v|ir|rv32-mmu|rv32-vm|rv32-spike|rv32-v-spike|rv32-vm-spike|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-spe2|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|unit|all]
+./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|rv32-v|ir|rv32-mmu|rv32-vm|rv32-spike|rv32-v-spike|rv32-vm-spike|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|armv8m-tz-etm|armv81m-tz-etm|ppc-spe2|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|unit|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -134,7 +134,8 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # SPE 2.1; `unit`: the unit tests, once, in
                                 # that tree; `*-mpu`, `ppc-tlb`: an
                                 # MPU or TLB against its manual, one
-                                # instruction a step; `elf`, `upload`,
+                                # instruction a step; `*-etm`: the trace of
+                                # both backends, by the byte; `elf`, `upload`,
                                 # `floppy`, `gdb`, `virtio`: what arrives
                                 # from outside the guest; docs/fuzzing.md
 ./scripts/fuzz-mutant.sh SECS ISA FILE OLD NEW  # break a line on purpose
@@ -384,6 +385,9 @@ Each has cost more than one session, and every one recurred.
   `PMCTRLn`'s event was read from bits 7:1, where the manual has 15:8, and the
   counters' tests passed (`test_events`: the words are the manual's). And one that
   looks for a word in all that is printed finds it on another line (`test_dump`).
+- **What may differ is kept with its exact answer**: 148 lines of 8,438 are not the
+  boards', each written down with its reason and the sum of what the emulator says, so
+  that one permitted for a reason cannot hide another (`etm-permitted.txt`).
 - **State a harness leaves at nought is a question it never asks**: 385
   instructions ran by both with FPCR 0, and with any in it translated code
   noted FPIAR for BSUN, which the interpreter does not (`any_unit`).
@@ -1198,6 +1202,10 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   BO32), and a translator that reads a field as an index translates the
   reserved values (RV32 LOAD's `f3 & 3`).
 - **A mode flag whose only writer is a unit test is not a mode** (`vle`).
+- **A second reader of the encodings has the first one's exceptions to learn**: the
+  ETM asks a word whether it is a branch, by the M7's masks, and an M33 runs a BX
+  whatever its should-be bits: run as one, traced as none, under 2,851 lines equal to
+  the board's, until a fuzzer's first minute (`armv8m_canonical`, `narrow`).
 - **A field's top bits may live in another field**: CACHE's cacheop takes
   reg2's low two, so four of G4MH's five cache operations were RIE --
   under a comment naming all five.
@@ -1404,6 +1412,11 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   ranges and nothing else. And **an imprecise error's moment is no answer**: linked another way
   the same test had it before the SVC and not after (`stk-bus-*`; the test's
   code is aligned to 32 bytes now, and it stays put).
+- **Set is not armed**: an FPB of version 1 compares words, and of two breakpoints
+  in one word the second stops nothing, with every tool saying that it is there
+  (GdbTrace's stop on a fault, on an STM32F100). Ask whether it stops.
+- **The part says which it is**: an "STM32F103" was an F100 and an "L011" an L031
+  (`DBGMCU_IDCODE`). And an OpenOCD configuration that names no probe takes the first.
 - **The reset pin does not reset the debug logic**: a run of the N6 cut short in a
   trace's flush left one in progress for the next, then a core that no tool
   found; its debug port has a request for it (`scripts/n6-free.sh`). And a part

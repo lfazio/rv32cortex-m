@@ -243,7 +243,7 @@ cores in parallel have tables of their own, and the harness runs its
 cores in turn on one thread
 ([frontend/ppc.md](frontend/ppc.md), `rewritten-by-core0`).
 
-### The M7's trace
+### The trace of the Cortex-Ms
 
 `fuzz-armv7m-jit` puts the Cortex-M7's trace units on the bus and turns the ETM on
 for an input with `CFG_ETM`, bit 15: branch broadcast, cycle counts, timestamps, the
@@ -254,7 +254,19 @@ frames and compared as two streams, the ITM's and the ETM's, by the byte; not as
 since a block tells the ETM of a branch as it is made and the exceptions' packets at its
 end. A difference prints both traces. `fuzz.sh` gives it each
 guest's text under two of these configurations and each seed under three
-([trace.md](trace.md#stage-6-translated-code-tells-the-etm)).
+([trace.md](trace.md#stage-6-translated-code-tells-the-etm)). Five of the filters are
+by the DWT's comparators of the pc: one address alone, all but one, from one to another,
+and the single-shot control, each time or once.
+
+`fuzz-armv8m-tz-etm-jit` and `fuzz-armv81m-tz-etm-jit` are the same for an M33 and an M55,
+with their Security Extension. The configuration words of those two have no bit left, so
+the trace's is one more, the last, and the targets are of their own: the inputs that
+`armv8m-tz` and `armv81m-tz` have saved mean what they did. `scripts/fuzz.sh` seeds them
+with the same programs, each under five traces.
+The first minute of each found a branch that the interpreter's ETM took for none; corrected,
+390,690 inputs of 400 s in five processes each found nothing of the trace, and an index past
+the FPU's registers. One input was stopped by the watchdog's 10 s: 15,200 translations under
+a sanitizer for as many block entries, 9 s alone and 8 s with the trace turned off.
 
 ## What each compares, and may differ in
 
@@ -1743,6 +1755,8 @@ Each fix was confirmed by reverting it with its regression in place.
 
 | defect | where | held by |
 |---|---|---|
+| a BX, BLX, TBB or ISB whose should-be bits are not, which an M33 and an M55 run, was no branch to the ETM of the **interpreter** | `armv7m_etm.c`, `narrow` and `wide` | `armv81m-tz-etm-jit/bx-of-wrong-should-be-bits`, `armv8m-tz-etm-jit/tbb-of-wrong-should-be-bits`, `test_branches` |
+| `VLDM` of a list that begins past S31 copied its no bytes to an address past the registers | `armv81m.c`, in the **interpreter** | `armv81m-tz-etm-jit/vldm-past-the-registers` |
 | the DWT's packet of an interrupt that the dispatcher takes between two blocks had the time of an instruction before | the ARMv7-M JIT, `a7_take_irq` | `armv7m-jit/dwt-interrupt-a-step-early` |
 | the instruction before an interrupt that the dispatcher takes was told to the ETM twice, when the interpreter had made it | `armv7m_etm.c`, `armv7m_etm_made` | `armv7m-jit/etm-interrupt-by-the-dispatcher`, `test_etm_interrupted` |
 | a lockup in a block was told to the ETM as a branch to `EFFFFFFEH` | `armv7m_exc.c`, before it was merged | `armv7m-jit/etm-told-of-a-lockup` |

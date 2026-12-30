@@ -4,7 +4,7 @@
 # fuzz.sh - build the fuzz tree and run an interpreter-against-JIT
 # fuzzer.
 #
-#   scripts/fuzz.sh [SECONDS] [rv32|rv32-vec|rv32-v|rv32-spike|rv32-v-spike|rv32-vm-spike|armv6m|armv7m|armv8m|armv8m-tz|armv81m|armv81m-tz|g4mh|g4mh-smp|ppc|ppc-spe2|m68k|m68k-later|ir|rv32-mmu|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|telnet|unit|all] [libFuzzer options...]
+#   scripts/fuzz.sh [SECONDS] [rv32|rv32-vec|rv32-v|rv32-spike|rv32-v-spike|rv32-vm-spike|armv6m|armv7m|armv8m|armv8m-tz|armv8m-tz-etm|armv81m|armv81m-tz|armv81m-tz-etm|g4mh|g4mh-smp|ppc|ppc-spe2|m68k|m68k-later|ir|rv32-mmu|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|telnet|unit|all] [libFuzzer options...]
 #
 # Configures build/fuzz (FUZZ_BUILD overrides) with clang and
 # -DEMU_FUZZ=ON, which builds the whole tree under ASan and UBSan with
@@ -65,14 +65,14 @@ T=${1:-rv32}
 [ $# -gt 0 ] && shift
 
 case $T in
-rv32 | rv32-vec | rv32-v | rv32-spike | rv32-v-spike | rv32-vm-spike | armv6m | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz | g4mh | g4mh-smp | ppc | ppc-spe2 | m68k | m68k-later | ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | unit | all) ;;
+rv32 | rv32-vec | rv32-v | rv32-spike | rv32-v-spike | rv32-vm-spike | armv6m | armv7m | armv8m | armv8m-tz | armv8m-tz-etm | armv81m | armv81m-tz | armv81m-tz-etm | g4mh | g4mh-smp | ppc | ppc-spe2 | m68k | m68k-later | ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | unit | all) ;;
 *)
-    echo "fuzz: no target '$T' (rv32, rv32-vec, rv32-v, rv32-spike, rv32-v-spike, rv32-vm-spike, armv6m, armv7m, armv8m, armv8m-tz, armv81m, armv81m-tz, g4mh, g4mh-smp, ppc, ppc-spe2, m68k, m68k-later, ir, rv32-mmu, g4mh-mpu, armv6m-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet, unit or all)"
+    echo "fuzz: no target '$T' (rv32, rv32-vec, rv32-v, rv32-spike, rv32-v-spike, rv32-vm-spike, armv6m, armv7m, armv8m, armv8m-tz, armv8m-tz-etm, armv81m, armv81m-tz, armv81m-tz-etm, g4mh, g4mh-smp, ppc, ppc-spe2, m68k, m68k-later, ir, rv32-mmu, g4mh-mpu, armv6m-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet, unit or all)"
     exit 2
     ;;
 esac
 if [ "$T" = all ]; then
-    for t in rv32 rv32-v rv32-spike rv32-v-spike rv32-vm-spike armv6m armv7m armv8m armv8m-tz armv81m armv81m-tz g4mh ppc ppc-spe2 m68k m68k-later g4mh-smp ir rv32-mmu g4mh-mpu armv6m-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet unit; do
+    for t in rv32 rv32-v rv32-spike rv32-v-spike rv32-vm-spike armv6m armv7m armv8m armv8m-tz armv8m-tz-etm armv81m armv81m-tz armv81m-tz-etm g4mh ppc ppc-spe2 m68k m68k-later g4mh-smp ir rv32-mmu g4mh-mpu armv6m-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet unit; do
         FUZZ_ALL=1 "$0" "$SECS" "$t" "$@" || exit 1
     done
     exit 0
@@ -103,6 +103,21 @@ ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu 
     ;;
 esac
 [ "$T" = elf ] && MAXLEN=65536
+# A target that is another with a configuration word more: BASE is whose seeds
+# and guests it has, and WORDS what that word is, one input for each.
+BASE=$T
+WORDS=
+case $T in
+*-etm)
+    # A trace of the branches alone, with all that a block can still do, with
+    # the exceptions' packets and times among it, and with what only the
+    # interpreter can tell: a comparator's pc alone, then a single shot.
+    BASE=${T%-etm}
+    ISA=$BASE
+    SEEDS=$BASE-jit
+    WORDS='\000\200\000\000 \000\200\017\000 \000\200\000\003 \000\200\020\000 \000\200\060\000'
+    ;;
+esac
 if [ "$T" = g4mh-smp ]; then
     ISA=g4mh
     BIN=fuzz-g4mh-jit
@@ -203,7 +218,7 @@ if [ "$T" = unit ]; then
     [ "$n" -gt 0 ] && [ "$ok" -eq "$n" ]
     exit
 fi
-case $T in
+case $BASE in
 rv32 | rv32-spike | elf) GUESTS="guest-isatest guest-coremark guest-dhrystone" ;;
 rv32-vec | rv32-v | rv32-v-spike) GUESTS="guest-vecbench" ;;
 armv6m) GUESTS="guest-armv6m-coremark guest-armv6m-dhrystone guest-armv6m-crypto guest-armv6m-v6m" ;;
@@ -256,6 +271,7 @@ seed() {
     dev-*-edges) ;;
     dev-*)
         slice=$((MAXLEN - 4))
+        [ -z "$WORDS" ] || slice=$((slice - 8))
         if [ "$(wc -c <"$img")" -gt "$slice" ]; then
             echo "fuzz: the seed $name is over $slice bytes" >&2
             exit 1
@@ -269,9 +285,11 @@ seed() {
         else
             k=0
             for cfg in "$@"; do
-                # shellcheck disable=SC2059 # the configuration is the format
-                { printf "$cfg"; cat "$s"; } >"$C/seed-$name-$k-${s##*-}"
-                k=$((k + 1))
+                for word in ${WORDS:-""}; do
+                    # shellcheck disable=SC2059 # the configuration is the format
+                    { printf "$cfg$word"; cat "$s"; } >"$C/seed-$name-$k-${s##*-}"
+                    k=$((k + 1))
+                done
             done
         fi
         rm -f "$s"
@@ -290,7 +308,7 @@ text() {
 # devices: a compiled guest's code addresses a CLINT or an NVIC through
 # constants the fuzzer would take a long time to happen on.
 asm() {
-    case $T in
+    case $BASE in
     rv32 | rv32-spike)
         CC_SEED=$(grep -m1 '^RISCV_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
         FLAGS="-march=rv32imac_zicsr_zifencei -mabi=ilp32"
@@ -345,7 +363,7 @@ asm() {
     case $T in ppc | ppc-spe2) LD_EMU="-m elf32ppc" ;; esac
     # Where the target runs its program: ARMv7-M's is the M7's flash.
     TEXT=0x20000000
-    case $T in armv6m | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz) TEXT=0x08000000 ;; esac
+    case $BASE in armv6m | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz) TEXT=0x08000000 ;; esac
     case $T in m68k | m68k-later) TEXT=0x10000 ;; esac
     # shellcheck disable=SC2086 # FLAGS and LD_EMU are word lists
     "$CC_SEED" $FLAGS -c -o "$2.o" "$1" &&
@@ -374,7 +392,7 @@ seeds() {
 # target) -- the program in RAM, rewritten as it runs.
 Z='\000\000\000\000'
 SMC='\000\100\000\000'
-case $T in
+case $BASE in
 rv32-vec)
     text "$B/guest/vecbench.elf" "$B/corpus/vecbench.text" &&
         seed "$B/corpus/vecbench.text" vecbench "$Z" "$SMC"

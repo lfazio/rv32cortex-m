@@ -32,7 +32,8 @@ and the RAM at `0x2000_0000`.
 | Pointer authentication | absent: the M55 has none |
 | The Security Extension, and what is only its: VLLDM, VLSTM, VSCCLRM, FPCXT | absent: UNDEFINED, as in the M55's Non-secure state. With it: [armv81m-tz.md](armv81m-tz.md) |
 | RAS, the performance counters, the caches, the ITCM and DTCM registers | not modelled |
-| The DWT, the ITM, the ETM | not modelled; what the M55's ETM does otherwise than the M7's is [asked and kept](../trace.md#the-cortex-m33s-and-the-m55s) |
+| The ETM, the DWT's comparators and the ITM | the M7's ([trace.md](../trace.md#stage-5-the-etm-and-the-formatter)), with [what the M55 does otherwise](../trace.md#the-cortex-m33s-and-the-m55s), asked of the N6 |
+| The DWT's comparators of an access's address or value | kept as written, and match nothing |
 
 ## Where it is
 
