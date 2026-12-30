@@ -12,6 +12,7 @@
 
 #include "armv7m/armv7m_cpu.h"
 #include "armv7m/armv7m_decode.h"
+#include "armv7m/armv7m_etm.h"
 
 #include "emu/emu_ir.h"
 
@@ -228,6 +229,58 @@ static inline void exit_if(T *t, uint16_t c01, uint32_t target)
     (void)emu_ir_emit(t->b, EMU_IR_EXIT_IF, EMU_IR_C_NE, c01, K(t->b, 0u),
                       target, 0u);
 }
+
+#if ARMV7M_TU
+static inline bool traced(const T *t)
+{
+    return (t->ctx & ARMV7M_CTX_TRACED) != 0u;
+}
+
+/*
+ * A block that is traced tells the ETM of the branch that it is about to
+ * make, `to` with bit 0 as armv7m_etm_branch has it. Before the exit, and
+ * behind all of the instruction that may fault. A macro, so that `to` is not
+ * even built for a block that is not.
+ */
+#define tell(t, kind, to)                                                   \
+    do {                                                                    \
+        if (traced(t)) {                                                    \
+            tell_etm((t), (kind), (to));                                    \
+        }                                                                   \
+    } while (0)
+
+static inline void tell_etm(T *t, uint32_t kind, uint16_t to)
+{
+    (void)emu_ir_emit(t->b, EMU_IR_HELPER, 0u, K(t->b, t->pc), to,
+                      A7_HELPER_ETM + kind, 0u);
+    t->told = true;
+}
+
+/* Where a branch goes that is taken if a 0/1 value is set. */
+static inline uint16_t either(T *t, uint16_t c01, uint32_t target)
+{
+    B *const b = t->b;
+    const uint32_t next = t->pc + t->len;
+
+    return OP(b, EMU_IR_ADD, K(b, next),
+              ANDK(b, OP(b, EMU_IR_SUB, K(b, 0u), c01), (target | 1u) - next));
+}
+
+/*
+ * Is there something in this instruction that the ETM is not told of? It has an
+ * atom and is none of the branches above, or it leaves the block for somewhere
+ * that nobody knows here: the interpreter's, with armv7m_tu_run to watch it.
+ */
+static inline bool untold(const T *t)
+{
+    return traced(t) && !t->told &&
+           (t->ends || armv7m_etm_atom(t->c, (uint16_t)t->insn,
+                                       (uint16_t)(t->insn >> 16)));
+}
+#else
+#define tell(t, kind, to) ((void)0)
+#define untold(t) false
+#endif
 
 #if ARMV81M_ANY
 /*

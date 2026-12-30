@@ -650,6 +650,7 @@ static void trace(const struct insn *k, uint32_t to, bool returns)
     }
     e.time_due = e.time_due || (k->isb && k->done);
     e.again = e.part != M7 && k->isb;
+    e.moved = e.moved && !e.again; /* nothing has been run behind it */
     say_time();
 }
 
@@ -1009,6 +1010,7 @@ static void exception(uint32_t type, uint32_t from, uint32_t level)
     if (e.moved) {
         let_context(e.level);
     }
+    e.again = false; /* what comes behind an exception says it */
     if (e.chain) {
         /* a handler's, that it goes on from as if there had been a return */
     } else if (e.due) {

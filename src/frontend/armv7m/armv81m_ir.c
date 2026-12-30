@@ -73,6 +73,7 @@ static void loop_back(T *t, uint32_t each, uint32_t target)
     const uint16_t n = G(b, R_LR);
 
     emu_ir_put(b, R_LR, OP(b, EMU_IR_SUB, n, K(b, each)));
+    tell(t, ARMV7M_ETM_DIRECT, either(t, CC(b, EMU_IR_C_GTU, n, K(b, each)), target));
     retire(t);
     (void)emu_ir_emit(b, EMU_IR_EXIT_IF, EMU_IR_C_GTU, n, K(b, each), target, 0u);
     emu_ir_put(b, R_LR, n);
@@ -116,6 +117,7 @@ static bool lower_loop(T *t, uint32_t w0, uint32_t w1)
         } else if (size == 0u) { /* LE */
             loop_back(t, 1u, next - off);
         } else { /* the one that loops for ever */
+            tell(t, ARMV7M_ETM_DIRECT, K(b, (next - off) | 1u));
             exit_const(t, next - off);
         }
         return true;
@@ -127,6 +129,8 @@ static bool lower_loop(T *t, uint32_t w0, uint32_t w1)
         const uint16_t n = G(b, rn);
 
         if (imm) { /* WLS, WLSTP: no iteration at all */
+            tell(t, ARMV7M_ETM_DIRECT,
+                 either(t, CC(b, EMU_IR_C_EQ, n, K(b, 0u)), next + off));
             retire(t);
             (void)emu_ir_emit(b, EMU_IR_EXIT_IF, EMU_IR_C_EQ, n, K(b, 0u),
                               next + off, 0u);

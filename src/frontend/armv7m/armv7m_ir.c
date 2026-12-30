@@ -199,7 +199,18 @@ static uint32_t a7_ir_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
 
 #if ARMV8M_TZ_ANY
     if (EMU_UNLIKELY((spec & A7_MEM_STEP) != 0u)) {
+#if ARMV7M_TU
+        const uint32_t pc = c->r[R_PC];
+        const uint32_t charged = c->ir_charged;
+
+        (void)finish_imprecise(c, NULL);
+        if (EMU_UNLIKELY(c->tu.traced) && c->ir_charged != charged) { /* not refused */
+            armv7m_etm_branch(c, pc, c->r[R_PC] | 1u, ARMV7M_ETM_INDIRECT);
+        }
+        return 1u;
+#else
         return finish_imprecise(c, NULL);
+#endif
     }
 #endif
     if ((spec & A7_MEM_ALIGNED) != 0u && (addr & (size - 1u)) != 0u) {
@@ -298,6 +309,25 @@ static uint32_t finish_imprecise(armv7m_cpu_t *c, const uint32_t *enc)
     return 1u;
 }
 
+#if ARMV7M_TU
+/*
+ * Is something to be taken right behind a store to the System Control Space? The
+ * rest of a block would come before it, which nobody can tell -- but a trace says
+ * where an exception came. Written twice then, which is once for a register that
+ * makes something pending.
+ */
+static EMU_NOINLINE bool raised(const armv7m_cpu_t *c, uint32_t addr)
+{
+    bool preempts = false;
+
+    if ((addr & 0xFFFDF000u) != 0xE000E000u) {
+        return false;
+    }
+    (void)armv7m_pending_exc(c, &preempts);
+    return preempts;
+}
+#endif
+
 static uint32_t a7_ir_store(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
                             uint32_t val)
 {
@@ -324,6 +354,11 @@ static uint32_t a7_ir_store(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
         if (EMU_UNLIKELY(c->imprecise | c->smc_stop)) {
             return finish_imprecise(c, have ? &enc : NULL);
         }
+#if ARMV7M_TU
+        if (EMU_UNLIKELY(c->tu.traced) && x == ARMV7M_X_NONE && raised(c, addr)) {
+            return finish_imprecise(c, have ? &enc : NULL);
+        }
+#endif
     }
     if (EMU_UNLIKELY(x != ARMV7M_X_NONE)) {
         return ir_fault(c, x);
@@ -987,58 +1022,6 @@ static void guard_fnc_return(T *t, uint16_t v)
     (void)v;
 #endif
 }
-
-#if ARMV7M_TU
-static bool traced(const T *t)
-{
-    return (t->ctx & ARMV7M_CTX_TRACED) != 0u;
-}
-
-/*
- * A block that is traced tells the ETM of the branch that it is about to
- * make, `to` with bit 0 as armv7m_etm_branch has it. Before the exit, and
- * behind all of the instruction that may fault. A macro, so that `to` is not
- * even built for a block that is not.
- */
-#define tell(t, kind, to)                                                   \
-    do {                                                                    \
-        if (traced(t)) {                                                    \
-            tell_etm((t), (kind), (to));                                    \
-        }                                                                   \
-    } while (0)
-
-static void tell_etm(T *t, uint32_t kind, uint16_t to)
-{
-    (void)emu_ir_emit(t->b, EMU_IR_HELPER, 0u, K(t->b, t->pc), to,
-                      A7_HELPER_ETM + kind, 0u);
-    t->told = true;
-}
-
-/* Where a branch goes that is taken if a 0/1 value is set. */
-static uint16_t either(T *t, uint16_t c01, uint32_t target)
-{
-    B *const b = t->b;
-    const uint32_t next = t->pc + t->len;
-
-    return OP(b, EMU_IR_ADD, K(b, next),
-              ANDK(b, OP(b, EMU_IR_SUB, K(b, 0u), c01), (target | 1u) - next));
-}
-
-/*
- * Is there something in this instruction that the ETM is not told of? It has an
- * atom and is none of the branches above, or it leaves the block for somewhere
- * that nobody knows here: the interpreter's, with armv7m_tu_run to watch it.
- */
-static bool untold(const T *t)
-{
-    return traced(t) && !t->told &&
-           (t->ends || armv7m_etm_atom(t->c, (uint16_t)t->insn,
-                                       (uint16_t)(t->insn >> 16)));
-}
-#else
-#define tell(t, kind, to) ((void)0)
-#define untold(t) false
-#endif
 
 /* By `kind` of the ETM's: a call, or none. */
 static void exit_interwork(T *t, uint32_t kind, uint16_t v)
@@ -2510,8 +2493,15 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
         if (len == 4u && armv7m_is_v81(c) && armv81m_claims(w0, w1)) {
             const uint32_t mark = b->count;
             const uint32_t mark_temp = b->next_temp;
+            const bool lowered = armv81m_ir_lower(&t);
 
-            if (armv81m_ir_lower(&t)) {
+            if (untold(&t)) { /* a loop's end that is not one of those that tell */
+                b->count = mark;
+                b->next_temp = mark_temp;
+                g_stats.declined++;
+                break;
+            }
+            if (lowered) {
                 if (t.called) {
                     g_stats.helper++;
                     g_stats.helper_by_op[armv81m_ir_stat(t.insn)]++;
