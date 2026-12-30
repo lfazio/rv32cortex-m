@@ -681,9 +681,9 @@ static inline bool armv7m_is_v6(const armv7m_cpu_t *c)
 #define armv7m_is_v6(c) (ARMV6M_ANY != 0)
 #endif
 
-/* The trace units are the Cortex-M7's (armv7m_tu.h). */
+/* The trace units (armv7m_tu.h), of which an M0+ has none. */
 #if ARMV7M_TU
-#define armv7m_has_tu(c) (!armv7m_is_v8(c) && !armv7m_is_v6(c))
+#define armv7m_has_tu(c) (!armv7m_is_v6(c))
 
 /* An access that is not aligned, made and then told of whole: the core makes
  * it a byte at a time. */

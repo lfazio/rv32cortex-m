@@ -138,6 +138,7 @@ OPS
  * t_time's stretch without a branch. */
 static uint32_t pool[1024 + 2600] __attribute__((section(".sram1"), aligned(1024)));
 static uint32_t vectors[32] __attribute__((section(".sram1"), aligned(128)));
+static uint32_t nowhere;
 static uint32_t test;
 static uint32_t loose; /* where things fall in a trace is the time's */
 
@@ -277,6 +278,9 @@ static void t_registers(void)
     }
     TRC(0xF00u) = 0u;
     TRC(0xFA4u) = 0xFFFFFFFFu;
+    TRC(SSPCICR0) = 0u; /* no reset's, and an M55's was something */
+    TRC(SSCCR0) = 0u;
+    TRC(SSCSR0) = 0u;
     /* With TRCENA off. */
     TRC(VICTLR) = 0u;
     DEMCR &= ~(1u << 24);
@@ -542,7 +546,7 @@ static void t_time(void)
         LATER(svc, 0u);
         LATER(barriers, 0u);
         LATER(it_isb, 0u);
-        LATER(pend, 0u);
+        LATER(pend, (uint32_t)&nowhere); /* which has no exception to pend */
         handler(11u, AT(busy));
         LATER(svcs, 0u);
         handler(11u, AT(handler));
@@ -829,6 +833,8 @@ static void t_first(void)
     set_up(0u);
 }
 
+#include "etm8.h"
+
 int main(void)
 {
     put_s("DIFF-BEGIN\n");
@@ -871,6 +877,7 @@ int main(void)
     t_nested();
     t_long();
     t_first();
+    t_more();
     pin_flush();
     STIM(31u) = 0xFFFFu;
     for (uint32_t i = 0u; i < 32u; i++) { /* the last frame is full, and is sent */

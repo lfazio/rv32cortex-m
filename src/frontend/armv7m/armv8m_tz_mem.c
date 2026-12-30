@@ -324,6 +324,11 @@ X tz_mem_read(armv7m_cpu_t *c, uint32_t addr, uint32_t size, bool unpriv,
     c->access_priv = true;
     if (f != EMU_FAULT_NONE) {
         *out = 0u;
+#if ARMV7M_TU
+        if (armv7m_tu_again(c)) {
+            return ARMV7M_X_AGAIN;
+        }
+#endif
         return bus_error(c, addr);
     }
     return OK;
@@ -343,6 +348,11 @@ X tz_mem_write(armv7m_cpu_t *c, uint32_t addr, uint32_t size, bool unpriv,
     f = emu_bus_write(c->bus, addr, size, v);
     c->access_priv = true;
     if (f != EMU_FAULT_NONE) {
+#if ARMV7M_TU
+        if (armv7m_tu_again(c)) {
+            return ARMV7M_X_AGAIN;
+        }
+#endif
         if (armv7m_is_v81(c) && (addr >> 20) != 0xE00u) {
             tz_bus_late(c);
             return OK;

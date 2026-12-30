@@ -18,7 +18,7 @@ __ram_end = ORIGIN(RAM) + LENGTH(RAM);
 
 SECTIONS {
     /* sys.c executes from this under an MPU region; RAM is executable here. */
-    .sram1 (NOLOAD) : { . = ALIGN(1024); *(.sram1*) } > RAM
+    .sram1 (NOLOAD) : { . = ALIGN(1024); *(.sram1) *(.sram1_more) } > RAM
     .vectors : { KEEP(*(.vectors)) } > ROM
     .text    : { *(.text*) *(.rodata*) } > ROM
 

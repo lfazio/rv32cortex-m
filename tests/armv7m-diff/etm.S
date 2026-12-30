@@ -667,3 +667,5 @@ etm_flags_w:
     .balign 4
     .global etm_code_end
 etm_code_end:
+
+#include "etm8.S"

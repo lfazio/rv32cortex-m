@@ -56,6 +56,7 @@ import subprocess
 import sys
 import tarfile
 import time
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -101,12 +102,14 @@ class Tz:
 class Kept:
     """What etm.c is on a part that takes its own trace into its memory (pin.h): where
     that is written, the image's linker script, and where there is no memory. It runs in
-    the Secure state."""
+    the Secure state, which may have a name of its own for the RAM."""
 
-    def __init__(self, src, ld, hole):
+    def __init__(self, src, ld, hole, ram):
         self.src = src
         self.ld = ld
-        self.flags = ["-DDIFF_SECURE", "-DDIFF_PIN", "-DHOLE=0x%xu" % hole]
+        self.hole = "-DHOLE=0x%xu" % hole
+        self.flags = ["-DDIFF_SECURE", "-DDIFF_PIN"]
+        self.ram = ram
 
 
 BOARDS = {
@@ -121,7 +124,7 @@ BOARDS = {
                     ["rp2350_start.S", "rp2350_con.c"], "rp2350.ld",
                     "rp2350_emu.ld", ["-fdata-sections"],
                     tz=Tz("armv8m-tz", ["rp2350_con.c"]),
-                    etm=Kept("rp2350_pin.c", "rp2350.ld", 0x21000000)),
+                    etm=Kept("rp2350_pin.c", "rp2350.ld", 0x21000000, 0x20000000)),
     # The STM32N6's Cortex-M55, Non-secure as well (n6_start.S). RAM is
     # its DTCM: 128 KiB, and nothing after it. The harness is an M33's
     # code: GCC makes an M55's loops with DLS and LE, which are under test
@@ -135,7 +138,7 @@ BOARDS = {
                 tz=Tz("armv81m-tz", ["n6_tz.S", "n6_con.c"], 0x24100000,
                       0x10000000, ["TZ_V81M", "HOLE=0x24500000u"],
                       ["tz_v81.c"]),
-                etm=Kept("n6_pin.c", "n6_s.ld", 0x24500000)),
+                etm=Kept("n6_pin.c", "n6_s.ld", 0x24500000, 0x30000000)),
 }
 BOARD = BOARDS["f746"]
 
@@ -202,6 +205,8 @@ def build(out, target, suite="cases"):
             body[1] = obj
     flags = (["-mcpu=" + BOARD.cpu] + CFLAGS + BOARD.cflags +
              ["-D" + d for d in DEFINES])
+    if suite == "etm" and BOARD.etm:
+        flags.append(BOARD.etm.hole)
     if suite == "etm" and BOARD.etm and target != "emu":
         srcs = ([os.path.join(HERE, s) for s in BOARD.srcs + [BOARD.etm.src]] +
                 ["-T", os.path.join(HERE, BOARD.etm.ld)])
@@ -283,8 +288,51 @@ def whole(a, text):
         text += emu_lockup(text)
     if a.suite in PINS:
         with open(os.path.join(a.out, "emu.swo"), "rb") as f:
-            text += "\n" + __import__(a.suite).lines(f.read())
+            raw = f.read()
+        text += "\n" + (etm_lines(raw, text) if a.suite == "etm"
+                        else __import__(a.suite).lines(raw))
+    if a.suite == "etm" and BOARD.etm:
+        # The runner has its screen at 0x30000000, so there its RAM is not; what is
+        # not ours or a gate has the other state's name on the part too (etm8.h).
+        text = re.sub(r"\b2000(?!58|6|7)([0-9a-f]{4})\b",
+                      r"%04x\1" % (BOARD.etm.ram >> 16), text)
+        text = lengthened(text)
     return text
+
+
+def lengthened(text):
+    """An address is said whole where its upper half is not the last one's, and those of
+    the part's two states are not where the emulator's are."""
+    pool = int(re.search(r"^t code (\w+)", text, re.M).group(1), 16) - 0x400
+    out = []
+    for line in text.splitlines():
+        last = None
+        words = line.split(" ") if line.startswith("t etm-") else [line]
+        for i, w in enumerate(words):
+            m = "=" in w and re.match(
+                r"(exc[^:]*:)?(?:(short7|short15)|long|long/ctx\w+|match\d)="
+                r"(\+[0-9a-f]+|[0-9a-f]{8})$", w)
+            if not m:
+                continue
+            at = m.group(3)
+            at = pool + int(at, 16) if at[0] == "+" else int(at, 16)
+            if m.group(2) and last is not None and (at ^ last) >> 16:
+                words[i] = "%slong=%s" % (m.group(1) or "", m.group(3))
+            last = at
+        out.append(" ".join(words))
+    return "\n".join(out) + "\n"
+
+
+def etm_lines(raw, text):
+    """etm.py's, whose addresses are from etm.c's `pool`, as the image says it; and of
+    a core that has something to commit, or none."""
+    import etm
+
+    code = re.search(r"^t code (\w+)", text, re.M)
+    if not code:
+        sys.exit("etm.c did not say where its code is")
+    return etm.lines(raw, int(code.group(1), 16) - 0x400,
+                     commits=BOARD.cpu == "cortex-m7")
 
 
 def ask_emu(a, extra):
@@ -555,17 +603,18 @@ def run_swo(out, port, baud, probe, timeout, suite):
 def kept(out, text):
     """etm.c's answers from a part that printed its trace: the words as a file, as a
     probe would have written the pin's bytes, and etm.py's lines in their place."""
-    import etm
-
     words = "".join(l[4:] for l in text.splitlines() if l.startswith("PIN "))
     raw = b"".join(bytes.fromhex(words[i:i + 8])[::-1]
                    for i in range(0, len(words), 8))
+    if not raw:
+        sys.exit("the board gave no trace: " +
+                 "; ".join(l for l in text.splitlines()
+                           if not l.startswith(("t ", "PIN", "DIFF")))[:200])
     with open(os.path.join(out, "board.swo"), "wb") as f:
         f.write(raw)
-    code = int(re.search(r"^t code (\w+)", text, re.M).group(1), 16)
     text = "".join(l + "\n" for l in text.splitlines()
                    if not l.startswith("PIN"))
-    text += etm.lines(raw, code - 0x400, commits=False)     # etm.c's `pool`
+    text += etm_lines(raw, text)
     with open(os.path.join(out, "board.out"), "w") as f:
         f.write(text)
     return text
@@ -627,6 +676,121 @@ PERMITTED = {
 }
 
 
+# A trace the emulator makes otherwise, line by line: tests/armv7m-diff/etm-permitted.txt,
+# "frontend line why crc", the crc32 of what the emulator says. An answer of its that is not
+# that one any more is a difference again. --permit adds those for which etm_why finds a
+# reason; one of another reason is added by hand, once it has been read.
+ETM_PERMITTED = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             "etm-permitted.txt")
+PERMIT = False
+ETM_WHY = {
+    "sync": "a synchronization where the part's trace port asks for one",
+    "later": "an exception the part takes some instructions later",
+    "past": "the same past a branch, or behind another exception",
+    "end": "the last of a trace, lost with the unit switched off",
+    "pair": "two instructions done at once, and what stops or starts between them",
+}
+
+
+def etm_why(emu, brd):
+    """Which of ETM_WHY makes one of the other, or None: and no more than that."""
+    ATOMS = re.compile(r"[EN]+$")
+
+    def plain(t, again=False):
+        """Without what a synchronization in the middle repeats, the atoms on each side
+        of it run together; `again`: nor the address said once more behind it."""
+        out, seen = [], False
+        for x in t:
+            if x == "async" and out:
+                seen = again or "once"
+            elif seen is True and x.startswith("long/ctx"):
+                seen = "once"
+            elif seen and x.startswith("info="):
+                pass
+            elif seen and out and ATOMS.match(x) and ATOMS.match(out[-1]):
+                out[-1] += x
+            else:
+                out.append(x)
+        return out
+
+    def path(t, leave):
+        return [x for x in t if not ATOMS.match(x) and not x.startswith(leave)]
+
+    def where(x):
+        """An address, by its lower half: it is +low or whole."""
+        return int(re.sub(r".*=\+?", "", x)[-4:], 16)
+
+    def atoms(t):
+        return sum(len(x) for x in t if ATOMS.match(x))
+
+    def parts(t):
+        """The trace, and what is said behind it of a longer one: the synchronizations
+        after the first, the timestamps and counts there are, and the results."""
+        i = t.index(";") if ";" in t else len(t)
+        rest, again = " ".join(t[i + 1:]), []
+        m = re.match(r"again (.*?)(, |$)", rest)
+        if m:
+            again, rest = m.group(1).split(), rest[m.end():]
+        got = "".join(re.sub(".*=", "", x) for x in again if x.startswith("cond="))
+        m = re.search(r"results ([FP.]*)", rest)
+        if m:
+            got += m.group(1)
+            rest = rest[:m.start(1)] + rest[m.end(1):]
+        return ([x for x in t[:i] if x != "cond-flush"], rest,
+                sorted(got.replace(".", "")))
+
+    e, b = parts(emu), parts(brd)
+    if e[1:] != b[1:]:
+        return None
+    said = plain(b[0], True)
+    e, b = plain(e[0]), plain(b[0])
+    form = re.compile(r"^(exc\w+(/\d)?:)?(short|long|match)\w*(/ctx\w*)?")
+    if e in (b, said) or ("async" in brd[1:] and
+                          [form.sub(r"\1", q) for q in e] ==
+                          [form.sub(r"\1", q) for q in b]):
+        return "sync"
+    if e == b + ["discard"]:
+        return "end"
+    # The same path, with an exception's return address, and where it goes back to,
+    # further on: what was behind it has been done, a branch or two among it.
+    x, y = ([form.sub(r"\1", q) for q in path(t, "ctx=")] for t in (e, b))
+    if len(x) == len(y) and x != y:
+        for i, (p, q) in enumerate(zip(x, y)):
+            if p == q:
+                continue
+            if not (p.startswith("exc") or i and x[i - 1] == "ret"):
+                break
+            if re.sub("=.*", "", p) != re.sub("=.*", "", q) or \
+               not 0 < where(q) - where(p) <= 16:
+                break
+        else:
+            return "later"
+    # The same path, but for where a window opens and closes and an event is said.
+    def windows(t):
+        t = path(t, "event=")
+        return [q for i, q in enumerate(t)
+                if q != "on" and not (i and t[i - 1] == "on")]
+
+    if windows(e) == windows(b) and abs(atoms(e) - atoms(b)) <= 2:
+        return "pair"
+    return None
+
+
+def etm_permitted(core):
+    d = {}
+    if os.path.exists(ETM_PERMITTED):
+        with open(ETM_PERMITTED) as f:
+            for l in f:
+                w = l.split()
+                if w and w[0] == core:
+                    d[w[1]] = (w[2], w[3])
+    return d
+
+
+def crc(words):
+    return "%08x" % zlib.crc32(" ".join(words).encode())
+
+
 def compare_sys(emu_text, board_text):
     """The system suite: one line per test, compared by name -- and by
     which of that name it is: a table asked in a loop prints one each."""
@@ -649,7 +813,21 @@ def compare_sys(emu_text, board_text):
     for name in left:
         print("not compared: %s" % name)
         del brd[name]
+    may = etm_permitted(BOARD.frontend) if "etm-1" in brd else {}
+    why = {}
+    if PERMIT and "etm-1" in brd:
+        with open(ETM_PERMITTED, "a") as f:
+            for name in brd:
+                w = emu.get(name) != brd[name] and name not in may and \
+                    etm_why(emu.get(name, []), brd[name])
+                if w:
+                    may[name] = (w, crc(emu[name]))
+                    f.write("%s %s %s %s\n" % ((BOARD.frontend, name) + may[name]))
     for name in brd:
+        if emu.get(name) != brd[name] and name in may and \
+           may[name][1] == crc(emu.get(name, [])):
+            why[may[name][0]] = why.get(may[name][0], 0) + 1
+            continue
         if name in PERMITTED and emu.get(name) == [PERMITTED[name][0]] != brd[name]:
             print("permitted: %s: %s" % (name, PERMITTED[name][1]))
             continue
@@ -658,7 +836,8 @@ def compare_sys(emu_text, board_text):
             print("test %s" % name)
             print("    emu   %s" % " ".join(emu.get(name, ["(missing)"])))
             print("    board %s" % " ".join(brd[name]))
-    # The end of a trace lost, or its first frame, and the rest agrees.
+    for w in sorted(why):
+        print("permitted: %d: %s" % (why[w], ETM_WHY[w]))
     # What a probe reads from a core that is locked up is asked of the F746 alone.
     more = [n for n in emu if n not in brd and n not in left and
             (n != "lazy-lockup" or BOARD.frontend == "armv7m")]
@@ -868,11 +1047,13 @@ def main():
     ap.add_argument("--not", dest="leave", action="append", default=[],
                     metavar="TEST",
                     help="with --suite sys: leave this one out, and say so")
+    ap.add_argument("--permit", action="store_true",
+                    help="add what differs, and why is known, to etm-permitted.txt")
     ap.add_argument("--behind-gate", action="store_true",
                     help="the harness in the Non-secure state of --frontend "
                          "armv8m-tz or armv81m-tz, behind tz_gate.S")
     a = ap.parse_args()
-    global BOARD, GATE
+    global BOARD, GATE, PERMIT
     BOARD = BOARDS[a.board]
     GATE = a.behind_gate
     if a.suite == "tz":
@@ -880,10 +1061,13 @@ def main():
             sys.exit("--suite tz: this board has no Security Extension")
         BOARD.frontend = BOARD.tz.frontend
         a.emu_args += " --ram-base 0x%x --load 0x%x" % ((BOARD.tz.ram,) * 2)
+    if a.suite == "etm" and BOARD.etm:
+        BOARD.frontend = BOARD.tz.frontend  # the Secure state's answers
     if a.frontend:
         BOARD.frontend = a.frontend
     DEFINES.extend(a.define)
     NOT_ASKED.extend(a.leave)
+    PERMIT = a.permit
     os.makedirs(a.out, exist_ok=True)
 
     cmp = (lambda e, b: compare_sys(e, b)) if a.suite in ("sys", "tz") + tuple(PINS) else \

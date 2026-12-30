@@ -956,6 +956,11 @@ static void activate(armv7m_cpu_t *c, uint32_t excn, uint32_t vec)
     c->excl_open = false;
     sp_load(c);
     branch(c, vec);
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.exceptions)) {
+        armv7m_tu_exception(c, ARMV7M_TU_ENTER, EXC(excn));
+    }
+#endif
 }
 
 typedef enum { IGNORE_NONE, IGNORE_STACK, IGNORE_ALL } ignore_t;
@@ -1068,6 +1073,11 @@ bool tz_take(armv7m_cpu_t *c, uint32_t excn, uint32_t return_pc)
     uint32_t er;
     info_t x;
 
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.exceptions)) {
+        armv7m_tu_from(return_pc);
+    }
+#endif
     sp_save(c);
     x = push_stack(c, return_pc, &er);
     if (x.exc == 0u) {
@@ -1362,6 +1372,11 @@ static void pop_stack(armv7m_cpu_t *c, uint32_t er)
     c->pc_not_exc_return = armv7m_is_exc_return(c, c->r[ARMV7M_PC]);
     sp_load(c);
     c->excl_open = false;
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.exceptions)) {
+        armv7m_tu_exception(c, ARMV7M_TU_RETURN, c->xpsr & ARMV7M_IPSR_MASK);
+    }
+#endif
 }
 
 /* The value was put in the pc by something that only branches: an address
@@ -1402,6 +1417,11 @@ X tz_exc_return(armv7m_cpu_t *c, uint32_t excret)
         (TZ_BK(c, es, control) & ~ARMV7M_CONTROL_SPSEL) |
         ((er & TZ_ER_SPSEL) ? ARMV7M_CONTROL_SPSEL : 0u);
     deactivate(c, from | (es ? 0u : NS));
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.exceptions)) {
+        armv7m_tu_exception(c, ARMV7M_TU_EXIT, from);
+    }
+#endif
     if (inver || invpc) {
         c->sfsr |= inver ? SFSR_INVER : 0u;
         c->cfsr |= invpc ? UFSR_INVPC : 0u;

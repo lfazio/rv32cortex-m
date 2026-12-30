@@ -341,6 +341,11 @@ bool armv8m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
     const int32_t now = armv7m_exec_priority(c);
     const uint32_t faults = push_stack(c, return_pc);
 
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.exceptions)) {
+        armv7m_tu_from(return_pc);
+    }
+#endif
     c->cfsr |= faults;
     for (uint32_t i = 0u; i < 3u && faults != 0u; i++) {
         uint32_t d = derived[i].exc;
@@ -592,6 +597,11 @@ static void pop_stack(armv7m_cpu_t *c, uint32_t excret)
     c->xpsr = w[7] & 0xFF0FFDFFu;
     sp_load(c);
     c->excl_open = false;
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.exceptions)) {
+        armv7m_tu_exception(c, ARMV7M_TU_RETURN, c->xpsr & ARMV7M_IPSR_MASK);
+    }
+#endif
 }
 
 armv7m_exc_t armv8m_exc_return(armv7m_cpu_t *c, uint32_t excret)
@@ -610,6 +620,11 @@ armv7m_exc_t armv8m_exc_return(armv7m_cpu_t *c, uint32_t excret)
     c->control = (c->control & ~ARMV7M_CONTROL_SPSEL) |
                  ((excret & EXC_RETURN_SPSEL) ? ARMV7M_CONTROL_SPSEL : 0u);
     deactivate(c, from);
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.exceptions)) {
+        armv7m_tu_exception(c, ARMV7M_TU_EXIT, from);
+    }
+#endif
     if (!valid) {
         invalid_return(c, excret);
         return OK;

@@ -102,6 +102,10 @@ static inline bool armv81m_claims(uint32_t w0, uint32_t w1)
            (w0 & 0xFFDFu) == 0xE89Fu; /* CLRM */
 }
 
+/* Whether a Cortex-M55 refuses one in an IT block, and it does so where the condition
+ * does not hold too: UNDEFINED, of all that ARM leaves UNPREDICTABLE there. */
+bool armv81m_not_in_it(uint32_t w0, uint32_t w1);
+
 /* What a Cortex-M55 runs a refused encoding as, or false: more should-be
  * bits that it does not look at than armv8m_canonical's Cortex-M33. */
 bool armv81m_canonical(uint16_t *pw0, uint16_t *pw1);

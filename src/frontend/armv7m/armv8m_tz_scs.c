@@ -24,6 +24,7 @@
 #define NVIC_IPR 0x400u
 #define SCB_ICSR 0xD04u
 #define SCB_AIRCR 0xD0Cu
+#define SCB_DEMCR 0xDFCu
 #define SCB_SCR 0xD10u
 #define SCB_CCR 0xD14u
 #define SCB_SHPR1 0xD18u
@@ -561,6 +562,11 @@ static emu_fault_t access(const view_t *w, uint32_t off, uint32_t size,
                              (c->ccr & CCR_USERSETMPEND) != 0u)) {
         return fault;
     }
+#if ARMV7M_TU
+    if (write && (off & ~3u) == SCB_DEMCR && armv7m_tu_waits(c)) {
+        return fault;
+    }
+#endif
     if (size == 4u) {
         if (write) {
             word_write(w, off & ~3u, *v);

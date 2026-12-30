@@ -1,13 +1,13 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * armv7m_etm.c - the Cortex-M7's Embedded Trace Macrocell: every branch that a
- * program takes or does not take, every exception, and where each went
- * (docs/trace.md).
+ * armv7m_etm.c - the Embedded Trace Macrocell of a Cortex-M7, an M33 and an M55:
+ * every branch that a program takes or does not take, every exception, and where each
+ * went (docs/trace.md).
  *
  * The packets are the ETMv4 specification's (IHI 0064, chapter 6), and the choices
- * that it leaves are an STM32F746's, as it answered tests/armv7m-diff/etm.c: what an
- * address is said as, when a context is, which routines' returns need none, what a
- * comparator of the DWT starts and stops.
+ * that it leaves are those of an STM32F746, an RP2350 and an STM32N6, as they answered
+ * tests/armv7m-diff/etm.c: what an address is said as, when a context is, which
+ * routines' returns need none, what a comparator of the DWT starts and stops.
  *
  * **The time is instructions**, one a cycle, as the other units have it: a cycle
  * count of this trace is a count of instructions. Nothing is ever lost, so that there
@@ -25,6 +25,10 @@
 #include "armv7m/armv7m_cpu.h"
 
 #include "emu/emu_bus.h"
+
+#if ARMV81M_ANY
+#include "armv81m.h"
+#endif
 
 #include <stddef.h>
 #include <string.h>
@@ -49,6 +53,16 @@
 #define THREAD 0u
 #define HANDLER 3u
 
+/* Whose it is. The two of ARMv8-M have much in common, and it is `e.part != M7`. */
+#if !ARMV8M_ANY
+#define PART(c) M7
+#elif !ARMV81M_ANY
+#define PART(c) (armv7m_is_v8(c) ? M33 : M7)
+#else
+#define PART(c) (!armv7m_is_v8(c) ? M7 : armv7m_is_v81(c) ? M55 : M33)
+#endif
+enum { M7, M33, M55, PARTS };
+
 #define ATOMS 24u  /* a packet's most */
 #define DEEP 2u    /* the return stack: TRCIDR... has it nowhere, and it is 2 */
 #define TOKENS 6u
@@ -64,6 +78,7 @@ enum {
     TRACEIDR,
     VICTLR,
     VIPCSSCTLR,
+    EXTINSELR,
     CNTRLDVR0,
     RSCTLR2,
     RSCTLR3,
@@ -75,35 +90,62 @@ enum {
     REGISTERS
 };
 
-/* What can be written, as the part reads it back; and what is always there. */
+/* What can be written, as the part reads it back; and what is always there. An M33 has
+ * fewer of them than an M7, and an M55 what twice the comparators need. */
+#define SAME(v) {v, v, v}
+#define LESS(m7, v8) {m7, v8, v8}
 static const struct {
     uint16_t at;
     uint16_t fixed;
-    uint32_t writable;
+    uint32_t writable[PARTS];
 } k_register[REGISTERS] = {
-    [CONFIGR] = {0x010u, 1u, 0x00001F18u},   [AUXCTLR] = {0x018u, 0u, 0x00000D75u},
-    [EVENTCTL0R] = {0x020u, 0u, 0x00008787u}, [EVENTCTL1R] = {0x024u, 0u, 0x00001803u},
-    [STALLCTLR] = {0x02Cu, 0u, 0x0000010Cu}, [TSCTLR] = {0x030u, 0u, 0x00000087u},
-    [CCCTLR] = {0x038u, 0u, 0x00000FFFu},    [TRACEIDR] = {0x040u, 0u, 0x0000007Fu},
-    [VICTLR] = {0x080u, 0u, 0x00090E87u},    [VIPCSSCTLR] = {0x08Cu, 0u, 0x000F000Fu},
-    [CNTRLDVR0] = {0x140u, 0u, 0x0000FFFFu}, [RSCTLR2] = {0x208u, 0u, 0x003700FFu},
-    [RSCTLR3] = {0x20Cu, 0u, 0x001700FFu},   [SSCCR0] = {0x280u, 0u, 0x01000000u},
-    [SSCSR0] = {0x2A0u, 8u, 0x80000000u},    [SSPCICR0] = {0x2C0u, 0u, 0x0000000Fu},
-    [PDCR] = {0x310u, 0u, 0x00000008u},      [ITCTRL] = {0xF00u, 0u, 0x00000001u},
+    [CONFIGR] = {0x010u, 1u, SAME(0x00001F18u)},
+    [AUXCTLR] = {0x018u, 0u, LESS(0x00000D75u, 0x0000000Fu)},
+    [EVENTCTL0R] = {0x020u, 0u, LESS(0x00008787u, 0x00008383u)},
+    [EVENTCTL1R] = {0x024u, 0u, SAME(0x00001803u)},
+    [STALLCTLR] = {0x02Cu, 0u, SAME(0x0000010Cu)},
+    [TSCTLR] = {0x030u, 0u, LESS(0x00000087u, 0x00000083u)},
+    [CCCTLR] = {0x038u, 0u, SAME(0x00000FFFu)},
+    [TRACEIDR] = {0x040u, 0u, SAME(0x0000007Fu)},
+    [VICTLR] = {0x080u, 0u, LESS(0x00090E87u, 0x00090E83u)},
+    [VIPCSSCTLR] = {0x08Cu, 0u, {0x000F000Fu, 0x000F000Fu, 0x00FF00FFu}},
+    [EXTINSELR] = {0x120u, 0u, {0u, 0u, 0xFFFFFFFFu}},
+    [CNTRLDVR0] = {0x140u, 0u, SAME(0x0000FFFFu)},
+    [RSCTLR2] = {0x208u, 0u, {0x003700FFu, 0x0033000Fu, 0x003300FFu}},
+    [RSCTLR3] = {0x20Cu, 0u, {0x001700FFu, 0x0013000Fu, 0x001300FFu}},
+    [SSCCR0] = {0x280u, 0u, SAME(0x01000000u)},
+    [SSCSR0] = {0x2A0u, 8u, SAME(0x80000000u)},
+    [SSPCICR0] = {0x2C0u, 0u, {0x0000000Fu, 0x0000000Fu, 0x000000FFu}},
+    [PDCR] = {0x310u, 0u, SAME(0x00000008u)},
+    [ITCTRL] = {0xF00u, 0u, SAME(0x00000001u)},
 };
 
 static const struct {
     uint16_t at;
-    uint32_t v;
+    uint32_t v[PARTS];
 } k_id[] = {
-    {0x180u, 0x00000001u}, {0x190u, 0x00000001u}, {0x1E0u, 0x080006E1u},
-    {0x1E4u, 0x4100F400u}, {0x1E8u, 0x00000004u}, {0x1ECu, 0x07090004u},
-    {0x1F0u, 0x00114000u}, {0x1F4u, 0x90C70002u}, {SYNC_PERIOD, 10u},
-    {0x314u, 0x00000001u}, {0xFA0u, 0x0000000Fu}, {0xFB8u, 0x000000C0u},
-    {0xFBCu, 0x47704A13u}, {0xFCCu, 0x00000013u}, {0xFD0u, 0x00000004u},
-    {0xFE0u, 0x00000075u}, {0xFE4u, 0x000000B9u}, {0xFE8u, 0x0000000Bu},
-    {0xFF0u, 0x0000000Du}, {0xFF4u, 0x00000090u}, {0xFF8u, 0x00000005u},
-    {0xFFCu, 0x000000B1u},
+    {0x180u, {1u, 0u, 0u}},
+    {0x190u, SAME(0x00000001u)},
+    {0x1E0u, LESS(0x080006E1u, 0x280006E1u)},
+    {0x1E4u, {0x4100F400u, 0x4100F422u, 0x4100F454u}},
+    {0x1E8u, SAME(0x00000004u)},
+    {0x1ECu, LESS(0x07090004u, 0x0F090004u)},
+    {0x1F0u, {0x00114000u, 0x00114000u, 0x00118000u}},
+    {0x1F4u, {0x90C70002u, 0x90C70004u, 0x90C70884u}},
+    {SYNC_PERIOD, SAME(10u)},
+    {0x314u, SAME(0x00000001u)},
+    {0xFA0u, SAME(0x0000000Fu)},
+    {0xFB8u, LESS(0x000000C0u, 0x000000CCu)},
+    {0xFBCu, {0x47704A13u, 0x47724A13u, 0x47754A13u}},
+    {0xFCCu, SAME(0x00000013u)},
+    {0xFD0u, SAME(0x00000004u)},
+    {0xFE0u, {0x00000075u, 0x00000021u, 0x00000022u}},
+    {0xFE4u, LESS(0x000000B9u, 0x000000BDu)},
+    {0xFE8u, {0x0000000Bu, 0x0000002Bu, 0x0000004Bu}},
+    {0xFF0u, SAME(0x0000000Du)},
+    {0xFF4u, SAME(0x00000090u)},
+    {0xFF8u, SAME(0x00000005u)},
+    {0xFFCu, SAME(0x000000B1u)},
 };
 
 /* What an instruction is to a trace. */
@@ -115,6 +157,7 @@ struct insn {
     bool indirect;
     bool link;
     bool conditional; /* and is no branch                    */
+    bool selects;     /* by a condition, outside an IT block */
     uint8_t kind;     /* TRCCONFIGR.COND's: 1 loads, 2 stores, 4 the others */
     uint8_t level;
     uint32_t pc;
@@ -124,7 +167,8 @@ struct insn {
 static struct etm {
     uint32_t reg[REGISTERS];
     uint32_t claim;
-    bool locked;
+    uint8_t part;
+    bool locked; /* an M7's: the others have none */
     bool enabled;
 
     /* From here on it is new each time that it is turned on. */
@@ -137,6 +181,7 @@ static struct etm {
                  * the last instructions went (IHI 0064, appendix D)          */
 
     /* ViewInst, and what it is made of */
+    bool waits; /* ARMv8-M: for a barrier, or an exception, behind the turning on */
     bool tracing;
     bool begun;   /* the first packet of all has been sent   */
     bool zero;    /* the counter's, now                      */
@@ -149,6 +194,8 @@ static struct etm {
     uint32_t last[3];  /* addresses, as whoever reads this has them    */
     uint32_t level;    /* and the context                              */
     bool afresh;       /* neither is known, and both are to be said    */
+    bool again;        /* ARMv8-M: the context is, and the same        */
+    bool flush;        /* an M55's, behind what a trace begins with    */
     bool uncommitted;  /* a branch or exception not said to be certain */
     bool due;          /* an address: where the last one went          */
     bool moved;        /* and something was run there                  */
@@ -220,38 +267,45 @@ static void synchronize(void)
     out(k_async, sizeof(k_async));
     b[2] = (uint8_t)((option(CYCLES) ? 1u : 0u) | (conditions() << 1));
     b[3] = e.uncommitted ? 1u : 0u;
+    if (e.part != M7) { /* nothing is ever uncertain, and it is not said */
+        b[1] = 1u;
+        n = 3u;
+    }
     if (option(CYCLES)) {
         b[1] |= 8u;
         n += sevens(&b[n], e.reg[CCCTLR]);
     }
     out(b, n);
+    e.flush = e.part == M55 && conditions() != 0u;
     memset(e.last, 0, sizeof(e.last));
     e.afresh = true;
     e.depth = 0u;
 }
 
 /* An address, in the fewest bytes that say it to one who has the last three; and
- * the context, where it is another. */
+ * the context, where it is another -- which on ARMv8-M is one packet with all of it. */
 static void address(uint32_t at, uint32_t level)
 {
-    const bool context = e.afresh || level != e.level;
+    const bool context = e.afresh || e.again || level != e.level;
+    const bool whole = e.afresh || (context && e.part != M7);
     const uint32_t other = at ^ e.last[0];
+    const uint32_t short7 = e.part == M33 ? 7u : 8u; /* one of the 8 bits is not used */
     uint8_t b[6] = {0x9Bu, (uint8_t)((at >> 1) & 0x7Fu), (uint8_t)(at >> 8),
                     (uint8_t)(at >> 16), (uint8_t)(at >> 24), (uint8_t)level};
     uint32_t n = 5u;
     uint32_t same = 3u;
 
-    if (!e.afresh) {
+    if (!whole) {
         for (same = 0u; same < 3u && e.last[same] != at; same++) {
         }
     }
     if (same < 3u) {
         b[0] = (uint8_t)(0x90u + same);
         n = 1u;
-    } else if (!e.afresh && (other >> 16) == 0u) {
+    } else if (!whole && (other >> 16) == 0u) {
         b[0] = 0x96u;
         n = 2u;
-        if ((other >> 8) != 0u) {
+        if ((other >> short7) != 0u) {
             b[1] |= 0x80u;
             n = 3u;
         }
@@ -270,6 +324,7 @@ static void address(uint32_t at, uint32_t level)
     e.last[0] = at;
     e.level = level;
     e.afresh = false;
+    e.again = false;
 }
 
 /* The oldest of the atoms that are held, as many as one byte has. */
@@ -324,6 +379,19 @@ static void let_atoms(void)
     }
 }
 
+/* ARMv8-M's, behind a barrier: the context, though it is the same, where there was no
+ * address to say it with. */
+static void let_context(uint32_t level)
+{
+    const uint8_t c[2] = {0x81u, (uint8_t)level};
+
+    if (e.again && !e.afresh) {
+        let_atoms();
+        out(c, 2u);
+        e.again = false;
+    }
+}
+
 /* Where the last branch went, if anything was run there. */
 static void let_address(void)
 {
@@ -339,7 +407,9 @@ static void let_tokens(void)
     if (e.tokens_held == 0u) {
         return;
     }
-    let_address();
+    if (e.part != M55 || e.due) { /* an M55's atoms may still be behind them */
+        let_address();
+    }
     if (e.tokens_held == 1u) {
         out1(0x48u | (e.tokens >> 10));
     } else {
@@ -370,10 +440,12 @@ static bool since_count(uint32_t *n)
 static void say_count(void)
 {
     const uint32_t least = e.reg[CCCTLR];
+    /* Behind the header, how many it says to be certain: nothing where all are. */
+    const uint32_t says = e.part == M7 ? 1u : 0u;
     uint32_t n;
     const bool known = since_count(&n);
     uint8_t b[4] = {0x0Eu, 1u};
-    uint32_t size = 2u;
+    uint32_t size = 1u + says;
 
     if (known && n < least) {
         return;
@@ -387,8 +459,9 @@ static void say_count(void)
     } else if (n - least < 16u) {
         b[0] = 0x0Cu;
         b[1] = (uint8_t)(n - least);
+        size = 2u;
     } else {
-        size += sevens(&b[2], n - least);
+        size += sevens(&b[1u + says], n - least);
     }
     out(b, size);
     e.counted = true;
@@ -441,7 +514,7 @@ static void trace_on(const struct insn *k)
     out1(0x04u);
     e.tracing = true;
     e.opening = true;
-    e.afresh = true;
+    e.afresh = e.afresh || e.part == M7;
     e.depth = 0u;
     go_to(k->pc, k->level);
 }
@@ -450,7 +523,7 @@ static void commit(void)
 {
     static const uint8_t k_commit[2] = {0x2Du, 1u};
 
-    if (e.uncommitted) {
+    if (e.uncommitted && e.part == M7) {
         out(k_commit, 2u);
         e.uncommitted = false;
     }
@@ -553,6 +626,11 @@ static void trace(const struct insn *k, uint32_t to, bool returns)
     if (e.due || e.held == ATOMS) {
         let_address();
     }
+    let_context(k->level);
+    if (e.flush) {
+        e.flush = false;
+        out1(0x43u);
+    }
 
     const bool blind = e.afresh; /* no address since the synchronization */
     const bool first = blind || e.opening;
@@ -571,6 +649,7 @@ static void trace(const struct insn *k, uint32_t to, bool returns)
         go_to(to, k->level);
     }
     e.time_due = e.time_due || (k->isb && k->done);
+    e.again = e.part != M7 && k->isb;
     say_time();
 }
 
@@ -591,8 +670,17 @@ static void made(uint32_t to, bool returns)
     uint32_t events = 0u;
 
     count_down();
-    if ((startstop & 0xFu & matches) != 0u) {
+    if (e.waits) {
+        e.waits = !(k.isb && k.done);
+        return;
+    }
+    if ((startstop & 0xFFu & matches) != 0u) {
         e.reg[VICTLR] |= STARTED;
+    }
+    e.fires = (e.reg[SSPCICR0] & matches) != 0u &&
+              ((e.reg[SSCSR0] & FIRED) == 0u || e.reg[SSCCR0] != 0u);
+    if (e.fires) {
+        e.reg[SSCSR0] |= FIRED;
     }
     if (viewed(&k, matches) || e.open) {
         if (!e.tracing) {
@@ -619,12 +707,6 @@ static void made(uint32_t to, bool returns)
     }
     if (selected(e.reg[TSCTLR], matches) != 0u) {
         e.time_due = true;
-    }
-    e.fires = false;
-    if ((e.reg[SSPCICR0] & matches) != 0u &&
-        ((e.reg[SSCSR0] & FIRED) == 0u || e.reg[SSCCR0] != 0u)) {
-        e.fires = true;
-        e.reg[SSCSR0] |= FIRED;
     }
 }
 
@@ -673,8 +755,8 @@ static void narrow(const armv7m_cpu_t *c, uint32_t w, struct insn *k)
         k->done = (c->r[w & 7u] == 0u) != ((w & 0x0800u) != 0u);
     } else if ((w & 0xF800u) == 0xE000u) {
         /* B */
-    } else if ((w & 0xFF07u) == 0x4700u) {
-        k->indirect = true;
+    } else if ((w & 0xFF07u) == 0x4700u || (e.part != M7 && (w & 0xFF07u) == 0x4704u)) {
+        k->indirect = true; /* BX and BLX, and to the Non-secure state */
         k->link = (w & 0x80u) != 0u;
     } else if ((w & 0xFD87u) == 0x4487u || (w & 0xFF00u) == 0xBD00u) {
         k->indirect = true; /* ADD and MOV to the pc, and POP */
@@ -684,9 +766,38 @@ static void narrow(const armv7m_cpu_t *c, uint32_t w, struct insn *k)
     }
 }
 
+#if ARMV81M_ANY
+/* ARMv8.1-M's loops (armv81m.c): the two that may go round or past one are direct
+ * branches, made or not. DLS, LCTP and a branch told in advance are none. */
+static void loops(const armv7m_cpu_t *c, uint32_t w, uint32_t w1, struct insn *k)
+{
+    const uint32_t left = c->r[ARMV7M_LR];
+    const uint32_t size = (w >> 4) & 3u;
+
+    k->kind = 4u;
+    k->branch = (w & 0x0780u) == 0u && (w1 & 0x2000u) == 0u;
+    if (!k->branch) {
+        return;
+    }
+    if ((w & 0x4Fu) == 0x0Fu) { /* LE, that no count ends, and LETP */
+        k->done = size == 0u   ? left > 1u
+                  : size == 1u ? left > (16u >> armv81m_ltpsize(c))
+                               : true;
+    } else { /* WLS and WLSTP, past the loop */
+        k->done = c->r[w & 15u] == 0u;
+    }
+}
+#endif
+
 static void wide(const armv7m_cpu_t *c, uint32_t w, uint32_t w1, struct insn *k)
 {
     k->branch = true;
+#if ARMV81M_ANY
+    if (e.part == M55 && (w & 0xF800u) == 0xF000u && (w1 & 0xD001u) == 0xC001u) {
+        loops(c, w, w1, k);
+        return;
+    }
+#endif
     if ((w & 0xF800u) == 0xF000u && (w1 & 0x8000u) != 0u) {
         if ((w1 & 0x1000u) != 0u) {
             k->link = (w1 & 0x4000u) != 0u;
@@ -703,13 +814,23 @@ static void wide(const armv7m_cpu_t *c, uint32_t w, uint32_t w1, struct insn *k)
     }
     if (((w & 0xFFF0u) == 0xE8D0u && (w1 & 0xFFE0u) == 0xF000u) || /* TBB, TBH */
         ((w & 0xFF70u) == 0xF850u && (w1 >> 12) == 15u) ||         /* LDR      */
-        ((w & 0xFE50u) == 0xE810u && (w1 & 0x8000u) != 0u)) {      /* LDM      */
+        ((w & 0xFE50u) == 0xE810u && (w1 & 0x8000u) != 0u &&       /* LDM      */
+         (e.part == M7 || w != 0xE89Fu))) {                        /* not CLRM */
         k->indirect = true;
         return;
     }
     k->branch = false;
-    if ((w & 0xFE50u) == 0xF810u && (w1 >> 12) == 15u) {
-        k->kind = 4u; /* PLD and PLI, which load nothing */
+    if (((w & 0xFE50u) == 0xF810u && (w1 >> 12) == 15u) ||
+        (e.part != M7 && (w & 0xFFF0u) == 0xE840u && (w1 & 0xF03Fu) == 0xF000u)) {
+        k->kind = 4u; /* PLD and PLI, which load nothing, and TT */
+#if ARMV81M_ANY
+    } else if (e.part == M55 && (w == 0xE89Fu || (w & 0xFFBFu) == 0xEC9Fu)) {
+        k->kind = 4u; /* CLRM and VSCCLRM */
+    } else if (e.part == M55 && (w & 0xFFF0u) == 0xEA50u && (w1 & 0xC000u) == 0x8000u) {
+        k->kind = 4u; /* CSEL and its kin, a condition of whose own they have */
+        k->selects = true;
+        k->done = holds(c->xpsr, (w1 >> 4) & 15u);
+#endif
     } else if ((w & 0xFE00u) == 0xE800u || (w & 0xFE00u) == 0xF800u ||
         ((w & 0xFE00u) == 0xEC00u && (w & 0xFFE0u) != 0xEC40u)) {
         k->kind = (w & 0x10u) != 0u ? 1u : 2u;
@@ -743,7 +864,7 @@ void armv7m_etm_next(const armv7m_cpu_t *c, uint32_t pc, bool any)
             wide(c, w, w1, &k);
         }
     }
-    k.conditional = in_it && !k.branch;
+    k.conditional = (in_it && !k.branch) || k.selects;
     e.k = k;
     e.ahead = false;
     e.spent = false;
@@ -885,6 +1006,9 @@ static void exception(uint32_t type, uint32_t from, uint32_t level)
     bool where = true; /* from where it returns to is where a branch had gone */
 
     let_go();
+    if (e.moved) {
+        let_context(e.level);
+    }
     if (e.chain) {
         /* a handler's, that it goes on from as if there had been a return */
     } else if (e.due) {
@@ -903,7 +1027,9 @@ static void exception(uint32_t type, uint32_t from, uint32_t level)
     address(from, level);
     e.open = false;
     e.uncommitted = true;
-    e.depth = 0u;
+    if (e.part == M7) {
+        e.depth = 0u;
+    }
 }
 
 void armv7m_etm_enter(const armv7m_cpu_t *c, uint32_t exc, uint32_t from)
@@ -916,8 +1042,10 @@ void armv7m_etm_enter(const armv7m_cpu_t *c, uint32_t exc, uint32_t from)
         made(from, false); /* an SVC, which has been made */
         e.spent = true;
     }
+    e.waits = false;
     if (e.tracing) {
-        const uint32_t level = !e.chain                            ? e.k.level
+        const uint32_t level = !e.chain        ? e.k.level
+                               : e.part == M33 ? HANDLER
                                : (c->r[ARMV7M_LR] & 8u) != 0u ? THREAD
                                                               : HANDLER;
 
@@ -947,7 +1075,10 @@ void armv7m_etm_exit(void)
 {
     e.chain = true;
     e.due = false;
-    e.depth = 0u;
+    e.waits = false;
+    if (e.part == M7) {
+        e.depth = 0u;
+    }
     if (e.tracing) {
         let_go();
         out1(0x07u);
@@ -970,7 +1101,7 @@ void armv7m_etm_return(const armv7m_cpu_t *c)
 void armv7m_etm_lazy(const armv7m_cpu_t *c, uint32_t pc)
 {
     armv7m_etm_reached(c, pc);
-    if (e.tracing) {
+    if (e.tracing && e.part == M7) {
         exception(LAZY_SAVE, e.k.pc, e.k.level);
         go_to(e.k.pc, e.k.level);
     }
@@ -992,10 +1123,11 @@ bool armv7m_etm_enabled(void)
     return e.enabled;
 }
 
-static void turn_on(void)
+static void turn_on(bool debugger)
 {
     memset(&e.k, 0, sizeof(e) - offsetof(struct etm, k));
     e.enabled = true;
+    e.waits = e.part != M7 && !debugger;
     e.counter = e.reg[CNTRLDVR0];
 }
 
@@ -1014,16 +1146,17 @@ static void turn_off(void)
 
 void armv7m_etm_cut(void)
 {
-    e.enabled = false;
+    e.enabled = e.enabled && e.part != M7;
 }
 
-void armv7m_etm_reset(void)
+void armv7m_etm_reset(const armv7m_cpu_t *c)
 {
     memset(&e, 0, sizeof(e));
+    e.part = PART(c);
     for (uint32_t i = 0u; i < REGISTERS; i++) {
         e.reg[i] = k_register[i].fixed;
     }
-    e.locked = true;
+    e.locked = e.part == M7;
 }
 
 uint32_t armv7m_etm_read(uint32_t off, bool debugger)
@@ -1035,7 +1168,7 @@ uint32_t armv7m_etm_read(uint32_t off, bool debugger)
     }
     for (uint32_t i = 0u; i < sizeof(k_id) / sizeof(k_id[0]); i++) {
         if (k_id[i].at == off) {
-            return k_id[i].v;
+            return k_id[i].v[e.part];
         }
     }
     switch (off) {
@@ -1046,7 +1179,7 @@ uint32_t armv7m_etm_read(uint32_t off, bool debugger)
     case 0xFA4u:
         return e.claim;
     case 0xFB4u:
-        return debugger ? 0u : e.locked ? 3u : 1u;
+        return debugger || e.part != M7 ? 0u : e.locked ? 3u : 1u;
     default:
         return 0u;
     }
@@ -1055,7 +1188,7 @@ uint32_t armv7m_etm_read(uint32_t off, bool debugger)
 void armv7m_etm_write(uint32_t off, uint32_t v, bool debugger)
 {
     if (off == 0xFB0u) {
-        e.locked = v != 0xC5ACCE55u;
+        e.locked = v != 0xC5ACCE55u && e.part == M7;
         return;
     }
     if (e.locked && !debugger) {
@@ -1063,7 +1196,7 @@ void armv7m_etm_write(uint32_t off, uint32_t v, bool debugger)
     }
     if (off == PRGCTLR) {
         if ((v & 1u) != 0u && !e.enabled) {
-            turn_on();
+            turn_on(debugger);
         } else if ((v & 1u) == 0u && e.enabled) {
             turn_off();
         }
@@ -1074,7 +1207,7 @@ void armv7m_etm_write(uint32_t off, uint32_t v, bool debugger)
     } else if (!e.enabled) { /* and while it traces nothing of it can be changed */
         for (uint32_t i = 0u; i < REGISTERS; i++) {
             if (k_register[i].at == off) {
-                e.reg[i] = (v & k_register[i].writable) | k_register[i].fixed;
+                e.reg[i] = (v & k_register[i].writable[e.part]) | k_register[i].fixed;
             }
         }
     }

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * armv7m_etm.h - the Cortex-M7's Embedded Trace Macrocell, an ETMv4
- * (armv7m_etm.c, docs/trace.md).
+ * armv7m_etm.h - the Embedded Trace Macrocell of a Cortex-M7, an M33 and an M55, an
+ * ETMv4 (armv7m_etm.c, docs/trace.md).
  *
  * armv7m_tu.c has the registers' region, runs the core an instruction at a time while
  * this traces, and takes the packets to the pin. Translated code tells it of each
@@ -14,10 +14,11 @@
 
 struct armv7m_cpu;
 
-void armv7m_etm_reset(void);
+void armv7m_etm_reset(const struct armv7m_cpu *c);
 /* TRCPRGCTLR.EN: it traces, whether anything of what runs is to be traced or not. */
 bool armv7m_etm_enabled(void);
-/* DEMCR.TRCENA has been taken away. */
+/* DEMCR.TRCENA has been taken away: an M7's stops, and ARMv8-M's have nothing to do
+ * with it. */
 void armv7m_etm_cut(void);
 
 /* Registers, `off` from 0xE004_1000. A program has the lock to open first. */

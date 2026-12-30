@@ -1172,6 +1172,37 @@ static X coprocessor(armv7m_cpu_t *c, uint32_t w0, uint32_t w1, uint32_t pc)
     return ARMV7M_X_UNDEF;
 }
 
+/*
+ * Asked of the N6's, 740 words of it (in-it.py): the vectors but for the moves between
+ * one and the general registers, half-precision's arithmetic, what a unit of FPv5 has
+ * that is never conditional, CSEL and its like, the loops' two ends and VCTP, and CSDB. What
+ * may be there is what looks at the coprocessor's space no further than a move or a load
+ * does, the shifts of 64 bits, CLRM and VSCCLRM. A Cortex-M33 refuses none.
+ */
+EMU_NOINLINE bool armv81m_not_in_it(uint32_t w0, uint32_t w1)
+{
+    if (!armv81m_claims(w0, w1)) {
+        return w0 == 0xF3AFu && w1 == 0x8014u; /* CSDB */
+    }
+    if ((w0 & 0xF800u) == 0xF000u) {
+        /* A branch future, which has a boff, and LCTP are not refused. */
+        return (w0 & 0x0780u) == 0u && (w0 != 0xF00Fu || w1 != 0xE001u);
+    }
+    if ((w0 & 0xFFF0u) == 0xEA50u) {
+        return (w1 & 0xC000u) == 0x8000u;
+    }
+    if ((w0 & 0xEF00u) == 0xEE00u && (w1 & 0x0F00u) == 0x0900u) {
+        return true;
+    }
+    if ((w0 & 0xFF00u) == 0xFE00u && (w1 & 0x0E00u) == 0x0A00u) {
+        return true;
+    }
+    const mve_insn_t d = armv81m_mve_decode(w0 << 16 | w1);
+
+    return d.row != NULL && d.row->op != MVE_VMOVGQ && d.row->op != MVE_VMOVQG &&
+           d.row->op != MVE_VMOVRR && d.row->op != MVE_VMOVQQ;
+}
+
 /* The MVE instructions that are done a beat at a time: all of them but
  * the moves between a lane and a general register. */
 static bool beatwise(uint32_t w)

@@ -331,6 +331,15 @@ static bool armv7m_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
                                     unsigned index)
 {
     (void)index;
+#if ARMV7M_TU
+    if (armv7m_has_tu(cpu_of(cpu)) &&
+        !(emu_bus_add_mmio(bus, "itm-dwt", ARMV7M_TU_BASE, ARMV7M_TU_SIZE,
+                           &armv7m_tu_ops, cpu_of(cpu)) &&
+          emu_bus_add_mmio(bus, "tpiu", ARMV7M_TPIU_BASE, ARMV7M_TPIU_SIZE,
+                           &armv7m_tpiu_ops, cpu_of(cpu)))) {
+        return false;
+    }
+#endif
 #if ARMV8M_TZ_ANY
     if (armv7m_is_tz(cpu_of(cpu))) { /* the state's own, and the other's */
         return emu_bus_add_mmio(bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,
@@ -344,15 +353,6 @@ static bool armv7m_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
     if (armv7m_is_v6(cpu_of(cpu))) {
         return emu_bus_add_mmio(bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,
                                 &armv6m_scs_ops, cpu_of(cpu));
-    }
-#endif
-#if ARMV7M_TU
-    if (armv7m_has_tu(cpu_of(cpu)) &&
-        !(emu_bus_add_mmio(bus, "itm-dwt", ARMV7M_TU_BASE, ARMV7M_TU_SIZE,
-                           &armv7m_tu_ops, cpu_of(cpu)) &&
-          emu_bus_add_mmio(bus, "tpiu", ARMV7M_TPIU_BASE, ARMV7M_TPIU_SIZE,
-                           &armv7m_tpiu_ops, cpu_of(cpu)))) {
-        return false;
     }
 #endif
     return emu_bus_add_mmio(bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,

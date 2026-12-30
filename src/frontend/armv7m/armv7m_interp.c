@@ -2755,7 +2755,9 @@ static STEP_INLINE X step(armv7m_cpu_t *c, uint16_t hw, uint16_t w1,
 again:
 #endif
 #if ARMV81M_ANY
-    if (armv7m_is_v81(c) && len == 4u && armv81m_claims(hw, w1)) {
+    if (was_in_it && armv7m_is_v81(c) && len == 4u && armv81m_not_in_it(hw, w1)) {
+        x = ARMV7M_X_UNDEF;
+    } else if (armv7m_is_v81(c) && len == 4u && armv81m_claims(hw, w1)) {
         if (runs) {
             x = armv81m_exec(c, hw, w1, pc);
         }

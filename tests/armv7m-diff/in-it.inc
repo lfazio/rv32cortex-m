@@ -1,0 +1,743 @@
+/* Made by in-it.py. */
+0xFE200A81u, /* vselge.f32 s0, s1, s2 */
+0xFE000A81u, /* vseleq.f32 s0, s1, s2 */
+0xFE300A81u, /* vselgt.f32 s0, s1, s2 */
+0xFE100A81u, /* vselvs.f32 s0, s1, s2 */
+0xFE800A81u, /* vmaxnm.f32 s0, s1, s2 */
+0xFE800AC1u, /* vminnm.f32 s0, s1, s2 */
+0xFEB80A60u, /* vrinta.f32 s0, s1 */
+0xFEB90A60u, /* vrintn.f32 s0, s1 */
+0xFEBA0A60u, /* vrintp.f32 s0, s1 */
+0xFEBB0A60u, /* vrintm.f32 s0, s1 */
+0xEEB60AE0u, /* vrintz.f32 s0, s1 */
+0xEEB70A60u, /* vrintx.f32 s0, s1 */
+0xEEB60A60u, /* vrintr.f32 s0, s1 */
+0xFEBC0AE0u, /* vcvta.s32.f32 s0, s1 */
+0xFEBC0A60u, /* vcvta.u32.f32 s0, s1 */
+0xFEBD0AE0u, /* vcvtn.s32.f32 s0, s1 */
+0xFEBD0A60u, /* vcvtn.u32.f32 s0, s1 */
+0xFEBE0AE0u, /* vcvtp.s32.f32 s0, s1 */
+0xFEBE0A60u, /* vcvtp.u32.f32 s0, s1 */
+0xFEBF0AE0u, /* vcvtm.s32.f32 s0, s1 */
+0xFEBF0A60u, /* vcvtm.u32.f32 s0, s1 */
+0xEEB20A60u, /* vcvtb.f32.f16 s0, s1 */
+0xEEB20AE0u, /* vcvtt.f32.f16 s0, s1 */
+0xEEB30A60u, /* vcvtb.f16.f32 s0, s1 */
+0xEEB30AE0u, /* vcvtt.f16.f32 s0, s1 */
+0xEE300A81u, /* vadd.f32 s0, s1, s2 */
+0xEEA00A81u, /* vfma.f32 s0, s1, s2 */
+0xEEB70A00u, /* vmov.f32 s0, #1.0 */
+0xEE100A10u, /* vmov r0, s0 */
+0xEC300A00u, /* vlldm r0 */
+0xEC200A00u, /* vlstm r0 */
+0xE97FE97Fu, /* sg */
+0xF3AF8014u, /* csdb */
+0xE841F000u, /* tt r0, r1 */
+#ifdef DIFF_V81M
+0xEE300981u, /* vadd.f16 s0, s1, s2 */
+0xEE3009C1u, /* vsub.f16 s0, s1, s2 */
+0xEE200981u, /* vmul.f16 s0, s1, s2 */
+0xEE2009C1u, /* vnmul.f16 s0, s1, s2 */
+0xEE800981u, /* vdiv.f16 s0, s1, s2 */
+0xEE000981u, /* vmla.f16 s0, s1, s2 */
+0xEE0009C1u, /* vmls.f16 s0, s1, s2 */
+0xEE1009C1u, /* vnmla.f16 s0, s1, s2 */
+0xEE100981u, /* vnmls.f16 s0, s1, s2 */
+0xEEA00981u, /* vfma.f16 s0, s1, s2 */
+0xEEA009C1u, /* vfms.f16 s0, s1, s2 */
+0xEE9009C1u, /* vfnma.f16 s0, s1, s2 */
+0xEE900981u, /* vfnms.f16 s0, s1, s2 */
+0xEEB009E0u, /* vabs.f16 s0, s1 */
+0xEEB10960u, /* vneg.f16 s0, s1 */
+0xEEB109E0u, /* vsqrt.f16 s0, s1 */
+0xEEB40960u, /* vcmp.f16 s0, s1 */
+0xEEB409E0u, /* vcmpe.f16 s0, s1 */
+0xEEB50940u, /* vcmp.f16 s0, #0.0 */
+0xEEB70900u, /* vmov.f16 s0, #1.0 */
+0xEE000910u, /* vmov.f16 s0, r0 */
+0xEE100910u, /* vmov.f16 r0, s0 */
+0xFE200981u, /* vselge.f16 s0, s1, s2 */
+0xFE000981u, /* vseleq.f16 s0, s1, s2 */
+0xFE300981u, /* vselgt.f16 s0, s1, s2 */
+0xFE100981u, /* vselvs.f16 s0, s1, s2 */
+0xFE800981u, /* vmaxnm.f16 s0, s1, s2 */
+0xFE8009C1u, /* vminnm.f16 s0, s1, s2 */
+0xFEB80960u, /* vrinta.f16 s0, s1 */
+0xFEB90960u, /* vrintn.f16 s0, s1 */
+0xFEBA0960u, /* vrintp.f16 s0, s1 */
+0xFEBB0960u, /* vrintm.f16 s0, s1 */
+0xEEB609E0u, /* vrintz.f16 s0, s1 */
+0xEEB70960u, /* vrintx.f16 s0, s1 */
+0xEEB60960u, /* vrintr.f16 s0, s1 */
+0xFEBC09E0u, /* vcvta.s32.f16 s0, s1 */
+0xFEBC0960u, /* vcvta.u32.f16 s0, s1 */
+0xFEBD09E0u, /* vcvtn.s32.f16 s0, s1 */
+0xFEBD0960u, /* vcvtn.u32.f16 s0, s1 */
+0xFEBE09E0u, /* vcvtp.s32.f16 s0, s1 */
+0xFEBE0960u, /* vcvtp.u32.f16 s0, s1 */
+0xFEBF09E0u, /* vcvtm.s32.f16 s0, s1 */
+0xFEBF0960u, /* vcvtm.u32.f16 s0, s1 */
+0xEEBD09E0u, /* vcvt.s32.f16 s0, s1 */
+0xEEBC09E0u, /* vcvt.u32.f16 s0, s1 */
+0xEEBD0960u, /* vcvtr.s32.f16 s0, s1 */
+0xEEBC0960u, /* vcvtr.u32.f16 s0, s1 */
+0xEEB809E0u, /* vcvt.f16.s32 s0, s1 */
+0xEEB80960u, /* vcvt.f16.u32 s0, s1 */
+0xEEBA09CEu, /* vcvt.f16.s32 s0, s0, #4 */
+0xEEBB09CEu, /* vcvt.f16.u32 s0, s0, #4 */
+0xEEBE09CEu, /* vcvt.s32.f16 s0, s0, #4 */
+0xEEBF09CEu, /* vcvt.u32.f16 s0, s0, #4 */
+0xFEB00AE0u, /* vins.f16 s0, s1 */
+0xFEB00A60u, /* vmovx.f16 s0, s1 */
+0xED900900u, /* vldr.16 s0, [r0] */
+0xED800900u, /* vstr.16 s0, [r0] */
+0xFE210B02u, /* vselge.f64 d0, d1, d2 */
+0xFE010B02u, /* vseleq.f64 d0, d1, d2 */
+0xFE310B02u, /* vselgt.f64 d0, d1, d2 */
+0xFE110B02u, /* vselvs.f64 d0, d1, d2 */
+0xFE810B02u, /* vmaxnm.f64 d0, d1, d2 */
+0xFE810B42u, /* vminnm.f64 d0, d1, d2 */
+0xFEB80B41u, /* vrinta.f64 d0, d1 */
+0xFEB90B41u, /* vrintn.f64 d0, d1 */
+0xFEBA0B41u, /* vrintp.f64 d0, d1 */
+0xFEBB0B41u, /* vrintm.f64 d0, d1 */
+0xEEB60BC1u, /* vrintz.f64 d0, d1 */
+0xEEB70B41u, /* vrintx.f64 d0, d1 */
+0xEEB60B41u, /* vrintr.f64 d0, d1 */
+0xFEBC0BC1u, /* vcvta.s32.f64 s0, d1 */
+0xFEBC0B41u, /* vcvta.u32.f64 s0, d1 */
+0xFEBD0BC1u, /* vcvtn.s32.f64 s0, d1 */
+0xFEBD0B41u, /* vcvtn.u32.f64 s0, d1 */
+0xFEBE0BC1u, /* vcvtp.s32.f64 s0, d1 */
+0xFEBE0B41u, /* vcvtp.u32.f64 s0, d1 */
+0xFEBF0BC1u, /* vcvtm.s32.f64 s0, d1 */
+0xFEBF0B41u, /* vcvtm.u32.f64 s0, d1 */
+0xEE310B02u, /* vadd.f64 d0, d1, d2 */
+0xEA518002u, /* csel r0, r1, r2, eq */
+0xEA519002u, /* csinc r0, r1, r2, eq */
+0xEA51A002u, /* csinv r0, r1, r2, eq */
+0xEA51B002u, /* csneg r0, r1, r2, eq */
+0xF000E801u, /* vctp.8 r0 */
+0xF010E801u, /* vctp.16 r0 */
+0xF020E801u, /* vctp.32 r0 */
+0xF030E801u, /* vctp.64 r0 */
+0xE89F0003u, /* clrm {r0, r1} */
+0xEC9F0A01u, /* vscclrm {s0, vpr} */
+0xEA5001EFu, /* asrl r0, r1, #3 */
+0xEA5001CFu, /* lsll r0, r1, #3 */
+0xEA5001DFu, /* lsrl r0, r1, #3 */
+0xEA5101FFu, /* sqshll r0, r1, #3 */
+0xEA5101EFu, /* srshrl r0, r1, #3 */
+0xEA5101CFu, /* uqshll r0, r1, #3 */
+0xEA5101DFu, /* urshrl r0, r1, #3 */
+0xEA50212Du, /* asrl r0, r1, r2 */
+0xEA50210Du, /* lsll r0, r1, r2 */
+0xEA500FFFu, /* sqshl r0, #3 */
+0xEA500FEFu, /* srshr r0, #3 */
+0xEA500FCFu, /* uqshl r0, #3 */
+0xEA500FDFu, /* urshr r0, #3 */
+0xEA501F2Du, /* sqrshr r0, r1 */
+0xEA501F0Du, /* uqrshl r0, r1 */
+0xF041E001u, /* dls lr, r1 */
+0xF021E001u, /* dlstp.32 lr, r1 */
+0xF041C001u, /* .inst.w 0xf041c001 */
+0xF021C001u, /* .inst.w 0xf021c001 */
+0xF00FC003u, /* .inst.w 0xf00fc003 */
+0xF01FC003u, /* .inst.w 0xf01fc003 */
+0xF0C0E001u, /* .inst.w 0xf0c0e001 */
+0xF0E1E001u, /* .inst.w 0xf0e1e001 */
+0xF00FE001u, /* lctp */
+0xEEED0A10u, /* vmsr p0, r0 */
+0xEEFC0A10u, /* vmrs r0, vpr */
+0xEF06A844u, /* VADD */
+0xEF202840u, /* VADD */
+0xEF24A844u, /* VADD */
+0xFF0C284Cu, /* VSUB */
+0xFF26C840u, /* VSUB */
+0xFF2EE848u, /* VSUB */
+0xEF0E6954u, /* VMUL */
+0xEF10C952u, /* VMUL */
+0xEF14C95Au, /* VMUL */
+0xEF0ECB4Au, /* VQDMULH */
+0xEF240B40u, /* VQDMULH */
+0xEF2E6B46u, /* VQDMULH */
+0xFF062B4Cu, /* VQRDMULH */
+0xFF242B42u, /* VQRDMULH */
+0xFF28CB46u, /* VQRDMULH */
+0xEF00C048u, /* VHADD */
+0xEF08C046u, /* VHADD */
+0xEF0A804Cu, /* VHADD */
+0xEF246148u, /* VRHADD */
+0xEF24C144u, /* VRHADD */
+0xFF000146u, /* VRHADD */
+0xEF0A0246u, /* VHSUB */
+0xFF04E24Cu, /* VHSUB */
+0xFF220248u, /* VHSUB */
+0xEF046054u, /* VQADD */
+0xEF2E2052u, /* VQADD */
+0xFF102050u, /* VQADD */
+0xEF02E258u, /* VQSUB */
+0xFF14C250u, /* VQSUB */
+0xFF2A825Eu, /* VQSUB */
+0xEF028648u, /* VMAX */
+0xEF14A64Cu, /* VMAX */
+0xFF020642u, /* VMAX */
+0xEF08A65Cu, /* VMIN */
+0xEF1A065Eu, /* VMIN */
+0xEF1A465Eu, /* VMIN */
+0xEF16874Eu, /* VABD */
+0xEF188748u, /* VABD */
+0xFF2C074Au, /* VABD */
+0xEF0EC444u, /* VSHLV */
+0xFF106440u, /* VSHLV */
+0xFF120442u, /* VSHLV */
+0xEF12A54Cu, /* VRSHLV */
+0xEF2E2546u, /* VRSHLV */
+0xFF00C54Cu, /* VRSHLV */
+0xEF00E45Eu, /* VQSHLV */
+0xFF186450u, /* VQSHLV */
+0xFF2C245Eu, /* VQSHLV */
+0xEF08255Au, /* VQRSHLV */
+0xFF2A6558u, /* VQRSHLV */
+0xFF2C8554u, /* VQRSHLV */
+0xEF04E15Cu, /* VAND */
+0xEF0A015Eu, /* VAND */
+0xEF0EC150u, /* VAND */
+0xEF120158u, /* VBIC */
+0xEF188154u, /* VBIC */
+0xEF1C615Au, /* VBIC */
+0xEF264156u, /* VORR */
+0xEF2E215Au, /* VORR */
+0xEF2E8158u, /* VORR */
+0xEF304154u, /* VORN */
+0xEF3A815Eu, /* VORN */
+0xEF3AC15Au, /* VORN */
+0xFF00A150u, /* VEOR */
+0xFF02C156u, /* VEOR */
+0xFF048154u, /* VEOR */
+0xEF0C6D42u, /* VADDF */
+0xEF168D46u, /* VADDF */
+0xEF188D4Eu, /* VADDF */
+0xEF206D4Cu, /* VSUBF */
+0xEF364D40u, /* VSUBF */
+0xEF3C4D4Au, /* VSUBF */
+0xFF002D50u, /* VMULF */
+0xFF046D5Cu, /* VMULF */
+0xFF12AD50u, /* VMULF */
+0xFF246D44u, /* VABDF */
+0xFF2A8D46u, /* VABDF */
+0xFF3ECD4Au, /* VABDF */
+0xEF060C5Eu, /* VFMA */
+0xEF10AC56u, /* VFMA */
+0xEF122C58u, /* VFMA */
+0xEF346C56u, /* VFMS */
+0xEF3A0C5Eu, /* VFMS */
+0xEF3A8C5Cu, /* VFMS */
+0xFF0E2F58u, /* VMAXNM */
+0xFF18CF56u, /* VMAXNM */
+0xFF1C2F5Cu, /* VMAXNM */
+0xFF20EF5Cu, /* VMINNM */
+0xFF382F5Au, /* VMINNM */
+0xFF38EF54u, /* VMINNM */
+0xFC8AA840u, /* VCADDF */
+0xFC9EA842u, /* VCADDF */
+0xFD88884Cu, /* VCADDF */
+0xFD340848u, /* VCMLA */
+0xFDAA2844u, /* VCMLA */
+0xFDB62846u, /* VCMLA */
+0xFFB0604Eu, /* VREV64 */
+0xFFB0C04Cu, /* VREV64 */
+0xFFB84044u, /* VREV64 */
+0xFFB000C8u, /* VREV32 */
+0xFFB020CCu, /* VREV32 */
+0xFFB4A0C6u, /* VREV32 */
+0xFFB06144u, /* VREV16 */
+0xFFB0A148u, /* VREV16 */
+0xFFB06444u, /* VCLS */
+0xFFB80442u, /* VCLS */
+0xFFB82444u, /* VCLS */
+0xFFB404CEu, /* VCLZ */
+0xFFB824C4u, /* VCLZ */
+0xFFB884C8u, /* VCLZ */
+0xFFB025C6u, /* VMVN */
+0xFFB085C2u, /* VMVN */
+0xFFB085CCu, /* VMVN */
+0xFFB0E74Cu, /* VQABS */
+0xFFB44748u, /* VQABS */
+0xFFB8C746u, /* VQABS */
+0xFFB027CAu, /* VQNEG */
+0xFFB0C7CCu, /* VQNEG */
+0xFFB847C2u, /* VQNEG */
+0xFFB1434Cu, /* VABS */
+0xFFB52344u, /* VABS */
+0xFFB9E34Cu, /* VABS */
+0xFFB1A3C4u, /* VNEG */
+0xFFB1E3C2u, /* VNEG */
+0xFFB9E3C0u, /* VNEG */
+0xFFB5274Cu, /* VABSF */
+0xFFB9474Au, /* VABSF */
+0xFFB98746u, /* VABSF */
+0xFFB547CAu, /* VNEGF */
+0xFFB9C7CEu, /* VNEGF */
+0xFFB9E7C4u, /* VNEGF */
+0xFFB68448u, /* VRINT */
+0xFFB6E442u, /* VRINT */
+0xFFBA4442u, /* VRINT */
+0xFFB6E4C0u, /* VRINT */
+0xFFBA44CEu, /* VRINT */
+0xFFBAA4CAu, /* VRINT */
+0xFFB68544u, /* VRINT */
+0xFFB6A540u, /* VRINT */
+0xFFBA6548u, /* VRINT */
+0xFFB625C0u, /* VRINT */
+0xFFBA65C6u, /* VRINT */
+0xFFBAE5CEu, /* VRINT */
+0xFFB666CEu, /* VRINT */
+0xFFBA06C8u, /* VRINT */
+0xFFBA46C8u, /* VRINT */
+0xFFB627CCu, /* VRINT */
+0xFFB647CAu, /* VRINT */
+0xFFBAA7C0u, /* VRINT */
+0xFFBB674Au, /* VCVTI */
+0xFFBB67CAu, /* VCVTI */
+0xFFBBE64Cu, /* VCVTI */
+0xFFB74042u, /* VCVTD */
+0xFFB742C4u, /* VCVTD */
+0xFFBBA148u, /* VCVTD */
+0xEF84855Du, /* VORRI */
+0xFF840559u, /* VORRI */
+0xFF87C55Fu, /* VORRI */
+0xEF87A95Fu, /* VORRI */
+0xFF808958u, /* VORRI */
+0xFF868B53u, /* VORRI */
+0xEF81A772u, /* VBICI */
+0xEF84877Eu, /* VBICI */
+0xEF87C378u, /* VBICI */
+0xEF846B73u, /* VBICI */
+0xFF81AB7Eu, /* VBICI */
+0xFF850979u, /* VBICI */
+0xFF800454u, /* VMOVI */
+0xFF810253u, /* VMOVI */
+0xFF85645Au, /* VMOVI */
+0xEF804854u, /* VMOVI */
+0xEF814A52u, /* VMOVI */
+0xFF87685Cu, /* VMOVI */
+0xEF85AD5Bu, /* VMOVI */
+0xEF864C51u, /* VMOVI */
+0xEF87AC5Fu, /* VMOVI */
+0xEF87CE5Eu, /* VMOVI */
+0xFF830E5Bu, /* VMOVI */
+0xFF872E51u, /* VMOVI */
+0xEF802F53u, /* VMOVI */
+0xEF866F57u, /* VMOVI */
+0xFF832F5Cu, /* VMOVI */
+0xEF868E7Eu, /* VMOVI */
+0xFF820E75u, /* VMOVI */
+0xFF850E73u, /* VMOVI */
+0xEF82A476u, /* VMVNI */
+0xEF82E271u, /* VMVNI */
+0xEF872476u, /* VMVNI */
+0xEF812A71u, /* VMVNI */
+0xFF848A70u, /* VMVNI */
+0xFF85C87Eu, /* VMVNI */
+0xFF812D76u, /* VMVNI */
+0xFF824D75u, /* VMVNI */
+0xFF86CD72u, /* VMVNI */
+0xEF8FA050u, /* VSHR */
+0xEFBA205Au, /* VSHR */
+0xFFB7A05Eu, /* VSHR */
+0xEFAE2254u, /* VRSHR */
+0xEFBC825Au, /* VRSHR */
+0xFFA30252u, /* VRSHR */
+0xFF9B045Eu, /* VSRI */
+0xFFAC0458u, /* VSRI */
+0xFFB3045Eu, /* VSRI */
+0xEF8BC558u, /* VSHLI */
+0xEF90055Cu, /* VSHLI */
+0xEF9F455Au, /* VSHLI */
+0xFF95C55Eu, /* VSLI */
+0xFF9D255Au, /* VSLI */
+0xFFB36552u, /* VSLI */
+0xFF8B8652u, /* VQSHLU */
+0xFF9AA65Au, /* VQSHLU */
+0xFF9DA65Cu, /* VQSHLU */
+0xEFA3E75Eu, /* VQSHLI */
+0xEFB08752u, /* VQSHLI */
+0xFFAAC75Eu, /* VQSHLI */
+0xFFA74F5Au, /* VCVTFX */
+0xFFBA2D5Eu, /* VCVTFX */
+0xFFBF4C54u, /* VCVTFX */
+0xEE890FCBu, /* VSHRN */
+0xEE8CEFC3u, /* VSHRN */
+0xEE9B9FCFu, /* VSHRN */
+0xFE93FFC1u, /* VRSHRN */
+0xFE956FCDu, /* VRSHRN */
+0xFE9F8FCBu, /* VRSHRN */
+0xEE9A8F48u, /* VQSHRN */
+0xFE8B4F44u, /* VQSHRN */
+0xFE97CF42u, /* VQSHRN */
+0xEE96FF4Bu, /* VQRSHRN */
+0xFE8B8F49u, /* VQRSHRN */
+0xFE8F2F49u, /* VQRSHRN */
+0xEE898FC4u, /* VQSHRUN */
+0xEE8BCFC6u, /* VQSHRUN */
+0xEE9DDFC4u, /* VQSHRUN */
+0xFE921FC4u, /* VQRSHRUN */
+0xFE92CFC4u, /* VQRSHRUN */
+0xFE945FC8u, /* VQRSHRUN */
+0xEEAB2F4Au, /* VSHLLI */
+0xEEB67F4Cu, /* VSHLLI */
+0xEEBE8F44u, /* VSHLLI */
+0xEEA4AFCCu, /* VSHLC */
+0xEEA58FC9u, /* VSHLC */
+0xEEBB8FC8u, /* VSHLC */
+0xEEA65B30u, /* VDUP */
+0xEEAC7B30u, /* VDUP */
+0xEEE00B10u, /* VDUP */
+0xEE309F0Cu, /* VADC */
+0xEE38EF02u, /* VADC */
+0xEE3CEF0Eu, /* VADC */
+0xFE383F0Au, /* VSBC */
+0xFE3A1F00u, /* VSBC */
+0xFE3E0F06u, /* VSBC */
+0xEE3A4F01u, /* VQDMULL */
+0xEE3C5F07u, /* VQDMULL */
+0xFE308F0Fu, /* VQDMULL */
+0xEE3EDF67u, /* VQDMULL */
+0xFE325F60u, /* VQDMULL */
+0xFE3A9F6Au, /* VQDMULL */
+0xEE348E07u, /* VCMUL */
+0xEE3AFE04u, /* VCMUL */
+0xEE3E0E0Cu, /* VCMUL */
+0xEE366F47u, /* VADDF */
+0xEE3AAF43u, /* VADDF */
+0xFE3AAF4Cu, /* VADDF */
+0xEE34DF4Eu, /* VSUBF */
+0xEE3A3F47u, /* VSUBF */
+0xFE3C3F44u, /* VSUBF */
+0xEE31FE0Cu, /* VMULLP */
+0xEE3D8E08u, /* VMULLP */
+0xFE399E08u, /* VMULLP */
+0xEE316E45u, /* VFMAR */
+0xEE3DCE48u, /* VFMAR */
+0xFE398E44u, /* VFMAR */
+0xEE351E43u, /* VFMASR */
+0xEE3F5E44u, /* VFMASR */
+0xFE3B3E40u, /* VFMASR */
+0xEE33EE64u, /* VMULF */
+0xFE31EE69u, /* VMULF */
+0xFE378E60u, /* VMULF */
+0xEE3F1E0Fu, /* VCVTSH */
+0xEE3F3E0Fu, /* VCVTSH */
+0xEE3FDE01u, /* VCVTSH */
+0xFE3F4E01u, /* VCVTHS */
+0xFE3F4E0Fu, /* VCVTHS */
+0xFE3F6E09u, /* VCVTHS */
+0xEE315E03u, /* VSHLLT */
+0xEE31AE0Fu, /* VSHLLT */
+0xEE35EE03u, /* VSHLLT */
+0xFE318E87u, /* VMOVN */
+0xFE350E8Bu, /* VMOVN */
+0xFE351E87u, /* VMOVN */
+0xEE311E8Du, /* VQMOVUN */
+0xEE31DE89u, /* VQMOVUN */
+0xEE35EE85u, /* VQMOVUN */
+0xEE378E09u, /* VQMOVN */
+0xEE379E0Fu, /* VQMOVN */
+0xFE33EE07u, /* VQMOVN */
+0xEE3F8E81u, /* VMAXNMA */
+0xFE3F6E85u, /* VMAXNMA */
+0xFE3FEE8Du, /* VMAXNMA */
+0xFE3F3E8Du, /* VMINNMA */
+0xFE3FBE8Fu, /* VMINNMA */
+0xFE3FDE89u, /* VMINNMA */
+0xEE374E85u, /* VMAXA */
+0xEE374E8Fu, /* VMAXA */
+0xEE37CE8Fu, /* VMAXA */
+0xEE33DE8Fu, /* VMINA */
+0xEE379E8Du, /* VMINA */
+0xEE3BBE8Du, /* VMINA */
+0xEE391E6Cu, /* VSHLR */
+0xEE397E62u, /* VSHLR */
+0xFE399E63u, /* VSHLR */
+0xEE373E65u, /* VRSHLR */
+0xFE33FE61u, /* VRSHLR */
+0xFE3BDE68u, /* VRSHLR */
+0xEE315EE5u, /* VQSHLR */
+0xFE319EE0u, /* VQSHLR */
+0xFE357EE5u, /* VQSHLR */
+0xEE33BEE4u, /* VQRSHLR */
+0xEE37BEE1u, /* VQRSHLR */
+0xFE3B1EE5u, /* VQRSHLR */
+0xFE068F0Cu, /* VCADD */
+0xFE26CF0Eu, /* VCADD */
+0xFE26DF02u, /* VCADD */
+0xEE18BF00u, /* VHCADD */
+0xEE1E0F06u, /* VHCADD */
+0xEE2E4F0Au, /* VHCADD */
+0xEE081E0Au, /* VQDMLADH */
+0xEE0EFE0Cu, /* VQDMLADH */
+0xEE22BE0Au, /* VQDMLADH */
+0xEE147E03u, /* VQRDMLADH */
+0xEE281E09u, /* VQRDMLADH */
+0xEE2E0E0Fu, /* VQRDMLADH */
+0xFE068E0Cu, /* VQDMLSDH */
+0xFE180E0Au, /* VQDMLSDH */
+0xFE22DE04u, /* VQDMLSDH */
+0xFE08DE0Bu, /* VQRDMLSDH */
+0xFE248E07u, /* VQRDMLSDH */
+0xFE267E07u, /* VQRDMLSDH */
+0xEE197E06u, /* VMULL */
+0xFE091E06u, /* VMULL */
+0xFE0B4E0Eu, /* VMULL */
+0xEE134E07u, /* VMULH */
+0xEE17AE05u, /* VMULH */
+0xFE116E09u, /* VMULH */
+0xEE0D7E0Bu, /* VRMULH */
+0xEE233E0Bu, /* VRMULH */
+0xFE2D9E0Du, /* VRMULH */
+0xEE050F4Bu, /* VADD */
+0xEE156F45u, /* VADD */
+0xEE1D4F42u, /* VADD */
+0xEE157F40u, /* VSUB */
+0xEE1BDF40u, /* VSUB */
+0xEE275F44u, /* VSUB */
+0xEE0C0F48u, /* VHADD */
+0xFE1CEF4Eu, /* VHADD */
+0xFE286F48u, /* VHADD */
+0xFE0E3F47u, /* VHSUB */
+0xFE1E9F4Cu, /* VHSUB */
+0xFE28BF48u, /* VHSUB */
+0xEE0EEF65u, /* VQADD */
+0xFE0C6F60u, /* VQADD */
+0xFE104F62u, /* VQADD */
+0xEE22DF64u, /* VQSUB */
+0xEE2E5F6Eu, /* VQSUB */
+0xFE209F63u, /* VQSUB */
+0xFE05FE68u, /* VBRSR */
+0xFE17DE66u, /* VBRSR */
+0xFE1B1E69u, /* VBRSR */
+0xEE013E60u, /* VMUL */
+0xEE017E6Bu, /* VMUL */
+0xEE051E65u, /* VMUL */
+0xEE1D4E65u, /* VQDMULH */
+0xEE214E65u, /* VQDMULH */
+0xEE2BCE69u, /* VQDMULH */
+0xFE072E64u, /* VQRDMULH */
+0xFE192E63u, /* VQRDMULH */
+0xFE1F6E60u, /* VQRDMULH */
+0xEE1FCE45u, /* VMLA */
+0xFE054E43u, /* VMLA */
+0xFE1FAE46u, /* VMLA */
+0xFE077E41u, /* VMLAS */
+0xFE233E42u, /* VMLAS */
+0xFE2D3E49u, /* VMLAS */
+0xEE080E60u, /* VQDMLAH */
+0xEE086E60u, /* VQDMLAH */
+0xEE288E6Bu, /* VQDMLAH */
+0xEE068E46u, /* VQRDMLAH */
+0xEE102E4Eu, /* VQRDMLAH */
+0xEE284E43u, /* VQRDMLAH */
+0xEE121E63u, /* VQDMLASH */
+0xEE143E6Cu, /* VQDMLASH */
+0xEE289E62u, /* VQDMLASH */
+0xEE18FE45u, /* VQRDMLASH */
+0xEE201E4Au, /* VQRDMLASH */
+0xEE2A7E48u, /* VQRDMLASH */
+0xFE310F4Du, /* VPNOT */
+0xFE314F4Du, /* VPST */
+0xFE714F4Du, /* VPST */
+0xFE718F4Du, /* VPST */
+0xFE356F09u, /* VPSEL */
+0xFE3BAF09u, /* VPSEL */
+0xFE3FEF01u, /* VPSEL */
+0xFE070F84u, /* VCMP */
+0xFE2F0F00u, /* VCMP */
+0xFE598F8Au, /* VCMP */
+0xFE0D0F07u, /* VCMP */
+0xFE130F87u, /* VCMP */
+0xFE27CF09u, /* VCMP */
+0xFE2D1F8Eu, /* VCMP */
+0xFE453F03u, /* VCMP */
+0xFE633F08u, /* VCMP */
+0xFE030FC6u, /* VCMP */
+0xFE230F4Cu, /* VCMP */
+0xFE6FAF48u, /* VCMP */
+0xFE070F65u, /* VCMP */
+0xFE290FE4u, /* VCMP */
+0xFE292FE3u, /* VCMP */
+0xFE051F40u, /* VCMP */
+0xFE051F60u, /* VCMP */
+0xFE151F6Bu, /* VCMP */
+0xEE375F8Fu, /* VCMPF */
+0xFE399F01u, /* VCMPF */
+0xFE3D1F04u, /* VCMPF */
+0xEE370F04u, /* VCMPF */
+0xFE370F08u, /* VCMPF */
+0xFE3F0F0Cu, /* VCMPF */
+0xFE391FE4u, /* VCMPF */
+0xFE73EFC0u, /* VCMPF */
+0xFE759F4Eu, /* VCMPF */
+0xF001E801u, /* VCTP */
+0xF009E801u, /* VCTP */
+0xF03AE801u, /* VCTP */
+0xEEF56F20u, /* VADDV */
+0xFEF1EF0Cu, /* VADDV */
+0xFEF98F08u, /* VADDV */
+0xEE896F04u, /* VADDLV */
+0xEE896F24u, /* VADDLV */
+0xFEC90F2Au, /* VADDLV */
+0xEE84EF01u, /* VABAV */
+0xEE9CBF09u, /* VABAV */
+0xFE948F05u, /* VABAV */
+0xEEEE5F0Eu, /* VMAXNMV */
+0xFEEEBF02u, /* VMAXNMV */
+0xFEEEEF04u, /* VMAXNMV */
+0xEEECCF0Au, /* VMAXNMAV */
+0xFEEC2F0Au, /* VMAXNMAV */
+0xFEEC6F04u, /* VMAXNMAV */
+0xFEEE0F82u, /* VMINNMV */
+0xFEEE3F8Au, /* VMINNMV */
+0xFEEEBF8Eu, /* VMINNMV */
+0xEEEC3F86u, /* VMINNMAV */
+0xEEEC5F8Au, /* VMINNMAV */
+0xFEEC1F82u, /* VMINNMAV */
+0xEEEAAF04u, /* VMAXV */
+0xFEE60F00u, /* VMAXV */
+0xFEE60F0Cu, /* VMAXV */
+0xEEE49F0Eu, /* VMAXAV */
+0xEEE82F06u, /* VMAXAV */
+0xEEE8CF0Au, /* VMAXAV */
+0xEEEA6F84u, /* VMINV */
+0xEEEAEF86u, /* VMINV */
+0xFEEABF82u, /* VMINV */
+0xEEE04F8Au, /* VMINAV */
+0xEEE45F88u, /* VMINAV */
+0xEEE48F80u, /* VMINAV */
+0xEEF85E2Cu, /* VMLADAV */
+0xEEFA5E00u, /* VMLADAV */
+0xEEFDBE2Au, /* VMLADAV */
+0xEEF40F06u, /* VMLADAV */
+0xEEFE8F02u, /* VMLADAV */
+0xFEFC4F0Eu, /* VMLADAV */
+0xEEF09E0Du, /* VMLADAV */
+0xEEF99E09u, /* VMLADAV */
+0xEEFDAE23u, /* VMLADAV */
+0xFEF4AE07u, /* VMLADAV */
+0xFEF81E29u, /* VMLADAV */
+0xFEF8CE21u, /* VMLADAV */
+0xEEBBDE08u, /* VMLALDAV */
+0xFE946E08u, /* VMLALDAV */
+0xFEA22E02u, /* VMLALDAV */
+0xEEACFF2Eu, /* VRMLALDAVH */
+0xEEBC4F0Eu, /* VRMLALDAVH */
+0xFE964F02u, /* VRMLALDAVH */
+0xEE95AE01u, /* VMLALDAV */
+0xEEAE3E0Bu, /* VMLALDAV */
+0xEEDAFE29u, /* VMLALDAV */
+0xFEA22E25u, /* VRMLALDAVH */
+0xFECC6E25u, /* VRMLALDAVH */
+0xFED42E0Fu, /* VRMLALDAVH */
+0xEE055B30u, /* VMOVGQ */
+0xEE256B30u, /* VMOVGQ */
+0xEE452B50u, /* VMOVGQ */
+0xEE316B70u, /* VMOVQG */
+0xEEF9EB70u, /* VMOVQG */
+0xEEFE2B50u, /* VMOVQG */
+0xEC00CF08u, /* VMOVRR */
+0xEC052F16u, /* VMOVRR */
+0xEC098F06u, /* VMOVRR */
+0xEC194F1Bu, /* VMOVQQ */
+0xEC1B2F11u, /* VMOVQQ */
+0xEC1E2F13u, /* VMOVQQ */
+0xEE05EFEEu, /* VIDUP */
+0xEE078F6Fu, /* VIDUP */
+0xEE27CF6Fu, /* VIDUP */
+0xEE014F68u, /* VIDUP */
+0xEE076F62u, /* VIDUP */
+0xEE094F6Au, /* VIDUP */
+0xEE191FEFu, /* VDDUP */
+0xEE2BFF6Fu, /* VDDUP */
+0xEE2F5F6Fu, /* VDDUP */
+0xEE0FDF6Au, /* VDDUP */
+0xEE1D5FE1u, /* VDDUP */
+0xEE1D9F63u, /* VDDUP */
+0xFC9A9E00u, /* VLD2 */
+0xFCB07F00u, /* VLD2 */
+0xFCB9BEA0u, /* VLD2 */
+0xFC9CFE41u, /* VLD4 */
+0xFCBC7EA1u, /* VLD4 */
+0xFCBE5EE1u, /* VLD4 */
+0xFC883E00u, /* VST2 */
+0xFC8C1E20u, /* VST2 */
+0xFCAE5F00u, /* VST2 */
+0xFC873EC1u, /* VST4 */
+0xFC8A5F21u, /* VST4 */
+0xFCA31F61u, /* VST4 */
+0xEC37AEB6u, /* VLDRX */
+0xECB3CF78u, /* VLDRX */
+0xFDB78F4Eu, /* VLDRX */
+0xEDBC4F65u, /* VLDRX */
+0xFC3F8F43u, /* VLDRX */
+0xFDBAAF02u, /* VLDRX */
+0xEC351E28u, /* VLDRC */
+0xED347E61u, /* VLDRC */
+0xEDB41E14u, /* VLDRC */
+0xEC371EC3u, /* VLDRC */
+0xECB3DE95u, /* VLDRC */
+0xED961EEEu, /* VLDRC */
+0xEC3A5F27u, /* VLDRC */
+0xED989F6Bu, /* VLDRC */
+0xEDBA1F39u, /* VLDRC */
+0xEC98EF0Du, /* VLDRG */
+0xEC9AEF06u, /* VLDRG */
+0xFC96AF02u, /* VLDRG */
+0xEC952F1Cu, /* VLDRG */
+0xFC960F19u, /* VLDRG */
+0xFC996E91u, /* VLDRG */
+0xFC912F4Bu, /* VLDRG */
+0xFC976F4Bu, /* VLDRG */
+0xFC9C2F44u, /* VLDRG */
+0xFC920FDCu, /* VLDRD */
+0xFC96CFDCu, /* VLDRD */
+0xFC974FDDu, /* VLDRD */
+0xFD365E4Cu, /* VLDRVW */
+0xFD94FE5Eu, /* VLDRVW */
+0xFDBABE6Du, /* VLDRVW */
+0xFD34FF0Du, /* VLDRVD */
+0xFD90DF55u, /* VLDRVD */
+0xFD9CFF7Au, /* VLDRVD */
+0xED21AF4Bu, /* VSTRX */
+0xED824F05u, /* VSTRX */
+0xED87CF21u, /* VSTRX */
+0xEC2F0F46u, /* VSTRX */
+0xED2FAF4Cu, /* VSTRX */
+0xEDABEF4Cu, /* VSTRX */
+0xECAA1E52u, /* VSTRC */
+0xED089E58u, /* VSTRC */
+0xED875E28u, /* VSTRC */
+0xED00BEC9u, /* VSTRC */
+0xED055EFFu, /* VSTRC */
+0xED8ABEE5u, /* VSTRC */
+0xEC203F3Bu, /* VSTRC */
+0xEC207F7Cu, /* VSTRC */
+0xED023F6Du, /* VSTRC */
+0xEC8A6F07u, /* VSTRG */
+0xEC8B2F09u, /* VSTRG */
+0xEC8BEE0Cu, /* VSTRG */
+0xEC856E9Fu, /* VSTRG */
+0xEC880E9Au, /* VSTRG */
+0xEC8EAF19u, /* VSTRG */
+0xEC83EF4Bu, /* VSTRG */
+0xEC86AF45u, /* VSTRG */
+0xEC8CCF40u, /* VSTRG */
+0xEC82CFD2u, /* VSTRD */
+0xEC85AFD4u, /* VSTRD */
+0xEC894FD2u, /* VSTRD */
+0xFD027E1Bu, /* VSTRVW */
+0xFD229E48u, /* VSTRVW */
+0xFD2EDE5Au, /* VSTRVW */
+0xFD0C9F7Du, /* VSTRVD */
+0xFDA21F11u, /* VSTRVD */
+0xFDA49F18u, /* VSTRVD */
+#endif

@@ -28,7 +28,7 @@ SECTIONS {
      * core can execute from: sys.c runs an instruction from here under
      * an MPU region to see execute-never refuse it.
      */
-    .sram1 0x20040000 (NOLOAD) : { *(.sram1*) }
+    .sram1 0x20040000 (NOLOAD) : { *(.sram1) *(.sram1_more) }
 
     .bss (NOLOAD) : {
         . = ALIGN(16);

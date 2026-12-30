@@ -28,7 +28,7 @@ SECTIONS {
     .console (NOLOAD) : { . = ALIGN(4); *(.bss._SEGGER_RTT) *(.bss.g_up)
                                           *(.bss.took) } > CODE
     /* sys.c executes from this under an MPU region. */
-    .sram1 (NOLOAD) : { . = ALIGN(1024); *(.sram1*) } > RAM
+    .sram1 (NOLOAD) : { . = ALIGN(1024); *(.sram1) *(.sram1_more) } > RAM
     .data : { *(.data*) } > RAM
     .bss (NOLOAD) : {
         . = ALIGN(16);

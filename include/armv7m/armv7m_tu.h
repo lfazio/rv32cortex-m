@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * armv7m_tu.h - the Cortex-M7's trace units: the DWT, the ITM and the TPIU
- * (armv7m_tu.c), and the ETM (armv7m_etm.c); docs/trace.md.
+ * armv7m_tu.h - the trace units of a Cortex-M7, an M33 and an M55: the DWT, the ITM
+ * and the TPIU (armv7m_tu.c), and the ETM (armv7m_etm.c); docs/trace.md.
  *
  * **What they cost a guest that leaves them alone is a test where the run
  * loop begins, one at an exception's entry and one at its return.** The
@@ -23,16 +23,18 @@
 #ifndef ARMV7M_TU_H
 #define ARMV7M_TU_H
 
+#include "armv7m/armv7m_decode.h"
+
 #include "emu/emu_cpu.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 
-/* The units are the Cortex-M7's, and this frontend's alone. */
+/* The Cortex-M0+ alone has none of them. */
 #ifndef EMU_ARMV7M_TU
 #define EMU_ARMV7M_TU 1
 #endif
-#define ARMV7M_TU (EMU_GUEST_ARCH_ARMV7M && EMU_ARMV7M_TU)
+#define ARMV7M_TU ((EMU_GUEST_ARCH_ARMV7M || ARMV8M_ANY) && EMU_ARMV7M_TU)
 
 /* Who asks a register, and whether `retired` is right as they do. */
 enum {

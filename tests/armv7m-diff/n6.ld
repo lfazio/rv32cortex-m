@@ -28,7 +28,7 @@ SECTIONS {
     .vectors : { KEEP(*(.vectors)) } > CODE AT> LOAD
     .text    : { *(.text*) *(.rodata*) } > CODE AT> LOAD
     /* sys.c executes from this under an MPU region. */
-    .sram1 (NOLOAD) : { . = ALIGN(1024); *(.sram1*) } > RAM
+    .sram1 (NOLOAD) : { . = ALIGN(1024); *(.sram1) *(.sram1_more) } > RAM
     .data : {
         __data_start = .;
         *(.data*)

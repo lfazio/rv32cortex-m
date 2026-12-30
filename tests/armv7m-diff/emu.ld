@@ -41,7 +41,7 @@ SECTIONS {
     /* sys.c executes from this under an MPU region; RAM is executable here,
      * and it is where the board's has to be (board.ld), so that what follows
      * is at one address in both. */
-    .sram1 0x20040000 (NOLOAD) : { *(.sram1*) }
+    .sram1 0x20040000 (NOLOAD) : { *(.sram1) *(.sram1_more) }
     .vectors : { KEEP(*(.vectors)) } > ROM
     .text    : { *(.text*) *(.rodata*) } > ROM
 

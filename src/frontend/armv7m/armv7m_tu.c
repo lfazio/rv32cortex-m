@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * armv7m_tu.c - the Cortex-M7's trace units: the DWT, which watches, the ITM,
- * which a program writes to and which makes the packets, and the TPIU, whose pin
- * they leave by, and the ETM's, which is armv7m_etm.c (docs/trace.md).
+ * armv7m_tu.c - the trace units of a Cortex-M7, an M33 and an M55: the DWT, which
+ * watches, the ITM, which a program writes to and which makes the packets, and the
+ * TPIU, whose pin they leave by, and the ETM's, which is armv7m_etm.c (docs/trace.md).
  *
  * The registers and the packets are the ARMv7-M ARM's, chapters C1.7, C1.8 and
  * C1.10 and appendix D4. Where it leaves a choice, or says less than a debugger
@@ -28,7 +28,14 @@
 
 #if ARMV7M_TU
 
+/* An M55 has eight. */
+#if ARMV81M_ANY
+#define COMPARATORS 8u
+#define COMPARATORS_OF(c) (armv7m_is_v81(c) ? 8u : 4u)
+#else
 #define COMPARATORS 4u
+#define COMPARATORS_OF(c) ((void)(c), 4u)
+#endif
 
 /* DWT_CTRL */
 #define CYCCNTENA 1u
@@ -38,7 +45,6 @@
 #define CYCEVTENA (1u << 22)
 #define CTRL_WRITABLE 0x007F1FFFu
 #define POSTINIT_FIELD 0x000001E0u
-#define FOUR_COMPARATORS 0x40000000u
 
 /* DWT_FUNCTIONn */
 #define FUNCTION 0xFu
@@ -48,6 +54,25 @@
 #define LNK1ENA (1u << 9)
 #define MATCHED (1u << 24)
 #define FUNCTION_PC 8u /* and 4: a comparator of the pc */
+
+/*
+ * ARMv8-M's DWT_FUNCTIONn is another register: MATCH, ACTION and DATAVSIZE. A
+ * comparator of the pc is one, or the second of a pair, whose first says where the
+ * range begins. Those of an access's address and value are kept and match nothing.
+ */
+#define V8_WRITABLE 0x00000C3Fu
+#define V8_PC 2u
+#define V8_PC_LIMIT 3u
+
+/* DWT_FUNCTIONn.ID, what each of them can compare: an M33's, and an M55's. */
+#if ARMV8M_ANY
+static const uint8_t k_can[2][8] = {{0x0Bu, 0x1Au, 0x0Au, 0x1Eu},
+                                    {0x0Bu, 0x1Eu, 0x0Au, 0x1Eu, 0x0Au, 0x1Au, 0x0Au,
+                                     0x1Au}};
+#define CAN(n) ((uint32_t)k_can[g.has == 8u][n] << 27)
+#else
+#define CAN(n) 0u
+#endif
 
 /* ITM_TCR */
 #define ITMENA 1u
@@ -99,6 +124,8 @@ static struct {
     uint32_t mask[COMPARATORS];
     uint32_t function[COMPARATORS];
     bool dwt_locked;
+    bool v8;     /* the comparators are ARMv8-M's */
+    uint8_t has; /* and how many there are */
 
     /* The ITM */
     uint32_t ter;
@@ -399,9 +426,13 @@ static void look(armv7m_cpu_t *c)
 
     g.pcs = false;
     g.cycle = false;
-    for (uint32_t n = 0u; g.on && n < COMPARATORS; n++) {
+    for (uint32_t n = 0u; g.on && n < g.has; n++) {
         const uint32_t fn = g.function[n] & FUNCTION;
 
+        if (g.v8) {
+            g.pcs = g.pcs || fn == V8_PC;
+            continue;
+        }
         if (fn == 0u) {
             continue;
         }
@@ -415,7 +446,7 @@ static void look(armv7m_cpu_t *c)
     }
     g.samples = heard && counts && (g.ctrl & (PCSAMPLENA | CYCEVTENA)) != 0u;
 
-    const bool etm = g.on && armv7m_etm_enabled();
+    const bool etm = armv7m_etm_enabled();
     const bool each = data || g.pcs;
 
     g.step = each || etm || (exceptions && stamps());
@@ -660,7 +691,7 @@ void armv7m_tu_access(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
     uint32_t value = COMPARATORS;
 
     empty_paths(c);
-    for (uint32_t n = 0u; n < COMPARATORS; n++) {
+    for (uint32_t n = 0u; n < g.has; n++) {
         const uint32_t f = g.function[n];
         const uint32_t fn = f & FUNCTION;
 
@@ -740,14 +771,35 @@ armv7m_exc_t armv7m_tu_unaligned(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
     return x;
 }
 
+static uint32_t match_of(uint32_t n)
+{
+    return n < g.has ? g.function[n] & FUNCTION : 0u;
+}
+
+/* ARMv8-M's (DWT_InstructionAddressMatch): both of a pair have it, which the
+ * architecture gives to the second. */
+static bool v8_has(uint32_t n, uint32_t pc)
+{
+    if (match_of(n) == V8_PC_LIMIT) {
+        n--;
+    }
+    if (n >= g.has || match_of(n) != V8_PC) {
+        return false;
+    }
+    return match_of(n + 1u) != V8_PC_LIMIT
+               ? pc == g.comp[n]
+               : pc >= g.comp[n] && pc <= g.comp[n + 1u];
+}
+
 /* The ETM's question: which of them compare the pc, and have this one. */
 uint32_t armv7m_tu_matches(uint32_t pc)
 {
     uint32_t which = 0u;
 
-    for (uint32_t n = 0u; n < COMPARATORS; n++) {
-        if ((g.function[n] & (FUNCTION | CYCMATCH)) == FUNCTION_PC &&
-            (pc & ~masked(n)) == g.comp[n]) {
+    for (uint32_t n = 0u; g.on && n < g.has; n++) {
+        if (g.v8 ? v8_has(n, pc)
+                 : (g.function[n] & (FUNCTION | CYCMATCH)) == FUNCTION_PC &&
+                       (pc & ~masked(n)) == g.comp[n]) {
             which |= 1u << n;
         }
     }
@@ -756,7 +808,10 @@ uint32_t armv7m_tu_matches(uint32_t pc)
 
 static void pc_compared(uint32_t pc)
 {
-    for (uint32_t n = 0u; n < COMPARATORS; n++) {
+    for (uint32_t n = 0u; g.v8 && n < g.has; n++) {
+        g.function[n] |= v8_has(n, pc) ? MATCHED : 0u;
+    }
+    for (uint32_t n = 0u; !g.v8 && n < g.has; n++) {
         const uint32_t fn = g.function[n] & FUNCTION;
 
         if ((fn == FUNCTION_PC || fn == 4u) && (g.function[n] & CYCMATCH) == 0u &&
@@ -909,9 +964,9 @@ emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
 void armv7m_tu_slice(armv7m_cpu_t *c)
 {
     c->tu.mode = ARMV7M_TU_OUT;
+    etm_so_far(c);
+    armv7m_etm_rest();
     if (g.on) {
-        etm_so_far(c);
-        armv7m_etm_rest();
         to_now(c);
     }
     if (c->state == EMU_STATE_HALTED) {
@@ -925,24 +980,38 @@ void armv7m_tu_slice(armv7m_cpu_t *c)
 /* Registers                                                           */
 /* ------------------------------------------------------------------ */
 
-/* PIDR4 to 7, 0 to 3 and CIDR0 to 3, from 0xFD0. */
+/* PIDR4 to 7, 0 to 3 and CIDR0 to 3, from 0xFD0; and an ARMv8-M's DEVTYPE and DEVARCH,
+ * where its units have a class that has them, and one number for them all. */
 static uint32_t id_register(uint32_t r, uint32_t part, uint32_t class_)
 {
+    if (g.v8 && class_ == 0xE0u) {
+        const bool dwt = part == 0xB002u;
+
+        if (r == 0xFBCu) {
+            return 0x47701A01u + dwt + (dwt && g.has == 8u ? 0x10000u : 0u);
+        }
+        if (r == 0xFCCu) {
+            return dwt ? 0u : 0x43u;
+        }
+        part = g.has == 8u ? 0xBD22u : 0xBD21u;
+        class_ = 0x90u;
+    }
+
     const uint8_t k_id[12] = {4u, 0u, 0u, 0u, (uint8_t)part, (uint8_t)(part >> 8),
                               0x0Bu, 0u, 0x0Du, (uint8_t)class_, 0x05u, 0xB1u};
 
-    return k_id[(r - 0xFD0u) >> 2];
+    return r < 0xFD0u ? 0u : k_id[(r - 0xFD0u) >> 2];
 }
 
 /* The lock is for programs: a debugger's writes pass, and it reads no lock. */
 static uint32_t lock_status(const armv7m_cpu_t *c, bool locked)
 {
-    return c->tu.mode == ARMV7M_TU_OUT ? 0u : locked ? 3u : 1u;
+    return c->tu.mode == ARMV7M_TU_OUT || g.v8 ? 0u : locked ? 3u : 1u;
 }
 
 static bool refuses(const armv7m_cpu_t *c, bool locked)
 {
-    return locked && c->tu.mode != ARMV7M_TU_OUT;
+    return locked && !g.v8 && c->tu.mode != ARMV7M_TU_OUT;
 }
 
 /* Whose register: less than COMPARATORS, or nobody's. */
@@ -956,7 +1025,7 @@ static uint32_t itm_read(const armv7m_cpu_t *c, uint32_t r)
     if (r < 0x80u) {
         return 1u; /* room for one more, whether the port is on or not */
     }
-    if (r >= 0xFD0u) {
+    if (r >= 0xFBCu) {
         return id_register(r, 0xB001u, 0xE0u);
     }
     switch (r) {
@@ -975,13 +1044,13 @@ static uint32_t itm_read(const armv7m_cpu_t *c, uint32_t r)
 
 static uint32_t dwt_read(const armv7m_cpu_t *c, uint32_t r)
 {
-    if (r >= 0xFD0u) {
+    if (r >= 0xFBCu) {
         return id_register(r, 0xB002u, 0xE0u);
     }
     if (r >= 0x08u && r < 0x1Cu) {
         return g.count[(r - 0x08u) >> 2];
     }
-    if (comparator(r) < COMPARATORS) {
+    if (comparator(r) < g.has) {
         const uint32_t n = comparator(r);
 
         switch (r & 0xCu) {
@@ -990,7 +1059,9 @@ static uint32_t dwt_read(const armv7m_cpu_t *c, uint32_t r)
         case 0x4u:
             return g.mask[n];
         case 0x8u: {
-            const uint32_t f = g.function[n] | (n == 1u ? LNK1ENA : 0u);
+            const uint32_t f = g.function[n] | (g.v8      ? CAN(n)
+                                                : n == 1u ? LNK1ENA
+                                                          : 0u);
 
             g.function[n] &= ~MATCHED;
             return f;
@@ -1001,7 +1072,7 @@ static uint32_t dwt_read(const armv7m_cpu_t *c, uint32_t r)
     }
     switch (r) {
     case 0x00u:
-        return FOUR_COMPARATORS | g.ctrl;
+        return (uint32_t)g.has << 28 | g.ctrl;
     case 0x04u:
         return g.cyccnt;
     case 0x1Cu: /* PCSR, "unknown" to a debugger that has the core halted */
@@ -1037,20 +1108,20 @@ static void dwt_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
         g.cyccnt = v;
     } else if (r >= 0x08u && r < 0x1Cu) {
         g.count[(r - 0x08u) >> 2] = v & 0xFFu;
-    } else if (comparator(r) < COMPARATORS) {
-        static const uint32_t k_function[COMPARATORS] = {0xAFu, 0x00033D2Fu, 0x2Fu,
-                                                         0x2Fu};
+    } else if (comparator(r) < g.has) {
+        static const uint32_t k_function[4] = {0xAFu, 0x00033D2Fu, 0x2Fu, 0x2Fu};
         const uint32_t n = comparator(r);
+        const uint32_t writable = g.v8 ? V8_WRITABLE : k_function[n];
 
         switch (r & 0xCu) {
         case 0x0u:
             g.comp[n] = v;
             break;
         case 0x4u:
-            g.mask[n] = v & 0x1Fu;
+            g.mask[n] = g.v8 ? 0u : v & 0x1Fu;
             break;
         case 0x8u:
-            g.function[n] = (g.function[n] & MATCHED) | (v & k_function[n]);
+            g.function[n] = (g.function[n] & MATCHED) | (v & writable);
             break;
         default:
             break;
@@ -1126,7 +1197,7 @@ static emu_fault_t tu_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out
     }
     if (g.on && dwt) {
         /* CYCCNT, and MATCHED of a comparator that has it. */
-        if (r == 0x04u || comparator(r) < COMPARATORS) {
+        if (r == 0x04u || comparator(r) < g.has) {
             if (armv7m_tu_waits(c)) {
                 return EMU_FAULT_LOAD;
             }
@@ -1229,6 +1300,9 @@ static uint32_t tpiu_register(uint32_t r)
 /* The ETM is the page behind. */
 static emu_fault_t etm_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
 {
+    if (g.v8 && !c->access_priv) {
+        return EMU_FAULT_STORE;
+    }
     if (armv7m_tu_waits(c)) {
         return EMU_FAULT_STORE;
     }
@@ -1242,6 +1316,9 @@ static emu_fault_t tpiu_read(void *ctx, uint32_t off, uint32_t size, uint32_t *o
     if (off >= 0x1000u) {
         const armv7m_cpu_t *const c = (const armv7m_cpu_t *)ctx;
 
+        if (g.v8 && !c->access_priv) { /* whose an M7's are as well */
+            return EMU_FAULT_LOAD;
+        }
         *out = part_of(
             armv7m_etm_read(off & 0xFFCu, c->tu.mode == ARMV7M_TU_OUT), off, size);
         return EMU_FAULT_NONE;
@@ -1338,7 +1415,9 @@ void armv7m_tu_reset(armv7m_cpu_t *c)
 {
     memset(&g, 0, sizeof(g));
     memset(&c->tu, 0, sizeof(c->tu));
-    armv7m_etm_reset();
+    armv7m_etm_reset(c);
+    g.v8 = armv7m_is_v8(c);
+    g.has = COMPARATORS_OF(c);
     g.at = c->retired;
     g.dwt_locked = true;
     g.itm_locked = true;

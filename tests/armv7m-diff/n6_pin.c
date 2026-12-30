@@ -76,6 +76,12 @@ void pin_begin(void)
     REG(ETR + AXICTL) = 0xFu << 8 | 1u;
     REG(ETR + DBALO) = (uint32_t)took;
     REG(ETR + DBAHI) = 0u;
+    if (REG(ETR + DBALO) != (uint32_t)took) {
+        /* Once a run has been cut short it is never ready again, whatever is reset, and
+         * keeps the place that it had: n6_s.ld has one for it that does not move. */
+        pin_puts("the ETR does not take its place\n");
+        return;
+    }
     REG(ETR + RWP) = (uint32_t)took;
     REG(ETR + RRP) = (uint32_t)took;
     REG(ETR + RWPHI) = 0u;

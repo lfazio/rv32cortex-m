@@ -21,9 +21,11 @@ __ram_end = ORIGIN(RAM) + LENGTH(RAM);
 SECTIONS {
     .secure  : { KEEP(*(.secure)) } > SECURE
     .vectors : { KEEP(*(.vectors)) } > CODE
+    /* The trace, at a place that is the same however large the program is: n6_pin.c. */
+    .took 0x34194000 (NOLOAD) : { *(.bss.took) } > CODE
     .text    : { *(.text*) *(.rodata*) } > CODE
     /* sys.c executes from this under an MPU region. */
-    .sram1 (NOLOAD) : { . = ALIGN(1024); *(.sram1*) } > RAM
+    .sram1 (NOLOAD) : { . = ALIGN(1024); *(.sram1) *(.sram1_more) } > RAM
     .data : {
         __data_start = .;
         *(.data*)
@@ -31,7 +33,6 @@ SECTIONS {
         __data_end = .;
     } > RAM AT> CODE
     __data_lma = LOADADDR(.data);
-    .took (NOLOAD) : { . = ALIGN(4096); *(.bss.took) } > CODE
     .bss (NOLOAD) : {
         . = ALIGN(16);
         __bss_start = .;

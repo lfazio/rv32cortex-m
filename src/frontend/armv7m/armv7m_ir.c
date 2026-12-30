@@ -2361,7 +2361,8 @@ static uint32_t lower_it(T *t, const I *it, uint32_t room, uint32_t *next_pc,
             goto give_back;
         }
 #if ARMV81M_ANY
-        if (len == 4u && armv7m_is_v81(t->c) && armv81m_claims(w0, w1)) {
+        if (len == 4u && armv7m_is_v81(t->c) &&
+            (armv81m_claims(w0, w1) || armv81m_not_in_it(w0, w1))) {
             goto give_back;
         }
 #endif
