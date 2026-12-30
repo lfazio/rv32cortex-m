@@ -1546,7 +1546,7 @@ set_tests_properties(unit PROPERTIES LABELS fast)
 add_test(NAME build-matrix-table
          COMMAND sh ${CMAKE_SOURCE_DIR}/scripts/build-matrix.sh --list)
 set_tests_properties(build-matrix-table PROPERTIES
-    LABELS fast PASS_REGULAR_EXPRESSION "f746-coremark +stm32f746")
+    LABELS fast PASS_REGULAR_EXPRESSION "f746-v +stm32f746")
 
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_FOUND)

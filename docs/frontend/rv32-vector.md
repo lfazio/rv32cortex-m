@@ -1,23 +1,34 @@
 # RV32: the vector unit
 
-`-DRV32_EXT_ZVE32X=ON` builds it (`src/frontend/rv32/rv_vec.c`): the
-whole of **Zve32x**, VLEN 128 (Zvl128b), ELEN 32, named in the ISA
-string as `zve32x_zvl128b` when on. It has no `misa` bit -- that is V's.
+`src/frontend/rv32/rv_vec.c`, VLEN 128 (Zvl128b), in five steps that a
+build chooses between, each an extension a guest can be told about:
+
+| options, each with those above it | the unit | in the ISA string |
+|---|---|---|
+| `-DRV32_EXT_ZVE32X=ON` | integers to 32 bits | `zve32x` |
+| `-DRV32_EXT_ZVE32F=ON` (needs F) | single precision | `zve32f` |
+| `-DRV32_EXT_ZVE64X=ON` (with Zve32f or without) | integers to 64 bits | `zve64x`, `zve64f` |
+| `-DRV32_EXT_ZVE64D=ON` (needs D) | double precision | `zve64d` |
+| `-DRV32_EXT_V=ON` | what V alone has: `vmulh*` and `vsmul` at SEW 64 | `v`, and `misa.V` |
+
 **Off by default**: 512 bytes of registers a hart, and its code in every
 board's firmware, where the N6 has a few hundred bytes to spare.
 
 ## The target, and the order
 
-V on RV32 needs ELEN 64 and floating point. The embedded subsets are the
-way there, each a whole extension a guest can be told about:
+V on RV32 needs ELEN 64 and floating point. The embedded subsets were the
+way there:
 
 1. **Zve32x** -- integer, ELEN 32, VLEN 128 (Zvl128b). *Done.*
 2. **Zve32f** -- single-precision FP on top, through the scalar unit's
    SoftFloat as F's are. *Done* (below): `-DRV32_EXT_ZVE32F=ON`, with
    Zve32x and F, named `zve32f_zve32x_zvl128b`.
-3. **Zve64x, Zve64f, Zve64d** -- 64-bit elements. *In, being checked*
-   (below): `-DRV32_EXT_ZVE64X=ON`, `-DRV32_EXT_ZVE64D=ON`.
-4. **V**, and the `misa` bit. *In, being checked*: `-DRV32_EXT_V=ON`.
+3. **Zve64x, Zve64f, Zve64d** -- 64-bit elements. *Done*
+   ([below](#64-bit-elements)): `-DRV32_EXT_ZVE64X=ON`,
+   `-DRV32_EXT_ZVE64D=ON`.
+4. **V**, and the `misa` bit. *Done*: `-DRV32_EXT_V=ON`. The UDB and Sail
+   configurations of the architecture tests do not name it: the pinned
+   suite has no vector directory to run.
 
 VLEN is 128 on every platform: 512 bytes of registers a hart, which the
 boards can afford, and what Spike calls `zvl128b`.
@@ -28,10 +39,10 @@ boards can afford, and what Spike calls `zvl128b`.
 |---|---|
 | state | 32 registers of 16 bytes, adjacent; `vl`, `vtype` (top bit vill), `vstart`, `vxrm`, `vxsat`; `mstatus.VS`, with SD summarising it beside FS, VS Initial at reset as FS is |
 | CSRs | `vstart`, `vxsat`, `vxrm`, `vcsr`, `vl`, `vtype`, `vlenb`: every one refused while VS is Off |
-| configuration | `vsetvli`, `vsetivli`, `vsetvl`: the three AVL rules; vill with vl 0 for SEW past ELEN, LMUL 1/16, a fractional LMUL too small for SEW (mf8 holds nothing at ELEN 32) and reserved bits; and for rs1 and rd both x0 with a new VLMAX, which the specification reserves and Spike sets vill for |
-| loads and stores | unit-stride, strided, indexed (ordered and unordered), mask (`vlm`, `vsm`), whole-register, fault-only-first, and the segment form of each but mask and whole-register; EEW 8, 16, 32; masked |
-| integer | `vadd`, `vsub`, `vrsub`, `vand`, `vor`, `vxor`, `vsll`, `vsrl`, `vsra`, `vminu`, `vmin`, `vmaxu`, `vmax`; the eight compares into masks; `vmerge`, `vmv.v.*`; `vadc`, `vmadc`, `vsbc`, `vmsbc`; `vmul`, `vmulh`, `vmulhu`, `vmulhsu`, `vdiv`, `vdivu`, `vrem`, `vremu` (the scalar rules for zero and overflow); `vmacc`, `vnmsac`, `vmadd`, `vnmsub`; `vzext` and `vsext` (vf2, vf4; vf8 has no source width at ELEN 32) |
-| widening and narrowing | `vwaddu` ... `vwsub.w`, `vwmulu`, `vwmulsu`, `vwmul`, `vwmaccu`, `vwmacc`, `vwmaccus`, `vwmaccsu`; `vnsrl`, `vnsra` -- SEW 8 and 16, where 2 * SEW fits ELEN |
+| configuration | `vsetvli`, `vsetivli`, `vsetvl`: the three AVL rules; vill with vl 0 for SEW past ELEN, LMUL 1/16, a fractional LMUL too small for SEW (mf8 holds nothing at ELEN 32, and SEW 8 at 64) and reserved bits; and for rs1 and rd both x0 with a new VLMAX, which the specification reserves and Spike sets vill for |
+| loads and stores | unit-stride, strided, indexed (ordered and unordered), mask (`vlm`, `vsm`), whole-register, fault-only-first, and the segment form of each but mask and whole-register; EEW 8, 16, 32, and at ELEN 64 data of 64, but no index: on RV32 an address has 32 bits, and Spike refuses it; masked |
+| integer | `vadd`, `vsub`, `vrsub`, `vand`, `vor`, `vxor`, `vsll`, `vsrl`, `vsra`, `vminu`, `vmin`, `vmaxu`, `vmax`; the eight compares into masks; `vmerge`, `vmv.v.*`; `vadc`, `vmadc`, `vsbc`, `vmsbc`; `vmul`, `vmulh`, `vmulhu`, `vmulhsu`, `vdiv`, `vdivu`, `vrem`, `vremu` (the scalar rules for zero and overflow); `vmacc`, `vnmsac`, `vmadd`, `vnmsub`; `vzext` and `vsext` (vf2, vf4; vf8 at ELEN 64) |
+| widening and narrowing | `vwaddu` ... `vwsub.w`, `vwmulu`, `vwmulsu`, `vwmul`, `vwmaccu`, `vwmacc`, `vwmaccus`, `vwmaccsu`; `vnsrl`, `vnsra` -- SEW 8 and 16, and at ELEN 64 32, where 2 * SEW fits ELEN |
 | fixed point | `vsaddu`, `vsadd`, `vssubu`, `vssub`, `vaaddu`, `vaadd`, `vasubu`, `vasub`, `vsmul`, `vssrl`, `vssra`, `vnclipu`, `vnclip`: the four `vxrm` modes, `vxsat` sticky |
 | permutation | `vslideup`, `vslidedown`, `vslide1up`, `vslide1down`, `vrgather`, `vrgatherei16`, `vcompress`, `vmv1r` / `2r` / `4r` / `8r` |
 | masks and moves | the eight mask-logical operations, `vcpop`, `vfirst`, `vmsbf`, `vmsif`, `vmsof`, `viota`, `vid`, `vmv.x.s`, `vmv.s.x` |
@@ -104,6 +115,21 @@ chooses as Spike does**, which is what the probes compare against:
 
 ### 64-bit elements
 
+**The rules are written once.** `rv_vec_el.inc` is OP-V's arithmetic on
+elements of up to `VE_BITS` bits, and `rv_vec.c` includes it with 32 and,
+where ELEN is 64, again with 64: which forms there are, which groups may
+meet and what a masked element keeps are the same text, and an 8-, 16- or
+32-bit element is still worked in one register of a 32-bit host. A scalar
+of `.vx` is sign-extended to 64 bits. Doubles go through `rv_vf64`, which
+calls the scalar D instructions' functions as `rv_vf32` calls F's.
+
+What Spike decides, and this follows: `vmulh`, `vmulhu`, `vmulhsu` and
+`vsmul` at SEW 64 are V's alone; an index of 64 bits is refused on RV32;
+the conversions between singles and 64-bit integers need Zve64f, and
+whatever has a double in it Zve64d. One answer is not Spike's: a
+`vfredusum` or `vfwredusum` with no element active returns its scalar as it is, where
+Spike makes a NaN of it canonical, and the specification permits either.
+
 `tests/guest/vecall.c` runs every encoding of OP-V and of the vector
 accesses there is and prints a checksum a line: 1,018 lines, the same as
 Spike's on both backends, and on the F746 under the JIT the same as the
@@ -132,7 +158,28 @@ or -1, `EMU_IR_VOP` at 32 bits (`rv_ir_vec64`). The 18 loops of
 Two elements a register do not pay for a call: a loop of 64-bit integers is
 still 1.4 to 2.9 times slower with vectors than without, and one of doubles,
 which a scalar core here computes by SoftFloat too, up to 2.9 times faster
-(`maxd`). Not timed on a board yet.
+(`maxd`). On the F746 under the JIT, 400 rounds, in ms:
+
+| loop | with vectors | without | | loop | with vectors | without |
+|---|---|---|---|---|---|---|
+| `addl` | 262 | 126 | | `addd` | 597 | 1,478 |
+| `scalel` | 532 | 153 | | `axpyd` | 1,152 | 2,007 |
+| `suml` | 481 | 71 | | `fmad` | 640 | 1,130 |
+| `dotl` | 551 | 85 | | `divd` | 699 | 1,580 |
+| `q31` | 916 | 94 | | `sumd` | 1,507 | 1,502 |
+| `maxl` | 307 | 73 | | `dotd` | 703 | 1,420 |
+| `clampl` | 815 | 105 | | `maxd` | 460 | 1,236 |
+| `countl` | 312 | 93 | | `ftod` | 2,145 | 1,685 |
+| `itod` | 934 | 1,104 | | `dtoi` | 1,003 | 1,210 |
+
+All of them take 14.0 s against 15.2: the doubles pay for the integers, which
+are 2 to 10 times slower than the scalar loop. A guest whose 64-bit integers
+matter is better compiled for Zve32f, whose vectors do not hold them.
+
+**What the wider elements cost those who do not have them**: Zve32f's
+firmware is 364 bytes smaller than at 0f78e1a4, its 39 loops 32.64 to 32.52
+host cycles an instruction under the JIT, 247.83 to 250.79 interpreted (40
+rounds). V's firmware is 20 KB larger than Zve32f's.
 
 ## The two backends
 
@@ -566,10 +613,11 @@ immediate taken unsigned (`scripts/fuzz-mutant.sh`).
 
 ## How it is checked
 
-No arch-test suite at the current pin has a vector directory, so six
-probes, and three more of the floating point (`vec-fp`, `vec-fp2`,
-`vec-fp-overlap`), each against Spike (`zve32x_zvl128b`), interpreted and under the
-JIT. Each folds every result into a scalar register by a whole-register
+No arch-test suite at the current pin has a vector directory, so seven
+probes, three more of the floating point (`vec-fp`, `vec-fp2`,
+`vec-fp-overlap`) and two of 64-bit elements (`vec-e64-fault`,
+`vec-fp-e64`), each against Spike with the unit the build has, interpreted
+and under the JIT. Each folds every result into a scalar register by a whole-register
 store and scalar rotate-xor, so the check does not lean on what it
 checks:
 
@@ -599,7 +647,28 @@ checks:
 - `vec-vtype.S`: routines that never set vtype, each called until it is
   translated and then under everything its guard assumes -- another SEW,
   another LMUL, vill, a nonzero vstart, VS off and Initial -- and as it
-  was first called again.
+  was first called again;
+- `vec-config.S`: every vtype by `vsetvl`, `vsetvli` and `vsetivli`, the
+  scalar results into x1 and into x0, and a mask in memory at 14 lengths.
+
+**And everything there is to ask**: `tests/guest/vecall.c` walks OP-V by
+funct3, funct6 and, where vs1 names the operation, vs1, and the accesses by
+width, mode, fields and mew. Each of its 1,018 lines is an encoding's:
+- 16 cases that run (64 of floating point) at each SEW and any LMUL, masked or not, whose
+  operands are the corners of their type and, half the time, something to
+  one another -- equal, the least integer beside -1, a zero beside an
+  infinity, a wide element that clips to one past an end; in one of eight
+  vstart is written first, and in one of eight VS and FS are Initial, and
+  must be Dirty after if anything moved;
+- and for every vtype 32 instructions with vl 0 and other registers, which
+  run and do nothing or are refused: 237,000 are, each where Spike refuses
+  it.
+
+What a load or store does by its short ways -- the copy of a run of plain
+RAM, and the call translated code makes for one -- is `test_rv_vec.c`'s:
+60,000 random ones around the ends of RAMs, a ROM, a device and holes, each
+made an element at a time too, and the registers, the memory, the trap,
+`vstart`, the reservation and what the device was asked compared.
 
 **Two generated guests and Spike.** `tests/guest/vecgen.c` writes its own
 instruction words: 97 operations, 69 of them integer, at every SEW and

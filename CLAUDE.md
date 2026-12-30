@@ -354,7 +354,18 @@ Each has cost more than one session, and every one recurred.
   counts each word from 0 needs 128 elements, all active, the first word
   clear, and 504 replayed inputs had it nowhere (fuzz-ir's kind 25). And
   what a generator repeats hides an offset: masks of period 8, in sectors of
-  multiples of 8, read right from the wrong sector (`fuzz-floppy`).
+  multiples of 8, read right from the wrong sector (`fuzz-floppy`). And 1,018
+  lines equal to Spike's had `INT_MIN / -1` in none, each operand's corners drawn
+  by itself: half of the elements are something to the other operand now
+  (`relate`, vecall.c).
+- **What an instruction may not have is asked apart from what it does**: with vl 0
+  it does nothing or traps, so each vtype is asked 32 choices of registers in a
+  row, and only where they trapped is compared (`rows`, vecall.c).
+- **Two ways of one thing agree on the lines they share**: a vector store was made
+  by the copy and by the element, 60,000 times, and one skipped by both while a
+  reservation stood passed (`test_rv_vec.c`; a third time without one) -- as did one
+  that said "done" of a misaligned access and made none, until the test worked out by
+  itself what has to fault (`off`). The count of faults had said so: 18,052 for 23,012.
 - **A count of runs is not a count of questions**: a fuzzer's first 12,000 from
   an empty corpus are a few bytes each, and passed an MPU whose regions were
   twice their size; 500 files of 700 random bytes find it in five seconds
@@ -400,7 +411,8 @@ Each has cost more than one session, and every one recurred.
 - **What a case does not use holds noise, not the value that would do**: a
   blitter's line of one word uses its first mask, the test wrote the same
   one in the last, and 6,000 rectangles passed a mutant that used it
-  (`bl-firstmask`).
+  (`bl-firstmask`). And a register nobody set holds what each simulator's reset
+  left there: compared with Spike, that is a difference (`k_rs1`, vecall.c).
 - **A check named for a bug starts from the value the bug destroys**, and
   resets what it depends on inside the case -- a model too: `efpu.py`
   cleared SPEFSCR's SOVH and OVH on every FP instruction, and agreed

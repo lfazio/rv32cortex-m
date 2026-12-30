@@ -439,13 +439,13 @@ static rv_exc_t EL(permute)(rv_hart_t *h, const vop_t *o, bool opm, uint32_t ins
         uint32_t ig = o->grp; /* registers the indices take */
 
         if (ei16) {
-            /* Indices at EEW 16: EMUL = 16 / SEW * LMUL. */
+            /* Indices at EEW 16: EMUL = 16 / SEW * LMUL, no vtype's under 1/8. */
             const int32_t emul = o->lg + ((o->sew == 8u)    ? 1
                                           : (o->sew == 16u) ? 0
                                           : (o->sew == 32u) ? -1
                                                             : -2);
 
-            if (emul < -3 || emul > 3) {
+            if (emul > 3) {
                 return illegal(insn, tval);
             }
             ib = 2u;
@@ -729,9 +729,9 @@ static rv_exc_t EL(extend)(rv_hart_t *h, const vop_t *o, uint32_t insn,
     const uint32_t lf = 4u - (o->r1 >> 1); /* log2 f: vf8 3, vf4 2, vf2 1 */
     const bool sign = (o->r1 & 1u) != 0u;
     const uint32_t from = o->sew >> lf;
-    const int32_t slg = o->lg - (int32_t)lf;
+    const int32_t slg = o->lg - (int32_t)lf; /* 1/8 or more, where `from` is */
 
-    if (from < 8u || slg < -3 || o->vd == o->vs2 || (!o->vm && o->vd == 0u) ||
+    if (from < 8u || o->vd == o->vs2 || (!o->vm && o->vd == 0u) ||
         o->vd % o->grp != 0u || o->vs2 % group_of(slg) != 0u ||
         overlaps_widen(o->vd, o->grp, o->vs2, group_of(slg), slg < 0)) {
         return illegal(insn, tval);

@@ -7870,3 +7870,64 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   error. A jump to an odd address is the jump's fault there, and the pc is
   never odd: the test takes a bus error by an instruction now. `fuzz.sh unit` runs
   the 55, a process each, and `all` ends with it.
+
+## The vector extension past Zve32f (2026-12-30)
+
+- **1,018 lines the same as Spike's, and INT_MIN / -1 was not in them.**
+  `vecall.c` walks every encoding there is, 16 random cases a line, and agreed
+  with Spike at each of six levels. Then the arithmetic's lines were broken in
+  turn, and the overflow of a signed division, which stops the host, was one of
+  118 that lived. The generator had the corners of each type and drew them for
+  each operand by itself: that the two meet in one element is rare, and it has to
+  be with a legal vtype, legal registers and the element active. So
+  `relate` makes some elements something to the other operand. In a third of the
+  cases that left 105, the division still among them, and the instrument was
+  suspected: was the mutation compiled in at all? The md5 of the two runners said
+  that it was, and the cases printed one by one that no legal one had the pair.
+  Half of the elements in half of the cases have it, and `ends` makes what a clip
+  is to be fall on the end of its range, or one past it.
+- **What is refused was asked by the way.** Whether an encoding may have these
+  registers under this vtype is a conjunction of five conditions, and a random
+  case that breaks one has mostly broken another. With vl 0 an instruction runs and
+  does nothing, or traps, so 32 of them fit a row and need no state compared but
+  where they trapped: 237,000 refusals at each of which Spike refuses too, a register
+  at a time off its group's first (`rows`). A rule that matters to one register at two
+  of the 22 vtypes is still a matter of luck there: `vrgatherei16`'s group of indices taken
+  half as large lived, and has four rows of its own.
+- **A test of two ways that share a line.** `test_rv_vec.c` makes each access by
+  the copy and an element at a time and compares everything, and found that a
+  reservation in the last word of the address space was not broken
+  by a vector store: `resv_addr + 4` is 0 there. And a mutant that skipped the
+  whole of a store while a reservation stood passed it, 60,000 times: that
+  test is in front of both ways. The access is made a third time with no
+  reservation now, and may differ from the second by the reservation alone. In the
+  build that refuses misaligned accesses it went the same way: "misaligned, not
+  this way" made "misaligned, done" is again in front of both, 4,960 faults were not
+  taken by either, and the line the test prints had the number. What must fault is worked
+  out from the addresses now (`off`), and asked of neither.
+- **A mutant that lived named the row above it.** The scalar functions the vector
+  unit shares had been cut in two for it, and of the 166 mutants of the lines
+  that changed, 19 lived; `rv32ud` had not been asked, and then it was asked wrong: a test
+  of that suite which fails loops in its handler and is capped, and a capped run
+  exits 0, as `run-riscv-tests.sh` has said for months. By gp, 11 more died. One
+  of the rest was `rm > 2` made `rm > 3`, a compare of doubles that is reserved. Rather than
+  that one, `fp-words.S` asks all the words OP-FP and the multiply-adds have:
+  the compare was right, and 327 others ran that are none -- `fsqrt.s` with
+  any rs2, and, with rm 5 or 6, or 7 and such an frm, the square roots, the four
+  `fmadd.s` and most conversions. Six places had the test of the rounding
+  mode and nine had not; it is asked in one now, before any of them. And a unit test had
+  asked FSQRT with an rs2 of 2 since it was written, and thrown away what the call returned.
+- **A register nobody had set.** To have rs1 other than x11, `vecall` took any
+  of the 32 with whatever it held, and lines of `.vx` differed from Spike's: what a
+  simulator leaves in a register at reset is its own. The stub sets those that are
+  read.
+- **The same freedom, a second time.** `vfredusum` with no element active may copy a
+  NaN or make it canonical, and Spike does the other; it was left out by its
+  funct6. With another draw, and at one of the six levels alone, the widening
+  form met it (`vfwredusum`). The case was looked at -- v0's low bits, and a
+  signalling NaN in vs1 -- before it was left out too.
+- **Two elements a register.** 64-bit integers are 2 to 10 times slower on the
+  F746 with vectors than without, each instruction being a call for two elements a
+  register, while doubles are up to 2.7 times faster, since both ways call
+  SoftFloat. It is what a compiler is not told by `-march`: for such a guest the unit
+  is better without its last step.

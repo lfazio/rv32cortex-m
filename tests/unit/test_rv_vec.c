@@ -58,7 +58,7 @@ typedef struct {
     uint32_t logged;
 } side_t;
 
-static side_t g_side[3];
+static side_t g_side[4];
 static uint32_t g_rnd;
 
 static uint32_t rnd(void)
@@ -181,7 +181,7 @@ static uint32_t somewhere(uint32_t *in)
 }
 
 typedef struct {
-    uint32_t taken, faults, refused, plain;
+    uint32_t taken, faults, refused, plain, reserved;
 } tally_t;
 
 /* What differs between two sides once both are done, or NULL. */
@@ -351,17 +351,49 @@ static void one(uint32_t n, tally_t *t)
 #endif
     }
 
+    /*
+     * What neither way may do, asked of neither: an active element off its
+     * alignment is a fault where the build refuses those, the first element
+     * or not, unless a fault-only-first load ends before it.
+     */
+    bool off = false;
+
+    for (uint32_t i = vstart; !RV_MISALIGNED_OK && i < evl; i++) {
+        const uint32_t at = base + (indexed ? get(fast, r2, i, 1u << eew)
+                                            : i * (uint32_t)stride);
+
+        off = off || (at % eb != 0u &&
+                      (vm || ((h->v[0][i >> 3] >> (i & 7u)) & 1u) != 0u));
+    }
+    off = off && !(mop == 0u && r2 == 16u && load);
+
     slow->h = fast->h;
     slow->h.bus = &slow->bus;
     slow->h.data_guard = true;
     memcpy(slow->mem, fast->mem, sizeof(fast->mem));
-    for (uint32_t i = 0u; i < 3u; i++) {
+    for (uint32_t i = 0u; i < 4u; i++) {
         g_side[i].logged = 0u;
         memset(g_side[i].log, 0, sizeof(g_side[i].log));
     }
     plain->h = fast->h;
     plain->h.bus = &plain->bus;
     memcpy(plain->mem, fast->mem, sizeof(fast->mem));
+
+#if RV_EXT_A
+    /*
+     * And with no reservation, which a store looks at before anything else:
+     * that it breaks one is all that may differ.
+     */
+    side_t *const free_of = &g_side[3];
+    const bool reserved = !load && fast->h.resv_valid;
+
+    if (reserved) {
+        free_of->h = slow->h;
+        free_of->h.bus = &free_of->bus;
+        free_of->h.resv_valid = false;
+        memcpy(free_of->mem, fast->mem, sizeof(fast->mem));
+    }
+#endif
 
     uint32_t tval[3] = {0u, 0u, 0u};
 
@@ -385,6 +417,23 @@ static void one(uint32_t n, tally_t *t)
                (unsigned)vstart, (unsigned)base, (int)stride, why);
     }
     CHECK(why == NULL);
+#if RV_EXT_A
+    if (reserved) {
+        uint32_t tv = 0u;
+
+        CHECK_EQ(rv_hart_vec(&free_of->h, insn, &tv), want);
+        CHECK(want == RV_EXC_NONE || tv == tval[1]);
+        free_of->h.resv_valid = slow->h.resv_valid;
+        why = differs(free_of, slow, true);
+        if (why != NULL) {
+            printf("  case %u: insn %08x, with a reservation or not: %s\n",
+                   (unsigned)n, (unsigned)insn, why);
+        }
+        CHECK(why == NULL);
+        t->reserved++;
+    }
+#endif
+    CHECK(!off || want != RV_EXC_NONE);
     t->taken += (ram && want == RV_EXC_NONE) ? 1u : 0u;
     t->refused += (want == RV_EXC_ILLEGAL_INSN) ? 1u : 0u;
     t->faults += (want != RV_EXC_NONE && want != RV_EXC_ILLEGAL_INSN) ? 1u : 0u;
@@ -414,10 +463,10 @@ static void one(uint32_t n, tally_t *t)
 
 static void test_short_ways(void)
 {
-    tally_t t = {0u, 0u, 0u, 0u};
+    tally_t t = {0u, 0u, 0u, 0u, 0u};
 
     g_rnd = 0x5EC7025Au;
-    for (uint32_t i = 0u; i < 3u; i++) {
+    for (uint32_t i = 0u; i < 4u; i++) {
         side_init(&g_side[i]);
     }
     for (uint32_t n = 0u; n < 60000u; n++) {
@@ -428,6 +477,9 @@ static void test_short_ways(void)
     CHECK(t.faults > 6000u);
     CHECK(t.refused > 1000u);
     CHECK(t.plain > 4000u);
+#if RV_EXT_A
+    CHECK(t.reserved > 5000u);
+#endif
     printf("  vector accesses: %u copied, %u faulted, %u refused, %u by the JIT's call\n",
            (unsigned)t.taken, (unsigned)t.faults, (unsigned)t.refused,
            (unsigned)t.plain);

@@ -12,7 +12,7 @@
  *
  *   s1  vsetvl of 0 to 1023 and of those with bits 31, 30 or 11 set, from
  *       four registers, with vl 0, 1, 7, 1000 and -1 asked for: rd, vl,
- *       vtype. LMUL's reserved encoding is among them, and every SEW
+ *       vtype, and VS, Initial before three of the four. LMUL's reserved encoding is among them, and every SEW
  *       there is not
  *   s2  vsetvli of all its 2,048 immediates and vsetivli of its 1,024
  *   s3  rd x1 and rs1 x0, which is VLMAX; both x0, which keeps vl where
@@ -51,9 +51,15 @@ rvtest_entry_point:
     mul  \acc, \acc, t3
 .endm
 
-/* x, vl, vtype and vstart into acc. */
+/* x, mstatus.VS, vl, vtype and vstart into acc; VS Initial again after. */
 .macro CFG acc, x
     MIX  \acc, \x
+    csrr t4, mstatus
+    srli t4, t4, 9
+    andi t4, t4, 3
+    MIX  \acc, t4
+    li   t4, (2 << 9)
+    csrc mstatus, t4
     csrr t4, vl
     MIX  \acc, t4
     csrr t4, vtype

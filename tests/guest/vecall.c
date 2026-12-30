@@ -87,7 +87,7 @@ static __attribute__((noreturn)) void exit_(int code)
     }
 }
 
-#define ROW 16u /* instructions in a row whose registers alone are asked about */
+#define ROW 32u /* instructions in a row whose registers alone are asked about */
 static uint32_t g_stub[ROW + 2u] __attribute__((aligned(16)));
 static volatile uint32_t g_refused, g_at;
 static volatile uint32_t g_row, g_row_n; /* where a row trapped, and how often */
@@ -193,8 +193,11 @@ static const uint32_t k_db[NDB][2] = {
     {0x7FD00000u, 0u}, {0xFFE00000u, 0u}, {0x7FC80000u, 0u}, {0x00100000u, 0u},
 };
 
-/* All 32 registers in, the stub, all 32 out, and x12 and f12; `w` is what a
- * stub with a write in it writes, and mstatus after it is returned. */
+/*
+ * All 32 registers in, the stub, all 32 out, and x12 and f12. x is in x11 and
+ * x6, not x in x7, and something else in x12 and f12; `w` is what a stub with
+ * a write in it writes, and mstatus after it is returned.
+ */
 static __attribute__((noinline)) uint32_t call_stub(uint32_t vl, uint32_t x, uint32_t x2,
                                                     uint32_t w, const uint32_t *f,
                                                     uint32_t *xr, uint32_t *fr)
@@ -219,6 +222,7 @@ static __attribute__((noinline)) uint32_t call_stub(uint32_t vl, uint32_t x, uin
         "vl8re32.v v8, (t0)\naddi t0, t0, 128\n"
         "vl8re32.v v16, (t0)\naddi t0, t0, 128\n"
         "vl8re32.v v24, (t0)\n"
+        "mv t1, a1\nnot t2, a1\n"
         "jalr ra, %[stub]\n"
         "csrr %[after], mstatus\n"
         "mv t0, %[out]\n"
@@ -234,7 +238,7 @@ static __attribute__((noinline)) uint32_t call_stub(uint32_t vl, uint32_t x, uin
         : "+r"(a2), [after] "=&r"(after)
         : [in] "r"(g_in), [out] "r"(g_out), [stub] "r"(g_stub), "r"(a0), "r"(a1),
           "r"(a3), "r"(a4), [f] "r"(f), [fr] "r"(fr)
-        : "t0", "ra", "memory"
+        : "t0", "t1", "t2", "ra", "memory"
 #if defined(__riscv_flen)
           , "fa1", "fa2"
 #endif
@@ -270,7 +274,9 @@ static shape_t shape(uint32_t sew)
     s.vtype = ((uint32_t)s.lg & 7u) | (sew << 3) | 0xC0u; /* ta, ma */
     s.grp = (s.lg > 0) ? 1u << s.lg : 1u;
     s.align = (rnd() & 1u) ? s.grp : (s.grp < 8u) ? 2u * s.grp : 8u;
-    s.vl = (rnd() % 3u == 0u) ? rnd() % (s.vlmax + 1u) : s.vlmax + (rnd() & 1u);
+    s.vl = (rnd() % 8u == 0u)   ? 0u
+           : (rnd() % 3u == 0u) ? rnd() % (s.vlmax + 1u)
+                                : s.vlmax + (rnd() & 1u);
     return s;
 }
 
@@ -339,10 +345,11 @@ static void fill(uint32_t what)
  * of the group at vs2 made equal to the other operand's, which is the group
  * at r1 or the scalar at `other`, or that with its sign turned; and some a
  * pair that is an operation's corner, the least integer beside -1, or a zero
- * beside an infinity or a zero.
+ * beside an infinity or a zero -- and beside a zero and an infinity, now and
+ * then, a quiet NaN in vd, which a multiply-add adds.
  */
-static void relate(const shape_t *s, uint32_t vs2, uint32_t r1, const uint8_t *other,
-                   bool fp)
+static void relate(const shape_t *s, uint32_t vs2, uint32_t r1, uint32_t vd,
+                   const uint8_t *other, bool fp)
 {
     const uint32_t eb = 1u << s->sew;
 
@@ -372,6 +379,16 @@ static void relate(const shape_t *s, uint32_t vs2, uint32_t r1, const uint8_t *o
                 g_in[a + k] = (other != 0) ? other[k] : g_in[b + k];
             }
         }
+        if (fp && other == 0 && (r & 0x316u) == 0x10u && eb >= 4u &&
+            16u * vd + i * eb + eb <= sizeof(g_in)) {
+            uint8_t *const d = &g_in[16u * vd + i * eb];
+
+            for (uint32_t k = 0; k < eb; k++) {
+                d[k] = (k == eb - 1u)   ? 0x7Fu
+                       : (k == eb - 2u) ? ((eb == 8u) ? 0xF8u : 0xC0u)
+                                        : (uint8_t)k;
+            }
+        }
         if ((r & 0x66u) == 0x62u) {
             g_in[a + eb - 1u] ^= 0x80u;
         }
@@ -380,11 +397,14 @@ static void relate(const shape_t *s, uint32_t vs2, uint32_t r1, const uint8_t *o
 
 /*
  * For the narrowing clips: elements of twice SEW that are, shifted by what
- * they are to be, an end of SEW's range, signed or not, or one past it.
+ * they are to be, an end of SEW's range, signed or not, or one past it; in
+ * one case of four none past it, so that vxsat says what an end itself does.
  */
-static void ends(const shape_t *s, uint32_t vs2, uint32_t r1, const uint8_t *other)
+static void ends(const shape_t *s, uint32_t vs2, uint32_t r1, const uint8_t *other,
+                 bool sign)
 {
     const uint32_t eb = 1u << s->sew;
+    const bool within = rnd() % 4u == 0u;
 
     for (uint32_t i = 0; i < s->vlmax && s->sew < 3u; i++) {
         const uint32_t r = rnd();
@@ -392,16 +412,20 @@ static void ends(const shape_t *s, uint32_t vs2, uint32_t r1, const uint8_t *oth
         const uint32_t b = 16u * r1 + i * eb;
         const int64_t top = (int64_t)1 << (8u * eb - 1u);
         const int64_t k_end[8] = {top - 1, top, -top, -top - 1, 1 - top, 2 * top - 1, 2 * top, 0};
+        const uint32_t k = !within            ? (r >> 1) & 7u
+                           : ((r & 2u) != 0u) ? 0u
+                           : sign             ? 2u
+                                              : 5u;
 
-        if ((r & 1u) != 0u || a + 2u * eb > sizeof(g_in) ||
+        if (((r & 1u) != 0u && !within) || a + 2u * eb > sizeof(g_in) ||
             (other == 0 && b >= sizeof(g_in))) {
             continue;
         }
         const uint32_t sh = ((other != 0) ? other[0] : g_in[b]) & (16u * eb - 1u);
-        const uint64_t w = (uint64_t)k_end[(r >> 1) & 7u] << sh;
+        const uint64_t w = (uint64_t)k_end[k] << sh;
 
-        for (uint32_t k = 0; k < 2u * eb; k++) {
-            g_in[a + k] = (uint8_t)(w >> (8u * k));
+        for (uint32_t j = 0; j < 2u * eb; j++) {
+            g_in[a + j] = (uint8_t)(w >> (8u * j));
         }
     }
 }
@@ -504,9 +528,15 @@ static uint32_t one_op(uint32_t line, uint32_t f3, uint32_t f6, uint32_t ext,
     const uint32_t k = rnd();
 
     if (ext > 31u) {
-        r1 = (f3 == IVX || f3 == MVX || f3 == FVF) ? 11u
-             : (f3 == IVI)                         ? ((k & 0xC000u) ? rnd() % 32u : 0u - (rnd() & 1u)) & 31u
-                                                   : reg(s.align);
+        if (f3 == IVX || f3 == MVX || f3 == FVF) {
+            static const uint8_t k_rs1[4] = {0u, 6u, 7u, 12u}; /* call_stub's others */
+
+            r1 = ((j & 7u) != 5u) ? 11u : (f3 == FVF) ? 12u : k_rs1[rnd() % 4u];
+        } else if (f3 == IVI) {
+            r1 = ((k & 0xC000u) != 0u) ? rnd() % 32u : (0u - (rnd() & 1u)) & 31u;
+        } else {
+            r1 = reg(s.align);
+        }
     }
     /* vmv.v and vmv.s.x are vs2 0: asked for, most times */
     if (((f6 == 0x17u && f3 != MVV && vm != 0u) || (f6 == 0x10u && r1 == 11u)) &&
@@ -563,22 +593,22 @@ static uint32_t one_op(uint32_t line, uint32_t f3, uint32_t f6, uint32_t ext,
         const uint32_t imm = (uint32_t)((int32_t)(r1 << 27) >> 27);
         const uint32_t v = (f3 == IVI) ? imm : x;
         const uint32_t wide[2] = {fp ? f[0] : v, fp ? f[1] : 0u - (v >> 31)};
-
         const uint8_t *const other =
             (f3 == IVV || f3 == MVV || f3 == FVV) ? 0 : (const uint8_t *)wide;
 
         if (f3 != MVV && f3 != MVX && !fp && f6 >= 0x2Eu && f6 <= 0x2Fu) {
-            ends(&s, vs2, r1, other);
+            ends(&s, vs2, r1, other, f6 == 0x2Fu);
         } else {
-            relate(&s, vs2, r1, other, fp);
+            relate(&s, vs2, r1, vd, other, fp);
         }
     }
     /*
-     * vfredusum with no element active: a NaN in vs1 may be copied, as it
-     * is here, or made the canonical one with its flag, as Spike has it.
-     * The specification gives the choice, so it is not asked: element 0 is.
+     * vfredusum and vfwredusum with no element active: a NaN in vs1 may be
+     * copied, as it is here, or made the canonical one with its flag, as Spike
+     * has it. The specification gives the choice, so it is not asked: element
+     * 0 is active.
      */
-    if (f3 == FVV && f6 == 0x01u && vm == 0u) {
+    if (f3 == FVV && (f6 == 0x01u || f6 == 0x31u) && vm == 0u) {
         ((word_t *)(void *)g_in)[0] |= 1u;
     }
 #if defined(__riscv_flen)
@@ -608,8 +638,6 @@ static uint32_t one_op(uint32_t line, uint32_t f3, uint32_t f6, uint32_t ext,
  */
 static uint32_t rows(uint32_t line, uint32_t word, uint32_t free)
 {
-    static const uint8_t k_off[8] = {0u, 0u, 0u, 1u, 2u, 3u, 4u, 6u};
-
     g_row = 0u;
     g_slot = 0u;
     for (uint32_t t = 0; t < 8u * SEWS; t++) {
@@ -621,16 +649,17 @@ static uint32_t rows(uint32_t line, uint32_t word, uint32_t free)
         g_stub[0] = 0xC0007057u | (((t & 0x38u) | ((uint32_t)lg & 7u) | 0xC0u) << 20);
         for (uint32_t i = 1; i <= ROW; i++) {
             const uint32_t r = rnd();
-            const uint32_t at = r & 0x18u; /* a group of eight, or the next too */
+            const uint32_t odd = (r >> 6) % 5u; /* which is not a group's first: 3 none, 4 all */
+            const uint32_t vd = r & 0x18u;
+            const uint32_t v1 = vd + 8u * ((r >> 9) % 3u);
+            const uint32_t v2 = vd + 8u * ((r >> 12) % 3u);
             uint32_t w = word | ((r & 0x20u) << 20);
 
-            w |= ((free & (1u << 7)) != 0u) ? (at + k_off[(r >> 6) & 7u]) << 7 : 0u;
-            w |= ((free & (1u << 15)) != 0u)
-                     ? ((at + ((r >> 9) & 8u) + k_off[(r >> 13) & 7u]) & 31u) << 15
-                     : 0u;
-            w |= ((free & (1u << 20)) != 0u)
-                     ? ((at + ((r >> 13) & 8u) + k_off[(r >> 17) & 7u]) & 31u) << 20
-                     : 0u;
+#define OFF(k, at) ((odd == (k) || odd == 4u) ? (r >> (at)) & 7u : 0u)
+            w |= ((free & (1u << 7)) != 0u) ? (vd + OFF(0u, 16u)) << 7 : 0u;
+            w |= ((free & (1u << 15)) != 0u) ? ((v1 + OFF(1u, 19u)) & 31u) << 15 : 0u;
+            w |= ((free & (1u << 20)) != 0u) ? ((v2 + OFF(2u, 22u)) & 31u) << 20 : 0u;
+#undef OFF
             g_stub[i] = w;
         }
         g_stub[ROW + 1u] = 0x00008067u; /* ret */
@@ -717,11 +746,7 @@ static uint32_t one_access(uint32_t line, uint32_t form, uint32_t j)
 
 static uint32_t g_line, g_sum, g_all_refused;
 
-/* Whether a line's cases were all refused: then nothing more is asked. */
-static bool none_ran(uint32_t n)
-{
-    return g_refused == n * VECALL_REPS;
-}
+static uint32_t g_ran; /* the line's cases that were not refused */
 
 static uint32_t begin(void)
 {
@@ -748,17 +773,21 @@ static void end(uint32_t line, uint32_t a, uint32_t b, uint32_t c)
 }
 
 /*
- * One line's cases, or if it is the one to show, each on its own. Of a line
- * whose first VECALL_CASES were all refused, no more: it is no operation.
+ * One line's cases, or if it is the one to show, each on its own: until n
+ * have run, or 3 n been asked. Of a line whose first VECALL_CASES were all
+ * refused, no more: it is no operation.
  */
 #define CASES(n, expr)                                                         \
     do {                                                                       \
-        for (uint32_t j = 0; j < (n); j++) {                                   \
-            if (j == VECALL_CASES && g_line != VECALL_SHOW &&                  \
-                g_refused == j * VECALL_REPS) {                                \
+        g_ran = 0u;                                                            \
+        for (uint32_t j = 0; j < 3u * (n) && g_ran < (n); j++) {               \
+            const bool shown = g_line == VECALL_SHOW;                          \
+            const uint32_t was = shown ? 0u : g_refused;                       \
+                                                                               \
+            if (j == VECALL_CASES && g_ran == 0u) {                            \
                 break;                                                         \
             }                                                                  \
-            if (g_line == VECALL_SHOW) {                                       \
+            if (shown) {                                                       \
                 const shape_t none = {0u, 0u, g_stub[0] >> 20, 0u, 0u, 0u, 0}; \
                 shape_t s = none;                                              \
                                                                                \
@@ -771,6 +800,7 @@ static void end(uint32_t line, uint32_t a, uint32_t b, uint32_t c)
             } else {                                                           \
                 line = (expr);                                                 \
             }                                                                  \
+            g_ran += (g_refused == was) ? 1u : 0u;                             \
         }                                                                      \
     } while (0)
 
@@ -799,16 +829,24 @@ int main(void)
                 /* floating point has the corners, and five roundings */
                 CASES((f3 == FVV || f3 == FVF) ? 4u * VECALL_CASES : VECALL_CASES,
                       one_op(line, f3, f6, ext, j));
-                if (!none_ran(VECALL_CASES)) {
+                if (g_ran != 0u) {
                     const bool x = (f3 == MVV || f3 == FVV) && f6 == 0x10u; /* rd is x or f */
 
-                    line = rows(line,
-                                (f6 << 26) | (f3 << 12) | 0x57u | (x ? 12u << 7 : 0u) |
-                                    ((e < 32u && each) ? e << 15
-                                     : (f3 == IVX || f3 == MVX || f3 == FVF) ? 11u << 15
-                                                                             : 0u),
-                                (1u << 20) | (x ? 0u : 1u << 7) |
-                                    ((each || f3 == IVX || f3 == MVX || f3 == FVF) ? 0u : 1u << 15));
+                    /* vrgatherei16's indices have a group of their own, which
+                     * matters to vs1 alone and at few vtypes */
+                    const uint32_t n = (f3 == IVV && f6 == 0x0Eu) ? 4u : 1u;
+
+                    for (uint32_t i = 0; i < n; i++) {
+                        line = rows(line,
+                                    (f6 << 26) | (f3 << 12) | 0x57u | (x ? 12u << 7 : 0u) |
+                                        ((e < 32u && each) ? e << 15
+                                         : (f3 == IVX || f3 == MVX || f3 == FVF) ? 11u << 15
+                                                                                 : 0u),
+                                    (1u << 20) | (x ? 0u : 1u << 7) |
+                                        ((each || f3 == IVX || f3 == MVX || f3 == FVF)
+                                             ? 0u
+                                             : 1u << 15));
+                    }
                 }
                 end(line, f3, f6, ext);
             }
@@ -826,7 +864,7 @@ int main(void)
         uint32_t line = begin();
 
         CASES(VECALL_CASES, one_access(line, form, j));
-        if (!none_ran(VECALL_CASES)) {
+        if (g_ran != 0u) {
             const bool strided = mode == 2u;
             /* unit strides are whole registers, by lumop, in one of two rows */
             line = rows(line, form | (11u << 15) | (strided ? 13u << 20 : 0u),

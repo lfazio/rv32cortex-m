@@ -73,14 +73,14 @@ static int32_t lmul_log2(uint32_t vt)
  * beyond ELEN, LMUL 1/16 (the reserved encoding), or a fractional LMUL
  * too small for SEW -- LMUL must be at least SEW / ELEN, so with ELEN 32
  * mf2 holds SEW 16, mf4 SEW 8, and mf8 nothing, and with ELEN 64 mf2 holds
- * SEW 32 and mf8 SEW 8. Spike's rule.
+ * SEW 32 and mf8 SEW 8, and 1/16 not even that. Spike's rule.
  */
 static uint32_t vlmax_of(uint32_t vt)
 {
     const uint32_t vsew = (vt >> 3) & 7u;
     const int32_t lg = lmul_log2(vt);
 
-    if ((vt >> 8) != 0u || vsew > 3u || (8u << vsew) > RV_ELEN || lg < -3) {
+    if ((vt >> 8) != 0u || (8u << vsew) > RV_ELEN) {
         return 0u;
     }
     const uint32_t sew = 8u << vsew;
@@ -439,10 +439,10 @@ static uint64_t mul128(uint64_t a, uint64_t b, bool sa, bool sb, uint64_t *hi)
 
 /*
  * The host address of guest byte lo, where every byte an access can
- * touch -- [lo, hi) -- is ordinary RAM that nothing can refuse: no PMP
- * and no translation (data_guard), no trigger, the region's permission
- * for the direction. NULL otherwise, and the elements go one at a time
- * through rv_hart_load and rv_hart_store, which say what refused and
+ * touch -- [lo, hi), one at least -- is ordinary RAM that nothing can
+ * refuse: no PMP and no translation (data_guard), no trigger, the region's
+ * permission for the direction. NULL otherwise, and the elements go one at a
+ * time through rv_hart_load and rv_hart_store, which say what refused and
  * where. Inside one RAM region with nothing armed, an element access is
  * the bytes and nothing else, which is what the per-element path cost
  * most of a vector loop to establish again for every element.
@@ -453,8 +453,7 @@ static uint64_t mul128(uint64_t a, uint64_t b, bool sa, bool sb, uint64_t *hi)
  */
 static uint8_t *vmem_direct(rv_hart_t *h, uint64_t lo, uint64_t hi, bool load)
 {
-    if (h->data_guard || h->bus == NULL || hi <= lo ||
-        hi > UINT64_C(0x100000000)) {
+    if (h->data_guard || h->bus == NULL || hi > UINT64_C(0x100000000)) {
         return NULL;
     }
 #if RV_EXT_SDTRIG
@@ -851,7 +850,8 @@ static rv_exc_t vmem(rv_hart_t *h, uint32_t insn, uint32_t *tval)
         }
         const uint32_t sew = sew_of(h->vtype);
         const int32_t lg = lmul_log2(h->vtype);
-        /* log2(EEW / SEW * LMUL), the group this access's data takes */
+        /* log2(EEW / SEW * LMUL), the group this access's data takes: no
+         * vtype makes it less than 1/8 */
         int32_t emul = lg;
         uint32_t e = eew;
         uint32_t s = sew;
@@ -877,7 +877,7 @@ static rv_exc_t vmem(rv_hart_t *h, uint32_t insn, uint32_t *tval)
 
             fields = nf + 1u;
             fstep = dg;
-            if (emul < -3 || emul > 3 || vd % dg != 0u || umop % ig != 0u ||
+            if (emul > 3 || vd % dg != 0u || umop % ig != 0u ||
                 fields * dg > 8u || vd + fields * dg > 32u ||
                 (load && !vm && vd == 0u)) {
                 return illegal(insn, tval);
@@ -905,8 +905,8 @@ static rv_exc_t vmem(rv_hart_t *h, uint32_t insn, uint32_t *tval)
 
             fields = nf + 1u;
             fstep = dg;
-            if (emul < -3 || emul > 3 || vd % dg != 0u ||
-                fields * dg > 8u || vd + fields * dg > 32u ||
+            /* (more than eight registers, and so EMUL past 8) */
+            if (vd % dg != 0u || fields * dg > 8u || vd + fields * dg > 32u ||
                 (load && !vm && vd == 0u)) {
                 return illegal(insn, tval);
             }

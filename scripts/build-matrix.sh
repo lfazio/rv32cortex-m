@@ -119,6 +119,9 @@ host-evict|host|-DCMAKE_C_FLAGS=-DEMU_HOST_JIT_CODE_BYTES=262144u|**compaction o
 host-nozk|host|-DRV32_EXT_ZK=OFF|**scalar crypto off**: the JIT helper table names a stub for each absent extension, and the guard on that stub left Zk out -- this configuration did not link until 2026-11-14
 host-zve32x|host|-DRV32_EXT_ZVE32X=ON|**the vector unit**, whole Zve32x and off by default (docs/frontend/rv32-vector.md): this row builds it, and ctest runs its probes against Spike, interpreted and under the JIT
 host-zve32f|host|-DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON|**the vector unit with single-precision floating point** (Zve32f), off by default: its probes vec-fp and vec-fp2 against Spike, every estimate entry included
+host-zve64x|host|-DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE64X=ON|**64-bit elements with no floating point** (Zve64x): the arithmetic instantiated a second time, and what it refuses for not being V
+host-zve64f|host|-DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON -DRV32_EXT_ZVE64X=ON|Zve64f: singles beside 64-bit integers, and the conversions between them, without the doubles
+host-v|host|-DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON -DRV32_EXT_ZVE64X=ON -DRV32_EXT_ZVE64D=ON -DRV32_EXT_V=ON|**the whole vector extension**, with its misa bit: every encoding there is against Spike, on both backends (vecall)
 host-jitdiff|host|-DEMU_JIT_DIFF=ON|every fresh block run against the IR interpreter as well -- an option no row built, whose counters went unprinted from 8f55ed0 until fuzz-ir needed them
 host-net|host|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON|the IP stack on the host, over a pty -- this row exists because it did not, and the whole EMU_NET path stopped compiling here while every other row passed
 host-slip|host|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON -DEMU_NET_LINK=slip|**the link, exercised without root**: under --test, scripts/check-host-net.sh -- ping, an upload, the console, gdb -- in a network namespace of its own
@@ -163,6 +166,7 @@ rp2350-armv8m-tz|rp2350|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV8M_TZ=ON|
 host-coremark|host|-DEMU_NATIVE_COREMARK=ON|**the native baseline**, which called a console symbol renamed away years ago and so had not linked since; nothing built it, so nothing said so
 f746-coremark|stm32f746|-DEMU_NATIVE_COREMARK=ON -DEMU_NET=OFF|the same option on the board it was written for
 f746-zve32f|stm32f746|-DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON -DEMU_NET=OFF|**the vector unit on the board**, with single precision: the Thumb-2 vector lowerings (EMU_IR_VECTOR), which no other firmware row compiles
+f746-v|stm32f746|-DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON -DRV32_EXT_ZVE64X=ON -DRV32_EXT_ZVE64D=ON -DRV32_EXT_V=ON -DEMU_NET=OFF|V on the board: the 64-bit arithmetic on a 32-bit host
 '
 
 if [ "$filter" = "--list" ]; then
