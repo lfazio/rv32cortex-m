@@ -1085,7 +1085,7 @@ count down. What a store to a stimulus port says is behind them.
 
 **How it was checked.** `test_etm_in_blocks` runs every kind of branch 200 times under
 each of seven sets of options, by the interpreter and by the JIT, and wants the same bytes, the
-same count retired, and fewer than one instruction in 20 left to the interpreter. The
+same count retired, and fewer than one instruction in 60 left to the interpreter. The
 F746's answers and GdbTrace's reading, stages 4's and 5's, are replayed under the JIT as
 before. And the fuzzer: `fuzz-armv7m-jit` turns the units on by a bit of its
 configuration, with options drawn beside it, and holds the two traces to the same bytes, the ITM's and
