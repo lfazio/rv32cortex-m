@@ -64,14 +64,32 @@ What those pages measured and gave up is still not.
 
 ## Platforms
 
-- [ ] **A tinyusb network device over USB**
-      (https://github.com/hathach/tinyusb): lwIP runs on a FreeRTOS task
-      of its own ([network.md](network.md#on-a-task-of-its-own)), which a
-      USB device's events would wake.
-- [ ] **PCIe over USB**: the design of an emulated PCIe peripheral
-      reached over USB, and of a PCIe-over-USB device firmware deployed
-      on each board to exercise the peripherals it has. The use case is:
-      develop firmware on pc while using real peripherals on boards.
+### The boards' peripherals, from a PC
+
+Asked for on 2026-12-30, in this order. What it is for: an emulator started on a PC
+uses the peripherals that the boards have, with cores that are somewhere else and
+peripherals that are somewhere else, and firmware is developed on the PC against real
+hardware.
+
+- [ ] **The native network of the Nucleos that have the connector, the F746 and the
+      N6**: the part's Ethernet controller and the board's PHY under the lwIP that is
+      there. IP goes over the ST-LINK's serial port today, on the F746 by PPP or SLIP
+      ([network.md](network.md)), and that port would be a console again.
+- [ ] **The native USB device of the same two boards**, on their own USB connector:
+      tinyusb (https://github.com/hathach/tinyusb), a network device first. lwIP runs
+      on a FreeRTOS task of its own ([network.md](network.md#on-a-task-of-its-own)),
+      which the events of either would wake.
+- [ ] **virtio devices for the two in the emulator**, so that a guest has one driver
+      for them whether the hardware is under it or at the other end of a link. The
+      host's runner has virtio's block, network, console, input and 9p over
+      virtio-mmio ([linux.md](linux.md#virtio)); the boards have none, and there is
+      none for a USB device.
+- [ ] **PCIe over USB, and PCIe over Ethernet**: the link that the peripherals and the
+      cores are reached by. The design of an emulated PCIe peripheral whose other end
+      is on a board, and of the firmware that each board runs to offer the peripherals
+      it has; then the same with the guest's cores on the boards and the rest on the
+      PC. The MPC5675K's CTU and FlexPWM, the RH850's TAUD and the GTM below, "plugged
+      into the PCIe framework", wait for it.
 
 ## RV32
 
