@@ -75,6 +75,7 @@ int main(int argc, char **argv)
     RUN(test_gdb);
 #if EMU_GUEST_ARCH_RV32
     RUN(test_fpu);
+    RUN(test_rv_vec);
 #endif
 #if EMU_GUEST_ARCH_G4MH
     RUN(test_g4mh);

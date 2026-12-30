@@ -470,7 +470,7 @@ static uint8_t *vmem_direct(rv_hart_t *h, uint64_t lo, uint64_t hi, bool load)
         return NULL;
     }
 #if RV_EXT_A
-    if (!load && h->resv_valid && h->resv_addr + 4u > (uint32_t)(lo & ~3u) &&
+    if (!load && h->resv_valid && (uint64_t)h->resv_addr + 4u > lo &&
         h->resv_addr < hi) {
         h->resv_valid = false;
     }
@@ -1243,7 +1243,6 @@ static rv_exc_t opf(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval)
     }
     if (e == RV_EXC_NONE) {
         rv_vf32_accrue(h, flags);
-        h->vstart = 0u;
     }
     return e;
 }

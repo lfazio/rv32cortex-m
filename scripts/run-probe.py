@@ -137,13 +137,16 @@ def with_vector(isa, level):
     return base + "_" + rest
 
 
-def run_spike(spike, isa, elf):
-    r = subprocess.run([spike, "--isa=" + isa, "-m0x80000000:0x800000",
-                        "-l", "--log-commits", elf],
-                       capture_output=True, text=True, timeout=120)
+def run_spike(spike, isa, elf, tmp):
+    # To a file, which Spike buffers: what it prints it writes line by line,
+    # 24 s for a probe of 1.3 M instructions against 2.
+    trace = os.path.join(tmp, "spike.trace")
+    subprocess.run([spike, "--isa=" + isa, "-m0x80000000:0x800000",
+                    "--log-commits", "--log=" + trace, elf],
+                   capture_output=True, text=True, timeout=120)
     regs = {}
-    for line in (r.stdout + r.stderr).splitlines():
-        for n, val in re.findall(r"\bx(\d+)\s+0x([0-9a-f]+)", line):
+    for line in open(trace, errors="replace"):
+        for n, val in re.findall(r" x(\d+)\s+0x([0-9a-f]+)", line):
             regs[ABI[int(n)]] = val[-8:]
     return regs
 
@@ -205,7 +208,7 @@ def main():
                 isa = (h.get("spike-isa") or ["rv32imac_zicsr"])[0]
                 if a.vector and "_zve32" in isa:
                     isa = with_vector(isa, a.vector)
-                got[m] = run_spike(tools[m], isa, elf)
+                got[m] = run_spike(tools[m], isa, elf, tmp)
 
     cols = ["emu"] + present
     print("%-5s " % "" + " ".join("%-10s" % c for c in cols))

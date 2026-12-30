@@ -11,6 +11,7 @@
  * an instruction to the instance that holds its widest element, so that
  * the instance for 64 bits only ever has SEW 64, or SEW 32 where a source
  * or the result is twice that; what is past VE_BITS is refused here.
+ * It has asked for vstart to be 0, and marks VS Dirty after.
  */
 
 #define EL__(name, bits) name##_##bits
@@ -598,7 +599,7 @@ static rv_exc_t EL(opi)(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval
                       : (form == 4u) ? EL(simm5)(r1, sm)
                                      : 0u;
 
-    for (uint32_t i = h->vstart; i < h->vl; i++) {
+    for (uint32_t i = 0u; i < h->vl; i++) {
         const UE b = (form == 1u)            ? EL(el_get)(h, r1, i, eb)
                      : (shift && form == 4u) ? r1
                                              : scalar;
@@ -649,8 +650,6 @@ static rv_exc_t EL(opi)(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval
             EL(el_set)(h, vd, i, eb, r & sm);
         }
     }
-    h->vstart = 0u;
-    vs_dirty(h);
     return RV_EXC_NONE;
 }
 
@@ -838,16 +837,12 @@ static rv_exc_t EL(opm)(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval
         if (vv && r1 == 0x00u && vm) { /* vmv.x.s: element 0, whatever vl,
                                         * and of a wider one its low word */
             xset(h, vd, (uint32_t)EL(sx)(EL(el_get)(h, vs2, 0u, eb), sew));
-            h->vstart = 0u;
             return RV_EXC_NONE;
         }
         if (vv && (r1 == 0x10u || r1 == 0x11u)) { /* vcpop.m, vfirst.m */
             uint32_t n = 0u;
             uint32_t first = UINT32_MAX;
 
-            if (h->vstart != 0u) {
-                return illegal(insn, tval);
-            }
             for (uint32_t i = 0u; i < vl; i++) {
                 if ((vm || m_get(h, 0u, i)) && m_get(h, vs2, i)) {
                     n++;
@@ -860,11 +855,9 @@ static rv_exc_t EL(opm)(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval
             return RV_EXC_NONE;
         }
         if (!vv && vs2 == 0u && vm) { /* vmv.s.x */
-            if (vl > 0u && h->vstart < vl) {
+            if (vl > 0u) {
                 EL(el_set)(h, vd, 0u, eb, EL(x_el)(h, r1, sm));
             }
-            h->vstart = 0u;
-            vs_dirty(h);
             return RV_EXC_NONE;
         }
         return illegal(insn, tval);
@@ -876,7 +869,7 @@ static rv_exc_t EL(opm)(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval
             if (vs2 != 0u || vd % grp != 0u || (!vm && vd == 0u)) {
                 return illegal(insn, tval);
             }
-            for (uint32_t i = h->vstart; i < vl; i++) {
+            for (uint32_t i = 0u; i < vl; i++) {
                 if (vm || m_get(h, 0u, i)) {
                     EL(el_set)(h, vd, i, eb, i & sm);
                 }
@@ -884,7 +877,7 @@ static rv_exc_t EL(opm)(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval
         } else if (r1 == 0x10u) { /* viota.m */
             uint32_t n = 0u;
 
-            if (h->vstart != 0u || vd % grp != 0u || (!vm && vd == 0u) ||
+            if (vd % grp != 0u || (!vm && vd == 0u) ||
                 overlaps(vd, grp, vs2, 1u)) {
                 return illegal(insn, tval);
             }
@@ -897,7 +890,7 @@ static rv_exc_t EL(opm)(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval
         } else if (r1 >= 1u && r1 <= 3u) { /* vmsbf, vmsof, vmsif */
             bool seen = false;
 
-            if (h->vstart != 0u || vd == vs2 || (!vm && vd == 0u)) {
+            if (vd == vs2 || (!vm && vd == 0u)) {
                 return illegal(insn, tval);
             }
             for (uint32_t i = 0u; i < vl; i++) {
@@ -920,8 +913,6 @@ static rv_exc_t EL(opm)(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval
         } else {
             return illegal(insn, tval);
         }
-        h->vstart = 0u;
-        vs_dirty(h);
         return RV_EXC_NONE;
     }
 
@@ -930,7 +921,7 @@ static rv_exc_t EL(opm)(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval
         if (!vm) {
             return illegal(insn, tval);
         }
-        for (uint32_t i = h->vstart; i < vl; i++) {
+        for (uint32_t i = 0u; i < vl; i++) {
             const bool a = m_get(h, vs2, i);
             const bool b = m_get(h, r1, i);
             bool r;
@@ -947,14 +938,12 @@ static rv_exc_t EL(opm)(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval
             }
             m_set(h, vd, i, r);
         }
-        h->vstart = 0u;
-        vs_dirty(h);
         return RV_EXC_NONE;
     }
 
     /* --- single-width reductions ------------------------------------ */
     if (f6 <= 0x07u && vv) {
-        if (h->vstart != 0u || vs2 % grp != 0u) {
+        if (vs2 % grp != 0u) {
             return illegal(insn, tval);
         }
         if (vl == 0u) {
@@ -980,7 +969,6 @@ static rv_exc_t EL(opm)(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval
             }
         }
         EL(el_set)(h, vd, 0u, eb, acc);
-        vs_dirty(h);
         return RV_EXC_NONE;
     }
 
@@ -998,7 +986,7 @@ static rv_exc_t EL(opm)(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval
     if (!RV_EXT_V && sew == 64u && (f6 == 0x24u || f6 == 0x26u || f6 == 0x27u)) {
         return illegal(insn, tval); /* a 128-bit product's high half: V's alone */
     }
-    for (uint32_t i = h->vstart; i < vl; i++) {
+    for (uint32_t i = 0u; i < vl; i++) {
         if (!vm && !m_get(h, 0u, i)) {
             continue;
         }
@@ -1019,8 +1007,6 @@ static rv_exc_t EL(opm)(rv_hart_t *h, uint32_t insn, uint32_t f3, uint32_t *tval
         }
         EL(el_set)(h, vd, i, eb, r & sm);
     }
-    h->vstart = 0u;
-    vs_dirty(h);
     return RV_EXC_NONE;
 }
 
@@ -1047,7 +1033,7 @@ static rv_exc_t EL(opf)(rv_hart_t *h, const vop_t *o, UE scalar, uint32_t frm,
             return RV_EXC_NONE;
         }
         if (!vv && o->vs2 == 0u && o->vm) { /* vfmv.s.f */
-            if (o->vl > 0u && h->vstart < o->vl) {
+            if (o->vl > 0u) {
                 EL(el_set)(h, o->vd, 0u, eb, scalar);
             }
             return RV_EXC_NONE;
@@ -1088,7 +1074,7 @@ static rv_exc_t EL(opf)(rv_hart_t *h, const vop_t *o, UE scalar, uint32_t frm,
             (f6 == 0x0Eu && overlaps(o->vd, o->grp, o->vs2, o->grp))) {
             return illegal(insn, tval);
         }
-        for (uint32_t i = h->vstart; i < o->vl; i++) {
+        for (uint32_t i = 0u; i < o->vl; i++) {
             if (!active(h, o, i)) {
                 continue;
             }
@@ -1110,7 +1096,7 @@ static rv_exc_t EL(opf)(rv_hart_t *h, const vop_t *o, UE scalar, uint32_t frm,
             (!o->vm && o->vd == 0u) || (o->vm && o->vs2 != 0u)) {
             return illegal(insn, tval);
         }
-        for (uint32_t i = h->vstart; i < o->vl; i++) {
+        for (uint32_t i = 0u; i < o->vl; i++) {
             EL(el_set)(h, o->vd, i, eb,
                        (o->vm || m_get(h, 0u, i)) ? scalar
                                                   : EL(el_get)(h, o->vs2, i, eb));
@@ -1126,7 +1112,7 @@ static rv_exc_t EL(opf)(rv_hart_t *h, const vop_t *o, UE scalar, uint32_t frm,
             overlaps_mask(o->vd, o->vs2, vv, o->r1, o->grp)) {
             return illegal(insn, tval);
         }
-        for (uint32_t i = h->vstart; i < o->vl; i++) {
+        for (uint32_t i = 0u; i < o->vl; i++) {
             if (!active(h, o, i)) {
                 continue;
             }
@@ -1175,7 +1161,7 @@ static rv_exc_t EL(opf)(rv_hart_t *h, const vop_t *o, UE scalar, uint32_t frm,
         (vv && !unary && o->r1 % o->grp != 0u) || (!o->vm && o->vd == 0u)) {
         return illegal(insn, tval);
     }
-    for (uint32_t i = h->vstart; i < o->vl; i++) {
+    for (uint32_t i = 0u; i < o->vl; i++) {
         if (!active(h, o, i)) {
             continue;
         }

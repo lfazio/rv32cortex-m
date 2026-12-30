@@ -15,10 +15,19 @@
  * leaves its vstart and address in the sum.
  *
  * A case is vecgen's: vsetvli, the instruction and ret in RAM, called
- * between a load of the 32 registers and a store of them. One line an
- * encoding: a checksum of every case's registers, scalar results, vl,
- * fflags, vxsat, and for a store the memory; and how many were refused.
- * The floating-point ones have four times the cases.
+ * between a load of the 32 registers and a store of them. One in eight has
+ * a write of vstart before the instruction, and one in eight of mstatus,
+ * with VS and FS Initial: what then changed a register and did not leave
+ * them Dirty is said in the sum, which Spike, whose every vector
+ * instruction does, never says. One line an encoding: a checksum of every
+ * case's registers, scalar results, vl, vstart, fflags, vxsat, and for a
+ * store the memory; and how many were refused. The floating-point ones
+ * have four times the cases.
+ *
+ * What may be asked of which registers is asked apart, and of every vtype:
+ * rows of the instruction with vl 0 and registers a few from the start of
+ * one group of eight or two, which either run and do nothing or trap. Where
+ * each row trapped is in the line too.
  *
  * -DVECALL_SHOW=n prints the cases of line n one by one, for finding
  * which of them differs. A board whose code buffer has compacted
@@ -78,8 +87,11 @@ static __attribute__((noreturn)) void exit_(int code)
     }
 }
 
-static uint32_t g_stub[4] __attribute__((aligned(16)));
+#define ROW 16u /* instructions in a row whose registers alone are asked about */
+static uint32_t g_stub[ROW + 2u] __attribute__((aligned(16)));
 static volatile uint32_t g_refused, g_at;
+static volatile uint32_t g_row, g_row_n; /* where a row trapped, and how often */
+static uint32_t g_slot; /* the instruction's place in the stub: 1, or 2; 0 a row */
 
 /*
  * A reserved form in the stub is an answer, and so is an element whose
@@ -90,13 +102,18 @@ static __attribute__((interrupt("machine"), aligned(4))) void on_trap(void)
     const uint32_t cause = csr_read("mcause");
     const uint32_t epc = csr_read("mepc");
 
+    if (cause == 2u && g_slot == 0u && epc - (uint32_t)(uintptr_t)g_stub < 4u * (ROW + 1u)) {
+        g_row = (g_row << 7 | g_row >> 25) * 5u + epc - (uint32_t)(uintptr_t)g_stub;
+        g_row_n++;
+        csr_write("mepc", epc + 4u);
+        return;
+    }
     if ((cause == 2u || cause == 4u || cause == 6u) &&
-        epc == (uint32_t)(uintptr_t)&g_stub[1]) {
+        epc == (uint32_t)(uintptr_t)&g_stub[g_slot]) {
         g_refused++;
-        if (cause != 2u) {
-            g_at = cause ^ (csr_read("vstart") << 8) ^ (csr_read("mtval") << 4);
-            csr_write("vstart", 0u);
-        }
+        g_at = cause ^ (csr_read("vstart") << 8) ^
+               ((cause != 2u) ? csr_read("mtval") << 4 : 0u);
+        csr_write("vstart", 0u);
         csr_write("mepc", epc + 4u);
         return;
     }
@@ -176,15 +193,18 @@ static const uint32_t k_db[NDB][2] = {
     {0x7FD00000u, 0u}, {0xFFE00000u, 0u}, {0x7FC80000u, 0u}, {0x00100000u, 0u},
 };
 
-/* All 32 registers in, the stub, all 32 out, and x12 and f12. */
-static __attribute__((noinline)) void call_stub(uint32_t vl, uint32_t x, uint32_t x2,
-                                                const uint32_t *f, uint32_t *xr,
-                                                uint32_t *fr)
+/* All 32 registers in, the stub, all 32 out, and x12 and f12; `w` is what a
+ * stub with a write in it writes, and mstatus after it is returned. */
+static __attribute__((noinline)) uint32_t call_stub(uint32_t vl, uint32_t x, uint32_t x2,
+                                                    uint32_t w, const uint32_t *f,
+                                                    uint32_t *xr, uint32_t *fr)
 {
+    uint32_t after;
     register uint32_t a0 __asm__("a0") = vl;
     register uint32_t a1 __asm__("a1") = x;
     register uint32_t a2 __asm__("a2") = 0x5A5A5A5Au;
     register uint32_t a3 __asm__("a3") = x2;
+    register uint32_t a4 __asm__("a4") = w;
 
     __asm__ volatile(
 #if defined(__riscv_flen) && __riscv_flen == 64
@@ -200,6 +220,7 @@ static __attribute__((noinline)) void call_stub(uint32_t vl, uint32_t x, uint32_
         "vl8re32.v v16, (t0)\naddi t0, t0, 128\n"
         "vl8re32.v v24, (t0)\n"
         "jalr ra, %[stub]\n"
+        "csrr %[after], mstatus\n"
         "mv t0, %[out]\n"
         "vs8r.v v0, (t0)\naddi t0, t0, 128\n"
         "vs8r.v v8, (t0)\naddi t0, t0, 128\n"
@@ -210,15 +231,16 @@ static __attribute__((noinline)) void call_stub(uint32_t vl, uint32_t x, uint32_
 #elif defined(__riscv_flen)
         "fsw fa2, (%[fr])\n"
 #endif
-        : "+r"(a2)
+        : "+r"(a2), [after] "=&r"(after)
         : [in] "r"(g_in), [out] "r"(g_out), [stub] "r"(g_stub), "r"(a0), "r"(a1),
-          "r"(a3), [f] "r"(f), [fr] "r"(fr)
+          "r"(a3), "r"(a4), [f] "r"(f), [fr] "r"(fr)
         : "t0", "ra", "memory"
 #if defined(__riscv_flen)
           , "fa1", "fa2"
 #endif
     );
     *xr = a2;
+    return after;
 }
 
 /* A register number: aligned for the group most times, any at others. */
@@ -266,17 +288,25 @@ static void fill(uint32_t what)
         if (what == 0u || (r & 7u) == 0u) {
             continue;
         }
-        if (what == 1u) { /* integers: 0, 1, -1 and the ends of each width */
-            static const uint32_t k_i[8] = {0u,          1u,          0xFFFFFFFFu,
-                                            0x80000000u, 0x7FFFFFFFu, 0x80808080u,
-                                            0x7F7F7F7Fu, 0x80008000u};
+        if (what == 1u) {
+            /* integers: 0, 1, -1, the ends of each width and one inside them,
+             * and what is an end once narrowed */
+            static const uint32_t k_i[16] = {
+                0u,          1u,          0xFFFFFFFFu, 0x80000000u, 0x7FFFFFFFu, 0x80808080u,
+                0x7F7F7F7Fu, 0x80008000u, 0x80000001u, 0x81818181u, 0x00FF00FFu, 0x0000FFFFu,
+                0xFF81FF81u, 0xFFFF8001u, 0x7FFF7FFFu, 0x80018001u,
+            };
+            static const uint32_t k_d[4][2] = {
+                {0u, 0x80000000u}, {0xFFFFFFFFu, 0x7FFFFFFFu}, {1u, 0x80000000u},
+                {0xFFFFFFFFu, 0u},
+            };
 
             if ((r & 0x10u) != 0u) {
-                in[i] = k_i[k & 7u];
-                in[i + 1u] = ((r & 0x20u) != 0u) ? k_i[(r >> 13) & 7u] : in[i];
+                in[i] = k_i[k & 15u];
+                in[i + 1u] = ((r & 0x20u) != 0u) ? k_i[(r >> 13) & 15u] : in[i];
                 if ((r & 0xC0u) == 0u) { /* the ends of 64 bits */
-                    in[i] = 0u - ((r >> 16) & 1u);
-                    in[i + 1u] = 0x80000000u - ((r >> 16) & 1u);
+                    in[i] = k_d[(r >> 16) & 3u][0];
+                    in[i + 1u] = k_d[(r >> 16) & 3u][1];
                 }
             }
         } else if (what == 2u || (r & 0x70u) == 0u) { /* singles */
@@ -304,13 +334,86 @@ static void fill(uint32_t what)
     }
 }
 
+/*
+ * What two operands drawn apart seldom are to one another: half the elements
+ * of the group at vs2 made equal to the other operand's, which is the group
+ * at r1 or the scalar at `other`, or that with its sign turned; and some a
+ * pair that is an operation's corner, the least integer beside -1, or a zero
+ * beside an infinity or a zero.
+ */
+static void relate(const shape_t *s, uint32_t vs2, uint32_t r1, const uint8_t *other,
+                   bool fp)
+{
+    const uint32_t eb = 1u << s->sew;
+
+    for (uint32_t i = 0; i < s->vlmax; i++) {
+        const uint32_t r = rnd();
+        const uint32_t a = 16u * vs2 + i * eb;
+        const uint32_t b = 16u * r1 + i * eb;
+
+        if ((r & 1u) != 0u || a + eb > sizeof(g_in) || (other == 0 && b + eb > sizeof(g_in))) {
+            continue;
+        }
+        for (uint32_t k = 0; k < eb; k++) {
+            if ((r & 6u) == 0u) { /* the pair: the scalar stays what it is */
+                const uint32_t top = eb - 1u - k; /* 0 the sign's byte */
+                const uint8_t inf = (top == 0u)   ? 0x7Fu
+                                    : (top == 1u) ? ((s->sew == 3u) ? 0xF0u : 0x80u)
+                                                  : 0u;
+
+                g_in[a + k] = (top == 0u && (!fp || (r & 8u) != 0u)) ? 0x80u : 0u;
+                if (other == 0) {
+                    g_in[b + k] = !fp                 ? 0xFFu
+                                  : ((r & 0x10u) != 0u) ? inf
+                                  : (top == 0u)       ? (uint8_t)(r & 0x80u)
+                                                      : 0u;
+                }
+            } else {
+                g_in[a + k] = (other != 0) ? other[k] : g_in[b + k];
+            }
+        }
+        if ((r & 0x66u) == 0x62u) {
+            g_in[a + eb - 1u] ^= 0x80u;
+        }
+    }
+}
+
+/*
+ * For the narrowing clips: elements of twice SEW that are, shifted by what
+ * they are to be, an end of SEW's range, signed or not, or one past it.
+ */
+static void ends(const shape_t *s, uint32_t vs2, uint32_t r1, const uint8_t *other)
+{
+    const uint32_t eb = 1u << s->sew;
+
+    for (uint32_t i = 0; i < s->vlmax && s->sew < 3u; i++) {
+        const uint32_t r = rnd();
+        const uint32_t a = 16u * vs2 + i * 2u * eb;
+        const uint32_t b = 16u * r1 + i * eb;
+        const int64_t top = (int64_t)1 << (8u * eb - 1u);
+        const int64_t k_end[8] = {top - 1, top, -top, -top - 1, 1 - top, 2 * top - 1, 2 * top, 0};
+
+        if ((r & 1u) != 0u || a + 2u * eb > sizeof(g_in) ||
+            (other == 0 && b >= sizeof(g_in))) {
+            continue;
+        }
+        const uint32_t sh = ((other != 0) ? other[0] : g_in[b]) & (16u * eb - 1u);
+        const uint64_t w = (uint64_t)k_end[(r >> 1) & 7u] << sh;
+
+        for (uint32_t k = 0; k < 2u * eb; k++) {
+            g_in[a + k] = (uint8_t)(w >> (8u * k));
+        }
+    }
+}
+
 static void show(uint32_t j, const shape_t *s, uint32_t line)
 {
     puts_("  case ");
     puthex(j, 3);
     puts_(" insn ");
-    puthex(g_stub[1], 8);
-    puts_(" vtype ");
+    puthex(g_stub[g_slot], 8);
+    puts_((g_slot == 1u) ? " vtype " : ((g_stub[1] >> 20) == 8u) ? " vstart, vtype "
+                                                                  : " mstatus, vtype ");
     puthex(s->vtype, 2);
     puts_(" vl ");
     puthex(s->vl, 2);
@@ -325,10 +428,17 @@ static uint32_t run(uint32_t line, uint32_t word, const shape_t *s, uint32_t x,
 {
     uint32_t xr = 0u;
     uint32_t fr[2] __attribute__((aligned(8))) = {0u, 0u};
+    const uint32_t kind = rnd() % 8u; /* 0: vstart is written, 1: mstatus */
+    const uint32_t from = rnd() % (s->vl + 2u);
+    const uint32_t initial = (csr_read("mstatus") & ~0x6600u) | 0x2200u;
+    uint32_t after = 0u;
 
+    g_slot = (kind < 2u) ? 2u : 1u;
     g_stub[0] = (s->vtype << 20) | (10u << 15) | (7u << 12) | 0x57u; /* vsetvli x0, a0 */
-    g_stub[1] = word;
-    g_stub[2] = 0x00008067u; /* ret */
+    g_stub[1] = ((kind == 0u) ? 0x008u << 20 : 0x300u << 20) | (14u << 15) |
+                (1u << 12) | 0x73u; /* csrw vstart or mstatus, a4 */
+    g_stub[g_slot] = word;
+    g_stub[g_slot + 1u] = 0x00008067u; /* ret */
     __asm__ volatile("fence.i" : : : "memory");
 #if defined(__riscv_flen)
     csr_write("fflags", 0u);
@@ -336,13 +446,26 @@ static uint32_t run(uint32_t line, uint32_t word, const shape_t *s, uint32_t x,
     csr_write("vxsat", 0u);
     g_at = 0u;
     for (uint32_t k = 0; k < VECALL_REPS; k++) {
-        call_stub(s->vl, x, x2, f, &xr, fr);
+        after = call_stub(s->vl, x, x2, (kind == 0u) ? from : initial, f, &xr, fr);
+    }
+    if (kind == 1u) {
+        uint32_t moved = csr_read("vxsat");
+
+        for (uint32_t i = 0; i < sizeof(g_out) / 4u; i++) {
+            moved |= ((const word_t *)(void *)g_in)[i] ^ ((const word_t *)(void *)g_out)[i];
+        }
+        line = (moved != 0u && (after & 0x600u) != 0x600u) ? mix(line, 0xD127u) : line;
+#if defined(__riscv_flen)
+        moved = csr_read("fflags") | (fr[0] ^ f[2]);
+        line = (moved != 0u && (after & 0x6000u) != 0x6000u) ? mix(line, 0xD12Fu) : line;
+#endif
     }
 #if defined(__riscv_flen)
     line = mix(line, csr_read("fflags"));
 #endif
     line = mix(line, csr_read("vxsat"));
     line = mix(line, csr_read("vl"));
+    line = mix(line, csr_read("vstart"));
     line = mix(line, g_at);
     line = mix_all(line, g_out, sizeof(g_out));
     if (store) {
@@ -382,7 +505,7 @@ static uint32_t one_op(uint32_t line, uint32_t f3, uint32_t f6, uint32_t ext,
 
     if (ext > 31u) {
         r1 = (f3 == IVX || f3 == MVX || f3 == FVF) ? 11u
-             : (f3 == IVI)                         ? rnd() % 32u
+             : (f3 == IVI)                         ? ((k & 0xC000u) ? rnd() % 32u : 0u - (rnd() & 1u)) & 31u
                                                    : reg(s.align);
     }
     /* vmv.v and vmv.s.x are vs2 0: asked for, most times */
@@ -392,6 +515,15 @@ static uint32_t one_op(uint32_t line, uint32_t f3, uint32_t f6, uint32_t ext,
     }
     if (f3 == IVI && f6 == 0x27u && rnd() % 4u != 0u) { /* vmv<n>r.v */
         r1 = (1u << (rnd() % 4u)) - 1u;
+    }
+    if (rnd() % 8u == 0u) { /* a source that begins inside vd's group */
+        const uint32_t in = (vd + rnd() % s.grp) & 31u;
+
+        if ((rnd() & 1u) != 0u || f3 == IVI || f3 == IVX || f3 == MVX || f3 == FVF || ext < 32u) {
+            vs2 = in;
+        } else {
+            r1 = in;
+        }
     }
     fill(fp ? ((sew == 3u || rnd() % 3u == 0u) ? 3u : 2u) : rnd() % 4u != 0u);
     if (f3 == MVV && (f6 == 0x14u || f6 == 0x10u || f6 == 0x17u) && (j & 4u) != 0u) {
@@ -417,14 +549,6 @@ static uint32_t one_op(uint32_t line, uint32_t f3, uint32_t f6, uint32_t ext,
             }
         }
     }
-    /*
-     * vfredusum with no element active: a NaN in vs1 may be copied, as it
-     * is here, or made the canonical one with its flag, as Spike has it.
-     * The specification gives the choice, so it is not asked: element 0 is.
-     */
-    if (f3 == FVV && f6 == 0x01u && vm == 0u) {
-        ((word_t *)(void *)g_in)[0] |= 1u;
-    }
     /* f11: a double's corner, a boxed single's, or a single that is not */
     if ((k & 3u) == 0u || sew == 3u) {
         f[0] = k_db[(k >> 8) % NDB][1];
@@ -435,6 +559,28 @@ static uint32_t one_op(uint32_t line, uint32_t f3, uint32_t f6, uint32_t ext,
     }
     f[2] = 0x5A5A5A5Au;
     f[3] = 0xA5A5A5A5u;
+    if ((rnd() & 1u) != 0u && (!fp || sew >= 2u)) {
+        const uint32_t imm = (uint32_t)((int32_t)(r1 << 27) >> 27);
+        const uint32_t v = (f3 == IVI) ? imm : x;
+        const uint32_t wide[2] = {fp ? f[0] : v, fp ? f[1] : 0u - (v >> 31)};
+
+        const uint8_t *const other =
+            (f3 == IVV || f3 == MVV || f3 == FVV) ? 0 : (const uint8_t *)wide;
+
+        if (f3 != MVV && f3 != MVX && !fp && f6 >= 0x2Eu && f6 <= 0x2Fu) {
+            ends(&s, vs2, r1, other);
+        } else {
+            relate(&s, vs2, r1, other, fp);
+        }
+    }
+    /*
+     * vfredusum with no element active: a NaN in vs1 may be copied, as it
+     * is here, or made the canonical one with its flag, as Spike has it.
+     * The specification gives the choice, so it is not asked: element 0 is.
+     */
+    if (f3 == FVV && f6 == 0x01u && vm == 0u) {
+        ((word_t *)(void *)g_in)[0] |= 1u;
+    }
 #if defined(__riscv_flen)
     /* to nearest mostly, as C runs; now and then one there is not */
     csr_write("frm", ((k >> 16) % 4u == 0u) ? (k >> 20) % 5u
@@ -453,6 +599,51 @@ static uint32_t one_op(uint32_t line, uint32_t f3, uint32_t f6, uint32_t ext,
 #if defined(__riscv_flen)
     csr_write("frm", 0u);
 #endif
+    return line;
+}
+
+/*
+ * A row of `word` for every vtype there is, vl 0, with other registers in
+ * each: those `free` has a bit for, vd's bit 7, vs1's 15 and vs2's 20.
+ */
+static uint32_t rows(uint32_t line, uint32_t word, uint32_t free)
+{
+    static const uint8_t k_off[8] = {0u, 0u, 0u, 1u, 2u, 3u, 4u, 6u};
+
+    g_row = 0u;
+    g_slot = 0u;
+    for (uint32_t t = 0; t < 8u * SEWS; t++) {
+        const int32_t lg = (int32_t)(t & 7u) - 4;
+
+        if (lg < -3 || (lg < 0 && lg < (int32_t)(t >> 3) - (int32_t)ELEN_LG)) {
+            continue;
+        }
+        g_stub[0] = 0xC0007057u | (((t & 0x38u) | ((uint32_t)lg & 7u) | 0xC0u) << 20);
+        for (uint32_t i = 1; i <= ROW; i++) {
+            const uint32_t r = rnd();
+            const uint32_t at = r & 0x18u; /* a group of eight, or the next too */
+            uint32_t w = word | ((r & 0x20u) << 20);
+
+            w |= ((free & (1u << 7)) != 0u) ? (at + k_off[(r >> 6) & 7u]) << 7 : 0u;
+            w |= ((free & (1u << 15)) != 0u)
+                     ? ((at + ((r >> 9) & 8u) + k_off[(r >> 13) & 7u]) & 31u) << 15
+                     : 0u;
+            w |= ((free & (1u << 20)) != 0u)
+                     ? ((at + ((r >> 13) & 8u) + k_off[(r >> 17) & 7u]) & 31u) << 20
+                     : 0u;
+            g_stub[i] = w;
+        }
+        g_stub[ROW + 1u] = 0x00008067u; /* ret */
+        __asm__ volatile("fence.i" : : : "memory");
+        {
+            static const uint32_t k_none[4] __attribute__((aligned(8))) = {0u, 0u, 0u, 0u};
+            uint32_t xr;
+            uint32_t fr[2] __attribute__((aligned(8)));
+
+            (void)call_stub(0u, (uint32_t)(uintptr_t)g_mem + 1024u, 8u, 0u, k_none, &xr, fr);
+        }
+        line = mix(line, g_row);
+    }
     return line;
 }
 
@@ -501,7 +692,7 @@ static uint32_t one_access(uint32_t line, uint32_t form, uint32_t j)
             stride = (rnd() & 1u) ? eb : 0u - eb;
         }
     } else { /* indices: bytes from the base, some behind it at 32 bits */
-        r2 = reg(ig);
+        r2 = (rnd() % 8u == 0u) ? (vd + rnd() % dg) & 31u : reg(ig);
         for (uint32_t i = 0; i < s.vlmax; i++) {
             const uint32_t at = 16u * r2 + (i << eew);
             uint32_t v = rnd() % ((eew == 0u) ? 256u : 1024u);
@@ -525,6 +716,12 @@ static uint32_t one_access(uint32_t line, uint32_t form, uint32_t j)
 }
 
 static uint32_t g_line, g_sum, g_all_refused;
+
+/* Whether a line's cases were all refused: then nothing more is asked. */
+static bool none_ran(uint32_t n)
+{
+    return g_refused == n * VECALL_REPS;
+}
 
 static uint32_t begin(void)
 {
@@ -602,6 +799,17 @@ int main(void)
                 /* floating point has the corners, and five roundings */
                 CASES((f3 == FVV || f3 == FVF) ? 4u * VECALL_CASES : VECALL_CASES,
                       one_op(line, f3, f6, ext, j));
+                if (!none_ran(VECALL_CASES)) {
+                    const bool x = (f3 == MVV || f3 == FVV) && f6 == 0x10u; /* rd is x or f */
+
+                    line = rows(line,
+                                (f6 << 26) | (f3 << 12) | 0x57u | (x ? 12u << 7 : 0u) |
+                                    ((e < 32u && each) ? e << 15
+                                     : (f3 == IVX || f3 == MVX || f3 == FVF) ? 11u << 15
+                                                                             : 0u),
+                                (1u << 20) | (x ? 0u : 1u << 7) |
+                                    ((each || f3 == IVX || f3 == MVX || f3 == FVF) ? 0u : 1u << 15));
+                }
                 end(line, f3, f6, ext);
             }
         }
@@ -618,6 +826,15 @@ int main(void)
         uint32_t line = begin();
 
         CASES(VECALL_CASES, one_access(line, form, j));
+        if (!none_ran(VECALL_CASES)) {
+            const bool strided = mode == 2u;
+            /* unit strides are whole registers, by lumop, in one of two rows */
+            line = rows(line, form | (11u << 15) | (strided ? 13u << 20 : 0u),
+                        (1u << 7) | ((mode & 1u) << 20));
+            if (mode == 0u) {
+                line = rows(line, form | (11u << 15) | (8u << 20), 1u << 7);
+            }
+        }
         end(line, 7u + (store ? 1u : 0u), (mode << 4) | nf, w);
         if (store) { /* a load after it reads what was here before */
             for (uint32_t k = 0; k < sizeof(g_mem) / 4u; k++) {
@@ -629,6 +846,8 @@ int main(void)
     puthex(g_sum, 8);
     puts_(" refused ");
     puthex(g_all_refused, 4);
+    puts_(" and in rows ");
+    puthex(g_row_n, 5);
     puts_(" lines ");
     puthex(g_line, 4);
     puts_("\n");

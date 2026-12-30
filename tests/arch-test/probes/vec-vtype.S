@@ -6,7 +6,7 @@
  * probe-march: rv32imac_zicsr_zve32x
  * probe-models: spike
  * probe-spike-isa: rv32imac_zicsr_zve32x_zvl128b
- * probe-max-insn: 1000000
+ * probe-max-insn: 4000000
  * probe-regs: s1 s3 s4 s5 a1
  *
  * A translated block that begins after its vsetvli is lowered for the
@@ -90,11 +90,20 @@ rvtest_entry_point:
     CALLS \f, 24, 99, "e16, m2", nop
     CALLS \f, 3, 99, "e16, m2", csrwi vstart, 5
     CALLS \f, 3, 99, "e32, m1", nop
+    CALLS \f, 24, 99, "e64, m2", nop          /* and of ELEN 64's own */
+    CALLS \f, 3, 3, "e64, m2", nop
+    CALLS \f, 3, 99, "e64, m2", INITIAL
+    CALLS \f, 3, 99, "e64, m2", csrc mstatus, s8
+    CALLS \f, 3, 99, "e64, m2", csrwi vstart, 1
+    CALLS \f, 3, 99, "e64, m1", INITIAL
+    CALLS \f, 3, 99, "e64, m4", nop
 .endm
 
     li   s8, (3 << 9)           /* mstatus.VS, for the calls with it Off */
     li   s9, (1 << 9)
     ROUTINE f_int
+    ROUTINE f_logic
+    ROUTINE f_odd
     ROUTINE f_mem
     ROUTINE f_mask
     ROUTINE f_red
@@ -117,6 +126,37 @@ f_int:
     vsll.vi  v16, v16, 1
     vmul.vv  v24, v8, v16
     vmax.vx  v8, v8, a3
+    addi s5, s5, 1
+    ret
+
+/* What is the same by words as by elements, if they are looked at so. */
+    .balign 4
+f_logic:
+    vand.vv  v8, v8, v16
+    addi s5, s5, 1
+    vxor.vi  v16, v16, -1
+    vor.vi   v24, v16, 0
+    vor.vv   v8, v8, v24
+    vand.vi  v16, v16, 6
+    addi s5, s5, 1
+    vmv.v.i  v24, -1
+    vmv.v.v  v24, v8
+    vxor.vx  v16, v16, a3
+    ret
+
+/* And each with one register that begins no group of two: refused there. */
+    .balign 4
+f_odd:
+    addi s5, s5, 1
+    vand.vv  v9, v8, v16
+    vor.vv   v8, v9, v16
+    vxor.vv  v8, v8, v17
+    addi s5, s5, 1
+    vand.vi  v11, v16, -1
+    vor.vi   v10, v17, 0
+    vmv.v.v  v13, v8
+    vmv.v.v  v12, v9
+    vmv.v.i  v15, 0
     addi s5, s5, 1
     ret
 
