@@ -105,7 +105,10 @@ static uint32_t fp_op(uint32_t f7, uint32_t rm, uint32_t a, uint32_t b,
     fp_reset();
     fset(1, a);
     fset(2, b);
-    (void)rv_hart_fp(&g_hart, r_type(OP_FP, 0u, rm, 1u, 2u, f7), &tval);
+    /* FSQRT's rs2 is part of the operation, and 0 */
+    CHECK_EQ(rv_hart_fp(&g_hart, r_type(OP_FP, 0u, rm, 1u, (f7 == 0x2Cu) ? 0u : 2u, f7),
+                        &tval),
+             RV_EXC_NONE);
     if (flags != NULL) {
         *flags = g_hart.fcsr & 0x1Fu;
     }
@@ -628,6 +631,58 @@ void test_fpu(void)
     CHECK_EQ(fp_op(0x2Cu, FRM_RNE, 0x40800000u, 0u, NULL), F_TWO); /* sqrt 4 */
     CHECK_EQ(fp_op(0x2Cu, FRM_RNE, 0xBF800000u, 0u, &flags), F_QNAN);
     CHECK_EQ(flags, FFLAG_NV);
+
+    /*
+     * ---- a rounding mode there is none of ----
+     * Of everything that rounds, by rm and by frm, with a NaN as with a
+     * number; and FSQRT with an rs2. probes/fp-words.S has every word.
+     */
+    {
+        static const struct {
+            uint32_t f7, rs2;
+        } k_round[] = {{0x00u, 2u}, {0x04u, 2u}, {0x08u, 2u}, {0x0Cu, 2u},
+                       {0x2Cu, 0u}, {0x60u, 0u}, {0x60u, 1u}, {0x68u, 0u},
+                       {0x68u, 1u},
+#if RV_EXT_D
+                       {0x01u, 2u}, {0x05u, 2u}, {0x09u, 2u}, {0x0Du, 2u},
+                       {0x2Du, 0u}, {0x61u, 0u}, {0x61u, 1u}, {0x69u, 0u},
+                       {0x69u, 1u}, {0x20u, 1u}, {0x21u, 0u},
+#endif
+        };
+
+        for (uint32_t i = 0u; i < sizeof(k_round) / sizeof(k_round[0]); i++) {
+            for (uint32_t rm = 5u; rm < 8u; rm++) {
+                uint32_t tval = 0u;
+                const uint32_t w =
+                    r_type(OP_FP, 3u, rm, 1u, k_round[i].rs2, k_round[i].f7);
+
+                fp_reset();
+                fset(1, (i & 1u) != 0u ? F_QNAN : F_ONE);
+                g_hart.fcsr = 5u << 5;
+                CHECK_EQ(rv_hart_fp(&g_hart, w, &tval), RV_EXC_ILLEGAL_INSN);
+                CHECK_EQ(tval, w);
+                g_hart.fcsr = 4u << 5;
+                CHECK_EQ(rv_hart_fp(&g_hart, w, &tval),
+                         (rm == 7u) ? RV_EXC_NONE : RV_EXC_ILLEGAL_INSN);
+            }
+        }
+        for (uint32_t op = 0x43u; op <= 0x4Fu; op += 4u) {
+            uint32_t tval = 0u;
+
+            fp_reset();
+            CHECK_EQ(rv_hart_fp(&g_hart, r_type(op, 0u, 5u, 1u, 2u, 3u << 2), &tval),
+                     RV_EXC_ILLEGAL_INSN);
+            CHECK_EQ(rv_hart_fp(&g_hart, r_type(op, 0u, 4u, 1u, 2u, 3u << 2), &tval),
+                     RV_EXC_NONE);
+        }
+        for (uint32_t rs2 = 1u; rs2 < 32u; rs2++) {
+            uint32_t tval = 0u;
+
+            fp_reset();
+            CHECK_EQ(rv_hart_fp(&g_hart, r_type(OP_FP, 0u, 0u, 1u, rs2, 0x2Cu), &tval),
+                     RV_EXC_ILLEGAL_INSN);
+        }
+    }
 
     /*
      * ---- fused multiply-add ----

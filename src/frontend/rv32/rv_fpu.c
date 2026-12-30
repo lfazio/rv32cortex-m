@@ -92,6 +92,13 @@ static bool f_rm_valid(uint32_t rm)
     return rm <= FRM_RMM;
 }
 
+/* Whether OP-FP's funct5 is of those whose rm is a rounding mode: the four
+ * of arithmetic, FSQRT and the conversions. */
+static bool f_rounds(uint32_t funct5)
+{
+    return ((UINT32_C(0x0500090F) >> funct5) & 1u) != 0u;
+}
+
 /*
  * Arm the host FPU for one operation. RMM has no C equivalent and is set up
  * as round-to-nearest; it differs only on an exact tie, which the tests
@@ -583,10 +590,6 @@ static rv_exc_t fp_op_d(rv_hart_t *h, uint32_t insn, uint32_t funct5,
     case 0x01u: /* FSUB.D */
     case 0x02u: /* FMUL.D */
     case 0x03u: { /* FDIV.D */
-        if (!f_rm_valid(f_rm(h, rm))) {
-            *tval = insn;
-            return RV_EXC_ILLEGAL_INSN;
-        }
         if (d_nan_result(a, b, &res, &flags)) {
             break;
         }
@@ -705,10 +708,6 @@ static rv_exc_t fp_op_d(rv_hart_t *h, uint32_t insn, uint32_t funct5,
         if (rs2 == 2u) { /* FCVT.D.H */
             const uint32_t ha = fr16(h, rs1);
 
-            if (!f_rm_valid(f_rm(h, rm))) {
-                *tval = insn;
-                return RV_EXC_ILLEGAL_INSN;
-            }
             if (h_is_snan(ha)) {
                 flags |= FFLAG_NV;
                 res = D_CANON_NAN;
@@ -759,9 +758,8 @@ static rv_exc_t fp_op_d(rv_hart_t *h, uint32_t insn, uint32_t funct5,
  * FCVT.D.H have a half as their source and live in the S and D groups,
  * by the rule FCVT.S.D states there.
  *
- * Every conversion checks rm, the exact widening ones included -- the
- * golden model does, so an invalid rm is an illegal instruction whether
- * or not it could have changed the answer.
+ * Every conversion's rm is checked, the exact widening ones' included
+ * (rv_hart_fp): the golden model does.
  */
 static rv_exc_t fp_op_h(rv_hart_t *h, uint32_t insn, uint32_t funct5,
                         uint32_t rd, uint32_t rm, uint32_t rs1, uint32_t rs2,
@@ -772,10 +770,6 @@ static rv_exc_t fp_op_h(rv_hart_t *h, uint32_t insn, uint32_t funct5,
 
     switch (funct5) {
     case 0x08u: /* FCVT.H.S, FCVT.H.D -- narrowing, so they round */
-        if (!f_rm_valid(f_rm(h, rm))) {
-            *tval = insn;
-            return RV_EXC_ILLEGAL_INSN;
-        }
         if (rs2 == 0u) {
             const uint32_t sa = fr32(h, rs1);
 
@@ -974,6 +968,17 @@ rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
         }
     }
 
+    /*
+     * A rounding mode there is none of, in rm or in frm where rm is 7, makes
+     * an illegal instruction of whatever rounds -- an exact conversion too,
+     * and a NaN's result. Asked here, of all of them: asked by each, half
+     * had not (tests/arch-test/probes/fp-words.S).
+     */
+    if ((opcode != OP_FP || f_rounds(funct7 >> 2)) && !f_rm_valid(f_rm(h, rm))) {
+        *tval = insn;
+        return RV_EXC_ILLEGAL_INSN;
+    }
+
     /* --- fused multiply-add ------------------------------------------ */
     if (opcode == OP_MADD || opcode == OP_MSUB || opcode == OP_NMSUB ||
         opcode == OP_NMADD) {
@@ -988,10 +993,6 @@ rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
             const uint64_t a = fr64(h, rs1), b = fr64(h, rs2);
             const uint64_t c = fr64(h, rs3);
 
-            if (!f_rm_valid(f_rm(h, rm))) {
-                *tval = insn;
-                return RV_EXC_ILLEGAL_INSN;
-            }
             /*
              * One rounding (f_fma64), and the sign flips on the
              * *operands*, not on the result: negating afterwards would
@@ -1064,10 +1065,6 @@ rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
     case 0x01u: /* FSUB.S */
     case 0x02u: /* FMUL.S */
     case 0x03u: { /* FDIV.S */
-        if (!f_rm_valid(f_rm(h, rm))) {
-            *tval = insn;
-            return RV_EXC_ILLEGAL_INSN;
-        }
         if (f_nan_result(a, b, &res, &flags)) {
             break;
         }
@@ -1092,6 +1089,10 @@ rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
     }
 
     case 0x0Bu: { /* FSQRT.S */
+        if (rs2 != 0u) {
+            *tval = insn;
+            return RV_EXC_ILLEGAL_INSN;
+        }
         f_begin(f_rm(h, rm));
         res = f_end(f32_sqrt(f_v(a)), &flags);
         break;
@@ -1110,10 +1111,6 @@ rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
         if (rs2 == 2u) { /* FCVT.S.H: widening, so exact */
             const uint32_t ha = fr16(h, rs1);
 
-            if (!f_rm_valid(f_rm(h, rm))) {
-                *tval = insn;
-                return RV_EXC_ILLEGAL_INSN;
-            }
             if (h_is_snan(ha)) {
                 flags |= FFLAG_NV;
                 res = F_CANON_NAN;

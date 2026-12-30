@@ -1137,7 +1137,10 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   PowerPC). Holes sit between implemented neighbours.
 - **A suite of instructions cannot see the encodings that are not
   instructions.** Raw encodings on the board found 465 of 6,000 wrong on
-  ARMv7-M; both decoders are held equal over all 402,712,576.
+  ARMv7-M; both decoders are held equal over all 402,712,576. And 327 words of
+  RV32's OP-FP and multiply-adds ran that are none, the rounding mode asked about
+  by six and not by nine, with arch-test's F and D green (`fp-words.S`): ask it in
+  one place, in front of them all (`f_rounds`).
 - **The board's table is not the manual's.** The M7 raises UNDEFINSTR for
   wrong should-be bits and for every UNPREDICTABLE sp/pc choice asked,
   but executes an LDM of one register, REV/CLZ with Rm copies

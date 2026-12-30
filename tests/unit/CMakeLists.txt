@@ -1582,7 +1582,7 @@ if(EMU_GUEST_ARCH_RV32 AND RV32_EXT_PMP AND TARGET emu-host)
         endif()
         if(NOT RV32_EXT_D)
             list(FILTER _probes EXCLUDE REGEX
-                 "/(fmanv|fsdirty|pmpstraddle)\\.S$")
+                 "/(fmanv|fp-words|fsdirty|pmpstraddle)\\.S$")
         endif()
         if(NOT RV32_EXT_SDTRIG)
             list(FILTER _probes EXCLUDE REGEX
