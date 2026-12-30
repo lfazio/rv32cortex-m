@@ -4,7 +4,7 @@
 # fuzz.sh - build the fuzz tree and run an interpreter-against-JIT
 # fuzzer.
 #
-#   scripts/fuzz.sh [SECONDS] [rv32|rv32-vec|rv32-v|armv6m|armv7m|armv8m|armv8m-tz|armv81m|armv81m-tz|g4mh|g4mh-smp|ppc|ppc-spe2|m68k|m68k-later|ir|rv32-mmu|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|telnet|unit|all] [libFuzzer options...]
+#   scripts/fuzz.sh [SECONDS] [rv32|rv32-vec|rv32-v|rv32-spike|rv32-v-spike|rv32-vm-spike|armv6m|armv7m|armv8m|armv8m-tz|armv81m|armv81m-tz|g4mh|g4mh-smp|ppc|ppc-spe2|m68k|m68k-later|ir|rv32-mmu|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|telnet|unit|all] [libFuzzer options...]
 #
 # Configures build/fuzz (FUZZ_BUILD overrides) with clang and
 # -DEMU_FUZZ=ON, which builds the whole tree under ASan and UBSan with
@@ -31,6 +31,12 @@
 # the virtio devices, following rings a guest wrote. `unit` is no fuzzer:
 # it is the unit tests, each once, in the same tree under ASan and UBSan,
 # whatever SECONDS says.
+# `rv32-spike` is fuzz-rv32-spike: the RV32 interpreter beside a hart of
+# Spike's, an instruction at a time, since a mistake that both backends
+# make passes the other targets; it reads the corpora that `rv32` and
+# `rv32-vec` have made. `rv32-v-spike` is the same with V, and
+# `rv32-vm-spike` is `rv32-vm` with Spike as a third side. They want
+# scripts/fetch-spike.sh to have run, and C++.
 # g4mh-smp is fuzz-g4mh-jit built with three PEs,
 # in build/fuzz-smp (FUZZ_SMP_BUILD overrides): G4MH's translated stores
 # are built differently for one PE and for several, so a second PE is
@@ -59,17 +65,23 @@ T=${1:-rv32}
 [ $# -gt 0 ] && shift
 
 case $T in
-rv32 | rv32-vec | rv32-v | armv6m | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz | g4mh | g4mh-smp | ppc | ppc-spe2 | m68k | m68k-later | ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | unit | all) ;;
+rv32 | rv32-vec | rv32-v | rv32-spike | rv32-v-spike | rv32-vm-spike | armv6m | armv7m | armv8m | armv8m-tz | armv81m | armv81m-tz | g4mh | g4mh-smp | ppc | ppc-spe2 | m68k | m68k-later | ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | unit | all) ;;
 *)
-    echo "fuzz: no target '$T' (rv32, rv32-vec, rv32-v, armv6m, armv7m, armv8m, armv8m-tz, armv81m, armv81m-tz, g4mh, g4mh-smp, ppc, ppc-spe2, m68k, m68k-later, ir, rv32-mmu, g4mh-mpu, armv6m-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet, unit or all)"
+    echo "fuzz: no target '$T' (rv32, rv32-vec, rv32-v, rv32-spike, rv32-v-spike, rv32-vm-spike, armv6m, armv7m, armv8m, armv8m-tz, armv81m, armv81m-tz, g4mh, g4mh-smp, ppc, ppc-spe2, m68k, m68k-later, ir, rv32-mmu, g4mh-mpu, armv6m-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet, unit or all)"
     exit 2
     ;;
 esac
 if [ "$T" = all ]; then
-    for t in rv32 rv32-v armv6m armv7m armv8m armv8m-tz armv81m armv81m-tz g4mh ppc ppc-spe2 m68k m68k-later g4mh-smp ir rv32-mmu g4mh-mpu armv6m-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet unit; do
-        "$0" "$SECS" "$t" "$@" || exit 1
+    for t in rv32 rv32-v rv32-spike rv32-v-spike rv32-vm-spike armv6m armv7m armv8m armv8m-tz armv81m armv81m-tz g4mh ppc ppc-spe2 m68k m68k-later g4mh-smp ir rv32-mmu g4mh-mpu armv6m-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet unit; do
+        FUZZ_ALL=1 "$0" "$SECS" "$t" "$@" || exit 1
     done
     exit 0
+fi
+
+# Where Spike is: what SPIKE names is its program, and lib/ is beside bin/.
+SPIKE_AT=$ROOT/build/spike
+if [ -n "${SPIKE:-}" ]; then
+    SPIKE_AT=$(dirname "$(dirname "$(readlink -f "$SPIKE")")")
 fi
 
 # ISA names the fuzz target, T the run: its corpus and its artifacts.
@@ -116,6 +128,37 @@ if [ "$T" = rv32-v ]; then
         -DRV32_EXT_ZVE64D=ON -DRV32_EXT_V=ON"
     B=${FUZZ_V_BUILD:-$ROOT/build/fuzz-v}
 fi
+# The three with Spike as a side: a corpus of their own, and those of the
+# targets whose inputs are theirs too, read and not added to. Without Spike
+# there is nothing to run, which `all` passes over.
+MORE=
+case $T in
+rv32-spike | rv32-v-spike | rv32-vm-spike)
+    if [ ! -f "$SPIKE_AT/lib/libriscv.so" ]; then
+        echo "fuzz: $T wants Spike, and $SPIKE_AT has none (scripts/fetch-spike.sh)"
+        [ -z "${FUZZ_ALL:-}" ] && exit 1
+        exit 0
+    fi
+    EXTRA="-DEMU_SPIKE=$SPIKE_AT"
+    BIN=fuzz-rv32-spike
+    SET=$T
+    SEEDS=rv32-jit
+    MORE="rv32-jit rv32-vec-jit"
+    ISA=rv32
+    ;;
+esac
+if [ "$T" = rv32-v-spike ]; then
+    EXTRA="$EXTRA -DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON \
+        -DRV32_EXT_ZVE64X=ON -DRV32_EXT_ZVE64D=ON -DRV32_EXT_V=ON"
+    B=${FUZZ_V_BUILD:-$ROOT/build/fuzz-v}
+    SEEDS=rv32-v-jit
+    MORE="rv32-v-jit"
+fi
+if [ "$T" = rv32-vm-spike ]; then
+    BIN=fuzz-rv32-vm-spike
+    ISA=rv32-vm
+    MORE="rv32-vm"
+fi
 # The PowerPC fuzzer with SPE 2.1 (-DPPC_SPE2=ON), the e200z760n3's: its
 # own seeds, and programs that are mostly its instructions (CFG_ROWS).
 if [ "$T" = ppc-spe2 ]; then
@@ -161,8 +204,8 @@ if [ "$T" = unit ]; then
     exit
 fi
 case $T in
-rv32 | elf) GUESTS="guest-isatest guest-coremark guest-dhrystone" ;;
-rv32-vec | rv32-v) GUESTS="guest-vecbench" ;;
+rv32 | rv32-spike | elf) GUESTS="guest-isatest guest-coremark guest-dhrystone" ;;
+rv32-vec | rv32-v | rv32-v-spike) GUESTS="guest-vecbench" ;;
 armv6m) GUESTS="guest-armv6m-coremark guest-armv6m-dhrystone guest-armv6m-crypto guest-armv6m-v6m" ;;
 armv7m) GUESTS="guest-armv7m-coremark guest-armv7m-dhrystone guest-armv7m-crypto" ;;
 armv8m | armv8m-tz) GUESTS="guest-armv8m-coremark guest-armv8m-dhrystone guest-armv8m-crypto guest-armv8m-stklim" ;;
@@ -193,6 +236,10 @@ mkdir -p "$C" "$B/artifacts/$T"
 REG=$ISA-jit
 [ "$SET" = "$T" ] && REG=$T
 cp "$ROOT"/tests/fuzz/regressions/"$REG"/* "$C"/ 2>/dev/null || true
+case $T in
+rv32-spike | rv32-v-spike) cp "$ROOT"/tests/fuzz/regressions/rv32-spike/* "$C"/ ;;
+rv32-vm-spike) cp "$ROOT"/tests/fuzz/regressions/rv32-vm/* "$C"/ ;;
+esac
 
 # seed IMAGE NAME [CONFIG...]: 256-byte slices of IMAGE, each behind
 # each configuration word given as octal escapes for printf. A program
@@ -244,7 +291,7 @@ text() {
 # constants the fuzzer would take a long time to happen on.
 asm() {
     case $T in
-    rv32)
+    rv32 | rv32-spike)
         CC_SEED=$(grep -m1 '^RISCV_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
         FLAGS="-march=rv32imac_zicsr_zifencei -mabi=ilp32"
         ;;
@@ -252,7 +299,7 @@ asm() {
         CC_SEED=$(grep -m1 '^RISCV_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
         FLAGS="-march=rv32imafc_zicsr_zifencei_zve32f -mabi=ilp32"
         ;;
-    rv32-v)
+    rv32-v | rv32-v-spike)
         CC_SEED=$(grep -m1 '^RISCV_GCC:' "$B/CMakeCache.txt" | cut -d= -f2)
         FLAGS="-march=rv32imafdcv_zicsr_zifencei -mabi=ilp32"
         ;;
@@ -294,7 +341,7 @@ asm() {
     # Assembled by the driver, linked by ld itself: the drivers' default
     # link scripts carry a `flash` region that 0x2000_0000 is not in.
     LD_EMU=
-    case $T in rv32 | rv32-vec | rv32-v) LD_EMU="-m elf32lriscv" ;; esac
+    case $T in rv32 | rv32-*) LD_EMU="-m elf32lriscv" ;; esac
     case $T in ppc | ppc-spe2) LD_EMU="-m elf32ppc" ;; esac
     # Where the target runs its program: ARMv7-M's is the M7's flash.
     TEXT=0x20000000
@@ -333,13 +380,13 @@ rv32-vec)
         seed "$B/corpus/vecbench.text" vecbench "$Z" "$SMC"
     seeds "$SEEDS" "$Z" "$SMC"
     ;;
-rv32-v)
+rv32-v | rv32-v-spike)
     text "$B/guest/vecbench.elf" "$B/corpus/vecbench.text" &&
         seed "$B/corpus/vecbench.text" vecbench "$Z" "$SMC"
     seeds "$SEEDS" "$Z" "$SMC"
     seeds rv32-vec-jit "$Z" "$SMC"
     ;;
-rv32)
+rv32 | rv32-spike)
     for g in isatest coremark dhrystone; do
         text "$B/guest/$g.elf" "$B/corpus/$g.text" &&
             seed "$B/corpus/$g.text" "$g" "$Z" "$SMC"
@@ -561,7 +608,11 @@ DICT=
 if [ -z "${FUZZ_NO_DICT:-}" ] && [ -f "$ROOT/tests/fuzz/dict/$ISA-jit.dict" ]; then
     DICT=-dict=$ROOT/tests/fuzz/dict/$ISA-jit.dict
 fi
+DIRS=$C
+for m in $MORE; do
+    [ -d "$B/corpus/$m" ] && DIRS="$DIRS $B/corpus/$m"
+done
 cd "$B/artifacts/$T"
-# shellcheck disable=SC2086 # DICT is empty or one word
+# shellcheck disable=SC2086 # DICT is empty or one word, DIRS a list
 FUZZ_STATS=1 exec "$B/tests/fuzz/$BIN" -max_len="$MAXLEN" \
-    -max_total_time="$SECS" -timeout=10 $DICT "$@" "$C"
+    -max_total_time="$SECS" -timeout=10 $DICT "$@" $DIRS

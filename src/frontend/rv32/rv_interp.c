@@ -965,7 +965,14 @@ static RV_INTERP_SECTION emu_run_reason_t interp_run(rv_hart_t *h,
             }
 #endif /* RV_EXT_ZICBOM || RV_EXT_ZICBOZ */
 
-            /* Plain FENCE (f3 == 0) and any other encoding: no-op. */
+            /*
+             * A plain FENCE does nothing, whatever its other fields say.
+             * Any other funct3 is no instruction, and until Spike was asked
+             * (fuzz-rv32-spike) ran as one.
+             */
+            if (EMU_UNLIKELY(f3 != 0u)) {
+                TRAP(RV_EXC_ILLEGAL_INSN, insn);
+            }
             break;
         }
 

@@ -477,9 +477,21 @@ size_t rv_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn64,
 
     case OP_MISC_MEM:
         /* Zihintpause: a FENCE with pred = W, succ = 0 and nothing else. */
+        if (f3 == 2u && rv_rd(insn) == 0u && (insn >> 20) <= 4u &&
+            (insn >> 20) != 3u) {
+            static const char *const k_cbo[5] = {"cbo.inval", "cbo.clean",
+                                                 "cbo.flush", "", "cbo.zero"};
+
+            emit_mn(&o, k_cbo[insn >> 20]);
+            emit_ch(&o, '(');
+            emit_reg(&o, rv_rs1(insn));
+            emit_ch(&o, ')');
+            break;
+        }
         emit_str(&o, (insn == 0x0100000Fu) ? "pause"
+                     : (f3 == 0u)         ? "fence"
                      : (f3 == 1u)         ? "fence.i"
-                                          : "fence");
+                                          : "illegal");
         break;
 
 #if RV_EXT_F

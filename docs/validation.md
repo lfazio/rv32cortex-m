@@ -442,6 +442,8 @@ ctest -L probe                                        # all of them, both backen
 | `umode.S` | every privileged instruction from U-mode with TW, TSR and TVM clear | agrees | agrees |
 | `pmpstraddle.S` | an M-mode doubleword half inside an unlocked PMP entry, and the same entry locked | agrees | agrees |
 | `sv32ppn.S` | a leaf whose PPN reaches past 4 GiB -- PTE bit 31 and bit 30, a megapage, a pointer to a table there -- and a table inside the CLINT | agrees, but for the CLINT, permitted: a PMA, and Sail's walk refuses MMIO | agrees |
+| `warl.S` | what a write leaves in mstatus.MPP, pmpcfg, mtvec, stvec, medeleg, menvcfg and senvcfg, and in tinfo; fcsr with FS off, and what marks FS dirty; minstret around mcountinhibit; a CBO's mtval; MISC-MEM's reserved funct3 | agrees, but has no tinfo, permitted | differs on pmpcfg's W without R and on the CSRs of absent PMP entries, permitted |
+| `misaligned.S` | the address reported for an access refused in part: past the RAM's end, across a PMP entry's, and over two pages where each may be unmapped, without memory or fine | differs on one, permitted: a PMP entry's end | differs on six, permitted: each page is an access |
 | `sdtrig.S` | when a breakpoint trigger may match: M with MIE clear and set, S with breakpoints to M or to S and SIE clear or set, U | has no Sdtrig | agrees |
 | `sdtrig-action.S` | which of `mcontrol`'s actions are kept: 0 and the trace actions 2, 3 and 4; 1 (debug mode, without `dmode`) and 5-15 read 0 | has no Sdtrig | agrees |
 

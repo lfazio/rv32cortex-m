@@ -51,7 +51,8 @@ add_executable(emu-unit
 #
 if(EMU_GUEST_ARCH_RV32)
     target_sources(emu-unit PRIVATE
-        test_decode.c test_fpu.c test_ecall.c test_aplic.c test_rv_vec.c)
+        test_decode.c test_fpu.c test_ecall.c test_aplic.c test_rv_vec.c
+        test_rv_csr.c)
 endif()
 if(EMU_GUEST_ARCH_G4MH)
     target_sources(emu-unit PRIVATE test_g4mh.c test_g4mh_ecm.c
@@ -1493,7 +1494,7 @@ foreach(_g crypto:failures\ 0x00000000 dhrystone:Dhrystones\ per\ Second)
     endif()
 endforeach()
 
-target_link_libraries(emu-unit PRIVATE emucore)
+target_link_libraries(emu-unit PRIVATE emucore m)
 # Each frontend's share of the bus's region table (the root CMakeLists),
 # which test_cpu holds it to.
 target_compile_definitions(emu-unit PRIVATE
@@ -1582,7 +1583,13 @@ if(EMU_GUEST_ARCH_RV32 AND RV32_EXT_PMP AND TARGET emu-host)
         endif()
         if(NOT RV32_EXT_D)
             list(FILTER _probes EXCLUDE REGEX
-                 "/(fmanv|fp-words|fsdirty|pmpstraddle)\\.S$")
+                 "/(fmanv|fp-words|fsdirty|misaligned|pmpstraddle)\\.S$")
+        endif()
+        if(NOT RV32_MISALIGNED)
+            list(FILTER _probes EXCLUDE REGEX "/misaligned\\.S$")
+        endif()
+        if(NOT RV32_EXT_F OR NOT RV32_EXT_SDTRIG)
+            list(FILTER _probes EXCLUDE REGEX "/warl\\.S$")
         endif()
         if(NOT RV32_EXT_SDTRIG)
             list(FILTER _probes EXCLUDE REGEX

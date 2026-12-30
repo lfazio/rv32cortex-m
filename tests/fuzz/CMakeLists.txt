@@ -94,6 +94,136 @@ endfunction()
 if(EMU_GUEST_ARCH_RV32)
     emu_fuzz_jit_target(rv32)
 endif()
+
+#
+# The third side: RV32's interpreter beside a hart of Spike's, by the same
+# inputs (fuzz_rv32_jit.c with FZ_SPIKE, rv32_spike.h). Where Spike's
+# library is: EMU_SPIKE, the prefix that scripts/fetch-spike.sh installs to,
+# or what SPIKE in the environment is the program of. Without it there is no
+# target, and that is said.
+#
+# The library is C++, and so is spike_side.cc, by the clang of the C.
+#
+set(_spike "${PROJECT_SOURCE_DIR}/build/spike")
+if(DEFINED ENV{SPIKE})
+    get_filename_component(_spike "$ENV{SPIKE}" REALPATH)
+    get_filename_component(_spike "${_spike}" DIRECTORY)
+    get_filename_component(_spike "${_spike}" DIRECTORY)
+endif()
+set(EMU_SPIKE "${_spike}" CACHE PATH "Spike's prefix, for fuzz-rv32-spike")
+if(EMU_GUEST_ARCH_RV32 AND EXISTS "${EMU_SPIKE}/lib/libriscv.so")
+    if(NOT CMAKE_CXX_COMPILER AND NOT DEFINED ENV{CXX})
+        get_filename_component(_cc "${CMAKE_C_COMPILER}" REALPATH)
+        get_filename_component(_cc "${_cc}" DIRECTORY)
+        find_program(EMU_FUZZ_CXX clang++ HINTS "${_cc}" REQUIRED)
+        set(CMAKE_CXX_COMPILER "${EMU_FUZZ_CXX}")
+    endif()
+    enable_language(CXX)
+
+    # The hart both sides are, as Spike's --isa names it: the levels of the
+    # vector unit and what the options leave out. Zicclsm is its word for
+    # misaligned accesses; Zihintntl, Zkt and the like say nothing it runs.
+    set(_isa "rv32ima")
+    if(RV32_EXT_F)
+        string(APPEND _isa "f")
+    endif()
+    if(RV32_EXT_D)
+        string(APPEND _isa "d")
+    endif()
+    string(APPEND _isa "cb")
+    if(RV32_EXT_V)
+        string(APPEND _isa "v")
+    endif()
+    string(APPEND _isa "_zicbom_zicboz_zicntr_zicond_zicsr_zifencei_zihpm"
+                       "_zacas_zalasr_zawrs_zfhmin_zcb_zbc_zbkb_zbkc_zbkx"
+                       "_zknd_zkne_zknh_zkr_zksed_zksh_sscofpmf_svinval")
+    if(RV32_MISALIGNED)
+        string(APPEND _isa "_zicclsm")
+    endif()
+    foreach(_z ZVE32X ZVE32F ZVE64X ZVE64D)
+        if(RV32_EXT_${_z})
+            string(TOLOWER "_${_z}" _z)
+            string(APPEND _isa "${_z}")
+        endif()
+    endforeach()
+    if(RV32_EXT_ZVE32X)
+        string(APPEND _isa "_zvl128b")
+    endif()
+
+    add_library(spike-side STATIC spike_side.cc)
+    target_include_directories(spike-side PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    target_include_directories(spike-side SYSTEM PRIVATE
+        "${EMU_SPIKE}/include" "${EMU_SPIKE}/include/riscv")
+    target_compile_features(spike-side PRIVATE cxx_std_20)
+    # Its classes' type information is in the library.
+    target_compile_options(spike-side PRIVATE -Wall -Wextra
+                           -fno-sanitize=vptr)
+
+    # Berkeley's SoftFloat is in the emulator and in Spike, by the same names:
+    # exported, the emulator's would do Spike's arithmetic too, and the two
+    # agree on whatever it says.
+    macro(emu_fuzz_spike_target t src)
+        add_executable(${t} ${src})
+        target_compile_definitions(${t} PRIVATE FZ_SPIKE=1
+                                   "FZ_SPIKE_ISA=\"${_isa}\"")
+        target_link_libraries(${t} PRIVATE emucore spike-side
+                              "${EMU_SPIKE}/lib/libriscv.so"
+                              "${EMU_SPIKE}/lib/libsoftfloat.so"
+                              "${EMU_SPIKE}/lib/libdisasm.a")
+        set_target_properties(${t} PROPERTIES LINKER_LANGUAGE CXX
+                              BUILD_RPATH "${EMU_SPIKE}/lib")
+        target_link_options(${t} PRIVATE -fsanitize=fuzzer
+                            "LINKER:--exclude-libs,libemucore.a")
+        target_compile_options(${t} PRIVATE -Wall -Wextra -Wundef)
+    endmacro()
+    emu_fuzz_spike_target(fuzz-rv32-spike fuzz_rv32_jit.c)
+    if(EMU_JIT AND RV32_EXT_PMP)
+        emu_fuzz_spike_target(fuzz-rv32-vm-spike fuzz_rv32_vm.c)
+    endif()
+
+    # A smoke test that compared something; every input saved, for the JIT's
+    # fuzzer or for this one; and the arithmetic Spike's own.
+    set(_saved ${CMAKE_CURRENT_SOURCE_DIR}/regressions)
+    add_test(NAME fuzz-rv32-spike-smoke
+             COMMAND ${CMAKE_COMMAND} -E env FUZZ_STATS=1
+                     $<TARGET_FILE:fuzz-rv32-spike> -runs=3000 -seed=1
+                     -max_len=512 -timeout=10)
+    set_tests_properties(fuzz-rv32-spike-smoke PROPERTIES
+        PASS_REGULAR_EXPRESSION
+            "[1-9][0-9]+ instructions compared with Spike's"
+        LABELS "fuzz;spike")
+    add_test(NAME fuzz-rv32-spike-regressions
+             COMMAND ${CMAKE_COMMAND} -E env FUZZ_STATS=1
+                     $<TARGET_FILE:fuzz-rv32-spike> -runs=0 -timeout=10
+                     ${_saved}/rv32-spike ${_saved}/rv32-jit)
+    set_tests_properties(fuzz-rv32-spike-regressions PROPERTIES
+        PASS_REGULAR_EXPRESSION "[1-9][0-9]+ instructions compared"
+        FAIL_REGULAR_EXPRESSION "disagree" LABELS "fuzz;spike")
+    add_test(NAME fuzz-rv32-spike-softfloat
+             COMMAND sh -c "nm -D --defined-only \"$1\" >\"$2\" && ! grep -E ' (f(16|32|64|128)_|softfloat_)' \"$2\""
+                     sh $<TARGET_FILE:fuzz-rv32-spike>
+                     ${CMAKE_CURRENT_BINARY_DIR}/fuzz-rv32-spike.nm)
+    set_tests_properties(fuzz-rv32-spike-softfloat PROPERTIES
+        LABELS "fuzz;spike")
+    if(TARGET fuzz-rv32-vm-spike)
+        # Apart: given a directory, a run writes what it finds in it.
+        add_test(NAME fuzz-rv32-vm-spike-smoke
+                 COMMAND ${CMAKE_COMMAND} -E env FUZZ_STATS=1
+                         $<TARGET_FILE:fuzz-rv32-vm-spike> -runs=20000 -seed=1
+                         -max_len=512 -timeout=10)
+        add_test(NAME fuzz-rv32-vm-spike-regressions
+                 COMMAND ${CMAKE_COMMAND} -E env FUZZ_STATS=1
+                         $<TARGET_FILE:fuzz-rv32-vm-spike> -runs=0 -timeout=10
+                         ${_saved}/rv32-vm)
+        set_tests_properties(fuzz-rv32-vm-spike-smoke
+                             fuzz-rv32-vm-spike-regressions PROPERTIES
+            PASS_REGULAR_EXPRESSION "[1-9][0-9]* runs by Spike too"
+            FAIL_REGULAR_EXPRESSION "disagree" LABELS "fuzz;spike")
+    endif()
+elseif(EMU_GUEST_ARCH_RV32)
+    message(STATUS "fuzz-rv32-spike: no Spike in ${EMU_SPIKE} "
+                   "(scripts/fetch-spike.sh)")
+endif()
 if(EMU_GUEST_ARCH_ARMV7M)
     emu_fuzz_jit_target(armv7m)
 endif()

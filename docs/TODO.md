@@ -22,12 +22,6 @@ this list when someone wants it done, and comes off it when it is done or
 decided against; the rounds of 2026-12-24, 2026-12-26 and 2026-12-29 took
 off everything that was neither.
 
-## Testing
-
-- [ ] **Spike as a third side** for the RV32 fuzzers, so that a mistake both
-      backends share is seen (set aside until late in the project,
-      2026-10-26).
-
 ## Platforms
 
 - [ ] **A tinyusb network device over USB**

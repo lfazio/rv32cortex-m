@@ -2519,13 +2519,15 @@ static void test_smode(void)
 
     /* medeleg and mideleg are real registers now, and WARL. */
     /*
-     * Causes 0-9, plus the three page faults -- 12, 13, 15 -- because
+     * Causes 1-9, plus the three page faults -- 12, 13, 15 -- because
      * this build has Sv32 and can raise them. 14 is reserved and must
      * read back clear, which is what makes this a WARL test rather than
-     * a constant: 0xB3FF and not 0xF3FF.
+     * a constant: 0xB3FE and not 0xF3FE. And 0, a misaligned jump, where
+     * there is no C and one can be.
      */
     csr_write("medeleg", 0xFFFFFFFFu);
-    check("s-medeleg-warl", csr_read("medeleg"), 0xB3FFu);
+    check("s-medeleg-warl", csr_read("medeleg"),
+          ((csr_read("misa") & 4u) != 0u) ? 0xB3FEu : 0xB3FFu);
     csr_write("medeleg", 0u);
     csr_write("mideleg", 0xFFFFFFFFu);
     /* SSIP, STIP, SEIP -- and LCOFIP, bit 13, with Sscofpmf. */
@@ -4421,14 +4423,15 @@ static void test_warl_widths(void)
     csr_write("pmpaddr10", 0u);
 #endif
 
-    /* menvcfg and senvcfg: the three cache-block fields and nothing
-     * else, and CBIE cannot hold its reserved value. */
+    /* menvcfg and senvcfg: the three cache-block fields and FIOM, which
+     * is no hart's with an Sv32 to read as zero, and CBIE cannot hold its
+     * reserved value. */
     csr_write("menvcfg", 0xFFFFFFFFu);
-    check("menvcfg-warl", csr_read("menvcfg"), 0xF0u);
+    check("menvcfg-warl", csr_read("menvcfg"), 0xF1u);
     csr_write("menvcfg", 0x20u);
     check("menvcfg-cbie-reserved", csr_read("menvcfg"), 0u);
     csr_write("senvcfg", 0xFFFFFFFFu);
-    check("senvcfg-warl", csr_read("senvcfg"), 0xF0u);
+    check("senvcfg-warl", csr_read("senvcfg"), 0xF1u);
     csr_write("senvcfg", 0u);
     csr_write("menvcfg", 0u);
 }
@@ -4564,7 +4567,9 @@ static void test_cbo_below_m(void)
     /* A store page fault, though nothing was stored: the architecture
      * reports every refusal of these as the store kind. */
     check("s-cbo-paged-hole-cause", g_cbo_paged[3], 15u);
-    check("s-cbo-paged-hole-tval", g_cbo_paged[4], VA_NEVER + 0x40u);
+    /* "The value in rs1, rather than the base address of the cache block",
+     * which this asked for until Spike was asked (fuzz-rv32-spike). */
+    check("s-cbo-paged-hole-tval", g_cbo_paged[4], VA_NEVER + 0x48u);
 }
 
 /* ---- a store-conditional that could never have stored -------------- */

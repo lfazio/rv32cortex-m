@@ -610,20 +610,24 @@ static rv_exc_t mem_wide(rv_hart_t *h, uint32_t va, uint32_t size,
             len[1] = size - room;
             parts = 2u;
         }
-        for (unsigned i = 0; i < parts; i++) {
-            const uint32_t part = va + ((i != 0u) ? len[0] : 0u);
+    }
+#endif
+
+    /* All that can refuse the first part comes before anything that can
+     * refuse the second: no memory behind the one is reported and not that
+     * the other is unmapped, as Sail and Spike have it (misaligned.S). */
+    for (unsigned i = 0; i < parts; i++) {
+        const uint32_t part = va + ((i != 0u) ? len[0] : 0u);
+
+#if RV_EXT_SV32
+        if (h->vm_active) {
             const rv_exc_t e = rv_mmu_translate(h, part, acc, &pa[i]);
 
             if (e != RV_EXC_NONE) {
                 return mem_fault(tval, part, e);
             }
         }
-    }
 #endif
-
-    for (unsigned i = 0; i < parts; i++) {
-        const uint32_t part = va + ((i != 0u) ? len[0] : 0u);
-
 #if RV_EXT_PMP
         if (rv_pmp_needed(h, pa[i], len[i]) &&
             !rv_pmp_check(h, pa[i], len[i], acc)) {
@@ -1472,7 +1476,9 @@ rv_exc_t rv_hart_cbo(rv_hart_t *h, uint32_t op, uint32_t addr,
 {
     const uint32_t base = addr & ~(RV_CACHE_BLOCK_SIZE - 1u);
 
-    *fault_addr = base;
+    /* "The faulting virtual address is considered to be the value in rs1,
+     * rather than the base address of the cache block." */
+    *fault_addr = addr;
 
     if (EMU_UNLIKELY(!cbo_permitted(h, &op))) {
         return RV_EXC_ILLEGAL_INSN;
@@ -1533,7 +1539,6 @@ rv_exc_t rv_hart_cbo(rv_hart_t *h, uint32_t op, uint32_t addr,
             const emu_fault_t f = emu_bus_write(h->bus, pa + i, 4u, 0u);
 
             if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-                *fault_addr = base + i;
                 return rv_exc_from_fault(f);
             }
             DATA_MADE(h, RV_DT_STORE, 2u, base + i, 0u, 0u);

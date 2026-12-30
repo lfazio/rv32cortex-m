@@ -56,6 +56,7 @@ void test_gdb(void);
 #if EMU_GUEST_ARCH_RV32
 void test_fpu(void);
 void test_rv_vec(void);
+void test_rv_csr(void);
 #endif
 #if EMU_GUEST_ARCH_G4MH
 void test_g4mh(void);

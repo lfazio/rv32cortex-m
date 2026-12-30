@@ -18,6 +18,10 @@ Each probe says what it needs in its header comment, one line each:
     probe-models:     which of `sail` and `spike` model what it asks
     probe-spike-isa:  Spike's --isa (Spike only makes a CSR writable when
                       the extension that owns it is named)
+    probe-misaligned: yes -- for a build that does misaligned loads and
+                      stores (RV32_MISALIGNED, the default) and models told
+                      the same: Sail by the description that
+                      derive-misaligned.py makes, Spike by Zicclsm
     probe-regs:       the registers that hold the answers
     probe-max-insn:   how many instructions it may take, where the default
                       100000 is not enough; short of the end by then, the
@@ -101,12 +105,11 @@ def run_emu_to_end(emu, args, elf, limit):
     return regs
 
 
-def run_sail(sail, elf, tmp, limit):
+def run_sail(sail, config, elf, tmp, limit):
     trace = os.path.join(tmp, "sail.trace")
     # Sail calls more traps than xRETs a loop and stops; a probe whose
     # handler resumes with a jump -- sstvala.S, under TSR -- is not one.
-    subprocess.run([sail, "--config",
-                    os.path.join(ROOT, "tests/arch-test/rv32cortex-m-rv32/sail.json"),
+    subprocess.run([sail, "--config", config,
                     "--disable-trap-loop-detection",
                     "--trace-gpr", "--use-abi-names",
                     # The emulator's --max-insn: 5000 cut kcrypto.S's loop
@@ -170,6 +173,7 @@ def main():
     models = " ".join(h.get("models", [])).split()
     if not regs or not models:
         sys.exit("probe: no probe-regs or probe-models in " + a.probe)
+    misaligned = (h.get("misaligned") or ["no"])[0] == "yes"
     permitted = {}
     for p in h.get("permitted", []):
         words = p.split("--")[0].split()
@@ -203,7 +207,16 @@ def main():
         got = {"emu": run_emu_to_end(a.emu, a.emu_arg, emu_elf, limit)}
         for m in present:
             if m == "sail":
-                got[m] = run_sail(tools[m], elf, tmp, limit)
+                arch = os.path.join(ROOT, "tests/arch-test")
+                config = os.path.join(arch, "rv32cortex-m-rv32")
+                if misaligned:
+                    dst = os.path.join(tmp, "misaligned")
+                    subprocess.run([sys.executable,
+                                    os.path.join(arch, "derive-misaligned.py"),
+                                    config, dst], check=True)
+                    config = dst
+                got[m] = run_sail(tools[m], os.path.join(config, "sail.json"),
+                                  elf, tmp, limit)
             else:
                 isa = (h.get("spike-isa") or ["rv32imac_zicsr"])[0]
                 if a.vector and "_zve32" in isa:

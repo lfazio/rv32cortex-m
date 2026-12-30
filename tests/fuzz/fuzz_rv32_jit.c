@@ -47,6 +47,13 @@
  * the run loop and the report are in fuzz_harness.h, which every
  * frontend's target shares.
  *
+ * With FZ_SPIKE the same machine and the same inputs make another target,
+ * fuzz-rv32-spike: the interpreter beside a hart of Spike's, an
+ * instruction at a time, for what both backends have wrong alike. Two
+ * things are set otherwise in it: an ECALL raises its exception, where
+ * the hook would halt, and data RAM may be executed, Spike's memory having
+ * no such permission. The rest is rv32_spike.h.
+ *
  * Built only with -DEMU_FUZZ=ON, by clang, on the host; see
  * scripts/fuzz.sh and docs/fuzzing.md.
  */
@@ -66,6 +73,10 @@
 #include "rv32/rv_memmap.h"
 
 #include "fuzz_harness.h"
+
+#ifndef FZ_SPIKE
+#define FZ_SPIKE 0
+#endif
 
 #define CODE_BASE 0x20000000u
 #define CODE_SIZE 0x1000u /* the program, then ECALLs */
@@ -101,7 +112,9 @@ static uint8_t g_ram_init[RAM_SIZE];
 
 static side_t g_interp = {
     .run = {.name = "interp", .backend = &rv_backend_interp}};
+#if !FZ_SPIKE
 static side_t g_jit = {.run = {.name = "jit", .backend = &rv_backend_jit}};
+#endif
 
 static void dump_program(void);
 
@@ -135,6 +148,7 @@ static const fz_target_t g_target = {
     .next = next_insn,
 };
 
+#if !FZ_SPIKE
 static bool halt_hook(emu_cpu_t *cpu, emu_syscall_t *sc, void *user)
 {
     (void)sc;
@@ -142,6 +156,7 @@ static bool halt_hook(emu_cpu_t *cpu, emu_syscall_t *sc, void *user)
     ((rv_hart_t *)cpu)->state = EMU_STATE_HALTED;
     return true;
 }
+#endif
 
 static void once(void)
 {
@@ -156,9 +171,13 @@ static void once(void)
     }
     fz_fill(g_ram_init, RAM_SIZE, 0x9E3779B9u);
     g_interp.run.cpu = (emu_cpu_t *)&g_interp.hart;
+#if FZ_SPIKE
+    fz_show = getenv("FUZZ_SHOW") != NULL;
+#else
     g_jit.run.cpu = (emu_cpu_t *)&g_jit.hart;
     /* The JIT's code buffer is per process; map it once. */
     fz_start(&g_target, &rv_backend_jit, g_jit.run.cpu);
+#endif
 }
 
 /*
@@ -183,7 +202,8 @@ static void build(side_t *sd)
         .host = sd->ram,
         .name = "ram",
         .kind = EMU_MEM_RAM,
-        .perm = EMU_PERM_RW, /* not X: see the header */
+        /* Not X, but for Spike: see the header. */
+        .perm = FZ_SPIKE ? EMU_PERM_RWX : EMU_PERM_RW,
         .widths = EMU_WANY,
     };
     const emu_region_t code = {
@@ -257,15 +277,21 @@ static void build(side_t *sd)
         .side = &sd->run,
         .after_write = clint_after_write,
     };
+#if FZ_SPIKE
+    h->ecall = NULL;
+#else
     h->ecall = halt_hook;
+#endif
     h->ecall_user = NULL;
 }
 
+#if !FZ_SPIKE
 #define SAME(field)                                                            \
     fz_diff(&g_target, #field, 0u, g_interp.hart.field, g_jit.hart.field)
 #define SAME_AT(field, i)                                                      \
     fz_diff(&g_target, #field, (unsigned)(i), g_interp.hart.field[i],          \
             g_jit.hart.field[i])
+#endif
 
 static void dump_program(void)
 {
@@ -295,6 +321,9 @@ static void dump_program(void)
     }
 }
 
+#if FZ_SPIKE
+#include "rv32_spike.h"
+#else
 static void compare(void)
 {
     const rv_hart_t *a = &g_interp.hart;
@@ -409,6 +438,7 @@ static void compare(void)
         fz_took_interrupt();
     }
 }
+#endif /* FZ_SPIKE */
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
@@ -428,6 +458,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     memcpy(g_code, data, g_len);
 
+#if FZ_SPIKE
+    spk_input();
+#else
     build(&g_interp);
     build(&g_jit);
     g_interp.run.smc = (g_cfg & CFG_SMC)
@@ -436,5 +469,6 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (fz_pair(&g_target, &g_interp.run, &g_jit.run)) {
         compare();
     }
+#endif
     return 0;
 }

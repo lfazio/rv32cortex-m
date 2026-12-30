@@ -25,6 +25,9 @@
  * instructions a straddle can join, a compressed parcel -- it does not
  * model, and those runs are compared between the two backends only.
  *
+ * With FZ_SPIKE, fuzz-rv32-vm-spike: a hart of Spike's makes each run too
+ * (rv32_vm_spike.h), since the reference and the hart are one author's.
+ *
  * Built only with -DEMU_FUZZ=ON; see docs/fuzzing.md.
  */
 
@@ -105,6 +108,10 @@ static struct {
         fetch_faults, straddles, data_faults, fences, translations, entries;
 } g_st;
 
+#ifdef FZ_SPIKE
+static uint64_t g_spk_runs, g_spk_portion; /* rv32_vm_spike.h */
+#endif
+
 static void print_stats(void)
 {
     fprintf(stderr,
@@ -124,6 +131,12 @@ static void print_stats(void)
             (unsigned long long)g_st.fences,
             (unsigned long long)g_st.translations,
             (unsigned long long)g_st.entries);
+#ifdef FZ_SPIKE
+    fprintf(stderr,
+            "fuzz-rv32-vm: %llu runs by Spike too, %llu faults told of by the "
+            "page\n",
+            (unsigned long long)g_spk_runs, (unsigned long long)g_spk_portion);
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -289,11 +302,20 @@ static bool halt_hook(emu_cpu_t *cpu, emu_syscall_t *sc, void *user)
     return true;
 }
 
+#ifdef FZ_SPIKE
+static void vspk_csr(uint32_t csr, uint32_t ours);
+#endif
+
 static void csr_both(uint32_t csr, uint32_t v)
 {
     for (unsigned s = 0; s < 2u; s++) {
         (void)rv_csr_write(&g_side[s].h, csr, v);
     }
+#ifdef FZ_SPIKE
+    g_side[0].h.priv = RV_PRIV_M;
+    (void)rv_csr_read(&g_side[0].h, csr, &v);
+    vspk_csr(csr, v);
+#endif
     rv32_ref_read_csrs(&g_ref, &g_side[0].h);
 }
 
@@ -611,6 +633,10 @@ static void compare_one(const side_t *sd, const char *who)
     }
 }
 
+#ifdef FZ_SPIKE
+#include "rv32_vm_spike.h"
+#endif
+
 static void do_run(in_t *in)
 {
     const uint32_t sel = byte(in);
@@ -658,6 +684,9 @@ static void do_run(in_t *in)
     uint8_t tables[4u * PG];
 
     memcpy(tables, g_shadow, sizeof(tables));
+#ifdef FZ_SPIKE
+    vspk_before();
+#endif
     ref_run(va, priv);
     for (unsigned k = 0; k < 2u; k++) {
         run_side(&g_side[k], va, priv, x);
@@ -712,6 +741,10 @@ static void do_run(in_t *in)
         memcpy(E.x, g_side[0].h.x, sizeof(E.x));
         compare_one(&g_side[1], "jit, against interp,");
     }
+#ifdef FZ_SPIKE
+    vspk_run(va, priv, x, g_ref.mstatus);
+    vspk_compare(g_shadow);
+#endif
     if (g_fails != 0u) {
         abort();
     }
@@ -877,6 +910,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             abort();
         }
     }
+#ifdef FZ_SPIKE
+    static bool spike;
+
+    if (!spike) {
+        spike = true;
+        vspk_init();
+    }
+    vspk_reset();
+#endif
     g_st.inputs++;
     g_fails = 0u;
 

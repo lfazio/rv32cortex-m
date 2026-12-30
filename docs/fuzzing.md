@@ -1,12 +1,13 @@
 # Fuzzing
 
-Twenty-eight targets: one per frontend, and a second for the 68020, 68030 and
+Thirty targets: one per frontend, and a second for the 68020, 68030 and
 68040, each the interpreter against the
 x86-64 JIT on whatever bytes libFuzzer produces; one for the IR itself,
 with no frontend ([below](#the-ir-with-no-frontend)); RV32's
 translation and protection against a walk written from the spec, from
 M-mode ([below](#translation-and-protection-rv32)) and in running code
-([below](#fetch-and-the-jits-data-tlb-rv32)); one each for G4MH's
+([below](#fetch-and-the-jits-data-tlb-rv32)), and twice more with Spike as a
+third side ([below](#spike-as-a-third-side-rv32)); one each for G4MH's
 and the Cortex-Ms' MPUs and PowerPC's TLB, against references written from
 their manuals ([G4MH](#protection-g4mh),
 [ARMv7-M and ARMv8-M](#protection-armv7-m-and-armv8-m), [PowerPC](#translation-powerpc)); and
@@ -51,6 +52,8 @@ both backends shared it.
 | `fuzz-armv81m-tz-mpu` | the last two at once: two states, sixteen regions, PXN and late bus errors |
 | `fuzz-ppc-tlb` | chapter 10 and the interrupt tables of the e200z7 manual; the manual and nothing else |
 | `fuzz-rv32-vm` | `rv32_ref.h`, the same walk as `fuzz-rv32-mmu`'s, with fetch; Sail and Spike, through a probe, for what it might have wrong |
+| `fuzz-rv32-spike` | a hart of Spike's, an instruction at a time beside the interpreter, on `fuzz-rv32-jit`'s inputs; Sail and the specification for which of the two is wrong |
+| `fuzz-rv32-vm-spike` | `rv32_ref.h` and Spike, on `fuzz-rv32-vm`'s inputs |
 | `fuzz-elf` | an ELF32 loader written from the specification, sharing nothing with `emu_elf.c`, applied to a shadow of every buffer the bus has |
 | `fuzz-upload` | what a completed TFTP transfer or gdb `load` should run, byte for byte, in an arena that behaves as the F746's |
 | `fuzz-floppy` | what the `.MSA`, `.ST` and `.STX` formats say of a disk made here: which sector a command finds, when it is over, its status, every byte of memory and of the file |
@@ -1445,6 +1448,80 @@ code, not measured; a caller that fills the table without a walk would
 make them matter.
 
 
+## Spike as a third side: RV32
+
+`fuzz-rv32-jit` holds the JIT to the interpreter, and what the two have wrong
+alike it cannot see. `fuzz-rv32-spike` (`tests/fuzz/rv32_spike.h`) is the same
+machine and the same inputs with the interpreter beside a hart of Spike's, and
+after every instruction the pc, the mode, the integer and floating-point
+registers, fcsr and mstatus are compared; after a SYSTEM instruction or a trap
+31 CSRs and the PMP's too; after a store the whole memory and the CLINT; and
+after a vector instruction the file. Spike is a library as well as a program:
+`spike_side.cc` answers its accesses, and is the one C++ file of the tree.
+`fuzz-rv32-vm-spike` (`rv32_vm_spike.h`) is `fuzz-rv32-vm` with Spike at every
+run, translation and protection included, since `rv32_ref.h` is by the author
+of what it checks.
+
+```sh
+scripts/fetch-spike.sh             # once; neither target is built without it
+scripts/fuzz.sh 600 rv32-spike     # reads rv32's and rv32-vec's corpora too
+scripts/fuzz.sh 600 rv32-v-spike   # with V, and rv32-v's
+scripts/fuzz.sh 600 rv32-vm-spike
+FUZZ_SPIKE_LIST=1 FUZZ_STATS=1 build/fuzz/tests/fuzz/fuzz-rv32-spike -runs=0 DIR
+                                   # every difference of a corpus, not the first
+```
+
+What the specification leaves to the hart is in `spk_permit` and
+`spk_permit_csr` by name; there Spike's hart is given the interpreter's answer,
+so that the run goes on, and where it cannot be the run ends. They are: which
+bits of misa, of satp's and pmpaddr's top two, and of a trigger can be written;
+a reserved mode of mtvec and stvec, and W without R in pmpcfg; Smepmp's bits,
+which Spike always has; the CSRs of PMP entries 16 to 63, none or zero; the
+cause of a misaligned atomic access; where an access refused at a page's end
+is reported; what an SC.W reserves; medeleg's bit for an error nothing here
+raises; and the counters of time and of events. 5,211 inputs of a corpus, 3.4
+million instructions, handed over 7,288 answers and were cut short 21 times. A
+permit is written as narrow as what it is for: three that asked
+only for the CSR hid three of the defects below, which replaying each saved
+input on the code from before showed.
+
+Two things cost most of the bringing up. Spike's SoftFloat and this tree's
+have the same names, and the executable's were taken for both: the comparison
+was of our arithmetic with itself (`fuzz-rv32-spike-softfloat` asks that none
+is exported). And Spike runs code from whatever its memory callback
+gives, where RAM here has no execute permission: in `fuzz-rv32-vm-spike` it is
+given nothing, and asks for each access.
+
+What it found, both backends alike, and Sail with Spike but for tinfo, which it
+has not got, and the CLINT, which it was not asked about:
+
+| what | |
+|---|---|
+| fflags, frm and fcsr read and written with mstatus.FS off, and a write of the value there was leaving FS Clean | `fs_off` |
+| mstatus.MPP held 2, which is no mode | `rv_csr_write` |
+| the CSR write that stops mcycle and minstret, or starts them, was counted by the new value: "any CSR write takes effect after the writing instruction has otherwise completed" | `CSR_MCOUNTINHIBIT` |
+| a refused CBO reported its block's address and not rs1 | `rv_hart_cbo` |
+| tinfo's write trapped: "writing this read/write CSR has no effect" | `CSR_TINFO` |
+| menvcfg's and senvcfg's FIOM read zero, which is for a hart whose satp.MODE does. Sail had agreed, being told so by this tree's own description of the core | `ENVCFG_WMASK`, `sail.json` |
+| medeleg's bit 0 could be set with C, where no jump is misaligned | `MEDELEG_WMASK`, `sail.json` |
+| an access over two pages was translated whole before PMP and the bus were asked about any of it, so the second page's page fault came before the first's access fault. `rv32_ref.h` read it the same way, by the same author | `mem_wide` |
+| a word at an address in the CLINT that is no multiple of four was read as 0 and written nowhere, and not refused | `rv_clint.c` |
+| MISC-MEM's funct3 3 to 7, and 2 with no CBO behind it, did nothing; pmpcfg kept W without R; a reserved mode kept mtvec's and stvec's base as well as their mode. The specification reserves the three, and both models do as this does now | |
+
+Each is held by `test_rv_csr.c`, which needs no Spike, by an input in
+`regressions/rv32-spike/` or `rv32-vm/`, and most by `probes/warl.S` and
+`probes/misaligned.S`, which ask Sail too.
+
+**Fifty-three million instructions had not asked.** With FIOM and medeleg still
+wrong, 14 processes ran for a minute with nothing to say, and then a mutant that let mepc
+be odd was not found in 40 s. Random bytes write a CSR often and seldom with
+a value that says anything. `every-write-of-*`, six inputs, write 0, ones,
+`AAAAAAAA` and `55555555` to each CSR and set and clear bits of it: FIOM and
+medeleg were in the first run, and the mutant is. `every-mret`, `every-sret`
+and `every-delegated-ecall` go to each mode and back with each bit of mstatus
+that a return takes or leaves: an MRET that kept MPRV had not been found in
+25 s, and they find it.
+
 ## What arrives from outside the guest
 
 Everything above takes a guest's instructions. These five take what a
@@ -1958,8 +2035,11 @@ the manual is the only authority it had.
 ## What none of them reaches
 
 Known limits, kept as they are: each says what holds the behaviour instead,
-where something does. One is still wanted, and is in [TODO.md](TODO.md):
-Spike as a third side for RV32's instruction streams.
+where something does.
+
+**Beside Spike.** What is permitted above; `probes/warl.S` and `misaligned.S`
+hold most of it, with each model's answer. Nor are RV32's counters of events
+asked, which Spike has not got: `sscofpmf.S` is Sail's.
 
 **Instruction streams.** Time does not pass: SysTick cannot be enabled, and
 PowerPC's core timers are set aside. Whether a JIT takes an interrupt by the

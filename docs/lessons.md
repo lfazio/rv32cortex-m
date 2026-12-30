@@ -7942,3 +7942,52 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   register, while doubles are up to 2.7 times faster, since both ways call
   SoftFloat. It is what a compiler is not told by `-march`: for such a guest the unit
   is better without its last step.
+
+## Spike beside the interpreter (2026-12-30)
+
+- **What both backends had wrong alike.** `fuzz-rv32-jit` compares the JIT with
+  the interpreter, and a CSR's rule is one C function to both. With a hart of
+  Spike's stepped beside it (`fuzz-rv32-spike`), eleven things differed, and the
+  nine that Sail could be asked about it had Spike's way, each in code that arch-test's 544, riscv-tests'
+  suite and `isatest` pass: fcsr read with the FPU off, MPP holding mode 2, a
+  refused CBO naming its block and not rs1, and the rest of the table in
+  [fuzzing.md](fuzzing.md#spike-as-a-third-side-rv32). `isatest` asserted one of them,
+  `s-cbo-paged-hole-tval`, in the wrong sense: whoever writes the code writes
+  the expectation.
+- **The reference had the same author.** `rv32_ref.h` is a walk written from the
+  specification to hold `rv_mmu.c`, sharing nothing with it but who wrote it.
+  Of an access over two pages both translated the whole first and asked PMP and
+  the bus afterwards, and `fuzz-rv32-vm` agreed for as long as there was one. Spike did
+  not, and the probe written to ask (`misaligned.S`) had Sail against us as
+  well: what refuses the first page is reported before anything of the second is
+  looked at.
+- **Our own arithmetic, compared with itself.** The first run agreed on all of the
+  floating point, which was too good: Spike's library and this executable both
+  have SoftFloat, by the same names, and the dynamic linker takes the
+  executable's. Hiding every symbol broke AddressSanitizer's `operator delete`;
+  hiding `libemucore.a`'s is enough, and a test asks `nm` that no `f32_` is
+  exported (`fuzz-rv32-spike-softfloat`).
+- **A target that did not exist.** `fuzz-rv32-vm-spike` was conditional on
+  `RV32_EXT_SV32` and `RV32_EXT_S`, which are macros and no options of
+  CMake's: undefined, false, and nothing said. The build passed by not having it.
+- **Three permits hid three defects.** Where the specification leaves a choice, the
+  harness gives Spike our answer and goes on. Each named input was then replayed on
+  the interpreter from before the fixes, in a worktree, and three of the twelve said
+  nothing: the permit for a reserved mode of stvec took any value of stvec, the
+  one for pmpcfg any word with W and not R in it, and the one that ends a run
+  after a misaligned access to a device any such access, the CLINT's included.
+  Each asks now for the one difference it is for.
+- **53 million instructions, and then six inputs.** Fourteen processes had run a
+  minute with nothing left to report when a mutant, mepc's bottom bit kept, was not
+  found in 40 s. Of the bytes that spell a `csrw` few have a source with an odd
+  number in it. A program that writes four patterns to each CSR and sets and
+  clears bits of it is 400 bytes; it found the mutant, and in the unbroken tree
+  that FIOM read zero and that medeleg's bit 0 did not.
+- **Sail had been told.** FIOM was made read-only zero in this tree because Sail read it so.
+  Sail reads `sail.json`, and `writable_fiom: false` was in it by our hand,
+  over a comment that called the register "a core that does not match its own
+  description". The sentence that allows it says "if satp.MODE is read-only zero";
+  it was true of the hart that the line was written for, before Sv32.
+- **The unit tests did not link in Debug.** `trunc`, in a test of doubles, is an
+  instruction at -O2 and libm's without. The worktree that reverted each fix
+  was the first Debug build since.

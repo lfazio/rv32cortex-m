@@ -120,7 +120,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|rv32-v|ir|rv32-mmu|rv32-vm|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-spe2|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|unit|all]
+./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|rv32-v|ir|rv32-mmu|rv32-vm|rv32-spike|rv32-v-spike|rv32-vm-spike|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-spe2|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|unit|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -128,7 +128,9 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # the data TLB against a walk from the spec;
                                 # `rv32-vm`: the same in S/U code, fetch and
                                 # the JIT's probe; `rv32-vec`: rv32 with
-                                # Zve32f, `rv32-v` with V, `ppc-spe2`: ppc with
+                                # Zve32f, `rv32-v` with V; `rv32*-spike`: the
+                                # interpreter beside a hart of Spike's;
+                                # `ppc-spe2`: ppc with
                                 # SPE 2.1; `unit`: the unit tests, once, in
                                 # that tree; `*-mpu`, `ppc-tlb`: an
                                 # MPU or TLB against its manual, one
@@ -357,7 +359,13 @@ Each has cost more than one session, and every one recurred.
   multiples of 8, read right from the wrong sector (`fuzz-floppy`). And 1,018
   lines equal to Spike's had `INT_MIN / -1` in none, each operand's corners drawn
   by itself: half of the elements are something to the other operand now
-  (`relate`, vecall.c).
+  (`relate`, vecall.c). And 53 million instructions beside Spike's wrote a CSR
+  often and seldom with a value that says anything: ones, zeros and two halves
+  written to each, six inputs, found two defects in the first run
+  (`every-write-of-*`).
+- **A permit is as narrow as what it permits, or it hides the next defect**: three
+  of `fuzz-rv32-spike`'s asked for the CSR and not for the difference, and each hid
+  one that was known; every saved input replayed on the code from before showed it.
 - **What an instruction may not have is asked apart from what it does**: with vl 0
   it does nothing or traps, so each vtype is asked 32 choices of registers in a
   row, and only where they trapped is compared (`rows`, vecall.c).
@@ -1745,7 +1753,13 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   (`overlaps_mask`, `probes/vec-overlap.S`).
 - **A second model is a second reading, and its configuration is part of
   its answer**: read its CSR masks before its semantics (Spike's
-  `mcounteren` without Zicntr in `--isa`).
+  `mcounteren` without Zicntr in `--isa`). And a model told what we do agrees
+  with it: menvcfg's FIOM was made read-only zero "found by asking Sail", whose
+  `writable_fiom` this tree had written, and the specification allows it to no
+  hart with Sv32.
+- **An oracle linked in may be answered by our own code**: Spike's SoftFloat has
+  this tree's names, and compared our arithmetic with itself
+  (`fuzz-rv32-spike-softfloat`).
 - **A reference model is tested where its authors ran it**: E-Trace's
   reference encoder sends a session's last address twice when its last
   encode already had, and never sets its notify flag; the encoder that

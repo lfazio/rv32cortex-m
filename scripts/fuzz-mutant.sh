@@ -65,6 +65,11 @@ ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu 
     NAME=fuzz-$T
     SET=$T
     ;;
+rv32-spike | rv32-v-spike | rv32-vm-spike)
+    NAME=fuzz-rv32-spike
+    [ "$T" = rv32-vm-spike ] && NAME=fuzz-$T
+    SET=$T
+    ;;
 esac
 BIN=$B/tests/fuzz/$NAME
 ART=$B/artifacts/$T
@@ -100,7 +105,7 @@ mkdir -p "$B" # and its parent, where the log goes: a fresh checkout has no buil
 rm -rf "$B/corpus/$SET" "$ART"
 start=$(date +%s)
 status=0
-FUZZ_BUILD=$B FUZZ_SMP_BUILD=$B FUZZ_VEC_BUILD=$B "$ROOT/scripts/fuzz.sh" "$SECS" "$T" "$@" \
+FUZZ_BUILD=$B FUZZ_SMP_BUILD=$B FUZZ_VEC_BUILD=$B FUZZ_V_BUILD=$B FUZZ_SPE2_BUILD=$B "$ROOT/scripts/fuzz.sh" "$SECS" "$T" "$@" \
     >"$LOG" 2>&1 || status=$?
 end=$(date +%s)
 

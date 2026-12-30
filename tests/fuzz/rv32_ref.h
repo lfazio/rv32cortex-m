@@ -287,12 +287,13 @@ static inline uint32_t rv32_ref_translate(rv32_ref_t *r, uint32_t va, acc_t acc,
 }
 
 /*
- * One data access, all of it or none: each page it touches is
- * translated, in order, then each physical part is checked by PMP and
- * must be memory. Returns the cause, RV_EXC_NONE for success, with the
- * parts' addresses, and in `*bad` (if not NULL) which part was refused --
- * the second only when the first got past the same stage, which is
- * where mtval points. `misaligned_ok` is the build's RV_MISALIGNED.
+ * One data access, all of it or none: each part of it, a page's, is
+ * translated, checked by PMP and must be memory, in order. Returns the
+ * cause, RV_EXC_NONE for success, with the parts' addresses, and in `*bad`
+ * (if not NULL) which part was refused, where mtval points -- the second
+ * only when nothing refuses the first. Both were translated first until
+ * Spike was asked (fuzz-rv32-vm-spike). `misaligned_ok` is the build's
+ * RV_MISALIGNED.
  */
 static inline uint32_t rv32_ref_access(rv32_ref_t *r, uint32_t va,
                                        uint32_t size, acc_t acc, uint32_t priv,
@@ -325,8 +326,6 @@ static inline uint32_t rv32_ref_access(rv32_ref_t *r, uint32_t va,
             }
             return c;
         }
-    }
-    for (uint32_t p = 0; p < *nparts; p++) {
         const mem_t m = rv32_ref_mem(r, pa[p], len[p]);
 
         if (!rv32_ref_pmp(r, pa[p], len[p], acc, priv) || m == MEM_NONE ||

@@ -206,6 +206,12 @@ static void test_disasm(void)
         {0x42058553u, "fcvt.d.s f10, f11"},
         {0x40158553u, "fcvt.s.d f10, f11"},
 #endif
+        {0x0FF0000Fu, "fence"},
+        {0x0000100Fu, "fence.i"},
+        {0x0005200Fu, "cbo.inval (a0)"},
+        {0x0015A00Fu, "cbo.clean (a1)"},
+        {0x0022A00Fu, "cbo.flush (t0)"},
+        {0x0044A00Fu, "cbo.zero (s1)"},
     };
 
     for (size_t i = 0; i < sizeof(ref) / sizeof(ref[0]); i++) {
@@ -230,6 +236,11 @@ static void test_disasm(void)
     disasm_is(0x3415A52Fu, "illegal"); /* lw.aq with an rs2              */
     disasm_is(0x3405B52Fu, "illegal"); /* ld.aq: RV64                    */
     disasm_is(0x38C5A02Fu, "illegal"); /* sw.rl without rl               */
+    disasm_is(0x0035200Fu, "illegal"); /* the CBO between flush and zero */
+    disasm_is(0x0045208Fu, "illegal"); /* cbo.zero with an rd            */
+    disasm_is(0x0055200Fu, "illegal"); /* the CBO past zero              */
+    disasm_is(0x0005300Fu, "illegal"); /* MISC-MEM's funct3 3            */
+    disasm_is(0x0005700Fu, "illegal"); /* and 7                          */
     disasm_is(0x3AC5A0AFu, "illegal"); /* sw.rl with an rd               */
     disasm_is(0x40358553u, "illegal"); /* fcvt to .s from rs2 3: no Q    */
     disasm_is(0x40058553u, "illegal"); /* fcvt.s.s                       */

@@ -62,7 +62,7 @@ static emu_fault_t clint_read(void *ctx, uint32_t off, uint32_t size,
 {
     rv_clint_t *c = (rv_clint_t *)ctx;
 
-    if (size != 4u) {
+    if (size != 4u || (off & 3u) != 0u) {
         return EMU_FAULT_LOAD;
     }
 
@@ -94,7 +94,7 @@ static emu_fault_t clint_write(void *ctx, uint32_t off, uint32_t size,
 {
     rv_clint_t *c = (rv_clint_t *)ctx;
 
-    if (size != 4u) {
+    if (size != 4u || (off & 3u) != 0u) {
         return EMU_FAULT_STORE;
     }
 

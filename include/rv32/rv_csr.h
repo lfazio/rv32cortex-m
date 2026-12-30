@@ -93,8 +93,8 @@ struct rv_hart;
 
 /*
  * The environment-configuration registers, which say what a *lower*
- * privilege level may do. Only the cache-block bits mean anything here:
- * FIOM (fence-implies-IO) is vacuous with no distinct IO ordering, and
+ * privilege level may do. Only the cache-block bits do anything here:
+ * FIOM (fence of I/O implies memory) orders what one thread orders, and
  * every field in the high half belongs to an extension this core does not
  * have -- PBMTE to Svpbmt, STCE to Sstc, and ADUE to Svadu, whose absence
  * is precisely the statement that A and D are software's to set.
@@ -107,13 +107,17 @@ struct rv_hart;
 #define ENVCFG_CBCFE (1u << 6)
 #define ENVCFG_CBZE (1u << 7)
 /*
- * What can be written. FIOM is not in it: the bit is vacuous here, and
- * the description of this core in tests/arch-test says it is read-only
- * zero (`writable_fiom: false`). It was writable for as long as the
- * register has existed, which is a core that does not match its own
- * description, in the direction no test had read back.
+ * What can be written. FIOM changes nothing here and has to hold what is
+ * written all the same: it may be read-only zero "if S-mode is not
+ * supported, or if satp.MODE is read-only zero", and with Sv32 neither is
+ * so. It read zero, and so did Sail's, which this tree's description of the
+ * core (`writable_fiom` in tests/arch-test) had told so; Spike said it.
  */
+#if RV_EXT_SV32
+#define ENVCFG_WMASK (ENVCFG_FIOM | ENVCFG_CBIE | ENVCFG_CBCFE | ENVCFG_CBZE)
+#else
 #define ENVCFG_WMASK (ENVCFG_CBIE | ENVCFG_CBCFE | ENVCFG_CBZE)
+#endif
 
 /* Machine trap handling. */
 #define CSR_MSCRATCH 0x340
@@ -379,8 +383,11 @@ struct rv_hart;
 /*
  * Every exception this core can raise except ECALL from M, which cannot be
  * delegated to a mode less privileged than the one that took it. That is
- * causes 0 through 9, plus the three page faults -- 12 instruction, 13
- * load, 15 store/AMO -- when this build has Sv32. 14 is reserved.
+ * causes 1 through 9, plus the three page faults -- 12 instruction, 13
+ * load, 15 store/AMO -- when this build has Sv32. 14 is reserved. Cause 0,
+ * a misaligned jump, is there without C alone: "for exceptions that cannot
+ * occur in less privileged modes, the corresponding medeleg bits should be
+ * read-only zero", and with C every pc is aligned.
  *
  * **The page faults were left out on the reasoning that with satp Bare
  * nothing can raise them, and Sv32 made that false.** medeleg is WARL, so
@@ -399,9 +406,9 @@ struct rv_hart;
  * here is a change to `sail.json` as well.
  */
 #if RV_EXT_SV32
-#define MEDELEG_WMASK 0x0000B3FFu
+#define MEDELEG_WMASK (0x0000B3FEu | (RV_EXT_C ? 0u : 1u))
 #else
-#define MEDELEG_WMASK 0x000003FFu
+#define MEDELEG_WMASK (0x000003FEu | (RV_EXT_C ? 0u : 1u))
 #endif
 
 /* ------------------------------------------------------------------ */

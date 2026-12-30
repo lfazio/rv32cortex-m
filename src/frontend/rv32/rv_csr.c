@@ -138,6 +138,14 @@ static uint32_t mstatus_read(const rv_hart_t *h)
     return h->mstatus & ~MSTATUS_SD;
 }
 
+#if RV_EXT_F
+/* And fcsr, by each of its three names, while FS is. */
+static bool fs_off(const rv_hart_t *h)
+{
+    return (h->mstatus & MSTATUS_FS_MASK) == 0u;
+}
+#endif
+
 #if RV_EXT_ZVE32X
 /* The vector CSRs, every one of them, are refused while VS is Off. */
 static bool vs_off(const rv_hart_t *h)
@@ -372,13 +380,14 @@ rv_exc_t rv_csr_read(rv_hart_t *h, uint32_t csr, uint32_t *out)
 #endif
 #if RV_EXT_F
     case CSR_FFLAGS:
-        *out = h->fcsr & 0x1Fu;
-        break;
     case CSR_FRM:
-        *out = (h->fcsr >> 5) & 0x7u;
-        break;
     case CSR_FCSR:
-        *out = h->fcsr & 0xFFu;
+        if (fs_off(h)) {
+            return RV_EXC_ILLEGAL_INSN;
+        }
+        *out = (csr == CSR_FFLAGS) ? h->fcsr & 0x1Fu
+               : (csr == CSR_FRM)  ? (h->fcsr >> 5) & 0x7u
+                                   : h->fcsr & 0xFFu;
         break;
 #endif
 
@@ -704,18 +713,29 @@ EMU_NOINLINE rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
 #endif
 #if RV_EXT_F
     case CSR_FFLAGS:
-        h->fcsr = (h->fcsr & ~0x1Fu) | (val & 0x1Fu);
-        break;
     case CSR_FRM:
-        h->fcsr = (h->fcsr & 0x1Fu) | ((val & 0x7u) << 5);
-        break;
     case CSR_FCSR:
-        h->fcsr = val & 0xFFu;
+        if (fs_off(h)) {
+            return RV_EXC_ILLEGAL_INSN;
+        }
+        h->fcsr = (csr == CSR_FFLAGS) ? (h->fcsr & ~0x1Fu) | (val & 0x1Fu)
+                  : (csr == CSR_FRM)
+                      ? (h->fcsr & 0x1Fu) | ((val & 0x7u) << 5)
+                      : val & 0xFFu;
+        /* Whatever the value: Dirty, as Sail and Spike have it (warl.S). */
+        h->mstatus |= MSTATUS_FS_MASK;
         break;
 #endif
 
     case CSR_MSTATUS:
-        /* WARL: keep the bits we implement, ignore the rest. */
+        /* WARL: keep the bits we implement, ignore the rest. MPP holds a
+         * mode there is, and 2 is none: it reads back as U, which is what
+         * Sail and Spike make of it (probes/warl.S). */
+#if RV_EXT_U
+        if ((val & MSTATUS_MPP_MASK) == (2u << MSTATUS_MPP_SHIFT)) {
+            val &= ~MSTATUS_MPP_MASK;
+        }
+#endif
         h->mstatus = (h->mstatus & ~MSTATUS_WMASK) | (val & MSTATUS_WMASK);
 #if RV_LAZY_IRQ_CHECK
         h->irq_dirty = true; /* MIE may have been set */
@@ -775,10 +795,12 @@ EMU_NOINLINE rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
         break;
 
     case CSR_STVEC:
-        /* Same WARL rule as mtvec: only direct and vectored exist. */
-        if ((val & MTVEC_MODE_MASK) <= MTVEC_MODE_VECTORED) {
-            h->stvec = val & ~2u;
+        /* Same WARL rule as mtvec: a reserved mode keeps the one there was,
+         * and the base is written all the same. */
+        if ((val & MTVEC_MODE_MASK) > MTVEC_MODE_VECTORED) {
+            val = (val & ~MTVEC_MODE_MASK) | (h->stvec & MTVEC_MODE_MASK);
         }
+        h->stvec = val;
         break;
 
     case CSR_SCOUNTEREN:
@@ -936,6 +958,7 @@ EMU_NOINLINE rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
         }
         break;
     case CSR_TDATA3:
+    case CSR_TINFO: /* "writing this read/write CSR has no effect" */
         break;
 #endif
 
@@ -959,7 +982,14 @@ EMU_NOINLINE rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
             /* A == 2 (NA4) is reserved when the grain exceeds 4 bytes;
              * this implementation supports it, so nothing is masked out
              * beyond the bits that have no meaning. */
-            const uint32_t nb = (val >> sh) & 0x9Fu;
+            uint32_t nb = (val >> sh) & 0x9Fu;
+
+            /* Writable and not readable is reserved, and what a reserved
+             * value becomes is the hart's to say: no permission at all, as
+             * tests/arch-test's sail.json has it. */
+            if ((nb & 3u) == 2u) {
+                nb &= ~7u;
+            }
             cur = (cur & ~(0xFFu << sh)) | (nb << sh);
         }
         h->pmpcfg[idx] = cur;
@@ -991,7 +1021,19 @@ EMU_NOINLINE rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
          * is hardwired zero: `time` is the platform's and is not this
          * register's to stop.
          */
-        h->mcountinhibit = val & COUNTINHIBIT_WMASK;
+        val &= COUNTINHIBIT_WMASK;
+        /*
+         * A write takes effect once the instruction that makes it is over,
+         * so that one counts as those before it did. The loop counts it by
+         * what is written here: put right by the one it will be out.
+         */
+        if (((h->mcountinhibit ^ val) & 1u) != 0u) {
+            h->mcycle += ((val & 1u) != 0u) ? 1u : ~0ull;
+        }
+        if (((h->mcountinhibit ^ val) & 4u) != 0u) {
+            h->minstret += ((val & 4u) != 0u) ? 1u : ~0ull;
+        }
+        h->mcountinhibit = val;
 #if RV_EXT_ZIHPM
         rv_hpm_rearm(h);
 #endif
