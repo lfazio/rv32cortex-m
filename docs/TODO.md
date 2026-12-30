@@ -129,14 +129,10 @@ hardware.
 
 ## armvX-m
 
-- [ ] **The trace buffer in the JIT, for the Cortex-M7's ETM**: the ETM
-      itself is [done](trace.md#stage-5-the-etm-and-the-formatter), and
-      GdbTrace reads it, but the JIT stands aside while it is on. What is
-      left is translated code that reports its branches, as RV32's does for
-      E-Trace ([stage 2](trace.md#stage-2-translated-code-reporting)).
 - [ ] **The trace units of the Cortex-M33 and M55**: the ETM's first of all, then
-      the DWT and the ITM, which are the M7's alone here, held to the RP2350 and
-      the N6 ([frontend/armv8m.md](frontend/armv8m.md)); and the M0+'s MTB
+      the DWT and the ITM, which are the M7's alone here. Both parts have answered
+      the M7's questions about it, and what they do otherwise is ten rules
+      ([trace.md](trace.md#the-cortex-m33s-and-the-m55s)); and the M0+'s MTB
       ([frontend/armv6m.md](frontend/armv6m.md)).
 - [ ] **The scalar floating point in translated code**, on every Cortex-M: the
       interpreter steps it, for about 1,000 cycles an instruction on the N6, and
@@ -215,3 +211,19 @@ hardware.
       describes it ([frontend/g4mh.md](frontend/g4mh.md)).
 - [ ] **An emulated GTM** for the STM32F746ZG and the STM32N657, plugged
       into the PCIe framework.
+
+## GdbTrace
+
+- [ ] **Test it on a Nucleo-L476RG**: a Cortex-M4 whose ETM is an ETMv3, the F446's
+      kind, on a board that neither its own notes nor these have a run of. The SWO
+      first, then the ETM by the ways that [trace.md](trace.md#the-oracle) lists.
+- [ ] **The Cortex-A53 of a Raspberry Pi Zero 2 W**, by the debugprobe and JTAG:
+      - the probe's firmware speaks SWD alone (`DAP_JTAG` is 0 in its
+        `DAP_config.h`): JTAG has to be written for it, the pins driven one by one
+        (bit-bang), as CMSIS-DAP's own `JTAG_DP.c` does;
+      - the wiring: JTAG is TCK, TMS, TDI and TDO, two more than the SWD
+        connector has, and on the Pi GPIO22 to 27, which its `config.txt` gives
+        to JTAG (`enable_jtag_gpio=1`);
+      - GdbTrace itself: four cores of 64 bits, ARMv8-A's registers, exception
+        levels and MMU, where it knows Cortex-M, RISC-V and programs of
+        the host. OpenOCD has the part's description (`target/bcm2837.cfg`).
