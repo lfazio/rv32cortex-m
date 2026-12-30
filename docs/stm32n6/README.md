@@ -166,6 +166,14 @@ So the N6 keeps lwIP, PPP, TFTP and telnet unchanged. NetX Duo
 would only be worth reaching for if ST's stack were wanted on its
 own merits, which is a different question from this port.
 
+## A core that no probe reaches
+
+The reset pin does not reset the part's debug logic. A program stopped while the trace
+units were flushing left the flush in progress, and after it the gdbserver and the
+programmer both found no core ("Unable to get core ID"), through resets and
+`usbreset`. `scripts/n6-free.sh [SERIAL]` asks the debug port for the reset that is its
+own (`CDBGRSTREQ`), then pulls the pin.
+
 ## WFI keeps its clocks here
 
 **The N6 sets no DBGMCU_CR.DBG_SLEEP, unlike the F746, because it was

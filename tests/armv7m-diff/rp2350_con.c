@@ -39,6 +39,15 @@ void board_init(void)
 {
     static const char id[16] = "SEGGER RTT";
 
+    /* The other core's words to this one, as in rp2350_start.S, for the suite that has a
+     * start of its own (tz.S): the Secure state's FIFO, and in the other its own. */
+    while ((REG(0xD0000050u) & 1u) != 0u) {
+        (void)REG(0xD0000058u);
+    }
+    REG(0xD0000050u) = 0xFFu;
+    __asm__ volatile("dsb" ::: "memory");
+    REG(0xE000E280u) = 1u << 25;
+
     /* Outside .bss (rp2350.ld): nothing has cleared it. */
     _SEGGER_RTT.up.wr = 0u;
     _SEGGER_RTT.up.rd = 0u;

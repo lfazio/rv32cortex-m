@@ -51,6 +51,7 @@ board's ST-LINK virtual COM port (USART3, 460800 baud).
 import argparse
 import io
 import os
+import re
 import subprocess
 import sys
 import tarfile
@@ -69,7 +70,7 @@ class Board:
     """Which processor is asked, and which of the emulator's answers."""
 
     def __init__(self, cpu, frontend, ram, srcs, ld, emu_ld="emu.ld",
-                 cflags=(), asm_cpu=None, tz=None):
+                 cflags=(), asm_cpu=None, tz=None, etm=None):
         self.cpu = cpu              # -mcpu= for both builds
         self.asm_cpu = asm_cpu      # ...and the cases', where it is another
         self.frontend = frontend    # the emulator's --frontend
@@ -79,6 +80,7 @@ class Board:
         self.emu_ld = emu_ld        # and the emulator's image's
         self.cflags = list(cflags)
         self.tz = tz                # --suite tz's part of it
+        self.etm = etm              # --suite etm's, where the part has no SWO
 
 
 class Tz:
@@ -96,6 +98,17 @@ class Tz:
         self.defines = ["TZ_RAM=0x%xu" % ram] + list(defines)
 
 
+class Kept:
+    """What etm.c is on a part that takes its own trace into its memory (pin.h): where
+    that is written, the image's linker script, and where there is no memory. It runs in
+    the Secure state."""
+
+    def __init__(self, src, ld, hole):
+        self.src = src
+        self.ld = ld
+        self.flags = ["-DDIFF_SECURE", "-DDIFF_PIN", "-DHOLE=0x%xu" % hole]
+
+
 BOARDS = {
     # The board's 320 KiB behind the ITCM's 16. The runner's default is
     # 1 MiB, where the accesses past the end that sys.c makes are RAM.
@@ -107,7 +120,8 @@ BOARDS = {
     "rp2350": Board("cortex-m33", "armv8m", 0x82000,
                     ["rp2350_start.S", "rp2350_con.c"], "rp2350.ld",
                     "rp2350_emu.ld", ["-fdata-sections"],
-                    tz=Tz("armv8m-tz", ["rp2350_con.c"])),
+                    tz=Tz("armv8m-tz", ["rp2350_con.c"]),
+                    etm=Kept("rp2350_pin.c", "rp2350.ld", 0x21000000)),
     # The STM32N6's Cortex-M55, Non-secure as well (n6_start.S). RAM is
     # its DTCM: 128 KiB, and nothing after it. The harness is an M33's
     # code: GCC makes an M55's loops with DLS and LE, which are under test
@@ -120,7 +134,8 @@ BOARDS = {
                 # In AXISRAM2 and not in the DTCM: n6_tz.S.
                 tz=Tz("armv81m-tz", ["n6_tz.S", "n6_con.c"], 0x24100000,
                       0x10000000, ["TZ_V81M", "HOLE=0x24500000u"],
-                      ["tz_v81.c"])),
+                      ["tz_v81.c"]),
+                etm=Kept("n6_pin.c", "n6_s.ld", 0x24500000)),
 }
 BOARD = BOARDS["f746"]
 
@@ -187,6 +202,10 @@ def build(out, target, suite="cases"):
             body[1] = obj
     flags = (["-mcpu=" + BOARD.cpu] + CFLAGS + BOARD.cflags +
              ["-D" + d for d in DEFINES])
+    if suite == "etm" and BOARD.etm and target != "emu":
+        srcs = ([os.path.join(HERE, s) for s in BOARD.srcs + [BOARD.etm.src]] +
+                ["-T", os.path.join(HERE, BOARD.etm.ld)])
+        flags += BOARD.etm.flags
     if suite in ("sys", "swo", "etm"):
         # sys.c moves values through s0 itself; floats still travel in core
         # registers, so nothing else about the build changes.
@@ -533,6 +552,25 @@ def run_swo(out, port, baud, probe, timeout, suite):
     return text
 
 
+def kept(out, text):
+    """etm.c's answers from a part that printed its trace: the words as a file, as a
+    probe would have written the pin's bytes, and etm.py's lines in their place."""
+    import etm
+
+    words = "".join(l[4:] for l in text.splitlines() if l.startswith("PIN "))
+    raw = b"".join(bytes.fromhex(words[i:i + 8])[::-1]
+                   for i in range(0, len(words), 8))
+    with open(os.path.join(out, "board.swo"), "wb") as f:
+        f.write(raw)
+    code = int(re.search(r"^t code (\w+)", text, re.M).group(1), 16)
+    text = "".join(l + "\n" for l in text.splitlines()
+                   if not l.startswith("PIN"))
+    text += etm.lines(raw, code - 0x400, commits=False)     # etm.c's `pool`
+    with open(os.path.join(out, "board.out"), "w") as f:
+        f.write(text)
+    return text
+
+
 # What --rerun needs, and what a fixture holds: the image the board ran as
 # the emulator loads it, what the board answered, and the cases' text.
 PACKED = ("emu.bin", "board.out", "cases.txt")
@@ -620,8 +658,14 @@ def compare_sys(emu_text, board_text):
             print("test %s" % name)
             print("    emu   %s" % " ".join(emu.get(name, ["(missing)"])))
             print("    board %s" % " ".join(brd[name]))
+    # The end of a trace lost, or its first frame, and the rest agrees.
+    # What a probe reads from a core that is locked up is asked of the F746 alone.
+    more = [n for n in emu if n not in brd and n not in left and
+            (n != "lazy-lockup" or BOARD.frontend == "armv7m")]
+    if more:
+        print("the board did not say: %s" % " ".join(more[:8]))
     print("tests %d, differ %d, board ran %d" % (len(brd), bad, len(brd)))
-    return bad == 0 and len(brd) > 0
+    return bad == 0 and len(brd) > 0 and not more
 
 
 def compare(out, emu_text, board_text, limit):
@@ -761,6 +805,9 @@ def main():
     ap.add_argument("--timeout", type=float, default=120.0)
     ap.add_argument("--limit", type=int, default=20)
     ap.add_argument("--no-board", action="store_true")
+    ap.add_argument("--no-emu", action="store_true",
+                    help="ask the board and keep what it says: of units that "
+                         "the emulator has not got, an M33's or an M55's ETM")
     ap.add_argument("--suite", choices=["cases", "sys", "raw", "mve", "tz", "swo",
                                         "etm"],
                     default="cases",
@@ -911,7 +958,7 @@ def main():
     build(a.out, "emu", a.suite)
     if a.self_check:
         sys.exit(0 if self_check(a.out, a.emu) else 1)
-    emu_text = ask_emu(a, extra)
+    emu_text = "" if a.no_emu else ask_emu(a, extra)
     if a.no_board:
         if a.suite in ("sys", "tz") + tuple(PINS):
             print("\n".join(l for l in emu_text.splitlines()
@@ -923,11 +970,18 @@ def main():
             print("\n".join(emu_text.splitlines()[-6:]))
         return
     build(a.out, "board", a.suite)
-    if a.suite in PINS:
+    if a.suite == "etm" and BOARD.etm:
+        board_text = kept(a.out, run_board(a.out, a.port, a.baud, a.probe,
+                                           a.timeout))
+    elif a.suite in PINS:
         board_text = run_swo(a.out, a.port, a.baud, a.probe, a.timeout, a.suite)
     else:
         board_text = run_board(a.out, a.port, a.baud, a.probe, a.timeout,
                                lockup=(a.suite == "sys"))
+    if a.no_emu:
+        print("the board said %d lines" % sum(l.startswith(("c ", "t "))
+                                              for l in board_text.splitlines()))
+        sys.exit(0 if "DIFF-END" in board_text else 1)
     sys.exit(0 if cmp(emu_text, board_text) else 1)
 
 

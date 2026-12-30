@@ -4,14 +4,15 @@
  * ST-LINK's virtual COM port. Its clock and its pins are the Secure half's
  * to set (n6_part.inc); the UART itself is Non-secure out of reset, which
  * both states may use, each by the address that is its own: TZ_RAM is the
- * Security Extension's suite, which prints from the Secure one.
+ * Security Extension's suite, which prints from the Secure one, as the trace
+ * units' does (DIFF_SECURE).
  */
 
 #include "diff.h"
 
 #define REG(a) (*(volatile uint32_t *)(a))
 
-#ifdef TZ_RAM
+#if defined(TZ_RAM) || defined(DIFF_SECURE)
 #define USART1 0x52001000u
 #else
 #define USART1 0x42001000u

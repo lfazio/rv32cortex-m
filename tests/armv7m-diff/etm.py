@@ -68,7 +68,11 @@ class Cut(Exception):
 
 
 class Packets:
-    """The packets of one stretch of ETMv4 trace."""
+    """The packets of one stretch of ETMv4 trace. `commits`: a cycle count says how many
+    elements it commits, as TRCIDR0.COMMOPT clear has it (the M7's, whose elements are
+    speculative; an M33's or an M55's never are)."""
+
+    commits = True
 
     def __init__(self, data):
         self.d, self.i = data, 0
@@ -189,7 +193,7 @@ class Packets:
             b = self.byte()
             return ("cc2", (h & 1, b >> 4, b & 15))
         if h in (0x0E, 0x0F):
-            commit = self.field()
+            commit = self.field() if self.commits else 0
             return ("cc1", (commit, None if h & 1 else self.field(3)))
         if h & 0xF0 == 0x10:
             return ("cc3", (h >> 2 & 3, h & 3))
@@ -203,6 +207,8 @@ class Packets:
             return ("cancel1+mis", ("", "E", "EE", "N")[h & 3])
         if h & 0xF8 == 0x38:
             return ("cancel%d+mis" % ((h >> 1 & 3) + 2), "E" if h & 1 else "")
+        if h == 0x43:
+            return ("cond-flush", None)
         if h & 0xF8 == 0x48:
             return ("cond", fmt_results(h, 2) + ("/skip" if h & 4 else ""))
         if h & 0xF0 == 0x50:
@@ -247,10 +253,12 @@ def text(p, base=0):
 
 def tests(data):
     """tests_at(), from where the frames begin: at the first byte, but on a part that
-    had half of one left from the program before."""
+    had half of one left from the program before, or where its first bytes had gone when
+    the probe began to listen. What is missing of a frame is put back as nothing, for the
+    rest of it to be read."""
     best = []
     for k in range(16):
-        got = tests_at(data[k:])
+        got = tests_at(bytes(k) + data)
         if [n & LOOSE - 1 for n, _ in got[:20]] == list(range(1, 1 + len(got[:20]))) \
                 and got:
             return got
@@ -367,7 +375,8 @@ def line(n, b, base):
     return "t etm-%d %s\n" % (n & LOOSE - 1, how(p, base) if p else "nothing")
 
 
-def lines(data, base=0x20040000):
+def lines(data, base=0x20040000, commits=True):
+    Packets.commits = commits
     return "".join(line(n, b, base) for n, b in tests(data))
 
 

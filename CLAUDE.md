@@ -158,6 +158,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/ir-board-mutant.sh FILE OLD NEW [CORPUS]  # break a line of
                                 # that lowering and see whether the
                                 # replay notices; run it from a worktree
+./scripts/n6-free.sh [SERIAL]    # the N6 when no probe reaches its core
 tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7,
                                 # ARMv8-M's against an M33 (--board rp2350,
                                 # its SRAM alone; --suite tz: both of its
@@ -386,6 +387,11 @@ Each has cost more than one session, and every one recurred.
 - **State a harness leaves at nought is a question it never asks**: 385
   instructions ran by both with FPCR 0, and with any in it translated code
   noted FPIAR for BSUN, which the interpreter does not (`any_unit`).
+- **What a run writes beside its answer is an answer**: the M7's trace was held to
+  the board's by 2,182 questions, all interpreted, and the first minutes of a fuzzer
+  that compares both backends' by the byte found an interrupt dated an instruction
+  early and the one before it told twice, both older than the work
+  (`etm-interrupt-by-the-dispatcher`).
 - **State a harness keeps and does not compare is a question it never
   asks**: fuzz-ir accumulated the FP flags and left them out of
   `same()`, with a comment; `VCMPE` made `VCMP` passed 14 inputs made to
@@ -1393,10 +1399,24 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   its capture is printed only once the run is over.
 - **The part answers before the core does**: on the N6 an access to unset
   external memory never ends, one to a Secure alias is a SecureFault, and
-  unwritten DTCM an ECC error; the harness maps its own ranges and nothing
-  else. And **an imprecise error's moment is no answer**: linked another way
+  unwritten DTCM an ECC error, a word of which a halfword was written too
+  (`n6_start.S` clears all of it, not `.bss` alone); the harness maps its own
+  ranges and nothing else. And **an imprecise error's moment is no answer**: linked another way
   the same test had it before the SVC and not after (`stk-bus-*`; the test's
   code is aligned to 32 bytes now, and it stays put).
+- **The reset pin does not reset the debug logic**: a run of the N6 cut short in a
+  trace's flush left one in progress for the next, then a core that no tool
+  found; its debug port has a request for it (`scripts/n6-free.sh`). And a part
+  that says it can wait for its trace may wait for ever: the RP2350's M33 did
+  (`STALL`, etm.c). Nor does a reset empty the RP2350's FIFO between its
+  cores: a word in it was an interrupt pending in 2,656 of `tz`'s 4,637
+  answers, which had all agreed when they were kept (`rp2350_start.S`).
+- **A reader has the part's options too**: two cores' ETMs leave a field out of
+  a cycle count (`TRCIDR0.COMMOPT`), and read as the M7's each count was a number
+  of commits, in 26 lines that looked like the part's own ways.
+- **A question written for the sibling finds the elder wrong**: why an M33's first
+  call had its return said was asked of the M7 as well, and 2,182 answers given
+  back exactly had not said that its own does (`opening`, armv7m_etm.c).
 - **The probe is part of the state a core is asked in**: DebugMonitor's
   priority reads as zero to the M33's Non-secure state because the probe had
   given the exception to the Secure one (DEMCR.SDME), and an interrupt pending

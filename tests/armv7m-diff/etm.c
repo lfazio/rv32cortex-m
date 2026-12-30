@@ -23,6 +23,30 @@
 #define DWT_LAR REG(0xE0001FB0u)
 #define TPIU_FFCR REG(0xE0040304u)
 
+/* The way out: a probe reads the M7's SWO, and the other parts keep what they say in
+ * their memory and print it (rp2350_pin.c, n6_pin.c). */
+#ifdef DIFF_PIN
+#define STALL 0u /* it keeps up; and an M33 told to wait for it waited for ever */
+void pin_begin(void);
+void pin_flush(void);
+void pin_end(void);
+#else
+#define STALL 0x10Cu /* the core waits for the pin, and nothing is lost */
+static void pin_begin(void)
+{
+    TPIU_FFCR = 0x102u;
+}
+static void pin_flush(void)
+{
+}
+static void pin_end(void)
+{
+}
+#endif
+#ifndef HOLE
+#define HOLE 0x20080000u /* where there is no memory */
+#endif
+
 #define ETM 0xE0041000u
 #define TRC(off) REG(ETM + (off))
 #define PRGCTLR 0x004u
@@ -60,6 +84,37 @@
 #define DWT_COMP(n) REG(0xE0001020u + 16u * (n))
 #define DWT_MASK(n) REG(0xE0001024u + 16u * (n))
 #define DWT_FUNCTION(n) REG(0xE0001028u + 16u * (n))
+
+/*
+ * The two comparators of the tests: which of the ETM's inputs each is, and its place.
+ * An ARMv8-M's has no mask. It has a second that is the end of what the one before it
+ * begins, so each of the two is a pair there, and what the ETM hears is the second's.
+ */
+#if defined(__ARM_ARCH_8M_MAIN__) || defined(__ARM_ARCH_8_1M_MAIN__)
+#define A 2u
+#define B 8u
+static void watch(uint32_t n, uint32_t function, uint32_t at, uint32_t mask)
+{
+    static const uint8_t k_match[] = {[0u] = 0u, [1u] = 4u, [8u] = 2u, [9u] = 5u, [0xBu] = 6u};
+    const uint32_t match = k_match[function];
+
+    DWT_FUNCTION(2u * n) = 0u;
+    DWT_FUNCTION(2u * n + 1u) = 0u;
+    DWT_COMP(2u * n) = at;
+    DWT_COMP(2u * n + 1u) = mask != 0u ? at + (1u << mask) - 2u : at;
+    DWT_FUNCTION(2u * n) = mask != 0u ? match : 0u;
+    DWT_FUNCTION(2u * n + 1u) = mask != 0u ? match + 1u : match;
+}
+#else
+#define A 1u
+#define B 2u
+static void watch(uint32_t n, uint32_t function, uint32_t at, uint32_t mask)
+{
+    DWT_COMP(n) = at;
+    DWT_MASK(n) = mask;
+    DWT_FUNCTION(n) = function;
+}
+#endif
 
 typedef void op_t(uint32_t a, uint32_t b);
 typedef void trace_t(op_t *op, uint32_t a, uint32_t b, volatile uint32_t *prgctlr);
@@ -126,8 +181,10 @@ static void idle(void)
 
 static void mark(void)
 {
+    pin_flush(); /* the ETM's and the ITM's words wait each in a place of its own */
     STIM(31u) = ++test | loose << 15;
     drain(300u);
+    pin_flush();
 }
 
 /* As GdbTrace has it: all code, no comparator, and a trace ID of 2. */
@@ -138,7 +195,7 @@ static void set_up(uint32_t configr)
     TRC(CONFIGR) = 1u | configr;
     TRC(EVENTCTL0R) = 0u;
     TRC(EVENTCTL1R) = 0u;
-    TRC(STALLCTLR) = 0x10Cu; /* the core waits for the pin, and nothing is lost */
+    TRC(STALLCTLR) = STALL;
     TRC(TSCTLR) = 0u;
     TRC(CCCTLR) = (configr & 0x10u) != 0u ? 4u : 0u;
     TRC(BBCTLR) = 0u;
@@ -305,7 +362,7 @@ static void t_exceptions(void)
     }
     handler(3u, AT(step_over));
     T(undefined, 0u, 0u);
-    T(badload, 0x20080000u, 0u);
+    T(badload, HOLE, 0u);
     handler(3u, AT(to_caller));
     T(branch_fault, 0x50000001u, 0u);
     handler(3u, AT(handler));
@@ -411,52 +468,43 @@ static void t_filter(void)
     TRC(VICTLR) = 0x280u;
     T(calls, 0u, 0u);
     for (uint32_t i = 0u; i < 4u; i++) {
-        DWT_COMP(0u) = AT(nested);
-        DWT_MASK(0u) = 0u;
-        DWT_FUNCTION(0u) = k_function[i];
-        DWT_COMP(1u) = AT(nested) + 6u;
-        DWT_MASK(1u) = 0u;
-        DWT_FUNCTION(1u) = k_function[i];
+        watch(0u, k_function[i], AT(nested), 0u);
+        watch(1u, k_function[i], AT(nested) + 6u, 0u);
         TRC(VICTLR) = 0x001u;
-        TRC(VIPCSSCTLR) = 1u | 2u << 16; /* on at the first, off at the second */
+        TRC(VIPCSSCTLR) = A | B << 16; /* on at the first, off at the second */
         T(calls, 0u, 0u);
         left();
         TRC(VIPCSSCTLR) = 0u;
     }
-    DWT_FUNCTION(0u) = 8u;
-    DWT_FUNCTION(1u) = 8u;
-    DWT_COMP(0u) = AT(leaf);
-    TRC(VIPCSSCTLR) = 3u | 3u << 16; /* both on and off */
+    watch(0u, 8u, AT(leaf), 0u);
+    watch(1u, 8u, AT(nested) + 6u, 0u);
+    TRC(VIPCSSCTLR) = A | B | (A | B) << 16; /* both on and off */
     TRC(VICTLR) = 0x001u;
     T(calls, 0u, 0u);
     left();
-    TRC(VIPCSSCTLR) = 2u << 16; /* off, of a trace that is on */
+    TRC(VIPCSSCTLR) = B << 16; /* off, of a trace that is on */
     TRC(VICTLR) = 0x201u;
     T(calls, 0u, 0u);
     left();
     TRC(VIPCSSCTLR) = 0u;
-    DWT_COMP(0u) = AT(nested);
     /* A block of 8 bytes by a mask, as the event: traced where it is. */
-    DWT_COMP(0u) = AT(calls) & ~7u;
-    DWT_MASK(0u) = 3u;
-    TRC(RSCTLR(2u)) = 1u << 16 | 1u;
+    watch(0u, 8u, AT(calls) & ~7u, 3u);
+    TRC(RSCTLR(2u)) = 1u << 16 | A;
     TRC(VICTLR) = 0x202u;
     T(calls, 0u, 0u);
     left();
-    TRC(RSCTLR(2u)) = 1u << 16 | 1u << 20 | 1u; /* and where it is not: INV */
+    TRC(RSCTLR(2u)) = 1u << 16 | 1u << 20 | A; /* and where it is not: INV */
     T(calls, 0u, 0u);
     /* A pair: the second's, and both. */
-    DWT_MASK(0u) = 4u;
-    DWT_COMP(0u) = AT(calls) & ~15u;
-    TRC(RSCTLR(2u)) = 1u << 16 | 1u;
-    TRC(RSCTLR(3u)) = 1u << 16 | 2u;
+    watch(0u, 8u, AT(calls) & ~15u, 4u);
+    TRC(RSCTLR(2u)) = 1u << 16 | A;
+    TRC(RSCTLR(3u)) = 1u << 16 | B;
     TRC(VICTLR) = 0x281u;
     T(calls, 0u, 0u);
-    TRC(RSCTLR(2u)) = 1u << 21 | 1u << 16 | 1u; /* PAIRINV */
+    TRC(RSCTLR(2u)) = 1u << 21 | 1u << 16 | A; /* PAIRINV */
     T(calls, 0u, 0u);
-    DWT_FUNCTION(0u) = 0u;
-    DWT_FUNCTION(1u) = 0u;
-    DWT_MASK(0u) = 0u;
+    watch(0u, 0u, 0u, 0u);
+    watch(1u, 0u, 0u, 0u);
     set_up(0u);
 }
 
@@ -539,25 +587,21 @@ static void t_time(void)
 /* Which masks a comparator needs to be heard at all, and by whom. */
 static void t_masks(void)
 {
-    DWT_FUNCTION(0u) = 8u;
-    DWT_FUNCTION(1u) = 8u;
     for (uint32_t m = 0u; m < 5u; m++) {
-        DWT_COMP(0u) = (AT(steps) + 2u * 9u) & ~((1u << m) - 1u);
-        DWT_MASK(0u) = m;
-        DWT_COMP(1u) = (AT(steps) + 2u * 17u) & ~((1u << m) - 1u);
-        DWT_MASK(1u) = m;
-        TRC(RSCTLR(2u)) = 1u << 16 | 1u;
+        watch(0u, 8u, (AT(steps) + 2u * 9u) & ~((1u << m) - 1u), m);
+        watch(1u, 8u, (AT(steps) + 2u * 17u) & ~((1u << m) - 1u), m);
+        TRC(RSCTLR(2u)) = 1u << 16 | A;
         TRC(VICTLR) = 0x202u;
         T(steps, 0u, 0u);
         TRC(VICTLR) = 0x001u;
-        TRC(VIPCSSCTLR) = 1u;
+        TRC(VIPCSSCTLR) = A;
         T(steps, 0u, 0u);
         left();
-        TRC(VIPCSSCTLR) = 1u | 2u << 16;
+        TRC(VIPCSSCTLR) = A | B << 16;
         TRC(VICTLR) = 0x001u;
         T(steps, 0u, 0u);
         left();
-        TRC(VIPCSSCTLR) = 1u << 16;
+        TRC(VIPCSSCTLR) = A << 16;
         TRC(VICTLR) = 0x201u;
         T(steps, 0u, 0u);
         left();
@@ -571,10 +615,8 @@ static void t_masks(void)
         TRC(EVENTCTL1R) = 0u;
         set_up(0u);
     }
-    DWT_FUNCTION(0u) = 0u;
-    DWT_FUNCTION(1u) = 0u;
-    DWT_MASK(0u) = 0u;
-    DWT_MASK(1u) = 0u;
+    watch(0u, 0u, 0u, 0u);
+    watch(1u, 0u, 0u, 0u);
     TRC(RSCTLR(2u)) = 0u;
 }
 
@@ -602,28 +644,26 @@ static void t_edges(void)
         uint32_t from, to;
     } k[] = {{9u, 17u}, {10u, 18u}, {2u, 24u}, {9u, 9u}, {10u, 12u}, {10u, 14u}, {10u, 15u}};
 
-    DWT_FUNCTION(0u) = 8u;
-    DWT_FUNCTION(1u) = 8u;
     for (uint32_t i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
-        DWT_COMP(0u) = AT(steps) + 2u * k[i].from;
-        DWT_COMP(1u) = AT(steps) + 2u * k[i].to;
+        watch(0u, 8u, AT(steps) + 2u * k[i].from, 0u);
+        watch(1u, 8u, AT(steps) + 2u * k[i].to, 0u);
         TRC(VICTLR) = 0x001u;
-        TRC(VIPCSSCTLR) = 1u | 2u << 16;
+        TRC(VIPCSSCTLR) = A | B << 16;
         T(steps, 0u, 0u);
         TRC(VIPCSSCTLR) = 0u;
-        TRC(RSCTLR(2u)) = 1u << 16 | 3u;
+        TRC(RSCTLR(2u)) = 1u << 16 | A | B;
         TRC(VICTLR) = 0x202u; /* and as the event */
         T(steps, 0u, 0u);
         TRC(VICTLR) = 0x201u;
-        TRC(RSCTLR(2u)) = 1u << 16 | 3u;
+        TRC(RSCTLR(2u)) = 1u << 16 | A | B;
         TRC(EVENTCTL0R) = 2u;
         TRC(EVENTCTL1R) = 1u;
         T(steps, 0u, 0u);
         TRC(EVENTCTL0R) = 0u;
         TRC(EVENTCTL1R) = 0u;
     }
-    DWT_FUNCTION(0u) = 0u;
-    DWT_FUNCTION(1u) = 0u;
+    watch(0u, 0u, 0u, 0u);
+    watch(1u, 0u, 0u, 0u);
     TRC(RSCTLR(2u)) = 0u;
     set_up(0u);
 }
@@ -693,67 +733,54 @@ static void t_nested(void)
     for (uint32_t i = 0u; i < 2u; i++) {
         const uint32_t base = (AT(blocks) + 15u) & ~15u;
 
-        DWT_COMP(0u) = base;
-        DWT_COMP(1u) = base + 48u + 16u * i;
-        DWT_MASK(0u) = 4u;
-        DWT_MASK(1u) = 4u;
-        DWT_FUNCTION(0u) = 8u;
-        DWT_FUNCTION(1u) = 8u;
-        TRC(RSCTLR(2u)) = 1u << 16 | 3u;
+        watch(0u, 8u, base, 4u);
+        watch(1u, 8u, base + 48u + 16u * i, 4u);
+        TRC(RSCTLR(2u)) = 1u << 16 | A | B;
         TRC(VICTLR) = 0x202u;
         T(blocks, 0u, 0u);
     }
-    DWT_FUNCTION(0u) = 0u;
-    DWT_FUNCTION(1u) = 0u;
-    DWT_MASK(1u) = 0u;
+    watch(1u, 0u, 0u, 0u);
     /* Two instructions of those, wherever, and all but them: the M7 makes such two at
      * once, and has both where a comparator has one. */
-    DWT_FUNCTION(0u) = 8u;
-    DWT_MASK(0u) = 2u;
     for (uint32_t i = 0u; i < 22u; i++) {
-        DWT_COMP(0u) = AT(windows) + 2u * (i & ~1u);
-        TRC(RSCTLR(2u)) = 1u << 16 | (i & 1u) << 20 | 1u;
+        watch(0u, 8u, AT(windows) + 2u * (i & ~1u), 2u);
+        TRC(RSCTLR(2u)) = 1u << 16 | (i & 1u) << 20 | A;
         TRC(VICTLR) = 0x202u;
         T(windows, 0u, 0u);
     }
     /* On at the first of two, and off at a second. */
-    DWT_FUNCTION(1u) = 8u;
-    DWT_MASK(0u) = 0u;
     for (uint32_t i = 0u; i < 33u; i++) {
-        DWT_COMP(0u) = AT(windows) + 4u * (i % 11u);
-        DWT_COMP(1u) = AT(windows) + 4u * ((i + i / 11u * 4u) % 11u) + 2u;
-        TRC(VIPCSSCTLR) = 1u | 2u << 16;
+        watch(0u, 8u, AT(windows) + 4u * (i % 11u), 0u);
+        watch(1u, 8u, AT(windows) + 4u * ((i + i / 11u * 4u) % 11u) + 2u, 0u);
+        TRC(VIPCSSCTLR) = A | B << 16;
         TRC(VICTLR) = 0x001u;
         T(windows, 0u, 0u);
         say("victlr", TRC(VICTLR));
     }
     TRC(VIPCSSCTLR) = 0u;
     /* An event at each. */
-    DWT_FUNCTION(1u) = 0u;
-    TRC(RSCTLR(2u)) = 1u << 16 | 1u;
+    watch(1u, 0u, 0u, 0u);
+    TRC(RSCTLR(2u)) = 1u << 16 | A;
     TRC(VICTLR) = 0x201u;
     TRC(EVENTCTL0R) = 2u;
     TRC(EVENTCTL1R) = 1u;
     for (uint32_t i = 0u; i < 22u; i++) {
-        DWT_COMP(0u) = AT(windows) + 2u * i;
+        watch(0u, 8u, AT(windows) + 2u * i, 0u);
         T(windows, 0u, 0u);
     }
     /* And where a trace begins, in front of its first branch. Past the window, on
      * the way to that branch, the part has some of them behind it. */
-    DWT_MASK(1u) = 2u;
-    DWT_FUNCTION(1u) = 8u;
-    TRC(RSCTLR(3u)) = 1u << 16 | 2u;
+    TRC(RSCTLR(3u)) = 1u << 16 | B;
     TRC(VICTLR) = 0x203u;
     for (uint32_t i = 0u; i < 8u; i++) {
-        DWT_COMP(1u) = AT(windows) + (i < 2u ? 16u : 32u);
-        DWT_COMP(0u) = AT(windows) + (i < 2u ? 16u : 28u) + 2u * i;
+        watch(1u, 8u, AT(windows) + (i < 2u ? 16u : 32u), 2u);
+        watch(0u, 8u, AT(windows) + (i < 2u ? 16u : 28u) + 2u * i, 0u);
         T(windows, 0u, 0u);
     }
-    DWT_FUNCTION(1u) = 0u;
-    DWT_MASK(1u) = 0u;
+    watch(1u, 0u, 0u, 0u);
     TRC(EVENTCTL0R) = 0u;
     TRC(EVENTCTL1R) = 0u;
-    DWT_FUNCTION(0u) = 0u;
+    watch(0u, 0u, 0u, 0u);
     set_up(0u);
     handler(3u, AT(step_over));
     T(at_target, 0u, 0u);
@@ -779,6 +806,29 @@ static void t_nested(void)
     say("configr-on", seen[1]);
 }
 
+/* Whether the return stack takes the call that a trace begins with, at each of three;
+ * and that it comes on again with, having gone off in the routine before it. */
+static void t_first(void)
+{
+    static const uint32_t k_from[] = {0u, 6u, 16u};
+
+    for (uint32_t i = 0u; i < 3u; i++) {
+        set_up(RS);
+        watch(0u, 8u, AT(calls) + k_from[i], 0u);
+        TRC(VIPCSSCTLR) = A;
+        TRC(VICTLR) = 0x001u;
+        T(calls, 0u, 0u);
+    }
+    set_up(RS);
+    watch(0u, 8u, AT(calls) + 16u, 0u);
+    watch(1u, 8u, AT(calls) + 10u, 0u);
+    TRC(VIPCSSCTLR) = A | B << 16;
+    T(calls, 0u, 0u);
+    watch(0u, 0u, 0u, 0u);
+    watch(1u, 0u, 0u, 0u);
+    set_up(0u);
+}
+
 int main(void)
 {
     put_s("DIFF-BEGIN\n");
@@ -802,7 +852,7 @@ int main(void)
     t_registers();
     ITM_TER = 0xFFFFFFFFu;
     ITM_TCR = 1u << 16 | 1u;
-    TPIU_FFCR = 0x102u;
+    pin_begin();
     set_up(0u);
     STIM(31u) = 0xFFFFu; /* the first of all that leaves may not arrive */
     drain(6000u);
@@ -820,11 +870,14 @@ int main(void)
     t_kinds();
     t_nested();
     t_long();
+    t_first();
+    pin_flush();
     STIM(31u) = 0xFFFFu;
     for (uint32_t i = 0u; i < 32u; i++) { /* the last frame is full, and is sent */
         STIM(0u) = 0u;
         drain(200u);
     }
+    pin_end();
     VTOR = was;
     say("tests", test);
     put_s("DIFF-END\n");

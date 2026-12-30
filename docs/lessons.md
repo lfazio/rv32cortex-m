@@ -7991,3 +7991,68 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
 - **The unit tests did not link in Debug.** `trunc`, in a test of doubles, is an
   instruction at -O2 and libm's without. The worktree that reverted each fix
   was the first Debug build since.
+
+## The M7's trace, from translated code
+
+Stage 6 of [trace.md](trace.md): the ETM told of each branch by the block that takes it,
+where the JIT stood aside before.
+
+- **Two defects that the work only walked past.** The F746 had answered 2,182 questions about
+  its trace units and the emulator gave each answer back. They are asked with the interpreter
+  running, since the units kept the JIT out; the interrupts that the JIT's dispatcher takes
+  between two blocks were asked by nothing, and their exception packets were stamped with the
+  count of one instruction before. `fuzz-armv7m-jit` ran the same programs with the trace on
+  and off and never looked at the trace. Told to compare the two backends' by the byte, it had
+  that within minutes, then the instruction before the interrupt, told to the ETM by the
+  interpreter and again by the dispatcher (`etm-interrupt-by-the-dispatcher`,
+  `dwt-interrupt-a-step-early`), then a lockup told as a branch to `0xEFFFFFFE`
+  (`etm-told-of-a-lockup`).
+- **62 of 121 mutants of a file whose tests were green.** Each test had a program of a few
+  branches and one set of options. One program with every kind of branch, one to the next
+  instruction and one in an IT block among them, under seven sets of options, left 17
+  (`test_etm_in_blocks`); a table of 31 settings of the filters, each with what it must do, "in
+  translated code" or "aside", holds the shortcut that decides it (`test_etm_when_aside`).
+  Most of what is left is a line that does nothing.
+- **The two traces of one program are not the same bytes**: CoreMark's part at byte 8,728,
+  where the first SysTick is taken at its block's end. "The same but for the interrupts" was the
+  explanation at hand, and was counted before it was written down: 2,336,279 branches and 1,114
+  exceptions in each.
+
+## Two more parts asked about their trace
+
+The ETMs of an RP2350's M33 and an STM32N657's M55, with the 858 questions that the F746 had
+answered ([trace.md](trace.md#the-cortex-m33s-and-the-m55s)).
+
+- **Neither board has a wire for it.** Each takes its own trace into its memory and prints it
+  after. Everything that went wrong was in that road and nothing in the ETMs. The M33, told
+  to wait for the trace as the M7 is, stopped at question 381 and stayed stopped through a
+  reset, until the probe wrote 0 to `TRCPRGCTLR` and `TRCSTALLCTLR`; its `TRCIDR3` says that
+  it can wait. The bytes of one question lay in the ETM's own buffer while the ITM's word for
+  the next went by, and were read as the next one's: flushed before the word and after it.
+- **The N6 stopped at one question or ran past it**, from one run to the next: the one that writes
+  a stretch of code into a buffer, a halfword at a time, and calls it (`over`). DTCM has ECC, and
+  the halfword of a word that nothing has written since the power came on is an error when it
+  is read. The start-up cleared `.bss`, and this buffer is in a section beside it.
+- **A core that nothing reached.** Killed in the middle, the N6 came back from the reset pin with
+  its trace buffer's flush still in progress, and another time with no core for any
+  tool, whatever was reset or plugged again. The debug logic has a reset of its own, which
+  the debug port asks for with one bit, and no tool of ST's sets it. ST's OpenOCD writes the
+  register when told to (`scripts/n6-free.sh`).
+- **26 lines that were the reader's.** "commit 29916" in the M33's tests of cycle counts looked like a part that speculates deeply. `TRCIDR0` was in the same capture, among
+  the first lines, with a bit that the M7's has not: the count has no commit field. Told so, those
+  lines were the M7's to the letter.
+- **The M7 was wrong too.** On both new parts the last return of a trace has its address, though
+  the return stack should have had it. The explanation, that the call which a trace begins with
+  is not pushed, was put to the three as more questions. The two did as explained -- and
+  so did the F746, on which the emulator failed each: its traces begin at an ISB, so that
+  the first branch was no call wherever the return stack had been asked about.
+- **A first answer that went missing.** One capture of two from the F746 had 2,181 lines for 2,182,
+  "differ 0". The tool compared what the board had said and did not mention what it had not; it
+  does now. The bytes were there: the probe had begun to listen four bytes into a frame, and the
+  reader threw away the rest of it.
+- **The other suites were asked again, for a start-up changed under them**, and the RP2350's
+  system suite had 4 lines of 332 wrong and TrustZone's 2,656 of 4,637. Not for the change: the
+  suite from before it had the same. ICSR said that an interrupt was pending, NVIC which
+  (25), and the part's FIFO between its two cores why: a word of the other core's, which `reset
+  halt` does not take away. The start-up empties it, and was tried with the FIFO's error mark
+  set on purpose.

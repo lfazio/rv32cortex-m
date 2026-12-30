@@ -25,7 +25,8 @@ SECTIONS {
     .vectors : { KEEP(*(.vectors)) } > CODE
     .text    : { *(.text*) *(.rodata*) } > CODE
     /* The console's, which the emulator's image does not have. */
-    .console (NOLOAD) : { . = ALIGN(4); *(.bss._SEGGER_RTT) *(.bss.g_up) } > CODE
+    .console (NOLOAD) : { . = ALIGN(4); *(.bss._SEGGER_RTT) *(.bss.g_up)
+                                          *(.bss.took) } > CODE
     /* sys.c executes from this under an MPU region. */
     .sram1 (NOLOAD) : { . = ALIGN(1024); *(.sram1*) } > RAM
     .data : { *(.data*) } > RAM

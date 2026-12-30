@@ -20,6 +20,7 @@ MEMORY {
 __secure_stack = ORIGIN(SECURE) + LENGTH(SECURE);
 __ns_offset = ORIGIN(CODE) - 0x24100000;
 __stack_top = ORIGIN(RAM) + LENGTH(RAM);
+__ram_start = ORIGIN(RAM);
 __ram_end = ORIGIN(RAM) + LENGTH(RAM);
 
 SECTIONS {

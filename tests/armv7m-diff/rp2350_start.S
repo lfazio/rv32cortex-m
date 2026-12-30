@@ -39,6 +39,36 @@ Secure_Start:
     ldr     r0, =secure_vectors
     str     r0, [r4, #0x08]             /* VTOR */
 
+    /* The other core's words to this one, which no reset takes away: one that is there,
+       or the mark of one read too many, is an interrupt pending (25) in every answer. */
+    ldr     r5, =0xD0000050             /* FIFO_ST; FIFO_RD two words on */
+1:  ldr     r0, [r5]
+    lsls    r0, r0, #31
+    bpl     2f
+    ldr     r0, [r5, #8]
+    b       1b
+2:  movs    r0, #0xFF
+    str     r0, [r5]
+    dsb
+    ldr     r5, =0xE000E280             /* NVIC_ICPR0 */
+    mov     r0, #-1
+    str     r0, [r5]
+
+#ifdef DIFF_SECURE
+    /* The trace units' questions, which the Secure state alone may ask. */
+    movs    r1, #0
+    msr     msplim, r1
+    msr     psplim, r1
+    ldr     r0, =ns_vectors
+    str     r0, [r4, #0x08]
+    dsb
+    isb
+    ldr     r1, [r0]
+    msr     msp, r1
+    ldr     r0, [r0, #4]
+    bx      r0
+#endif
+
     /* The SAU: everything Non-secure on either side of .secure. */
     ldr     r5, =0xE000EDD0
     movs    r0, #0

@@ -43,6 +43,24 @@ Secure_Start:
     ldr     r0, =g_pfnVectors
     str     r0, [r4, #0x08]             /* VTOR */
 
+#ifdef DIFF_SECURE
+    /* The trace units' questions, which the Secure state alone may ask: linked at the
+     * memory's Secure addresses (n6_s.ld), and no gate opened. */
+    n6_console
+    movs    r1, #0
+    msr     msplim, r1
+    msr     psplim, r1
+    ldr     r0, =ns_vectors
+    str     r0, [r4, #0x08]
+    dsb
+    isb
+    ldr     r1, [r0]
+    msr     msp, r1
+    ldr     r0, [r0, #4]
+    cpsie   i
+    bx      r0
+#endif
+
     /* RISAF3 region 1: from the harness to the end of AXISRAM2,
        Non-secure, read and written by the CPU's compartment. */
     ldr     r5, =0x56028000             /* RCC */
@@ -185,7 +203,17 @@ ns_vectors:
     .thumb_func
     .global Reset_Handler
 Reset_Handler:
-    ldr     r0, =__data_lma
+    /* All of the RAM and not .bss alone: a read of DTCM nothing has written
+     * since power-on is an ECC error, a BusFault, and so is one of a word
+     * that only a halfword of was. No stack is in use yet. */
+    ldr     r1, =__ram_start
+    ldr     r2, =__ram_end
+    movs    r3, #0
+3:  cmp     r1, r2
+    bhs     4f
+    str     r3, [r1], #4
+    b       3b
+4:  ldr     r0, =__data_lma
     ldr     r1, =__data_start
     ldr     r2, =__data_end
 1:  cmp     r1, r2
@@ -193,16 +221,7 @@ Reset_Handler:
     ldr     r3, [r0], #4
     str     r3, [r1], #4
     b       1b
-    /* All of the RAM and not .bss alone: a read of DTCM nothing has written
-     * since power-on is an ECC error, a BusFault. No stack is in use yet. */
-2:  ldr     r1, =__bss_start
-    ldr     r2, =__ram_end
-    movs    r3, #0
-3:  cmp     r1, r2
-    bhs     4f
-    str     r3, [r1], #4
-    b       3b
-4:  ldr     r0, =0xE000ED88             /* CP10 and CP11 */
+2:  ldr     r0, =0xE000ED88             /* CP10 and CP11 */
     ldr     r1, [r0]
     orr     r1, r1, #(0xF << 20)
     str     r1, [r0]

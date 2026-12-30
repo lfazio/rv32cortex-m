@@ -901,8 +901,8 @@ emulator in this: it writes the registers it would write on a board. `--cpu-hz
 |---|---|---|
 | text and words on the stimulus ports | a store, from translated code too | runs |
 | exceptions entered, left and returned to | by the core as it takes them | runs, without timestamps |
-| the same with local timestamps | the core stepped an instruction at a time | stands aside |
-| values and addresses of a comparator's accesses, its matches | the same | stands aside |
+| the same with local timestamps | kept until the block has counted its instructions ([stage 6](#stage-6-translated-code-tells-the-etm)) | runs |
+| values and addresses of a comparator's accesses, its matches | the core stepped an instruction at a time | stands aside |
 | samples of the pc, a match of the cycle counter | the core stopped at each moment that counts | stands aside |
 
 **The time is instructions retired**, as SysTick's is, so what a debugger shows
@@ -1002,11 +1002,12 @@ of them, never found any.
 
 **The clock is instructions**, one a cycle, so a cycle count in this trace counts
 instructions, and nothing is ever lost: there is no Overflow packet, and
-`TRCSTALLCTLR` has nothing to do. A timestamp is 0, the part's own answer. **The JIT
-stands aside** while the ETM is on, and is back when it is off.
+`TRCSTALLCTLR` has nothing to do. A timestamp is 0, the part's own answer. The JIT
+stood aside while the ETM was on until
+[stage 6](#stage-6-translated-code-tells-the-etm).
 
 **How it was checked.** The F746 first again, whose ST-LINK reads the formatted pin:
-`etm.c` asks 858 questions, and its 2,182 lines are the same from the board and
+`etm.c` asks 862 questions, and its 2,190 lines are the same from the board and
 from the emulator, on both backends, with nothing permitted (ctest
 `armv7m-board-etm`). The ST-LINK loses bytes of a capture now and then, a
 line's or a hundred's, never the same ones: `run.py` is given another until one is
@@ -1016,7 +1017,9 @@ whole. What the manual leaves to the part, and it said:
   address of 32 bits with its context; and again after each 1,024 bytes;
 - it speculates by one: a branch is certain when the next is there, or when a
   `Commit` says so at the end;
-- its return stack is two deep;
+- its return stack is two deep, an exception empties it, and a call that is the first
+  branch of a trace does not go in it, the trace's beginning or after a filter had it off
+  (asked on 2026-12-30, for an M33's sake; the emulator had it go in);
 - filtered, it goes on past the last instruction it was to trace, to the next branch or
   exception, taken or not: without one a reader could not tell how far the
   program went (IHI 0064's appendix D says why);
@@ -1055,6 +1058,116 @@ from a file. It has every one of the 172,615 instructions that the emulator coun
 unknown and no gap, up to the call that it stopped in; 86 interrupts, as many as
 the handler counted; and each function's calls, as many as the program makes.
 
+### Stage 6: translated code tells the ETM
+
+An instruction trace is of branches: what is between two of them, a reader has from the
+program. So a block translated while the ETM is on calls it at each
+(`armv7m_etm_branch`, `armv7m_etm_atom`), by the kind of branch -- direct, with a
+link, to an address from a register or from memory, an ISB, or one not taken --
+and the ETM counts for itself what was run since the last, from there to here in the
+program (`between`). A block is for that and for no other time: that the ETM is told is a
+bit of its context (`ARMV7M_CTX_TRACED`), and a program nobody traces runs the
+blocks it always had.
+
+| while the ETM is on | the JIT |
+|---|---|
+| instructions, with or without cycle counts, timestamps, broadcast, the return stack | tells it |
+| the DWT's packets of exceptions, with their times | tells it |
+| conditional instructions traced as passed or failed | stands aside |
+| an address or a data comparator of the DWT's: a window, an event | stands aside |
+| an event or a filter that the ETM's counter decides, or an event that is always so | stands aside: there is something to say at each instruction |
+
+**An exception's packet waits for its time.** Stage 4 had the core stepped as soon
+as exceptions were stamped, a block not knowing the time before it ends. The packets
+are kept now (`late_what`), eight of them, and said when the block has written its
+count down. What a store to a stimulus port says is behind them.
+
+**How it was checked.** `test_etm_in_blocks` runs every kind of branch 200 times under
+each of seven sets of options, by the interpreter and by the JIT, and wants the same bytes, the
+same count retired, and fewer than one instruction in 20 left to the interpreter. The
+F746's answers and GdbTrace's reading, stages 4's and 5's, are replayed under the JIT as
+before. And the fuzzer: `fuzz-armv7m-jit` turns the units on by a bit of its
+configuration, with options drawn beside it, and holds the two traces to the same bytes, the ITM's and
+the ETM's each by itself ([fuzzing.md](fuzzing.md#the-m7s-trace)). It found three things,
+two of them older than this stage and in nothing that a test had compared:
+
+- an interrupt that the JIT's dispatcher takes, between two blocks, had its packet stamped
+  one instruction early;
+- the instruction before such an interrupt was told to the ETM twice, when the interpreter
+  had made it;
+- a lockup, at a pc that no branch went to, was told as a branch.
+
+**What it is worth**: CoreMark, 11,144,365 instructions with the ETM on from the first
+to the last, cycles counted and times given, is 8.35 G host instructions interpreted
+(callgrind, x86-64) and 1.63 G translated: 750 an instruction and 146, 5.1 times fewer. Each
+is 6.7 MB of trace. They are not the same bytes, and hold the same: 2,336,279 branches and
+1,114 SysTicks, which translated code takes at its block's end, a few branches later.
+
+**What it costs a guest that is not traced**: on the F746, CoreMark under the JIT is 10.00
+cycles an instruction and was 9.96, at each of two layouts, with the same 492 translations and
+the same 55,637,066 instructions; the 0.4% is not explained. Interpreted, nothing (135.79 and
+135.81 before, 135.89 and 135.79 after, at the two layouts).
+
+### The Cortex-M33's and the M55's
+
+Both parts have one, and the emulated cores have not. The same questions were put to an
+RP2350's M33 and an STM32N657's M55 on 2026-12-30, by
+`tests/armv7m-diff/run.py --suite etm --board rp2350|n6 --no-emu`, and the 2,190 lines of
+each are kept, for the day that it is written (`answers/m33-etm.tar.xz`,
+`m55-etm.tar.xz`). Neither board has a wire for the trace. The program takes its own into
+its memory and prints it: from the TPIU's FIFO by a DMA channel on the RP2350
+(`rp2350_pin.c`), by the ETR on the N6 (`n6_pin.c`), both in the Secure state.
+
+| register | M7 | M33 | M55 | |
+|---|---|---|---|---|
+| `TRCIDR1` | `4100F400` | `4100F422` | `4100F454` | ETMv4.0, v4.2, v4.5 |
+| `TRCIDR0` | `080006E1` | `280006E1` | `280006E1` | `COMMOPT`: a cycle count has no number of commits in it |
+| `TRCIDR3` | `07090004` | `0F090004` | `0F090004` | the trace can stall the core |
+| `TRCIDR4` | `00114000` | `00114000` | `00118000` | four of the DWT's comparators, and eight |
+| `TRCIDR5` | `90C70002` | `90C70004` | `90C70884` | more external inputs |
+| `TRCIDR8` | 1 | 0 | 0 | they do not speculate |
+
+They have the M7's packets, and they do these otherwise. Each is both parts', but where one is
+named:
+
+1. **Nothing is speculative**: no `spec` in the trace's parameters and no `Commit` packet. A
+   reader that takes a cycle count for the M7's reads the count itself as a number of commits,
+   and so did `etm.py` until it was told (`commits`).
+2. **A trace begins an instruction later**: at the call behind the ISB that follows the
+   ETM's being turned on, where the M7's begins at the ISB.
+3. **An address in another mode is one packet**, 32 bits and the context, at each exception's
+   entry and return. The M7 sends the address in its shortest form and the context behind it.
+4. **After each ISB the context is said again**, though it is the same.
+5. **The return stack lives through an exception**, where the M7's is emptied. It is two deep,
+   and the first branch of a trace does not go in it, as there.
+6. **The FPU's registers put away late are no exception**: the `19H` of the M7 is not there.
+7. **Behind a filter, addresses keep their short forms**: the M7 says all of an address at
+   each "on", these what has changed since the last.
+8. **Conditional instructions**: the M55 sends a `Conditional Flush` (`43H`) behind the
+   trace's parameters, the M33 and the M7 do not.
+9. **An interrupt pended by a store, a DSB and an ISB** is taken behind the ISB by the M33,
+   before it by the M55 and the M7.
+10. **Their comparators are pairs**, the second being the end of what the first begins, and
+    what the ETM hears is the second's: `etm.c`'s `watch()` has both kinds.
+
+With these set aside, 20 of the M55's 862 answers are not the M7's and 70 of the M33's, and
+each is of what is not compared here either: which two instructions a core runs at once, for a
+comparator that has one of them has both, and where a synchronization falls -- or of rules 5, 6
+and 9, which are theirs. **So an ETM for ARMv8-M is the M7's with those rules**, and has
+its answers waiting.
+
+**Three things that asking them needed**, none in a manual that was read:
+
+- The RP2350's M33 waits for ever when `TRCSTALLCTLR` has it wait for the trace, though
+  `TRCIDR3` says that it can; not even a reset let it go, until the probe had cleared the
+  register. The two boards run without it, and lose nothing.
+- The N6's debug logic is reset by no pin: a run cut short left a flush in progress, and
+  then a core that the probe could not reach. `CDBGRSTREQ`, in the debug port, is what
+  resets it (`scripts/n6-free.sh`).
+- The N6's DTCM has to be written before it is read, and by whole words: the question that
+  writes code into a buffer by halfwords stopped the core, or did not, by what had been there
+  before. `n6_start.S` clears all of it now, and not `.bss` alone.
+
 ### The oracle
 
 **The boards, through gdbtrace.** This page said until
@@ -1081,3 +1194,4 @@ another protocol.
 | 3 | RISC-V data trace: chapter 15's packets, the interpreter feeding it, the JIT standing aside | done, [above](#stage-3-data-trace) (2026-12-28) |
 | 4 | ARMv7-M's DWT, ITM and TPIU: the accesses, the exceptions, the pc's samples and a program's own words | done, [above](#stage-4-the-dwt-the-itm-and-the-tpiu-and-the-pin) (2026-12-29) |
 | 5 | ETMv4 for ARMv7-M: instruction trace, as the M7's own, and the TPIU's formatter; the JIT standing aside | done, [above](#stage-5-the-etm-and-the-formatter) (2026-12-29) |
+| 6 | ARMv7-M's translated code telling the ETM of its branches | done, [above](#stage-6-translated-code-tells-the-etm) (2026-12-30) |
