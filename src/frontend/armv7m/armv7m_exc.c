@@ -690,6 +690,11 @@ armv7m_exc_t armv7m_mem_fetch16_checked(armv7m_cpu_t *c, uint32_t addr,
  */
 A7_SHARED void lockup(armv7m_cpu_t *c, uint32_t pc)
 {
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.traced)) {
+        armv7m_tu_locks_up(c, pc);
+    }
+#endif
     c->lockup = true;
     c->faulted = true;
     c->fault_pc = pc;

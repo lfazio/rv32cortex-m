@@ -12,6 +12,7 @@
 
 #include "tests.h"
 
+#include "armv7m/armv7m_backend.h"
 #include "armv7m/armv7m_cpu.h"
 #include "armv7m/armv7m_etm.h"
 #include "emu/emu_bus.h"
@@ -498,12 +499,13 @@ static void test_strides(void)
 }
 
 /*
- * What has to be watched, and no more: translated code runs only while nothing is,
- * and the interpreter's loop by itself.
+ * What has to be watched, and no more: the interpreter's loop runs by itself only
+ * while nothing is, and translated code too, but where exceptions want the time, which
+ * it has at its blocks' ends (BLOCKS).
  */
 static void test_watched(void)
 {
-    enum { WATCH = 1, DATA = 2, EXC = 4, DEAF = 8, OFF = 16 };
+    enum { WATCH = 1, DATA = 2, EXC = 4, DEAF = 8, OFF = 16, BLOCKS = 32 };
     static const struct {
         uint32_t tcr, ctrl;
         uint32_t function[4];
@@ -512,7 +514,7 @@ static void test_watched(void)
         {9u, 0u, {0u}, 0u},
         {9u, 1u, {0u}, 0u},
         {9u, 1u | 1u << 16, {0u}, EXC}, /* its packets, and no time in them */
-        {11u, 1u | 1u << 16, {0u}, EXC | WATCH},
+        {11u, 1u | 1u << 16, {0u}, EXC | WATCH | BLOCKS},
         {3u, 1u | 1u << 16, {0u}, 0u},
         {11u, 1u | 1u << 16, {0u}, DEAF},
         {9u, 1u | 1u << 12, {0u}, WATCH},
@@ -566,7 +568,9 @@ static void test_watched(void)
                         (unsigned)order);
             }
             CHECK_EQ(got, k[i].want & 7u);
-            CHECK(g_cpu.jit_blocked == g_cpu.tu.watch);
+            CHECK(g_cpu.jit_blocked == g_cpu.tu.aside);
+            CHECK_EQ(g_cpu.jit_blocked, (k[i].want & (WATCH | BLOCKS | OFF)) == WATCH);
+            CHECK(!g_cpu.tu.traced);
         }
     }
 }
@@ -1785,6 +1789,217 @@ static void test_etm_ends(void)
     g_pin.n = 0u;
 }
 
+#if EMU_HAVE_JIT
+/* The program there to its end by either backend, three instructions a slice at first;
+ * `at` is asked before each. */
+static uint32_t g_entered;
+static uint32_t g_fell;
+
+static void by_backend(bool jit, void (*at)(uint32_t slice))
+{
+    const emu_backend_t *const by = jit ? &armv7m_backend_jit : &armv7m_backend_interp;
+    const emu_backend_t *const was = armv7m_backend;
+    emu_cpu_t *const cpu = (emu_cpu_t *)(void *)&g_cpu;
+    emu_jit_stats_t before;
+    emu_jit_stats_t after;
+
+    armv7m_backend = by;
+    if (jit) {
+        CHECK(by->init(cpu));
+        by->reset(cpu);
+    }
+    emu_jit_get_stats(&before);
+    for (uint32_t i = 0u; i < 100u && g_cpu.state == EMU_STATE_RUNNING; i++) {
+        uint32_t did = 0u;
+
+        if (at != NULL) {
+            at(i);
+        }
+        (void)by->run(cpu, i < 4u ? 3u : 1000u, &did);
+        armv7m_tu_slice(&g_cpu);
+    }
+    emu_jit_get_stats(&after);
+    armv7m_backend = was;
+    CHECK_EQ(g_cpu.state, EMU_STATE_HALTED);
+    g_entered = after.block_entries - before.block_entries;
+    g_fell = after.interp_fallbacks - before.interp_fallbacks;
+}
+
+/* The interpreter's bytes, `least` or more; and then the JIT's, which have to be the
+ * same, of blocks: one instruction in `few`, if that is not 0, is the most that the
+ * interpreter may have been left. */
+static void as_interpreted(bool jit, uint32_t least, uint32_t few)
+{
+    static uint8_t s_want[sizeof(g_pin.b)];
+    static uint32_t s_n;
+    static uint64_t s_retired;
+    const uint64_t retired = g_cpu.retired - g_began;
+
+    if (!jit) {
+        s_n = g_pin.n;
+        s_retired = retired;
+        memcpy(s_want, g_pin.b, s_n);
+        CHECK(s_n >= least);
+        return;
+    }
+    CHECK_EQ(g_pin.n, s_n);
+    CHECK(memcmp(g_pin.b, s_want, s_n) == 0);
+    CHECK_EQ(retired, s_retired);
+    if (few != 0u) {
+        CHECK(g_entered != 0u && g_fell < s_retired / few);
+    }
+}
+
+/*
+ * Translated code tells the ETM of its branches by itself: one of every kind here,
+ * two hundred times, and the bytes are those that the interpreter's instructions make
+ * -- **and it was translated code**, but for LDRT, which is the interpreter's from
+ * inside of a block, and the few turns before the loop was one.
+ */
+static void test_etm_in_blocks(void)
+{
+    static const uint16_t k_code[] = {
+        0x25C8,         /*    movs  r5, #200             */
+        0x2001,         /* 1: movs  r0, #1               */
+        0xF000, 0xF81B, /*    bl    7f                   */
+        0xB108,         /*    cbz   r0, 2f: it is not    */
+        0xB900,         /*    cbnz  r0, 2f: it is        */
+        NOP,            /*                               */
+        0x2D64,         /* 2: cmp   r5, #100             */
+        0xD100,         /*    bne   3f: once it is not   */
+        NOP,            /*                               */
+        0xE8DF, 0xF000, /* 3: tbb   [pc, r0]             */
+        0x0101,         /*    both to the next           */
+        0xF20F, 0x0329, /*    adr   r3, 8f + 1           */
+        0x4798,         /*    blx   r3                   */
+        0xE000,         /*    b     6f                   */
+        NOP,            /*                               */
+        0xF3BF, 0x8F6F, /* 6: isb                        */
+        0xF015, 0x0F01, /*    tst   r5, #1               */
+        0xBF0C,         /*    ite   eq                   */
+        0x3601,         /*    addeq r6, #1               */
+        0x3701,         /*    addne r7, #1               */
+        0x4C06,         /*    ldr   r4, =RAM + 0xF000    */
+        0xF854, 0x4E00, /*    ldrt  r4, [r4]             */
+        0x3D01,         /*    subs  r5, #1               */
+        0xD1E2,         /*    bne   1b                   */
+        0xBE00,         /*    bkpt                       */
+        0x3201,         /* 7: adds  r2, #1               */
+        0x4770,         /*    bx    lr                   */
+        NOP,            /*                               */
+        0xB510,         /* 8: push  {r4, lr}             */
+        0x3201,         /*    adds  r2, #1               */
+        0xBD10,         /*    pop   {r4, pc}             */
+        0x0000,         /*                               */
+        0xF000, 0x2000, /*    RAM + 0xF000               */
+    };
+    static const uint32_t k_options[] = {
+        0u, 1u << 3, 1u << 4, 1u << 11, 1u << 12, (1u << 4) | (1u << 11),
+        (1u << 3) | (1u << 4) | (1u << 11) | (1u << 12),
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k_options) / sizeof(k_options[0]); i++) {
+        for (uint32_t jit = 0u; jit < 2u; jit++) {
+            etm(k_options[i]);
+            code(k_code, sizeof(k_code) / sizeof(k_code[0]));
+            poke(TRCPRGCTLR, 1u);
+            CHECK(g_cpu.tu.traced && !g_cpu.tu.aside);
+            by_backend(jit != 0u, NULL);
+            CHECK_EQ(g_cpu.r[2], 400u);
+            CHECK_EQ(g_cpu.r[6] + g_cpu.r[7], 200u);
+            as_interpreted(jit != 0u, 500u, 20u);
+        }
+        g_pin.n = 0u;
+    }
+}
+
+/*
+ * And the DWT's packets of exceptions, with their times: a fault in the middle of a
+ * block, whose count is not written down until it ends. The ETM's beside them: which
+ * unit speaks first is another matter there, a block's branches being told as they are
+ * made, so each stream has to be the same by itself.
+ */
+static void test_exceptions_in_blocks(void)
+{
+    static const uint16_t k_code[] = {
+        0x253C,         /*    movs r5, #60                      */
+        0xF04F, 0x5040, /*    mov  r0, #0x30000000: no memory   */
+        0x3101,         /* 1: adds r1, #1                       */
+        0x3101,         /*    adds r1, #1                       */
+        0x6802,         /*    ldr  r2, [r0]                     */
+        0x3101,         /*    adds r1, #1                       */
+        0x3D01,         /*    subs r5, #1                       */
+        0xD1F9,         /*    bne  1b                           */
+        0xBE00,         /*    bkpt                              */
+        0x9B06,         /* HardFault: ldr r3, [sp, #24]         */
+        0x3302,         /*    adds r3, #2: past the load        */
+        0x9306,         /*    str  r3, [sp, #24]                */
+        0x4770,         /*    bx   lr                           */
+    };
+    static struct {
+        uint8_t b[2][1u << 16];
+        uint32_t n[2];
+    } s_by[2];
+
+    for (uint32_t both = 0u; both < 2u; both++) {
+        memset(s_by, 0, sizeof(s_by));
+        for (uint32_t jit = 0u; jit < 2u; jit++) {
+            etm(0u);
+            code(k_code, sizeof(k_code) / sizeof(k_code[0]));
+            poke(RAM_BASE + 4u * ARMV7M_EXC_HARDFAULT, CODE + 21u);
+            poke(ITM_TCR, 0x0001000Bu);
+            poke(DWT, 0x00010001u);
+            poke(TRCPRGCTLR, both);
+            CHECK(g_cpu.tu.traced == (both != 0u) && !g_cpu.tu.aside);
+            by_backend(jit != 0u, NULL);
+            CHECK_EQ(g_cpu.r[1], 180u);
+            read_frames();
+            for (uint32_t i = 0u; i < g_read.n; i++) {
+                const uint32_t of = g_read.of[i] - 1u;
+
+                if (of < 2u && s_by[jit].n[of] < sizeof(s_by[jit].b[of])) {
+                    s_by[jit].b[of][s_by[jit].n[of]++] = g_read.b[i];
+                }
+            }
+            g_pin.n = 0u;
+        }
+        /* In with a time, and out and back with one for the two. */
+        CHECK(s_by[0].n[0] >= 60u * (4u + 7u));
+        CHECK(both == 0u ? s_by[0].n[1] == 0u : s_by[0].n[1] > 60u * 8u);
+        CHECK(memcmp(&s_by[0], &s_by[1], sizeof(s_by[0])) == 0);
+    }
+}
+
+static void interrupted(uint32_t slice)
+{
+    if (slice == 2u) {
+        g_cpu.enabled[0] = 1u << 24;
+        armv7m_set_pending(&g_cpu, 40u, true);
+    }
+}
+
+/* An interrupt that the JIT's dispatcher takes, though the interpreter is all that runs:
+ * the ETM is to say an event at every instruction. The one before it is not made twice. */
+static void test_etm_interrupted(void)
+{
+    static const uint16_t k_code[] = {NOP, NOP, NOP, NOP, NOP, NOP, NOP, 0xBE00,
+                                      NOP, NOP, 0x4770 /* handler: bx lr */};
+
+    for (uint32_t jit = 0u; jit < 2u; jit++) {
+        etm(0u);
+        poke(TRCEVENTCTL0R, 1u);
+        poke(TRCEVENTCTL1R, 1u);
+        code(k_code, sizeof(k_code) / sizeof(k_code[0]));
+        poke(RAM_BASE + 4u * 40u, CODE + 17u);
+        poke(TRCPRGCTLR, 1u);
+        CHECK(!g_cpu.tu.traced && g_cpu.tu.aside);
+        by_backend(jit != 0u, interrupted);
+        as_interpreted(jit != 0u, 40u, 0u);
+    }
+    g_pin.n = 0u;
+}
+#endif
+
 /* The return stack is empty where a trace is on again, and where a handler begins. */
 static void test_etm_returns(void)
 {
@@ -2110,6 +2325,11 @@ void test_armv7m_tu(void)
     test_etm_addresses();
     test_etm_sync();
     test_etm_ends();
+#if EMU_HAVE_JIT
+    test_etm_in_blocks();
+    test_exceptions_in_blocks();
+    test_etm_interrupted();
+#endif
     test_etm_returns();
     test_etm_exceptions();
     test_etm_registers();

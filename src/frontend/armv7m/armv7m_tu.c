@@ -132,6 +132,11 @@ static struct {
     uint32_t landed_at;
     uint32_t from;
 
+    /* The exceptions of a translated block, whose time is not known until it ends:
+     * an entry, and those that its frame has raised. */
+    uint32_t late;
+    uint16_t late_what[8];
+
     /* An instruction's values, which follow all of its addresses; and a return's
      * pcs, which like its values follow the packet that says to where it was. */
     bool returning;
@@ -336,6 +341,8 @@ static void packet(uint32_t head, uint32_t v, uint32_t size)
     say(b, 1u + size);
 }
 
+#define EXCEPTION 0x0Eu /* the header of an exception's packet */
+
 /* The size field: 1, 2 and 3 for 1, 2 and 4 bytes. */
 static uint32_t ss(uint32_t size)
 {
@@ -407,12 +414,26 @@ static void look(armv7m_cpu_t *c)
         }
     }
     g.samples = heard && counts && (g.ctrl & (PCSAMPLENA | CYCEVTENA)) != 0u;
-    g.step = data || g.pcs || (exceptions && stamps()) ||
-             (g.on && armv7m_etm_enabled());
+
+    const bool etm = g.on && armv7m_etm_enabled();
+    const bool each = data || g.pcs;
+
+    g.step = each || etm || (exceptions && stamps());
     c->tu.data = data;
     c->tu.exceptions = exceptions || g.step;
     c->tu.watch = g.step || g.samples || g.cycle;
-    c->jit_blocked = c->tu.watch;
+    c->tu.aside = each || g.samples || g.cycle || (etm && !armv7m_etm_quiet());
+    c->tu.traced = etm && !c->tu.aside;
+    c->jit_blocked = c->tu.aside;
+}
+
+/* Something else is about to be said, from inside of a block: what the ETM has to say
+ * of the instructions before it comes first. */
+static void etm_so_far(const armv7m_cpu_t *c)
+{
+    if (c->tu.traced) {
+        armv7m_etm_reached(c, c->r[ARMV7M_PC]);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -521,6 +542,18 @@ static void to_now(const armv7m_cpu_t *c)
         if (ticks && ((was ^ g.cyccnt) >> tap_bit() & 1u) != 0u) {
             tick(c);
         }
+    }
+    for (uint32_t i = 0u; i < g.late; i++) {
+        packet(EXCEPTION, g.late_what[i], 2u);
+    }
+    g.late = 0u;
+}
+
+/* Between two blocks of translated code, which have been counted. */
+void armv7m_tu_between(const armv7m_cpu_t *c)
+{
+    if (g.on) {
+        to_now(c);
     }
 }
 
@@ -751,7 +784,29 @@ static void etm_told(const armv7m_cpu_t *c, uint32_t what, uint32_t exc)
     } else if (what == ARMV7M_TU_RETURN) {
         armv7m_etm_return(c);
     } else {
-        armv7m_etm_lazy();
+        armv7m_etm_lazy(c, c->tu.pc);
+    }
+}
+
+/* No handler, for a fault in a translated block: it got as far as `pc`, and the core's
+ * own is where there is no code. */
+void armv7m_tu_locks_up(const armv7m_cpu_t *c, uint32_t pc)
+{
+    armv7m_etm_reached(c, pc);
+    armv7m_etm_rest();
+}
+
+/* The DWT's packet of one, with the time behind it or not. */
+static void exception_packet(armv7m_cpu_t *c, uint32_t what, uint32_t exc)
+{
+    const uint32_t v = exc | (what << 12);
+
+    if (c->tu.mode == ARMV7M_TU_LOOSE && stamps() &&
+        g.late < sizeof(g.late_what) / sizeof(g.late_what[0])) {
+        g.late_what[g.late++] = (uint16_t)v;
+        c->irq_maybe = true; /* armv7m_tu_between, before another block runs */
+    } else {
+        packet(EXCEPTION, v, 2u);
     }
 }
 
@@ -767,13 +822,13 @@ void armv7m_tu_exception(armv7m_cpu_t *c, uint32_t what, uint32_t exc)
     }
     if (what == ARMV7M_TU_RETURN) { /* before what it loaded */
         if (say) {
-            packet(0x0Eu, exc | (what << 12), 2u);
+            exception_packet(c, what, exc);
         }
         say_held();
     } else {
         say_held(); /* the frame's */
         if (say) {
-            packet(0x0Eu, exc | (what << 12), 2u);
+            exception_packet(c, what, exc);
         }
     }
     if (what == ARMV7M_TU_EXIT) {
@@ -855,6 +910,8 @@ void armv7m_tu_slice(armv7m_cpu_t *c)
 {
     c->tu.mode = ARMV7M_TU_OUT;
     if (g.on) {
+        etm_so_far(c);
+        armv7m_etm_rest();
         to_now(c);
     }
     if (c->state == EMU_STATE_HALTED) {
@@ -1097,6 +1154,7 @@ static emu_fault_t tu_write(void *ctx, uint32_t off, uint32_t size, uint32_t val
     }
     /* A port needs the time only to say it. */
     if (off < 0x80u && !stamps()) {
+        etm_so_far(c);
         stimulus(c, off, size, val);
         return EMU_FAULT_NONE;
     }
@@ -1199,6 +1257,7 @@ static emu_fault_t tpiu_write(void *ctx, uint32_t off, uint32_t size, uint32_t v
     if (off >= 0x1000u) {
         return etm_write((armv7m_cpu_t *)ctx, off & 0xFFCu, v);
     }
+    etm_so_far((const armv7m_cpu_t *)ctx);
     switch (off & ~3u) {
     case 0x004u:
         g.cspsr = v & PINS;

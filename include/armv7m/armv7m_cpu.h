@@ -881,6 +881,8 @@ static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
  *            handler, where the default map let it be fetched, is not one
  *            for SVCall's, which has the same mode and privilege and may
  *            be refused that address (guest execprio)
+ *   traced   the Cortex-M7's ETM is on and wants the branches alone: a
+ *            block made for it tells it of each (armv7m_tu_hot_t::traced)
  *
  * Deliberately *not* the flags, the exception number or the rest of
  * xPSR: a key that included them would give every block as many copies
@@ -911,6 +913,7 @@ static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
 #define ARMV81M_CTX_FP 0x200u
 #define ARMV8M_CTX_SECURE 0x400u
 #define ARMV7M_CTX_NOMPU 0x800u
+#define ARMV7M_CTX_TRACED 0x1000u
 
 #if ARMV8M_ANY
 #define ARMV8M_CTX_LIMIT_OF(c)                                                 \
@@ -955,6 +958,12 @@ static inline bool armv7m_mpu_ignored(const armv7m_cpu_t *c)
             ((1u << ARMV7M_EXC_NMI) | (1u << ARMV7M_EXC_HARDFAULT))) != 0u;
 }
 
+#if ARMV7M_TU
+#define ARMV7M_CTX_TRACED_OF(c) ((c)->tu.traced ? ARMV7M_CTX_TRACED : 0u)
+#else
+#define ARMV7M_CTX_TRACED_OF(c) 0u
+#endif
+
 static inline uint64_t armv7m_jit_ctx(const armv7m_cpu_t *c)
 {
     return ((c->xpsr & ARMV7M_T) ? ARMV7M_CTX_T : 0u) |
@@ -962,6 +971,7 @@ static inline uint64_t armv7m_jit_ctx(const armv7m_cpu_t *c)
            (armv7m_handler_mode(c) ? ARMV7M_CTX_HANDLER : 0u) |
            (armv7m_privileged(c) ? ARMV7M_CTX_PRIV : 0u) |
            (armv7m_mpu_ignored(c) ? ARMV7M_CTX_NOMPU : 0u) |
+           ARMV7M_CTX_TRACED_OF(c) |
            ARMV8M_CTX_LIMIT_OF(c) | ARMV8M_CTX_SECURE_OF(c) |
            ARMV81M_CTX_OF(c);
 }

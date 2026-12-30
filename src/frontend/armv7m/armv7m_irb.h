@@ -31,6 +31,7 @@
 #define A7_HELPER_STEP81 1u
 #define A7_HELPER_VMEM 2u
 #define A7_HELPER_MVE 3u
+#define A7_HELPER_ETM 4u /* and on: one a kind of branch, ARMV7M_ETM_* */
 
 #define NOT EMU_IR_NO_TEMP
 
@@ -70,6 +71,7 @@ typedef struct {
     bool ends;      /* the instruction left the block              */
     bool counted;   /* ...or emitted its own RETIRE                */
     bool called;    /* lowered to a call of the interpreter's own  */
+    bool told;      /* ...or it tells the ETM where it goes        */
 } T;
 
 static inline uint16_t K(B *b, uint32_t v)

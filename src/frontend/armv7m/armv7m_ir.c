@@ -85,6 +85,7 @@
 #include "armv7m/armv7m_backend.h"
 #include "armv7m/armv7m_cpu.h"
 #include "armv7m/armv7m_decode.h"
+#include "armv7m/armv7m_etm.h"
 #include "armv7m/armv7m_memmap.h"
 
 #include "armv7m_irb.h"
@@ -345,6 +346,11 @@ static uint32_t a7_ir_step(emu_cpu_t *cpu, uint32_t insn, uint32_t pc)
     armv7m_cpu_t *const c = (armv7m_cpu_t *)cpu;
     bool ok;
 
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.traced)) {
+        c->tu.pc = pc; /* should it put the FPU's registers in their frame */
+    }
+#endif
     armv7m_flags_pack(c);
     c->imprecise = false;
     c->smc_stop = false;
@@ -437,12 +443,35 @@ static uint32_t a7_vreg_offset(uint32_t n)
 #endif
 #endif
 
+#if ARMV7M_TU
+/* A branch of a block that is traced, told to the ETM: at `pc`, to `to`. */
+#define TOLD(name, kind)                                                    \
+    static uint32_t a7_ir_##name(emu_cpu_t *cpu, uint32_t pc, uint32_t to)  \
+    {                                                                       \
+        armv7m_etm_branch((const armv7m_cpu_t *)cpu, pc, to, (kind));       \
+        return 0u;                                                          \
+    }
+TOLD(direct, ARMV7M_ETM_DIRECT)
+TOLD(call, ARMV7M_ETM_CALL)
+TOLD(indirect, ARMV7M_ETM_INDIRECT)
+TOLD(indirect_call, ARMV7M_ETM_INDIRECT_CALL)
+TOLD(isb, ARMV7M_ETM_ISB)
+#undef TOLD
+#endif
+
 static const void *const a7_ir_helpers[] = {
-    (const void *)a7_ir_step,
+    [A7_HELPER_STEP] = (const void *)a7_ir_step,
 #if ARMV81M_ANY
-    (const void *)a7_ir_step81,
-    (const void *)a7_ir_vmem,
-    (const void *)a7_ir_mve,
+    [A7_HELPER_STEP81] = (const void *)a7_ir_step81,
+    [A7_HELPER_VMEM] = (const void *)a7_ir_vmem,
+    [A7_HELPER_MVE] = (const void *)a7_ir_mve,
+#endif
+#if ARMV7M_TU
+    [A7_HELPER_ETM + ARMV7M_ETM_DIRECT] = (const void *)a7_ir_direct,
+    [A7_HELPER_ETM + ARMV7M_ETM_CALL] = (const void *)a7_ir_call,
+    [A7_HELPER_ETM + ARMV7M_ETM_INDIRECT] = (const void *)a7_ir_indirect,
+    [A7_HELPER_ETM + ARMV7M_ETM_INDIRECT_CALL] = (const void *)a7_ir_indirect_call,
+    [A7_HELPER_ETM + ARMV7M_ETM_ISB] = (const void *)a7_ir_isb,
 #endif
 };
 
@@ -959,11 +988,66 @@ static void guard_fnc_return(T *t, uint16_t v)
 #endif
 }
 
-static void exit_interwork(T *t, uint16_t v)
+#if ARMV7M_TU
+static bool traced(const T *t)
+{
+    return (t->ctx & ARMV7M_CTX_TRACED) != 0u;
+}
+
+/*
+ * A block that is traced tells the ETM of the branch that it is about to
+ * make, `to` with bit 0 as armv7m_etm_branch has it. Before the exit, and
+ * behind all of the instruction that may fault. A macro, so that `to` is not
+ * even built for a block that is not.
+ */
+#define tell(t, kind, to)                                                   \
+    do {                                                                    \
+        if (traced(t)) {                                                    \
+            tell_etm((t), (kind), (to));                                    \
+        }                                                                   \
+    } while (0)
+
+static void tell_etm(T *t, uint32_t kind, uint16_t to)
+{
+    (void)emu_ir_emit(t->b, EMU_IR_HELPER, 0u, K(t->b, t->pc), to,
+                      A7_HELPER_ETM + kind, 0u);
+    t->told = true;
+}
+
+/* Where a branch goes that is taken if a 0/1 value is set. */
+static uint16_t either(T *t, uint16_t c01, uint32_t target)
+{
+    B *const b = t->b;
+    const uint32_t next = t->pc + t->len;
+
+    return OP(b, EMU_IR_ADD, K(b, next),
+              ANDK(b, OP(b, EMU_IR_SUB, K(b, 0u), c01), (target | 1u) - next));
+}
+
+/*
+ * Is there something in this instruction that the ETM is not told of? It has an
+ * atom and is none of the branches above, or it leaves the block for somewhere
+ * that nobody knows here: the interpreter's, with armv7m_tu_run to watch it.
+ */
+static bool untold(const T *t)
+{
+    return traced(t) && !t->told &&
+           (t->ends || armv7m_etm_atom(t->c, (uint16_t)t->insn,
+                                       (uint16_t)(t->insn >> 16)));
+}
+#else
+#define tell(t, kind, to) ((void)0)
+#define untold(t) false
+#endif
+
+/* By `kind` of the ETM's: a call, or none. */
+static void exit_interwork(T *t, uint32_t kind, uint16_t v)
 {
     B *const b = t->b;
     const uint16_t tbit = ANDK(b, v, 1u);
 
+    (void)kind;
+    tell(t, kind, v);
     emu_ir_put(b, R_XPSR,
                OP(b, EMU_IR_OR, ANDK(b, G(b, R_XPSR), ~ARMV7M_T),
                   SHL(b, tbit, 24u)));
@@ -1570,7 +1654,7 @@ static bool lower_ldst(T *t, const I *d)
             }
             if (d->rd == R_PC) {
                 guard_fnc_return(t, K(b, v));
-                exit_interwork(t, K(b, v));
+                exit_interwork(t, ARMV7M_ETM_INDIRECT, K(b, v));
             } else {
                 wreg(t, d->rd, K(b, v));
             }
@@ -1617,7 +1701,7 @@ static bool lower_ldst(T *t, const I *d)
             wreg(t, d->rn, wb);
         }
         if (d->rd == R_PC) {
-            exit_interwork(t, v);
+            exit_interwork(t, ARMV7M_ETM_INDIRECT, v);
         } else {
             wreg(t, d->rd, v);
         }
@@ -1811,7 +1895,7 @@ static bool lower_multi(T *t, const I *d)
             }
         }
         if ((list & (1u << 15)) != 0u) {
-            exit_interwork(t, vals[15]);
+            exit_interwork(t, ARMV7M_ETM_INDIRECT, vals[15]);
         }
     }
     return true;
@@ -1829,15 +1913,19 @@ static bool lower_branch(T *t, const I *d)
             if (!t->it_last) {
                 return false;
             }
+            tell(t, ARMV7M_ETM_DIRECT, either(t, t->cond, t->pc + 4u + d->imm));
             exit_if(t, t->cond, t->pc + 4u + d->imm);
             return true;
         }
+        tell(t, ARMV7M_ETM_DIRECT, K(b, (t->pc + 4u + d->imm) | 1u));
         exit_const(t, t->pc + 4u + d->imm);
         return true;
     case ARMV7M_OP_BCC:
         if (t->in_it) {
             return false;
         }
+        tell(t, ARMV7M_ETM_DIRECT,
+             either(t, cond01(b, d->cond), t->pc + 4u + d->imm));
         exit_cond(t, d->cond, t->pc + 4u + d->imm);
         return true;
     case ARMV7M_OP_CBZ:
@@ -1845,6 +1933,11 @@ static bool lower_branch(T *t, const I *d)
         if (t->in_it || d->rn >= 8u) {
             return false;
         }
+        tell(t, ARMV7M_ETM_DIRECT,
+             either(t,
+                    CC(b, (d->op == ARMV7M_OP_CBZ) ? EMU_IR_C_EQ : EMU_IR_C_NE,
+                       G(b, d->rn), K(b, 0u)),
+                    t->pc + 4u + d->imm));
         retire(t);
         (void)emu_ir_emit(b, EMU_IR_EXIT_IF,
                           (d->op == ARMV7M_OP_CBZ) ? EMU_IR_C_EQ : EMU_IR_C_NE,
@@ -1855,6 +1948,7 @@ static bool lower_branch(T *t, const I *d)
             return false;
         }
         emu_ir_put(b, 14u, K(b, (t->pc + 4u) | 1u));
+        tell(t, ARMV7M_ETM_CALL, K(b, (t->pc + 4u + d->imm) | 1u));
         exit_const(t, t->pc + 4u + d->imm);
         return true;
     case ARMV7M_OP_TBB:
@@ -1878,10 +1972,10 @@ static bool lower_branch(T *t, const I *d)
                         OP(b, EMU_IR_ADD, rreg(t, d->rn),
                            half ? SHL(b, idx, 1u) : idx),
                         NOT, 0u, 0u);
+        e = OP(b, EMU_IR_ADD, K(b, t->pc + 4u), SHL(b, e, 1u));
+        tell(t, ARMV7M_ETM_INDIRECT, e);
         retire(t);
-        (void)emu_ir_emit(b, EMU_IR_EXIT, EMU_IR_EXIT_JUMP,
-                          OP(b, EMU_IR_ADD, K(b, t->pc + 4u), SHL(b, e, 1u)), NOT,
-                          0u, 0u);
+        (void)emu_ir_emit(b, EMU_IR_EXIT, EMU_IR_EXIT_JUMP, e, NOT, 0u, 0u);
         t->ends = true;
         return true;
     }
@@ -1899,7 +1993,10 @@ static bool lower_branch(T *t, const I *d)
         } else {
             guard_fnc_return(t, v);
         }
-        exit_interwork(t, v);
+        exit_interwork(t,
+                       (d->op == ARMV7M_OP_BLX) ? ARMV7M_ETM_INDIRECT_CALL
+                                                : ARMV7M_ETM_INDIRECT,
+                       v);
         return true;
     }
     default:
@@ -2067,6 +2164,7 @@ static bool lower_native(T *t, const I *d)
         if (t->in_it) {
             return false;
         }
+        tell(t, ARMV7M_ETM_ISB, K(t->b, t->pc + t->len));
         retire(t);
         (void)emu_ir_emit(t->b, EMU_IR_EXIT, 0u, K(t->b, t->pc + t->len), NOT,
                           0u, 0u);
@@ -2279,7 +2377,7 @@ static uint32_t lower_it(T *t, const I *it, uint32_t room, uint32_t *next_pc,
         m.it_xpsr = NOT; /* read at the access: see it_access */
         m.ends = false;
         m.counted = false;
-        if (must_decline(&d) || !lower_native(&m, &d) || m.ends) {
+        if (must_decline(&d) || !lower_native(&m, &d) || m.ends || untold(&m)) {
             goto give_back;
         }
         cur += len;
@@ -2469,9 +2567,17 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
                 b->next_temp = mark_temp;
                 t.ends = false;
                 t.counted = false;
+                t.told = false;
                 lower_helper(&t, &d);
                 g_stats.helper++;
                 g_stats.helper_by_op[d.op]++;
+            }
+            if (untold(&t)) {
+                b->count = mark;
+                b->next_temp = mark_temp;
+                g_stats.declined++;
+                g_stats.declined_by_op[d.op]++;
+                break;
             }
         }
 
@@ -2523,6 +2629,11 @@ static bool a7_take_irq(emu_cpu_t *cpu)
     bool preempts = false;
     uint32_t exc;
 
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.exceptions)) {
+        armv7m_tu_between(c); /* one of the last block's, or one that comes now */
+    }
+#endif
     if (armv7m_handler_mode(c) && armv7m_is_exc_return(c, c->r[R_PC])) {
         return false; /* and irq_maybe stays set: the interpreter is next */
     }
@@ -2638,6 +2749,11 @@ static emu_run_reason_t a7_interp_run(emu_cpu_t *cpu, uint32_t budget,
     armv7m_cpu_t *const c = (armv7m_cpu_t *)cpu;
 
     armv7m_flags_pack(c);
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.traced)) {
+        armv7m_etm_reached(c, c->r[R_PC]); /* by the blocks before it */
+    }
+#endif
     return armv7m_run(c, budget, retired);
 }
 
@@ -2645,6 +2761,22 @@ static const emu_backend_t a7_interp_for_jit = {
     .name = "interp",
     .run = a7_interp_run,
 };
+
+#if ARMV7M_TU
+/*
+ * Blocks are next, perhaps. They count themselves when they end, so the time
+ * is not to be had inside of one; none runs while a unit has to see more than
+ * they tell; and the ETM is to hear of them.
+ */
+static void a7_units(armv7m_cpu_t *c)
+{
+    c->tu.mode = ARMV7M_TU_LOOSE;
+    c->jit_blocked = c->tu.aside;
+    if (EMU_UNLIKELY(c->tu.traced)) {
+        armv7m_etm_resume(c);
+    }
+}
+#endif
 
 /* The interpreter ran: whatever it changed, the key and the flags follow. */
 static void a7_after_interp(emu_cpu_t *cpu)
@@ -2655,8 +2787,7 @@ static void a7_after_interp(emu_cpu_t *cpu)
     c->jit_ctx = armv7m_jit_ctx(c);
     c->irq_maybe = true;
 #if ARMV7M_TU
-    c->tu.mode = ARMV7M_TU_LOOSE;
-    c->jit_blocked = c->tu.watch;
+    a7_units(c);
 #endif
 }
 
@@ -2695,10 +2826,7 @@ static void a7_bind(emu_cpu_t *cpu, emu_jit_hot_t *out)
     out->generation = &c->jit_gen;
     out->context = &c->jit_ctx;
 #if ARMV7M_TU
-    /* Blocks count themselves when they end, so the time is not to be had
-     * inside of one; and none runs while a unit watches. */
-    c->tu.mode = ARMV7M_TU_LOOSE;
-    c->jit_blocked = c->tu.watch;
+    a7_units(c);
     out->blocked = &c->jit_blocked;
 #endif
 }

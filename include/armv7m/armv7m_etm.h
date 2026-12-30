@@ -3,8 +3,9 @@
  * armv7m_etm.h - the Cortex-M7's Embedded Trace Macrocell, an ETMv4
  * (armv7m_etm.c, docs/trace.md).
  *
- * armv7m_tu.c is all that calls it: it has the registers' region, runs the core an
- * instruction at a time while this traces, and takes the packets to the pin.
+ * armv7m_tu.c has the registers' region, runs the core an instruction at a time while
+ * this traces, and takes the packets to the pin. Translated code tells it of each
+ * branch by itself, where that is all there is to tell (armv7m_etm_quiet).
  */
 #ifndef ARMV7M_ETM_H
 #define ARMV7M_ETM_H
@@ -33,10 +34,36 @@ void armv7m_etm_made(const struct armv7m_cpu *c);
 void armv7m_etm_enter(const struct armv7m_cpu *c, uint32_t exc, uint32_t from);
 void armv7m_etm_exit(void);
 void armv7m_etm_return(const struct armv7m_cpu *c);
-/* The FPU's registers have been put in the frame that was waiting for them. */
-void armv7m_etm_lazy(void);
+/* The FPU's registers have been put in the frame that was waiting for them, by the
+ * instruction at `pc`. */
+void armv7m_etm_lazy(const struct armv7m_cpu *c, uint32_t pc);
 /* What is held for the sake of fewer bytes, let go. */
 void armv7m_etm_flush(void);
+
+/*
+ * Translated code's side. Between two branches there is nothing to tell but how far
+ * it went, as long as nothing that this has been set to do looks at each instruction.
+ */
+bool armv7m_etm_quiet(void);
+/* Would the instruction w, w1 have to be told of? */
+bool armv7m_etm_atom(const struct armv7m_cpu *c, uint16_t w, uint16_t w1);
+/* Blocks are about to run, from the core's pc on. */
+void armv7m_etm_resume(const struct armv7m_cpu *c);
+/* And no more, for now. */
+void armv7m_etm_rest(void);
+/* All before `pc` has been made, in a line from where the last branch went. */
+void armv7m_etm_reached(const struct armv7m_cpu *c, uint32_t pc);
+/* And the branch at `pc`, which went to `to`. */
+enum {
+    ARMV7M_ETM_DIRECT = 0, /* bit 0 of `to`: whether it was taken; the rest all are */
+    ARMV7M_ETM_CALL,
+    ARMV7M_ETM_INDIRECT,
+    ARMV7M_ETM_INDIRECT_CALL,
+    ARMV7M_ETM_ISB,
+    ARMV7M_ETM_KINDS
+};
+void armv7m_etm_branch(const struct armv7m_cpu *c, uint32_t pc, uint32_t to,
+                       uint32_t kind);
 
 /* armv7m_tu.c's: a packet on its way out, and the DWT's comparators of the pc that
  * have this one, a bit each. */

@@ -15,7 +15,9 @@
  *   - what has to see each access, each exception at its time or a moment of the
  *     cycle counter is run by armv7m_tu_run, an instruction or a stretch at a
  *     time. The JIT stands aside while that is so (`jit_blocked`), and the bus's
- *     fast paths are emptied so that each access reaches the checked functions.
+ *     fast paths are emptied so that each access reaches the checked functions;
+ *   - but an ETM that wants to know of branches alone is told of them by
+ *     translated code (`traced`), whose blocks are for that and no other time.
  */
 #ifndef ARMV7M_TU_H
 #define ARMV7M_TU_H
@@ -43,12 +45,15 @@ typedef struct {
     uint8_t mode;    /* ARMV7M_TU_*                                        */
     bool watch;      /* armv7m_tu_run runs, and not the loop by itself     */
     bool watching;   /* ...and is running it now                           */
+    bool aside;      /* and translated code cannot, in its place           */
+    bool traced;     /* it can, and tells the ETM of each branch           */
     bool data;       /* each access is to be told (armv7m_tu_access)       */
     bool exceptions; /* each entry, exit and return is                     */
     bool again;      /* an access has been refused for want of the time    */
     uint32_t told;   /* of the loop's count, what `retired` has already    */
     uint32_t full;   /* the budget, while it is cut to one instruction     */
-    uint32_t pc;     /* of the instruction that accesses are now made by   */
+    uint32_t pc;     /* of the instruction that accesses are now made by;
+                      * of the one stepped, in a block that is traced      */
 } armv7m_tu_hot_t;
 
 struct armv7m_cpu;
@@ -59,6 +64,11 @@ void armv7m_tu_set_swo(struct armv7m_cpu *c, bool parallel, emu_swo_fn fn, void 
 void armv7m_tu_reset(struct armv7m_cpu *c);
 /* The run is over: the time is told, and the bytes are handed on. */
 void armv7m_tu_slice(struct armv7m_cpu *c);
+/* Between two of translated code's blocks, when the core's count is the time:
+ * for an exception that comes now, or that ended the block (`exceptions`). */
+void armv7m_tu_between(const struct armv7m_cpu *c);
+/* The core locks up over the instruction at `pc` (`traced`). */
+void armv7m_tu_locks_up(const struct armv7m_cpu *c, uint32_t pc);
 /* armv7m_run, with the units watching. */
 emu_run_reason_t armv7m_tu_run(struct armv7m_cpu *c, uint32_t budget,
                                uint32_t *retired);

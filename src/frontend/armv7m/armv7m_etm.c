@@ -129,6 +129,8 @@ static struct etm {
 
     /* From here on it is new each time that it is turned on. */
     struct insn k;
+    bool ahead; /* blocks run: k is where they began since the last branch, and it is
+                 * not known yet how far they have come                         */
     bool spent; /* the step's one instruction was made before the exception  */
     bool chain; /* a handler has returned, and it is not known yet to where  */
     bool open;  /* it is to go on to the next branch, or nobody would know how far
@@ -738,6 +740,7 @@ void armv7m_etm_next(const armv7m_cpu_t *c, uint32_t pc, bool any)
     }
     k.conditional = in_it && !k.branch;
     e.k = k;
+    e.ahead = false;
     e.spent = false;
 }
 
@@ -748,6 +751,123 @@ void armv7m_etm_made(const armv7m_cpu_t *c)
 
         made(to, armv7m_is_exc_return(c, to) && armv7m_handler_mode(c));
     }
+    e.k.valid = false; /* an interrupt that the JIT's dispatcher takes now is behind it */
+}
+
+/* ------------------------------------------------------------------ */
+/* Translated code                                                     */
+/* ------------------------------------------------------------------ */
+
+/* An event field that is the same whatever is run, comparators of the pc apart, for
+ * which the JIT stands aside: not the counter's. */
+static bool steady(uint32_t field)
+{
+    const uint32_t n = field & 7u;
+    const uint32_t first = (field & 0x80u) != 0u ? 2u * n : n;
+    const uint32_t last = (field & 0x80u) != 0u ? first + 1u : n;
+
+    return !((first <= 2u && last >= 2u && ((e.reg[RSCTLR2] >> 16) & 7u) == 2u) ||
+             (first <= 3u && last >= 3u && ((e.reg[RSCTLR3] >> 16) & 7u) == 2u));
+}
+
+/*
+ * Is a branch all that has to be told? An instruction that is none changes nothing
+ * then that the one before it had not, but the time, and that something has been run
+ * since the last branch (made, trace). The registers do not change while it is on.
+ */
+bool armv7m_etm_quiet(void)
+{
+    if (conditions() != 0u || !steady(e.reg[VICTLR]) || !steady(e.reg[TSCTLR])) {
+        return false;
+    }
+    for (uint32_t i = 0u; i < 2u; i++) {
+        const uint32_t event = e.reg[EVENTCTL0R] >> (8u * i);
+
+        if (((e.reg[EVENTCTL1R] >> i) & 1u) != 0u &&
+            (!steady(event) || selected(event, 0u) != 0u)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool armv7m_etm_atom(const armv7m_cpu_t *c, uint16_t w, uint16_t w1)
+{
+    struct insn k = {.valid = true};
+
+    if (armv7m_insn_len(w) == 2u) {
+        narrow(c, w, &k);
+    } else {
+        wide(c, w, w1, &k);
+    }
+    return k.branch;
+}
+
+static void expect(uint32_t pc, uint32_t level)
+{
+    e.k = (struct insn){.valid = true, .done = true, .pc = pc,
+                        .level = (uint8_t)level};
+    e.ahead = true;
+    e.spent = false;
+}
+
+void armv7m_etm_resume(const armv7m_cpu_t *c)
+{
+    const uint32_t pc = c->r[ARMV7M_PC];
+
+    armv7m_etm_reached(c, pc); /* by the blocks of the run before, if nobody asked */
+    /* An EXC_RETURN is the interpreter's, and no instruction. */
+    if (!(armv7m_is_exc_return(c, pc) && armv7m_handler_mode(c))) {
+        expect(pc, level_of(c));
+    }
+}
+
+void armv7m_etm_rest(void)
+{
+    e.ahead = false;
+}
+
+/* How many instructions there are from `at` to `end`, which have been fetched. */
+static uint32_t between(const armv7m_cpu_t *c, uint32_t at, uint32_t end)
+{
+    uint32_t n = 0u;
+    uint16_t w;
+
+    while (at < end && emu_bus_fetch16(c->bus, at, &w) == EMU_FAULT_NONE) {
+        at += armv7m_insn_len(w);
+        n++;
+    }
+    return n;
+}
+
+void armv7m_etm_reached(const armv7m_cpu_t *c, uint32_t pc)
+{
+    if (!e.ahead || pc == e.k.pc) {
+        return;
+    }
+    made(pc, false); /* one for them all */
+    if (option(CYCLES)) {
+        e.time += between(c, e.k.pc, pc) - 1u;
+    }
+    e.k.pc = pc;
+}
+
+void armv7m_etm_branch(const armv7m_cpu_t *c, uint32_t pc, uint32_t to,
+                       uint32_t kind)
+{
+    const uint32_t level = e.k.level;
+
+    armv7m_etm_reached(c, pc);
+    e.k.branch = true;
+    e.k.isb = kind == ARMV7M_ETM_ISB;
+    e.k.done = kind != ARMV7M_ETM_DIRECT || (to & 1u) != 0u;
+    e.k.link = kind == ARMV7M_ETM_CALL || kind == ARMV7M_ETM_INDIRECT_CALL;
+    e.k.indirect = kind == ARMV7M_ETM_INDIRECT || kind == ARMV7M_ETM_INDIRECT_CALL;
+    e.k.after = pc + (kind == ARMV7M_ETM_INDIRECT_CALL ? 2u : 4u); /* a call's: BLX is
+                                                                    * a halfword */
+    to &= ~1u;
+    made(to, false);
+    expect(to, level);
 }
 
 /* ------------------------------------------------------------------ */
@@ -784,7 +904,9 @@ static void exception(uint32_t type, uint32_t from, uint32_t level)
 void armv7m_etm_enter(const armv7m_cpu_t *c, uint32_t exc, uint32_t from)
 {
     const uint32_t handler = c->r[ARMV7M_PC];
+    const bool ahead = e.ahead;
 
+    armv7m_etm_reached(c, from);
     if (e.k.valid && !e.chain && from != e.k.pc) {
         made(from, false); /* an SVC, which has been made */
         e.spent = true;
@@ -805,6 +927,10 @@ void armv7m_etm_enter(const armv7m_cpu_t *c, uint32_t exc, uint32_t from)
         }
     }
     e.chain = false;
+    if (ahead) {
+        expect(handler, HANDLER);
+        return;
+    }
 
     const bool spent = e.spent;
 
@@ -836,8 +962,9 @@ void armv7m_etm_return(const armv7m_cpu_t *c)
     armv7m_etm_next(c, to, true);
 }
 
-void armv7m_etm_lazy(void)
+void armv7m_etm_lazy(const armv7m_cpu_t *c, uint32_t pc)
 {
+    armv7m_etm_reached(c, pc);
     if (e.tracing) {
         exception(LAZY_SAVE, e.k.pc, e.k.level);
         go_to(e.k.pc, e.k.level);

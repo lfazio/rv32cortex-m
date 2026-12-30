@@ -48,6 +48,12 @@
  *     return -- is compared, since the translator declines those and
  *     the interpreter takes it at the same boundary on both sides.
  *
+ * With CFG_ETM the Cortex-M7's Embedded Trace Macrocell is on, set as the bits
+ * behind it say, and **the two traces have to be the same bytes**: the
+ * interpreter's is told an instruction at a time, the JIT's by its blocks, a
+ * branch at a time (CFG_ETM_*). The units' registers are on the bus then, for a
+ * program that stops the trace and starts it again.
+ *
  * fuzz_armv8m_jit.c is this file for an ARMv8-M core (FUZZ_ARMV8M),
  * whose interpreter is held to a Cortex-M33: with a limit under either
  * stack, too, a frame and a half below where it starts.
@@ -90,6 +96,7 @@
 #include "armv7m/armv7m_cpu.h"
 #include "armv7m/armv7m_decode.h"
 #include "armv7m/armv7m_disasm.h"
+#include "armv7m/armv7m_etm.h"
 #include "emu/emu_bus.h"
 
 #include "fuzz_harness.h"
@@ -175,6 +182,18 @@
 #define CFG_VPT (1u << 26)
 #define CFG_VPR(c) ((c) >> 27)
 
+/* The Cortex-M7's alone, which has the units: what the ETM is to do. */
+#define FUZZ_ETM (ARMV7M_TU && !FUZZ_ARMV8M && !FUZZ_ARMV6M)
+#define CFG_ETM (1u << 15)
+#define CFG_ETM_BRANCHES (1u << 16) /* TRCCONFIGR: an address each branch */
+#define CFG_ETM_CYCLES (1u << 17)
+#define CFG_ETM_TIMES (1u << 18)
+#define CFG_ETM_RETURNS (1u << 19)
+#define CFG_ETM_MORE(c) (((c) >> 20) & 15u) /* k_more_etm's row */
+#define CFG_ETM_EXCEPTIONS (1u << 24) /* the DWT's packets of them, too */
+#define CFG_ETM_STAMPS (1u << 25) /* and the ITM's times */
+#define CFG_ETM_THRESHOLD (1u << 26)
+
 /* FUZZ_ARMV8M_TZ: whose the program is, and what the two halves have. */
 #define CFG_NS (1u << 17) /* it starts in the Non-secure state */
 #define CFG_CALLED (1u << 18) /* and that from a BLXNS */
@@ -204,6 +223,17 @@ typedef struct side {
     emu_bus_t bus;
     uint8_t ram[RAM_SIZE];
     uint8_t code[CODE_SIZE]; /* CFG_SMC: this side's copy of the program */
+#if FUZZ_ETM
+    fz_dev_t tu_dev;
+    fz_dev_t tpiu_dev;
+    /* What the port's frames had of the ITM's bytes, 0, and of the ETM's, 1:
+     * the first of them, how many there were, and a sum of all. Which of the
+     * two speaks first is not compared: a block's times come at its end. */
+    uint8_t trace[2][0x4000];
+    uint32_t traced[2];
+    uint32_t trace_sum[2];
+    uint32_t stream; /* whose the next are */
+#endif
 } side_t;
 
 static uint8_t g_code[CODE_SIZE];
@@ -219,6 +249,161 @@ static side_t g_jit = {.run = {.name = "jit", .backend = &armv7m_backend_jit}};
 
 static void dump_program(void);
 
+#if FUZZ_ETM
+#define TPIU_FFCR 0x304u
+#define ETM(r) (0x1000u + (r)) /* in the TPIU's region, the page behind */
+#define TRCPRGCTLR 0x004u
+#define TRCCONFIGR 0x010u
+#define TRCEVENTCTL0R 0x020u
+#define TRCEVENTCTL1R 0x024u
+#define TRCTSCTLR 0x030u
+#define TRCCCCTLR 0x038u
+#define TRCTRACEIDR 0x040u
+#define TRCVICTLR 0x080u
+#define TRCVIPCSSCTLR 0x08Cu
+#define TRCCNTRLDVR0 0x140u
+#define TRCRSCTLR2 0x208u
+#define VIEW_ALL 0x201u /* TRCVICTLR: started, and resource 1, which is true */
+
+/*
+ * What else it may be set to do: that a block can leave out, and that it
+ * cannot, for which the JIT has to stand aside.
+ */
+static const struct {
+    uint16_t at;
+    uint32_t v;
+} k_more_etm[16][3] = {
+    [6] = {{TRCVICTLR, VIEW_ALL | (1u << 19)}}, /* no Handler mode */
+    [7] = {{TRCVICTLR, VIEW_ALL | (1u << 16)}}, /* no Thread mode  */
+    [8] = {{TRCTSCTLR, 1u}},                    /* a time at each branch */
+    [9] = {{TRCRSCTLR2, 0x00010001u}, {TRCTSCTLR, 2u}}, /* one that is never */
+    [10] = {{TRCEVENTCTL0R, 2u}, {TRCEVENTCTL1R, 1u}},  /* an event of nothing */
+    [11] = {{TRCEVENTCTL0R, 1u}, {TRCEVENTCTL1R, 1u}},  /* and of everything */
+    [12] = {{TRCRSCTLR2, 0x00020001u}, {TRCTSCTLR, 2u}, {TRCCNTRLDVR0, 5u}},
+    [13] = {{TRCRSCTLR2, 0x00020001u}, {TRCVICTLR, 0x202u}, {TRCCNTRLDVR0, 3u}},
+    [14] = {{TRCCONFIGR, 0x700u}}, /* the conditional instructions */
+    [15] = {{TRCVICTLR, 1u}, {TRCVIPCSSCTLR, 1u}}, /* from a comparator's pc on */
+};
+
+static void one_byte(side_t *sd, uint8_t b)
+{
+    const uint32_t s = sd->stream - 1u;
+
+    if (s < 2u) { /* 0 is what fills a frame */
+        if (sd->traced[s] < sizeof(sd->trace[s])) {
+            sd->trace[s][sd->traced[s]] = b;
+        }
+        sd->traced[s]++;
+        sd->trace_sum[s] = sd->trace_sum[s] * 0x01000193u + b + 1u;
+    }
+}
+
+/* Whole frames, and what is in front of the first (IHI 0029, D4.2). */
+static void etm_heard(void *ctx, const uint8_t *b, uint32_t n)
+{
+    side_t *const sd = (side_t *)ctx;
+
+    if (n != 16u) {
+        if (n != 0u && (n != 4u || b[0] != 0xFFu || b[3] != 0x7Fu)) {
+            fprintf(stderr, "fuzz-armv7m-jit: %u bytes that are no frame\n",
+                    (unsigned)n);
+            abort();
+        }
+        return;
+    }
+    for (uint32_t i = 0u; i < 16u; i += 2u) {
+        const uint32_t low = (b[15] >> (i / 2u)) & 1u;
+
+        if ((b[i] & 1u) == 0u) {
+            one_byte(sd, (uint8_t)(b[i] | low));
+            if (i != 14u) {
+                one_byte(sd, b[i + 1u]);
+            }
+        } else if (i == 14u || low == 0u) {
+            sd->stream = b[i] >> 1;
+            if (i != 14u) {
+                one_byte(sd, b[i + 1u]);
+            }
+        } else {
+            one_byte(sd, b[i + 1u]); /* still the one before's */
+            sd->stream = b[i] >> 1;
+        }
+    }
+}
+
+static void etm_set(armv7m_cpu_t *c, uint32_t r, uint32_t v)
+{
+    (void)armv7m_tpiu_ops.write(c, ETM(r), 4u, v);
+}
+
+/* As a debugger would, before the core runs. */
+static void etm_on(side_t *sd)
+{
+    armv7m_cpu_t *const c = &sd->cpu;
+    const uint32_t more = CFG_ETM_MORE(g_cfg);
+    uint32_t configr = 1u | ((g_cfg & CFG_ETM_BRANCHES) ? 1u << 3 : 0u) |
+                       ((g_cfg & CFG_ETM_CYCLES) ? 1u << 4 : 0u) |
+                       ((g_cfg & CFG_ETM_TIMES) ? 1u << 11 : 0u) |
+                       ((g_cfg & CFG_ETM_RETURNS) ? 1u << 12 : 0u);
+
+    /* The time is how many instructions there are behind a branch, which a
+     * program that writes over them has made anybody's guess. */
+    if (g_cfg & CFG_SMC) {
+        configr &= ~(1u << 4);
+    }
+    memset(sd->trace, 0, sizeof(sd->trace));
+    memset(sd->traced, 0, sizeof(sd->traced));
+    memset(sd->trace_sum, 0, sizeof(sd->trace_sum));
+    sd->stream = 0u;
+    armv7m_tu_reset(c);
+    armv7m_tu_set_swo(c, true, etm_heard, sd);
+    if ((g_cfg & CFG_ETM) == 0u) {
+        return;
+    }
+    armv7m_tu_enable(c, true);
+    (void)armv7m_tpiu_ops.write(c, TPIU_FFCR, 4u, 0x102u);
+    if (g_cfg & (CFG_ETM_EXCEPTIONS | CFG_ETM_STAMPS)) {
+        (void)armv7m_tu_ops.write(c, 0xFB0u, 4u, 0xC5ACCE55u);
+        (void)armv7m_tu_ops.write(c, 0x1FB0u, 4u, 0xC5ACCE55u);
+        (void)armv7m_tu_ops.write(c, 0xE00u, 4u, 0xFFFFFFFFu);
+        (void)armv7m_tu_ops.write(
+            c, 0xE80u, 4u, 0x00010009u | ((g_cfg & CFG_ETM_STAMPS) ? 2u : 0u));
+        (void)armv7m_tu_ops.write(
+            c, 0x1000u, 4u, (g_cfg & CFG_ETM_EXCEPTIONS) ? 1u << 16 : 0u);
+    }
+    etm_set(c, TRCTRACEIDR, 2u);
+    etm_set(c, TRCVICTLR, VIEW_ALL);
+    etm_set(c, TRCCCCTLR, (g_cfg & CFG_ETM_THRESHOLD) ? 6u : 0u);
+    for (uint32_t i = 0u; i < 3u && k_more_etm[more][i].at != 0u; i++) {
+        if (k_more_etm[more][i].at == TRCCONFIGR) {
+            configr |= k_more_etm[more][i].v;
+        } else {
+            etm_set(c, k_more_etm[more][i].at, k_more_etm[more][i].v);
+        }
+    }
+    if (more == 15u) {
+        (void)armv7m_tu_ops.write(c, 0x1FB0u, 4u, 0xC5ACCE55u);
+        (void)armv7m_tu_ops.write(c, 0x1020u, 4u, CODE_BASE + 8u);
+        (void)armv7m_tu_ops.write(c, 0x1028u, 4u, 8u);
+    }
+    etm_set(c, TRCCONFIGR, configr);
+    etm_set(c, TRCPRGCTLR, 1u);
+}
+
+/* And after it: all that the units have still held. */
+static void etm_off(armv7m_cpu_t *c)
+{
+    armv7m_tu_slice(c);
+    etm_set(c, TRCPRGCTLR, 0u);
+    (void)armv7m_tpiu_ops.write(c, TPIU_FFCR, 4u, 0x100u);
+}
+
+static void before_run(fz_side_t *run)
+{
+    etm_on((side_t *)(void *)run); /* `run` is its first */
+}
+#endif
+
 /*
  * Translated code keeps N, Z, C and V in four words of their own and
  * xPSR's copy stale; the frontend's run op packs them on the way out,
@@ -227,6 +412,11 @@ static void dump_program(void);
 static void after_run(emu_cpu_t *cpu)
 {
     armv7m_flags_pack((armv7m_cpu_t *)(void *)cpu);
+#if FUZZ_ETM
+    if (g_cfg & CFG_ETM) {
+        etm_off((armv7m_cpu_t *)(void *)cpu);
+    }
+#endif
 }
 
 static const fz_target_t g_target = {
@@ -239,6 +429,9 @@ static const fz_target_t g_target = {
     .active = &armv7m_backend,
     .budget = 20000u,
     .slice = 1024u,
+#if FUZZ_ETM
+    .before_run = before_run,
+#endif
     .after_run = after_run,
     .dump = dump_program,
 };
@@ -434,6 +627,13 @@ static void build(side_t *sd)
         || !emu_bus_add_mmio(&sd->bus, "scs-ns", ARMV8M_SCS_NS_BASE,
                              ARMV7M_SCS_SIZE, &fz_dev_ops, &sd->scs_ns_dev)
 #endif
+#if FUZZ_ETM
+        || ((g_cfg & CFG_ETM) != 0u &&
+            (!emu_bus_add_mmio(&sd->bus, "itm-dwt", ARMV7M_TU_BASE, ARMV7M_TU_SIZE,
+                               &fz_dev_ops, &sd->tu_dev) ||
+             !emu_bus_add_mmio(&sd->bus, "tpiu", ARMV7M_TPIU_BASE,
+                               ARMV7M_TPIU_SIZE, &fz_dev_ops, &sd->tpiu_dev)))
+#endif
     ) {
         fprintf(stderr, "%s: could not build the bus\n", g_target.name);
         abort();
@@ -465,6 +665,11 @@ static void build(side_t *sd)
         .filter = scs_filter,
         .after_write = scs_after_write,
     };
+#if FUZZ_ETM
+    sd->tu_dev = (fz_dev_t){.ops = &armv7m_tu_ops, .ctx = c, .side = &sd->run};
+    sd->tpiu_dev =
+        (fz_dev_t){.ops = &armv7m_tpiu_ops, .ctx = c, .side = &sd->run};
+#endif
 #if FUZZ_ARMV8M_TZ
     sd->scs_ns_dev = sd->scs_dev;
     sd->scs_dev.ops = &armv8m_tz_scs_ops;
@@ -590,6 +795,19 @@ static void dump_program(void)
         }
         off += n;
     }
+#if FUZZ_ETM
+    for (uint32_t s = 0u; s < 4u; s++) {
+        const side_t *const sd = (s & 1u) ? &g_jit : &g_interp;
+
+        if (sd->traced[s / 2u] != 0u) {
+            fprintf(stderr, "  %s of %s:", (s < 2u) ? "itm" : "etm", sd->run.name);
+            for (uint32_t i = 0u; i < sd->traced[s / 2u] && i < 256u; i++) {
+                fprintf(stderr, " %02x", (unsigned)sd->trace[s / 2u][i]);
+            }
+            fprintf(stderr, "\n");
+        }
+    }
+#endif
 }
 
 #if FUZZ_ARMV8M_TZ
@@ -728,6 +946,15 @@ static void compare(void)
     if (g_cfg & CFG_SMC) {
         fz_diff_mem(&g_target, "code", g_interp.code, g_jit.code, CODE_SIZE);
     }
+#if FUZZ_ETM
+    for (uint32_t s = 0u; s < 2u; s++) {
+        fz_diff(&g_target, "trace bytes", s, g_interp.traced[s], g_jit.traced[s]);
+        fz_diff_mem(&g_target, (s == 0u) ? "itm" : "etm", g_interp.trace[s],
+                    g_jit.trace[s], sizeof(g_jit.trace[s]));
+        fz_diff(&g_target, "trace sum", s, g_interp.trace_sum[s],
+                g_jit.trace_sum[s]);
+    }
+#endif
     fz_verdict(&g_target, &g_interp.run, &g_jit.run);
     /* Stopped in PendSV's, SysTick's or an external interrupt's handler. */
     if ((g_interp.cpu.xpsr & 0x1FFu) >= ARMV7M_EXC_PENDSV) {
