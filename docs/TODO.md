@@ -214,9 +214,6 @@ hardware.
 
 ## GdbTrace
 
-- [ ] **Test it on a Nucleo-L476RG**: a Cortex-M4 whose ETM is an ETMv3, the F446's
-      kind, on a board that neither its own notes nor these have a run of. The SWO
-      first, then the ETM by the ways that [trace.md](trace.md#the-oracle) lists.
 - [ ] **The Cortex-A53 of a Raspberry Pi Zero 2 W**, by the debugprobe and JTAG:
       - the probe's firmware speaks SWD alone (`DAP_JTAG` is 0 in its
         `DAP_config.h`): JTAG has to be written for it, the pins driven one by one
@@ -227,3 +224,7 @@ hardware.
       - GdbTrace itself: four cores of 64 bits, ARMv8-A's registers, exception
         levels and MMU, where it knows Cortex-M, RISC-V and programs of
         the host. OpenOCD has the part's description (`target/bcm2837.cfg`).
+- [ ] **English and French**: every text it shows is French and written where it is
+      used. The window, the command line, what the MCP tools and the VS Code
+      extension say and the wiki, in either, chosen by an option or by the
+      environment's language.

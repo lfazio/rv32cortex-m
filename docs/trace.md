@@ -1183,7 +1183,27 @@ three of them, and the F746's is what stages 4 and 5 were held to:
 | RP2350 | M33, ETMv4.2 | the TPIU's capture FIFO, emptied into RAM by a DMA channel (`--etm-port etr`) |
 
 It decodes them itself, and holds its decoder to OpenCSD's. The F446's is ETMv3,
-another protocol.
+another protocol, and so is the L476RG's.
+
+**GdbTrace on a Nucleo-L476RG** (2026-12-30; GdbTrace at `8c7b21b`, a Cortex-M4
+r0p1 at 16 MHz, ETMv3.5 by the SWO pin). The F446's tests given to this board, the
+acceptance, the faults and the semihosting, these two by both of OpenOCD's ways to
+the ST-LINK: 35 pass and one is skipped, Keil's pack for the part not being here.
+598,238 instructions were read back with no error of the decoder and no overflow;
+665 calls of a function that goes round once more at each call were each counted
+right; a range's trace is OpenCSD's, instruction for instruction. Counted,
+conditional and watched stops were right too. What came of it:
+
+- **a hardware breakpoint too many loses the target.** The core has six
+  comparators: gdb answers `^running` to the resume and then, the server having
+  refused the seventh, `^error` with the same number. The second answer was dropped,
+  and the target, which had not moved, was shown running for good. Seen here, and
+  nothing in it is this board's;
+- the option bytes of an STM32L4 were not decoded, which it said;
+- there was no configuration, example or test for the board.
+
+All three are done in a copy, as two patches for GdbTrace that it has not taken yet:
+the L4's option bytes read as RM0351 has them (3.7.8 to 3.7.16), never written.
 
 ## Stages
 
