@@ -47,14 +47,6 @@ off everything that was neither.
       in the frontend and the JIT. The RVA profiles wait for it: RVI20U32
       is implemented, and RVA20 and RVA22 are defined for 64 bits alone
       ([frontend/rv32.md](frontend/rv32.md#profiles)).
-- [ ] **The vector extension past Zve32f**: Zve64x/f/d, then V and its
-      `misa` bit ([frontend/rv32-vector.md](frontend/rv32-vector.md)), wanted
-      2026-12-29. All of it is in, on `wip/zve64`; left are the mutants that
-      survive in `rv_vec.c`, `rv_vec_el.inc` and `rv_fpu.c`, rows in the
-      build matrix and a whole run of it, Zve32f's speed and size on the
-      boards against before, and the loops of 64-bit elements timed there.
-      The UDB and Sail configurations wait for an arch-test pin with vector
-      suites.
 
 ## PowerPC
 

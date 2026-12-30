@@ -132,8 +132,9 @@ Spike makes a NaN of it canonical, and the specification permits either.
 
 `tests/guest/vecall.c` runs every encoding of OP-V and of the vector
 accesses there is and prints a checksum a line: 1,018 lines, the same as
-Spike's on both backends, and on the F746 under the JIT the same as the
-host's (V, `-DVECALL_CASES=4 -DVECALL_REPS=10`, 2026-12-29).
+Spike's on both backends, and under the JIT on the F746 and on the N6 the
+same as the host's (V, `-DVECALL_CASES=4 -DVECALL_REPS=10`, 80.8 M
+instructions in 106 s and in 53, 2026-12-30).
 `probes/vec-e64-fault.S` and `probes/vec-fp-e64.S` ask Spike the rest, and
 `scripts/fuzz.sh SECS rv32-v` holds one backend to the other.
 
