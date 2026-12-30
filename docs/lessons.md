@@ -7917,6 +7917,17 @@ under the JIT, in five commits (`c005a38` to `808e8eb`).
   `fmadd.s` and most conversions. Six places had the test of the rounding
   mode and nine had not; it is asked in one now, before any of them. And a unit test had
   asked FSQRT with an rs2 of 2 since it was written, and thrown away what the call returned.
+  The check costs nothing that the F746 shows: Whetstone 26.81 and 26.78 cycles an
+  instruction under the JIT, and interpreted, at three layouts, 127.6, 128.6 and
+  132.0 before and 128.6, 129.0 and 130.7 after.
+- **Given back, it has the right answer.** What the translator does with
+  doublewords had 21 mutants alive under 1,018 lines from both backends, most of
+  which made it leave an instruction to the helper, or take one with
+  registers that are no group's first, which `vecall` had in no translated
+  block. `test_lowered` reads the IR: 36 words of the assembler's, and for each
+  whether a copy or an operation is there, on what immediate, and that VS is
+  marked. Two live, the same bytes copied as halfwords or as words, and an operand
+  that nothing reads.
 - **A register nobody had set.** To have rs1 other than x11, `vecall` took any
   of the 32 with whatever it held, and lines of `.vx` differed from Spike's: what a
   simulator leaves in a register at reset is its own. The stub sets those that are

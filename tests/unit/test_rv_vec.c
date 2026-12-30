@@ -13,8 +13,9 @@
  * than a segment, one that starts in the middle of a doubleword, and one
  * that can only be written.
  *
- * And that the short way is taken where it can be: nothing else would say
- * so but the time.
+ * And that the short way is taken where it can be, and that translated code
+ * keeps what it can of the instructions: nothing else would say so but the
+ * time.
  */
 #include "tests.h"
 
@@ -22,6 +23,8 @@
 #include "rv32/rv_vec.h"
 
 #include "emu/emu_bus.h"
+
+#include "rv32/rv_ir.h"
 
 #include <stdbool.h>
 #include <string.h>
@@ -486,9 +489,125 @@ static void test_short_ways(void)
 }
 #endif
 
+#if RV_EXT_ZVE32X && EMU_HAVE_JIT
+/*
+ * What is ordinary stays in translated code. An instruction that the
+ * translator gives back to rv_hart_vec has the same answer, so nothing that
+ * compares answers can tell; and one that it takes and should not have, of
+ * registers there cannot be, is refused by nobody. The words are the
+ * assembler's.
+ */
+static void test_lowered(void)
+{
+    static const struct {
+        uint32_t vtype, insn;
+        uint8_t op; /* or 0, for the call */
+    } k[] = {
+        /* whole registers, whatever vtype is */
+        {0xD0u, 0x02858487u, EMU_IR_VMEM}, /* vl1re8.v v9, (a1) */
+        {0xD0u, 0x2285d507u, EMU_IR_VMEM}, /* vl2re16.v v10, (a1) */
+        {0xD0u, 0x6285e607u, EMU_IR_VMEM}, /* vl4re32.v v12, (a1) */
+        {0xD0u, 0x028584a7u, EMU_IR_VMEM}, /* vs1r.v v9, (a1) */
+        {0xD0u, 0xe2858827u, EMU_IR_VMEM}, /* vs8r.v v16, (a1) */
+#if RV_ELEN == 64
+        {0xD0u, 0xe285f407u, EMU_IR_VMEM}, /* vl8re64.v v8, (a1) */
+        {0xD0u, 0x0285f487u, EMU_IR_VMEM}, /* vl1re64.v v9, (a1) */
+        /* doublewords: e64, m2 */
+        {0xD9u, 0x0205f407u, EMU_IR_VMEM}, /* vle64.v v8, (a1) */
+        {0xD9u, 0x0205f427u, EMU_IR_VMEM}, /* vse64.v v8, (a1) */
+        {0xD9u, 0x270c0457u, EMU_IR_VOP}, /* vand.vv v8, v16, v24 */
+        {0xD9u, 0x2b0c0457u, EMU_IR_VOP}, /* vor.vv v8, v16, v24 */
+        {0xD9u, 0x2f0c0457u, EMU_IR_VOP}, /* vxor.vv v8, v16, v24 */
+        {0xD9u, 0x5e080457u, EMU_IR_VOP}, /* vmv.v.v v8, v16 */
+        {0xD9u, 0x270fb457u, EMU_IR_VOP}, /* vand.vi v8, v16, -1 */
+        {0xD9u, 0x2b003457u, EMU_IR_VOP}, /* vor.vi v8, v16, 0 */
+        {0xD9u, 0x2f0fb457u, EMU_IR_VOP}, /* vxor.vi v8, v16, -1 */
+        {0xD9u, 0x5e003457u, EMU_IR_VOP}, /* vmv.v.i v8, 0 */
+        {0xD9u, 0x5e0fb457u, EMU_IR_VOP}, /* vmv.v.i v8, -1 */
+        {0xD8u, 0x270c04d7u, EMU_IR_VOP}, /* m1: vand.vv v9, v16, v24 */
+        {0xD8u, 0x271c0457u, EMU_IR_VOP}, /* m1: vand.vv v8, v17, v24 */
+        {0xD8u, 0x270c8457u, EMU_IR_VOP}, /* m1: vand.vv v8, v16, v25 */
+        {0xD8u, 0x5e0804d7u, EMU_IR_VOP}, /* m1: vmv.v.v v9, v16 */
+        {0xD8u, 0x5e088457u, EMU_IR_VOP}, /* m1: vmv.v.v v8, v17 */
+        {0xDBu, 0x270c0457u, EMU_IR_VOP}, /* m8: vand.vv v8, v16, v24 */
+        /* what has no two words the same, or none of its own */
+        {0xD9u, 0x5e02b457u, 0u}, /* vmv.v.i v8, 5 */
+        {0xD9u, 0x2700b457u, 0u}, /* vand.vi v8, v16, 1 */
+        {0xD9u, 0x250c0457u, 0u}, /* vand.vv v8, v16, v24, v0.t */
+        {0xD9u, 0x030c0457u, 0u}, /* vadd.vv v8, v16, v24 */
+        {0xD9u, 0x2705c457u, 0u}, /* vand.vx v8, v16, a1 */
+        /* what is no instruction: a register that is no group's first */
+        {0xD9u, 0x270c04d7u, 0u}, /* vand.vv v9, v16, v24 */
+        {0xD9u, 0x271c0457u, 0u}, /* vand.vv v8, v17, v24 */
+        {0xD9u, 0x270c8457u, 0u}, /* vand.vv v8, v16, v25 */
+        {0xD9u, 0x5e0804d7u, 0u}, /* vmv.v.v v9, v16 */
+        {0xD9u, 0x5e088457u, 0u}, /* vmv.v.v v8, v17 */
+        {0xD9u, 0x2b0034d7u, 0u}, /* vor.vi v9, v16, 0 */
+        {0xD9u, 0x2b103457u, 0u}, /* vor.vi v8, v17, 0 */
+#else
+        {0xD0u, 0xe285f407u, 0u}, /* vl8re64.v v8, (a1) */
+        {0xD0u, 0x0285f487u, 0u}, /* vl1re64.v v9, (a1) */
+#endif
+    };
+    static emu_ir_block_t b;
+    side_t *const s = &g_side[0];
+
+    side_init(s);
+    s->h.mstatus = (s->h.mstatus & ~(uint32_t)MSTATUS_VS_MASK) | (1u << 9); /* Initial */
+    /*
+     * Each after its block's vsetvli, and in a block that began after it and
+     * goes by the vtype there is (never the block's first: rv_ir_vec_guess).
+     */
+    for (uint32_t i = 0u; i < 2u * sizeof(k) / sizeof(k[0]); i++) {
+        const uint32_t insn = k[i / 2u].insn, vtype = k[i / 2u].vtype;
+        /* where a misaligned access is refused, no access is copied inline */
+        const uint8_t op =
+            (RV_MISALIGNED_OK || k[i / 2u].op != EMU_IR_VMEM) ? k[i / 2u].op : 0u;
+        /* vsetvli zero, a0, vtype, or a nop; the instruction; ecall */
+        const uint32_t code[3] = {((i & 1u) != 0u) ? 0x13u : 0x00057057u | (vtype << 20),
+                                  insn, 0x73u};
+        uint32_t vmem = 0u, vop = 0u, dirty = 0u;
+        uint32_t scalar = 0x5u; /* what an immediate form is given */
+
+        memcpy(s->mem[0], code, sizeof(code));
+        s->h.vtype = vtype;
+        CHECK(rv_ir_translate((emu_cpu_t *)&s->h, 0x80000000u, &b) != 0u);
+        for (uint32_t j = 0u; j < b.count; j++) {
+            const emu_ir_insn_t *const n = &b.insn[j];
+
+            vmem += (n->op == EMU_IR_VMEM) ? 1u : 0u;
+            vop += (n->op == EMU_IR_VOP) ? 1u : 0u;
+            dirty += (n->op == EMU_IR_ORI && n->imm == MSTATUS_VS_MASK) ? 1u : 0u;
+            for (uint32_t c = 0u; n->op == EMU_IR_VOP && c < j; c++) {
+                if (b.insn[c].op == EMU_IR_CONST && b.insn[c].dst == n->a) {
+                    scalar = b.insn[c].imm;
+                }
+            }
+            /* a copy is of bytes, halves or words: there is no other */
+            CHECK(n->op != EMU_IR_VMEM || EMU_IR_VMEM_EEW(n->imm) < 3u);
+        }
+        const uint32_t imm = (uint32_t)((int32_t)(insn << 12) >> 27);
+        const bool ok = vmem == ((op == EMU_IR_VMEM) ? 1u : 0u) &&
+                        vop == ((op == EMU_IR_VOP) ? 1u : 0u) &&
+                        (op == 0u || dirty == 1u) &&
+                        (vop == 0u || ((insn >> 12) & 7u) != 3u || scalar == imm);
+
+        if (!ok) {
+            printf("  %08x under vtype %02x: %u copies, %u operations of %08x, VS %u\n",
+                   (unsigned)insn, (unsigned)vtype, (unsigned)vmem, (unsigned)vop,
+                   (unsigned)scalar, (unsigned)dirty);
+        }
+        CHECK(ok);
+    }
+}
+#endif
+
 void test_rv_vec(void)
 {
 #if RV_EXT_ZVE32X
     test_short_ways();
+#endif
+#if RV_EXT_ZVE32X && EMU_HAVE_JIT
+    test_lowered();
 #endif
 }

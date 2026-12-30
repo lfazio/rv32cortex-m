@@ -974,7 +974,8 @@ rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
      * and a NaN's result. Asked here, of all of them: asked by each, half
      * had not (tests/arch-test/probes/fp-words.S).
      */
-    if ((opcode != OP_FP || f_rounds(funct7 >> 2)) && !f_rm_valid(f_rm(h, rm))) {
+    if (rm > FRM_RMM && !f_rm_valid(f_rm(h, rm)) &&
+        (opcode != OP_FP || f_rounds(funct7 >> 2))) {
         *tval = insn;
         return RV_EXC_ILLEGAL_INSN;
     }

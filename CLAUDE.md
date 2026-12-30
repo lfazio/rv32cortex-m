@@ -500,7 +500,8 @@ Each has cost more than one session, and every one recurred.
   to the interpreter, until 385 ordinary ones were to stay in translated code
   (`m68020_ordinary.h`); the quick arithmetic, 120 left, 32 once what it may
   refuse was written down (`test_quick`). And that table was empty the first
-  time, the assembler having refused a line, and passed: count the words. And
+  time, the assembler having refused a line, and passed: count the words. It recurred
+  with RV32's doublewords, 21 alive under 1,018 lines equal to Spike's (`test_lowered`). And
   a run that is killed is not a run that failed: `mutate-file.py` gives each
   mutant five times what the unbroken file takes beside as many, and counts
   the "late" apart.

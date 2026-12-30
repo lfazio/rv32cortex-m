@@ -669,6 +669,11 @@ RAM, and the call translated code makes for one -- is `test_rv_vec.c`'s:
 60,000 random ones around the ends of RAMs, a ROM, a device and holes, each
 made an element at a time too, and the registers, the memory, the trap,
 `vstart`, the reservation and what the device was asked compared.
+`test_lowered`, beside it, says which of the whole-register accesses and of the
+instructions at SEW 64 stay in translated code and which go to the
+helper: the answer is the same either way, and nothing else would tell. With
+these every line of `rv_vec.c`, of `rv_vec_el.inc` and of what `rv_ir.c` does with
+doublewords has been broken in turn; what lives gives the same answer.
 
 **Two generated guests and Spike.** `tests/guest/vecgen.c` writes its own
 instruction words: 97 operations, 69 of them integer, at every SEW and
