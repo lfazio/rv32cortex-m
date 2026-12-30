@@ -688,11 +688,8 @@ was, and what became of the behaviour:
 | option | then | now |
 |---|---|---|
 | loop chaining | on by default; chained a back edge to the block's own start | unconditional, and exits chain to *other* blocks too |
-| inlining the peripheral window | 2.2–3.1× to drivers, −53% to compute if always on, so armed after 64 passthrough accesses | **does not exist.** The IR backends inline guest RAM only; a peripheral access is a helper call |
+| inlining the peripheral window | 2.2–3.1× to drivers, −53% to compute if always on, so armed after 64 passthrough accesses | the IR backends inline it by the same rule, `EMU_JIT_PT_ARM_AT` ([../performance.md](../performance.md#driver-performance-the-passthrough-window)); PowerPC and the 68000 do not |
 | eliding the reload, and the dead store | off by default; neutral at 48 KB and a regression at 12 KB | unconditional in both backends, as a one-instruction window |
-
-The driver-shaped workload is therefore slower than these documents used
-to say, by an amount nobody has measured since.
 
 ## Things that did not work
 
