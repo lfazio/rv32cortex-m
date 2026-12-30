@@ -1202,8 +1202,9 @@ conditional and watched stops were right too. What came of it:
 - the option bytes of an STM32L4 were not decoded, which it said;
 - there was no configuration, example or test for the board.
 
-All three are done in a copy, as two patches for GdbTrace that it has not taken yet:
-the L4's option bytes read as RM0351 has them (3.7.8 to 3.7.16), never written.
+All three are in GdbTrace since the same day (`16c45da`, `3837f29`): a refused resume
+is a stop that says why, and the L4's option bytes are read as RM0351 has them (3.7.8
+to 3.7.16), never written.
 
 ## Stages
 
