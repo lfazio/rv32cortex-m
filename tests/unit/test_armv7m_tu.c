@@ -1939,6 +1939,47 @@ static void test_etm_in_blocks(void)
 }
 
 /*
+ * A branch in an IT block that the translator leaves to the interpreter: the whole of the
+ * IT is, and what stands behind it is run only where the branch is not taken. Traced or
+ * not: what the ETM is not told of is refused by itself, and would hide the other.
+ */
+static void test_etm_left_in_it(void)
+{
+    static const uint16_t k_code[] = {
+        0x25C8,         /*  0: movs r5, #200          */
+        0xA304,         /*  2: add r3, pc, #16        */
+        0x3301,         /*  4: adds r3, #1            */
+        0x3101,         /*  6: adds r1, #1            */
+        0x07E8,         /*  8: lsls r0, r5, #31       */
+        0xBF08,         /*  a: it eq                  */
+        0x4718,         /*  c: bxeq r3                */
+        0x3601,         /*  e: adds r6, #1            */
+        0xBF00,         /* 10: nop                    */
+        0xBF00,         /* 12: nop                    */
+        0x3D01,         /* 14: subs r5, #1            */
+        0xD1F6,         /* 16: bne.n 6 <.text+0x6>    */
+        0xBE00,         /* 18: bkpt 0x0000            */
+        0xBF00,         /* 1a: nop                    */
+    };
+
+    for (uint32_t i = 0u; i < 4u; i++) {
+        const bool jit = (i & 1u) != 0u;
+        const bool traced = i >= 2u;
+
+        etm(0u);
+        code(k_code, sizeof(k_code) / sizeof(k_code[0]));
+        poke(TRCPRGCTLR, traced ? 1u : 0u);
+        CHECK(g_cpu.tu.traced == traced && !g_cpu.tu.aside);
+        by_backend(jit, NULL);
+        CHECK_EQ(g_cpu.r[1], 200u);
+        CHECK_EQ(g_cpu.r[6], 100u);
+        CHECK(!jit || g_entered >= 100u);
+        as_interpreted(jit, traced ? 60u : 0u, 0u);
+    }
+    g_pin.n = 0u;
+}
+
+/*
  * When a branch is all that there is to tell, and when the JIT has to stand aside: an
  * event that is said at each instruction, or that the counter decides, which goes at each.
  * Selector 0 is never and 1 always; 2 and 3 are TRCRSCTLR2 and 3, whose bits 19:16
@@ -2049,6 +2090,48 @@ static void test_exceptions_in_blocks(void)
         CHECK(both == 0u ? s_by[0].n[1] == 0u : s_by[0].n[1] > 60u * 8u);
         CHECK(memcmp(&s_by[0], &s_by[1], sizeof(s_by[0])) == 0);
     }
+}
+
+/*
+ * That a trace has begun is said with its first instruction, and translated code tells the
+ * ETM of nothing until there is a branch: it is before what the program has another unit
+ * do, a word of its own, or the formatter turned off, which leaves out what the ETM says
+ * after; and before what is done from outside, between one run and the next.
+ */
+static void from_outside(uint32_t slice)
+{
+    if (slice == 1u) {
+        poke(ITM, 0x55u);
+    }
+}
+
+static void test_etm_beside(void)
+{
+    static const uint16_t k_code[3][5] = {
+        {NOP, NOP, 0x6001 /* str r1, [r0] */, NOP, 0xBE00},
+        {NOP, NOP, 0x6026 /* str r6, [r4] */, NOP, 0xBE00},
+        {NOP, NOP, NOP, NOP, 0xBE00},
+    };
+
+    for (uint32_t i = 0u; i < 3u; i++) {
+        for (uint32_t jit = 0u; jit < 2u; jit++) {
+            etm(0u);
+            code(k_code[i], 5u);
+            g_cpu.r[0] = ITM;
+            g_cpu.r[1] = 0x12345678u;
+            g_cpu.r[4] = TPIU_FFCR;
+            g_cpu.r[6] = 0x100u;
+            poke(TRCPRGCTLR, 1u);
+            CHECK(g_cpu.tu.traced && !g_cpu.tu.aside);
+            by_backend(jit != 0u, i == 2u ? from_outside : NULL);
+            CHECK(jit == 0u || g_entered != 0u);
+            for (uint32_t w = 0u; w < 8u; w++) {
+                poke(ITM, w);
+            }
+            as_interpreted(jit != 0u, 40u, 0u);
+        }
+    }
+    g_pin.n = 0u;
 }
 
 static void interrupted(uint32_t slice)
@@ -2417,8 +2500,10 @@ void test_armv7m_tu(void)
     test_etm_ends();
 #if EMU_HAVE_JIT
     test_etm_in_blocks();
+    test_etm_left_in_it();
     test_etm_when_aside();
     test_exceptions_in_blocks();
+    test_etm_beside();
     test_etm_interrupted();
 #endif
     test_etm_returns();
