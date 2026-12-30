@@ -12,10 +12,11 @@
  *     a block when it ends. A register that needs it to the instruction refuses
  *     the access the first time (ARMV7M_X_AGAIN), and the loop writes the count
  *     down and makes the instruction again, the last of a budget cut to it;
- *   - what has to see each access, each exception at its time or a moment of the
- *     cycle counter is run by armv7m_tu_run, an instruction or a stretch at a
- *     time. The JIT stands aside while that is so (`jit_blocked`), and the bus's
- *     fast paths are emptied so that each access reaches the checked functions;
+ *   - what has to see each access or a moment of the cycle counter is run by
+ *     armv7m_tu_run, an instruction or a stretch at a time. The JIT stands aside
+ *     while that is so (`jit_blocked`), and the bus's fast paths are emptied so that
+ *     each access reaches the checked functions. An exception is said as it is
+ *     taken, by either, which between two blocks is where the block ends;
  *   - but an ETM that wants to know of branches alone is told of them by
  *     translated code (`traced`), whose blocks are for that and no other time.
  */

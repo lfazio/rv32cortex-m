@@ -1825,6 +1825,8 @@ static void by_backend(bool jit, void (*at)(uint32_t slice))
     g_fell = after.interp_fallbacks - before.interp_fallbacks;
 }
 
+enum { FEW = 60 };
+
 /* The interpreter's bytes, `least` or more; and then the JIT's, which have to be the
  * same, of blocks: one instruction in `few`, if that is not 0, is the most that the
  * interpreter may have been left. */
@@ -1856,61 +1858,140 @@ static void as_interpreted(bool jit, uint32_t least, uint32_t few)
  * -- **and it was translated code**, but for LDRT, which is the interpreter's from
  * inside of a block, and the few turns before the loop was one.
  */
+static const uint16_t k_branches[] = {
+    0x25C8,         /*    movs  r5, #200             */
+    0x2001,         /* 1: movs  r0, #1               */
+    0xF000, 0xF822, /*    bl    7f                   */
+    0xB110,         /*    cbz   r0, 2f: it is not    */
+    0xB908,         /*    cbnz  r0, 2f: it is        */
+    NOP, NOP,       /*                               */
+    0x2D64,         /* 2: cmp   r5, #100             */
+    0xD100,         /*    bne   3f: once it is not   */
+    NOP,            /*                               */
+    0xE8DF, 0xF000, /* 3: tbb   [pc, r0]             */
+    0x0101,         /*    both to the next           */
+    0xF20F, 0x0335, /*    adr   r3, 8f + 1           */
+    0x4798,         /*    blx   r3                   */
+    0xE002,         /*    b     6f                   */
+    NOP, NOP, NOP,  /*                               */
+    0xF3BF, 0x8F6F, /* 6: isb                        */
+    0xF015, 0x0F01, /*    tst   r5, #1               */
+    0xBF08,         /*    it    eq                   */
+    0xE001,         /*    beq   4f                   */
+    0x3701,         /*    adds  r7, #1               */
+    NOP,            /*                               */
+    0xBF0C,         /* 4: ite   eq                   */
+    0x3601,         /*    addeq r6, #1               */
+    0x3701,         /*    addne r7, #1               */
+    0x4C06,         /*    ldr   r4, =RAM + 0xF000    */
+    0xF854, 0x4E00, /*    ldrt  r4, [r4]             */
+    0x3D01,         /*    subs  r5, #1               */
+    0xD1DB,         /*    bne   1b                   */
+    0xBE00,         /*    bkpt                       */
+    0x3201,         /* 7: adds  r2, #1               */
+    0x4770,         /*    bx    lr                   */
+    NOP, NOP,       /*                               */
+    0xB510,         /* 8: push  {r4, lr}             */
+    0x3201,         /*    adds  r2, #1               */
+    0xBD10,         /*    pop   {r4, pc}             */
+    0x0000,         /*                               */
+    0xF000, 0x2000, /*    RAM + 0xF000               */
+};
+
+/* By both, and `traced` is what the JIT is to have been. */
+static void branches(uint32_t configr, const uint32_t *regs, bool traced)
+{
+    for (uint32_t jit = 0u; jit < 2u; jit++) {
+        etm(configr);
+        if (regs != NULL) {
+            poke(TRCVICTLR, 0x200u | regs[0]);
+            poke(TRCTSCTLR, regs[1]);
+            poke(TRCEVENTCTL0R, regs[2]);
+            poke(TRCEVENTCTL1R, regs[3]);
+            poke(TRCRSCTLR2, regs[4]);
+            poke(TRCRSCTLR3, regs[5]);
+            poke(TRCCNTRLDVR0, 9u);
+        }
+        code(k_branches, sizeof(k_branches) / sizeof(k_branches[0]));
+        poke(TRCPRGCTLR, 1u);
+        CHECK_EQ(g_cpu.tu.traced, traced);
+        CHECK_EQ(g_cpu.tu.aside, !traced);
+        CHECK_EQ(g_cpu.jit_blocked, !traced);
+        by_backend(jit != 0u, NULL);
+        CHECK_EQ(g_cpu.r[2], 400u);
+        CHECK_EQ(g_cpu.r[6], 100u);
+        CHECK_EQ(g_cpu.r[7], 200u);
+        as_interpreted(jit != 0u, 0u, traced ? FEW : 0u);
+    }
+    g_pin.n = 0u;
+}
+
 static void test_etm_in_blocks(void)
 {
-    static const uint16_t k_code[] = {
-        0x25C8,         /*    movs  r5, #200             */
-        0x2001,         /* 1: movs  r0, #1               */
-        0xF000, 0xF81B, /*    bl    7f                   */
-        0xB108,         /*    cbz   r0, 2f: it is not    */
-        0xB900,         /*    cbnz  r0, 2f: it is        */
-        NOP,            /*                               */
-        0x2D64,         /* 2: cmp   r5, #100             */
-        0xD100,         /*    bne   3f: once it is not   */
-        NOP,            /*                               */
-        0xE8DF, 0xF000, /* 3: tbb   [pc, r0]             */
-        0x0101,         /*    both to the next           */
-        0xF20F, 0x0329, /*    adr   r3, 8f + 1           */
-        0x4798,         /*    blx   r3                   */
-        0xE000,         /*    b     6f                   */
-        NOP,            /*                               */
-        0xF3BF, 0x8F6F, /* 6: isb                        */
-        0xF015, 0x0F01, /*    tst   r5, #1               */
-        0xBF0C,         /*    ite   eq                   */
-        0x3601,         /*    addeq r6, #1               */
-        0x3701,         /*    addne r7, #1               */
-        0x4C06,         /*    ldr   r4, =RAM + 0xF000    */
-        0xF854, 0x4E00, /*    ldrt  r4, [r4]             */
-        0x3D01,         /*    subs  r5, #1               */
-        0xD1E2,         /*    bne   1b                   */
-        0xBE00,         /*    bkpt                       */
-        0x3201,         /* 7: adds  r2, #1               */
-        0x4770,         /*    bx    lr                   */
-        NOP,            /*                               */
-        0xB510,         /* 8: push  {r4, lr}             */
-        0x3201,         /*    adds  r2, #1               */
-        0xBD10,         /*    pop   {r4, pc}             */
-        0x0000,         /*                               */
-        0xF000, 0x2000, /*    RAM + 0xF000               */
-    };
     static const uint32_t k_options[] = {
         0u, 1u << 3, 1u << 4, 1u << 11, 1u << 12, (1u << 4) | (1u << 11),
         (1u << 3) | (1u << 4) | (1u << 11) | (1u << 12),
     };
 
     for (uint32_t i = 0u; i < sizeof(k_options) / sizeof(k_options[0]); i++) {
-        for (uint32_t jit = 0u; jit < 2u; jit++) {
-            etm(k_options[i]);
-            code(k_code, sizeof(k_code) / sizeof(k_code[0]));
-            poke(TRCPRGCTLR, 1u);
-            CHECK(g_cpu.tu.traced && !g_cpu.tu.aside);
-            by_backend(jit != 0u, NULL);
-            CHECK_EQ(g_cpu.r[2], 400u);
-            CHECK_EQ(g_cpu.r[6] + g_cpu.r[7], 200u);
-            as_interpreted(jit != 0u, 500u, 20u);
-        }
-        g_pin.n = 0u;
+        branches(k_options[i], NULL, true);
     }
+}
+
+/*
+ * When a branch is all that there is to tell, and when the JIT has to stand aside: an
+ * event that is said at each instruction, or that the counter decides, which goes at each.
+ * Selector 0 is never and 1 always; 2 and 3 are TRCRSCTLR2 and 3, whose bits 19:16
+ * are the kind, 2 the counter's; and with bit 7, the pair of them that is numbered.
+ */
+static void test_etm_when_aside(void)
+{
+    enum { CNT = (2u << 16) | 1u, PCS = (1u << 16) | 1u, NEG = 1u << 20 };
+    static const struct {
+        uint32_t reg[6]; /* TRCVICTLR, TSCTLR, EVENTCTL0R, EVENTCTL1R, RSCTLR2, RSCTLR3 */
+        bool traced;
+    } k_rows[] = {
+        /* What is traced at all. */
+        {{0x01u, 0u, 0u, 0u, CNT, CNT}, true},
+        {{0x00u, 0u, 0u, 0u, CNT, CNT}, true},
+        {{0x02u, 0u, 0u, 0u, CNT, 0u}, false},
+        {{0x02u, 0u, 0u, 0u, 0u, CNT}, true},
+        {{0x02u, 0u, 0u, 0u, PCS, CNT}, true},
+        {{0x02u, 0u, 0u, 0u, 3u << 16, CNT}, true},
+        {{0x02u, 0u, 0u, 0u, 6u << 16, CNT}, true},
+        {{0x03u, 0u, 0u, 0u, 0u, CNT}, false},
+        {{0x03u, 0u, 0u, 0u, CNT, 0u}, true},
+        {{0x03u, 0u, 0u, 0u, CNT, PCS | NEG}, true},
+        {{0x04u, 0u, 0u, 0u, CNT, CNT}, true},
+        {{0x80u, 0u, 0u, 0u, CNT, CNT}, true},
+        {{0x81u, 0u, 0u, 0u, CNT, 0u}, false},
+        {{0x81u, 0u, 0u, 0u, 0u, CNT}, false},
+        {{0x81u, 0u, 0u, 0u, NEG, NEG}, true},
+        {{0x82u, 0u, 0u, 0u, CNT, CNT}, true},
+        /* When there is a timestamp. */
+        {{0x01u, 0x02u, 0u, 0u, CNT, 0u}, false},
+        {{0x01u, 0x03u, 0u, 0u, CNT, 0u}, true},
+        {{0x01u, 0x81u, 0u, 0u, 0u, CNT}, false},
+        /* The first event, and the second: if they are said at all. */
+        {{0x01u, 0u, 0x01u, 0u, 0u, 0u}, true},
+        {{0x01u, 0u, 0x01u, 1u, 0u, 0u}, false},
+        {{0x01u, 0u, 0x01u, 2u, 0u, 0u}, true},
+        {{0x01u, 0u, 0x00u, 3u, CNT, CNT}, true},
+        {{0x01u, 0u, 0x02u, 1u, CNT, 0u}, false},
+        {{0x01u, 0u, 0x02u, 1u, 0u, CNT}, true},
+        {{0x01u, 0u, 0x02u, 1u, NEG, 0u}, false},
+        {{0x01u, 0u, 0x0100u, 1u, 0u, 0u}, true},
+        {{0x01u, 0u, 0x0100u, 2u, 0u, 0u}, false},
+        {{0x01u, 0u, 0x0300u, 2u, 0u, CNT}, false},
+        {{0x01u, 0u, 0x0300u, 2u, CNT, 0u}, true},
+        {{0x01u, 0u, 0x8100u, 2u, CNT, NEG}, false},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k_rows) / sizeof(k_rows[0]); i++) {
+        branches(1u << 11, k_rows[i].reg, k_rows[i].traced);
+    }
+    /* And conditional instructions, each of which is told of. */
+    branches(1u << 8, NULL, false);
 }
 
 /*
@@ -2000,16 +2081,19 @@ static void test_etm_interrupted(void)
 }
 #endif
 
-/* The return stack is empty where a trace is on again, and where a handler begins. */
+/* The return stack is empty where a trace is on again, and where a handler begins. Each
+ * program begins with a branch, since the first of a trace puts nothing in it. */
 static void test_etm_returns(void)
 {
     static const uint16_t k_off[] = {
+        0xE7FF,         /* b   to the next */
         0xF000, 0xF802, /* bl  f        */
         NOP,    NOP,    /*              */
         NOP,            /* f: not traced */
         0x4770,         /* bx  lr       */
     };
     static const uint16_t k_later[] = {
+        0xE7FF,         /*                      */
         0xF000, 0xF800, /* bl  to the next      */
         0xF000, 0xF802, /* and bl f: two are in */
         NOP,    NOP,    /*                      */
@@ -2020,6 +2104,7 @@ static void test_etm_returns(void)
     static const uint16_t k_none[] = {TAKEN, NOP, NOP, NOP};
     static const uint16_t k_never[] = {0xBFF8, 0xE7FF}; /* it "never", b */
     static const uint16_t k_long_way[] = {
+        0xE7FF,         /*              */
         0xF000, 0xF802, /* bl  f        */
         NOP,    NOP,    /*              */
         0x3801,         /* f: subs r0   */
@@ -2027,6 +2112,7 @@ static void test_etm_returns(void)
         0x4770,         /* bx  lr       */
     };
     static const uint16_t k_svc[] = {
+        0xE7FF,         /*            */
         0xF000, 0xF801, /* bl  f      */
         NOP,            /*            */
         0xDF00,         /* f: svc #0  */
@@ -2034,23 +2120,23 @@ static void test_etm_returns(void)
     };
 
     etm(0x1000u);
-    poke(DWT_COMP0, CODE + 8u);
+    poke(DWT_COMP0, CODE + 10u);
     poke(DWT_FUNCTION0, 8u);
     poke(TRCRSCTLR2, (1u << 16) | (1u << 20) | 1u);
     poke(TRCVICTLR, 0x202u);
-    etm_run(k_off, 6u, 4u);
-    ETM_SAID("on again", START, 0xF7, 0x2D, 0x01, 0x04, 0x83, 0x05, 0x10, 0x00, 0x20,
-             0x00, 0xF7, 0x96, 0x02, OFF);
+    etm_run(k_off, 7u, 5u);
+    ETM_SAID("on again", START, 0xDB, 0x2D, 0x01, 0x04, 0x83, 0x06, 0x10, 0x00, 0x20,
+             0x00, 0xF7, 0x96, 0x03, OFF);
     /* Nor is it there again a branch later, when addresses are said as ever. */
     etm(0x1000u);
-    poke(DWT_COMP0, CODE + 12u);
+    poke(DWT_COMP0, CODE + 14u);
     poke(DWT_FUNCTION0, 8u);
     poke(TRCRSCTLR2, (1u << 16) | (1u << 20) | 1u);
     poke(TRCVICTLR, 0x202u);
-    g_cpu.r[0] = CODE + 5u;
-    etm_run(k_later, 9u, 6u);
-    ETM_SAID("on again, and later", START, 0xDB, 0x2D, 0x01, 0x04, /**/
-             0x83, 0x07, 0x10, 0x00, 0x20, 0x00, 0xDB, 0x96, 0x02, 0xF7, OFF);
+    g_cpu.r[0] = CODE + 7u;
+    etm_run(k_later, 10u, 7u);
+    ETM_SAID("on again, and later", START, 0xFF, 0x2D, 0x01, 0x04, /**/
+             0x83, 0x08, 0x10, 0x00, 0x20, 0x00, 0xDB, 0x96, 0x03, 0xF7, OFF);
     /* And with no branch there, there is none to be certain of. */
     etm(0u);
     poke(DWT_COMP0, CODE + 2u);
@@ -2070,25 +2156,29 @@ static void test_etm_returns(void)
 
         etm(0x1000u);
         g_cpu.r[0] = turns;
-        etm_run(k_long_way, 7u, 2u * turns + 3u);
-        CHECK_EQ(g_cpu.r[ARMV7M_PC], CODE + 6u);
+        etm_run(k_long_way, 8u, 2u * turns + 4u);
+        CHECK_EQ(g_cpu.r[ARMV7M_PC], CODE + 8u);
         CHECK_EQ(g_pin.n > 1024u, past != 0u);
-        /* To CODE + 4, a short address or none. */
+        /* To CODE + 6, a short address or none. */
         CHECK_EQ(g_pin.b[g_pin.n - 6u] == 0x96u, past != 0u);
-        CHECK_EQ(g_pin.b[g_pin.n - 5u] == 0x02u, past != 0u);
+        CHECK_EQ(g_pin.b[g_pin.n - 5u] == 0x03u, past != 0u);
         g_pin.n = 0u;
     }
     etm(0x1000u);
     poke(TRCRSCTLR2, 0u);
-    etm_run(k_off, 6u, 4u);
-    ETM_SAID("with none between", START, 0xDB, OFF);
+    etm_run(k_off, 7u, 5u);
+    ETM_SAID("with none between", START, 0xFF, OFF);
+    /* The same call without the branch before it: it is the first. */
+    etm(0x1000u);
+    etm_run(k_off + 1u, 6u, 4u);
+    ETM_SAID("called first", START, 0xDB, 0x96, 0x02, OFF);
 
     etm(0x1000u);
-    poke(RAM_BASE + 4u * 11u, CODE + 9u);
-    g_cpu.r[0] = CODE + 5u;
-    etm_run(k_svc, 5u, 4u);
-    ETM_SAID("in a handler", START, 0xF7, 0x06, 0x17, 0x96, 0x04, /* from CODE + 8 */
-             0x90, 0x81, 0x03, 0xF7, 0x96, 0x02, OFF);
+    poke(RAM_BASE + 4u * 11u, CODE + 11u);
+    g_cpu.r[0] = CODE + 7u;
+    etm_run(k_svc, 6u, 5u);
+    ETM_SAID("in a handler", START, 0xDB, 0x06, 0x17, 0x96, 0x05, /* from CODE + 10 */
+             0x90, 0x81, 0x03, 0xF7, 0x96, 0x03, OFF);
 }
 
 /* Exceptions, with the time at once; one behind another that is an interrupt; and one
@@ -2327,6 +2417,7 @@ void test_armv7m_tu(void)
     test_etm_ends();
 #if EMU_HAVE_JIT
     test_etm_in_blocks();
+    test_etm_when_aside();
     test_exceptions_in_blocks();
     test_etm_interrupted();
 #endif

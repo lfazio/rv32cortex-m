@@ -243,6 +243,19 @@ cores in parallel have tables of their own, and the harness runs its
 cores in turn on one thread
 ([frontend/ppc.md](frontend/ppc.md), `rewritten-by-core0`).
 
+### The M7's trace
+
+`fuzz-armv7m-jit` puts the Cortex-M7's trace units on the bus and turns the ETM on
+for an input with `CFG_ETM`, bit 15: branch broadcast, cycle counts, timestamps, the
+return stack and a cycle threshold by a bit each, a filter, an event or a
+trace of conditions by the four from 20, and by 24 and 25 the DWT's packets of
+exceptions and their times. What comes out at the pin is taken out of the TPIU's
+frames and compared as two streams, the ITM's and the ETM's, by the byte; not as one,
+since a block tells the ETM of a branch as it is made and the exceptions' packets at its
+end. A difference prints both traces. `fuzz.sh` gives it each
+guest's text under two of these configurations and each seed under three
+([trace.md](trace.md#stage-6-translated-code-tells-the-etm)).
+
 ## What each compares, and may differ in
 
 Every register, the state, the status and system registers each core
@@ -1730,6 +1743,9 @@ Each fix was confirmed by reverting it with its regression in place.
 
 | defect | where | held by |
 |---|---|---|
+| the DWT's packet of an interrupt that the dispatcher takes between two blocks had the time of an instruction before | the ARMv7-M JIT, `a7_take_irq` | `armv7m-jit/dwt-interrupt-a-step-early` |
+| the instruction before an interrupt that the dispatcher takes was told to the ETM twice, when the interpreter had made it | `armv7m_etm.c`, `armv7m_etm_made` | `armv7m-jit/etm-interrupt-by-the-dispatcher`, `test_etm_interrupted` |
+| a lockup in a block was told to the ETM as a branch to `EFFFFFFEH` | `armv7m_exc.c`, before it was merged | `armv7m-jit/etm-told-of-a-lockup` |
 | **a device asked twice**: a long word half in RAM and half in a device, then a store that is refused. The block gives the instruction to the interpreter with the answers it had, in order; RAM's half, which had gone the bus's long way and was noted, was in the bus's cache the second time and asked for nothing, so its note stood in front of the device's. Found by the seeds in 45 s, before the translator was merged | `m68k_cpu.c`, `done_before` | `test_device_half`, `m68k-jit/device-half-asked-again-after-a-refused-store` |
 | a read made the short way was not noted for the frame of a write refused after it, so a bit field over the end of memory, run again, was changed twice | the 68020's **interpreter** | `m68k-later-jit/read-before-a-refused-write` |
 | a floating-point store that has something to report in place of storing had asked for its page first, which was then a page written to: the used and modified bits said so, and the interpreter's did not | `m68020_ir_fp.c`, before it was merged | `m68k-later-jit/fp-store-that-reports-touched-its-page` |

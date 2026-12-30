@@ -161,6 +161,7 @@ static struct etm {
     bool time_due;
     bool counted; /* the last count's time is known */
     uint64_t count_at;
+    bool opening; /* no branch yet since the trace came on */
     uint32_t stack[DEEP];
     uint32_t depth;
 } e;
@@ -439,6 +440,7 @@ static void trace_on(const struct insn *k)
     start();
     out1(0x04u);
     e.tracing = true;
+    e.opening = true;
     e.afresh = true;
     e.depth = 0u;
     go_to(k->pc, k->level);
@@ -510,12 +512,13 @@ static void count_down(void)
 }
 
 /* A branch taken, to where the trace has to say; unless it is a return, to where
- * the reader has been told that it would be. */
-static void went(const struct insn *k, uint32_t to)
+ * the reader has been told that it would be. A call that is the first branch of a
+ * trace tells them nothing. */
+static void went(const struct insn *k, uint32_t to, bool first)
 {
     const bool returns = option(RETURNS) && !option(BRANCHES);
 
-    if (returns && k->link && !e.afresh) {
+    if (returns && k->link && !first) {
         if (e.depth == DEEP) {
             memmove(&e.stack[0], &e.stack[1], sizeof(e.stack[0]) * (DEEP - 1u));
             e.depth--;
@@ -552,7 +555,9 @@ static void trace(const struct insn *k, uint32_t to, bool returns)
     }
 
     const bool blind = e.afresh; /* no address since the synchronization */
+    const bool first = blind || e.opening;
 
+    e.opening = false;
     e.atoms |= (k->done ? 1u : 0u) << e.held;
     e.held++;
     e.uncommitted = true;
@@ -560,7 +565,7 @@ static void trace(const struct insn *k, uint32_t to, bool returns)
         say_count();
     }
     if (k->done && !returns) { /* to where an EXC_RETURN goes is said later */
-        went(k, to);
+        went(k, to, first);
     }
     if (blind && !e.due) {
         go_to(to, k->level);

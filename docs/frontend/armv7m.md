@@ -34,7 +34,7 @@ silicon was asked.
 | The NMI pin, from outside: `--nmi-at N` (`emu_cpu_ops_t::set_nmi`), pending the NMI as ICSR.NMIPENDSET does | implemented; `guest-armv7m-nmi-pin` on both backends |
 | Local exclusive monitor | implemented; keeps no address, as the M7's does |
 | DWT, ITM and TPIU: data trace, pc samples, exceptions, a program's own words, on `--swo` ([trace.md](../trace.md#stage-4-the-dwt-the-itm-and-the-tpiu-and-the-pin)) | asked of the F746 (`swo.c`); the Cortex-M7's alone, not the other cores' |
-| ETM (ETMv4): the instruction trace, in the TPIU's frames beside the ITM's, on `--swo` or `--trace-port` ([trace.md](../trace.md#stage-5-the-etm-and-the-formatter)) | asked of the F746 (`etm.c`); the Cortex-M7's alone; the JIT stands aside while it is on |
+| ETM (ETMv4): the instruction trace, in the TPIU's frames beside the ITM's, on `--swo` or `--trace-port` ([trace.md](../trace.md#stage-5-the-etm-and-the-formatter)) | asked of the F746 (`etm.c`); the Cortex-M7's alone; translated code tells it of its branches ([stage 6](../trace.md#stage-6-translated-code-tells-the-etm)) |
 | Caches, breakpoints and the halting debug registers | not modelled |
 
 ---
