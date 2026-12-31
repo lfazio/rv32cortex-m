@@ -202,3 +202,10 @@ hardware.
       used. The window, the command line, what the MCP tools and the VS Code
       extension say and the wiki, in either, chosen by an option or by the
       environment's language.
+- [ ] **The code of an ELF taken apart by a tool made for it**, Ghidra or radare2,
+      run as a program beside it:
+      - an ELF without debug information: the functions, their names and their
+        bounds, and the code, come from the tool, where there is now no source to
+        show;
+      - an ELF that has it: offer to compare what the tool finds in the code with
+        what the debug information says of it.

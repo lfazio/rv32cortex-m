@@ -1284,8 +1284,8 @@ compared. What came of it:
 - a probe that is no longer plugged in was said to be another program's;
 - the option bytes of an F1 and of an L0 were not decoded.
 
-They are in no GdbTrace yet: three commits wait on a branch of a copy (`build/f103/gt`), each
-correction with its test.
+All of it is in GdbTrace since 2026-12-31 (`d0a477d`, `99e2791`, `8e6e45a`), each correction with
+its test.
 
 ## Stages
 
