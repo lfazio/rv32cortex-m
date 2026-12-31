@@ -327,11 +327,12 @@ typedef struct armv7m_cpu {
     /* ---- the exception model ---- */
     uint32_t pending[ARMV7M_NEXC_WORDS];
     /*
-     * Whether any bit of `pending` is set: what the interpreter tests
-     * before each instruction, where scanning the words cost it 6-8% on
-     * the F746. Kept by pending_put in armv7m_exc.c, the one writer of
-     * `pending`, recomputed from the words on every change -- so it can
-     * be wrong only by being true, which costs a scan.
+     * Whether a bit of `pending` may be of an exception that is enabled:
+     * what the interpreter tests before each instruction, where scanning the
+     * words cost it 6-8% on the F746. Set by pending_put in armv7m_exc.c, the
+     * one writer of `pending`, and by each write of the SCS, where enabling
+     * is done; cleared by none_enabled, once it was asked -- so it can be
+     * wrong only by being true, which costs a scan.
      */
     bool pending_any;
     uint32_t active[ARMV7M_NEXC_WORDS];

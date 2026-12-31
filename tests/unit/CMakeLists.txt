@@ -69,6 +69,10 @@ if(EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M OR EMU_GUEST_ARCH_ARMV8M_TZ O
    EMU_GUEST_ARCH_ARMV81M_TZ)
     target_sources(emu-unit PRIVATE test_armv8m_etm.c)
 endif()
+if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M OR
+   EMU_GUEST_ARCH_ARMV8M_TZ OR EMU_GUEST_ARCH_ARMV81M_TZ OR EMU_GUEST_ARCH_ARMV6M)
+    target_sources(emu-unit PRIVATE test_armv7m_cores.c)
+endif()
 if(EMU_GUEST_ARCH_ARMV6M)
     target_sources(emu-unit PRIVATE test_armv6m.c)
 endif()

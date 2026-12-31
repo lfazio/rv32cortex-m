@@ -893,6 +893,7 @@ static emu_fault_t scs_write(void *ctx, uint32_t off, uint32_t size,
      * these can make an exception takeable -- and SysTick's registers
      * move its deadline, which a chain was armed with. See irq_maybe. */
     c->irq_maybe = true;
+    c->pending_any = true; /* and it may enable one: none_enabled() */
     ARMV7M_READ_MAIL(c);
     if (!c->access_priv) {
         /* STIR is the one register an unprivileged guest may be given; the

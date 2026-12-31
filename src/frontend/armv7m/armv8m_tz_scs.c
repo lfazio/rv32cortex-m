@@ -555,6 +555,7 @@ static emu_fault_t access(const view_t *w, uint32_t off, uint32_t size,
 
     if (write) {
         c->irq_maybe = true; /* see armv7m_nvic.c */
+        c->pending_any = true;
     }
     /* STIR: any part of it (tz.c `tz-user-narrow`), but the M55's first. */
     if (!c->access_priv &&

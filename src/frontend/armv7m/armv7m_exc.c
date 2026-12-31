@@ -28,6 +28,25 @@ typedef armv7m_exc_t X;
 /* ------------------------------------------------------------------ */
 
 /*
+ * What another core left for this one is pending too, unread. It writes
+ * `mail` and then `pending_any`, and this one the other way about, so that
+ * one of the two sees it.
+ */
+static void pending_mail(armv7m_cpu_t *c)
+{
+#if ARMV7M_CORE_COUNT > 1
+    if (c->mp) {
+        armv7m_fence_all(c);
+        if (__atomic_load_n(&c->mail, __ATOMIC_RELAXED)) {
+            c->pending_any = true;
+        }
+    }
+#else
+    (void)c;
+#endif
+}
+
+/*
  * Every write of `pending` comes through here, so that `pending_any`
  * follows it: recomputed from all the words rather than adjusted, so
  * that it cannot drift from them however the bits change.
@@ -45,16 +64,23 @@ A7_SHARED void pending_put(armv7m_cpu_t *c, uint32_t exc, bool on)
         any |= c->pending[w];
     }
     c->pending_any = any != 0u;
-#if ARMV7M_CORE_COUNT > 1
-    /* What another left for this core is pending too, unread. It writes
-     * `mail` and then the other, so that one of the two sees it. */
-    if (c->mp) {
-        armv7m_fence_all(c);
-        if (__atomic_load_n(&c->mail, __ATOMIC_RELAXED)) {
-            c->pending_any = true;
-        }
-    }
-#endif
+    pending_mail(c);
+}
+
+/*
+ * Pending, and none of it enabled: nobody asks again before a write of the
+ * System Control Space, which is what enables one, or another arrives. An
+ * interrupt left pending behind a disabled line -- a core's FIFO is, out of
+ * the boot ROM -- had every instruction ask, and the interpreter at half its
+ * speed.
+ */
+static uint32_t none_enabled(const armv7m_cpu_t *cc)
+{
+    armv7m_cpu_t *const c = (armv7m_cpu_t *)(uintptr_t)cc;
+
+    c->pending_any = false;
+    pending_mail(c);
+    return 0u;
 }
 
 /*
@@ -351,29 +377,23 @@ static uint32_t takeable(const armv7m_cpu_t *c, uint32_t w)
  * number -- which is also how equal-priority interrupts are ordered on
  * the board.
  *
- * **This runs before every instruction**, so the common case -- nothing
- * pending at all -- has to cost one pass over five words and nothing
- * more. The priority walk only happens when there is something to rank.
+ * It runs before every instruction while `pending_any` is set, which one
+ * that is enabled and masked keeps so, and nothing else (none_enabled).
  */
 uint32_t armv7m_pending_exc(const armv7m_cpu_t *c, bool *preempts)
 {
     ARMV7M_READ_MAIL((armv7m_cpu_t *)(uintptr_t)c);
 #if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) {
-        return tz_pending_exc(c, preempts);
+        const uint32_t exc = tz_pending_exc(c, preempts);
+
+        return exc != 0u ? exc : none_enabled(c);
     }
 #endif
-    uint32_t any = 0u;
     uint32_t best = 0u;
     int32_t best_p = 0x7FFFFFFF;
 
     *preempts = false;
-    for (uint32_t w = 0u; w < ARMV7M_NEXC_WORDS; w++) {
-        any |= c->pending[w];
-    }
-    if (any == 0u) {
-        return 0u;
-    }
     for (uint32_t w = 0u; w < ARMV7M_NEXC_WORDS; w++) {
         uint32_t bits = c->pending[w] & takeable(c, w);
 
@@ -388,9 +408,10 @@ uint32_t armv7m_pending_exc(const armv7m_cpu_t *c, bool *preempts)
             }
         }
     }
-    if (best != 0u) {
-        *preempts = group(c, best_p) < armv7m_exec_priority(c);
+    if (best == 0u) {
+        return none_enabled(c);
     }
+    *preempts = group(c, best_p) < armv7m_exec_priority(c);
     return best;
 }
 
