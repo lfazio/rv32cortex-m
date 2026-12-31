@@ -209,6 +209,11 @@ static void advance_guest_time(emu_system_t *sys, uint64_t retired_total,
     (void)retired_total;
     (void)did;
 
+    /* Read whatever the frontend has a use for: this is the reading that
+     * keeps any two less than a wrap apart. Asked behind the test below, it
+     * was not made for ARMv7-M, and 40 seconds of CoreMark were 0.9. */
+    const uint64_t cycles = emu_cycles_read(&g_cycles, board_cycles());
+
     /*
      * Optional, as every hook in the contract is. The ARMv7-M frontend
      * has none -- SysTick counts retired instructions inside the core --
@@ -219,7 +224,7 @@ static void advance_guest_time(emu_system_t *sys, uint64_t retired_total,
      * frontends that supply it.
      */
     if (sys->ops->set_time != NULL) {
-        sys->ops->set_time(sys->core[0].cpu, board_time_now());
+        sys->ops->set_time(sys->core[0].cpu, cycles / g_cycles_per_tick);
     }
 }
 

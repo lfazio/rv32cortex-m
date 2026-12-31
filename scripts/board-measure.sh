@@ -80,3 +80,12 @@ printf '%-20s ratio %-8s wall %-7s retired %-11s xlat %-7s code %-12s compact %-
     "$(field '^ram ' 2)" \
     "$(grep -E '^EMU_JIT_CODE_BYTES|^EMU_JIT:' "$D/CMakeCache.txt" | tr '\n' ' ')"
 grep -a -E '^(FLASH|RESET) FAILED|^BANNERS|^WALL \?' "$T" || true
+# The two clocks, compared: a counter read less often than it wraps is a
+# whole number of wraps short, and its ratio a plausible one.
+awk -v n="$NAME" '
+    /^emu: .* @ [0-9]+ MHz/ { mhz = $(NF - 1) }
+    /^  host  *[0-9]+ cycles/ { cycles = $2 }
+    /^WALL [0-9]/ { wall = $2 }
+    END { if (mhz && cycles && wall - cycles / mhz / 1e6 > 3e3 / mhz)
+        printf "%s CLOCKS DISAGREE: %.1f s of cycles in %.1f s\n",
+            n, cycles / mhz / 1e6, wall }' "$T"
