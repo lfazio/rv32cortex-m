@@ -94,6 +94,26 @@ bool armv8m_mpu_permits(const armv7m_cpu_t *c, uint32_t addr, bool priv,
     return ap_permits(c->mpu_rbar[r], priv, acc == ARMV7M_ACC_WRITE);
 }
 
+#if ARMV7M_CORE_COUNT > 1
+/*
+ * Does the MPU call the address shareable? By its region's SH, or by the
+ * memory it names, a device's always; and where no region speaks, memory is
+ * its core's own.
+ */
+bool armv8m_shareable(const armv7m_cpu_t *c, uint32_t addr)
+{
+    const int32_t r = default_map(c, addr) ? -1 : region_of(c, addr);
+    uint32_t attr;
+
+    if (r < 0) {
+        return addr >= 0x40000000u && (addr < 0x60000000u || addr >= 0xA0000000u);
+    }
+    attr = (c->mpu_rasr[r] >> 1) & 7u;
+    attr = (c->mpu_mair[attr >> 2] >> (8u * (attr & 3u))) & 0xFFu;
+    return (attr & 0xF0u) == 0u || (c->mpu_rbar[r] & (2u << 3)) != 0u;
+}
+#endif
+
 /*
  * TT and TTT: may the address be read (bit 18) and written (bit 19), by
  * who asks or by unprivileged code, and which region it is in (bits 7:0,

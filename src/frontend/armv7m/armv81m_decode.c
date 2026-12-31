@@ -283,7 +283,7 @@ uint32_t armv81m_mve_count(void)
 /*
  * Rows are looked at once an instruction word, and then it is remembered:
  * what a word is depends on nothing else. The word is the key, so one
- * table serves every core -- but not from two threads.
+ * table serves every core, and a thread has its own.
  */
 #ifndef ARMV81M_DECODE_CACHE
 #if defined(__arm__)
@@ -295,7 +295,7 @@ uint32_t armv81m_mve_count(void)
 
 mve_insn_t armv81m_mve_decode(uint32_t w)
 {
-    static struct {
+    static EMU_PER_CORE struct {
         uint32_t word; /* 0 is no MVE instruction: an empty slot */
         mve_insn_t d;
     } g_seen[ARMV81M_DECODE_CACHE];

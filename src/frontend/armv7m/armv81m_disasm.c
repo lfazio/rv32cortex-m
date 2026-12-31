@@ -673,8 +673,8 @@ static size_t with_suffix(char *buf, size_t cap, const char *text,
 size_t armv81m_disasm(char *buf, size_t buflen, uint32_t pc, uint64_t insn,
                       unsigned len)
 {
-    static uint32_t s_next_pc;
-    static vpt_t s_vpt;
+    static EMU_PER_CORE uint32_t s_next_pc;
+    static EMU_PER_CORE vpt_t s_vpt;
     const uint32_t w0 = (uint32_t)(insn & 0xFFFFu);
     const uint32_t w1 = (uint32_t)((insn >> 16) & 0xFFFFu);
     const uint32_t it = armv7m_disasm_itstate(pc);

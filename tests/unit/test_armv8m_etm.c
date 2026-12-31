@@ -64,7 +64,7 @@ static struct {
 static void pin(void *ctx, const uint8_t *bytes, uint32_t n)
 {
     (void)ctx;
-    if (n <= sizeof(g_pin.b) - g_pin.n) {
+    if (n != 0u && n <= sizeof(g_pin.b) - g_pin.n) {
         memcpy(&g_pin.b[g_pin.n], bytes, n);
         g_pin.n += n;
     }

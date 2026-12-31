@@ -150,7 +150,7 @@ static bool process_nans3(armv7m_cpu_t *c, uint32_t a, uint32_t b, uint32_t d,
 /* Around SoftFloat                                                    */
 /* ------------------------------------------------------------------ */
 
-static uint_fast8_t g_saved_tininess;
+static EMU_PER_CORE uint_fast8_t g_saved_tininess;
 
 static uint_fast8_t sf_mode(uint32_t rm)
 {

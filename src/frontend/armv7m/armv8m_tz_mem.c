@@ -12,6 +12,7 @@
  * Secure.
  */
 
+#include "armv7m_mp.h"
 #include "armv8m_tz.h"
 
 typedef armv7m_exc_t X;
@@ -345,7 +346,7 @@ X tz_mem_write(armv7m_cpu_t *c, uint32_t addr, uint32_t size, bool unpriv,
         return x;
     }
     c->access_priv = priv;
-    f = emu_bus_write(c->bus, addr, size, v);
+    f = armv7m_bus_write(c, addr, size, v);
     c->access_priv = true;
     if (f != EMU_FAULT_NONE) {
 #if ARMV7M_TU

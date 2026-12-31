@@ -826,6 +826,16 @@ else()
 endif()
 set(RV32_HART_COUNT "${_rv32_harts}" CACHE STRING "RV32 harts a run may have (1..4)")
 
+# Cortex-M cores: two are an RP2350's, core 1 waiting in the boot ROM until
+# core 0 starts it, with the block between them (armv7m_mp.h). A board has
+# one unless it is built for more. docs/frontend/armv7m.md.
+if(EMU_PLATFORM STREQUAL "host")
+    set(_armv7m_cores 2)
+else()
+    set(_armv7m_cores 1)
+endif()
+set(ARMV7M_CORE_COUNT "${_armv7m_cores}" CACHE STRING "Cortex-M cores a run may have (1..2)")
+
 # Cores a board's run has, for the frontends that start with one: the board's
 # --cores. 0 is the frontend's own count.
 set(EMU_GUEST_CORES "0" CACHE STRING "Board: cores of the guest, 0 for the frontend's count")
@@ -891,6 +901,14 @@ set(_regions_armv8m_tz 7)
 set(_regions_armv81m 6)
 set(_regions_armv81m_tz 7)
 set(_regions_armv6m 6)
+if(ARMV7M_CORE_COUNT GREATER 1) # and what is between two, twice with a Secure state
+    foreach(_fe armv7m armv8m armv81m armv6m)
+        math(EXPR _regions_${_fe} "${_regions_${_fe}} + 1")
+    endforeach()
+    foreach(_fe armv8m_tz armv81m_tz)
+        math(EXPR _regions_${_fe} "${_regions_${_fe}} + 2")
+    endforeach()
+endif()
 set(_regions_m68k 7)
 if(M68K_ATARI_ST AND M68K_020) # a TT has its first 16 MB twice
     set(_regions_m68k 13)
@@ -1383,6 +1401,7 @@ if(_any_cortex_m)
         $<$<BOOL:${_any_armv8m_tz}>:src/frontend/armv7m/armv8m_tz.c>
         $<$<BOOL:${_any_armv8m_tz}>:src/frontend/armv7m/armv8m_tz_mem.c>
         $<$<BOOL:${_any_armv8m_tz}>:src/frontend/armv7m/armv8m_tz_scs.c>
+        src/frontend/armv7m/armv7m_mp.c
     )
     if(_any_armv81m)
         target_sources(emucore PRIVATE
@@ -1403,6 +1422,7 @@ if(_any_cortex_m)
     endif()
 
     target_compile_definitions(emucore PUBLIC
+        ARMV7M_CORE_COUNT=${ARMV7M_CORE_COUNT}
         ARMV7M_ENABLE_DISASM=$<BOOL:${ARMV7M_ENABLE_DISASM}>
     )
 endif()

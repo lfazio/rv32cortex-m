@@ -71,7 +71,7 @@ class Board:
     """Which processor is asked, and which of the emulator's answers."""
 
     def __init__(self, cpu, frontend, ram, srcs, ld, emu_ld="emu.ld",
-                 cflags=(), asm_cpu=None, tz=None, etm=None):
+                 cflags=(), asm_cpu=None, tz=None, etm=None, two=False):
         self.cpu = cpu              # -mcpu= for both builds
         self.asm_cpu = asm_cpu      # ...and the cases', where it is another
         self.frontend = frontend    # the emulator's --frontend
@@ -82,6 +82,7 @@ class Board:
         self.cflags = list(cflags)
         self.tz = tz                # --suite tz's part of it
         self.etm = etm              # --suite etm's, where the part has no SWO
+        self.two = two              # a second core, which --suite mp asks
 
 
 class Tz:
@@ -124,7 +125,8 @@ BOARDS = {
                     ["rp2350_start.S", "rp2350_con.c"], "rp2350.ld",
                     "rp2350_emu.ld", ["-fdata-sections"],
                     tz=Tz("armv8m-tz", ["rp2350_con.c"]),
-                    etm=Kept("rp2350_pin.c", "rp2350.ld", 0x21000000, 0x20000000)),
+                    etm=Kept("rp2350_pin.c", "rp2350.ld", 0x21000000, 0x20000000),
+                    two=True),
     # The STM32N6's Cortex-M55, Non-secure as well (n6_start.S). RAM is
     # its DTCM: 128 KiB, and nothing after it. The harness is an M33's
     # code: GCC makes an M55's loops with DLS and LE, which are under test
@@ -196,6 +198,8 @@ def build(out, target, suite="cases"):
                 ["-T", os.path.join(HERE, BOARD.ld)])
     if suite in ("sys", "swo", "etm"):
         body = [os.path.join(HERE, suite + ".c"), os.path.join(HERE, suite + ".S")]
+    elif suite == "mp":
+        body = [os.path.join(HERE, "mp.c")]
     else:
         body = [os.path.join(HERE, "harness.c"), os.path.join(out, "cases.S")]
         if BOARD.asm_cpu:
@@ -211,6 +215,8 @@ def build(out, target, suite="cases"):
         srcs = ([os.path.join(HERE, s) for s in BOARD.srcs + [BOARD.etm.src]] +
                 ["-T", os.path.join(HERE, BOARD.etm.ld)])
         flags += BOARD.etm.flags
+    if suite == "mp" and target != "emu":
+        flags.append("-DDIFF_SECURE")
     if suite in ("sys", "swo", "etm"):
         # sys.c moves values through s0 itself; floats still travel in core
         # registers, so nothing else about the build changes.
@@ -280,6 +286,9 @@ def run_emu(out, emu, extra=()):
 # The suites whose answers come by the SWO as well, each with the module of its
 # name to read them, and whether the TPIU's formatter is on.
 PINS = {"swo": 0, "etm": 1}
+
+# Those that print a line a question and not one a case.
+LINES = ("sys", "tz", "mp") + tuple(PINS)
 
 
 def whole(a, text):
@@ -933,7 +942,7 @@ def resume_raw(a, gen, extra):
     return ok
 
 
-def self_check(out, emu):
+def self_check(out, emu, extra):
     """
     The same image interpreted and translated, line for line.
 
@@ -948,8 +957,8 @@ def self_check(out, emu):
     run with no block entries is a failure whatever the output says.
     """
     import re
-    interp = run_emu(out, emu)
-    jit = run_emu(out, emu, ["--jit"])
+    interp = run_emu(out, emu, extra)
+    jit = run_emu(out, emu, extra + ["--jit"])
     keep = lambda t: [l for l in t.splitlines()
                       if l.startswith(("c ", "t ", "DIFF-", "SYS-"))]
     a, b = keep(interp), keep(jit)
@@ -988,11 +997,11 @@ def main():
                     help="ask the board and keep what it says: of units that "
                          "the emulator has not got, an M33's or an M55's ETM")
     ap.add_argument("--suite", choices=["cases", "sys", "raw", "mve", "tz", "swo",
-                                        "etm"],
+                                        "etm", "mp"],
                     default="cases",
                     help="raw: encodings rather than instructions, see "
                          "rawgen.py; tz: the Security Extension, from the "
-                         "Secure state (tz.c)")
+                         "Secure state (tz.c); mp: two cores (mp.c)")
     ap.add_argument("--mve", default="",
                     help="--suite mve: arguments for mvegen.py, such as "
                          "'--ops VLDRG,VSTRG' or --odd")
@@ -1063,6 +1072,11 @@ def main():
         a.emu_args += " --ram-base 0x%x --load 0x%x" % ((BOARD.tz.ram,) * 2)
     if a.suite == "etm" and BOARD.etm:
         BOARD.frontend = BOARD.tz.frontend  # the Secure state's answers
+    if a.suite == "mp":
+        if not BOARD.two:
+            sys.exit("--suite mp: this board has one core")
+        BOARD.frontend = BOARD.tz.frontend
+        a.emu_args += " --cores 2"
     if a.frontend:
         BOARD.frontend = a.frontend
     DEFINES.extend(a.define)
@@ -1070,7 +1084,7 @@ def main():
     PERMIT = a.permit
     os.makedirs(a.out, exist_ok=True)
 
-    cmp = (lambda e, b: compare_sys(e, b)) if a.suite in ("sys", "tz") + tuple(PINS) else \
+    cmp = (lambda e, b: compare_sys(e, b)) if a.suite in LINES else \
         (lambda e, b: compare(a.out, e, b, a.limit))
 
     extra = a.emu_args.split()
@@ -1141,10 +1155,10 @@ def main():
         a.suite = "cases"
     build(a.out, "emu", a.suite)
     if a.self_check:
-        sys.exit(0 if self_check(a.out, a.emu) else 1)
+        sys.exit(0 if self_check(a.out, a.emu, extra) else 1)
     emu_text = "" if a.no_emu else ask_emu(a, extra)
     if a.no_board:
-        if a.suite in ("sys", "tz") + tuple(PINS):
+        if a.suite in LINES:
             print("\n".join(l for l in emu_text.splitlines()
                             if l.startswith(("t ", "SYS"))))
         else:

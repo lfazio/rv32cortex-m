@@ -15,6 +15,7 @@
  */
 
 #include "armv7m_exc.h"
+#include "armv7m_mp.h"
 #include "armv8m_tz.h"
 
 #include <string.h>
@@ -44,6 +45,16 @@ A7_SHARED void pending_put(armv7m_cpu_t *c, uint32_t exc, bool on)
         any |= c->pending[w];
     }
     c->pending_any = any != 0u;
+#if ARMV7M_CORE_COUNT > 1
+    /* What another left for this core is pending too, unread. It writes
+     * `mail` and then the other, so that one of the two sees it. */
+    if (c->mp) {
+        armv7m_fence_all(c);
+        if (__atomic_load_n(&c->mail, __ATOMIC_RELAXED)) {
+            c->pending_any = true;
+        }
+    }
+#endif
 }
 
 /*
@@ -155,6 +166,7 @@ void armv7m_reset_state(armv7m_cpu_t *c)
     c->msplim = 0u;
     c->psplim = 0u;
     memset(c->mpu_mair, 0, sizeof(c->mpu_mair));
+    c->actlr = 0u;
     if (armv7m_is_v8(c)) {
         c->r[ARMV7M_LR] = 0xFFFFFFFFu; /* "an illegal exception return" */
     }
@@ -345,6 +357,7 @@ static uint32_t takeable(const armv7m_cpu_t *c, uint32_t w)
  */
 uint32_t armv7m_pending_exc(const armv7m_cpu_t *c, bool *preempts)
 {
+    ARMV7M_READ_MAIL((armv7m_cpu_t *)(uintptr_t)c);
 #if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) {
         return tz_pending_exc(c, preempts);
@@ -614,7 +627,7 @@ armv7m_exc_t armv7m_mem_write_checked(armv7m_cpu_t *c, uint32_t addr,
      * by STREX, CLREX or an exception. So nothing here.
      */
     c->access_priv = priv;
-    if (emu_bus_write(c->bus, addr, size, v) != EMU_FAULT_NONE) {
+    if (armv7m_bus_write(c, addr, size, v) != EMU_FAULT_NONE) {
         c->access_priv = true;
 #if ARMV7M_TU
         if (armv7m_tu_again(c)) {
@@ -1044,6 +1057,7 @@ A7_SHARED bool vector_to(armv7m_cpu_t *c, uint32_t exc, uint32_t pc)
 
 bool armv7m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
 {
+    ARMV7M_SYNCHRONISE(c);
 #if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) {
         return tz_take(c, exc, return_pc);
@@ -1330,6 +1344,7 @@ static EMU_NOINLINE void unstack_fault(armv7m_cpu_t *c, uint32_t excret)
 
 armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
 {
+    ARMV7M_SYNCHRONISE(c);
 #if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) {
         return tz_exc_return(c, excret);

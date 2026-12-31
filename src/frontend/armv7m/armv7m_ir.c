@@ -90,6 +90,7 @@
 
 #include "armv7m_irb.h"
 #if ARMV8M_TZ_ANY
+#include "armv7m_mp.h"
 #include "armv8m_tz.h"
 #endif
 #if ARMV81M_ANY
@@ -136,7 +137,7 @@
 
 typedef armv7m_exc_t X;
 
-static armv7m_ir_stats_t g_stats;
+static EMU_PER_CORE armv7m_ir_stats_t g_stats; /* core 0's are reported */
 
 const armv7m_ir_stats_t *armv7m_ir_get_stats(void)
 {
@@ -494,8 +495,31 @@ TOLD(isb, ARMV7M_ETM_ISB)
 #undef TOLD
 #endif
 
+#if ARMV7M_CORES_PARALLEL
+/* A DMB and a DSB, and an ISB, where the cores are the host's threads. */
+static uint32_t a7_ir_fence(emu_cpu_t *cpu, uint32_t a, uint32_t b)
+{
+    (void)a;
+    (void)b;
+    armv7m_fence_all((const armv7m_cpu_t *)cpu);
+    return 0u;
+}
+
+static uint32_t a7_ir_synchronise(emu_cpu_t *cpu, uint32_t a, uint32_t b)
+{
+    (void)a;
+    (void)b;
+    armv7m_mp_synchronise((armv7m_cpu_t *)cpu);
+    return 0u;
+}
+#endif
+
 static const void *const a7_ir_helpers[] = {
     [A7_HELPER_STEP] = (const void *)a7_ir_step,
+#if ARMV7M_CORES_PARALLEL
+    [A7_HELPER_FENCE] = (const void *)a7_ir_fence,
+    [A7_HELPER_ISB] = (const void *)a7_ir_synchronise,
+#endif
 #if ARMV81M_ANY
     [A7_HELPER_STEP81] = (const void *)a7_ir_step81,
     [A7_HELPER_VMEM] = (const void *)a7_ir_vmem,
@@ -1760,11 +1784,24 @@ static bool lower_dual(T *t, const I *d)
     return true;
 }
 
+/* The order of memory, for a core whose neighbour is another thread. */
+static void fence(T *t)
+{
+#if ARMV7M_CORES_PARALLEL
+    if (t->c->mp) {
+        (void)emu_ir_emit(t->b, EMU_IR_HELPER, 0u, K(t->b, 0u), NOT,
+                          A7_HELPER_FENCE, 0u);
+    }
+#else
+    (void)t;
+#endif
+}
+
 #if ARMV8M_ANY
 /*
  * LDA, STL and their bytes and halfwords, not exclusive: a load or a
- * store that has to be aligned. On one core running one instruction at a
- * time there is no order to keep. Misaligned, the address is taken out of
+ * store that has to be aligned, with the fences that armv7m_mp.h gives
+ * the interpreter's. Misaligned, the address is taken out of
  * the inlined window as aligned_base does it.
  */
 static bool lower_ordered(T *t, const I *d)
@@ -1788,13 +1825,20 @@ static bool lower_ordered(T *t, const I *d)
         p = it_access(t);
         v = emu_ir_mem_if(b, EMU_IR_LOAD, spec, addr, NOT, 0u, p);
         it_access_done(t);
+        if (!ARMV7M_HOST_ORDERED) {
+            fence(t);
+        }
         wreg(t, d->rd, v);
     } else {
         const uint16_t val = G(b, d->rd);
 
+        if (!ARMV7M_HOST_ORDERED) {
+            fence(t);
+        }
         p = it_access(t);
         (void)emu_ir_mem_if(b, EMU_IR_STORE, spec, addr, val, 0u, p);
         it_access_done(t);
+        fence(t);
     }
     return true;
 }
@@ -2120,10 +2164,13 @@ static bool lower_native(T *t, const I *d)
     case ARMV7M_OP_NOP:
     case ARMV7M_OP_YIELD:
     case ARMV7M_OP_SEV:
-    case ARMV7M_OP_DSB:
-    case ARMV7M_OP_DMB:
     case ARMV7M_OP_PLD:
     case ARMV7M_OP_PLI:
+        return true;
+
+    case ARMV7M_OP_DSB:
+    case ARMV7M_OP_DMB:
+        fence(t);
         return true;
 
     /*
@@ -2148,6 +2195,12 @@ static bool lower_native(T *t, const I *d)
             return false;
         }
         tell(t, ARMV7M_ETM_ISB, K(t->b, t->pc + t->len));
+#if ARMV7M_CORES_PARALLEL
+        if (t->c->mp) {
+            (void)emu_ir_emit(t->b, EMU_IR_HELPER, 0u, K(t->b, 0u), NOT,
+                              A7_HELPER_ISB, 0u);
+        }
+#endif
         retire(t);
         (void)emu_ir_emit(t->b, EMU_IR_EXIT, 0u, K(t->b, t->pc + t->len), NOT,
                           0u, 0u);
@@ -2397,6 +2450,12 @@ static void smc_mark(armv7m_cpu_t *c, uint32_t lo, uint32_t hi)
     if (r == NULL || (r->perm & EMU_PERM_W) == 0u) {
         return; /* flash: nothing can change it underneath a block */
     }
+#if ARMV7M_CORE_COUNT > 1
+    if (c->mp) {
+        armv7m_mp_mark(c, lo, hi); /* the other core's stores as well */
+        return;
+    }
+#endif
     lo &= ~0xFFFu;
     hi = (hi + 0xFFFu) & ~0xFFFu;
     c->smc_watch = 1u;
@@ -2632,6 +2691,7 @@ static bool a7_take_irq(emu_cpu_t *cpu)
     /* Cleared before the look, not after: a line raised by a host
      * interrupt during it must not be lost to the clear. */
     c->irq_maybe = false;
+    armv7m_fence_all(c); /* and another core's, armv7m_mp.c's post() */
     exc = armv7m_pending_exc(c, &preempts);
     if (!preempts) {
         return false;
@@ -2815,7 +2875,11 @@ static void a7_bind(emu_cpu_t *cpu, emu_jit_hot_t *out)
     out->charged = &c->ir_charged;
     out->pc = &c->r[R_PC];
     out->state = (const uint8_t *)&c->state;
+#if ARMV7M_CORE_COUNT > 1
+    out->generation = &armv7m_code_gen;
+#else
     out->generation = &c->jit_gen;
+#endif
     out->context = &c->jit_ctx;
 #if ARMV7M_TU
     a7_units(c);

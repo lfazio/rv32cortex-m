@@ -32,7 +32,9 @@
 #define A7_HELPER_STEP81 1u
 #define A7_HELPER_VMEM 2u
 #define A7_HELPER_MVE 3u
-#define A7_HELPER_ETM 4u /* and on: one a kind of branch, ARMV7M_ETM_* */
+#define A7_HELPER_FENCE 4u /* two cores as threads: a DMB, and an ISB */
+#define A7_HELPER_ISB 5u
+#define A7_HELPER_ETM 6u /* and on: one a kind of branch, ARMV7M_ETM_* */
 
 #define NOT EMU_IR_NO_TEMP
 

@@ -64,6 +64,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+/* Cores a run may have (armv7m_mp.h): CMakeLists.txt's to say. */
+#ifndef ARMV7M_CORE_COUNT
+#define ARMV7M_CORE_COUNT 1
+#endif
+
 /* A tool or a test compiled apart from the library names one of them. */
 #ifndef EMU_GUEST_ARCH_ARMV7M
 #define EMU_GUEST_ARCH_ARMV7M 1
@@ -270,6 +275,7 @@ typedef struct {
     uint32_t mpu_rbar[ARMV7M_MPU_REGIONS];
     uint32_t mpu_rasr[ARMV7M_MPU_REGIONS];
     uint32_t mpu_mair[2];
+    uint32_t actlr;
 
     uint32_t win_lo;
     uint32_t win_span;
@@ -563,6 +569,9 @@ typedef struct armv7m_cpu {
     uint32_t msplim;
     uint32_t psplim;
     uint32_t mpu_mair[2];
+    /* The Cortex-M33's: held for EXTEXCLALL, which is asked where two cores
+     * share their memory (armv7m_mp.c). The rest is of a pipeline. */
+    uint32_t actlr;
 #endif
 #if ARMV81M_ANY
     /*
@@ -627,6 +636,31 @@ typedef struct armv7m_cpu {
     /* For ARMV7M_X_FORCED: an exception of a state that need not be the
      * one in use, the Non-secure one's with armv8m_tz.h's bit. */
     uint32_t tz_exc;
+#endif
+
+#if ARMV7M_CORE_COUNT > 1
+    /*
+     * ---- one of two (armv7m_mp.h) ----
+     *
+     * `mp` is what everything asks first: a core started alone, or one of a
+     * unit test's own, is not one of two in a build that can have them.
+     */
+    bool mp;
+    /* The other core, or a device, has something for this one. */
+    bool mail;
+    /* Asleep in a WFE, which any event may end, and not in a WFI. */
+    bool wfe;
+    /* A STREX on its way to the bus, and what became of it there. */
+    uint8_t strex;
+#define ARMV7M_STREX_NONE 0u
+#define ARMV7M_STREX_ASKS 1u
+#define ARMV7M_STREX_FAILED 2u
+    /* Slices begun and ended, so that odd is inside of one; and code was
+     * translated from pages the other core had not been told of when its
+     * slice was the `fresh_at`th (armv7m_mp_synchronise). */
+    uint32_t passes;
+    uint32_t fresh_at;
+    bool fresh;
 #endif
 } armv7m_cpu_t;
 
@@ -830,6 +864,7 @@ emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget,
 bool armv8m_mpu_permits(const armv7m_cpu_t *c, uint32_t addr, bool priv,
                         uint32_t acc);
 uint32_t armv8m_tt(const armv7m_cpu_t *c, uint32_t addr, bool unpriv);
+bool armv8m_shareable(const armv7m_cpu_t *c, uint32_t addr);
 
 bool armv8m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc);
 armv7m_exc_t armv8m_exc_return(armv7m_cpu_t *c, uint32_t exc_return);
@@ -914,6 +949,9 @@ static EMU_ALWAYS_INLINE bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t 
 #define ARMV8M_CTX_SECURE 0x400u
 #define ARMV7M_CTX_NOMPU 0x800u
 #define ARMV7M_CTX_TRACED 0x1000u
+/* The second core's own blocks. In turns the two share one cache, and what
+ * a fetch may reach, each has its own MPU and SAU to say. */
+#define ARMV7M_CTX_CORE1 0x2000u
 
 #if ARMV8M_ANY
 #define ARMV8M_CTX_LIMIT_OF(c)                                                 \
@@ -964,6 +1002,21 @@ static inline bool armv7m_mpu_ignored(const armv7m_cpu_t *c)
 #define ARMV7M_CTX_TRACED_OF(c) 0u
 #endif
 
+/* ACTLR on an M33 (mp.c `actlr`), a copy for each security state. */
+#define ARMV8M_ACTLR_EXTEXCLALL (1u << 29)
+#define ARMV8M_ACTLR_WRITABLE 0x20001605u
+
+#if ARMV7M_CORE_COUNT > 1
+#define ARMV7M_CTX_CORE_OF(c) ((c)->mp && (c)->coreid != 0u ? ARMV7M_CTX_CORE1 : 0u)
+/* And one count of what makes every block wrong, for what shares a cache:
+ * the framework keeps one, and two that differ flush at each turn. */
+extern EMU_PER_CORE uint32_t armv7m_code_gen;
+#define ARMV7M_CODE_MOVED(c) ((void)(c), (void)armv7m_code_gen++)
+#else
+#define ARMV7M_CTX_CORE_OF(c) 0u
+#define ARMV7M_CODE_MOVED(c) ((void)(c)->jit_gen++)
+#endif
+
 static inline uint64_t armv7m_jit_ctx(const armv7m_cpu_t *c)
 {
     return ((c->xpsr & ARMV7M_T) ? ARMV7M_CTX_T : 0u) |
@@ -971,7 +1024,7 @@ static inline uint64_t armv7m_jit_ctx(const armv7m_cpu_t *c)
            (armv7m_handler_mode(c) ? ARMV7M_CTX_HANDLER : 0u) |
            (armv7m_privileged(c) ? ARMV7M_CTX_PRIV : 0u) |
            (armv7m_mpu_ignored(c) ? ARMV7M_CTX_NOMPU : 0u) |
-           ARMV7M_CTX_TRACED_OF(c) |
+           ARMV7M_CTX_TRACED_OF(c) | ARMV7M_CTX_CORE_OF(c) |
            ARMV8M_CTX_LIMIT_OF(c) | ARMV8M_CTX_SECURE_OF(c) |
            ARMV81M_CTX_OF(c);
 }
@@ -1041,6 +1094,8 @@ armv7m_exc_t armv7m_store_u(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
 /* A store landed where translated code came from. */
 void armv7m_smc_hit(armv7m_cpu_t *c, uint32_t addr);
 
+/* Of an aligned word or a part of one: anything else is stored in parts. With
+ * two cores the range is where the other's reservation is as well. */
 static inline void armv7m_wrote(armv7m_cpu_t *c, uint32_t addr)
 {
     if (EMU_UNLIKELY((addr - c->smc_lo) < c->smc_span)) {

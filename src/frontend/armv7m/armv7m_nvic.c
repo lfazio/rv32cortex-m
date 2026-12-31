@@ -19,6 +19,7 @@
 #include "armv7m/armv7m_cpu.h"
 
 #include "emu/emu_bus.h"
+#include "armv7m_mp.h"
 #include "armv8m_tz.h"
 
 #define SCS_ICTR 0x004u
@@ -396,6 +397,10 @@ static void irq_bank_write(armv7m_cpu_t *c, uint32_t bank, uint32_t v, bool set)
         return;
     }
     v &= impl_mask(c, bank);
+    if (!set) {
+        v &= ~c->line[bank]; /* a line that is up stays pending: asked of the
+                              * F746 and the RP2350 (mp.c `irq-fifo`) */
+    }
     for (uint32_t i = 0u; i < 32u; i++) {
         if ((v >> i) & 1u) {
             armv7m_set_pending(c, ARMV7M_EXC_EXTERNAL + 32u * bank + i, set);
@@ -431,6 +436,11 @@ SCS_WORD bool scs_word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
         return true;
     case SCS_ACTLR:
         *out = 0u;
+#if ARMV8M_ANY
+        if (armv7m_is_v8(c) && !armv7m_is_v81(c)) {
+            *out = c->actlr;
+        }
+#endif
         return true;
     case SYST_CSR: {
         uint32_t v = c->systick_ctrl & 7u;
@@ -583,7 +593,7 @@ static void mpu_region_write(armv7m_cpu_t *c, uint32_t rbar)
         c->mpu_rnr = rbar & (ARMV7M_MPU_REGIONS_OF(c) - 1u);
     }
     c->mpu_rbar[c->mpu_rnr] = rbar & ~0x1Fu;
-    c->jit_gen++;
+    ARMV7M_CODE_MOVED(c);
 }
 
 SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
@@ -600,11 +610,15 @@ SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
                     reg < c->mpu_rasr + ARMV7M_MPU_REGIONS && !armv7m_is_v81(c))
                        ? v & ~0x10u
                        : v;
-            c->jit_gen++; /* as every other write of the MPU, below */
+            ARMV7M_CODE_MOVED(c); /* as every other write of the MPU, below */
             return true;
         }
         if (r == MPU_MAIR0 || r == MPU_MAIR1) {
             c->mpu_mair[(r - MPU_MAIR0) >> 2] = v;
+            return true;
+        }
+        if (r == SCS_ACTLR && !armv7m_is_v81(c)) {
+            c->actlr = v & ARMV8M_ACTLR_WRITABLE;
             return true;
         }
     }
@@ -674,7 +688,7 @@ SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
          * and DIV_0_TRP whether a translated divide may be a divide.
          */
         if (((was ^ c->ccr) & ((1u << 3) | (1u << 4))) != 0u) {
-            c->jit_gen++;
+            ARMV7M_CODE_MOVED(c);
         }
         return true;
     }
@@ -704,7 +718,7 @@ SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
      */
     case MPU_CTRL:
         c->mpu_ctrl = v & 7u;
-        c->jit_gen++;
+        ARMV7M_CODE_MOVED(c);
         return true;
     case MPU_RNR:
         c->mpu_rnr = v & (ARMV7M_MPU_REGIONS_OF(c) - 1u);
@@ -720,7 +734,7 @@ SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
     case MPU_RASR + 16u:
     case MPU_RASR + 24u:
         c->mpu_rasr[c->mpu_rnr] = v & 0x173FFF3Fu;
-        c->jit_gen++;
+        ARMV7M_CODE_MOVED(c);
         return true;
     case NVIC_STIR:
         /* INTID is nine bits, and to the M7 all of them (sysret.h
@@ -842,6 +856,7 @@ static emu_fault_t scs_read(void *ctx, uint32_t off, uint32_t size,
 {
     armv7m_cpu_t *const c = (armv7m_cpu_t *)ctx;
 
+    ARMV7M_READ_MAIL(c);
     if (!c->access_priv) {
         return EMU_FAULT_LOAD;
     }
@@ -878,6 +893,7 @@ static emu_fault_t scs_write(void *ctx, uint32_t off, uint32_t size,
      * these can make an exception takeable -- and SysTick's registers
      * move its deadline, which a chain was armed with. See irq_maybe. */
     c->irq_maybe = true;
+    ARMV7M_READ_MAIL(c);
     if (!c->access_priv) {
         /* STIR is the one register an unprivileged guest may be given; the
          * M55 wants its address, the others take a part of it. */

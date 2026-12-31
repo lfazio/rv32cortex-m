@@ -371,7 +371,7 @@ static void secure_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
     }
     /* What memory is whose: the windows and every block were made of it. */
     tz_windows_drop(c);
-    c->jit_gen++;
+    ARMV7M_CODE_MOVED(c);
 }
 
 static void word_read(const view_t *w, uint32_t r, uint32_t *out)

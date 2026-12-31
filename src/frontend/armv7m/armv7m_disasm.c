@@ -237,10 +237,10 @@ static void undefined(out_t *o, uint32_t w0, uint32_t w1, unsigned len)
 /* Which core's encodings the text is of. Set by armv8m_disasm around its
  * call: the state armv7m_disasm keeps is one stream's already. */
 #if ARMV8M_ANY
-static bool s_v8;
+static EMU_PER_CORE bool s_v8;
 #endif
 #if ARMV6M_ANY
-static bool s_v6;
+static EMU_PER_CORE bool s_v6;
 #endif
 
 static void decode(uint16_t w0, uint16_t w1, armv7m_insn_t *d)
@@ -948,8 +948,8 @@ static uint32_t it_advance(uint32_t itstate)
     return (itstate & 0xE0u) | ((itstate << 1) & 0x1Fu);
 }
 
-static uint32_t s_next_pc;
-static uint32_t s_itstate;
+static EMU_PER_CORE uint32_t s_next_pc;
+static EMU_PER_CORE uint32_t s_itstate;
 
 uint32_t armv7m_disasm_itstate(uint32_t pc)
 {

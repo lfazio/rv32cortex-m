@@ -22,6 +22,7 @@
 #include "armv7m/armv7m_memmap.h"
 
 #include "armv6m.h"
+#include "armv7m_mp.h"
 #include "armv8m_tz.h"
 #include "emu/emu_cpu.h"
 #include "emu/emu_gdb.h"
@@ -34,7 +35,7 @@ const emu_gdb_target_t *armv7m_gdb_target(void);
 const emu_gdb_target_t *armv6m_gdb_target(void);
 #endif
 
-static armv7m_cpu_t g_cpu EMU_HOT_DATA;
+static armv7m_cpu_t g_cpu[ARMV7M_CORE_COUNT] EMU_HOT_DATA;
 
 /* ------------------------------------------------------------------ */
 /* Backends                                                            */
@@ -63,6 +64,12 @@ const emu_backend_t *armv7m_backend = &armv7m_backend_interp;
  */
 void armv7m_smc_hit(armv7m_cpu_t *c, uint32_t addr)
 {
+#if ARMV7M_CORE_COUNT > 1
+    if (c->mp) {
+        armv7m_mp_hit(c, addr);
+        return;
+    }
+#endif
     const uint32_t page = (addr - c->smc_base) >> 12;
 
     if (!c->smc_wide && page < 32u * (uint32_t)(sizeof(c->smc_bits) /
@@ -87,7 +94,7 @@ static EMU_ALWAYS_INLINE armv7m_cpu_t *cpu_of(const emu_cpu_t *cpu)
 
 static emu_cpu_t *armv7m_instance(unsigned index)
 {
-    return (index == 0u) ? (emu_cpu_t *)&g_cpu : NULL;
+    return (index < ARMV7M_CORE_COUNT) ? (emu_cpu_t *)&g_cpu[index] : NULL;
 }
 
 static void armv7m_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
@@ -97,6 +104,11 @@ static void armv7m_ops_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
     memset(c, 0, sizeof(*c));
     c->bus = bus;
     c->coreid = coreid;
+#if ARMV7M_CORE_COUNT > 1
+    if (coreid < ARMV7M_CORE_COUNT && c == &g_cpu[coreid]) {
+        armv7m_mp_join(c);
+    }
+#endif
     armv7m_reset_state(c);
     c->access_priv = true;
     c->state = EMU_STATE_RUNNING;
@@ -188,6 +200,9 @@ static void armv7m_ops_reset(emu_cpu_t *cpu, uint32_t reset_pc)
      * VTOR to its flash in SystemInit for the same reason.
      */
     c->vtor = reset_pc;
+#if ARMV7M_CORE_COUNT > 1
+    armv7m_mp_reset(c); /* the second of two waits, whatever it was given */
+#endif
 }
 
 /*
@@ -331,6 +346,11 @@ static bool armv7m_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
                                     unsigned index)
 {
     (void)index;
+#if ARMV7M_CORE_COUNT > 1
+    if (!armv7m_mp_devices(cpu_of(cpu), bus)) {
+        return false;
+    }
+#endif
 #if ARMV7M_TU
     if (armv7m_has_tu(cpu_of(cpu)) &&
         !(emu_bus_add_mmio(bus, "itm-dwt", ARMV7M_TU_BASE, ARMV7M_TU_SIZE,
@@ -392,6 +412,12 @@ static void trace_units_rest(armv7m_cpu_t *c)
  */
 static void armv7m_ops_set_irq(emu_cpu_t *cpu, uint32_t source, bool level)
 {
+#if ARMV7M_CORE_COUNT > 1
+    if (cpu_of(cpu)->mp) { /* wired to both, as on the RP2350 */
+        armv7m_mp_line(source, level);
+        return;
+    }
+#endif
     armv7m_set_irq(cpu_of(cpu), source, level);
 }
 
@@ -404,7 +430,18 @@ static void armv7m_ops_set_nmi(emu_cpu_t *cpu)
 static emu_run_reason_t armv7m_ops_run(emu_cpu_t *cpu, uint32_t budget,
                                        uint32_t *retired)
 {
-    const emu_run_reason_t why = armv7m_backend->run(cpu, budget, retired);
+    emu_run_reason_t why;
+
+#if ARMV7M_CORE_COUNT > 1
+    if (cpu_of(cpu)->mp) {
+        armv7m_mp_begin(cpu_of(cpu));
+        why = armv7m_backend->run(cpu, budget, retired);
+        armv7m_mp_end(cpu_of(cpu), *retired < budget ? budget - *retired : 0u);
+    } else
+#endif
+    {
+        why = armv7m_backend->run(cpu, budget, retired);
+    }
 
     /*
      * Whatever ran, xPSR is whole again before anything outside looks:
@@ -453,11 +490,21 @@ static emu_run_reason_t armv7m_ops_step(emu_cpu_t *cpu)
     uint32_t n = 0u;
     emu_run_reason_t why;
 
+#if ARMV7M_CORE_COUNT > 1
+    if (cpu_of(cpu)->mp) {
+        armv7m_mp_begin(cpu_of(cpu));
+    }
+#endif
     if (armv7m_backend->step != NULL) {
         why = armv7m_backend->step(cpu);
     } else {
         why = armv7m_run(cpu_of(cpu), 1u, &n);
     }
+#if ARMV7M_CORE_COUNT > 1
+    if (cpu_of(cpu)->mp) {
+        armv7m_mp_end(cpu_of(cpu), 0u);
+    }
+#endif
     armv7m_flags_pack(cpu_of(cpu));
     trace_units_rest(cpu_of(cpu));
     return why;
@@ -497,6 +544,14 @@ static void armv7m_ops_status(const emu_cpu_t *cpu, emu_cpu_status_t *out)
     out->fault_why =
         c->lockup ? "lockup, a fault at a priority that cannot take one" : NULL;
     out->reset_by = c->reset_by;
+#if ARMV7M_CORE_COUNT > 1
+    if (c->mp) {
+        out->wakeable = armv7m_mp_wakeable(c);
+        if (armv7m_mp_over(c)) {
+            out->state = EMU_STATE_HALTED;
+        }
+    }
+#endif
 }
 
 /*
@@ -777,6 +832,7 @@ static void armv7m_report(emu_print_fn out, void *ctx)
 #define ARMVXM_FRONTEND(a_name, a_desc, a_map, a_init, a_disasm, a_gdb)       \
     {                                                                         \
         .name = a_name, .desc = a_desc, .nregs = ARMV7M_NREGS, .ncores = 1u,  \
+        .max_cores = ARMV7M_CORE_COUNT,                                       \
         .elf_machine = 40u, .guest_map = a_map, .instance = armv7m_instance,  \
         .init = a_init, .reset = armv7m_ops_reset, .boot = armv7m_ops_boot,   \
         .run = armv7m_ops_run, .step = armv7m_ops_step,                       \

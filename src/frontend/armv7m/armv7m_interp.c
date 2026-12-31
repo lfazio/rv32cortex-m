@@ -21,6 +21,7 @@
 #include "armv7m/armv7m_pairstats.h"
 
 #include "emu/emu_bus.h"
+#include "armv7m_mp.h"
 #include "armv8m_tz.h"
 #include "emu/emu_jit.h" /* EMU_HAVE_JIT: where rd_u and wr_u go */
 
@@ -500,6 +501,24 @@ static uint32_t extend(uint32_t v, uint32_t size, bool sext)
     }
     return v;
 }
+
+#if ARMV7M_CORE_COUNT > 1
+/*
+ * A core that waits gives the rest of its slice to the other. It may wake
+ * for nothing, which the architecture allows both of them, and a program
+ * looks again at what it waits for: so its next slice is the end of it, and
+ * nobody has to keep an event.
+ */
+static X hint(armv7m_cpu_t *c, uint32_t n)
+{
+    if (c->mp && (n == 2u || n == 3u)) {
+        armv7m_mp_sleep(c, n == 2u);
+    }
+    return OK;
+}
+#else
+#define hint(c, n) OK
+#endif
 
 /* pc as an operand: this instruction's address plus four. */
 static inline uint32_t reg_pc(const armv7m_cpu_t *c, uint32_t n, uint32_t pc)
@@ -1126,7 +1145,7 @@ static EMU_ALWAYS_INLINE X t16_misc(armv7m_cpu_t *c, uint16_t insn, uint32_t pc)
         }
         /* NOP, YIELD, WFE, WFI, SEV, and the unallocated hints, which
          * the architecture says execute as NOPs. */
-        return OK;
+        return hint(c, firstcond);
     }
     return ARMV7M_X_UNDEF;
 }
@@ -2212,6 +2231,42 @@ static EMU_ALWAYS_INLINE X t32_dual(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, u
     }
 }
 
+/*
+ * A STREX, once its address is known to be aligned: the store, if this
+ * core's own monitor is open and, where two share the memory and the
+ * address is one that they ask each other about, nothing has come between.
+ * That second question is asked at the bus (armv7m_mp_strex_bus), behind
+ * the permissions, which are those of any store.
+ */
+static X strex(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t rt,
+               uint32_t rd)
+{
+    uint32_t no = 1u;
+
+    if (c->excl_open) {
+        X x;
+
+#if ARMV7M_CORE_COUNT > 1
+        if (c->mp && armv7m_mp_monitored(c, addr)) {
+            c->strex = ARMV7M_STREX_ASKS;
+            x = armv7m_mem_write_checked(c, addr, size, false, c->r[rt]);
+            no = (c->strex == ARMV7M_STREX_FAILED) ? 1u : 0u;
+            c->strex = ARMV7M_STREX_NONE;
+        } else
+#endif
+        {
+            x = wr_a(c, addr, size, c->r[rt]);
+            no = 0u;
+        }
+        if (x != OK) {
+            return x;
+        }
+    }
+    c->r[rd] = no;
+    c->excl_open = false;
+    return OK;
+}
+
 #if ARMV8M_ANY
 /*
  * What ARMv8-M puts in the holes of that table: TT and TTT where a STREX
@@ -2219,7 +2274,8 @@ static EMU_ALWAYS_INLINE X t32_dual(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, u
  * and not, where LDREXB's `op3` was reserved. False for the encodings
  * both have, and for what neither does. Order means nothing here, one
  * core running one instruction at a time, so an LDA is a load that must
- * be aligned.
+ * be aligned -- and where two do, as threads of a host's, what it takes to
+ * keep the order between them.
  *
  * TTA and TTAT, bit 7, are the Secure state's and UNDEFINED outside it.
  */
@@ -2268,7 +2324,11 @@ static EMU_COLD_NOINLINE bool dual_excl_v8(armv7m_cpu_t *c, uint16_t w0,
         if (!armv7m_ldrex_regs_ok(rt, rn)) {
             return true;
         }
+        if (excl) {
+            ARMV7M_LDREX(c, c->r[rn], size);
+        }
         *x = rd_a(c, c->r[rn], size, &v);
+        armv7m_fence_ordered(c);
         if (*x == OK) {
             if (excl) {
                 c->excl_open = true;
@@ -2286,17 +2346,13 @@ static EMU_COLD_NOINLINE bool dual_excl_v8(armv7m_cpu_t *c, uint16_t w0,
         *x = ARMV7M_X_UNALIGNED;
         return true;
     }
-    if (!excl || c->excl_open) {
-        *x = wr_a(c, c->r[rn], size, c->r[rt]);
-        if (*x != OK) {
-            return true;
-        }
-    }
     if (excl) {
-        c->r[rd] = c->excl_open ? 0u : 1u;
-        c->excl_open = false;
+        *x = strex(c, c->r[rn], size, rt, rd);
+        return true;
     }
-    *x = OK;
+    armv7m_fence_ordered(c);
+    *x = wr_a(c, c->r[rn], size, c->r[rt]);
+    armv7m_fence_all(c);
     return true;
 }
 #endif
@@ -2349,6 +2405,7 @@ static X t32_dual_excl(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
             if (rt2 != 15u || !armv7m_ldrex_regs_ok(rt, rn)) {
                 return ARMV7M_X_UNDEF; /* (1)(1)(1)(1) where STREX has Rd */
             }
+            ARMV7M_LDREX(c, addr, 4u);
             x = rd_a(c, addr, 4u, &v);
 
             if (x != OK) {
@@ -2366,18 +2423,7 @@ static X t32_dual_excl(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
         if ((addr & 3u) != 0u) {
             return ARMV7M_X_UNALIGNED;
         }
-        if (c->excl_open) {
-            const X x = wr_a(c, addr, 4u, c->r[rt]);
-
-            if (x != OK) {
-                return x;
-            }
-            c->r[rt2] = 0u;
-        } else {
-            c->r[rt2] = 1u;
-        }
-        c->excl_open = false;
-        return OK;
+        return strex(c, addr, 4u, rt, rt2);
     }
     if (op1 == 1u && op2 == 1u && (op3 == 0u || op3 == 1u)) { /* TBB, TBH */
         const uint32_t base = (rn == ARMV7M_PC) ? pc + 4u : c->r[rn];
@@ -2409,8 +2455,10 @@ static X t32_dual_excl(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
         }
         if (op2 == 1u) {
             uint32_t v = 0u;
-            const X x = rd_a(c, addr, size, &v);
+            X x;
 
+            ARMV7M_LDREX(c, addr, size);
+            x = rd_a(c, addr, size, &v);
             if (x != OK) {
                 return x;
             }
@@ -2425,18 +2473,7 @@ static X t32_dual_excl(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
         if ((addr & (size - 1u)) != 0u) {
             return ARMV7M_X_UNALIGNED;
         }
-        if (c->excl_open) {
-            const X x = wr_a(c, addr, size, c->r[rt]);
-
-            if (x != OK) {
-                return x;
-            }
-            c->r[w1 & 15u] = 0u;
-        } else {
-            c->r[w1 & 15u] = 1u;
-        }
-        c->excl_open = false;
-        return OK;
+        return strex(c, addr, size, rt, w1 & 15u);
     }
     return ARMV7M_X_UNDEF;
 }
@@ -2495,7 +2532,7 @@ static X t32_branch_misc(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
                 return ARMV7M_X_UNDEF; /* it_ignores_condition has it come here */
             }
 #endif
-            return OK; /* NOP, YIELD, WFE, WFI, SEV, CSDB, DBG */
+            return hint(c, w1 & 0xFFu); /* NOP, YIELD, WFE, WFI, SEV, CSDB, DBG */
         }
         if (op == 0x3Bu) { /* misc control */
             if ((w0 & 15u) != 15u || (w1 & 0x2F00u) != 0x0F00u) {
@@ -2507,10 +2544,14 @@ static X t32_branch_misc(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
                     return ARMV7M_X_UNDEF;
                 }
                 c->excl_open = false;
+                ARMV7M_CLREX(c);
                 return OK;
             case 4u: /* DSB (and SSBB, PSSBB) */
             case 5u: /* DMB */
+                armv7m_fence_all(c);
+                return OK;
             case 6u: /* ISB */
+                ARMV7M_SYNCHRONISE(c);
                 return OK;
             default:
                 return ARMV7M_X_UNDEF;

@@ -65,6 +65,7 @@ void tz_bank_swap(armv7m_cpu_t *c)
     SWAP(systick_reload);
     SWAP(systick_value);
     SWAP(mpu_ctrl);
+    SWAP(actlr);
     SWAP(mpu_rnr);
     SWAP(win_lo);
     SWAP(win_span);
