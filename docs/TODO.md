@@ -209,3 +209,9 @@ hardware.
         show;
       - an ELF that has it: offer to compare what the tool finds in the code with
         what the debug information says of it.
+- [ ] **A malicious payload in the ELF being analysed**, looked for and reported
+      when the file is opened, before anything of it is run or programmed: known
+      signatures, and what no compiler puts there (a segment both writable and
+      executable, code outside every section or behind the entry point, a packed
+      or encrypted section, an address in the vector table that is no function's).
+      It says what it found, where and why, and removes nothing.
