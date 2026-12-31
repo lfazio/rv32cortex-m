@@ -924,7 +924,7 @@ static void run_side(side_t *sd, uint32_t pc, const uint32_t *regs, uint32_t lr)
     c->imprecise = false;
     c->lockup = c->faulted = false;
     c->state = EMU_STATE_RUNNING;
-    c->jit_gen++;
+    ARMV7M_CODE_MOVED(c);
 
     armv7m_backend = sd->backend;
     if (sd->backend->reset != NULL) {
