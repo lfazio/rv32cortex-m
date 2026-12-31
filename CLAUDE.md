@@ -153,9 +153,12 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # probes, both backends: the registers named
 ./scripts/fuzz-dict.py [--check] # the device dictionaries' tokens, from
                                 # the assembly written above each
-./scripts/ir-board.sh [CORPUS]  # fuzz-ir's corpus through the Thumb-2
-                                # lowering, on the F746: the only fuzzing
-                                # that backend gets
+./scripts/ir-guest.py EMU [CORPUS] [--cpu m7,m33,m55]  # fuzz-ir's corpus
+                                # through the Thumb-2 lowering and Helium's,
+                                # as a guest of our own Cortex-Ms: no board;
+                                # --mutant FILE OLD NEW, --mutate FILE
+./scripts/ir-board.sh [CORPUS]  # the same on the F746, which is no
+                                # reading of ours
 ./scripts/ir-board-mutant.sh FILE OLD NEW [CORPUS]  # break a line of
                                 # that lowering and see whether the
                                 # replay notices; run it from a worktree
@@ -204,9 +207,10 @@ only the Berkeley suite catches (`rv32mi/csr`, when F was added) sits
 unnoticed if only arch-test runs. Keep their `-march` in step with what
 `misa` advertises, or `rv32mi/csr` fails by design and looks like a bug.
 
-**The Thumb-2 backend cannot be exercised by any host suite.** Validate
-it by flashing a guest and reading the UART; this has caught JIT bugs
-both x86 suites passed. Hardware is a Nucleo-F746ZG, console at 921600 on
+**The Thumb-2 backend is exercised on a host one block at a time and no
+more** (`ir-guest.py`: its lowering, and what it emitted, run by our own
+Cortex-Ms). What is between blocks, and time, is a board's: flash a guest
+and read the UART; this has caught JIT bugs both x86 suites passed. Hardware is a Nucleo-F746ZG, console at 921600 on
 its ST-LINK's virtual COM port, opened by `/dev/serial/by-id/`; build
 `-DEMU_NET=OFF` to keep the UART a console. `--connect-under-reset` is
 the default in the `flash` targets because this firmware never idles.
@@ -618,7 +622,9 @@ Each has cost more than one session, and every one recurred.
 - **What only a board compiles can often be compiled for the host**: the
   68000's board tracks rewritten code by lines and one window, a host by
   words and pages; `-DM68K_BOARD_CODE=1` gives the board's to every host
-  test and to the fuzzer (`host-m68k-board`).
+  test and to the fuzzer (`host-m68k-board`). Or be a guest of ours: the
+  Thumb-2 lowering, "exercised by no host suite", lowers and runs 32,272
+  blocks on each emulated Cortex-M (`ir-guest.py`).
 - **The fuzzers find what the suites share a blind spot for**: twenty-four
   defects, nine in an interpreter, and nineteen in what arrives from
   outside the guest (docs/fuzzing.md). Exclude a behaviour from a

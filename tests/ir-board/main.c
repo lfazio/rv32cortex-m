@@ -39,6 +39,22 @@
 
 /* USART3 on PD8/PD9 at 460800 from HSI 16 MHz (BRR 35), as the diff
  * harness sets it up (tests/armv7m-diff/board_con.c). */
+#if defined(EMU_IR_GUEST)
+/* As a guest of the emulator's (scripts/ir-guest.sh): its console, a
+ * Cortex-M whichever, and a BKPT for the end. */
+#define END() __asm volatile("bkpt #0")
+
+static void uart_init(void)
+{
+}
+
+static void uart_putc(char c)
+{
+    *(volatile uint8_t *)0x10000000u = (uint8_t)c;
+}
+#else
+#define END() ((void)0)
+
 static void uart_init(void)
 {
     RCC_AHB1ENR |= 1u << 3; /* GPIOD */
@@ -58,6 +74,7 @@ static void uart_putc(char c)
     }
     USART3_TDR = (uint8_t)c;
 }
+#endif
 
 /* picolibc's stdio, onto the UART: fuzz_ir.c prints with fprintf. */
 static int stdio_put(char c, FILE *f)
@@ -101,6 +118,7 @@ void ir_board_fault(const uint32_t *frame, uint32_t ipsr)
            (unsigned long)frame[6], (unsigned long)frame[5],
            (unsigned long)REG(0xE000ED28u), (unsigned long)REG(0xE000ED2Cu));
     printf("IR-BOARD-END\n");
+    END();
     for (;;) {
     }
 }
@@ -135,6 +153,7 @@ int main(void)
            (unsigned long)g_differ);
     fuzz_ir_stats();
     printf("IR-BOARD-END\n");
+    END();
     for (;;) {
     }
 }

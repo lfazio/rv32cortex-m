@@ -36,10 +36,6 @@ What those pages measured and gave up is still not.
 - [ ] **MVE for the vector FP and the masked widening and narrowing forms**, which
       take the DSP path on the N6. MVE flushes subnormals whatever FPSCR says, so
       the first needs a guard ([backend/thumb2.md](backend/thumb2.md)).
-- [ ] **The register allocator and the lowering run by a guest**: `t2exec` tests
-      the encoder alone; `emu_ir_lower` inside it would test Thumb-2's lowering on
-      the host, under our own ARMv7-M
-      ([frontend/armv7m.md](frontend/armv7m.md#not-done)).
 
 ## Platforms
 

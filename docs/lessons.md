@@ -8296,3 +8296,13 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   for in SRAM, and `board-run.py` gave it 256 bytes to look in. The firmware before had its own 92 bytes on, and that
   one was found, empty: the board ran and said nothing, four times of four after that firmware and never after
   another. The address is in the image; it looks there alone now.
+- **A backend that no host runs is a guest that some host does.** From August to December the Thumb-2 lowering
+  was "not exercised by any host suite", and each of the notes that said so named a board. The project emulates a
+  Cortex-M7, an M33 and an M55, each held to the real one. The lowering compiled as their guest, 32,272 blocks
+  are built, lowered and run on each (`ir-guest.py`), and Helium's lowerings had a corpus for the
+  first time. What it costs is one of the two readings: the frontend and the lowering are by one author, and a
+  mistake that both make is the board's to find.
+- **A port is a resource that two rows of a matrix share.** One `gdb-check` in forty rows met another on the port it
+  had drawn by its pid; the runner said so and went on without a stub, gdb was refused, and the row was red for
+  nothing of the tree's. A test that takes something the machine has one of asks again when it is taken
+  (`gdb-check.sh`).

@@ -171,7 +171,8 @@ operating system: it knows only `EMU_SMP`, which makes `emu_lock` real and
 
 The x86-64 backend exists for **coverage, not speed**: it is what lets
 the suites run against translated code on a host, since the Thumb-2
-lowering cannot be exercised by any host suite. The framework, the block
+lowering runs there a block at a time and as a guest alone
+([backend/thumb2.md](backend/thumb2.md#how-it-is-checked)). The framework, the block
 model and what a block may assume are in [jit/README.md](jit/README.md).
 
 Whether there is a JIT at all is `EMU_HAVE_JIT`, derived in

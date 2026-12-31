@@ -20,13 +20,25 @@ the one macro in `src/emu/emu_ir_jit.c`.
 
 ## How it is checked
 
-**No host suite exercises the lowering.** It compiles only for ARM, so
-the architecture suites and `ctest` say nothing about it. Validate by
+**It compiles only for ARM**, so the architecture suites, the guests and
+the frontends' fuzzers say nothing about it: they run x86-64's. Validate by
 flashing a guest and reading the UART. That has caught real defects that
 every host suite passed: an inlined store that skipped the LR/SC
 reservation break, a `CMP` that assembled as a different instruction, a
 shift by zero that assembled as a shift by 32, and a compaction that
 moved blocks with their chained jumps intact (below).
+
+**One block at a time, it is a guest's work on the host** (2026-12-31,
+`scripts/ir-guest.py`): fuzz-ir's inputs, the IR's passes, the register
+allocator and this lowering are compiled for a Cortex-M as `ir-board.sh`
+does, and run by our own emulated one -- the M7, the M33, and the M55, whose
+image has the lowerings to Helium. Each input is interpreted as it was built
+and after the passes, lowered, and what was emitted is *run*, by the
+frontend's interpreter or by its JIT. Three ctests replay the regressions,
+the M55's 200 inputs of vectors beside them (`ir-guest-m7`, `-m33`, `-m55`);
+[../fuzzing.md](../fuzzing.md#the-same-replay-with-no-board) has what it
+found and what it cannot. What it leaves to a board is what is between
+blocks -- the dispatcher, chains, the cache's maintenance -- and time.
 
 The *encoders* are a different matter, and are checked on a host twice:
 
@@ -39,7 +51,7 @@ The *encoders* are a different matter, and are checked on a host twice:
   them**, on the ARMv7-M frontend. That frontend exists because of this.
 
 Neither reaches `ir_lower.c`'s decisions — which registers, which
-frame slot, which branch gets patched.
+frame slot, which branch gets patched. `ir-guest.py`'s replay does.
 
 **`emu_ir_can_lower` answers yes by default, and every yes is a
 promise.** It has been broken three times, each found when a frontend

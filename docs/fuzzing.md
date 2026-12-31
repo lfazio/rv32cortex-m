@@ -953,6 +953,40 @@ is clean on the board and finds it. The driver's first version stacked nine
 mutants in one file (docs/lessons.md); it restores before it prints
 now.
 
+### The same replay with no board
+
+`scripts/ir-guest.py EMU [CORPUS]` (2026-12-31) makes a guest of that
+firmware: `EMU_IR_GUEST` in `tests/ir-board/main.c` changes the UART for the
+one address a host's console has, and the end for a `BKPT`. Compiled for the
+M7, the M33 and the M55, it is cut in slices of 100,000 bytes of inputs, and
+they run side by side on the emulated core of each. What a slice says is what
+the board does; a line a core sums them, and the exit status is 0 only if
+every input that was given was reached and none differed.
+
+**The whole corpus, 31,266 inputs, with 1,000 of `draw-vectors.py`'s and the
+regressions**, on the lowering of a72ec7b5:
+
+| core | given | compared | past the code buffer | past a table of the lowering's | differ |
+|---|---|---|---|---|---|
+| M7, M33 | 32,272 | 32,133 | 6 | 84 | **0** |
+| M55, with Helium's lowerings | 32,272 | 32,139 | 0 | 84 | **0** |
+
+The rest are blocks that the reference declines, as on the host. The M55's is
+the first corpus that Helium's lowerings have had: the N6's checks were
+guests.
+
+What it is weaker in than the F746 is said in the script: the frontend that
+runs what was emitted is ours as well, so a misreading of the architecture
+which it shares with the lowering passes here. It is held to three real cores by
+[its own checks](frontend/armv7m.md). And of time it says nothing.
+
+Interpreted is the way to run a corpus: each input's code is new, and
+`--jit` spends its time translating what runs once. Three ctests
+(`ir-guest-m7`, `-m33`, `-m55`) replay the regressions on both backends, the
+M55's with 200 drawn inputs; 12 s each. `--mutant` is
+`ir-board-mutant.sh`'s question and `--mutate` asks it of every line of a
+file, `mutate-file.py`'s mutants.
+
 
 ## Translation and protection: RV32
 

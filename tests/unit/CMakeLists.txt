@@ -417,6 +417,32 @@ if(EMU_ARM_GCC)
     set_tests_properties(ir-board-builds PROPERTIES
         ENVIRONMENT "IR_BOARD_BUILD=${CMAKE_BINARY_DIR}/ir-board"
         LABELS fast PASS_REGULAR_EXPRESSION "built, not run")
+
+    # And that replay itself, as a guest of our own Cortex-Ms: the lowering
+    # to Thumb-2, for the three cores it makes different code for, run by
+    # both of the runner's backends. The one with Helium is given vectors.
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    foreach(core "m7;ARMV7M;0" "m33;ARMV8M;0" "m55;ARMV81M;200")
+        list(GET core 0 cpu)
+        list(GET core 1 arch)
+        list(GET core 2 drawn)
+        if(NOT EMU_GUEST_ARCH_${arch} OR NOT EMU_JIT OR NOT TARGET emu-host OR
+           NOT Python3_EXECUTABLE)
+            continue()
+        endif()
+        add_test(NAME ir-guest-${cpu}
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/scripts/ir-guest.py"
+                         $<TARGET_FILE:emu-host>
+                         "${CMAKE_SOURCE_DIR}/tests/fuzz/regressions/ir"
+                         --cpu ${cpu} --both --draw ${drawn} --jobs 4
+                         --out "${CMAKE_BINARY_DIR}/ir-guest-${cpu}")
+        set_tests_properties(ir-guest-${cpu} PROPERTIES
+            LABELS fast PROCESSORS 4 TIMEOUT 600
+            PASS_REGULAR_EXPRESSION
+            "${cpu}: [0-9]+ inputs .* clean.*${cpu} --jit: [0-9]+ inputs .* clean"
+            FAIL_REGULAR_EXPRESSION "NOT CLEAN;does not")
+    endforeach()
 endif()
 
 # MVE's decode table: the generated file is the script's, and what it

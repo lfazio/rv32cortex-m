@@ -1236,9 +1236,6 @@ the host's, so "copy it" is unlikely to survive contact.
   Dhrystone's instructions under the JIT, and are 1,033 of 9.06M. What
   is left is measured and is not worth a lowering yet: `declined IT:19`
   on Dhrystone, every one cold, and none on CoreMark or crypto.
-- **The IR and the register allocator are not exercised by `t2exec`**,
-  which tests the encoder end to end and nothing above it. Running
-  `emu_ir_lower` in the guest is the next layer.
 - **The whole F746 firmware as a guest**, which was the original
   phrasing of this frontend's purpose and a much larger job: it drives
   366 distinct STM32 peripheral registers, so it needs an STM32F746
