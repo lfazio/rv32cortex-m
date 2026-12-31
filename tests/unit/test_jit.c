@@ -23,6 +23,8 @@
 #include "emu/emu_backend.h"
 #include "emu/emu_jit.h"
 #if defined(EMU_HOST_JIT_X86_64)
+#include <sys/mman.h>
+
 #include "emu/emu_x86_64.h" /* x86_patch_rel32, for the link hook below */
 #endif
 
@@ -1672,6 +1674,102 @@ static void test_thrash_gives_up_on_evicted_pcs(void)
 }
 
 /*
+ * Many short blocks: the table of them is full long before the buffer is.
+ * A compaction has to give a quarter of the places back. Counting bytes alone
+ * it kept every block, which freed none, and then the caller discarded them
+ * all. Every other one is entered more often, and all of those are kept, with
+ * the first of the rest; and where all are entered as often, the first are:
+ * taking the hottest whole or not at all, it was none. What was entered twice
+ * at most is no part of a working set, and none of it is kept.
+ */
+#define TB_BASE 0x100000u
+
+static uint32_t g_tb_built;
+
+static uint32_t stub_translate_short(emu_cpu_t *cpu, uint32_t pc)
+{
+    (void)cpu;
+    if (pc < TB_BASE) {
+        return 0u;
+    }
+    g_tb_built++;
+    emu_jit_emit8(0xB8u); /* mov eax, 1 */
+    emu_jit_emit32(1u);
+    emu_jit_emit8(0xC3u); /* ret */
+    return 1u;
+}
+
+static const emu_jit_ops_t k_stub_short_ops = {
+    .name = "stub-short",
+    .bind = stub_bind,
+    .translate = stub_translate_short,
+    .interp = &k_stub_interp_thrash,
+    .relocatable = true,
+};
+
+/* Entered `times` times; true if it had to be translated. */
+static bool tb_enter(uint32_t n, uint32_t times)
+{
+    const uint32_t before = g_tb_built;
+
+    for (uint32_t i = 0u; i < times; i++) {
+        uint32_t retired = 0u;
+
+        g_pc = TB_BASE + 4u * n;
+        (void)emu_jit_run(k_cpu, 1u, &retired, &k_stub_short_ops);
+    }
+    return g_tb_built != before;
+}
+
+static void test_compaction_frees_the_table(void)
+{
+    enum { BIG = 8 * 1024 * 1024 };
+    static const uint8_t k_times[][2] = {{8u, 9u}, {40u, 40u}, {2u, 9u}, {3u, 9u}};
+    uint8_t *const mem = mmap(NULL, BIG + CH_BUFFER, PROT_READ | PROT_WRITE | PROT_EXEC,
+                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    emu_jit_stats_t first;
+    emu_jit_stats_t full;
+    emu_jit_stats_t now;
+
+    if (mem == MAP_FAILED) {
+        CHECK(false);
+        return;
+    }
+    for (uint32_t k = 0u; k < sizeof(k_times) / sizeof(k_times[0]); k++) {
+        const uint32_t cold = k_times[k][0];
+        const uint32_t hot = k_times[k][1];
+        uint32_t n = 0u;
+
+        emu_jit_set_buffer(mem, BIG);
+        emu_jit_get_stats(&first);
+        now = first;
+        do { /* until the table has no place, however many it has */
+            full = now;
+            (void)tb_enter(n, ((n & 1u) != 0u) ? hot : cold);
+            emu_jit_get_stats(&now);
+            n++;
+        } while (now.compactions == first.compactions && now.flushes == first.flushes &&
+                 n < (1u << 20));
+
+        const uint32_t had = n - 1u; /* even: a power of two */
+        const uint32_t kept = had - ((cold < 3u) ? had / 2u : had / 4u);
+
+        CHECK_EQ(now.compactions, first.compactions + 1u);
+        CHECK_EQ(now.flushes, first.flushes);
+        CHECK_EQ(full.blocks, had);
+        CHECK_EQ(now.blocks, kept + 1u); /* and the one there was no place for */
+        CHECK_EQ(now.evictions, first.evictions + had - kept);
+        CHECK(!tb_enter(1u, 1u));
+        CHECK_EQ(tb_enter(0u, 1u), cold < 3u);
+        CHECK_EQ(tb_enter(had - 1u, 1u), cold == hot);
+        CHECK(tb_enter(had - 2u, 1u));
+    }
+
+    /* Whoever is next has the size that test_jit asked for. */
+    emu_jit_set_buffer(mem + BIG, CH_BUFFER);
+}
+
+/*
  * The thrash cycle overflows the buffer, so running it compacts -- which
  * is what makes this core count misses (emu_jit_set_hot_threshold).
  * Set the threshold first: setting it starts the wait again.
@@ -1904,6 +2002,7 @@ void test_jit(void)
     test_thrash_gives_up_on_evicted_pcs();
     test_hot_threshold_after_compaction();
     test_cold_run_learns_its_stretch();
+    test_compaction_frees_the_table();
 #endif
     test_step_is_interpreted_and_followed();
 

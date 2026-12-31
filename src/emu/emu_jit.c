@@ -1320,6 +1320,7 @@ static void chain_heat(void)
 static void compact(const emu_jit_ops_t *ops)
 {
     uint32_t bytes[HIT_BINS];
+    uint32_t count[HIT_BINS];
 #ifdef EMU_JIT_PROFILE
     const uint32_t t0 = prof_now();
 #endif
@@ -1332,26 +1333,45 @@ static void compact(const emu_jit_ops_t *ops)
         chain_heat();
     }
     memset(bytes, 0, sizeof(bytes));
+    memset(count, 0, sizeof(count));
     for (uint32_t i = 0; i < g_block_count; i++) {
         if (g_blocks[i].code == NULL) {
             continue; /* retired; its bytes are about to be reclaimed */
         }
         bytes[hit_bin(g_blocks[i].hits)] += g_blocks[i].len;
+        count[hit_bin(g_blocks[i].hits)]++;
     }
 
-    /* Walk from hottest to coldest, taking bins while they fit. */
+    /*
+     * Walk from hottest to coldest, taking bins while they fit -- in the
+     * buffer, and in the table, whichever of the two is what was full
+     * (space_low). By bytes alone a full table of short blocks was all
+     * retained, and the caller, finding no more room than before, threw
+     * every one of them away: ARMv7-M's CoreMark on the F746 once its code
+     * was 3% smaller, 989 translations for 481 and 5% slower.
+     *
+     * Of the bin that does not fit, what does is kept too, first come:
+     * nearly all of a working set is in the last bin, and to take whole bins
+     * alone was to discard all of it whenever it was over the budget --
+     * 35,665 translations of the same CoreMark, at the table's budget.
+     */
     const uint32_t budget =
         g_code_size - (g_code_size / 4u) - EMU_JIT_BLOCK_RESERVE;
+    const uint32_t most = EMU_JIT_MAX_BLOCKS - EMU_JIT_MAX_BLOCKS / 4u;
     uint32_t acc = 0u;
+    uint32_t taken = 0u;
     uint32_t threshold = HIT_BINS; /* nothing retained by default */
 
     for (int32_t b = (int32_t)HIT_BINS - 1; b >= 0; b--) {
-        if (acc + bytes[b] > budget) {
+        if (acc + bytes[b] > budget || taken + count[b] > most) {
             break;
         }
         acc += bytes[b];
+        taken += count[b];
         threshold = (uint32_t)b;
     }
+
+    const uint32_t part = threshold - 1u; /* the bin that is kept in part */
 
     /*
      * Never retain blocks that have run only once: they are as likely to
@@ -1389,7 +1409,14 @@ static void compact(const emu_jit_ops_t *ops)
         if (b.code == NULL) {
             continue;
         }
-        if (hit_bin(b.hits) < threshold) {
+
+        const uint32_t bin = hit_bin(b.hits);
+        const bool some = bin == part && bin >= 2u && acc + b.len <= budget && taken < most;
+
+        if (some) {
+            acc += b.len;
+            taken++;
+        } else if (bin < threshold) {
             g_stats.evictions++;
             evict_note(b.guest_pc, b.context);
             continue;
