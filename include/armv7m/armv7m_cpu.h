@@ -414,7 +414,8 @@ typedef struct armv7m_cpu {
      *
      * `jit_gen` is what makes every block wrong at once: it moves when
      * an MPU register is written, because a block records that its
-     * instructions could be fetched.
+     * instructions could be fetched. Read as ARMV7M_CODE_GEN: two cores
+     * have one between them, and no field here.
      *
      * The `smc_*` fields say where translated code that the guest can
      * *write* came from. Nothing on this architecture tells the core
@@ -425,7 +426,9 @@ typedef struct armv7m_cpu {
      * compare for every guest that runs from flash.
      */
     uint64_t jit_ctx;
+#if ARMV7M_CORE_COUNT <= 1
     uint32_t jit_gen;
+#endif
 
     /*
      * N, Z, C and V while translated code is running, where the APSR
@@ -1012,11 +1015,12 @@ static inline bool armv7m_mpu_ignored(const armv7m_cpu_t *c)
 /* And one count of what makes every block wrong, for what shares a cache:
  * the framework keeps one, and two that differ flush at each turn. */
 extern EMU_PER_CORE uint32_t armv7m_code_gen;
-#define ARMV7M_CODE_MOVED(c) ((void)(c), (void)armv7m_code_gen++)
+#define ARMV7M_CODE_GEN(c) armv7m_code_gen
 #else
 #define ARMV7M_CTX_CORE_OF(c) 0u
-#define ARMV7M_CODE_MOVED(c) ((void)(c)->jit_gen++)
+#define ARMV7M_CODE_GEN(c) ((c)->jit_gen)
 #endif
+#define ARMV7M_CODE_MOVED(c) ((void)(c), (void)ARMV7M_CODE_GEN(c)++)
 
 static inline uint64_t armv7m_jit_ctx(const armv7m_cpu_t *c)
 {

@@ -117,6 +117,7 @@ host-nopmp|host|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_GUEST_A
 host-rv32-small|host|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_GUEST_ARCH_PPC=OFF -DEMU_GUEST_ARCH_ARMV7M=OFF -DEMU_GUEST_ARCH_ARMV8M=OFF -DEMU_GUEST_ARCH_ARMV8M_TZ=OFF -DEMU_GUEST_ARCH_ARMV81M=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=OFF -DEMU_GUEST_ARCH_ARMV6M=OFF -DEMU_GUEST_ARCH_M68K=OFF -DRV32_EXT_F=OFF -DRV32_EXT_D=OFF -DRV32_EXT_SDTRIG=OFF -DRV32_ETRACE_DATA=ON -DRV32_HART_COUNT=1|**a hart without F, D or triggers**, its data trace on: amocas.d moves eight bytes without D, and three things of the data trace were wrong in builds like this one, which nothing made -- and with one hart, which is every board: the default elsewhere is four, and their tests are skipped here
 host-rv32-smp|host|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_GUEST_ARCH_PPC=OFF -DEMU_GUEST_ARCH_ARMV7M=OFF -DEMU_GUEST_ARCH_ARMV8M=OFF -DEMU_GUEST_ARCH_ARMV8M_TZ=OFF -DEMU_GUEST_ARCH_ARMV81M=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=OFF -DEMU_GUEST_ARCH_ARMV6M=OFF -DEMU_GUEST_ARCH_M68K=OFF -DEMU_OS_SMP=ON|**four harts at once**, a thread and a code cache each: the reservations under a lock, SC and the AMOs as the host has them
 host-pairs|host|-DEMU_PAIR_STATS=ON|the instruction histograms of every frontend -- the instrument that names what a JIT still interprets, and a build option no other row turned on
+host-fuzz|host|-DEMU_FUZZ=ON -DCMAKE_C_COMPILER=clang|**every fuzzer, linked**: fuzz-floppy had not been able to since a function that it stands in for was given a neighbour, and nobody had asked for that one; under --test, what ctest has of them, their short runs and the inputs kept
 host-bytes|host|-DEMU_JIT_BYTE_STATS=ON|the emitted bytes per IR operation and what a new block shares with the resident ones -- an instrument nothing else builds
 host-evict|host|-DCMAKE_C_FLAGS=-DEMU_HOST_JIT_CODE_BYTES=262144u|**compaction on the host**: a 256 KB code buffer, so blocks are evicted and moved under every JIT test -- at the 64 MB default nothing compacts, and the first version of the x86-64 memory stubs, a call rel32 a moved block took with it, passed every suite and fuzzer and segfaulted six tests here
 host-nozk|host|-DRV32_EXT_ZK=OFF|**scalar crypto off**: the JIT helper table names a stub for each absent extension, and the guard on that stub left Zk out -- this configuration did not link until 2026-11-14
@@ -298,8 +299,13 @@ echo "$matrix" | while IFS='|' read -r name plat opts why; do
     elif [ "$run_tests" -eq 1 ] && [ "$plat" = host ] && [ "$name" = host-coremark ]; then
         echo "ok (built; tests skipped -- the runner is native CoreMark)"
     elif [ "$run_tests" -eq 1 ] && [ "$plat" = host ]; then
+        # host-fuzz's own: the others are the same under other rows, and ten
+        # times as long under ASan.
+        only=
+        [ "$name" != host-fuzz ] || only="-L fuzz"
         # A test that fails once in ten runs has only its output to say why.
-        if ctest --test-dir "$dir" --output-on-failure </dev/null >>"$dir.log" 2>&1; then
+        # shellcheck disable=SC2086 # `only` is no word or two
+        if ctest --test-dir "$dir" $only --output-on-failure </dev/null >>"$dir.log" 2>&1; then
             # "100% passed" counts a test that found no reference to ask
             skipped=$(grep -c '(Skipped)$' "$dir.log" || true)
             if [ "$skipped" -gt 0 ]; then

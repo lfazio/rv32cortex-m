@@ -229,7 +229,7 @@ typedef struct side {
 #if FUZZ_ARMV8M_TZ
     fz_dev_t scs_ns_dev;
 #endif
-    uint32_t scs_gen; /* jit_gen before the write in progress */
+    uint32_t scs_gen; /* ARMV7M_CODE_GEN before the write in progress */
     emu_bus_t bus;
     uint8_t ram[RAM_SIZE];
     uint8_t code[CODE_SIZE]; /* CFG_SMC: this side's copy of the program */
@@ -505,7 +505,7 @@ static void scs_filter(fz_dev_t *d, uint32_t off, uint32_t size, uint32_t *val)
     if (off <= SYST_CSR && SYST_CSR < off + size) {
         *val &= ~(1u << (8u * (SYST_CSR - off)));
     }
-    SCS_SIDE(d)->scs_gen = SCS_SIDE(d)->cpu.jit_gen;
+    SCS_SIDE(d)->scs_gen = ARMV7M_CODE_GEN(&SCS_SIDE(d)->cpu);
 }
 
 static unsigned scs_after_write(fz_dev_t *d, uint32_t off, uint32_t size)
@@ -521,7 +521,7 @@ static unsigned scs_after_write(fz_dev_t *d, uint32_t off, uint32_t size)
     if (preempts || c->state == EMU_STATE_HALTED) {
         why |= FZ_ASIDE_ASYNC; /* taken, or reset, at a block boundary */
     }
-    if (c->jit_gen != sd->scs_gen) {
+    if (ARMV7M_CODE_GEN(c) != sd->scs_gen) {
         why |= FZ_ASIDE_UNSYNC; /* in force from the next ISB */
     }
     return why;

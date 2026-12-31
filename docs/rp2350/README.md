@@ -134,7 +134,15 @@ that stops has loaded, and parts of system registers. Moving everything along
 by 256 to 2,048 bytes (`EMU_LAYOUT_PAD`) changes the earlier one's by 0.01 at
 most, so it is not where the code is but which of its functions share a set of
 the 16 KB cache. With the framework in SRAM they are 11.89 and 12.00. A figure from here is good to 4% unless it was taken that
-way; the interpreter's and the counters are not touched by it.
+way; the counters are not touched by it.
+
+**An interpreter that nearly fills that cache moves too.** ARMv8-M with
+TrustZone read 196.9 cycles an instruction before the second core was written
+and 209.1 after, on the same work: 135 reads of the cache an instruction in
+both, and 0.25 misses in one and 0.46 in the other, by the cache's own counters
+over three seconds in the middle of each run (`XIP_CTR_HIT` and `XIP_CTR_ACC`,
+which stop at 2^32 rather than wrap: a whole run fills both). At 56 cycles a
+miss that is the difference. RV32's interpreter, smaller, was 123.0 and 123.2.
 
 ## Measured
 

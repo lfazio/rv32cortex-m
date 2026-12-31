@@ -2875,11 +2875,7 @@ static void a7_bind(emu_cpu_t *cpu, emu_jit_hot_t *out)
     out->charged = &c->ir_charged;
     out->pc = &c->r[R_PC];
     out->state = (const uint8_t *)&c->state;
-#if ARMV7M_CORE_COUNT > 1
-    out->generation = &armv7m_code_gen;
-#else
-    out->generation = &c->jit_gen;
-#endif
+    out->generation = &ARMV7M_CODE_GEN(c);
     out->context = &c->jit_ctx;
 #if ARMV7M_TU
     a7_units(c);

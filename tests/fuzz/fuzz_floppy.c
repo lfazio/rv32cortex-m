@@ -88,6 +88,21 @@ void m68k_code_wrote(m68k_cpu_t *c, uint32_t a, uint32_t size)
     (void)size;
 }
 
+/* What the processor may have fetched already is no question of a disk's. */
+uint64_t st_cpu_time(const st_t *s, uint64_t when)
+{
+    (void)s;
+    return when;
+}
+
+void m68k_dma_near(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint64_t when)
+{
+    (void)c;
+    (void)addr;
+    (void)size;
+    (void)when;
+}
+
 static void disk_written(void *ctx, const emu_media_t *disk)
 {
     (void)ctx;

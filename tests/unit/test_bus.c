@@ -328,6 +328,13 @@ static void test_bus_clear(void)
         for (unsigned r = 0u; r < n; r++) {
             spans = spans || (first[r] < at && last[r] >= at + size);
         }
+        { /* the bus remembers where it was last, and has to forget */
+            const unsigned w = (seed >> 10) % WORDS;
+            uint32_t v = 0u;
+
+            CHECK_EQ(emu_bus_read(&bus, base + 4u * w, 4u, &v),
+                     owner[w] == NONE ? EMU_FAULT_LOAD : EMU_FAULT_NONE);
+        }
         CHECK_EQ(emu_bus_clear(&bus, base + 4u * at, 4u * size), !spans);
         refused += spans ? 1u : 0u;
         for (unsigned w = 0u; w < WORDS; w++) {
@@ -347,6 +354,14 @@ static void test_bus_clear(void)
         }
     }
     CHECK(refused > 100u && cut > 10000u);
+
+    /* One that is gone is not in the way, though it was the last there was. */
+    emu_bus_t bus;
+    emu_bus_init(&bus);
+    CHECK(emu_bus_add_ram(&bus, "gone", 0x1000u, mem[0], 4u * WORDS));
+    CHECK(!emu_bus_clear(&bus, 0x1004u, 4u));
+    CHECK(emu_bus_remove(&bus, 0x1000u));
+    CHECK(emu_bus_clear(&bus, 0x1004u, 4u));
 }
 
 /* A ROM that hears what is written to it, and is what it was. */
