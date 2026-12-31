@@ -217,6 +217,7 @@ static void test_pins(void)
         }
         wr(k, SIO + 0x10u, 0x55u + k);
         CHECK_EQ(g_pins[0][4], 0x55u + k);
+        g_pins[0][4] = 0xA0000004u; /* as the other is to find it */
     }
     CHECK_EQ(launch(), 0u);
     wr(0u, SIO + FIFO_WR, 0x1234u);
