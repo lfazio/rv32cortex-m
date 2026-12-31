@@ -120,16 +120,24 @@ one_frontend_in() {
         echo "  $name: no image at ${image#"$ROOT"/} -- skipped"
         return
     fi
-    port=$((port + 1))
     ran=$((ran + 1))
     bad=0
 
-    # shellcheck disable=SC2086
-    "$EMU" $args --gdb "$port" "$image" >"$emulog" 2>&1 &
-    local emu_pid=$!
-    for _ in $(seq 50); do
-        grep -q "waiting for a connection" "$emulog" 2>/dev/null && break
-        sleep 0.1
+    # A port may be somebody else's, another of these for one: then the next.
+    local emu_pid
+    for _ in 1 2 3 4 5; do
+        port=$((port + 1))
+        # shellcheck disable=SC2086
+        "$EMU" $args --gdb "$port" "$image" >"$emulog" 2>&1 &
+        emu_pid=$!
+        for _ in $(seq 100); do
+            grep -Eq "waiting for a connection|stub failed to start" \
+                "$emulog" 2>/dev/null && break
+            sleep 0.1
+        done
+        grep -q "stub failed to start" "$emulog" || break
+        kill "$emu_pid" 2>/dev/null
+        wait "$emu_pid" 2>/dev/null
     done
 
     {
