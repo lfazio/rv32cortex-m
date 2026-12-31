@@ -169,6 +169,16 @@ SECTIONS
         . = ADDR(.tbss) + SIZEOF(.tbss);
     } > RAM
 
+    /* And core 1's, where both cores run (smp.c): as long as the two above,
+       and nothing for a firmware that uses one. */
+    ASSERT(__tls_align <= 32, "the second core's block is aligned to 32")
+    .tls1 (NOLOAD) :
+    {
+        . = ALIGN(32);
+        __tls1_base = .;
+        . = . + (DEFINED(EMU_TLS_CORE1) ? __tbss_offset + __tbss_size : 0);
+    } > RAM
+
     .bss (NOLOAD) :
     {
         . = ALIGN(8);

@@ -306,6 +306,46 @@ uint32_t emu_jit_code_bytes(void)
     return g_code_size;
 }
 
+#if EMU_SMP && !EMU_JIT_MMAP
+/*
+ * Several cores and nothing to map memory with: a table each here, and a
+ * piece each of the buffer that the platform gave, taken by whoever comes.
+ */
+#ifndef EMU_JIT_CORES
+#define EMU_JIT_CORES 1u
+#endif
+static jit_tables_t g_table_of[EMU_JIT_CORES];
+static uint8_t *g_pool;
+static uint32_t g_pool_bytes;
+static atomic_uint g_pool_taken;
+
+void emu_jit_set_pool(void *mem, uint32_t bytes)
+{
+    g_pool = (uint8_t *)mem;
+    g_pool_bytes = bytes;
+    emu_jit_flush_all(); /* a backend chosen again: whoever has a piece */
+}
+
+static bool take_piece(void)
+{
+    if (g_pool == NULL ||
+        atomic_load_explicit(&g_pool_taken, memory_order_relaxed) >=
+            EMU_JIT_CORES) {
+        return false;
+    }
+    const unsigned k =
+        atomic_fetch_add_explicit(&g_pool_taken, 1u, memory_order_relaxed);
+
+    if (k >= EMU_JIT_CORES) {
+        return false;
+    }
+    g_tables = &g_table_of[k];
+    emu_jit_set_buffer(g_pool + (size_t)k * g_pool_bytes, g_pool_bytes);
+    register_core();
+    return true;
+}
+#endif
+
 void emu_jit_set_buffer(void *mem, uint32_t bytes)
 {
     g_code = (uint8_t *)mem;
@@ -354,6 +394,8 @@ bool emu_jit_init(uint32_t bytes)
     register_core();
 #endif
     return true;
+#elif EMU_SMP
+    return take_piece();
 #else
     /* No mapping available: the platform must supply the buffer. */
     (void)bytes;

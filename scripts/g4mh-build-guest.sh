@@ -41,6 +41,8 @@ fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+# With its siblings, one of which may be all that it is made of (smp2.c).
+cp "$(dirname "$src")"/*.c "$work/"
 cp "$src" "$work/in.c"
 
 #

@@ -134,6 +134,44 @@ bool emu_bus_remove(emu_bus_t *bus, uint32_t base)
     return false;
 }
 
+bool emu_bus_clear(emu_bus_t *bus, uint32_t base, uint32_t size)
+{
+    const uint64_t end = (uint64_t)base + size;
+
+    for (uint32_t i = 0u; i < bus->count; i++) {
+        const emu_region_t *const r = &bus->regions[i];
+
+        if (r->base < base && (uint64_t)r->base + r->size > end) {
+            return false;
+        }
+    }
+    for (uint32_t i = 0u; i < bus->count;) {
+        emu_region_t *const r = &bus->regions[i];
+        const uint64_t stop = (uint64_t)r->base + r->size;
+
+        if (r->base >= end || stop <= base) {
+            i++;
+        } else if (r->base >= base && stop <= end) {
+            (void)emu_bus_remove(bus, r->base); /* the last one is here now */
+        } else if (r->base < base) {
+            r->size = base - r->base;
+            i++;
+        } else {
+            const uint32_t cut = (uint32_t)(end - r->base);
+
+            r->base += cut;
+            r->size -= cut;
+            r->host = r->host != NULL ? (uint8_t *)r->host + cut : NULL;
+            r->host_base += cut;
+            i++;
+        }
+    }
+    bus->last = 0u;
+    bus->epoch = ++g_bus_epoch;
+    emu_bus_flush(bus);
+    return true;
+}
+
 bool emu_bus_add_ram(emu_bus_t *bus, const char *name, uint32_t base, void *buf,
                      uint32_t size)
 {

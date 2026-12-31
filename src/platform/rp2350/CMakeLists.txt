@@ -51,6 +51,14 @@ target_include_directories(${_t} SYSTEM PRIVATE ${PICO_SDK_INCLUDES})
 
 target_link_libraries(${_t} PRIVATE emucore emu_freertos)
 
+# Both cores at work: cmake/freertos.cmake, -DEMU_OS_SMP=ON.
+if(EMU_SMP_RP2350)
+    target_sources(${_t} PRIVATE smp.c)
+    target_include_directories(emu_freertos PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_include_directories(emu_freertos SYSTEM PRIVATE ${PICO_SDK_INCLUDES})
+    target_link_options(${_t} PRIVATE -Wl,--defsym=EMU_TLS_CORE1=1)
+endif()
+
 # guest_image.S pulls the binary in with .incbin.
 set_source_files_properties(
     "${CMAKE_SOURCE_DIR}/src/platform/mcu/guest_image.S" PROPERTIES

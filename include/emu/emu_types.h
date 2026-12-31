@@ -271,9 +271,10 @@ typedef void (*emu_print_fn)(void *ctx, const char *s);
  * EMU_PER_CORE -- state belonging to whichever core is running, kept per
  * host thread.
  *
- * Under EMU_SMP (an SMP host, cmake/freertos.cmake) every emulated core
- * runs on a thread of its own for the whole run -- one FreeRTOS task
- * each -- so per thread *is* per core: the JIT's code cache, block table
+ * Under EMU_SMP (an SMP host, or a board with two cores at work:
+ * cmake/freertos.cmake) every emulated core runs on a thread of its own for
+ * the whole run -- one FreeRTOS task each, and on the board one of its
+ * cores -- so per thread *is* per core: the JIT's code cache, block table
  * and translator scratch become each core's own, with no lock anywhere
  * on the dispatch path. G4MH's instruction caches and SYNCI are per PE,
  * so a cache per core is the architecture's model rather than a

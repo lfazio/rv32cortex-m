@@ -89,8 +89,8 @@
 #include "armv7m/armv7m_memmap.h"
 
 #include "armv7m_irb.h"
-#if ARMV8M_TZ_ANY
 #include "armv7m_mp.h"
+#if ARMV8M_TZ_ANY
 #include "armv8m_tz.h"
 #endif
 #if ARMV81M_ANY

@@ -67,13 +67,24 @@ static uint64_t g_tbclk_now;
  * Atomic only where cores are threads. A Cortex-M has no 64-bit atomic
  * access -- GCC calls libatomic's __atomic_load_8 for one, which the
  * firmware does not link, so every board build with PowerPC failed at
- * the link -- and needs none: there the cores are tasks of one
- * cooperative scheduler and the board's clock hook runs between slices,
- * so a store and a load of this cannot interleave.
+ * the link. It needs none where the cores are tasks of one cooperative
+ * scheduler and the board's clock hook runs between slices, so that a store
+ * and a load of this cannot interleave; and has a lock where they are its
+ * own two.
  */
+#if EMU_SMP && UINTPTR_MAX <= 0xFFFFFFFFu
+static emu_lock_t g_tbclk_lock = EMU_LOCK_INIT;
+#endif
+
 static uint64_t tbclk_load(void)
 {
-#if EMU_SMP
+#if EMU_SMP && UINTPTR_MAX <= 0xFFFFFFFFu
+    emu_lock(&g_tbclk_lock);
+    const uint64_t now = g_tbclk_now;
+
+    emu_unlock(&g_tbclk_lock);
+    return now;
+#elif EMU_SMP
     return __atomic_load_n(&g_tbclk_now, __ATOMIC_RELAXED);
 #else
     return g_tbclk_now;
@@ -82,7 +93,11 @@ static uint64_t tbclk_load(void)
 
 static void tbclk_store(uint64_t now)
 {
-#if EMU_SMP
+#if EMU_SMP && UINTPTR_MAX <= 0xFFFFFFFFu
+    emu_lock(&g_tbclk_lock);
+    g_tbclk_now = now;
+    emu_unlock(&g_tbclk_lock);
+#elif EMU_SMP
     __atomic_store_n(&g_tbclk_now, now, __ATOMIC_RELAXED);
 #else
     g_tbclk_now = now;

@@ -69,6 +69,10 @@ static struct {
 /* Both as they were before they had run anything. */
 static armv7m_cpu_t g_first[2];
 
+/* What a platform with such a block of its own has given the guest of it. */
+static uint32_t g_pins[2][0x20];
+static bool g_has_pins;
+
 static bool start(const char *name, unsigned cores)
 {
     const emu_cpu_ops_t *const ops = emu_frontend_find(name);
@@ -97,6 +101,14 @@ static bool start(const char *name, unsigned cores)
         emu_bus_init(&s.bus[k]);
         CHECK(emu_bus_add(&s.bus[k], &r));
         CHECK(emu_bus_add(&s.bus[k], &rom));
+        if (g_has_pins) { /* src/platform/rp2350/platform.c's two */
+            CHECK(emu_bus_add_passthru(&s.bus[k], "pins", SIO, 0x50u,
+                                       (uintptr_t)g_pins[0], EMU_PERM_RW,
+                                       EMU_WANY));
+            CHECK(emu_bus_add_passthru(&s.bus[k], "rest", SIO + 0x180u, 0x80u,
+                                       (uintptr_t)g_pins[1], EMU_PERM_RW,
+                                       EMU_WANY));
+        }
     }
     /* The vector table: the stack, the entry, and a handler that returns. */
     s.ram[0x400] = RAM + 0x8000u;
@@ -177,6 +189,46 @@ static void test_alone(void)
     CHECK(start(s.name, 1u));
     CHECK(!s.c[0]->mp);
     CHECK_EQ(emu_bus_read(&s.bus[0], SIO, 4u, &v), EMU_FAULT_LOAD);
+}
+
+/*
+ * On a part that has such a block itself the pins in it stay the part's, and
+ * so does what is behind the doorbells; which core it is, the FIFOs, the
+ * spinlocks and the doorbells are these two's.
+ */
+static void test_pins(void)
+{
+    const bool bells = strcmp(s.name, "armv6m") != 0;
+
+    for (unsigned i = 0u; i < 0x20u; i++) {
+        g_pins[0][i] = 0xA0000000u + i;
+        g_pins[1][i] = 0xB0000000u + i;
+    }
+    g_has_pins = true;
+    CHECK(start(s.name, 2u));
+    g_has_pins = false;
+    for (unsigned k = 0u; k < 2u; k++) {
+        CHECK_EQ(rd(k, SIO), k);
+        for (uint32_t off = 4u; off < 0x50u; off += 4u) {
+            CHECK_EQ(rd(k, SIO + off), 0xA0000000u + off / 4u);
+        }
+        for (uint32_t off = 0x190u; off < 0x200u; off += 4u) {
+            CHECK_EQ(rd(k, SIO + off), 0xB0000000u + (off - 0x180u) / 4u);
+        }
+        wr(k, SIO + 0x10u, 0x55u + k);
+        CHECK_EQ(g_pins[0][4], 0x55u + k);
+    }
+    CHECK_EQ(launch(), 0u);
+    wr(0u, SIO + FIFO_WR, 0x1234u);
+    CHECK_EQ(rd(1u, SIO + FIFO_RD), 0x1234u);
+    CHECK_EQ(rd(0u, SIO + SPIN + 4u * 7u), 1u << 7);
+    CHECK_EQ(rd(1u, SIO + SPIN + 4u * 7u), 0u);
+    CHECK_EQ(rd(1u, SIO + SPIN_ST), 1u << 7);
+    if (bells) {
+        wr(0u, SIO + BELL_SET, 0x24u);
+        CHECK_EQ(rd(1u, SIO + BELL_IN_CLR), 0x24u);
+        CHECK_EQ(g_pins[1][0], 0xB0000000u); /* and nothing of it out there */
+    }
 }
 
 static void test_launch(void)
@@ -867,6 +919,7 @@ void test_armv7m_cores(void)
             continue;
         }
         test_alone();
+        test_pins();
         CHECK(start(k_names[i], 2u));
         memcpy(&g_first[0], s.c[0], sizeof(g_first[0]));
         memcpy(&g_first[1], s.c[1], sizeof(g_first[1]));

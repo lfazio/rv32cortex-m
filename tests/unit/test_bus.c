@@ -270,6 +270,85 @@ static void test_bus_no_wrap(void)
     CHECK(emu_bus_dump(&bus, 0xFFFFFFC0u, got, sizeof(got)));
 }
 
+/*
+ * A range given up by whatever is there, against a map kept by the word: 24
+ * words, each a region's or nobody's, and the byte of the region's memory
+ * that it must still be.
+ */
+static void test_bus_clear(void)
+{
+    enum { WORDS = 24, NONE = 0xFF };
+    static uint32_t mem[4][WORDS];
+    uint32_t seed = 0x1234567u;
+    unsigned refused = 0u, cut = 0u;
+
+    for (unsigned r = 0u; r < 4u; r++) {
+        for (unsigned w = 0u; w < WORDS; w++) {
+            mem[r][w] = (r << 8) | w;
+        }
+    }
+    for (unsigned turn = 0u; turn < 20000u; turn++) {
+        uint8_t owner[WORDS], off[WORDS], first[4], last[4];
+        const uint32_t base = (turn & 1u) != 0u ? 0xFFFFFFA0u : 0x1000u;
+        emu_bus_t bus;
+        unsigned n = 0u;
+        bool spans = false;
+
+        memset(owner, NONE, sizeof(owner));
+        emu_bus_init(&bus);
+        for (unsigned w = 0u; w < WORDS && n < 4u;) {
+            seed = seed * 1103515245u + 12345u;
+            const unsigned gap = (seed >> 16) % 4u;
+            unsigned len = 1u + (seed >> 20) % 8u;
+
+            w += gap;
+            if (w >= WORDS) {
+                break;
+            }
+            len = w + len > WORDS ? WORDS - w : len;
+            /* In turn a memory, and one that is somewhere in the host. */
+            CHECK((n & 1u) == 0u
+                      ? emu_bus_add_ram(&bus, "ram", base + 4u * w, mem[n], 4u * len)
+                      : emu_bus_add_passthru(&bus, "pt", base + 4u * w, 4u * len,
+                                             (uintptr_t)mem[n], EMU_PERM_RW,
+                                             EMU_WANY));
+            first[n] = (uint8_t)w;
+            last[n] = (uint8_t)(w + len - 1u);
+            for (unsigned i = 0u; i < len; i++) {
+                owner[w + i] = (uint8_t)n;
+                off[w + i] = (uint8_t)i;
+            }
+            n++;
+            w += len;
+        }
+        seed = seed * 1103515245u + 12345u;
+        const unsigned at = (seed >> 16) % WORDS;
+        const unsigned size = 1u + (seed >> 22) % (WORDS - at);
+
+        for (unsigned r = 0u; r < n; r++) {
+            spans = spans || (first[r] < at && last[r] >= at + size);
+        }
+        CHECK_EQ(emu_bus_clear(&bus, base + 4u * at, 4u * size), !spans);
+        refused += spans ? 1u : 0u;
+        for (unsigned w = 0u; w < WORDS; w++) {
+            const bool gone = !spans && w >= at && w < at + size;
+            uint32_t v = 0u;
+
+            if (owner[w] == NONE || gone) {
+                cut += owner[w] != NONE ? 1u : 0u;
+                CHECK_EQ(emu_bus_read(&bus, base + 4u * w, 4u, &v), EMU_FAULT_LOAD);
+            } else {
+                CHECK_EQ(emu_bus_read(&bus, base + 4u * w, 4u, &v), EMU_FAULT_NONE);
+                CHECK_EQ(v, ((uint32_t)owner[w] << 8) | off[w]);
+            }
+        }
+        if (!spans) { /* and there is room for another */
+            CHECK(emu_bus_add_ram(&bus, "new", base + 4u * at, mem[0], 4u * size));
+        }
+    }
+    CHECK(refused > 100u && cut > 10000u);
+}
+
 /* A ROM that hears what is written to it, and is what it was. */
 static uint32_t g_heard[3];
 
@@ -328,6 +407,7 @@ void test_bus(void)
     uint32_t v;
 
     test_bus_no_wrap();
+    test_bus_clear();
     test_bus_heard_rom();
     emu_bus_init(&bus);
 

@@ -344,6 +344,14 @@ bool emu_bus_add(emu_bus_t *bus, const emu_region_t *r);
 bool emu_bus_remove(emu_bus_t *bus, uint32_t base);
 
 /*
+ * Nothing at [base, base + size) any more: a region that reaches into it is
+ * cut short at that end, and one inside it goes. False, with nothing done, if
+ * one goes on at both ends. For a device that stands in for a part of what
+ * the platform passed through.
+ */
+bool emu_bus_clear(emu_bus_t *bus, uint32_t base, uint32_t size);
+
+/*
  * How many regions this bus holds. For diagnostics only: a platform that
  * failed to build its map wants to say whether the table was the reason,
  * and emu_bus_add returns a bare bool.

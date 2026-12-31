@@ -2682,6 +2682,22 @@ if(EMU_GUEST_ARCH_G4MH)
             PASS_REGULAR_EXPRESSION "PINS-CHECK PASS")
     endif()
 endif()
+if(EMU_GUEST_ARCH_G4MH AND G4MH_PE_COUNT GREATER 1)
+    # And two, which is what the RP2350 has cores for (docs/os.md).
+    set(_g4 "${CMAKE_SOURCE_DIR}/tests/guest/g4mh")
+    foreach(_m "" "-jit")
+        string(REPLACE "-jit" "--jit" _args "${_m}")
+        if(_m AND NOT EMU_JIT)
+            continue()
+        endif()
+        add_test(NAME g4mh-smp2${_m}
+                 COMMAND emu-host ${_args} --frontend g4mh --load 0x80000000
+                         --cores 2 --max-insn 300000000 "${_g4}/smp2.bin")
+        set_tests_properties(g4mh-smp2${_m} PROPERTIES LABELS fast TIMEOUT 120
+            PASS_REGULAR_EXPRESSION
+            "g4mh smp: lock=40000 llsc=40000 bits=3,3 sum=00af4a57,d87dee1e\nG4MH-SMP-END")
+    endforeach()
+endif()
 if(EMU_GUEST_ARCH_G4MH AND G4MH_PE_COUNT EQUAL 3)
     set(_g4 "${CMAKE_SOURCE_DIR}/tests/guest/g4mh")
     set(_smp_want "g4mh smp: lock=60000 llsc=60000 bits=7,7 sum=00af4a57,d87dee1e,b82ba4d7")

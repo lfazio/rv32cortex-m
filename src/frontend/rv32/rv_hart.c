@@ -1420,8 +1420,7 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
 }
 
 #if RV_EXT_ZACAS
-rv_exc_t rv_hart_amocas_d(rv_hart_t *h, uint32_t rd, uint32_t rs2,
-                          uint32_t addr)
+static rv_exc_t amocas_d(rv_hart_t *h, uint32_t rd, uint32_t rs2, uint32_t addr)
 {
 #if RV_ETRACE_DATA_CODE
     const uint32_t va = addr;
@@ -1512,6 +1511,27 @@ rv_exc_t rv_hart_amocas_d(rv_hart_t *h, uint32_t rd, uint32_t rs2,
     DATA_MADE(h, match ? RV_DT_SWAP : RV_DT_CAS_FAIL, 3u, va, lo | ((uint64_t)hi << 32),
               new_lo | ((uint64_t)new_hi << 32));
     return RV_EXC_NONE;
+}
+
+/*
+ * No M-profile core has an exclusive of eight bytes. Harts that are its
+ * cores make one at a time, so none is lost to another; what a word's own
+ * store or AMO writes into the pair in the middle of one can be, and two
+ * loads can see it half made (docs/frontend/rv32.md).
+ */
+rv_exc_t rv_hart_amocas_d(rv_hart_t *h, uint32_t rd, uint32_t rs2, uint32_t addr)
+{
+#if RV_HARTS_PARALLEL && !defined(__x86_64__)
+    static emu_lock_t one = EMU_LOCK_INIT;
+
+    emu_lock(&one);
+    const rv_exc_t exc = amocas_d(h, rd, rs2, addr);
+
+    emu_unlock(&one);
+    return exc;
+#else
+    return amocas_d(h, rd, rs2, addr);
+#endif
 }
 #endif /* RV_EXT_ZACAS */
 

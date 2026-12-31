@@ -66,6 +66,11 @@ endif()
 if(EMU_GUEST_ARCH_RV32 AND RV32_HART_COUNT GREATER _emu_os_cores)
     set(_emu_os_cores ${RV32_HART_COUNT})
 endif()
+foreach(_fe ARMV6M ARMV7M ARMV8M ARMV8M_TZ ARMV81M ARMV81M_TZ)
+    if(EMU_GUEST_ARCH_${_fe} AND ARMV7M_CORE_COUNT GREATER _emu_os_cores)
+        set(_emu_os_cores ${ARMV7M_CORE_COUNT})
+    endif()
+endforeach()
 
 #
 # **Parallel by default only where a build asked for several cores.**
@@ -83,7 +88,7 @@ else()
     set(_emu_os_smp_default OFF)
 endif()
 option(EMU_OS_SMP
-    "Host: run a multicore guest's cores in parallel (FreeRTOS SMP on pthreads)"
+    "Run a multicore guest's cores in parallel: on the host's threads, or the RP2350's two cores"
     ${_emu_os_smp_default})
 
 if(EMU_PLATFORM STREQUAL "host" AND EMU_OS_SMP AND _emu_os_cores GREATER 1)
@@ -94,7 +99,7 @@ if(EMU_PLATFORM STREQUAL "host" AND EMU_OS_SMP AND _emu_os_cores GREATER 1)
     set(_frt_port "${CMAKE_SOURCE_DIR}/src/platform/host/freertos_smp")
     list(APPEND _frt_port_srcs "${_frt_port}/port.c")
     list(APPEND _frt_port_inc "${_frt_port}")
-    list(APPEND _frt_defs EMU_OS_PORT_POSIX=1 EMU_OS_PORT_POSIX_SMP=1)
+    list(APPEND _frt_defs EMU_OS_PORT_POSIX=1 EMU_OS_PORT_SMP=1)
     #
     # And the emulator learns that cores really can run at once: its
     # locks stop compiling to nothing and the JIT's state becomes per
@@ -113,6 +118,31 @@ if(EMU_PLATFORM STREQUAL "host" AND EMU_OS_SMP AND _emu_os_cores GREATER 1)
     # Its test is in CMakeLists.txt, after include(CTest): BUILD_TESTING
     # does not exist yet here.
     set(EMU_SMP_THREADS ON)
+elseif(EMU_PLATFORM STREQUAL "rp2350" AND EMU_OS_SMP AND _emu_os_cores GREATER 1)
+    #
+    # Its two Cortex-M33, an emulated core on each. The kernel's port for
+    # the core has no SMP in it, and the Pico SDK's comes with the SDK:
+    # this one is the board's own (src/platform/rp2350/freertos_smp).
+    #
+    if(NOT _emu_os_cores EQUAL 2)
+        message(FATAL_ERROR
+            "EMU_OS_SMP on the RP2350 is its two cores: a frontend of this "
+            "build has ${_emu_os_cores}")
+    endif()
+    set(_frt_port "${CMAKE_SOURCE_DIR}/src/platform/rp2350/freertos_smp")
+    list(APPEND _frt_port_srcs "${_frt_port}/port.c")
+    list(APPEND _frt_port_inc "${_frt_port}")
+    list(APPEND _frt_defs EMU_OS_PORT_ARMV8M=1 EMU_OS_PORT_SMP=1)
+    target_compile_definitions(emucore PUBLIC EMU_SMP=1)
+    #
+    # A piece of the JIT's buffer and a table for each, and where a core
+    # finds what is its own: a register of the Non-secure state's that
+    # nothing here uses (smp.c). For the compiler __aeabi_read_tp reads it,
+    # and Thumb-2's stubs do by themselves.
+    #
+    target_compile_definitions(emucore PRIVATE THREAD_LOCAL=_Thread_local
+        EMU_JIT_CORES=2u "EMU_T2_THREAD_POINTER=\"psplim_ns\"")
+    set(EMU_SMP_RP2350 ON)
 elseif(EMU_PLATFORM STREQUAL "host")
     set(_frt_port "${_frt}/portable/ThirdParty/GCC/Posix")
     list(APPEND _frt_port_srcs "${_frt_port}/port.c"

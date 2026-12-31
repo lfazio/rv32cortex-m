@@ -604,8 +604,9 @@ static EMU_PER_CORE bool g_has_rom;
  * for the cache, because every block in it belongs to one frontend: a
  * different one comes with a new session, which flushes.
  *
- * Not EMU_PER_CORE-safe, and need not be: the Thumb-2 backend runs only
- * on a microcontroller, where EMU_SMP is off and that is a plain static.
+ * One for every core too, where two run at once: what they write here is the
+ * same, for the same frontend on buses that have the same image, and each has
+ * written it before a block of its own can go to the stub.
  */
 #define T2_MEM_STORE 0x80u
 
@@ -619,8 +620,28 @@ static EMU_PER_CORE bool g_has_rom;
  */
 #define T2_MEM_ROM_OK 0x40u
 
+/*
+ * What is each core's own (EMU_PER_CORE) the stubs find as the compiler does,
+ * by the thread pointer and an offset from it -- but in the register that
+ * the platform keeps it in, EMU_T2_THREAD_POINTER, where the compiler has to
+ * call __aeabi_read_tp. T2_OWN puts the address of `sym` in `reg` with the
+ * help of `tmp`, and T2_OWN_AT is the offset it reads, behind the code; with one
+ * core at a time it is an address and the assembler's to place.
+ */
 #if EMU_SMP
-#error "t2_mem_stub reads its table by absolute address; no TLS here"
+#ifndef EMU_T2_THREAD_POINTER
+#error "two cores at once, and the platform has not said where its thread pointer is"
+#endif
+#define T2_OWN(reg, tmp, sym, label)                                           \
+    "    ldr     " tmp ", " label "f\n"                                        \
+    "    mrs     " reg ", " EMU_T2_THREAD_POINTER "\n"                         \
+    "    add     " reg ", " reg ", " tmp "\n"
+#define T2_OWN_AT(label, sym)                                                  \
+    "    .p2align 2\n" label ":\n"                                             \
+    "    .word   " sym "(tpoff)\n"
+#else
+#define T2_OWN(reg, tmp, sym, label) "    ldr     " reg ", =" sym "\n"
+#define T2_OWN_AT(label, sym) ""
 #endif
 
 #if defined(EMU_HOT_TEXT_SECTION)
@@ -750,7 +771,7 @@ __asm__(".pushsection " T2_STUB_SECTION ", \"ax\", %progbits\n"
         "    .thumb_func\n"
         "    .type t2_ibtc_stub, %function\n"
         "t2_ibtc_stub:\n"
-        "    ldr     r3, =emu_jit_ibtc_state\n"
+        T2_OWN("r3", "r12", "emu_jit_ibtc_state", "71")
         "    cmp     r5, #128\n"          /* EMU_JIT_LOOP_CAP */
         "    bhs     4f\n"               /* past it: the check, out of line */
         "    .global t2_ibtc_lookup\n"
@@ -759,7 +780,7 @@ __asm__(".pushsection " T2_STUB_SECTION ", \"ax\", %progbits\n"
         "    ldr     r1, =0x9E3779B1\n"   /* emu_jit_ibtc_index */
         "    mul     r1, r0, r1\n"
         "    lsrs    r1, r1, #26\n"       /* 32 - EMU_JIT_IBTC_BITS */
-        "    ldr     r12, =emu_jit_ibtc\n"
+        T2_OWN("r12", "r2", "emu_jit_ibtc", "72")
         "    add     r12, r12, r1, lsl #5\n"
         "    ldr     r1, [r12]\n"         /* the entry's pc */
         "    cmp     r1, r0\n"
@@ -795,6 +816,8 @@ __asm__(".pushsection " T2_STUB_SECTION ", \"ax\", %progbits\n"
         "    str     r2, [r3, #12]\n"
         "    mov     r0, r5\n"
         "    pop     {r4-r11, pc}\n"
+        T2_OWN_AT("71", "emu_jit_ibtc_state")
+        T2_OWN_AT("72", "emu_jit_ibtc")
         "    .ltorg\n"
         "    .size t2_ibtc_stub, . - t2_ibtc_stub\n"
         /*
@@ -812,7 +835,7 @@ __asm__(".pushsection " T2_STUB_SECTION ", \"ax\", %progbits\n"
         "    .thumb_func\n"
         "    .type t2_cap_stub, %function\n"
         "t2_cap_stub:\n"
-        "    ldr     r12, =emu_jit_cap_state\n"
+        T2_OWN("r12", "r0", "emu_jit_cap_state", "73")
         "    ldr     r0, [r12]\n"        /* irq: the flag's address */
         "    ldrb    r0, [r0]\n"
         "    cbnz    r0, 1f\n"
@@ -828,6 +851,7 @@ __asm__(".pushsection " T2_STUB_SECTION ", \"ax\", %progbits\n"
         "1:\n"
         "    mov     r0, r5\n"
         "    pop     {r4-r11, pc}\n"
+        T2_OWN_AT("73", "emu_jit_cap_state")
         "    .ltorg\n"
         "    .size t2_cap_stub, . - t2_cap_stub\n"
         /*
@@ -839,7 +863,7 @@ __asm__(".pushsection " T2_STUB_SECTION ", \"ax\", %progbits\n"
         "    .thumb_func\n"
         "    .type t2_ibtc_cap, %function\n"
         "t2_ibtc_cap:\n"
-        "    ldr     r12, =emu_jit_cap_state\n"
+        T2_OWN("r12", "r1", "emu_jit_cap_state", "74")
         "    ldr     r1, [r12]\n"
         "    ldrb    r1, [r1]\n"
         "    cmp     r1, #0\n"
@@ -855,6 +879,7 @@ __asm__(".pushsection " T2_STUB_SECTION ", \"ax\", %progbits\n"
         T2_CAP_TO_LOOKUP
         "1:\n"
         T2_CAP_TO_MISS
+        T2_OWN_AT("74", "emu_jit_cap_state")
         "    .ltorg\n"
         "    .size t2_ibtc_cap, . - t2_ibtc_cap\n"
         ".popsection\n");

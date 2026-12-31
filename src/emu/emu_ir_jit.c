@@ -158,6 +158,14 @@ static EMU_PER_CORE emu_ir_block_t g_ir;
 #define EMU_IR_JIT_STATIC_BYTES 12288u
 #endif
 
+/* One for each core that runs at once, on a board (emu_jit_set_pool). */
+#if EMU_SMP && defined(EMU_JIT_CORES)
+#define EMU_IR_JIT_PIECES EMU_JIT_CORES
+_Static_assert(EMU_IR_JIT_STATIC_BYTES % 8u == 0u, "each piece is aligned");
+#else
+#define EMU_IR_JIT_PIECES 1u
+#endif
+
 /*
  * Where the buffer lands is the platform's business, not this file's.
  *
@@ -181,7 +189,7 @@ static EMU_PER_CORE emu_ir_block_t g_ir;
 #ifdef EMU_JIT_CODE_SECTION
 __attribute__((section(EMU_JIT_CODE_SECTION)))
 #endif
-static uint8_t g_static_code[EMU_IR_JIT_STATIC_BYTES]
+static uint8_t g_static_code[EMU_IR_JIT_PIECES][EMU_IR_JIT_STATIC_BYTES]
     __attribute__((aligned(8)));
 #endif
 
@@ -193,8 +201,12 @@ static uint8_t g_static_code[EMU_IR_JIT_STATIC_BYTES]
 static bool emu_ir_jit_static_buffer(void)
 {
 #if !defined(EMU_JIT_MMAP) || !EMU_JIT_MMAP
-    emu_jit_set_buffer(g_static_code, (uint32_t)sizeof(g_static_code));
-    return emu_jit_init((uint32_t)sizeof(g_static_code));
+#if EMU_SMP && defined(EMU_JIT_CORES)
+    emu_jit_set_pool(g_static_code, (uint32_t)sizeof(g_static_code[0]));
+#else
+    emu_jit_set_buffer(g_static_code, (uint32_t)sizeof(g_static_code[0]));
+#endif
+    return emu_jit_init((uint32_t)sizeof(g_static_code[0]));
 #else
     return false;
 #endif

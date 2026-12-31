@@ -26,11 +26,14 @@
  * PE runs crt0 and crt0 zeroes .bss -- a PE released late would wipe
  * what the others had done.
  *
- * Needs a three-PE build (-DG4MH_PE_COUNT=3) and --load 0x80000000, the
+ * Needs a build of as many PEs (-DG4MH_PE_COUNT=3, or 2 for smp2.bin, the
+ * same with -DNPE=2u for a board of two cores) and --load 0x80000000, the
  * address CC-RH links at; scripts/g4mh-build-guest.sh builds it.
  */
 
+#ifndef NPE
 #define NPE 3u
+#endif
 
 #ifndef N_LOCK
 #define N_LOCK 20000u

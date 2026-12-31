@@ -349,7 +349,11 @@ void _set_tls(void *tls);
 static void board_tls_init(void)
 {
     _init_tls(__tls_base);
+#if EMU_SMP
+    board_tls_set(__tls_base); /* a register of this core's: smp.c */
+#else
     _set_tls(__tls_base);
+#endif
 
     /*
      * And prove the layout agrees with the compiler's: errno has to land

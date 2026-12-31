@@ -454,6 +454,23 @@ static bool one_of_two(const armv7m_cpu_t *c)
     return g.core[1] != NULL && c->coreid < CORES && g.core[c->coreid] == c;
 }
 
+/* From the FIFO to the doorbells, on a bus of its own. */
+static emu_fault_t part_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
+{
+    return own_read(ctx, off + SIO_FIFO_ST, size, out);
+}
+
+static emu_fault_t part_write(void *ctx, uint32_t off, uint32_t size, uint32_t v)
+{
+    return own_write(ctx, off + SIO_FIFO_ST, size, v);
+}
+
+static const emu_dev_ops_t k_sio_part = {.read = part_read, .write = part_write};
+
+/*
+ * On an RP2350 the platform has given the guest the part's own block: its
+ * pins stay the guest's, and what is between two cores is between these two.
+ */
 static bool map_block(armv7m_cpu_t *c, emu_bus_t *bus)
 {
 #if ARMV8M_TZ_ANY
@@ -463,8 +480,17 @@ static bool map_block(armv7m_cpu_t *c, emu_bus_t *bus)
         return false;
     }
 #endif
-    return emu_bus_add_mmio(bus, "sio", ARMV7M_SIO_BASE, ARMV7M_SIO_SIZE,
-                            &k_sio, c);
+    if (emu_bus_find(bus, ARMV7M_SIO_BASE) == NULL) {
+        return emu_bus_add_mmio(bus, "sio", ARMV7M_SIO_BASE, ARMV7M_SIO_SIZE,
+                                &k_sio, c);
+    }
+    const uint32_t part = ARMV7M_SIO_BASE + SIO_FIFO_ST;
+    const uint32_t size = SIO_DOORBELL + 16u - SIO_FIFO_ST;
+
+    return emu_bus_clear(bus, ARMV7M_SIO_BASE, 4u) &&
+           emu_bus_clear(bus, part, size) &&
+           emu_bus_add_mmio(bus, "sio-cpuid", ARMV7M_SIO_BASE, 4u, &k_sio, c) &&
+           emu_bus_add_mmio(bus, "sio-cores", part, size, &k_sio_part, c);
 }
 
 /* On both cores' buses once there are two: core 0's is made before anybody

@@ -802,6 +802,13 @@ uint32_t emu_jit_code_bytes(void);
 void emu_jit_set_buffer(void *mem, uint32_t bytes);
 
 /*
+ * The same where several cores run at once and none can map memory: EMU_JIT_CORES
+ * pieces of `bytes` each, one after another. A core takes the next at its
+ * first slice, and its block table with it.
+ */
+void emu_jit_set_pool(void *mem, uint32_t bytes);
+
+/*
  * Discard every translated block -- this core's. Under EMU_SMP each core
  * has its own cache (EMU_PER_CORE), and this is the one belonging to the
  * calling thread: right for what a core does to itself, like the

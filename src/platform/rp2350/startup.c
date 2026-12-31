@@ -30,6 +30,9 @@ void PendSV_Handler(void);       /* FreeRTOS's                         */
 void xPortSysTickHandler(void);  /* FreeRTOS's (cmake/freertos.cmake)  */
 void SysTick_Handler(void);
 void board_irq_entry(void);      /* platform.c: every external line    */
+#if EMU_SMP
+void port_told(void);            /* freertos_smp/: a word of the other core's */
+#endif
 
 /* ------------------------------------------------------------------ */
 /* What the boot ROM looks for                                         */
@@ -144,6 +147,9 @@ __attribute__((used, noreturn)) void fault_report(const uint32_t *frame)
 
     put_text("\nemu: ");
     put_text((vect >= 3u && vect <= 7u) ? names[vect - 3u] : "NMI");
+#if EMU_SMP
+    put_text(SIO->CPUID != 0u ? " on core 1" : " on core 0");
+#endif
     put_hex(" in the firmware: pc ", frame[6]);
     put_hex(" lr ", frame[5]);
     put_hex(" CFSR ", SCB->CFSR);
@@ -220,10 +226,12 @@ void systick_body(void)
 void SysTick_Handler(void)
 #endif
 {
-    /* The kernel's alone: this port has no vendor HAL to keep time for. */
-    if (xTaskGetSchedulerState() != taskSCHEDULER_NOT_STARTED) {
-        xPortSysTickHandler();
-    }
+    /*
+     * The kernel's alone, which starts it: this port has no vendor HAL to
+     * keep time for. And it is not asked whether it runs: with two cores
+     * that takes a critical section, which ends by letting interrupts in.
+     */
+    xPortSysTickHandler();
 }
 
 /* ------------------------------------------------------------------ */
@@ -252,4 +260,7 @@ const uintptr_t g_vectors[16u + RP2350_LINES] = {
     [14] = (uintptr_t)PendSV_Handler,
     [15] = (uintptr_t)SysTick_Handler,
     [16 ... 16u + RP2350_LINES - 1u] = (uintptr_t)board_irq_entry,
+#if EMU_SMP
+    [16u + SIO_IRQ_FIFO_IRQn] = (uintptr_t)port_told,
+#endif
 };

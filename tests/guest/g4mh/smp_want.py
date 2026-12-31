@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""smp_want.py - the line tests/guest/g4mh/smp.c must print, from Python.
+"""smp_want.py [PES] - the line tests/guest/g4mh/smp.c must print, from Python.
 
 The counts are what the source asks for; the sums are the xorshift loop,
 recomputed here so the expectation is not the emulator's own output.
 """
-N_LOCK, N_LLSC, N_BITS, N_WORK, NPE = 20000, 20000, 200001, 1000000, 3
+import sys
+
+N_LOCK, N_LLSC, N_BITS, N_WORK = 20000, 20000, 200001, 1000000
+NPE = int(sys.argv[1]) if len(sys.argv) > 1 else 3
 M = 0xFFFFFFFF
 
 

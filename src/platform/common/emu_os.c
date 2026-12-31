@@ -16,6 +16,8 @@
 #include "FreeRTOS.h"
 #include "task.h"
 
+#include <stdatomic.h>
+
 #if defined(EMU_OS_PORT_POSIX)
 #include <signal.h>
 #include <stdio.h>
@@ -104,12 +106,27 @@ static char **g_argv;
 /* The core tasks                                                      */
 /* ------------------------------------------------------------------ */
 
+#if configNUMBER_OF_CORES > 1
+/*
+ * One side of a round's barrier: a count of the rounds that have got there,
+ * and whether the other side sleeps on it.
+ */
+typedef struct {
+    atomic_uint rounds;
+    atomic_bool asleep;
+} gate_t;
+#endif
+
 typedef struct {
     TaskHandle_t handle;
     StaticTask_t tcb;
     uint32_t did;
     bool live;
     unsigned pos; /* where in the round this core actually ran */
+#if configNUMBER_OF_CORES > 1
+    gate_t begun; /* the coordinator opens it */
+    gate_t ended; /* and the core this one */
+#endif
 } core_task_t;
 
 /*
@@ -131,8 +148,7 @@ static StackType_t g_core_stack[EMU_OS_MAX_CORES - 1u][CORE_WORDS];
 /*
  * The round in progress. Written by the coordinator before it releases
  * the cores and read by them after; the task notification that releases
- * each one is the ordering between the two, on a single core and, by
- * the kernel's own guarantees, on SMP.
+ * each one, or under SMP its gate, is the ordering between the two.
  */
 static emu_system_t *g_round_sys;
 static uint32_t g_round_quantum;
@@ -168,20 +184,81 @@ bool emu_os_parallel(unsigned ncores)
            ncores <= EMU_OS_MAX_CORES && !g_serial;
 }
 
+#if configNUMBER_OF_CORES > 1
+/*
+ * How often a side looks before it sleeps. A task put to sleep and woken
+ * again is two switches: 4,300 cycles a round on the RP2350, where a round is
+ * some 30,000 (docs/rp2350/README.md), and nothing else wants the core. On a
+ * host it may be another process that does, and it is none.
+ */
+#ifndef portROUND_SPINS
+#define portROUND_SPINS 0u
+#endif
+
+/* Until `rounds` have got to it. What was written before is seen after. */
+static void gate_wait(gate_t *g, unsigned rounds)
+{
+    for (unsigned i = 0u; i < portROUND_SPINS; i++) {
+        if (atomic_load(&g->rounds) == rounds) {
+            return;
+        }
+    }
+    for (;;) {
+        /* Said before the last look, as the other side opens it before it
+         * asks: one of the two sees the other. */
+        atomic_store(&g->asleep, true);
+        if (atomic_load(&g->rounds) == rounds) {
+            atomic_store(&g->asleep, false);
+            return;
+        }
+        (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    }
+}
+
+static void gate_open(gate_t *g, TaskHandle_t other)
+{
+    (void)atomic_fetch_add(&g->rounds, 1u);
+    if (atomic_exchange(&g->asleep, false)) {
+        (void)xTaskNotifyGive(other);
+    }
+}
+#endif
+
 static void core_task(void *arg)
 {
     const unsigned k = (unsigned)(uintptr_t)arg;
     core_task_t *const t = &g_core[k];
 
+#if configNUMBER_OF_CORES > 1
+    for (unsigned round = 1u;; round++) {
+        gate_wait(&t->begun, round);
+        t->did =
+            emu_core_slice(&g_round_sys->core[k], g_round_quantum, &t->live);
+        gate_open(&t->ended, g_coordinator);
+    }
+#else
     for (;;) {
         (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-#if configNUMBER_OF_CORES == 1
         t->pos = g_round_pos++;
-#endif
         t->did =
             emu_core_slice(&g_round_sys->core[k], g_round_quantum, &t->live);
         (void)xTaskNotifyGive(g_coordinator);
     }
+#endif
+}
+
+/* A task on core k and on no other, where the port wants it so. */
+static TaskHandle_t create_on(unsigned k, TaskFunction_t code, const char *name,
+                              uint32_t words, void *arg, StackType_t *stack,
+                              StaticTask_t *tcb)
+{
+#if configNUMBER_OF_CORES > 1 && configUSE_CORE_AFFINITY
+    return xTaskCreateStaticAffinitySet(code, name, words, arg, EMU_OS_PRIORITY,
+                                        stack, tcb, (UBaseType_t)1u << k);
+#else
+    (void)k;
+    return xTaskCreateStatic(code, name, words, arg, EMU_OS_PRIORITY, stack, tcb);
+#endif
 }
 
 static void ensure_core_tasks(unsigned ncores)
@@ -194,9 +271,9 @@ static void ensure_core_tasks(unsigned ncores)
         if (g_core[k].handle != NULL) {
             continue;
         }
-        g_core[k].handle = xTaskCreateStatic(
-            core_task, k_name[k & 7u], CORE_WORDS, (void *)(uintptr_t)k,
-            EMU_OS_PRIORITY, g_core_stack[k - 1u], &g_core[k].tcb);
+        g_core[k].handle =
+            create_on(k, core_task, k_name[k & 7u], CORE_WORDS,
+                      (void *)(uintptr_t)k, g_core_stack[k - 1u], &g_core[k].tcb);
     }
 #else
     (void)ncores;
@@ -260,17 +337,21 @@ uint32_t emu_os_system_step(emu_system_t *sys, uint32_t quantum, bool *all_idle)
      * order emu_system_step runs them in, which is what makes the two
      * interchangeable and every multicore result reproducible.
      *
-     * Under SMP each release puts a core's task on an idle FreeRTOS core
-     * at once, and the round's quanta run in parallel. The notifications
-     * are still the ordering between this task's writes above and the
-     * cores' reads, and the wait below is still the barrier.
+     * Under SMP each core's task has a FreeRTOS core of its own, waiting
+     * for its gate, and the round's quanta run in parallel. The gates are
+     * the ordering between this task's writes above and the cores' reads,
+     * and the wait below is still the barrier.
      */
 #if configNUMBER_OF_CORES == 1
     g_round_pos = 0u;
-#endif
     for (unsigned i = 0u; i < nrun; i++) {
         (void)xTaskNotifyGive(g_core[run[i]].handle);
     }
+#else
+    for (unsigned i = 0u; i < nrun; i++) {
+        gate_open(&g_core[run[i]].begun, g_core[run[i]].handle);
+    }
+#endif
 
     bool live = false;
 #if configNUMBER_OF_CORES == 1
@@ -279,11 +360,17 @@ uint32_t emu_os_system_step(emu_system_t *sys, uint32_t quantum, bool *all_idle)
     uint32_t total = emu_core_slice(&sys->core[0], quantum, &live);
     bool idle = !live;
 
+#if configNUMBER_OF_CORES > 1
+    for (unsigned i = 0u; i < nrun; i++) {
+        core_task_t *const t = &g_core[run[i]];
+
+        gate_wait(&t->ended, atomic_load(&t->begun.rounds));
+    }
+#else
     for (unsigned done = 0u; done < nrun;) {
         done += (unsigned)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     }
 
-#if configNUMBER_OF_CORES == 1
     /*
      * **The order is checked, not assumed**, every round. Nothing a
      * guest prints can hold it: a multicore test is written to give the
@@ -359,8 +446,8 @@ void emu_os_net_call(void (*fn)(void *), void *arg)
         return;
     }
     if (g_net == NULL) {
-        g_net = xTaskCreateStatic(net_task, "net", NET_WORDS, NULL,
-                                  EMU_OS_PRIORITY, g_net_stack, &g_net_tcb);
+        g_net = create_on(0u, net_task, "net", NET_WORDS, NULL, g_net_stack,
+                          &g_net_tcb);
     }
     g_net_fn = fn;
     g_net_arg = arg;
@@ -430,8 +517,8 @@ int emu_os_start(emu_os_body_fn body, int argc, char **argv)
     g_argc = argc;
     g_argv = argv;
 
-    g_main = xTaskCreateStatic(main_task, "main", MAIN_STACK_WORDS, NULL,
-                               EMU_OS_PRIORITY, MAIN_STACK, &g_main_tcb);
+    g_main = create_on(0u, main_task, "main", MAIN_STACK_WORDS, NULL, MAIN_STACK,
+                       &g_main_tcb);
     vTaskStartScheduler();
 
     /* Only reached if the scheduler could not start -- no idle task. */

@@ -364,6 +364,8 @@ elseif(EMU_PLATFORM STREQUAL "stm32f746" AND
     set(_jit_bytes_default "98304")
 elseif(EMU_PLATFORM STREQUAL "stm32f746")
     set(_jit_bytes_default "65536")
+elseif(EMU_PLATFORM STREQUAL "rp2350" AND EMU_OS_SMP)
+    set(_jit_bytes_default "65536") # for each of its two cores
 elseif(EMU_PLATFORM STREQUAL "stm32n6" OR EMU_PLATFORM STREQUAL "rp2350")
     # The RP2350 has 512 KB for the firmware and the guest: the size that
     # holds every working set measured, and most of the memory left over.
@@ -902,11 +904,15 @@ set(_regions_armv81m 6)
 set(_regions_armv81m_tz 7)
 set(_regions_armv6m 6)
 if(ARMV7M_CORE_COUNT GREATER 1) # and what is between two, twice with a Secure state
+    set(_regions_sio 1)
+    if(EMU_PLATFORM STREQUAL "rp2350") # in two parts, around the part's pins
+        set(_regions_sio 2)
+    endif()
     foreach(_fe armv7m armv8m armv81m armv6m)
-        math(EXPR _regions_${_fe} "${_regions_${_fe}} + 1")
+        math(EXPR _regions_${_fe} "${_regions_${_fe}} + ${_regions_sio}")
     endforeach()
     foreach(_fe armv8m_tz armv81m_tz)
-        math(EXPR _regions_${_fe} "${_regions_${_fe}} + 2")
+        math(EXPR _regions_${_fe} "${_regions_${_fe}} + ${_regions_sio} + 1")
     endforeach()
 endif()
 set(_regions_m68k 7)

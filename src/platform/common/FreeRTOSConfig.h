@@ -20,8 +20,8 @@
  *     board's RAM is decided at link time and the guest gets the rest.
  *   - **Nothing else.** No software timers, no queues used, no idle hook.
  *
- * EMU_OS_PORT_POSIX / _POSIX_SMP / _ARMV7M / _ARMV8M come from
- * cmake/freertos.cmake.
+ * EMU_OS_PORT_POSIX / _ARMV7M / _ARMV8M, and _SMP beside the first or the
+ * last, come from cmake/freertos.cmake.
  */
 #ifndef FREERTOS_CONFIG_H
 #define FREERTOS_CONFIG_H
@@ -34,10 +34,11 @@
 /* The scheduler                                                       */
 /* ------------------------------------------------------------------ */
 
-#if defined(EMU_OS_PORT_POSIX_SMP)
+#if defined(EMU_OS_PORT_SMP)
 /*
- * **SMP, on a multicore host** (src/platform/host/freertos_smp): one
- * FreeRTOS core per emulated core, so a round's quanta run in parallel.
+ * **SMP, on a multicore host** (src/platform/host/freertos_smp) **or on both
+ * cores of the RP2350** (src/platform/rp2350/freertos_smp): one FreeRTOS
+ * core per emulated core, so a round's quanta run in parallel.
  * Preemption has to be on here, and it is not a change of policy: with
  * it off the kernel never asks an idle core to pick up a task that has
  * just been released, so each idle core would have to spin looking. The
@@ -47,7 +48,17 @@
  */
 #define configUSE_PREEMPTION 1
 #define configRUN_MULTIPLE_PRIORITIES 1
+/*
+ * On the board each emulated core keeps to a core of its own (emu_os.c): what
+ * is per core there is found by the core and not by the task, the cycle
+ * counter that the guest's clock comes from among it. A host's thread takes
+ * what is its own with it wherever it runs.
+ */
+#if defined(EMU_OS_PORT_ARMV8M)
+#define configUSE_CORE_AFFINITY 1
+#else
 #define configUSE_CORE_AFFINITY 0
+#endif
 #else
 #define configUSE_PREEMPTION 0
 #endif
@@ -62,7 +73,7 @@
 /* Two: the rounds' own, and EMU_OS_NOTIFY_NET for the IP stack's task,
  * so a hand-off to it can never be counted as a core finishing. */
 #define configTASK_NOTIFICATION_ARRAY_ENTRIES 2
-#if defined(EMU_OS_PORT_POSIX_SMP)
+#if defined(EMU_OS_PORT_SMP)
 #define configNUMBER_OF_CORES EMU_OS_MAX_CORES
 #else
 #define configNUMBER_OF_CORES 1
@@ -86,7 +97,7 @@
 #define configUSE_QUEUE_SETS 0
 #define configQUEUE_REGISTRY_SIZE 0
 #define configUSE_CO_ROUTINES 0
-#if defined(EMU_OS_PORT_POSIX_SMP)
+#if defined(EMU_OS_PORT_SMP)
 /* Idle cores sleep in their hooks instead of spinning (emu_os.c). */
 #define configUSE_IDLE_HOOK 1
 #define configUSE_PASSIVE_IDLE_HOOK 1
@@ -129,7 +140,7 @@ void emu_os_assert_failed(const char *file, int line);
 /* The ports                                                           */
 /* ------------------------------------------------------------------ */
 
-#if defined(EMU_OS_PORT_POSIX) || defined(EMU_OS_PORT_POSIX_SMP)
+#if defined(EMU_OS_PORT_POSIX)
 
 /*
  * The host. The tick is a SIGALRM sent to whichever task's thread is

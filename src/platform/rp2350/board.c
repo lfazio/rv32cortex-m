@@ -2,8 +2,8 @@
 /*
  * board.c - bring-up of the RP2350, on a Waveshare RP2350-Zero.
  *
- * RP2350A: two Cortex-M33 at 150 MHz (one is used; core 1 stays in the
- * boot ROM), 520 KB of SRAM, and no flash on the die: 4 MB of QSPI flash
+ * RP2350A: two Cortex-M33 at 150 MHz (one is used, and core 1 stays in the
+ * boot ROM, unless the build asks for both: smp.c), 520 KB of SRAM, and no flash on the die: 4 MB of QSPI flash
  * beside it, executed in place through a 16 KB cache. References are the
  * RP2350 datasheet, by chapter.
  *
@@ -31,6 +31,8 @@
 #include "hardware/regs/ticks.h"
 #include "hardware/regs/trng.h"
 #include "hardware/regs/xosc.h"
+
+#include "emu/emu_lock.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -434,7 +436,7 @@ static void console_init(void)
  */
 #define RTT_WAIT_TURNS (150000000u / 10u / 8u)
 
-void board_console_putc(uint8_t c)
+static void ring_put(uint8_t c)
 {
     rtt_ring_t *const up = &_SEGGER_RTT.up[0];
     const uint32_t wr = up->wr;
@@ -455,6 +457,30 @@ void board_console_putc(uint8_t c)
     g_rtt_up[wr] = c;
     __DMB(); /* the byte before the offset that offers it */
     up->wr = next;
+}
+
+/*
+ * From either core, where both are at work -- but one that has faulted or
+ * given up asks nobody: the other may have the lock, and for ever if the
+ * same thing stopped it.
+ */
+#if EMU_SMP
+static volatile bool g_giving_up;
+#endif
+
+void board_console_putc(uint8_t c)
+{
+#if EMU_SMP
+    static emu_lock_t lock = EMU_LOCK_INIT;
+
+    if (__get_IPSR() == 0u && !g_giving_up) {
+        emu_lock(&lock);
+        ring_put(c);
+        emu_unlock(&lock);
+        return;
+    }
+#endif
+    ring_put(c);
 }
 
 bool board_console_rx_ready(void)

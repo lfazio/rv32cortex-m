@@ -43,6 +43,12 @@
  */
 void board_hw_init(void);
 
+#if EMU_SMP
+/* The calling core's thread pointer, for a block of thread-local storage at
+ * `tls` (EMU_PER_CORE): the part that has two cores at work says where. */
+void board_tls_set(void *tls);
+#endif
+
 /*
  * Park until an interrupt, and stop for good.
  *
