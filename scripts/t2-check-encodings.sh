@@ -278,6 +278,55 @@ strd      lr, r0, [r12, #4]
 it        cs
 strhcs    r0, [r12], #2
 subs.w    r3, r9, #16
+adds    r2, r0, r1
+adds    r7, r6, r5
+adds.w  r8, r0, r1
+adds.w  r2, r0, r8
+subs    r2, r0, r1
+subs    r7, r6, r5
+subs.w  r2, r9, r1
+adds    r2, r1, #0
+adds    r2, r1, #7
+adds.w  r2, r1, #8
+adds    r2, #255
+adds.w  r2, r2, #256
+adds.w  r8, r8, #1
+subs    r2, r1, #7
+subs.w  r2, r1, #8
+subs    r7, #255
+subs.w  r8, r8, #1
+add     r2, r1
+add     r2, r9
+add     r10, r3
+add.w   r2, r0, r1
+add.w   sp, sp, r0
+ands    r2, r1
+ands    r2, r1
+ands.w  r2, r0, r1
+ands.w  r8, r8, r1
+orrs    r7, r3
+orrs.w  r2, r2, r8
+eors    r3, r7
+eors.w  r9, r0, r1
+ands.w  r2, r1, #0xff
+orrs.w  r2, r1, #0xff00
+eors.w  r9, r1, #1
+bics.w  r2, r10, #15
+lsls    r2, r1, #1
+lsls    r2, r1, #31
+lsrs    r2, r1, #1
+asrs    r7, r6, #31
+movs    r2, r1
+movs    r2, r1
+lsls.w  r8, r1, #3
+lsrs.w  r2, r9, #31
+rors.w  r2, r1, #5
+mov.w   r0, #0xff000000
+mov.w   r8, #0x00ff00ff
+mov.w   r0, #0xffffffff
+mvn.w   r9, #15
+movw    r0, #255
+movw    r3, #0xff00
 EOF
 
 # MVE (Helium), the N6's Cortex-M55 only: assembled for that core, Q7
@@ -408,6 +457,8 @@ void board_sync_icache(const void *addr, uint32_t len)
 
 int main(void)
 {
+    uint16_t enc;
+
     emu_jit_cursor = buf;
     emu_jit_limit = buf + sizeof(buf);
     emu_jit_overflow = false;
@@ -745,6 +796,60 @@ int main(void)
     t2_emit16(0xBF28u); /* IT CS */
     t2_st_post(0u, 12u, 2u);
     t2_subs_imm(3u, 9u, 16u);
+
+    /* the forms that write the flags, at the edges of their 16 bits; and
+     * ADD rdn, rm, which writes none */
+    t2_adds(2u, 0u, 1u);
+    t2_adds(7u, 6u, 5u);
+    t2_adds(8u, 0u, 1u);
+    t2_adds(2u, 0u, 8u);
+    t2_subs(2u, 0u, 1u);
+    t2_subs(7u, 6u, 5u);
+    t2_subs(2u, 9u, 1u);
+    t2_adds_imm(2u, 1u, 0u);
+    t2_adds_imm(2u, 1u, 7u);
+    t2_adds_imm(2u, 1u, 8u);
+    t2_adds_imm(2u, 2u, 255u);
+    (void)t2_expand_imm(256u, &enc);
+    t2_adds_imm(2u, 2u, enc);
+    t2_adds_imm(8u, 8u, 1u);
+    t2_subs_imm(2u, 1u, 7u);
+    t2_subs_imm(2u, 1u, 8u);
+    t2_subs_imm(7u, 7u, 255u);
+    t2_subs_imm(8u, 8u, 1u);
+    t2_add(2u, 2u, 1u);
+    t2_add(2u, 9u, 2u);
+    t2_add(10u, 10u, 3u);
+    t2_add(2u, 0u, 1u);
+    t2_add(13u, 13u, 0u);
+    t2_ands(2u, 2u, 1u);
+    t2_ands(2u, 1u, 2u);
+    t2_ands(2u, 0u, 1u);
+    t2_ands(8u, 8u, 1u);
+    t2_orrs(7u, 7u, 3u);
+    t2_orrs(2u, 2u, 8u);
+    t2_eors(3u, 7u, 3u);
+    t2_eors(9u, 0u, 1u);
+    t2_ands_imm(2u, 1u, 0xFFu);
+    (void)t2_expand_imm(0xFF00u, &enc);
+    t2_orrs_imm(2u, 1u, enc);
+    t2_eors_imm(9u, 1u, 1u);
+    t2_bics_imm(2u, 10u, 15u);
+    t2_shifts_imm(T2_LSL, 2u, 1u, 1u);
+    t2_shifts_imm(T2_LSL, 2u, 1u, 31u);
+    t2_shifts_imm(T2_LSR, 2u, 1u, 1u);
+    t2_shifts_imm(T2_ASR, 7u, 6u, 31u);
+    t2_shifts_imm(T2_LSR, 2u, 1u, 0u); /* by nothing: a move */
+    t2_shifts_imm(T2_ASR, 2u, 1u, 32u);
+    t2_shifts_imm(T2_LSL, 8u, 1u, 3u);
+    t2_shifts_imm(T2_LSR, 2u, 9u, 31u);
+    t2_shifts_imm(T2_ROR, 2u, 1u, 5u);
+    t2_imm32(0u, 0xFF000000u);
+    t2_imm32(8u, 0x00FF00FFu);
+    t2_imm32(0u, 0xFFFFFFFFu);
+    t2_imm32(9u, 0xFFFFFFF0u);
+    t2_imm32(0u, 255u);
+    t2_imm32(3u, 0xFF00u);
 
     for (uint8_t *p = buf; p < emu_jit_cursor; p++) {
         printf("%02x", *p);

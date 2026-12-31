@@ -2417,6 +2417,18 @@ uint32_t emu_ir_regalloc(const emu_ir_block_t *b, uint32_t nregs, bool consts,
  * barrier or a read, with an access between, and what computes values for
  * those alone. A slow path that comes back has made writes that will be
  * made over: nothing reads them first.
+ *
+ * **An EXIT_IF is the other place**: it reads the guest's state where it is
+ * taken, and what is written over before anything else reads it is for that
+ * path alone. Compiled code is full of it -- a compare, a branch, and the
+ * next compare. Each up to and with `until` makes the write where it
+ * leaves; the pc is not among them, since the exit writes its own.
+ *
+ * `access` is false for a backend that has no slow path to make a write in
+ * (Thumb-2). Then a LOAD or a STORE is a barrier to all that is before it,
+ * and what is sunk is a SETF and what computes for it: a PUT there saved a
+ * store and kept its value's register longer, and CoreMark on the F746 was
+ * no faster for it on any of four frontends (docs/backend/thumb2.md).
  */
 #define EMU_IR_SINK_BARRIER 0xFFFFu
 
@@ -2435,7 +2447,7 @@ static inline bool emu_ir_sunk(const emu_ir_sink_t *s, uint32_t i)
 
 /* How many instructions were sunk. */
 uint32_t emu_ir_sink(const emu_ir_block_t *b, const emu_ir_target_t *t,
-                     emu_ir_sink_t *s);
+                     bool access, emu_ir_sink_t *s);
 
 /* ------------------------------------------------------------------ */
 /* What a host's jit.c needs from a frontend                           */

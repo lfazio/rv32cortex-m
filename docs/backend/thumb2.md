@@ -35,7 +35,7 @@ does, and run by our own emulated one -- the M7, the M33, and the M55, whose
 image has the lowerings to Helium. Each input is interpreted as it was built
 and after the passes, lowered, and what was emitted is *run*, by the
 frontend's interpreter or by its JIT. Three ctests replay the regressions,
-the M55's 200 inputs of vectors beside them (`ir-guest-m7`, `-m33`, `-m55`);
+with 400 drawn inputs beside them (`ir-guest-m7`, `-m33`, `-m55`);
 [../fuzzing.md](../fuzzing.md#the-same-replay-with-no-board) has what it
 found and what it cannot. What it leaves to a board is what is between
 blocks -- the dispatcher, chains, the cache's maintenance -- and time.
@@ -1682,11 +1682,9 @@ faster** at both layouts, ARMv7-M's 1.48% / 1.38%
 The borrow's EOR is left, and stays: holding CY inverted would put it
 in every add's SETF instead, and G4MH CoreMark runs as many of each on
 that path (2,586,876 adds and 2,628,151 subtracts, counted on the host
-by an increment in x86-64's SETF, a measurement not kept). **What is left
-is another design**, not built: the flags kept in the APSR from one
-instruction to the next, and the MRS and the store paid only where something
-else needs the word -- which makes every lowering that sets the host's flags
-for its own use a place to save the guest's.
+by an increment in x86-64's SETF, a measurement not kept). What was left
+was another design, and is what there is now
+([below](#the-flags-kept-in-the-apsr-2026-12-31)).
 
 What the dump did show was two `mov`s before each `adds`: the SETF
 lowering copied its operands into r0 and r1 whether or not they were
@@ -1756,6 +1754,69 @@ and structural while guest registers live in the core state between
 blocks. Then byte swaps 8.6%, constants 8.6%, the RAM guard 7.3%, the
 frame 7.3%, compares 7.2% (the cap's `cmp #128` at each chained exit
 1.5% of it).
+
+### The flags kept in the APSR (2026-12-31)
+
+A guest's compare and its branch were two compares, SETF's for the word and
+EXIT_IF's on the same operands; its add was three, the sum, the sum again for
+its flags, and the compare of it with zero. Three things are done about it,
+and none of them saves the guest's flags anywhere but in their word.
+
+- **Whose flags the host's are is remembered** (`g_apsr`): of `a - b`, of
+  `a + b`, of a result, or its N and Z alone. What a SETF stores with -- MRS,
+  EOR, STR, UBFX, BFI -- writes none, and neither do most lowerings
+  (`keeps_apsr`), so a SETF, EXIT_IF, SETCC or CMP3 of the same operands takes
+  the flags that are there. `a - 5` and `a + -5` are one thing, but for 0 and
+  the most negative.
+- **The operation itself sets them where somebody wants them** (`apsr_wanted`,
+  a few instructions ahead): ADDS for the add, ANDS for a mask that a branch
+  asks about. And where what is there is nobody's, the sixteen-bit forms are
+  free to use, which outside an IT block all write flags: `adds r0, #1`,
+  `movs r2, #0`, `ands r0, r1`, `lsls`.
+- **A SETF that only a side exit can show is made there** (`emu_ir_sink`).
+  Compiled code is a compare, a branch, and the next compare, which writes the
+  word over before anything reads it: the first word was for the branch's
+  taken path alone, and is stored on that path, with the arithmetic that is
+  for it. The passes help: a branch on an add's flags goes to the sum
+  (`pass_cond_forward`), so that nothing reads the word at all.
+
+An access is a barrier to the last of these, for this backend has no slow path
+to make a write in. Registers' PUTs are not sunk: it saved a store and kept
+the value's register longer, and CoreMark was no faster on four frontends.
+Nor do the flags cross a chained exit: an interrupt taken between two blocks
+would show the guest's handler a word nobody had stored.
+
+Host cycles an instruction, CoreMark under the JIT on the F746, against
+a72ec7b5; both layouts alike, output and retired counts the same:
+
+| | before | after | | code |
+|---|---|---|---|---|
+| G4MH | 10.73 | 10.20 | **-4.9%** | 45,944 to 43,966 |
+| ARMv7-M | 9.60 | 9.26 | **-3.5%** | 83,772 to 76,310 |
+| 68000 | 12.83 | 12.39 | **-3.4%** | |
+| ARMv8-M | 9.50 | 9.18 | **-3.4%** | |
+| PowerPC | 8.03 | 7.79 | **-3.0%** | 73,152 to 69,456 |
+| RV32 | 7.86 | 7.83 | -0.4% | 63,712 to 62,518 |
+
+RV32 has no flags: what it gains is the short encodings. The 68000's is of 600
+iterations; at 60, 1.3 seconds, it read 1% slower, which was the translator.
+
+**What it broke, and what found it.** A code cache whose table filled before
+its bytes ([../jit/tuning.md](../jit/tuning.md#framework-table-sizes)); on
+x86-64, a value that the taken path alone had loaded, used after the exit
+(ARMv7-M's `spwrite`, one line of it); and a condition taken from the sum when
+the word had been written since the add (`flags-written-after-an-add`, five of
+seven fuzzers in 70 seconds, after a whole ctest that was green); and a SETF
+kept for an exit and made there over a later write of the whole word
+(`test_sink_flag_word`), which showed only once the replay
+[had its ADDs back](../fuzzing.md#a-replay-with-no-add-in-it).
+
+**Checked**: `t2-check-encodings`, 263 instructions; the unit tests
+`test_cond_forwarded_add`, `test_sink_places`, `test_sink_flag_word` and
+`test_lower_sunk`; and
+`ir-guest.py` on three cores, with inputs that are compares and side exits
+(`tests/ir-board/draw-exits.py`): the flags of an operation, of its result, of
+the same value against a number or its negation, and a branch on any of them.
 
 ### A loop's guest registers in host ones: measured, not kept
 

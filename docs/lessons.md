@@ -8306,3 +8306,39 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   had drawn by its pid; the runner said so and went on without a stub, gdb was refused, and the row was red for
   nothing of the tree's. A test that takes something the machine has one of asks again when it is taken
   (`gdb-check.sh`).
+- **A value loaded on one path is there on one path.** The x86-64 lowering remembers which value its scratch
+  register was last loaded with, and saves the next instruction's load. Writes for a side exit's taken path were made to
+  be emitted on that path alone (`lower_sunk`), and what they loaded was remembered on the other: a
+  write behind the exit stored the compare's operand (ARMv7-M's `spwrite`, one line of it). All the unit
+  tests passed, and so did 1,501 inputs drawn for side exits; the one that fails is a block with more values than registers, where the last
+  value the exit writes is the first that is read behind it, and that read is itself not for an exit alone
+  (`test_lower_sunk`, r15).
+- **Two variables for one fact are forgotten one at a time.** `pass_cond_forward` kept the SETF and, beside it, the
+  sum that its flags are of. A write to the flag word cleared the first. A condition on the carry looked at the
+  second (`flags-written-after-an-add`). 460 ctests and 32,272 replayed blocks were green; five of seven fuzzers
+  had it in 70 seconds.
+- **A cache with two limits is full at either, and a compaction frees both.** The block table and the code buffer: `compact()`
+  was called when either was short of room and counted bytes. It took code that is a few per cent smaller to
+  fill the table first, and then every block was discarded: an optimisation that was 5% slower. The
+  counters said it (`xlat` 989 for 481, `flushes`).
+- **All or none of the hottest bin is none.** Blocks are kept by powers of two of their use, and a working set
+  that does not fit is in one bin. Taking what there is room for of it made RV32's CoreMark 21% faster in 32 KB on the F746,
+  ARMv7-M's 29% and PowerPC's 45%. The hot threshold, the chain's heat and the thrashing marks had each been
+  measured on top of it as it was.
+- **A condition met by the way is not met by those who go another.** The 64-bit cycle count wants reading once a wrap; the
+  run loop's clock hook read it, behind a test for the frontend's own hook, and ARMv7-M has none. 40 seconds were
+  0.9 and the ratio 1.79. "Time it from the host end too" has been a rule here since the first time,
+  and the script printed both and compared neither: it does now (`CLOCKS DISAGREE`).
+- **Before drawing more, ask how many of the inputs get there.** Mutants of a line survived 1,500 inputs, then
+  4,000; a trap in place of the line said that 2 slices of 25 inputs in 12 reached it, and reading the draw then
+  said why: most of its numbers are ones that no instruction can hold.
+- **A case added at the end of a list of cases takes the list with it.** The generator of `fuzz-ir` left four
+  operations out of what a board builds: an `#if` round the `return` under them. The sixteen above, ADD to ZEXT16, fell into the
+  same `return`. For 25 days no block of the replay on the F746 had an ADD of two registers in it, and
+  nothing said so: fewer operations are fewer refusals, and "none different" was true. An input
+  written by hand for one mutant showed it, building one block on the host and another in the replay. With it put
+  right the first 3,226 inputs had a defect in them. A replay says how many of each operation it
+  compared now, and 200 inputs with none of one are not clean ("identical counters mean the code never ran", once more).
+- **The word that a move is over may be written another way.** Writes were kept for a later exit where the next SETF
+  wrote over their bits. On a target whose flags are a register of the guest's a PUT writes over them as well: for x86-64,
+  which moves PUTs too, it was looked at; Thumb-2 moves none, and there it was not even seen (`emu_ir_sink`).

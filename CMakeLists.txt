@@ -379,12 +379,12 @@ set(EMU_JIT_CODE_BYTES "${_jit_bytes_default}" CACHE STRING
 # How many blocks a microcontroller's framework keeps track of, and a hash
 # of the same size: 76 bytes of RAM each, which the guest does not get.
 #
-# 256 holds more than the buffer does for every frontend but ARMv6-M, whose
-# blocks are shorter: sixteen-bit instructions, and a branch where the
-# others have an IT block. Its CoreMark filled the table with 84 KB of code
-# in 112. On the F746 with 96 KB, 512 is 9.33 host cycles an instruction
-# for 11.99, and 19 KB less for the guest; the others' did not follow (RV32
-# +0.5%, ARMv7-M -0.8%, G4MH -0.3%, PowerPC +5.6%).
+# ARMv6-M's blocks are short: sixteen-bit instructions, and a branch where the
+# others have an IT block. Its CoreMark filled 256 with 84 KB of code in 112.
+# On the F746 with 96 KB, 512 is 9.33 host cycles an instruction for 11.99,
+# and 19 KB less for the guest; the others' did not follow (RV32 +0.5%,
+# ARMv7-M -0.8%, G4MH -0.3%, PowerPC +5.6%). ARMv7-M's fills the 256 too since
+# its code is shorter, and is 0.5% faster with 512 (docs/jit/tuning.md).
 set(_jit_blocks_default 256)
 if(EMU_GUEST_ARCH_ARMV6M AND EMU_JIT_CODE_BYTES GREATER 65536)
     set(_jit_blocks_default 512)

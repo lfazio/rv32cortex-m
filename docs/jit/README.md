@@ -364,8 +364,10 @@ about 4%; at 32 KB it is worth 19% and 9%, and 45% to RV32's Whetstone
 ([backend/thumb2.md](../backend/thumb2.md#what-a-block-shares-with-the-blocks-already-there)).
 Counted as `entry stops` on the `blk entr` line.
 
-When the buffer fills, `compact()` keeps the blocks that have been
-looked up more than once, slides them down, and drops the rest. **A
+When the buffer fills, or the table of blocks, `compact()` keeps the
+blocks that have been looked up more than once, the hottest first, to
+three quarters of either; slides them down, and drops the rest
+([tuning.md](tuning.md#what-a-compaction-keeps)). **A
 block entered through a chain is never looked up**, so it first gives
 every block a linked exit leads to at least the count of the block
 exiting to it (`EMU_JIT_CHAIN_HEAT`, on): without that the body of a

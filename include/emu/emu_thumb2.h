@@ -62,6 +62,15 @@ void t2_sub(uint32_t rd, uint32_t rn, uint32_t rm);
 void t2_adds(uint32_t rd, uint32_t rn, uint32_t rm);
 void t2_subs(uint32_t rd, uint32_t rn, uint32_t rm);
 void t2_adds_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
+/* N and Z are the result's; C is the shifter's or left alone, V left alone. */
+void t2_ands(uint32_t rd, uint32_t rn, uint32_t rm);
+void t2_orrs(uint32_t rd, uint32_t rn, uint32_t rm);
+void t2_eors(uint32_t rd, uint32_t rn, uint32_t rm);
+void t2_ands_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
+void t2_orrs_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
+void t2_eors_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
+void t2_bics_imm(uint32_t rd, uint32_t rn, uint16_t imm12);
+void t2_shifts_imm(uint32_t type, uint32_t rd, uint32_t rm, uint32_t amount);
 void t2_mrs_apsr(uint32_t rd);
 void t2_and(uint32_t rd, uint32_t rn, uint32_t rm);
 void t2_orr(uint32_t rd, uint32_t rn, uint32_t rm);

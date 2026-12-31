@@ -624,6 +624,52 @@ overrun the buffer, which is translated twice and — until it was fixed —
 compacted without unlinking
 ([../backend/thumb2.md](../backend/thumb2.md)).
 
+### What a compaction keeps
+
+Blocks are binned by how often they were looked up, in powers of two, and
+the hottest bins kept. Two things were wrong with that until 2026-12-31:
+
+- **It counted bytes alone, and it is the table that may be full.** A full
+  table of short blocks was kept whole; the caller, with no more room than
+  before, then discarded all of it. Nobody had met it, and code 3% to 9%
+  smaller did: ARMv7-M's CoreMark on the F746 filled 256 places before 96 KB,
+  989 translations for 481, and 5% slower for being shorter. It keeps three
+  quarters of either now.
+- **It kept whole bins.** Nearly all of a working set that does not fit is in
+  one bin, the hottest, so the choice was all of it or none, and each
+  compaction threw away what the next blocks would be. It keeps of that bin
+  what there is room for, first come.
+
+The second is what counts where the buffer is too small. F746, CoreMark,
+`-DEMU_JIT_CODE_BYTES=32768`, host cycles an instruction and translations; the
+middle column has the shorter code of
+[the flags in the APSR](../backend/thumb2.md#the-flags-kept-in-the-apsr-2026-12-31)
+and the old compaction:
+
+| | before | shorter code | and what is kept |
+|---|---|---|---|
+| RV32 | 26.46, 7,293 | 29.25, 8,711 | **20.84**, 3,217 |
+| G4MH | 11.85, 486 | 11.48, 506 | **11.12**, 414 |
+| PowerPC | 86.53, 41,710 | 87.00, 43,401 | **47.72**, 10,641 |
+| ARMv7-M | 111.7, 71,209 | 117.49, 73,998 | **79.00**, 21,469 |
+
+(ARMv7-M's first is by the host's clock: the firmware's was two wraps short,
+[below](#a-clock-that-nobody-read).) With both, a table of 512 is worth
+nothing at the defaults: ARMv7-M 9.26 to 9.21, G4MH 10.20 to 10.27, PowerPC
+7.79 to 8.52, for 19 KB of the guest's RAM.
+`test_compaction_frees_the_table`.
+
+### A clock that nobody read
+
+`emu_cycles.h` makes 64 bits of the 32 that a Cortex-M counts, if it is read
+more often than they wrap, every 19.9 s at 216 MHz. The run loop's hook read it
+once a slice -- behind `if (ops->set_time != NULL)`, and ARMv7-M has none: its
+SysTick counts instructions. So its firmware read the clock at both ends of a
+run, and 40.1 s of the CoreMark above were 0.9 s of cycles, 1.79 an
+instruction. It is read whatever the frontend has a use for now, and
+`board-measure.sh` compares it with the host's clock and says
+`CLOCKS DISAGREE`.
+
 ## The N6
 
 The same knob on the Nucleo-N657X0-Q, where it costs the guest nothing:

@@ -726,6 +726,10 @@ its default declines everything unlisted, `CONST` among them.
   2,945 blocks of Zbs's IR operations, which Thumb-2 refuses and no
   frontend emits (RV32 open-codes Zbs because of it). The generator
   drew them there regardless; on the board it no longer does.
+  **Nor did it draw any plain operation there from that day to
+  2026-12-31**: the four were the last cases of a switch whose first
+  sixteen, ADD to ZEXT16, fell into the same `return`, and the "not on the
+  board" was for all twenty ([below](#a-replay-with-no-add-in-it)).
 - On the host, 634 of 718 were x86-64 refusing a memory bit operation
   (`BITOP_*`) on a target with no Z to report the bit in -- as it
   should, and which `emu_ir_can_lower` cannot know: no frontend without
@@ -963,13 +967,14 @@ they run side by side on the emulated core of each. What a slice says is what
 the board does; a line a core sums them, and the exit status is 0 only if
 every input that was given was reached and none differed.
 
-**The whole corpus, 31,266 inputs, with 1,000 of `draw-vectors.py`'s and the
-regressions**, on the lowering of a72ec7b5:
+**The whole corpus, 31,266 inputs, with 1,000 of `draw-vectors.py`'s, 1,000 of
+`draw-exits.py`'s and the regressions** (2026-12-31, with the generator below
+put right):
 
-| core | given | compared | past the code buffer | past a table of the lowering's | differ |
-|---|---|---|---|---|---|
-| M7, M33 | 32,272 | 32,133 | 6 | 84 | **0** |
-| M55, with Helium's lowerings | 32,272 | 32,139 | 0 | 84 | **0** |
+| core | given | compared | not lowered | differ |
+|---|---|---|---|---|
+| M7, M33 | 33,273 | 33,128 | 92 | **0** |
+| M55, with Helium's lowerings | 33,273 | 33,136 | 84 | **0** |
 
 The rest are blocks that the reference declines, as on the host. The M55's is
 the first corpus that Helium's lowerings have had: the N6's checks were
@@ -982,10 +987,45 @@ which it shares with the lowering passes here. It is held to three real cores by
 
 Interpreted is the way to run a corpus: each input's code is new, and
 `--jit` spends its time translating what runs once. Three ctests
-(`ir-guest-m7`, `-m33`, `-m55`) replay the regressions on both backends, the
-M55's with 200 drawn inputs; 12 s each. `--mutant` is
-`ir-board-mutant.sh`'s question and `--mutate` asks it of every line of a
-file, `mutate-file.py`'s mutants.
+(`ir-guest-m7`, `-m33`, `-m55`) replay the regressions and 400 drawn inputs on
+both backends; under 20 s each. `--mutant` is `ir-board-mutant.sh`'s question
+and `--mutate` asks it of every line of a file, `mutate-file.py`'s mutants; a
+block refused that was not is noticed too.
+
+**A compare, a branch, the next compare** is what compiled code is made of, and
+in the corpus a side exit is one byte in ten and its operands any two values.
+`tests/ir-board/draw-exits.py DIR COUNT [SEED]` draws the relations: a branch
+on the two values whose flags were set, on their result against nought, on a
+condition read of the flags; then the same two again, the other way about, one
+of them with another, against a number or its negation. The first way it was
+drawn let 145 of 284 mutants of the lowering live that keeps the guest's flags
+in the APSR (2026-12-31, 1,500 inputs), among them its taking the flags of
+`a - 1` for those of `a - 0`. What was missing was in the draw, each time
+found by asking how many inputs reached the line at all (a trap put in it):
+numbers that no instruction can hold, and so were never folded; an add behind
+another add; nought and the most negative, whose negation is themselves.
+
+### A replay with no ADD in it
+
+Two mutants would not die of anything drawn, so an input was written by hand
+for each. On the host it built the block it was meant to; in the replay,
+the same bytes built one without its ADD. `lowerable`, which asks what this
+target has, had left every plain operation of two registers out of what a
+board builds, since 2026-12-06 and in both kinds of replay: ADD, SUB, the
+logicals, shifts and extensions came from the constants' and the
+compares' kinds alone, or from none. 25,044 blocks had been compared so on the
+F746, 5,816 and 32,272 since, all "clean", and nothing looked at what was in
+them.
+
+With it put right both mutants fell at once, and an input of 3,226 differed on
+all three cores: a SETF kept for a later exit (`emu_ir_sink`) was made there
+over a PUT of the flags' word that had come between. It was a defect of
+that day's work and in no other version (`test_sink_flag_word`); the whole corpus is the
+table above.
+
+What keeps it: the report counts each plain operation in the blocks compared,
+`ir-guest.py` adds the counts up, and a replay of 200 inputs or more with none of one
+is not clean. With the old switch put back it names ten of the sixteen.
 
 
 ## Translation and protection: RV32

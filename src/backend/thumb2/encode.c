@@ -47,8 +47,22 @@ void t2_movt(uint32_t rd, uint16_t imm)
               (uint16_t)((imm3 << 12) | (rd << 8) | imm8));
 }
 
+static void t2_dp_imm(uint16_t hw1_base, uint32_t rd, uint32_t rn, uint16_t imm12);
+
+/* Writes no flags: MOVW, MOV.W or MVN of a modified immediate, or MOVW and
+ * MOVT. */
 void t2_imm32(uint32_t rd, uint32_t v)
 {
+    uint16_t enc;
+
+    if ((v >> 16) != 0u && t2_expand_imm(v, &enc)) {
+        t2_dp_imm(0xF040u, rd, 15u, enc); /* MOV.W */
+        return;
+    }
+    if ((v >> 16) != 0u && t2_expand_imm(~v, &enc)) {
+        t2_dp_imm(0xF060u, rd, 15u, enc); /* MVN */
+        return;
+    }
     t2_movw(rd, (uint16_t)v);
     if ((v >> 16) != 0u) {
         t2_movt(rd, (uint16_t)(v >> 16));
@@ -196,6 +210,15 @@ void t2_dp3(uint16_t hw1_base, uint32_t rd, uint32_t rn, uint32_t rm)
 
 void t2_add(uint32_t rd, uint32_t rn, uint32_t rm)
 {
+    /* ADD rdn, rm (T2): any registers, 16 bits, and no flags */
+    if (rd == rm && rd != rn) {
+        rm = rn;
+        rn = rd;
+    }
+    if (rd == rn && !sp_or_pc(rd) && !sp_or_pc(rm)) {
+        t2_emit16((uint16_t)(0x4400u | ((rd & 8u) << 4) | (rm << 3) | (rd & 7u)));
+        return;
+    }
     t2_dp3(0xEB00u, rd, rn, rm);
 }
 void t2_sub(uint32_t rd, uint32_t rn, uint32_t rm)
@@ -240,11 +263,41 @@ void t2_add_lsl(uint32_t rd, uint32_t rn, uint32_t rm, uint32_t sh)
  */
 void t2_adds(uint32_t rd, uint32_t rn, uint32_t rm)
 {
+    if ((rd | rn | rm) < 8u) {
+        t2_emit16((uint16_t)(0x1800u | (rm << 6) | (rn << 3) | rd)); /* T1 */
+        return;
+    }
     t2_dp3(0xEB10u, rd, rn, rm);
 }
 void t2_subs(uint32_t rd, uint32_t rn, uint32_t rm)
 {
+    if ((rd | rn | rm) < 8u) {
+        t2_emit16((uint16_t)(0x1A00u | (rm << 6) | (rn << 3) | rd)); /* T1 */
+        return;
+    }
     t2_dp3(0xEBB0u, rd, rn, rm);
+}
+/* ANDS, ORRS, EORS: 16 bits where the registers are low and the result goes
+ * in one of the two. */
+static void t2_logics(uint16_t t1, uint16_t hw1, uint32_t rd, uint32_t rn, uint32_t rm)
+{
+    if ((rd | rn | rm) < 8u && (rd == rn || rd == rm)) {
+        t2_emit16((uint16_t)(t1 | (((rd == rn) ? rm : rn) << 3) | rd));
+        return;
+    }
+    t2_dp3(hw1, rd, rn, rm);
+}
+void t2_ands(uint32_t rd, uint32_t rn, uint32_t rm)
+{
+    t2_logics(0x4000u, 0xEA10u, rd, rn, rm);
+}
+void t2_orrs(uint32_t rd, uint32_t rn, uint32_t rm)
+{
+    t2_logics(0x4300u, 0xEA50u, rd, rn, rm);
+}
+void t2_eors(uint32_t rd, uint32_t rn, uint32_t rm)
+{
+    t2_logics(0x4040u, 0xEA90u, rd, rn, rm);
 }
 void t2_and(uint32_t rd, uint32_t rn, uint32_t rm)
 {
@@ -339,14 +392,34 @@ void t2_add_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
 {
     t2_dp_imm(0xF100u, rd, rn, imm12);
 }
+/* ADDS and SUBS with an immediate, low registers, in 16 bits: 0-7 (T1), or
+ * 0-255 to the register itself (T2). A modified immediate below 256 is its
+ * own value. */
+static bool addsub_short(uint16_t t1, uint16_t op2, uint32_t rd, uint32_t rn,
+                         uint16_t imm12)
+{
+    if ((rd | rn) < 8u && imm12 < 8u) {
+        t2_emit16((uint16_t)(t1 | ((uint32_t)imm12 << 6) | (rn << 3) | rd));
+        return true;
+    }
+    if (rd < 8u && rd == rn && imm12 < 256u) {
+        t2_emit16((uint16_t)(op2 | (rd << 8) | imm12));
+        return true;
+    }
+    return false;
+}
+
 /*
- * ADDS with an immediate, whose whole purpose here is `#0`: it leaves
+ * ADDS with an immediate, whose whole purpose was `#0`: it leaves
  * the value alone, sets N and Z from it, and clears C and V -- which is
  * exactly what a logical operation defines its flags to be, with no
  * special case needed to clear them afterwards.
  */
 void t2_adds_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
 {
+    if (addsub_short(0x1C00u, 0x3000u, rd, rn, imm12)) {
+        return;
+    }
     t2_dp_imm(0xF110u, rd, rn, imm12);
 }
 
@@ -368,12 +441,31 @@ void t2_sub_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
 }
 void t2_subs_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
 {
+    if (addsub_short(0x1E00u, 0x3800u, rd, rn, imm12)) {
+        return;
+    }
     t2_dp_imm(0xF1B0u, rd, rn, imm12);
 }
 /* TST.W rn, #const: ANDS with rd 1111. */
 void t2_tst_imm(uint32_t rn, uint16_t imm12)
 {
     t2_dp_imm(0xF010u, 15u, rn, imm12);
+}
+void t2_ands_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
+{
+    t2_dp_imm(0xF010u, rd, rn, imm12);
+}
+void t2_orrs_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
+{
+    t2_dp_imm(0xF050u, rd, rn, imm12);
+}
+void t2_eors_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
+{
+    t2_dp_imm(0xF090u, rd, rn, imm12);
+}
+void t2_bics_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
+{
+    t2_dp_imm(0xF030u, rd, rn, imm12);
 }
 void t2_and_imm(uint32_t rd, uint32_t rn, uint16_t imm12)
 {
@@ -692,6 +784,23 @@ void t2_shift_imm(uint32_t type, uint32_t rd, uint32_t rm, uint32_t amount)
      * slli/srli/srai self-tests noticed.
      */
     t2_emit32(0xEA4Fu, (uint16_t)(((n >> 2) << 12) | (rd << 8) |
+                                  ((n & 3u) << 6) | (type << 4) | rm));
+}
+
+/* LSLS, LSRS, ASRS #n: N and Z the result's, C the last bit out. 16 bits for
+ * low registers (T1). A shift by nothing is LSLS #0, which is MOVS. */
+void t2_shifts_imm(uint32_t type, uint32_t rd, uint32_t rm, uint32_t amount)
+{
+    const uint32_t n = amount & 31u;
+
+    if (n == 0u) {
+        type = T2_LSL;
+    }
+    if ((rd | rm) < 8u && type != T2_ROR) {
+        t2_emit16((uint16_t)((type << 11) | (n << 6) | (rm << 3) | rd));
+        return;
+    }
+    t2_emit32(0xEA5Fu, (uint16_t)(((n >> 2) << 12) | (rd << 8) |
                                   ((n & 3u) << 6) | (type << 4) | rm));
 }
 #define T2_LSL 0u

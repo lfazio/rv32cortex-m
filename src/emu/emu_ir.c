@@ -1101,6 +1101,22 @@ static bool keeps_flags(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     }
 }
 
+/* The sum whose flags insn `setf` sets, or NO_TEMP: a few back. */
+static uint16_t sum_of(const emu_ir_block_t *b, uint32_t setf)
+{
+    const emu_ir_insn_t *const f = &b->insn[setf];
+
+    for (uint32_t i = setf, n = 0u; i-- > 0u && n < 8u; n++) {
+        const emu_ir_insn_t *const in = &b->insn[i];
+
+        if (!in->dead && in->op == (uint8_t)EMU_IR_ADD &&
+            ((in->a == f->a && in->b == f->b) || (in->a == f->b && in->b == f->a))) {
+            return in->dst;
+        }
+    }
+    return EMU_IR_NO_TEMP;
+}
+
 /*
  * A GETCOND whose flags a subtract set: the compare of the subtract's
  * operands. G4MH's `cmp r6, 0` then `bz` was SETF -- the subtract
@@ -1114,11 +1130,16 @@ static bool keeps_flags(const emu_ir_insn_t *in, const emu_ir_target_t *t)
  * the target maps every flag the condition reads -- an unmapped flag
  * reads 0, and LT is then S alone, not a < b -- and the SETF defines
  * them all. Anything between that may write the flag word ends it.
+ *
+ * An add's (FS_ADD) go to the sum, which the frontend has computed beside
+ * them -- G4MH's `add -1, r6 ; bnz`: Z is the sum against zero, S its sign,
+ * and the carry whether it is below what was added to.
  */
 static void pass_cond_forward(emu_ir_block_t *b, const emu_ir_target_t *t,
                               emu_ir_opt_stats_t *st)
 {
     const emu_ir_insn_t *setf = NULL;
+    uint16_t sum = EMU_IR_NO_TEMP;
 
     if (t == NULL) {
         return;
@@ -1130,10 +1151,25 @@ static void pass_cond_forward(emu_ir_block_t *b, const emu_ir_target_t *t,
             continue;
         }
         if (in->op == (uint8_t)EMU_IR_SETF) {
+            sum = (in->aux == (uint8_t)EMU_IR_FS_ADD) ? sum_of(b, i) : EMU_IR_NO_TEMP;
             setf = (in->aux == (uint8_t)EMU_IR_FS_SUB || in->aux == (uint8_t)EMU_IR_FS_ZS ||
-                    in->aux == (uint8_t)EMU_IR_FS_LOGIC || in->aux == (uint8_t)EMU_IR_FS_SHIFT)
+                    in->aux == (uint8_t)EMU_IR_FS_LOGIC || in->aux == (uint8_t)EMU_IR_FS_SHIFT ||
+                    sum != EMU_IR_NO_TEMP)
                        ? in
                        : NULL;
+            continue;
+        }
+        if (in->op == (uint8_t)EMU_IR_GETCOND && setf != NULL && sum != EMU_IR_NO_TEMP &&
+            (in->aux == (uint8_t)EMU_IR_C_LTU || in->aux == (uint8_t)EMU_IR_C_GEU) &&
+            (setf->defs & EMU_IR_F_C) != 0u && t->flag_bit[3] != 0u) {
+            /* LTU reads C as a borrow: set, or clear in ARM's sense of it */
+            const bool carried = (in->aux == (uint8_t)EMU_IR_C_LTU) != t->flags_arm_carry;
+
+            in->op = (uint8_t)EMU_IR_SETCC;
+            in->aux = (uint8_t)(carried ? EMU_IR_C_LTU : EMU_IR_C_GEU);
+            in->a = sum;
+            in->b = setf->a;
+            st->conds_forwarded++;
             continue;
         }
         if (in->op == (uint8_t)EMU_IR_GETCOND && setf != NULL &&
@@ -1153,7 +1189,7 @@ static void pass_cond_forward(emu_ir_block_t *b, const emu_ir_target_t *t,
                 in->aux = zc ? c
                           : (c == (uint8_t)EMU_IR_C_MI) ? (uint8_t)EMU_IR_C_LT
                                                         : (uint8_t)EMU_IR_C_GE;
-                in->a = setf->a;
+                in->a = (sum != EMU_IR_NO_TEMP) ? sum : setf->a;
                 in->b = EMU_IR_NO_TEMP;
                 st->conds_forwarded++;
             }
@@ -2373,6 +2409,24 @@ static bool op_sinks(uint8_t op)
     }
 }
 
+/* And these, where the only place is an exit, in which the backend makes
+ * them as anywhere: an access's slow path has fewer registers to do it in. */
+static bool op_sinks_out(uint8_t op)
+{
+    switch ((emu_ir_op_t)op) {
+    case EMU_IR_CONST:
+    case EMU_IR_CMP3:
+    case EMU_IR_MUL:
+    case EMU_IR_MULHS:
+    case EMU_IR_MULHU:
+    case EMU_IR_CLZ:
+    case EMU_IR_CTZ:
+        return true;
+    default:
+        return op_sinks(op);
+    }
+}
+
 /*
  * What a write may be carried past, beside those: it neither leaves the
  * block nor reads guest state by a way not followed below. **An operation
@@ -2421,6 +2475,17 @@ typedef struct {
 
 #define SINK_WORDS 24u
 
+/* Insn i reads every word but the one at `but`: it is their last reader, for
+ * those that have had none since, going back. */
+static void over_read(over_t *w, uint32_t n, uint32_t i, uint32_t but)
+{
+    for (uint32_t k = 0u; k < n; k++) {
+        if (w[k].last == 0u && w[k].at != but) {
+            w[k].last = (uint16_t)i;
+        }
+    }
+}
+
 static over_t *over_find(over_t *w, uint32_t n, uint32_t at)
 {
     for (uint32_t i = 0u; i < n; i++) {
@@ -2432,7 +2497,7 @@ static over_t *over_find(over_t *w, uint32_t n, uint32_t at)
 }
 
 uint32_t emu_ir_sink(const emu_ir_block_t *b, const emu_ir_target_t *t,
-                     emu_ir_sink_t *s)
+                     bool access, emu_ir_sink_t *s)
 {
     over_t w[SINK_WORDS];
     uint32_t n = 0u;
@@ -2455,14 +2520,17 @@ uint32_t emu_ir_sink(const emu_ir_block_t *b, const emu_ir_target_t *t,
         }
         switch ((emu_ir_op_t)in->op) {
         case EMU_IR_PUT:
-            if (t->reg_is_zero == NULL || !t->reg_is_zero(in->imm)) {
+            /* With no accesses a PUT stays where it is, and is nothing to what
+             * is moved -- but one of the word that a SETF writes. */
+            if ((t->reg_is_zero == NULL || !t->reg_is_zero(in->imm)) &&
+                (access || t->reg_offset(in->imm) == t->flags_offset)) {
                 at = t->reg_offset(in->imm);
                 bits = UINT32_MAX;
             }
             break;
-        case EMU_IR_SETPC:
+        case EMU_IR_SETPC: /* an exit writes its own */
             at = t->pc_offset;
-            bits = UINT32_MAX;
+            bits = access ? UINT32_MAX : 0u;
             break;
         case EMU_IR_SETF:
             at = t->flags_offset;
@@ -2485,36 +2553,30 @@ uint32_t emu_ir_sink(const emu_ir_block_t *b, const emu_ir_target_t *t,
         }
         case EMU_IR_LOAD:
         case EMU_IR_STORE:
-            for (uint32_t k = 0u; k < n; k++) {
-                if (w[k].last == 0u) {
-                    w[k].last = (uint16_t)i;
-                }
-            }
-            break;
-        case EMU_IR_EXIT:
-        case EMU_IR_EXIT_IF: {
-            /* EXIT writes the pc. EXIT_IF does where it is taken, and where
-             * it is not the pc is what it would be without it. */
-            const over_t *const o = over_find(w, n, t->pc_offset);
-            const over_t pc = {.at = t->pc_offset, .bits = UINT32_MAX};
-
-            s->until[i] = EMU_IR_SINK_BARRIER;
-            if (in->op == (uint8_t)EMU_IR_EXIT) {
-                w[0] = pc;
-                n = 1u;
-            } else if (o != NULL) {
-                w[0] = *o;
-                n = 1u;
+            if (access) {
+                over_read(w, n, i, UINT32_MAX);
             } else {
                 n = 0u;
             }
             break;
-        }
+        case EMU_IR_EXIT:
+        case EMU_IR_EXIT_IF:
+            /* EXIT writes the pc. EXIT_IF does where it is taken, and where
+             * it is not the pc is what it would be without it. */
+            s->until[i] = EMU_IR_SINK_BARRIER;
+            if (in->op == (uint8_t)EMU_IR_EXIT) {
+                w[0] = (over_t){.at = t->pc_offset, .bits = UINT32_MAX};
+                n = 1u;
+            } else {
+                over_read(w, n, i, t->pc_offset);
+            }
+            break;
         default:
             if (!op_lets_sink(in->op)) {
                 s->until[i] = EMU_IR_SINK_BARRIER;
                 n = 0u;
-            } else if (op_sinks(in->op) && in->dst < nt && !s->here[in->dst]) {
+            } else if ((access ? op_sinks(in->op) : op_sinks_out(in->op)) &&
+                       in->dst < nt && !s->here[in->dst]) {
                 s->until[i] = s->late[in->dst]; /* 0 where nothing reads it */
             }
             break;
@@ -2522,7 +2584,8 @@ uint32_t emu_ir_sink(const emu_ir_block_t *b, const emu_ir_target_t *t,
         if (bits != 0u) {
             over_t *o = over_find(w, n, at);
 
-            if (o != NULL && (bits & ~o->bits) == 0u) {
+            if (o != NULL && (bits & ~o->bits) == 0u &&
+                (access || in->op == (uint8_t)EMU_IR_SETF)) {
                 s->until[i] = o->last; /* 0 with no access to keep it for */
             }
             if (o == NULL && n < SINK_WORDS) {

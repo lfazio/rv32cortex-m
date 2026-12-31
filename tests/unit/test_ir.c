@@ -1171,6 +1171,95 @@ static void test_cond_forwarded(void)
     }
 }
 
+/* A target whose r9 is its flag word. */
+static uint32_t flags_r9_offset(uint32_t n)
+{
+    return (n == 9u) ? (uint32_t)offsetof(fake_cpu_t, flags) : fake_reg_offset(n);
+}
+
+/*
+ * And after an ADD's: Z and S are the sum's, and the carry is the sum below
+ * either operand, in whichever sense the target keeps it. V is no compare of
+ * two values, so what reads it stays a read of the flags; and so does all of
+ * it where the sum is not at hand, or is another's, or the word has been
+ * written since (WRITTEN: fuzz-ir's, in seconds). Where the flags are a
+ * result's own, Z and S are all there is to ask.
+ */
+static void test_cond_forwarded_add(void)
+{
+    static const uint32_t k_pair[][2] = {
+        {0u, 0u}, {5u, 0xFFFFFFFBu}, {0x7FFFFFFFu, 1u}, {0xFFFFFFFFu, 1u},
+        {0x80000000u, 0x80000000u}, {0xFFFFFFFFu, 0xFFFFFFFFu}, {1u, 2u},
+        {0u, 0xFFFFFFFFu}, {0x80000000u, 0x7FFFFFFFu}, {0xFFFFFFFFu, 0u},
+    };
+    enum { SUM, SWAPPED, NONE, OTHER, FAR, WRITTEN, NO_C, NO_BIT, LOGIC, ZS, SHIFT, HOWS };
+    static const uint8_t k_set[HOWS] = {
+        [SUM] = EMU_IR_FS_ADD,    [SWAPPED] = EMU_IR_FS_ADD, [NONE] = EMU_IR_FS_ADD,
+        [OTHER] = EMU_IR_FS_ADD,  [FAR] = EMU_IR_FS_ADD,     [NO_C] = EMU_IR_FS_ADD,
+        [WRITTEN] = EMU_IR_FS_ADD,
+        [NO_BIT] = EMU_IR_FS_ADD, [LOGIC] = EMU_IR_FS_LOGIC, [ZS] = EMU_IR_FS_ZS,
+        [SHIFT] = EMU_IR_FS_SHIFT,
+    };
+
+    for (uint32_t n = 0u; n < (uint32_t)EMU_IR_C_COUNT * HOWS * 2u; n++) {
+        const uint8_t cond = (uint8_t)(n % EMU_IR_C_COUNT);
+        const uint32_t how = n / EMU_IR_C_COUNT % HOWS;
+        emu_ir_target_t t = g_fake_target;
+        emu_ir_opt_stats_t st;
+        const bool carry = cond == (uint8_t)EMU_IR_C_LTU || cond == (uint8_t)EMU_IR_C_GEU;
+        const bool result = cond == (uint8_t)EMU_IR_C_EQ || cond == (uint8_t)EMU_IR_C_NE ||
+                            cond == (uint8_t)EMU_IR_C_MI || cond == (uint8_t)EMU_IR_C_PL;
+        const bool sum = how == SUM || how == SWAPPED;
+        const bool no_carry = how == NO_C || how == NO_BIT || how >= LOGIC;
+
+        if (cond == (uint8_t)EMU_IR_C_ALWAYS) {
+            continue;
+        }
+        t.flags_arm_carry = n >= (uint32_t)EMU_IR_C_COUNT * HOWS;
+        t.flag_bit[3] = (how == NO_BIT) ? 0u : FAKE_F_C;
+        t.reg_offset = flags_r9_offset;
+        emu_ir_reset(&g_b);
+
+        const uint16_t a = emu_ir_get(&g_b, 1u);
+        const uint16_t b = emu_ir_get(&g_b, 2u);
+
+        if (how != NONE) {
+            emu_ir_put(&g_b, 3u, emu_ir_alu(&g_b, EMU_IR_ADD, (how == SWAPPED) ? b : a,
+                                            (how == SWAPPED) ? a : (how == OTHER) ? a : b));
+        }
+        for (uint32_t i = 0u; how == FAR && i < 8u; i++) { /* out of its sight */
+            emu_ir_put(&g_b, 5u + i, emu_ir_alu(&g_b, EMU_IR_XOR, a, emu_ir_get(&g_b, 5u + i)));
+        }
+        (void)emu_ir_emit(&g_b, EMU_IR_SETF, k_set[how], a, b, 0u,
+                          (how == NO_C) ? EMU_IR_F_ALL & ~EMU_IR_F_C : EMU_IR_F_ALL);
+        if (how == WRITTEN) {
+            emu_ir_put(&g_b, 9u, emu_ir_get(&g_b, 8u));
+        }
+        emu_ir_put(&g_b, 4u, emu_ir_emit(&g_b, EMU_IR_GETCOND, cond, EMU_IR_NO_TEMP,
+                                         EMU_IR_NO_TEMP, 0u, 0u));
+        g_b_built = g_b;
+        emu_ir_optimise(&g_b, &t, EMU_IR_F_ALL, &st);
+        CHECK_EQ(st.conds_forwarded,
+                 ((sum && carry) || ((sum || no_carry) && result)) ? 1u : 0u);
+        CHECK_EQ(count_op(EMU_IR_GETCOND), 1u - st.conds_forwarded);
+        for (uint32_t p = 0u; p < 2u * sizeof(k_pair) / sizeof(k_pair[0]); p++) {
+            fake_cpu_t want;
+            fake_cpu_t got;
+
+            memset(&want, 0, sizeof(want));
+            want.r[1] = k_pair[p / 2u][0];
+            want.r[2] = k_pair[p / 2u][1];
+            want.flags = ((p & 1u) != 0u) ? FAKE_F_Z | FAKE_F_S | FAKE_F_V | FAKE_F_C : 0u;
+            want.r[8] = want.flags;
+            got = want;
+            CHECK(emu_ir_interp(&g_b_built, (emu_cpu_t *)&want, &t, NULL));
+            CHECK(emu_ir_interp(&g_b, (emu_cpu_t *)&got, &t, NULL));
+            CHECK_EQ(got.r[4], want.r[4]);
+            CHECK_EQ(got.flags, want.flags);
+        }
+    }
+}
+
 static void test_cond_not_forwarded(void)
 {
     emu_ir_target_t no_v = g_fake_target;
@@ -5164,6 +5253,14 @@ static void test_lower_predicated_memory(void)
  * a write after it changes. `at` past the last is a run nothing refuses,
  * which ends with no exit, so what it has retired is counted by nothing
  * but the end of the block.
+ *
+ * **And seven branches out of it**, one before the loads and one after each,
+ * of which `out` is taken: the flags they are kept for are written over after
+ * the first, again and again, each from two values that nothing else reads.
+ * More values are wanted at once than there are registers, and the one that
+ * is wanted longest is in the frame: the last that the first exit writes,
+ * and the first that is read after it. Where the exit is not taken nothing
+ * has loaded it into the host's scratch register (armv7m-spwrite's G).
  */
 #if defined(EMU_HOST_JIT_X86_64)
 enum { SINK_LOADS = 6 };
@@ -5173,9 +5270,16 @@ static uint16_t sink_op(emu_ir_op_t op, uint16_t a, uint32_t imm)
     return emu_ir_emit(&g_b, op, 0u, a, EMU_IR_NO_TEMP, imm, 0u);
 }
 
-static void sink_block(void)
+static void sink_out(uint32_t k)
+{
+    (void)emu_ir_emit(&g_b, EMU_IR_EXIT_IF, EMU_IR_C_EQ, emu_ir_get(&g_b, 14u),
+                      emu_ir_const(&g_b, k), 0x700u + 4u * k, 0u);
+}
+
+static void sink_block(bool exits)
 {
     uint16_t x, old;
+    uint16_t many[6];
 
     emu_ir_reset(&g_b);
     g_b.has_fast = true;
@@ -5191,6 +5295,24 @@ static void sink_block(void)
     emu_ir_put(&g_b, 5u, sink_op(EMU_IR_ADDI, old, 9u));
     (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_SUB, x, old, 0u,
                       EMU_IR_F_ALL);
+    if (exits) {
+        for (uint32_t i = 0u; i < 6u; i++) {
+            many[i] = sink_op(EMU_IR_ADDI, emu_ir_get(&g_b, 1u + i), 0x111u * i);
+        }
+        for (uint32_t i = 6u; i-- > 0u;) {
+            emu_ir_put(&g_b, 1u + i, many[i]); /* over what was read above */
+        }
+        (void)emu_ir_emit(&g_b, EMU_IR_RETIRE, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP, 0u, 0u);
+        sink_out(SINK_LOADS);
+        emu_ir_put(&g_b, 15u, many[0]); /* written nowhere else: not sunk */
+        for (uint32_t i = 0u; i < 6u; i++) {
+            emu_ir_put(&g_b, 7u, many[i]);
+            (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_ADD, many[i],
+                              sink_op(EMU_IR_SHLI, many[5u - i], i), 0u, EMU_IR_F_ALL);
+            sink_out(SINK_LOADS + 1u + i);
+            emu_ir_put(&g_b, 1u + i, sink_op(EMU_IR_XORI, many[i], 3u));
+        }
+    }
     for (uint32_t i = 0u; i < SINK_LOADS; i++) {
         const uint16_t v =
             emu_ir_emit(&g_b, EMU_IR_LOAD, EMU_IR_MEM_AUX(4u, 0u),
@@ -5207,6 +5329,119 @@ static void sink_block(void)
         }
         (void)emu_ir_emit(&g_b, EMU_IR_RETIRE, 0u, EMU_IR_NO_TEMP,
                           EMU_IR_NO_TEMP, 0u, 0u);
+        if (exits) {
+            (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_SUB, v, sink_op(EMU_IR_NOT, x, 0u),
+                              0u, EMU_IR_F_ALL);
+            sink_out(i);
+        }
+    }
+    if (exits) {
+        emu_ir_put(&g_b, 7u, many[0]);
+    }
+}
+
+/*
+ * The flags' word may be a register too. A PUT of it writes over a SETF's
+ * bits: they are for the exits before it, and made at one behind it they are
+ * wrong. That PUT itself is moved by a backend with a slow path and by no
+ * other, even where the next writes over it.
+ */
+static void test_sink_flag_word(void)
+{
+    static emu_ir_sink_t s;
+    emu_ir_target_t t = g_fake_target;
+    enum { SET = 2, OUT1, WORD, OUT2, WORD2, OUT3, SET2, OUT, COUNT };
+
+    t.reg_offset = flags_r9_offset;
+    for (uint32_t access = 0u; access < 2u; access++) {
+        emu_ir_reset(&g_b);
+
+        const uint16_t a = emu_ir_get(&g_b, 1u);
+        const uint16_t b = emu_ir_get(&g_b, 2u);
+
+        (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_SUB, a, b, 0u, EMU_IR_F_ALL);
+        (void)emu_ir_emit(&g_b, EMU_IR_EXIT_IF, EMU_IR_C_EQ, a, b, 0x700u, 0u);
+        emu_ir_put(&g_b, 9u, a);
+        (void)emu_ir_emit(&g_b, EMU_IR_EXIT_IF, EMU_IR_C_LT, a, b, 0x704u, 0u);
+        emu_ir_put(&g_b, 9u, b);
+        (void)emu_ir_emit(&g_b, EMU_IR_EXIT_IF, EMU_IR_C_GTU, a, b, 0x708u, 0u);
+        (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_ADD, a, b, 0u, EMU_IR_F_ALL);
+        (void)emu_ir_emit(&g_b, EMU_IR_EXIT, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP, 0x70Cu, 0u);
+        CHECK_EQ(g_b.count, COUNT);
+        for (uint32_t i = 0u; i < COUNT; i++) {
+            g_b.insn[i].live = g_b.insn[i].defs;
+        }
+        CHECK_EQ(emu_ir_sink(&g_b, &t, access != 0u, &s), 1u + access);
+        CHECK_EQ(s.until[SET], OUT1);
+        CHECK_EQ(s.until[WORD], (access != 0u) ? OUT2 : 0u);
+        /* four bits do not write over a word */
+        CHECK_EQ(s.until[WORD2], 0u);
+        CHECK_EQ(s.until[SET2], 0u);
+    }
+}
+
+/*
+ * Where each write is made, one by one, for a backend with a slow path to an
+ * access and for one without: for the flags, the last exit that is before
+ * the next flags; for what computes for them alone, theirs. A PUT is kept for
+ * an access and an exit alike by the first, and for neither by the second,
+ * to which an access is where everything has to be in place.
+ */
+static void test_sink_places(void)
+{
+    static emu_ir_sink_t s;
+    enum { MUL = 2, SUB, PUT, OUT1, ADD, PUT1, OUT2, XOR, XORF, PC, LOAD, OUT3, LAST,
+           PUT2, OUT, COUNT };
+    static const uint16_t k_want[2][COUNT] = {
+        {[MUL] = OUT1, [SUB] = OUT1, [OUT1] = EMU_IR_SINK_BARRIER, [ADD] = OUT2,
+         [OUT2] = EMU_IR_SINK_BARRIER, [OUT3] = EMU_IR_SINK_BARRIER,
+         [OUT] = EMU_IR_SINK_BARRIER},
+        /* the product is wanted by an exit, where x86-64 does not make one */
+        {[SUB] = OUT1, [PUT] = OUT1, [OUT1] = EMU_IR_SINK_BARRIER, [ADD] = OUT2,
+         [PUT1] = OUT3, [OUT2] = EMU_IR_SINK_BARRIER, [XOR] = OUT3, [XORF] = OUT3,
+         [PC] = LOAD, [OUT3] = EMU_IR_SINK_BARRIER, [OUT] = EMU_IR_SINK_BARRIER},
+    };
+
+    for (uint32_t access = 0u; access < 2u; access++) {
+        uint32_t sunk = 0u;
+
+        emu_ir_reset(&g_b);
+
+        const uint16_t a = emu_ir_get(&g_b, 1u);
+        const uint16_t b = emu_ir_get(&g_b, 2u);
+        const uint16_t m = emu_ir_alu(&g_b, EMU_IR_MUL, a, b);
+
+        (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_SUB, m, a, 0u, EMU_IR_F_ALL);
+        emu_ir_put(&g_b, 3u, a);
+        (void)emu_ir_emit(&g_b, EMU_IR_EXIT_IF, EMU_IR_C_EQ, a, b, 0x700u, 0u);
+        (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_ADD, a, b, 0u, EMU_IR_F_ALL);
+        emu_ir_put(&g_b, 3u, b);
+        (void)emu_ir_emit(&g_b, EMU_IR_EXIT_IF, EMU_IR_C_LT, a, b, 0x704u, 0u);
+
+        const uint16_t x = emu_ir_alu(&g_b, EMU_IR_XOR, a, b);
+
+        (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_LOGIC, x, EMU_IR_NO_TEMP, 0u,
+                          EMU_IR_F_ALL);
+        setpc(0x600u);
+
+        const uint16_t v = emu_ir_emit(&g_b, EMU_IR_LOAD, EMU_IR_MEM_AUX(4u, 0u), a,
+                                       EMU_IR_NO_TEMP, 0u, 0u);
+
+        (void)emu_ir_emit(&g_b, EMU_IR_EXIT_IF, EMU_IR_C_NE, v, b, 0x708u, 0u);
+        (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_LOGIC, v, EMU_IR_NO_TEMP, 0u,
+                          EMU_IR_F_ALL);
+        emu_ir_put(&g_b, 3u, v);
+        (void)emu_ir_emit(&g_b, EMU_IR_EXIT, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP, 0x70Cu, 0u);
+        CHECK_EQ(g_b.count, COUNT);
+        for (uint32_t i = 0u; i < COUNT; i++) {
+            g_b.insn[i].live = g_b.insn[i].defs; /* pass_flag_liveness's */
+            sunk += (k_want[access][i] != 0u && k_want[access][i] != EMU_IR_SINK_BARRIER) ? 1u
+                                                                                          : 0u;
+        }
+        CHECK_EQ(emu_ir_sink(&g_b, &g_fake_target, access != 0u, &s), sunk);
+        for (uint32_t i = 0u; i < COUNT; i++) {
+            CHECK_EQ(s.until[i], k_want[access][i]);
+        }
     }
 }
 
@@ -5225,10 +5460,16 @@ static void test_lower_sunk(void)
     for (uint32_t i = 0u; i < sizeof(g_mem); i++) {
         g_mem[i] = (uint8_t)(0x91u * i + 7u);
     }
-    for (uint32_t at = 0u; at <= SINK_LOADS; at++) {
+    enum { OUTS = 2 * SINK_LOADS + 1 };
+    for (uint32_t k = 0u; k <= SINK_LOADS + (SINK_LOADS + 1u) * (OUTS + 1u); k++) {
         static fake_cpu_t want;
         static fake_cpu_t got;
         static emu_ir_sink_t sink;
+        const bool exits = k > SINK_LOADS;
+        const uint32_t at = exits ? (k - SINK_LOADS - 1u) % (SINK_LOADS + 1u) : k;
+        const uint32_t out = exits ? (k - SINK_LOADS - 1u) / (SINK_LOADS + 1u) : OUTS;
+        const uint32_t first = exits ? 1u : 0u; /* retired before the loads */
+        const uint32_t done = first + ((out < at) ? out + 1u : at);
         uint32_t retired = 0u;
         uint32_t n;
 
@@ -5239,25 +5480,29 @@ static void test_lower_sunk(void)
         for (uint32_t i = 0u; i < SINK_LOADS; i++) {
             want.r[8u + i] = (i == at) ? 0x40000000u : 0x20u;
         }
+        want.r[14] = out;
         got = want;
-        sink_block();
+        sink_block(exits);
         CHECK(emu_ir_interp(&g_b, (emu_cpu_t *)&want, &g_fake_target, &retired));
-        CHECK_EQ(retired, (at < SINK_LOADS) ? at : SINK_LOADS);
+        CHECK_EQ(retired, (out >= SINK_LOADS && out < OUTS) ? first : done);
+        CHECK_EQ(want.pc, (out < at || (out >= SINK_LOADS && out < OUTS)) ? 0x700u + 4u * out
+                                                                          : 0u);
 
         emu_ir_optimise(&g_b, &g_fake_target, EMU_IR_F_ALL, NULL);
         /* r2, r3, r5 and the flags as they were first, with what they are
          * computed from; and r4 after every load but the last */
-        CHECK(emu_ir_sink(&g_b, &g_fake_target, &sink) >= 9u);
+        CHECK(emu_ir_sink(&g_b, &g_fake_target, true, &sink) >= 9u);
         emu_jit_emit_begin(exec, IR_TEST_CODE_BYTES);
         if (!emu_ir_lower(&g_b, &g_fake_target) || emu_jit_overflowed()) {
             CHECK(false);
             return;
         }
         n = ((uint32_t(*)(void *))(void *)exec)(&got);
-        CHECK_EQ(n, retired);
+        /* by an exit that nothing is linked to yet, or by the end */
+        CHECK_EQ(n & ~EMU_JIT_RET_UNLINKED, retired);
         CHECK(memcmp(&got, &want, sizeof(got)) == 0);
         if (memcmp(&got, &want, sizeof(got)) != 0) {
-            printf("  sunk, refused at load %u:", at);
+            printf("  sunk, refused at load %u, out at %u:", at, exits ? out : 99u);
             for (uint32_t i = 0u; i < 16u; i++) {
                 if (got.r[i] != want.r[i]) {
                     printf(" r%u %08x for %08x", i, got.r[i], want.r[i]);
@@ -6588,6 +6833,7 @@ void test_ir(void)
     test_dead_flags_removed();
     test_flags_kept_when_read();
     test_cond_forwarded();
+    test_cond_forwarded_add();
     test_cond_not_forwarded();
     test_branch_on_setcc_folded();
     test_swap_undone_folded();
@@ -6670,6 +6916,8 @@ void test_ir(void)
     test_lower_dtlb_past_page();
     test_lower_span();
     test_lower_rom_window();
+    test_sink_places();
+    test_sink_flag_word();
     test_lower_sunk();
     test_lower_flag_layouts();
     test_lower_load_ways();

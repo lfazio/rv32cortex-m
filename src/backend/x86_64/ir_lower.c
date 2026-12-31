@@ -4093,6 +4093,8 @@ static bool lower_access(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     return true;
 }
 
+static bool lower_sunk(uint32_t at, const emu_ir_target_t *t);
+
 static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
     /*
@@ -4693,6 +4695,9 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
          */
         cmp_operands(in->a, in->b);
         uint8_t *const not_taken = x86_jcc32((uint8_t)(k_cc[in->aux] ^ 1u));
+        if (!lower_sunk((uint32_t)(in - g_insns), t)) {
+            return false;
+        }
         x86_st_cpu_imm32(t->pc_offset, in->imm);
         if (!loop_back(in->imm) && !chain_exit(in->imm)) {
             note_exit(x86_jmp32());
@@ -5262,6 +5267,24 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 }
 
 /*
+ * Out of insn `at`, an access's slow path or an exit that is taken, the
+ * writes that were kept for it (emu_ir_sink), in the block's order.
+ */
+static bool lower_sunk(uint32_t at, const emu_ir_target_t *t)
+{
+    g_t0_holds = EMU_IR_NO_TEMP;
+    for (uint32_t i = 0; i < at; i++) {
+        if (emu_ir_sunk(&g_sink, i) && g_sink.until[i] >= at &&
+            !lower_one(&g_insns[i], t)) {
+            return false;
+        }
+    }
+    g_t0_first = false;
+    g_t0_holds = EMU_IR_NO_TEMP; /* what they loaded, on that path alone */
+    return true;
+}
+
+/*
  * The slow path of an access: the image, where the block is armed for it
  * and the RAM window's bound sent it here; or the target's function, before
  * which the guest's state is made what it is at this instruction.
@@ -5306,14 +5329,9 @@ static bool far_path(const far_t *f, const emu_ir_target_t *t)
         x86_patch_rel32(f->from[k], emu_jit_here());
     }
 
-    g_t0_holds = EMU_IR_NO_TEMP;
-    for (uint32_t i = 0; i < f->insn; i++) {
-        if (emu_ir_sunk(&g_sink, i) && g_sink.until[i] >= f->insn &&
-            !lower_one(&g_insns[i], t)) {
-            return false;
-        }
+    if (!lower_sunk(f->insn, t)) {
+        return false;
     }
-    g_t0_first = false;
     emit_addr(in, X86_ESI);
     if (store) {
         ld_operand(X86_ECX, in->b);
@@ -5372,7 +5390,7 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
      * inside whatever libc routine a helper reaches that uses an
      * aligned SSE store.
      */
-    (void)emu_ir_sink(b, t, &g_sink);
+    (void)emu_ir_sink(b, t, true, &g_sink);
     (void)emu_ir_regalloc(b, X86_ALLOC_REGS, false, &g_sink, g_reg);
     g_nfar = 0u;
     g_unretired = 0u;

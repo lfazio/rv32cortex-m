@@ -29,10 +29,6 @@ What those pages measured and gave up is still not.
 
 ## The IR and the backends
 
-- [ ] **The guest's flags kept in the APSR** from one instruction to the next on
-      Thumb-2, the MRS and the store paid only where something else needs the
-      word: what is left of the flags' cost on ARMv7-M, G4MH and PowerPC
-      ([backend/thumb2.md](backend/thumb2.md#by-mnemonic-powerpc-and-g4mh)).
 - [ ] **MVE for the vector FP and the masked widening and narrowing forms**, which
       take the DSP path on the N6. MVE flushes subnormals whatever FPSCR says, so
       the first needs a guard ([backend/thumb2.md](backend/thumb2.md)).

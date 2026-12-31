@@ -383,6 +383,9 @@ Each has cost more than one session, and every one recurred.
   often and seldom with a value that says anything: ones, zeros and two halves
   written to each, six inputs, found two defects in the first run
   (`every-write-of-*`).
+- **Before drawing more, ask how many of the inputs get there**: a trap in place
+  of the line. Mutants lived through 4,000 inputs that reached it in one of 150:
+  its numbers were ones no instruction can hold (`draw-exits.py`).
 - **A permit is as narrow as what it permits, or it hides the next defect**: three
   of `fuzz-rv32-spike`'s asked for the CSR and not for the difference, and each hid
   one that was known; every saved input replayed on the code from before showed it.
@@ -598,6 +601,10 @@ Each has cost more than one session, and every one recurred.
 - **What is brought up to now when asked is the same whatever the stride**: a
   slot at a time against 300 at once, the whole struct compared, found the
   Copper answering an interrupt no voice had asked for yet (`test_strides`).
+- **What a generator leaves out for one target is counted, by operation**: an
+  `#if` under four cases took the sixteen above them, and for 25 days the Thumb-2
+  replay had no ADD, SUB or AND of two registers in it, "clean" each time; put
+  right, it had a defect in 3,226 inputs (`plain`, fuzz_ir.c; `in no block:`).
 - **A target that says no is tested by nobody**: Thumb-2's `VMINNM` was
   gated on a macro GCC defines for no M-profile core, so both boards
   declined it and 31,266 inputs, two guests and Spike's lines agreed --
@@ -734,7 +741,9 @@ Each has cost more than one session, and every one recurred.
 - **Time a board run from the host end too.** A 32-bit cycle counter less
   an epoch is a wrap short after 19.9 s; `emu_cycles.h` accumulates
   wrap-correct deltas. A sweep taken with a broken instrument points the
-  wrong way, not just at wrong numbers.
+  wrong way, not just at wrong numbers. It recurred: the clock was read behind
+  a test for a hook that ARMv7-M has not, and 40 s of CoreMark were 0.9;
+  `board-measure.sh` compares the two clocks now (`CLOCKS DISAGREE`).
 - **Ask a compiler what it emits before choosing what to lower.** 39 C
   loops through GCC (`vloops.c`) called the vector helper 46,284 times
   under the JIT, and 21,000 of those were for a form of something already
@@ -1090,6 +1099,14 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   segfaulted once blocks moved (`host-evict` compacts on the host).
 - **A table that drops its Nth entry in silence is a wrong program
   waiting for an Nth entry** (64 exit patch sites).
+- **A cache with two limits is full at either, and a compaction frees both**: by
+  bytes alone a full block table was kept whole and then discarded, 3% less code
+  being 5% slower. And all or none of the hottest bin is none: keeping what fits
+  of it made CoreMark in 32 KB 21-45% faster on three frontends (`compact`).
+- **A value loaded on one path is there on one path** (`lower_sunk`, x86-64: the
+  scratch register's value remembered past a side exit), and **two variables for
+  one fact are forgotten one at a time** (`setf` and `sum`, `pass_cond_forward`):
+  460 ctests passed both, a guest and five fuzzers did not.
 - **A margin justified by nothing being that big binds what comes
   later**: the constant pool left one IR instruction 1,023 bytes ("no
   guest here has a block that long"), and an m8 vector operation is

@@ -306,6 +306,10 @@ static bool kcmp_reader(const emu_ir_insn_t *in, uint32_t at, uint32_t v)
     case EMU_IR_EXIT_IF:
     case EMU_IR_CMP3:
         return at == 1u && in->a != k && in->c != k && kcmp_encodes(v);
+    case EMU_IR_SETF:
+        return at == 1u && in->a != k && in->c != k &&
+               (in->aux == (uint8_t)EMU_IR_FS_SUB || in->aux == (uint8_t)EMU_IR_FS_ADD) &&
+               kcmp_encodes(v);
     default:
         return false;
     }
@@ -402,6 +406,214 @@ static uint32_t use_reg_k(uint16_t n, uint32_t scratch)
 }
 #endif /* EMU_IR_VECTOR */
 
+/*
+ * **Whose flags the host's are.** A guest's compare sets its flags and the
+ * branch behind it reads them, and that was two compares here: SETF's, for
+ * the word, and the branch's own, on the same operands (pass_cond_forward).
+ * A guest's add was three: the sum, the sum again for its flags, and the
+ * compare of it with zero. Nothing the word is stored with writes the APSR
+ * -- MRS, EOR, STR, a UBFX and a BFI -- so what set it is remembered, and
+ * is not made again.
+ *
+ * `kind` says of which of these all four flags are: FL_SUB, a - b, C being
+ * ARM's; FL_ADD, a + b; FL_TEST, r with C and V clear. FL_NZ, none of them:
+ * N and Z alone. `r` is a temp whose N and Z they are, or NO_TEMP. `v` is
+ * the constant added where `hasv` is set, for a - v and a + -v are one
+ * thing, but for 0 and the most negative.
+ */
+enum { FL_NONE, FL_SUB, FL_ADD, FL_TEST, FL_NZ };
+typedef struct {
+    uint16_t a, b, r;
+    uint8_t kind;
+    bool hasv;
+    uint32_t v;
+} apsr_t;
+static EMU_PER_CORE apsr_t g_apsr;
+/* The instruction being lowered, or the block's count: in an exit's path. */
+static EMU_PER_CORE uint32_t g_at;
+
+static bool folded_const(uint16_t t, uint32_t *v)
+{
+    if (!kcmp_folded(t)) {
+        return false;
+    }
+    *v = g_kcmp_block->insn[g_kcmp[t] - 1u].imm;
+    return true;
+}
+
+static bool is_zero(uint16_t t)
+{
+    uint32_t v;
+
+    return t == EMU_IR_NO_TEMP || (folded_const(t, &v) && v == 0u);
+}
+
+/* The flags of a - b or a + b, of temps, with the result in r if anywhere. */
+static apsr_t apsr_of(uint8_t kind, uint16_t a, uint16_t b, uint16_t r)
+{
+    apsr_t s = {.a = a, .b = b, .r = r, .kind = kind};
+
+    if (folded_const(b, &s.v)) {
+        s.v = (kind == FL_SUB) ? 0u - s.v : s.v;
+        s.hasv = s.v != 0u && s.v != 0x80000000u;
+    }
+    if (kind == FL_SUB && is_zero(b)) {
+        s.r = a;
+    }
+    return s;
+}
+
+/* Nobody's: no operand, result or constant is these. */
+static void apsr_lost(void)
+{
+    g_apsr = (apsr_t){.a = EMU_IR_NO_TEMP, .b = EMU_IR_NO_TEMP, .r = EMU_IR_NO_TEMP};
+}
+
+/* Whether `s` holds all four flags of `kind`, of a and b. */
+static bool apsr_is(const apsr_t *s, uint8_t kind, uint16_t a, uint16_t b)
+{
+    uint32_t v;
+
+    if (kind == FL_TEST) {
+        return s->kind == FL_TEST && s->r == a;
+    }
+    if (s->kind == kind && ((s->a == a && s->b == b) ||
+                            (kind == FL_ADD && s->a == b && s->b == a))) {
+        return true;
+    }
+    return s->hasv && s->a == a && folded_const(b, &v) &&
+           s->v == ((kind == FL_SUB) ? 0u - v : v);
+}
+
+/* The host's condition for `c` of a against b as `s` has it, or -1. */
+static int apsr_cond(const apsr_t *s, uint16_t a, uint16_t b, uint8_t c)
+{
+    if (apsr_is(s, FL_SUB, a, b)) {
+        return (int)t2_cond(c);
+    }
+    if (s->r != a || !is_zero(b)) {
+        return -1;
+    }
+    switch ((emu_ir_cond_t)c) {
+    case EMU_IR_C_EQ:
+    case EMU_IR_C_NE:
+    case EMU_IR_C_MI:
+    case EMU_IR_C_PL:
+        return (int)t2_cond(c);
+    case EMU_IR_C_LT: /* against zero: the sign, whatever V is */
+        return (int)t2_cond((uint8_t)EMU_IR_C_MI);
+    case EMU_IR_C_GE:
+        return (int)t2_cond((uint8_t)EMU_IR_C_PL);
+    case EMU_IR_C_LE:
+    case EMU_IR_C_GT:
+        return (s->kind == FL_TEST) ? (int)t2_cond(c) : -1;
+    default:
+        return -1;
+    }
+}
+
+/* What is lowered without writing the APSR, or says what it wrote. */
+static bool keeps_apsr(uint8_t op)
+{
+    switch ((emu_ir_op_t)op) {
+    case EMU_IR_NOP:
+    case EMU_IR_RETIRE:
+    case EMU_IR_GET:
+    case EMU_IR_PUT:
+    case EMU_IR_SETPC:
+    case EMU_IR_CONST:
+    case EMU_IR_MOV:
+    case EMU_IR_ADD:
+    case EMU_IR_SUB:
+    case EMU_IR_AND:
+    case EMU_IR_OR:
+    case EMU_IR_XOR:
+    case EMU_IR_ADDI:
+    case EMU_IR_ANDI:
+    case EMU_IR_ORI:
+    case EMU_IR_XORI:
+    case EMU_IR_SHLI:
+    case EMU_IR_SHRI:
+    case EMU_IR_SARI:
+    case EMU_IR_SETF:
+    case EMU_IR_SETCC:
+    case EMU_IR_CMP3:
+    case EMU_IR_EXIT_IF:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool sunk_at(uint32_t i);
+
+/* Whether `s` holds what a SETF moves to the guest's word. A result's own
+ * flags are its N and Z, and C and V clear -- which are two more only where
+ * they are read; a shift's C never is, being in `b`. */
+static bool apsr_sets(const apsr_t *s, const emu_ir_insn_t *in)
+{
+    const uint8_t cv = (in->aux == (uint8_t)EMU_IR_FS_SHIFT)
+                           ? (uint8_t)EMU_IR_F_V
+                           : (uint8_t)(EMU_IR_F_C | EMU_IR_F_V);
+
+    switch ((emu_ir_flagsrc_t)in->aux) {
+    case EMU_IR_FS_SUB:
+        return apsr_is(s, FL_SUB, in->a, in->b);
+    case EMU_IR_FS_ADD:
+        return apsr_is(s, FL_ADD, in->a, in->b);
+    default:
+        return apsr_is(s, FL_TEST, in->a, EMU_IR_NO_TEMP) ||
+               (s->r == in->a && (in->live & cv) == 0u);
+    }
+}
+
+/*
+ * Whether an instruction ahead reads the flags in `s` before one is lowered
+ * that writes others. A no only costs what is said twice then; a yes, the
+ * short encodings that set flags. So a few instructions are looked at, and
+ * in an exit's path none.
+ */
+static bool apsr_wanted(const apsr_t *s)
+{
+    const emu_ir_block_t *const b = g_kcmp_block;
+
+    if (s->kind == FL_NONE) {
+        return false; /* as the loop would find */
+    }
+    for (uint32_t i = g_at + 1u, n = 0u; i < b->count && n < 12u; i++) {
+        const emu_ir_insn_t *const in = &b->insn[i];
+
+        if (in->dead || sunk_at(i)) {
+            continue;
+        }
+        n++;
+        switch ((emu_ir_op_t)in->op) {
+        case EMU_IR_SETF:
+            if (in->live == 0u) {
+                break; /* emits nothing */
+            }
+            return apsr_sets(s, in);
+        case EMU_IR_EXIT_IF:
+        case EMU_IR_SETCC:
+            return apsr_cond(s, in->a, in->b, in->aux) >= 0;
+        case EMU_IR_CMP3:
+            return apsr_is(s, FL_SUB, in->a, in->b);
+        default:
+            if (!keeps_apsr(in->op)) {
+                return false;
+            }
+            break;
+        }
+    }
+    return false;
+}
+
+/* Whether the next instruction may write the APSR. */
+static bool apsr_free(void)
+{
+    return !apsr_wanted(&g_apsr);
+}
+
 /* CMP ra, b -- by immediate where kcmp_scan kept b's constant. */
 static void emit_cmp_operand(uint32_t ra, uint16_t bt, uint32_t scratch)
 {
@@ -422,6 +634,20 @@ static void emit_cmp_operand(uint32_t ra, uint16_t bt, uint32_t scratch)
         return;
     }
     t2_cmp(ra, use_reg_fwd(bt, scratch));
+}
+
+/* The host's condition for `in`, a compare of its a with its b, by CMP if the
+ * flags are not there: `sa` and `sb` for an operand with no register. */
+static uint32_t emit_compare(const emu_ir_insn_t *in, uint8_t c, uint32_t sa, uint32_t sb)
+{
+    const int is = apsr_cond(&g_apsr, in->a, in->b, c);
+
+    if (is >= 0) {
+        return (uint32_t)is;
+    }
+    emit_cmp_operand(use_reg(in->a, sa), in->b, sb);
+    g_apsr = apsr_of(FL_SUB, in->a, in->b, EMU_IR_NO_TEMP);
+    return t2_cond(c);
 }
 
 static uint32_t use_reg(uint16_t n, uint32_t scratch)
@@ -2769,10 +2995,27 @@ static bool setf_wants(const emu_ir_insn_t *in, const emu_ir_target_t *t,
     return (in->live & (1u << f)) != 0u && t->flag_bit[f] != 0u;
 }
 
+/* The flags of ra + b: CMN, or CMP where b's constant is folded and encodes
+ * as its negation alone -- the same four for any but 0 and the most
+ * negative, and those encode as they are. */
+static void emit_add_flags(uint32_t ra, uint16_t b)
+{
+    uint32_t v;
+    uint16_t enc;
+
+    if (!folded_const(b, &v)) {
+        t2_adds(SETF_RES, ra, use_reg(b, SETF_B));
+    } else if (t2_expand_imm(v, &enc)) {
+        t2_cmn_imm(ra, enc);
+    } else {
+        (void)t2_expand_imm(0u - v, &enc);
+        t2_cmp_imm(ra, enc);
+    }
+}
+
 static void emit_setf(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
     const emu_ir_flagsrc_t src = (emu_ir_flagsrc_t)in->aux;
-    const bool arith = (src == EMU_IR_FS_ADD) || (src == EMU_IR_FS_SUB);
     /* Where each guest flag sits in the APSR: Z, S(N), V, C. */
     static const uint8_t k_psr_bit[4] = {30u, 31u, 28u, 29u};
 
@@ -2789,8 +3032,7 @@ static void emit_setf(const emu_ir_insn_t *in, const emu_ir_target_t *t)
      * which the sequence writes -- r1 or allocated -- and `a` may be r0,
      * its scratch, because nothing reads it after the ADDS.
      */
-    const uint32_t ra = use_reg(in->a, SETF_A);
-    const uint32_t rb = (arith || src == EMU_IR_FS_SHIFT) ? use_reg(in->b, SETF_B) : SETF_B;
+    const uint32_t rb = (src == EMU_IR_FS_SHIFT) ? use_reg(in->b, SETF_B) : SETF_B;
 
     /*
      * The IR hands over the *operands* for ADD and SUB -- carry and
@@ -2801,12 +3043,17 @@ static void emit_setf(const emu_ir_insn_t *in, const emu_ir_target_t *t)
      * MRS immediately after, with nothing between that could disturb
      * what was just set.
      */
-    if (src == EMU_IR_FS_ADD) {
-        t2_adds(SETF_RES, ra, rb);
+    if (apsr_sets(&g_apsr, in)) {
+        /* there already */
     } else if (src == EMU_IR_FS_SUB) {
-        t2_subs(SETF_RES, ra, rb);
+        emit_cmp_operand(use_reg(in->a, SETF_A), in->b, SETF_B);
+        g_apsr = apsr_of(FL_SUB, in->a, in->b, EMU_IR_NO_TEMP);
+    } else if (src == EMU_IR_FS_ADD) {
+        emit_add_flags(use_reg(in->a, SETF_A), in->b);
+        g_apsr = apsr_of(FL_ADD, in->a, in->b, EMU_IR_NO_TEMP);
     } else {
-        t2_adds_imm(SETF_RES, ra, 0u);
+        t2_adds_imm(SETF_RES, use_reg(in->a, SETF_A), 0u);
+        g_apsr = (apsr_t){.r = in->a, .kind = FL_TEST};
     }
     t2_mrs_apsr(SETF_PSR);
 
@@ -6889,6 +7136,145 @@ static void lower_span(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     }
 }
 
+static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t);
+
+/* A small constant in 16 bits where the register is low. Outside an IT block
+ * that writes N and Z. */
+static void imm8_short(uint32_t rd, uint32_t v)
+{
+    if (rd >= 8u || !t2_movs_imm8(rd, v)) {
+        t2_imm32(rd, v);
+    }
+}
+
+/* Whether to lower a result by the form that sets N and Z from it: somebody
+ * wants them, or it is 16 bits (`narrow`) and what is there is nobody's. */
+static bool nz_form(const emu_ir_insn_t *in, bool narrow)
+{
+    const apsr_t s = {.r = in->dst, .kind = FL_NZ};
+
+    if (!apsr_free() || !(narrow || apsr_wanted(&s))) {
+        return false;
+    }
+    g_apsr = s;
+    return true;
+}
+
+static void emit_logic(const emu_ir_insn_t *in, uint32_t rd, uint32_t ra, uint32_t rb)
+{
+    const bool f = nz_form(in, (rd | ra | rb) < 8u && (rd == ra || rd == rb));
+
+    if (in->op == (uint8_t)EMU_IR_AND) {
+        (f ? t2_ands : t2_and)(rd, ra, rb);
+    } else if (in->op == (uint8_t)EMU_IR_OR) {
+        (f ? t2_orrs : t2_orr)(rd, ra, rb);
+    } else {
+        (f ? t2_eors : t2_eor)(rd, ra, rb);
+    }
+}
+
+/* A constant added by the form that sets the flags: where they are wanted, or
+ * where it is one of 16 bits and those there are nobody's. False: neither. */
+static bool emit_addi_flags(const emu_ir_insn_t *in, uint32_t rd, uint32_t ra)
+{
+    const uint32_t v = in->imm;
+    const uint32_t neg = 0u - v;
+    const uint32_t least = (v < neg) ? v : neg;
+    const bool narrow = (rd | ra) < 8u && (least < 8u || (rd == ra && least < 256u));
+    const apsr_t s = {.a = in->a,
+                      .b = EMU_IR_NO_TEMP,
+                      .r = in->dst,
+                      .kind = FL_ADD,
+                      .hasv = v != 0u && v != 0x80000000u,
+                      .v = v};
+    uint16_t enc;
+
+    if (!s.hasv || !apsr_free() || !(narrow || apsr_wanted(&s))) {
+        return false;
+    }
+    if (t2_expand_imm(v, &enc)) {
+        t2_adds_imm(rd, ra, enc);
+    } else if (t2_expand_imm(neg, &enc)) {
+        t2_subs_imm(rd, ra, enc);
+    } else {
+        return false;
+    }
+    g_apsr = s;
+    return true;
+}
+
+/* What is left out of the block's way for its exits (emu_ir_sink). */
+static EMU_PER_CORE emu_ir_sink_t g_sink;
+static EMU_PER_CORE uint32_t g_nsunk;
+
+static bool sunk_at(uint32_t i)
+{
+    return emu_ir_sunk(&g_sink, i);
+}
+
+/* The next instruction that is lowered after `i`, sunk or not: the block's
+ * count for none. */
+static uint32_t next_insn(const emu_ir_block_t *b, uint32_t i, bool sunk)
+{
+    do {
+        i++;
+    } while (i < b->count && (b->insn[i].dead || emu_ir_sunk(&g_sink, i) != sunk));
+    return i;
+}
+
+/* Insn i's result need not be stored: insn j, the one lowered next, is its
+ * only reader and takes it from r0. */
+static void set_dead_store(const emu_ir_block_t *b, uint32_t i, uint32_t j)
+{
+    const emu_ir_insn_t *const in = &b->insn[i];
+
+    g_dead_store = EMU_IR_NO_TEMP;
+    if (in->dst != EMU_IR_NO_TEMP && in->uses == 1u && j < b->count &&
+        ((b->insn[j].a == in->dst && reads_a_in_r0(b->insn[j].op)) ||
+         takes_from_r0(&b->insn[j], in->dst))) {
+        g_dead_store = in->dst;
+    }
+}
+
+/*
+ * Taken, an exit first makes the writes that were kept for it (emu_ir_sink):
+ * the flags that a later compare writes over if it is not, a register that
+ * a later instruction does. In the block's order, and what the host's flags
+ * and r0 hold is put back for the path that goes on.
+ */
+static bool lower_sunk(const emu_ir_insn_t *at, const emu_ir_target_t *t)
+{
+    const emu_ir_block_t *const b = g_kcmp_block;
+    const uint32_t end = (uint32_t)(at - b->insn);
+    const apsr_t kept = g_apsr;
+    const uint32_t here = g_at;
+
+    g_r0_holds = EMU_IR_NO_TEMP;
+    g_at = b->count;
+    if (g_nsunk != 0u) {
+        for (uint32_t i = 0u; i < end; i++) {
+            if (!b->insn[i].dead && emu_ir_sunk(&g_sink, i) &&
+                g_sink.until[i] >= end) {
+                uint32_t j = next_insn(b, i, true);
+
+                while (j < end && g_sink.until[j] < end) {
+                    j = next_insn(b, j, true);
+                }
+                set_dead_store(b, i, (j < end) ? j : b->count);
+                if (!lower_one(&b->insn[i], t)) {
+                    return false;
+                }
+            }
+        }
+    }
+    g_dead_store = EMU_IR_NO_TEMP;
+    g_r0_holds = EMU_IR_NO_TEMP;
+    g_r0_avail = EMU_IR_NO_TEMP;
+    g_apsr = kept;
+    g_at = here;
+    return true;
+}
+
 static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
     g_r0_avail = g_r0_holds;
@@ -6897,6 +7283,9 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 
     if (!bisect_allows(in->op)) {
         return false;
+    }
+    if (!keeps_apsr(in->op)) {
+        apsr_lost();
     }
 
     switch ((emu_ir_op_t)in->op) {
@@ -6946,7 +7335,11 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         }
         const uint32_t rd = def_reg(in->dst, T2_R0);
 
-        t2_imm32(rd, in->imm);
+        if (rd < 8u && in->imm < 256u && nz_form(in, true)) {
+            (void)t2_movs_imm8(rd, in->imm); /* fits: just asked */
+        } else {
+            t2_imm32(rd, in->imm);
+        }
         st_slot(rd, in->dst);
         break;
     }
@@ -6973,19 +7366,20 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 
         switch ((emu_ir_op_t)in->op) {
         case EMU_IR_ADD:
-            t2_add(rd, ra, rb);
+        case EMU_IR_SUB: {
+            const bool sub = in->op == (uint8_t)EMU_IR_SUB;
+            const apsr_t s = apsr_of(sub ? FL_SUB : FL_ADD, in->a, in->b, in->dst);
+
+            if (apsr_free() && ((rd | ra | rb) < 8u || apsr_wanted(&s))) {
+                (sub ? t2_subs : t2_adds)(rd, ra, rb);
+                g_apsr = s;
+            } else {
+                (sub ? t2_sub : t2_add)(rd, ra, rb);
+            }
             break;
-        case EMU_IR_SUB:
-            t2_sub(rd, ra, rb);
-            break;
-        case EMU_IR_AND:
-            t2_and(rd, ra, rb);
-            break;
-        case EMU_IR_OR:
-            t2_orr(rd, ra, rb);
-            break;
+        }
         default:
-            t2_eor(rd, ra, rb);
+            emit_logic(in, rd, ra, rb);
             break;
         }
         st_slot(rd, in->dst);
@@ -7043,7 +7437,9 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         const uint32_t v = in->imm;
         uint16_t i12;
 
-        if (in->op == (uint8_t)EMU_IR_ADDI && v <= 0xFFFu) {
+        if (in->op == (uint8_t)EMU_IR_ADDI && emit_addi_flags(in, rd, ra)) {
+            /* with its flags, or in 16 bits */
+        } else if (in->op == (uint8_t)EMU_IR_ADDI && v <= 0xFFFu) {
             t2_addw(rd, ra, (uint16_t)v);
         } else if (in->op == (uint8_t)EMU_IR_ADDI && 0u - v <= 0xFFFu) {
             /* A negative addend is a subtraction, and SUBW reaches the
@@ -7056,18 +7452,18 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
                 t2_add_imm(rd, ra, i12);
                 break;
             case EMU_IR_ANDI:
-                t2_and_imm(rd, ra, i12);
+                (nz_form(in, false) ? t2_ands_imm : t2_and_imm)(rd, ra, i12);
                 break;
             case EMU_IR_ORI:
-                t2_orr_imm(rd, ra, i12);
+                (nz_form(in, false) ? t2_orrs_imm : t2_orr_imm)(rd, ra, i12);
                 break;
             default:
-                t2_eor_imm(rd, ra, i12);
+                (nz_form(in, false) ? t2_eors_imm : t2_eor_imm)(rd, ra, i12);
                 break;
             }
         } else if (in->op == (uint8_t)EMU_IR_ANDI && t2_expand_imm(~v, &i12)) {
             /* 0xFFFFFFF0, a flags word's mask: BIC #15, not MOVW+MOVT+AND */
-            t2_bic_imm(rd, ra, i12);
+            (nz_form(in, false) ? t2_bics_imm : t2_bic_imm)(rd, ra, i12);
         } else if (in->op == (uint8_t)EMU_IR_ORI && t2_expand_imm(~v, &i12)) {
             t2_orn_imm(rd, ra, i12);
         } else if (in->op == (uint8_t)EMU_IR_ADDI && t2_expand_imm(0u - v, &i12)) {
@@ -7110,10 +7506,11 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         const uint32_t ra = use_reg(in->a, T2_R0);
         const uint32_t rd = def_reg(in->dst, T2_R0);
 
-        t2_shift_imm((in->op == (uint8_t)EMU_IR_SHLI)   ? T2_LSL
-                     : (in->op == (uint8_t)EMU_IR_SHRI) ? T2_LSR
-                                                        : T2_ASR,
-                     rd, ra, in->imm);
+        (nz_form(in, (rd | ra) < 8u) ? t2_shifts_imm : t2_shift_imm)(
+            (in->op == (uint8_t)EMU_IR_SHLI)   ? T2_LSL
+            : (in->op == (uint8_t)EMU_IR_SHRI) ? T2_LSR
+                                               : T2_ASR,
+            rd, ra, in->imm);
         st_slot(rd, in->dst);
         break;
     }
@@ -7231,14 +7628,21 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             break;
         }
 
-        const uint32_t ra = use_reg(in->a, T2_R1);
+        int c = apsr_cond(&g_apsr, in->a, in->b, in->aux);
 
-        t2_imm32(rd, 0u); /* MOVS sets flags: before the compare */
-        g_r0_first = false; /* rd may be r0: nothing to forward now */
-        emit_cmp_operand(ra, in->b, T2_R2);
-        t2_emit16(
-            (uint16_t)(0xBF00u | (t2_cond(in->aux) << 4) | 0x8u)); /* IT */
-        t2_imm32(rd, 1u);
+        if (c >= 0) {
+            t2_imm32(rd, 0u); /* MOVW, which writes no flags */
+        } else {
+            const uint32_t ra = use_reg(in->a, T2_R1);
+
+            imm8_short(rd, 0u); /* before the compare, which writes them all */
+            g_r0_first = false; /* rd may be r0: nothing to forward now */
+            emit_cmp_operand(ra, in->b, T2_R2);
+            g_apsr = apsr_of(FL_SUB, in->a, in->b, EMU_IR_NO_TEMP);
+            c = (int)t2_cond(in->aux);
+        }
+        t2_emit16((uint16_t)(0xBF00u | ((uint32_t)c << 4) | 0x8u)); /* IT */
+        imm8_short(rd, 1u); /* in an IT block MOVS is MOV: no flags */
         st_slot(rd, in->dst);
         break;
     }
@@ -7272,17 +7676,23 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
          */
         const bool u = in->aux == (uint8_t)EMU_IR_C_LTU;
         const uint32_t rd = def_reg(in->dst, T2_R0);
-        const uint32_t ra = use_reg(in->a, T2_R1);
 
-        t2_imm32(rd, 2u);
-        g_r0_first = false; /* rd may be r0: nothing to forward now */
-        emit_cmp_operand(ra, in->b, T2_R2);
+        if (apsr_is(&g_apsr, FL_SUB, in->a, in->b)) {
+            t2_imm32(rd, 2u);
+        } else {
+            const uint32_t ra = use_reg(in->a, T2_R1);
+
+            imm8_short(rd, 2u);
+            g_r0_first = false; /* rd may be r0: nothing to forward now */
+            emit_cmp_operand(ra, in->b, T2_R2);
+            g_apsr = apsr_of(FL_SUB, in->a, in->b, EMU_IR_NO_TEMP);
+        }
         t2_emit16((uint16_t)(0xBF00u |
                              (t2_cond(u ? EMU_IR_C_LTU : EMU_IR_C_LT) << 4) | 0x8u));
-        t2_imm32(rd, 8u);
+        imm8_short(rd, 8u);
         t2_emit16((uint16_t)(0xBF00u |
                              (t2_cond(u ? EMU_IR_C_GTU : EMU_IR_C_GT) << 4) | 0x8u));
-        t2_imm32(rd, 4u);
+        imm8_short(rd, 4u);
         st_slot(rd, in->dst);
         break;
     }
@@ -7675,11 +8085,12 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 #endif
 
     case EMU_IR_EXIT_IF: {
-        const uint32_t ra = use_reg(in->a, T2_R0);
-
-        emit_cmp_operand(ra, in->b, T2_R1);
         /* Branch *over* the exit on the inverse condition. */
-        uint8_t *const skip = t2_bcond_forward(t2_cond(in->aux) ^ 1u);
+        uint8_t *const skip =
+            t2_bcond_forward(emit_compare(in, in->aux, T2_R0, T2_R1) ^ 1u);
+        if (!lower_sunk(in, t)) {
+            return false;
+        }
         if (!loop_back(in->imm)) { /* which stores the pc only to leave */
             t2_imm32(T2_R0, in->imm);
             t2_str_imm(T2_R0, T2_CPU, t->pc_offset);
@@ -8204,7 +8615,8 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
      * helper call, which AAPCS requires and nothing here would fault on
      * until something used LDRD or a double.
      */
-    (void)emu_ir_regalloc(b, T2_ALLOC_REGS, true, NULL, g_reg);
+    g_nsunk = emu_ir_sink(b, t, false, &g_sink);
+    (void)emu_ir_regalloc(b, T2_ALLOC_REGS, true, &g_sink, g_reg);
     g_nsaved = T2_ALLOC_REGS;
     kcmp_scan(b);
 
@@ -8390,25 +8802,14 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
     g_body = emu_jit_here();
     g_pc_pending = true; /* this block's own, already in the cpu */
     g_pc_value = g_start_pc;
+    apsr_lost();
 
     for (uint32_t i = first; i < b->count; i++) {
-        if (b->insn[i].dead) {
-            continue;
+        if (b->insn[i].dead || emu_ir_sunk(&g_sink, i)) {
+            continue; /* a sunk one is made where it is wanted (lower_sunk) */
         }
-        g_dead_store = EMU_IR_NO_TEMP;
-        if (b->insn[i].dst != EMU_IR_NO_TEMP && b->insn[i].uses == 1u) {
-            uint32_t j = i + 1u;
-
-            while (j < b->count && b->insn[j].dead) {
-                j++;
-            }
-            if (j < b->count && b->insn[j].a == b->insn[i].dst &&
-                reads_a_in_r0(b->insn[j].op)) {
-                g_dead_store = b->insn[i].dst;
-            } else if (j < b->count && takes_from_r0(&b->insn[j], b->insn[i].dst)) {
-                g_dead_store = b->insn[i].dst; /* its reader takes r0 */
-            }
-        }
+        set_dead_store(b, i, next_insn(b, i, false));
+        g_at = i;
 
         pool_check_reach();
 #if EMU_JIT_BYTE_STATS

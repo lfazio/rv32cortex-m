@@ -562,6 +562,7 @@ recording because both entries were *correct* before paging existed:
 |---|---|---|
 | `supports_pte_read` on guest RAM | `false` | a page table lives in ordinary RAM. With it false the golden model fails the PTE *read*, reports an access fault where the architecture calls for a page fault, and bakes that into the signature |
 | `xtval_nonzero.*_page_fault` | `false` | the three page-fault causes report the faulting virtual address, and the UDB config already said so — the two models have to agree |
+| The guest's flags kept in the host's APSR on Thumb-2, writes moved to the exits that need them on both backends, and conditions of an add taken from its sum ([backend/thumb2.md](backend/thumb2.md#the-flags-kept-in-the-apsr-2026-12-31)) | `t2-check-encodings`, 263 instructions; `test_cond_forwarded_add`, `test_sink_places`, `test_sink_flag_word`, `test_lower_sunk`; fuzz-ir's 31,266 inputs with 2,000 drawn ones on the emulated M7, M33 and M55, none different, and 3,200 of side exits on the F746; nine fuzzers, 85 s each; CoreMark on the F746 under the JIT at two layouts, five frontends of six 3.0-4.9% faster, each with the retired count and CRC it had; RV32's x2000 in 32 KB, 49 s |
 
 Both are the same shape as the `Zacas` row above: a value that described
 "this cannot happen" outlived the thing that made it true.
