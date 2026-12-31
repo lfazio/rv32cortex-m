@@ -128,6 +128,12 @@ typedef struct m68k_cpu {
      */
     uint64_t held_until;
     uint32_t held_level;
+    /*
+     * When the last instruction ended, while what happened meanwhile is seen
+     * to between two; 0 in one, whose access brought a device up to then.
+     * The machine round this core says so (m68k_dma_writes).
+     */
+    uint64_t rested;
     uint32_t bus_round;
     bool timed; /* there is somebody to stop for: m68k_run_until's machine */
     /*
@@ -308,6 +314,22 @@ typedef enum {
 } m68k_look_t;
 m68k_look_t m68k_look(m68k_cpu_t *c);
 /* `w`, the word at `at`, is what runs there next, whatever is there then. */
+void m68k_hold(m68k_cpu_t *c, uint32_t at);
+void m68k_dma_near(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint64_t when);
+
+/*
+ * Before anybody but the processor writes `size` bytes at `addr`, at `when`
+ * by the processor's clock. A 68000 may have fetched them already, and runs
+ * what was there, once (`held`). The bytes that can be are near.
+ */
+static inline void m68k_dma_writes(m68k_cpu_t *c, uint32_t addr, uint32_t size,
+                                   uint64_t when)
+{
+    if (EMU_UNLIKELY(((addr + size - 1u - c->pc) & M68K_ADDR_MASK) < 13u + size)) {
+        m68k_dma_near(c, addr, size, when);
+    }
+}
+
 void m68k_keep_next(m68k_cpu_t *c, uint32_t at, uint16_t w);
 
 /* ------------------------------------------------------------------ */

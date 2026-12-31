@@ -188,22 +188,10 @@ static EMU_COLD_NOINLINE void hold(ex_t *x, uint32_t addr, uint32_t size)
     addr &= M68K_ADDR_MASK;
     for (uint32_t i = 0u; i < 2u; i++) {
         const uint32_t at = next + 2u * i;
-        uint16_t w;
 
-        if (addr >= at + 2u || addr + size <= at ||
-            ((m68k_words_held(x->d, size == 4u && at >= addr + 2u) >> i) & 1u) == 0u) {
-            continue;
-        }
-        if (c->attn.why.held == 0u) {
-            c->held[0].at = 1u;
-            c->held[1].at = 1u;
-            c->attn.why.held = 1u;
-        }
-        /* not if it is one already: this is the second store there */
-        if (c->held[(at >> 1) & 1u].at != at &&
-            emu_bus_fetch16_be(c->bus, at, &w) == EMU_FAULT_NONE) {
-            c->held[(at >> 1) & 1u].at = at;
-            c->held[(at >> 1) & 1u].w = w;
+        if (addr < at + 2u && addr + size > at &&
+            ((m68k_words_held(x->d, size == 4u && at >= addr + 2u) >> i) & 1u) != 0u) {
+            m68k_hold(c, at);
         }
     }
 }

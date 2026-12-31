@@ -2437,14 +2437,15 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
     b->start_pc = pc;
     b->has_fast = a7_fast_mem(c, &b->fast);
     /* Under exactly the RAM window's conditions, and once armed. */
-    b->has_rom = b->has_fast && c->rom_armed &&
-                 emu_ir_rom_window(c->bus, ARMV7M_GUEST_FLASH_BASE, &b->rom);
+    b->rom_plain = b->has_fast &&
+                   emu_ir_rom_window(c->bus, ARMV7M_GUEST_FLASH_BASE, &b->rom);
     b->has_pt = b->has_fast && c->pt_armed &&
                 emu_ir_pt_window(c->bus, &b->pt);
 #if ARMV8M_TZ_ANY
-    b->has_rom = b->has_rom && a7_window_whole(c, b->rom.base, b->rom.size);
+    b->rom_plain = b->rom_plain && a7_window_whole(c, b->rom.base, b->rom.size);
     b->has_pt = b->has_pt && a7_window_whole(c, b->pt.base, b->pt.size);
 #endif
+    b->has_rom = b->rom_plain && c->rom_armed;
 
     /*
      * No block for a core that is not in Thumb state, or is part way
@@ -2839,6 +2840,8 @@ const emu_ir_frontend_t armv7m_ir_frontend = {
     .code_bytes = EMU_HOST_JIT_CODE_BYTES,
     /* r0-r15 and xPSR. */
     .diff_state_bytes = (uint32_t)offsetof(armv7m_cpu_t, xpsr) + 4u,
+    .diff_words = {(uint32_t)offsetof(armv7m_cpu_t, jit_nzcv),
+                   (uint32_t)offsetof(armv7m_cpu_t, jit_ctx)},
 };
 
 #endif /* EMU_HAVE_JIT */

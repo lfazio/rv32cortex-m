@@ -44,14 +44,14 @@ static st_t g_st;
 /* ------------------------------------------------------------------ */
 
 /* A chip's time as the processor counts it: the first of its periods. */
-static uint64_t of_cpu(const st_t *s, uint64_t when)
+uint64_t st_cpu_time(const st_t *s, uint64_t when)
 {
     return (when == ST_NEVER) ? ST_NEVER : when << s->fast;
 }
 
 void st_at(st_t *s, uint32_t event, uint64_t when)
 {
-    const uint64_t at = of_cpu(s, when);
+    const uint64_t at = st_cpu_time(s, when);
 
     s->at[event] = when;
     s->others_known = s->others_known && event == ST_EV_VIDEO;
@@ -131,11 +131,12 @@ void st_events(st_t *s)
             }
             s->at[event] = ST_NEVER;
             s->others_known = false;
+            s->happening = other;
             happen(s, event, other);
         }
     }
 
-    s->cpu->deadline = of_cpu(s, other);
+    s->cpu->deadline = st_cpu_time(s, other);
     video_wait(s);
 }
 
@@ -144,13 +145,13 @@ static void video_wait(st_t *s)
 {
     m68k_cpu_t *const c = s->cpu;
     const uint64_t due =
-        of_cpu(s, (s->board != NULL) ? s->board->video_due(s) : st_video_due(s));
+        st_cpu_time(s, (s->board != NULL) ? s->board->video_due(s) : st_video_due(s));
 
     if (due < c->deadline) {
         c->deadline = due;
     }
     c->held_level = LEVEL_HBL;
-    c->held_until = of_cpu(s, s->at[ST_EV_VIDEO]);
+    c->held_until = st_cpu_time(s, s->at[ST_EV_VIDEO]);
 }
 
 /*
@@ -752,6 +753,7 @@ void st_dma_write(st_t *s, uint32_t addr, uint32_t v)
         uint8_t *const p = ram_at(s, addr);
 
         if (p != NULL) {
+            m68k_dma_writes(s->cpu, addr, 2u, st_cpu_time(s, s->blit_at));
             store(p, 2u, v);
 #if EMU_HAVE_JIT
             m68k_code_wrote(s->cpu, addr, 2u);
@@ -1110,11 +1112,13 @@ static emu_run_reason_t st_run_by(emu_cpu_t *cpu, uint32_t budget,
     while (done < budget && !s->leave) {
         uint32_t did = 0u;
 
+        c->rested = 0u;
         reason = m68k_ops_until(cpu, budget - done, &did, step);
         done += did;
         if (reason == EMU_RUN_HALTED) {
             break;
         }
+        c->rested = c->cycles;
         if (reason == EMU_RUN_WFI && c->state == EMU_STATE_WFI &&
             c->cycles < c->deadline) {
             if ((c->sr_sys & M68K_SR_I) == M68K_SR_I) {

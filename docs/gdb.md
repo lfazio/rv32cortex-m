@@ -35,7 +35,8 @@ learn what an architecture calls things.
 
 ```c
 typedef struct emu_gdb_target {
-    unsigned nregs;             /* the length of the `g` packet          */
+    unsigned nregs;
+    unsigned g_nregs;           /* the length of the `g` packet; 0, all  */
     unsigned reg_bytes;         /* 4, unless reg_width says otherwise    */
     const uint8_t *reg_width;   /* bytes per register, or NULL           */
     unsigned pc_regno;          /* gdb's number for pc -- not the last   */
@@ -89,7 +90,7 @@ Every frontend has one:
 | G4MH | `src/frontend/g4mh/g4mh_gdb.c` | 66: r0..r31, sr0..sr31, pc, fp | 64 | gdb's built-in v850 numbering |
 | ARMv7-M | `src/frontend/armv7m/armv7m_gdb.c` | 34: r0..r12, sp, lr, pc, xpsr, d0..d15, fpscr | 15 | `org.gnu.gdb.arm.m-profile`, `org.gnu.gdb.arm.vfp` |
 | ARMv6-M | the same file | 17: r0..r12, sp, lr, pc, xpsr | 15 | `org.gnu.gdb.arm.m-profile`; `armv6s-m` |
-| PowerPC | `src/frontend/ppc/ppc_gdb.c` | 72: r0..r31, pc, msr, cr, lr, ctr, xer, ev0h..ev31h, acc, spefscr | 32 | `org.gnu.gdb.power.core`, `org.gnu.gdb.power.spe`; `powerpc:e500` |
+| PowerPC | `src/frontend/ppc/ppc_gdb.c` | 169: r0..r31, pc, msr, cr, lr, ctr, xer, ev0h..ev31h, acc, spefscr, and 97 SPRs | 32 | `org.gnu.gdb.power.core`, `org.gnu.gdb.power.spe`; `powerpc:e500` |
 
 ARMv7-M's d<n> is s<2n+1>:s<2n>, and gdb builds s0..s31 from them --
 which is why a gdb session cannot see a swapped pairing and the unit
@@ -101,8 +102,18 @@ halves (registers that read zero and drop every write would have been
 shown as values). `gdb-check.sh` writes `$ev3` whole through gdb and
 reads r3's word and ev3's upper half back; `test_gdb_spefscr` holds
 the numbers to the core's state.
-Not described: MSP/PSP and the masks on ARMv7-M, and the PowerPC SPRs --
-the state dump has those.
+Not described: MSP/PSP and the masks on ARMv7-M -- the state dump has those.
+
+PowerPC's special purpose registers are a feature of our own, gdb having none
+for them: 97, in a group, so that `info registers spr` prints them and `$srr0` or
+`$mas1` is one. **They are past the end of the `g` packet** (`g_nregs`), which gdb
+takes from the packet's length: it asks for one of them, `p`, when somebody wants
+it, and no stop carries 97 words more. A read is mfspr's and a write mtspr's, in
+supervisor state wherever the guest was stopped -- `set $tsr = 0x08000000` clears a bit --
+and they are left out of what gdb puts back after a function it called in the guest
+(`save-restore="no"`), or that would write them all. The list is one macro, of which the
+names and the numbers are both made; `test_gdb_sprs` has them a second time, by the
+manual's numbers, and that none mfspr knows is missing.
 
 **PowerPC's architecture is `powerpc:e500`**, the nearest core gdb has
 to the e200z7: Book E, the SPE and embedded floating point, the MAS

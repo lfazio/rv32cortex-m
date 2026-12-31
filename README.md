@@ -192,7 +192,7 @@ board result.
 `.bin` under `tests/guest`: `isatest` (the default), `hello`, `bench`,
 `coremark`, `dhrystone`, `whetstone`, `fptest`, `crypto`, `atomics`,
 `mmiobench`, `stm32drv`, `irqtest`, `cmsistest`, `sv32bench-bare`,
-`sv32bench-paged`; `fbtest` and `virtiotest` want devices the host has
+`sv32bench-paged`, `remap`; `fbtest` and `virtiotest` want devices the host has
 and the boards do not. A PowerPC firmware takes `-DPPC_GUEST=` instead
 (`alu`, `sys`, `mmu`, `coremark`, `crypto`, `dhrystone`, `whetstone`,
 `intc`, `swt`, `smp` ...: the `ppc-*.img` names).
@@ -730,6 +730,7 @@ Guest images (`tests/guest/`):
 | `fbtest`  | the framebuffer device |
 | `virtiotest`| drives a virtio queue to completion and waits for the interrupt; needs `--virtio-console`, `--disk` or `--net` |
 | `sv32bench-bare` / `sv32bench-paged` | one source built twice, differing in one `-D`: the same kernel in M-mode under Bare and in S-mode under Sv32 with PMP armed. What the inlined memory path is worth, and the only coverage of a *translated* block below M-mode |
+| `remap` | another physical page of code behind an address that a block is linked to, and `SFENCE.VMA` for that address alone: the page's blocks retired one at a time, and on the F746 the cache maintenance of it (`scripts/check-icache-sync.sh`) |
 
 ARMv7-M guests are separate, in `tests/guest/armv7m/`, because they are
 built with the ARM toolchain rather than the RISC-V one and run on the

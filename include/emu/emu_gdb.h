@@ -69,10 +69,13 @@ typedef struct emu_gdb_target {
     /*
      * Registers as gdb numbers them for this architecture, which is not
      * necessarily how the frontend numbers them: reg_get/reg_set take a
-     * gdb register number and do the mapping. `nregs` is the length of
-     * the `g` packet in registers.
+     * gdb register number and do the mapping. `g_nregs` is the length of
+     * the `g` packet in registers, 0 for all of them: gdb asks for the ones
+     * past its end one at a time, `p`, and only when it wants one. What a
+     * session looks at now and then goes there, or each stop carries it.
      */
     unsigned nregs;
+    unsigned g_nregs;
     unsigned reg_bytes; /* per register, unless reg_width says otherwise */
 
     /*

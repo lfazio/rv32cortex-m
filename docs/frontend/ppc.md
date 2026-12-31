@@ -36,7 +36,7 @@ of them can catch is a shared misreading of the manual.
 | SPE 2.1, the vector unit of the MPC5675K's own core: byte and doubleword elements, dot products, permutations, SPEFSCR[RM], that core's rule for alignment | implemented behind `PPC_SPE2`, **off by default** ([below](#spe-21-the-e200z760n3s)). Off, its words are what they are on the e200z759n3: SPE-unavailable while MSR[SPE] is clear, an illegal instruction once it is set |
 | Classic floating point (`fadd` …) | not on this core |
 | Caches, the debug facility (IAC/DAC/DBCR do hold what is written) | not modelled |
-| gdb stub | `src/frontend/ppc/ppc_gdb.c`: r0..r31, pc, msr, cr, lr, ctr, xer as `org.gnu.gdb.power.core`, then ev0h..ev31h, acc and spefscr as `org.gnu.gdb.power.spe` (gdb makes ev0..ev31 of them), big-endian, as `powerpc:e500` -- the nearest core gdb has, which names the Book E SPRs and the SPE where `powerpc:common` named 603 BATs and AltiVec; not the SPRs ([../gdb.md](../gdb.md#the-guest-stub)) |
+| gdb stub | `src/frontend/ppc/ppc_gdb.c`: r0..r31, pc, msr, cr, lr, ctr, xer as `org.gnu.gdb.power.core`, then ev0h..ev31h, acc and spefscr as `org.gnu.gdb.power.spe` (gdb makes ev0..ev31 of them), then the 97 SPRs (`info registers spr`; read and written as mfspr and mtspr do in supervisor state, one at a time and past the end of the `g` packet, so that no stop carries them), big-endian, as `powerpc:e500` -- the nearest core gdb has, which names the Book E SPRs and the SPE where `powerpc:common` named 603 BATs and AltiVec; not the SPRs ([../gdb.md](../gdb.md#the-guest-stub)) |
 | pair statistics | `src/frontend/ppc/ppc_pairstats.c` ([below](#what-it-still-interprets)) |
 | More than one core | **two**, as on the MPC5675K (`PPC_CORE_COUNT`, 2 by default): core 1 held until the SSCM's key sequence releases it, a TLB each, reservations broken by the other core's stores ([below](#two-cores)) |
 
@@ -172,7 +172,11 @@ Things the manual settles and a reading of the mnemonics would not:
   HID0[SEL_TBCLK].
 - **`wait` ends only on an enabled interrupt** (3.12). The run ends when
   the only core is waiting with MSR[EE] and [CE] both clear, because
-  nothing can then wake it.
+  nothing can then wake it. A request that is withdrawn, or that the INTC's
+  priority comes to mask, before the core looks leaves it waiting; one that
+  goes once the wait has ended leaves it running, since it "will not return to
+  the waiting state until another wait instruction is executed" (9.1.2;
+  `test_wait_masked_again`, both backends).
 - The semihosted `write`/`exit` are answered **in supervisor state
   only**; an `sc` from problem state is the guest's, and goes to IVOR8.
 
@@ -2197,10 +2201,6 @@ existing rather than on the frontend being compiled in.
   the decoder sweeps, the generated cases and hand-written assembly. An
   NXP S32DS or CodeWarrior build would do for VLE what CC-RH did for
   G4MH.
-- **A spurious wake from `wait`** — an interrupt that arrives and is
-  masked again before delivery — is not tested.
-- **gdb's target does not describe the SPRs**; it has the SPE's halves
-  and ACC.
 - **Only the STM and the SWT request through the INTC.** Its other
   300-odd sources are peripherals this model does not have; lockstep
   mode, where one set of the three serves both cores, is not modelled;

@@ -245,7 +245,9 @@ int main(void)
         "lw    sp, 0(t0)\n"
         "lw    s0, 4(t0)\n"
         "lw    s1, 8(t0)\n" ::
-            : "t0", "t1", "memory");
+            : "ra", "t0", "t1", "t2", "t3", "t4", "t5", "t6", "a0", "a1", "a2",
+              "a3", "a4", "a5", "a6", "a7", "s2", "s3", "s4", "s5", "s6", "s7",
+              "s8", "s9", "s10", "s11", "memory"); /* S-mode's, all of them */
 
     /* Back in M-mode. Leave nothing armed behind us. */
     csr_write("satp", 0u);

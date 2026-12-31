@@ -1764,6 +1764,38 @@ static EMU_PER_CORE uint8_t g_diff_want[EMU_JIT_DIFF_MAX];
 void emu_jit_diff_report(uint32_t pc, uint32_t off, uint32_t want,
                          uint32_t got);
 
+/* The words past the state that is copied whole: put `from` in, what was there out. */
+static void diff_swap(emu_cpu_t *cpu, const emu_jit_ops_t *ops,
+                      const uint32_t *from, uint32_t *was)
+{
+    for (uint32_t i = 0; ops->diff_words != NULL && i < EMU_JIT_DIFF_WORDS; i++) {
+        uint8_t *const at = (uint8_t *)cpu + ops->diff_words[i];
+
+        if (ops->diff_words[i] != 0u) {
+            if (was != NULL) {
+                memcpy(&was[i], at, 4u);
+            }
+            if (from != NULL) {
+                memcpy(at, &from[i], 4u);
+            }
+        }
+    }
+}
+
+/* The word at `off`: is the compiled code's `a` what the reference had? */
+static bool diff_same(const emu_jit_ops_t *ops, uint32_t pc, uint32_t off,
+                      uint32_t e, uint32_t a)
+{
+    if (ops->diff_flags_mask != 0u && off == ops->diff_flags_offset) {
+        a &= ops->diff_flags_mask; /* the rest is undefined: flags_alone */
+        e &= ops->diff_flags_mask;
+    }
+    if (a != e) {
+        emu_jit_diff_report(pc, off, e, a);
+    }
+    return a == e;
+}
+
 static uint32_t run_block_checked(emu_cpu_t *cpu, const jit_block_t *b,
                                   const emu_jit_ops_t *ops, bool fresh)
 {
@@ -1783,19 +1815,23 @@ static uint32_t run_block_checked(emu_cpu_t *cpu, const jit_block_t *b,
     }
 
     const uint32_t pc = b->guest_pc;
-
+    uint32_t words[EMU_JIT_DIFF_WORDS] = {0u};
+    uint32_t want[EMU_JIT_DIFF_WORDS] = {0u};
     uint32_t want_n = 0u;
 
     memcpy(g_diff_before, cpu, ops->state_bytes);
+    diff_swap(cpu, ops, NULL, words);
     if (!ops->diff_ref(cpu, &want_n)) {
         /* Declined -- restore and run normally, comparing nothing. */
         g_stats.diff_declined++;
         memcpy(cpu, g_diff_before, ops->state_bytes);
+        diff_swap(cpu, ops, words, NULL);
         return block_entry(b->code)(cpu, emu_jit_block_arg);
     }
     g_stats.diff_checked++;
     memcpy(g_diff_want, cpu, ops->state_bytes);
     memcpy(cpu, g_diff_before, ops->state_bytes);
+    diff_swap(cpu, ops, words, want);
 
     const uint32_t ret = block_entry(b->code)(cpu, emu_jit_block_arg);
     const uint32_t n = ret & ~EMU_JIT_RET_UNLINKED;
@@ -1806,13 +1842,15 @@ static uint32_t run_block_checked(emu_cpu_t *cpu, const jit_block_t *b,
 
         memcpy(&a, got + off, 4u);
         memcpy(&e, g_diff_want + off, 4u);
-        if (ops->diff_flags_mask != 0u && off == ops->diff_flags_offset) {
-            a &= ops->diff_flags_mask; /* the rest is undefined: flags_alone */
-            e &= ops->diff_flags_mask;
-        }
-        if (a != e) {
-            emu_jit_diff_report(pc, off, e, a);
+        if (!diff_same(ops, pc, off, e, a)) {
             return ret; /* the first divergence is the one */
+        }
+    }
+    diff_swap(cpu, ops, NULL, words);
+    for (uint32_t i = 0; ops->diff_words != NULL && i < EMU_JIT_DIFF_WORDS; i++) {
+        if (ops->diff_words[i] != 0u &&
+            !diff_same(ops, pc, ops->diff_words[i], want[i], words[i])) {
+            return ret;
         }
     }
     if (n != want_n) {

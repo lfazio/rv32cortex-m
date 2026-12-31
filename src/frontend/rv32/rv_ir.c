@@ -3745,8 +3745,9 @@ uint32_t rv_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
     /* Under exactly the conditions the RAM window is, and once armed. */
     b->has_pt = b->has_fast && ((rv_hart_t *)cpu)->pt_armed &&
                 emu_ir_pt_window(((rv_hart_t *)cpu)->bus, &b->pt);
-    b->has_rom = b->has_fast && h->rom_armed &&
-                 emu_ir_rom_window(h->bus, EMU_GUEST_ROM_BASE, &b->rom);
+    b->rom_plain = b->has_fast &&
+                   emu_ir_rom_window(h->bus, EMU_GUEST_ROM_BASE, &b->rom);
+    b->has_rom = b->rom_plain && h->rom_armed;
 
     while (count < RV_IR_MAX_BLOCK_INSNS && !b->overflow) {
         uint32_t insn;

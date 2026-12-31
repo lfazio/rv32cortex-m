@@ -418,6 +418,7 @@ struct st {
     bool borders; /* option: the picture has them */
 
     uint64_t at[ST_EV_COUNT];
+    uint64_t happening; /* the time of the event that is being seen to */
     bool others_known; /* st_events' soonest but the video's is still it */
     bool leave; /* a frame is over: back to the platform */
 
@@ -461,6 +462,8 @@ void st_at(st_t *s, uint32_t event, uint64_t when);
  * and before any later event.
  */
 void st_events(st_t *s);
+/* A time of the machine's by the processor's clock, which may be the faster. */
+uint64_t st_cpu_time(const st_t *s, uint64_t when);
 /* One of the MFP's input lines. */
 void st_line(st_t *s, uint32_t line, bool high);
 

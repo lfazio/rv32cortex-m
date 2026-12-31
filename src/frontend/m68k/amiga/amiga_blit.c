@@ -75,11 +75,11 @@ static void put(amiga_blit_t *b, uint16_t v)
 {
     const uint32_t addr = b->ptr[AMIGA_BLIT_D] & b->mask;
 
+    if (b->writes != NULL) {
+        b->writes(b->ctx, addr);
+    }
     b->chip[addr] = (uint8_t)(v >> 8);
     b->chip[addr + 1u] = (uint8_t)v;
-    if (b->wrote != NULL) {
-        b->wrote(b->ctx, addr);
-    }
 }
 
 /* On to the next word, and at a row's end by the modulo as well. */

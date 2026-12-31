@@ -35,8 +35,6 @@ What those pages measured and gave up is still not.
 - [ ] **Parallel cores on a board**: the RP2350 has the second core, and it needs
       FreeRTOS's SMP port and the `EMU_SMP` of the host's build
       ([Architecture.md](Architecture.md#to-do)).
-- [ ] **What the frontend contract costs**, against the code before the split:
-      never measured ([Architecture.md](Architecture.md#investigate)). *Small.*
 
 ## The IR and the backends
 
@@ -47,16 +45,10 @@ What those pages measured and gave up is still not.
 - [ ] **MVE for the vector FP and the masked widening and narrowing forms**, which
       take the DSP path on the N6. MVE flushes subnormals whatever FPSCR says, so
       the first needs a guard ([backend/thumb2.md](backend/thumb2.md)).
-- [ ] **A test that fails without the I-cache maintenance** on the M7: the
-      architecture asks for it, and nothing here has shown it
-      ([backend/thumb2.md](backend/thumb2.md#caches)). *Small.*
 - [ ] **The register allocator and the lowering run by a guest**: `t2exec` tests
       the encoder alone; `emu_ir_lower` inside it would test Thumb-2's lowering on
       the host, under our own ARMv7-M
       ([frontend/armv7m.md](frontend/armv7m.md#not-done)).
-- [ ] **`EMU_JIT_DIFF` past a literal**: the reference stops at a load from the
-      image until its window is armed, and declines most of ARMv7-M's blocks for it
-      (452 of 542 on CoreMark, [backend/x86_64.md](backend/x86_64.md)). *Small.*
 - [ ] **The length of a block where the buffer is small**: PowerPC's cap of 16 on
       a microcontroller has not been measured for ARMv7-M, G4MH and the 68000
       ([jit/tuning.md](jit/tuning.md#block-length--per-frontend-and-shorter-where-the-cache-is-small)).
@@ -119,9 +111,6 @@ hardware.
 - [ ] **The two cores in lockstep**, a watchdog's timeout to the other core's INTC,
       and FRZ, STP and MAPn of the STM and the SWT
       ([frontend/ppc.md](frontend/ppc.md#not-done)).
-- [ ] **The SPRs in gdb's description of the target**, and a test of a wake from
-      `wait` whose interrupt is masked again
-      ([frontend/ppc.md](frontend/ppc.md#not-done)). *Small.*
 - [ ] **A program compiled for VLE**, which no compiler here makes: NXP's or
       CodeWarrior's is needed ([frontend/ppc.md](frontend/ppc.md#not-done)).
 - [ ] Use CTU and FlexPWM to implement the MPC5675K's GTM equivalent, and
@@ -170,8 +159,6 @@ hardware.
       ([frontend/m68020.md](frontend/m68020.md),
       [frontend/ataritt.md](frontend/ataritt.md)); and the 68882's two operands at
       once ([frontend/m68881.md](frontend/m68881.md)).
-- [ ] **A blitter or a disk that writes over the two words already fetched** is
-      seen too soon ([frontend/m68k.md](frontend/m68k.md)). *Small.*
 - [ ] **An Atari's picture, what is left of it**: a shifter thrown off its count,
       wait states inside an instruction, an STE's sixteen pixels early
       ([frontend/atarist.md](frontend/atarist.md)); what is round a TT's and a

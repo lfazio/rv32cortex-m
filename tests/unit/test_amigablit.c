@@ -63,7 +63,7 @@ static void fresh(void)
     memset(&g_b, 0xA5, sizeof(g_b));
     g_b.chip = g_chip;
     g_b.mask = CHIP - 2u;
-    g_b.wrote = wrote;
+    g_b.writes = wrote;
     g_b.ctx = &g_wrote;
     amiga_blit_reset(&g_b);
     CHECK(!g_b.busy && g_b.zero);
@@ -385,7 +385,7 @@ static void test_examples(void)
     CHECK_EQ(g_wrote, 64u * 1024u);
     CHECK(g_b.zero);
     /* and nobody listening */
-    g_b.wrote = NULL;
+    g_b.writes = NULL;
     amiga_blit_start(&g_b, 1u, 1u);
     (void)go(&used);
     CHECK_EQ(at(g_chip, 0x30000u), 0u);

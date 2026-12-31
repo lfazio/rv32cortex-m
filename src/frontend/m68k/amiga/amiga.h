@@ -324,6 +324,7 @@ void amiga_catch_up(amiga_t *a, uint64_t now);
 void amiga_plan(amiga_t *a);
 /* A word that something other than the processor put in chip memory. */
 void amiga_wrote(amiga_t *a, uint32_t addr);
+void amiga_dma_writes(amiga_t *a, uint32_t addr);
 void amiga_line_over(amiga_t *a, uint32_t line);
 void amiga_frame_over(amiga_t *a);
 

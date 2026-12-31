@@ -379,7 +379,7 @@ static void test_strides(void)
         (void)rb(CIA_A + 0xD00u);
         (void)rb(CIA_B + 0xD00u);
         reg(0x09Cu, 0x7FFFu);
-        a->blit.wrote = NULL;
+        a->blit.writes = NULL;
         amiga_plan(a);
         when = c->deadline / a->cck;
         cycles = c->cycles;
@@ -898,6 +898,107 @@ static void test_rewritten(void)
     }
 }
 
+/*
+ * The blitter over the program that is running, with what is there already:
+ * a word that the processor had fetched by the slot it is written in is held.
+ * Each sixteen bytes are a loop, one of whose instructions asks where the beam
+ * is, which brings the machine up to then in the middle of it; the one that
+ * runs is where the blitter's next words go. The slots are taken as it writes.
+ */
+static struct {
+    void (*then)(void *ctx, uint32_t addr);
+    uint64_t slot[2048]; /* of the word at twice this, plus one */
+    bool in[2048];       /* and in an instruction */
+} g_over;
+
+static void over(void *ctx, uint32_t addr)
+{
+    if (addr < 4096u) {
+        g_over.slot[addr / 2u] = a->agnus.at + 1u;
+        g_over.in[addr / 2u] = c->rested == 0u;
+    }
+    g_over.then(ctx, addr);
+}
+
+static void test_over_next(void)
+{
+    enum { AT = 0x400, WORDS = 32 * 8 };
+    /* moveq, exg, tst.w VHPOSR, moveq, nop, bra.s: and the words of each */
+    static const uint16_t k_loop[8] = {0x7001u, 0xC141u, 0x4A79u, 0x00DFu,
+                                       0xF006u, 0x7202u, 0x4E71u, 0x60F0u};
+    static const uint8_t k_words[8] = {1u, 1u, 3u, 0u, 0u, 1u, 1u, 1u};
+    uint32_t seen[2][4] = {{0u}};
+    uint32_t apart_ = 0u;
+
+    program("slow=0,chip=256", MB);
+    g_over.then = a->blit.writes;
+    a->blit.writes = over;
+    for (uint32_t i = 0u; i < WORDS; i++) {
+        put16(&a->chip[AT + 2u * i], k_loop[i % 8u]);
+        put16(&a->chip[0x3000u + 2u * i], k_loop[i % 8u]);
+    }
+    for (uint32_t turn = 0u; turn < 40u; turn++) {
+        c->pc = AT;
+        reg(0x040u, 0x09F0u); /* A to D */
+        reg(0x042u, 0u);
+        regl(0x044u, 0xFFFFFFFFu);
+        regl(0x050u, 0x3000u);
+        regl(0x054u, AT);
+        regl(0x064u, 0u);
+        reg(0x096u, 0x8240u);
+        reg(0x058u, (8u << 6) | 32u);
+        while (a->blit.busy) {
+            const uint32_t to = a->blit.ptr[AMIGA_BLIT_D] & 0xFFF0u;
+            uint64_t start;
+            uint32_t want = 0u;
+            uint32_t got = 0u;
+            uint32_t words;
+            uint32_t how = 0u;
+
+            if ((c->pc & 0xFFF0u) != to) {
+                c->pc = to + ((turn % 3u == 0u) ? 0u : (turn % 3u == 1u) ? 4u : 12u);
+                c->attn.why.held = 0u;
+            }
+            words = k_words[c->pc / 2u % 8u];
+            start = c->cycles;
+            memset(g_over.slot, 0, sizeof(g_over.slot));
+            (void)amiga_frontend.step(g_cpu);
+            for (uint32_t i = 0u; i < 2u; i++) {
+                const uint32_t at = c->pc + 2u * i;
+                const uint64_t slot = g_over.slot[at / 2u];
+
+                if (c->attn.why.held != 0u && c->held[i ^ (c->pc >> 1 & 1u)].at == at) {
+                    got |= 1u << i;
+                }
+                if (slot == 0u) {
+                    continue;
+                }
+                if (g_over.in[at / 2u]) {
+                    /* the first alone, read as the instruction's last was taken */
+                    how = 1u;
+                    want |= (i == 0u && (slot - 1u) * a->cck + 8u >= start + 4u * words)
+                                ? 1u
+                                : 0u;
+                } else {
+                    want |= ((slot - 1u) * a->cck + 8u >= c->rested + 4u * i) ? 1u << i : 0u;
+                }
+            }
+            /* a word already held, of an instruction a word long, still is */
+            apart_ += want != (got & (want | (g_over.slot[c->pc / 2u] != 0u ? 1u : 0u) |
+                                      (g_over.slot[c->pc / 2u + 1u] != 0u ? 2u : 0u)));
+            seen[how][got]++;
+        }
+    }
+    CHECK_EQ(apart_, 0u);
+    printf("  a blit over the program: none %u, the next %u, the one after %u, both %u; "
+           "inside an instruction none %u, the next %u\n",
+           seen[0][0], seen[0][1], seen[0][2], seen[0][3], seen[1][0], seen[1][1]);
+    CHECK(seen[0][1] > 10u && seen[0][3] > 10u && seen[1][0] + seen[1][1] > 10u);
+    for (uint32_t i = 0u; i < WORDS; i++) {
+        CHECK_EQ(word_at(AT + 2u * i), k_loop[i % 8u]);
+    }
+}
+
 #if M68K_ENABLE_DISASM
 /* Each is taken apart as what it is. */
 static void test_disasm(const char *with, bool later, bool mmu, bool mmu40)
@@ -1138,6 +1239,7 @@ void test_amigarun(void)
         test_rom_written();
     }
     g_jit = false;
+    test_over_next();
     test_strides();
     test_now();
     test_waits();

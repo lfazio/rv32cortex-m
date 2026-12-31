@@ -8150,3 +8150,28 @@ and nothing was thought to be left to measure when the M33 and the M55 were give
 - **A test that compares two backends does not see what neither does.** Two calls taken out by
   mutants, from the entry to an exception and from its return, passed: both backends say it
   by the same function. The bytes of a whole exception are written out now (`test_exception`).
+
+## The nine small ones
+
+Nine items of [TODO.md](TODO.md) marked *Small*, asked for in one list on 2026-12-30.
+
+- **"This workload cannot see it" was about the memory, not the workload.** The JIT's cache
+  maintenance had been taken out of an F746 once, CoreMark had run the same, and the note said that the
+  workload could not see it. The buffer is in DTCM, which has no cache; from SRAM1 the same CoreMark
+  does not finish without any one of five pieces. Ask what stands between the test and the thing
+  tested before asking for a harder test.
+- **One of the six was seen by no guest there was.** The jump written over a retired block needs a
+  block linked into a page that is retired by itself, and isatest, which has an `SFENCE.VMA`, passes
+  without it. `remap` was written for it: 659 of 2,000 rounds ran the page from before. Mutating each
+  call of a function, and not the function, is what said that a test was missing.
+- **A cause written down beside a count was never counted.** `EMU_JIT_DIFF` declined four fifths of
+  ARMv7-M's blocks "because they load literals", in a document, and the list of things to do
+  repeated it. A counter in each refusal said 2 of 414. It was the flags, which
+  a change for speed had moved to a word of their own (10a02b7d), out of what the checker keeps:
+  it had declined every compare since, and its silence read as agreement, with "checked N" in the
+  statistics for whoever would look.
+- **A checker that prints and goes on fails nobody.** Each of the tests of the `host-jitdiff` row looks
+  for its own words. The run ends at the first disagreement now, on a host.
+- **What a guest does after the test is part of the test.** `remap` printed that it was right and then
+  returned to an address of S-mode's, for ever: its `asm` goes to another mode and back, and said
+  that it changed two registers. `sv32bench` said the same, and had been lucky.

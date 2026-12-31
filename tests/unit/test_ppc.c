@@ -22,11 +22,14 @@
 
 #include "emu/emu_cpu.h"
 #include "emu/emu_gdb.h"
+#include "emu/emu_jit.h"
 #include "emu/emu_memmap.h"
 #include "ppc/ppc_cpu.h"
 #include "ppc/ppc_decode.h"
+#include "ppc/ppc_intc.h"
 #include "ppc/ppc_spe2.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #define TEST_RAM_SIZE 4096u
@@ -989,11 +992,11 @@ static void test_gdb_spefscr(void)
     const emu_gdb_target_t *const t = ppc_gdb_target();
     ppc_cpu_t *const c = ppc_core();
 
-    CHECK_EQ(t->nregs, 72u);
+    CHECK_EQ(t->g_nregs, 72u);
     CHECK(strstr(t->target_xml, "org.gnu.gdb.power.spe") != NULL);
     CHECK(strstr(t->target_xml, "\"ev31h\"") != NULL);
     CHECK(t->reg_width != NULL);
-    for (unsigned r = 0; r < t->nregs; r++) {
+    for (unsigned r = 0; r < t->g_nregs; r++) {
         bytes += t->reg_width[r];
         CHECK_EQ(t->reg_width[r], (r == 70u) ? 8u : 4u);
     }
@@ -1016,6 +1019,304 @@ static void test_gdb_spefscr(void)
     t->reg_set(g_core.cpu, 70u, 0x8000000000000001ull);
     CHECK_EQ64(c->acc, 0x8000000000000001ull);
     CHECK_EQ64(t->reg_get(g_core.cpu, 70u), 0x8000000000000001ull);
+}
+
+/*
+ * The SPRs through gdb. The names and the numbers are the manual's (the
+ * e200z759n3's table 2-22 and its mfspr), written here a second time; what a
+ * name reads is what mfspr of its number does, and gdb numbers a description's
+ * registers in the order they are in. A user program is stopped: every one
+ * of them but dec's half of the time base is privileged.
+ */
+static void test_gdb_sprs(void)
+{
+    static const struct {
+        const char *name;
+        uint16_t number;
+        uint16_t count; /* so many, from this name's own digit on */
+    } k[] = {
+        {"dec", 22u, 0u}, {"srr", 26u, 2u}, {"pid", 48u, 1u}, {"decar", 54u, 0u},
+        {"csrr", 58u, 2u}, {"dear", 61u, 0u}, {"esr", 62u, 0u}, {"ivpr", 63u, 0u},
+        {"usprg", 256u, 1u}, {"tbl", 268u, 0u}, {"tbu", 269u, 0u},
+        {"sprg", 272u, 8u}, {"pir", 286u, 0u}, {"pvr", 287u, 0u},
+        {"dbsr", 304u, 0u}, {"dbcr", 308u, 3u}, {"iac1", 312u, 0u},
+        {"iac2", 313u, 0u}, {"iac3", 314u, 0u}, {"iac4", 315u, 0u},
+        {"dac1", 316u, 0u}, {"dac2", 317u, 0u}, {"dvc1", 318u, 0u},
+        {"dvc2", 319u, 0u}, {"tsr", 336u, 0u}, {"tcr", 340u, 0u},
+        {"ivor", 400u, 16u}, {"l1cfg", 515u, 2u}, {"ivor32", 528u, 0u},
+        {"ivor33", 529u, 0u}, {"ivor34", 530u, 0u}, {"ivor35", 531u, 0u},
+        {"dbcr3", 561u, 0u}, {"dbcnt", 562u, 0u}, {"dbcr4", 563u, 0u},
+        {"dbcr5", 564u, 0u}, {"iac5", 565u, 0u}, {"iac6", 566u, 0u},
+        {"iac7", 567u, 0u}, {"iac8", 568u, 0u}, {"dberc0", 569u, 0u},
+        {"mcsrr", 570u, 2u}, {"mcsr", 572u, 0u}, {"mcar", 573u, 0u},
+        {"dsrr", 574u, 2u}, {"ddam", 576u, 0u}, {"dbcr6", 603u, 0u},
+        {"sprg8", 604u, 0u}, {"sprg9", 605u, 0u}, {"mas", 624u, 5u},
+        {"mas6", 630u, 0u}, {"tlb0cfg", 688u, 0u}, {"tlb1cfg", 689u, 0u},
+        {"l1finv1", 959u, 0u}, {"devent", 975u, 0u}, {"hid", 1008u, 2u},
+        {"l1csr", 1010u, 2u}, {"mmucsr0", 1012u, 0u}, {"bucsr", 1013u, 0u},
+        {"mmucfg", 1015u, 0u}, {"l1finv0", 1016u, 0u}, {"svr", 1023u, 0u},
+    };
+    static uint16_t number[1024];
+    const uint16_t prog[] = {0x4400u};
+    const emu_gdb_target_t *const t = ppc_gdb_target();
+    emu_run_reason_t why;
+    uint32_t retired = 0;
+    unsigned rows = 0u;
+    unsigned nregs = 0u;
+    unsigned exist = 0u;
+
+    if (!load_and_run_vle(prog, 1u, 1u, &why, &retired)) {
+        CHECK(false);
+        return;
+    }
+    ppc_cpu_t *const c = ppc_core();
+
+    /* The description's rows, each by its name's place in it. */
+    memset(number, 0, sizeof(number));
+    for (const char *p = t->target_xml; (p = strstr(p, "<reg name=\"")) != NULL; nregs++) {
+        char name[16];
+        unsigned len = 0u;
+
+        p += strlen("<reg name=\"");
+        while (p[len] != '"' && len < sizeof(name) - 1u) {
+            name[len] = p[len];
+            len++;
+        }
+        name[len] = '\0';
+        if (nregs < 72u) {
+            continue;
+        }
+        for (unsigned i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+            for (unsigned j = 0u; j <= k[i].count && (j == 0u || j < k[i].count); j++) {
+                char want[16];
+
+                snprintf(want, sizeof(want), (k[i].count != 0u) ? "%s%u" : "%s",
+                         k[i].name, j);
+                if (strcmp(want, name) == 0) {
+                    CHECK_EQ(number[nregs], 0u); /* one number a name */
+                    number[nregs] = (uint16_t)(k[i].number + j);
+                    rows++;
+                }
+            }
+        }
+        if (number[nregs] == 0u) {
+            printf("  gdb's %s: not a register of the manual's\n", name);
+        }
+        CHECK(number[nregs] != 0u);
+        CHECK_EQ(t->reg_width[nregs], 4u);
+    }
+    CHECK_EQ(nregs, t->nregs);
+    CHECK_EQ(rows, nregs - 72u);
+
+    /* Each has a value of its own, which is read back by its number; a user
+     * program's mfspr would be refused, and its MSR is as it was. */
+    for (unsigned r = 72u; r < nregs; r++) {
+        if (number[r] != PPC_SPR_HID0 && number[r] != PPC_SPR_TCR) {
+            (void)ppc_spr_write(c, number[r], 0xA5000000u + number[r] * 0x101u);
+        }
+    }
+    c->tsr = 0x0C000000u;
+    c->dbsr = 0x00300000u;
+    c->mcsr = 0x00000007u;
+    c->tb = 0x1122334455667788ull;
+    c->msr |= PPC_MSR_PR;
+    for (unsigned r = 72u; r < nregs; r++) {
+        const uint32_t msr = c->msr;
+        uint32_t v = 0u;
+
+        c->msr &= ~PPC_MSR_PR;
+        CHECK_EQ(ppc_spr_read(c, number[r], &v), PPC_EXC_NONE);
+        c->msr = msr;
+        CHECK_EQ64(t->reg_get(g_core.cpu, r), v);
+        CHECK_EQ(c->msr, msr);
+    }
+    /* None is left out: each number that mfspr knows is there, but for what
+     * the core's feature and the SPE's have, and sprg4..7's second numbers. */
+    c->msr &= ~PPC_MSR_PR;
+    for (uint32_t spr = 0u; spr < 1024u; spr++) {
+        uint32_t v = 0u;
+        bool there = false;
+
+        if (ppc_spr_read(c, spr, &v) != PPC_EXC_NONE || spr == 1u || spr == 8u ||
+            spr == 9u || spr == 512u || (spr >= 260u && spr <= 263u)) {
+            continue;
+        }
+        exist++;
+        for (unsigned r = 72u; r < nregs; r++) {
+            there = there || number[r] == spr;
+        }
+        CHECK(there);
+    }
+    CHECK_EQ(exist, rows);
+
+    /* Written as mtspr does, from a user program too: a plain one, one whose
+     * ones clear, one that is only read, and the time base, whose two numbers
+     * to write it are others. */
+    c->msr |= PPC_MSR_PR;
+    for (unsigned r = 72u; r < nregs; r++) {
+        switch (number[r]) {
+        case 61u:
+            t->reg_set(g_core.cpu, r, 0x12345678u);
+            CHECK_EQ(c->dear, 0x12345678u);
+            break;
+        case 336u:
+            t->reg_set(g_core.cpu, r, 0x08000000u);
+            CHECK_EQ(c->tsr, 0x04000000u);
+            break;
+        case 287u:
+            t->reg_set(g_core.cpu, r, ~c->pvr);
+            CHECK_EQ64(t->reg_get(g_core.cpu, r), c->pvr);
+            break;
+        case 268u:
+            t->reg_set(g_core.cpu, r, 0xCAFEF00Du);
+            CHECK_EQ64(c->tb, 0x11223344CAFEF00Dull);
+            break;
+        case 269u:
+            t->reg_set(g_core.cpu, r, 0x01020304u);
+            CHECK_EQ64(c->tb, 0x01020304CAFEF00Dull);
+            break;
+        default:
+            break;
+        }
+    }
+    CHECK((c->msr & PPC_MSR_PR) != 0u);
+}
+
+/*
+ * A wait, and an interrupt that is masked or withdrawn again before it is
+ * taken (the e200z759n3's 9.1.2). "The core is waiting for a valid unmasked
+ * pending interrupt request": one that is gone before it looks, or that the
+ * INTC's priority is above, leaves it waiting, at the instruction after the
+ * wait, with nothing retired. One that has ended the wait and is gone before
+ * it is taken leaves the core running: it "will not return to the waiting
+ * state until another wait instruction is executed".
+ */
+static uint32_t wait_begin(bool jit)
+{
+    static const uint32_t prog[32] = {
+        0x38600001u, /* 00: li   r3,1 */
+        0x7C00007Cu, /* 04: wait      */
+        0x38800002u, /* 08: li   r4,2 */
+        0x48000000u, /* 0C: b    .    */
+        [16] = 0x39080001u, /* 40: addi r8,r8,1 */
+        [17] = 0x4C000064u, /* 44: rfi */
+    };
+    emu_run_reason_t why;
+    uint32_t retired = 0u;
+    ppc_cpu_t *c;
+
+    CHECK(load_and_run(prog, 32u, 0u, &why, &retired));
+    c = ppc_core();
+    if (g_core.ops->select_backend != NULL) {
+        CHECK(g_core.ops->select_backend(g_core.cpu, jit) || jit);
+    }
+#if EMU_HAVE_JIT
+    emu_cpu_status_t st;
+
+    emu_core_status(&g_core, &st);
+    CHECK((strstr(st.backend, "jit") != NULL) == jit);
+#endif
+    c->intc = NULL;
+    c->ivpr = EMU_GUEST_RAM_BASE & 0xFFFF0000u;
+    c->ivor[PPC_IVOR_EXTERNAL] = (EMU_GUEST_RAM_BASE & 0xFFFFu) + 0x40u;
+    c->msr |= PPC_MSR_EE;
+    CHECK(emu_core_run(&g_core, 16u, &retired) == EMU_RUN_WFI);
+    CHECK_EQ(retired, 2u);
+    CHECK_EQ(c->r[3], 1u);
+    return EMU_GUEST_RAM_BASE + 8u;
+}
+
+/* Still in it: a slice that retires nothing. */
+static void still_waits(uint32_t next)
+{
+    ppc_cpu_t *const c = ppc_core();
+    uint32_t retired = 99u;
+
+    CHECK(emu_core_run(&g_core, 16u, &retired) == EMU_RUN_WFI);
+    CHECK_EQ(retired, 0u);
+    CHECK(c->state == EMU_STATE_WFI);
+    CHECK_EQ(c->pc, next);
+    CHECK_EQ(c->r[4], 0u);
+    CHECK_EQ(c->r[8], 0u);
+    CHECK((c->msr & PPC_MSR_EE) != 0u);
+}
+
+/* Taken once, before the instruction after the wait, and come back from. */
+static void is_taken(uint32_t next, ppc_intc_t *ic)
+{
+    ppc_cpu_t *const c = ppc_core();
+    uint32_t retired = 0u;
+
+    /* The interrupt's own unit and the handler's first instruction. */
+    (void)emu_core_run(&g_core, 2u, &retired);
+    CHECK_EQ(c->r[8], 1u);
+    CHECK_EQ(c->srr0, next);
+    CHECK_EQ(c->r[4], 0u);
+    if (ic != NULL) { /* as a handler does: 32.4.3.1.2 */
+        uint32_t vec = 0u;
+
+        CHECK(ppc_intc_ops.read(ic, PPC_INTC_IACKR, 4u, &vec) == EMU_FAULT_NONE);
+        CHECK_EQ(vec, 3u << 2);
+        CHECK(ppc_intc_ops.write(ic, PPC_INTC_SSCIR0_3 + 3u, 1u,
+                                 PPC_INTC_SSCIR_CLR) == EMU_FAULT_NONE);
+        CHECK(ppc_intc_ops.write(ic, PPC_INTC_EOIR, 4u, 0u) == EMU_FAULT_NONE);
+    }
+    (void)emu_core_run(&g_core, 16u, &retired);
+    CHECK_EQ(c->r[8], 1u);
+    CHECK_EQ(c->r[4], 2u);
+    CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + 0xCu);
+}
+
+static void test_wait_masked_again(void)
+{
+    static ppc_intc_t ic;
+
+    for (unsigned jit = 0u; jit < 2u; jit++) {
+        uint32_t next = wait_begin(jit != 0u);
+        ppc_cpu_t *c = ppc_core();
+        uint32_t retired = 0u;
+
+        /* gone before the core looks, then there to stay */
+        ppc_cpu_set_ext(c, true);
+        ppc_cpu_set_ext(c, false);
+        still_waits(next);
+        ppc_cpu_set_ext(c, true);
+        is_taken(next, NULL);
+
+        /* the wait ended, and the request gone before it was taken */
+        next = wait_begin(jit != 0u);
+        c = ppc_core();
+        ppc_cpu_set_ext(c, true);
+        CHECK(ppc_cpu_wake(c));
+        ppc_cpu_set_ext(c, false);
+        CHECK(emu_core_run(&g_core, 4u, &retired) == EMU_RUN_BUDGET);
+        CHECK(retired >= 4u);
+        CHECK_EQ(c->r[4], 2u);
+        CHECK_EQ(c->r[8], 0u);
+        CHECK_EQ(c->srr0, 0u);
+        CHECK(c->state == EMU_STATE_RUNNING);
+
+        /* by the INTC's priority: a request of 5 under a current 7 */
+        next = wait_begin(jit != 0u);
+        c = ppc_core();
+        ppc_intc_reset(&ic);
+        ic.core = c;
+        c->intc = &ic;
+        CHECK(ppc_intc_ops.write(&ic, PPC_INTC_PSR0 + 3u, 1u, 5u) == EMU_FAULT_NONE);
+        CHECK(ppc_intc_ops.write(&ic, PPC_INTC_CPR, 4u, 0u) == EMU_FAULT_NONE);
+        CHECK(ppc_intc_ops.write(&ic, PPC_INTC_SSCIR0_3 + 3u, 1u,
+                                 PPC_INTC_SSCIR_SET) == EMU_FAULT_NONE);
+        CHECK(ic.req);
+        CHECK(ppc_intc_ops.write(&ic, PPC_INTC_CPR, 4u, 7u) == EMU_FAULT_NONE);
+        CHECK(!ic.req);
+        still_waits(next);
+        CHECK(ppc_intc_ops.write(&ic, PPC_INTC_CPR, 4u, 0u) == EMU_FAULT_NONE);
+        is_taken(next, &ic);
+        c->intc = NULL;
+    }
+    if (g_core.ops->select_backend != NULL) {
+        (void)g_core.ops->select_backend(g_core.cpu, false);
+    }
 }
 
 /*
@@ -1691,6 +1992,8 @@ void test_ppc(void)
     test_spe2_two_pages();
 #endif
     test_gdb_spefscr();
+    test_gdb_sprs();
+    test_wait_masked_again();
     test_decode_clears_everything();
     test_vle_length();
     test_alu();

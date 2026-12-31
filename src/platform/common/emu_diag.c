@@ -19,6 +19,15 @@
 #include "emu_console.h"
 
 #ifdef EMU_JIT_DIFF
+#if defined(__unix__)
+#include <stdlib.h>
+/* On a host the run ends with the first: printed and gone on from, no test that
+ * looked for its own words in the output would have failed for it. */
+#define stop() abort()
+#else
+#define stop() ((void)0)
+#endif
+
 /*
  * A block whose compiled code disagreed with the IR interpreter.
  *
@@ -40,11 +49,13 @@ void emu_jit_diff_report(uint32_t pc, uint32_t off, uint32_t want, uint32_t got)
     if (off == 0xFFFFFFFFu) { /* EMU_JIT_DIFF_RETIRED */
         emu_console_printf("jit-diff pc 0x%08x retired want %u got %u\n",
                            (unsigned)pc, (unsigned)want, (unsigned)got);
+        stop();
         return;
     }
     emu_console_printf("jit-diff pc 0x%08x +%u want 0x%08x got 0x%08x\n",
                        (unsigned)pc, (unsigned)off, (unsigned)want,
                        (unsigned)got);
+    stop();
 }
 #endif
 

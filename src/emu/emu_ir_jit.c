@@ -688,8 +688,8 @@ static uint32_t ir_translate(emu_cpu_t *cpu, uint32_t pc,
  * restoring registers does not undo a store -- least of all to a
  * peripheral.
  *
- * And any block that writes guest state past `diff_state_bytes`, which
- * is all the framework snapshots and puts back: an FP register, or a
+ * And any block that writes guest state past `diff_state_bytes` and
+ * `diff_words`, which are all the framework snapshots and puts back: an FP register, or a
  * register or flag word the frontend keeps further on (RV32 marks FS in
  * mstatus). The reference's write would still be there when the
  * compiled code ran, which then started from a state the guest was never
@@ -698,7 +698,7 @@ static uint32_t ir_translate(emu_cpu_t *cpu, uint32_t pc,
  * by accident until the reference modelled ORI.
  *
  * And a load is the reference's only where it is plain memory: the
- * block's RAM window or its image (diff_load). Anywhere else may be a
+ * block's RAM window or its image, armed or not (diff_load). Anywhere else may be a
  * device, where a read is an action -- isatest's read of the APLIC's
  * claim register acknowledged the interrupt, and the compiled code,
  * reading second, got 0 -- or may fault, and a fault writes trap state
@@ -729,11 +729,25 @@ static uint32_t diff_load(emu_cpu_t *cpu, uint32_t addr, uint32_t spec,
 
     if ((addr & (align - 1u)) == 0u &&
         (in_window(&g_ir.fast, g_ir.has_fast, addr, size) ||
-         in_window(&g_ir.rom, g_ir.has_fast && g_ir.has_rom, addr, size))) {
+         in_window(&g_ir.rom, g_ir.rom_plain, addr, size))) {
         return g_diff_target->load(cpu, addr, spec, out);
     }
     g_diff_left = true;
     return 1u; /* "trapped": the reference stops here */
+}
+
+/* Is the word at `off` among what the framework puts back? */
+static bool diff_kept(const emu_ir_frontend_t *fe, uint32_t off)
+{
+    if (off + 4u <= fe->diff_state_bytes) {
+        return true;
+    }
+    for (uint32_t i = 0; i < EMU_JIT_DIFF_WORDS; i++) {
+        if (fe->diff_words[i] == off && off != 0u) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static bool ir_diff_ref(emu_cpu_t *cpu, uint32_t *retired,
@@ -773,12 +787,12 @@ static bool ir_diff_ref(emu_cpu_t *cpu, uint32_t *retired,
         case EMU_IR_FPUT:
             return false;
         case EMU_IR_PUT:
-            if (t->reg_offset(in->imm) + 4u > fe->diff_state_bytes) {
+            if (!diff_kept(fe, t->reg_offset(in->imm))) {
                 return false;
             }
             break;
         case EMU_IR_SETF:
-            if (t->flags_offset + 4u > fe->diff_state_bytes) {
+            if (!diff_kept(fe, t->flags_offset)) {
                 return false;
             }
             break;
@@ -926,6 +940,7 @@ static bool ir_diff_ref(emu_cpu_t *cpu, uint32_t *retired,
         prefix##_ops_live.count_horizon = (fe).target->count_horizon;                                   \
         prefix##_ops_live.fault_not_charged = (fe).fault_not_charged;                                   \
         prefix##_ops_live.state_bytes = (fe).diff_state_bytes;                                          \
+        prefix##_ops_live.diff_words = (fe).diff_words;                                                 \
         if ((fe).target->flags_alone) {                                                                 \
             const uint32_t *const fb = (fe).target->flag_bit;                                           \
             prefix##_ops_live.diff_flags_offset = (fe).target->flags_offset;                            \

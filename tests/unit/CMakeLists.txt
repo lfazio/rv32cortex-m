@@ -986,6 +986,28 @@ foreach(_core armv8m armv8m-tz armv81m armv81m-tz armv6m)
         endif()
     endforeach()
 endforeach()
+# How many blocks EMU_JIT_DIFF had an answer for: a reference that declines a
+# block says nothing, and declined most of ARMv7-M's while its flag word was out
+# of the state that was kept (106 checked of CoreMark's 520).
+if(EMU_JIT_DIFF)
+    foreach(_g rv32:coremark:1[3-9][0-9]
+               ppc:ppc-coremark:1[7-9][0-9]
+               armv7m:armv7m-coremark:2[5-9][0-9])
+        string(REPLACE ":" ";" _p "${_g}")
+        list(GET _p 0 _core)
+        list(GET _p 1 _name)
+        list(GET _p 2 _want)
+        string(TOUPPER "${_core}" _on)
+        if(EMU_GUEST_ARCH_${_on} AND TARGET guest-${_name})
+            add_test(NAME jitdiff-checked-${_name}
+                     COMMAND emu-host --frontend ${_core} --jit
+                             "${CMAKE_BINARY_DIR}/guest/${_name}.elf")
+            set_tests_properties(jitdiff-checked-${_name} PROPERTIES
+                LABELS fast PASS_REGULAR_EXPRESSION "jit-diff checked ${_want} ")
+        endif()
+    endforeach()
+endif()
+
 # Loops two compilers vectorised for Helium (vloops.c), interpreted and
 # translated, against the same source built without it.
 foreach(_core armv81m armv81m-tz)
@@ -1799,6 +1821,16 @@ if(TARGET guest-isatest AND EMU_GUEST_ARCH_RV32)
         set_tests_properties(guest-sv32bench-jit PROPERTIES
             LABELS fast
             PASS_REGULAR_EXPRESSION "SV32BENCH-END")
+    endif()
+
+    if(TARGET guest-remap AND EMU_JIT AND Python3_FOUND)
+        add_test(NAME guest-remap-both
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/guest/same-on-both-backends.py"
+                         $<TARGET_FILE:emu-host>
+                         "${CMAKE_BINARY_DIR}/guest/remap.bin" REMAP-OK)
+        set_tests_properties(guest-remap-both PROPERTIES
+            LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
     endif()
 endif()
 

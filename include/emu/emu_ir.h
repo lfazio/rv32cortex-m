@@ -1754,9 +1754,14 @@ typedef struct emu_ir_block {
     emu_ir_ptwin_t pt;
     bool has_pt;
 
-    /* The image, for loads, likewise: see emu_ir_rom_window. */
+    /*
+     * The image, for loads, likewise: see emu_ir_rom_window. `rom_plain` says
+     * that there is one and that a load in it is a move, armed or not, which
+     * is what the differential checker asks: a literal is no device.
+     */
     emu_ir_fastmem_t rom;
     bool has_rom;
+    bool rom_plain;
 
     /* Set when the block ran out of room; it is then discarded. */
     bool overflow;
@@ -2493,6 +2498,9 @@ typedef struct emu_ir_frontend {
      * scratch that the two paths are not required to agree on.
      */
     uint32_t diff_state_bytes;
+    /* And words further on that blocks write, the core's own layout keeping
+     * them there: their offsets, 0 for none. */
+    uint32_t diff_words[EMU_JIT_DIFF_WORDS];
 } emu_ir_frontend_t;
 
 /*

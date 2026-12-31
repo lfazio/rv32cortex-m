@@ -160,6 +160,8 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # that lowering and see whether the
                                 # replay notices; run it from a worktree
 ./scripts/n6-free.sh [SERIAL]    # the N6 when no probe reaches its core
+./scripts/check-icache-sync.sh [TREE]  # the F746: the JIT's cache maintenance,
+                                # its buffer in SRAM1, where its absence shows
 tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7,
                                 # ARMv8-M's against an M33 (--board rp2350,
                                 # its SRAM alone; --suite tz: both of its
@@ -396,6 +398,10 @@ Each has cost more than one session, and every one recurred.
   that compares both backends' by the byte found an interrupt dated an instruction
   early and the one before it told twice, both older than the work
   (`etm-interrupt-by-the-dispatcher`).
+- **What a checker declines is counted by its cause**: `EMU_JIT_DIFF` declined 414 of
+  ARMv7-M CoreMark's 520 blocks, "for a literal" by its document and the list, and 2 were: the flag
+  word had been moved past the state it kept (`diff_words`, 298 checked). And what it found it
+  printed, which failed no test: a host's run ends there now.
 - **State a harness keeps and does not compare is a question it never
   asks**: fuzz-ir accumulated the FP flags and left them out of
   `same()`, with a comment; `VCMPE` made `VCMP` passed 14 inputs made to
@@ -1252,8 +1258,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
 - **System V wants rsp 16-aligned at a call**, and `jalr ra, ra` computes
   the target before writing the link.
 - **The M7 needs I-cache maintenance after emitting** (clean to PoU,
-  invalidate); it is the platform's (`board_sync_icache`), and it has not
-  been shown to fail -- say so.
+  invalidate); it is the platform's (`board_sync_icache`), and a shipped build runs without any
+  of it, its buffer beginning in DTCM. Ask it from SRAM1 (`check-icache-sync.sh`), where each
+  piece taken out fails CoreMark or `remap`.
 
 ### Architecture details that cost a session
 

@@ -570,6 +570,7 @@ void emu_ir_reset(emu_ir_block_t *b)
     b->dtlb.within = false;
     b->has_pt = false;
     b->has_rom = false;
+    b->rom_plain = false;
 }
 
 /* ------------------------------------------------------------------ */

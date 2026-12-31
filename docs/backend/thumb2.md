@@ -1020,13 +1020,33 @@ inherited `.sync = NULL` from a macro shared with x86-64 — whose caches
 *are* coherent with instruction fetch, so the comment justifying it was
 true where it was written and false where it was copied.
 
-**It has not been shown to fail without the maintenance.** CoreMark on
-the F746 with `.sync` back at `NULL` — 25 iterations, 55,452 translations
-into a 12 KB buffer with 55,441 evictions — came out identical to the
-fixed build. The change is kept because the architecture requires it,
-**not** because a failure was observed. Do not read "the A/B showed
-nothing" as "the maintenance is unnecessary"; read it as "this workload
-cannot see it".
+**What fails without it, and where.** On the F746 with nothing taken out of a shipped
+build but the maintenance, nothing does: the buffer begins in DTCM
+([placement](../jit/tuning.md)), which has no cache in front of it. CoreMark at a 16 KB
+buffer, 170 compactions, is the same to the instruction with `board_sync_icache` empty.
+Moved past it into SRAM1 (`-DEMU_LAYOUT_PAD_BSS=65536`), each piece taken out by itself:
+
+| taken out | CoreMark | `remap` |
+|---|---|---|
+| all of it | does not finish | |
+| the I-cache's invalidation | does not finish | |
+| the D-cache's clean | does not finish | |
+| after a translation | does not finish | |
+| after a compaction | does not finish | |
+| after a link is made (`ir_patch_link`) | does not finish | |
+| after a block is retired (`ir_emit_jump`) | runs right | 659 rounds of 2,000 run the old page |
+| nothing | runs right | runs right |
+
+`remap` (`tests/guest/remap.c`) puts another physical page of code behind an address
+that a block is linked to, and names that address alone in its `SFENCE.VMA`: no other
+guest has a link into a page it retires. `scripts/check-icache-sync.sh` runs both guests from
+SRAM1, and refuses to answer if the buffer is not there. A buffer larger than what the
+core's state leaves of the 64 KB of DTCM has its end in SRAM1 in a shipped build too:
+RV32's and G4MH's 64 KB by a little, PowerPC's and ARMv7-M's 96 KB by a third.
+
+An earlier try, CoreMark with a 12 KB buffer and `.sync` back at `NULL`, 55,452
+translations, had shown nothing either, and was written down as "this workload cannot
+see it". It was not the workload that could not.
 
 ## Sizes
 

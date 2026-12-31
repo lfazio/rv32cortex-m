@@ -99,6 +99,8 @@ bool st_dma_put(st_t *s, uint8_t v)
     if (f->held == sizeof(f->fifo)) {
         f->held = 0u;
         if (f->address + sizeof(f->fifo) <= s->ram_size) {
+            m68k_dma_writes(s->cpu, f->address, sizeof(f->fifo),
+                            st_cpu_time(s, s->happening));
             memcpy(s->ram + f->address, f->fifo, sizeof(f->fifo));
 #if EMU_HAVE_JIT
             m68k_code_wrote(s->cpu, f->address, sizeof(f->fifo));

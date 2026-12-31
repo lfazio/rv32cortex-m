@@ -386,8 +386,8 @@ bool amiga_disk_slot(amiga_t *a)
     {
         uint8_t *const p = a->chip + (f->pt & a->mask);
 
+        amiga_dma_writes(a, f->pt & a->mask);
         put16(p, f->fifo[0]);
-        amiga_wrote(a, f->pt & a->mask);
     }
     f->held--;
     memmove(&f->fifo[0], &f->fifo[1], sizeof(f->fifo) - sizeof(f->fifo[0]));

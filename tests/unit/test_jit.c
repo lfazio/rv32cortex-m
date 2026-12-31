@@ -644,7 +644,7 @@ static void test_cap_limit(void)
  * agrees is not. A real cpu, because the check copies state_bytes of it.
  */
 static uint32_t g_ref_retired;
-static uint32_t g_diff_cpu[4];
+static uint32_t g_diff_cpu[6]; /* four of its state, and two words further on */
 
 static bool stub_diff_ref(emu_cpu_t *cpu, uint32_t *retired)
 {
@@ -659,7 +659,7 @@ static const emu_jit_ops_t k_stub_diff_ops = {
     .translate = stub_translate_ret1,
     .interp = &k_stub_interp,
     .diff_ref = stub_diff_ref,
-    .state_bytes = sizeof(g_diff_cpu),
+    .state_bytes = 16u,
     .relocatable = false,
 };
 
@@ -681,6 +681,67 @@ static void test_diff_compares_retired(void)
             CHECK_EQ(g_diff_got, 1u);
         }
     }
+}
+
+/*
+ * What a frontend keeps past its first bytes, by word: put back before the block
+ * runs, whether the reference had an answer or left off halfway, and compared --
+ * the flags by their mask. The block writes none of it.
+ */
+static uint32_t g_ref_word[2];
+static bool g_ref_leaves;
+
+static bool stub_diff_words_ref(emu_cpu_t *cpu, uint32_t *retired)
+{
+    (void)cpu;
+    g_diff_cpu[4] = g_ref_word[0];
+    g_diff_cpu[5] = g_ref_word[1];
+    *retired = 1u;
+    return !g_ref_leaves;
+}
+
+static void test_diff_words(void)
+{
+    static const uint32_t k_word[EMU_JIT_DIFF_WORDS] = {16u, 20u};
+    static const struct {
+        uint32_t w0, w1;
+        bool leaves;
+        uint32_t off, want, got; /* 0 for nothing said */
+    } k_case[] = {
+        {0x51234567u, 0x89ABCDEFu, false, 0u, 0u, 0u},
+        {0x5FFFFFFFu, 0x89ABCDEFu, false, 0u, 0u, 0u}, /* past the mask */
+        {0xD1234567u, 0x89ABCDEFu, false, 16u, 0xD0000000u, 0x50000000u},
+        {0x51234567u, 0x89ABCDEEu, false, 20u, 0x89ABCDEEu, 0x89ABCDEFu},
+        {0u, 0u, true, 0u, 0u, 0u},
+    };
+    emu_jit_ops_t ops = k_stub_diff_ops;
+
+    ops.diff_ref = stub_diff_words_ref;
+    ops.diff_words = k_word;
+    ops.diff_flags_offset = 16u;
+    ops.diff_flags_mask = 0xF0000000u;
+    for (uint32_t i = 0; i < sizeof(k_case) / sizeof(k_case[0]); i++) {
+        uint32_t retired = 0u;
+
+        emu_jit_flush();
+        g_diff_reports = 0u;
+        g_ctx = CTX_LO;
+        g_diff_cpu[4] = 0x51234567u;
+        g_diff_cpu[5] = 0x89ABCDEFu;
+        g_ref_word[0] = k_case[i].w0;
+        g_ref_word[1] = k_case[i].w1;
+        g_ref_leaves = k_case[i].leaves;
+        (void)emu_jit_run((emu_cpu_t *)(void *)g_diff_cpu, 64u, &retired, &ops);
+        CHECK_EQ(g_diff_cpu[4], 0x51234567u);
+        CHECK_EQ(g_diff_cpu[5], 0x89ABCDEFu);
+        CHECK_EQ(g_diff_reports, k_case[i].off != 0u ? 1u : 0u);
+        if (k_case[i].off != 0u) {
+            CHECK_EQ(g_diff_off, k_case[i].off);
+            CHECK_EQ(g_diff_want, k_case[i].want);
+            CHECK_EQ(g_diff_got, k_case[i].got);
+        }
+    }
+    emu_jit_flush();
 }
 #endif
 
@@ -1831,6 +1892,7 @@ void test_jit(void)
     test_cap_limit();
 #if defined(EMU_JIT_DIFF)
     test_diff_compares_retired();
+    test_diff_words();
 #endif
     test_invalidate_range_retires_only_overlap();
     test_invalidate_range_reopens_only_its_declines();

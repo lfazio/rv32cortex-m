@@ -927,6 +927,11 @@ add_guest_image(sv32bench-paged
     SOURCES start.S sv32bench.c FLAGS -DSV32BENCH_PAGING=1
             -DRV32_EXT_PMP=$<BOOL:${RV32_EXT_PMP}>)
 
+# Another physical page of code at an address that was running, and SFENCE.VMA for
+# that address alone (remap.c).
+add_guest_image(remap
+    SOURCES start.S remap.c FLAGS -DRV32_EXT_PMP=$<BOOL:${RV32_EXT_PMP}>)
+
 # Floating point, and deliberately no PMP: isatest arms one early, after
 # which fetch_guard sends everything to the interpreter and no FP change
 # can be measured on the JIT at all. See CLAUDE.md.

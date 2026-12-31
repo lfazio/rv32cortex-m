@@ -2736,6 +2736,80 @@ static void test_read_sectors(void)
     CHECK_EQ(dma_address(), 0x100100u);
 }
 
+/*
+ * A sector read over the program that is running, which is the same bytes: a
+ * word that the processor had fetched by then is held, and by when that is
+ * depends on how long ago it was. Each sixteen bytes are a loop, and the one
+ * that runs is where the disk's next sixteen go, stepped an instruction a time.
+ */
+static void test_read_over_next(void)
+{
+    enum { AT = 0x10000 };
+    uint32_t both = 0u;
+    uint32_t one = 0u;
+    uint32_t none = 0u;
+    uint32_t apart = 0u;
+
+    drive(false);
+    (void)command(0x03u);
+    for (uint32_t i = 0u; i < 512u; i += 2u) {
+        /* moveq, exg, a move of an immediate word, moveq, bra.s */
+        static const uint16_t k_loop[8] = {0x7001u, 0xC141u, 0x363Cu, 0x1234u,
+                                           0x7202u, 0x7403u, 0x7604u, 0x60F0u};
+        const uint32_t w = k_loop[i / 2u % 8u];
+
+        g_disk[0][3u * 512u + i] = (uint8_t)(w >> 8);
+        g_disk[0][3u * 512u + i + 1u] = (uint8_t)w;
+        g_ram[AT + i] = (uint8_t)(w >> 8);
+        g_ram[AT + i + 1u] = (uint8_t)w;
+    }
+    for (uint32_t turn = 0u; turn < 4u; turn++) {
+        dma(AT, 1u, false);
+        set(2u, 4u);
+        wr(DMA, 2u, 0x80u);
+        wr(FDC, 2u, 0x80u);
+        c->sr_sys = M68K_SR_S | M68K_SR_I;
+        c->state = EMU_STATE_RUNNING;
+        while (!done()) {
+            const uint32_t to = s->fdc.address;
+            const uint64_t due = s->at[ST_EV_FDC];
+            uint64_t end;
+            uint32_t want = 0u;
+            uint32_t got = 0u;
+
+            if (c->pc < to || c->pc >= to + 16u) { /* at any of its places */
+                c->pc = to + 2u * ((to / 16u + 3u * turn) % 3u);
+                c->attn.why.held = 0u;
+            }
+            (void)atari_st_frontend.step((emu_cpu_t *)(void *)c);
+            end = c->cycles;
+            if (s->fdc.address == to) {
+                continue;
+            }
+            for (uint32_t i = 0u; i < 2u; i++) {
+                const uint32_t at = c->pc + 2u * i;
+
+                /* read by 8 periods ago, or by 4 */
+                if (at >= to && at < to + 16u && end - due <= 8u - 4u * i) {
+                    want |= 1u << i;
+                }
+                if (c->attn.why.held != 0u && c->held[(at >> 1) & 1u].at == at) {
+                    got |= 1u << i;
+                }
+            }
+            apart += want != got;
+            both += got == 3u;
+            one += got == 1u;
+            none += got == 0u;
+        }
+    }
+    CHECK_EQ(apart, 0u);
+    printf("  a sector over the program: both words %u, one %u, none %u\n",
+           both, one, none);
+    CHECK(both > 10u && one > 10u);
+    CHECK_EQ(sector_wrong(AT, 0u, 0u, 4u), 0u);
+}
+
 static void test_write_sectors(void)
 {
     const uint32_t at_disk = (3u * 2u * 9u + 4u) * 512u; /* 3, 0, 5 */
@@ -5491,6 +5565,84 @@ static void test_blit_frames(void)
     CHECK_EQ(s->blit.words, 512u * 1024u);
 }
 
+/*
+ * What it writes over, two words of which the processor has already. A
+ * loop starts it over what comes next, forty times, with one routine and
+ * another in turn; the first two words are the routine from the time before
+ * and the rest are the new one's. In sums that double, so that which came
+ * first shows. The third routine's instruction is three words long, and is
+ * made of both.
+ */
+static void test_blit_over_next(void)
+{
+    enum { NEXT = 0x6000 + 2 * 19, TURNS = 40 };
+    static const uint16_t k_program[] = {
+        0x7E27u, /* moveq #39,%d7           */
+        0x21C9u, 0x8A24u, /* l: movel %a1,0x8A24.w   */
+        0x21CAu, 0x8A32u, /* movel %a2,0x8A32.w      */
+        0x31FCu, 0x0006u, 0x8A36u, /* movew #6,0x8A36.w       */
+        0x31FCu, 0x0001u, 0x8A38u, /* movew #1,0x8A38.w       */
+        0xD281u, /* addl %d1,%d1            */
+        0xD884u, /* addl %d4,%d4            */
+        0xC34Du, /* exg %a1,%a5             */
+        0x4E71u, 0x4E71u, /* nop; nop                */
+        0x11FCu, 0x00C0u, 0x8A3Cu, /* moveb #0xC0,0x8A3C.w    */
+        0x5281u, 0x5281u, 0x5284u, /* addql #1,%d1; the same; addql #1,%d4 */
+        0x5284u, 0x4E71u, 0x4E71u, /* the same; nop; nop      */
+        0x51CFu, 0xFFCEu, /* dbf %d7,l               */
+        0x4E72u, 0x2700u, /* stop #0x2700            */
+    };
+    static const uint16_t k_long[] = {0x263Cu, 0x1234u, 0x5678u, 0x4E71u, 0x4E71u, 0x4E71u};
+    static const uint16_t k_new[] = {0x263Cu, 0x9ABCu, 0xDEF0u, 0x4E71u, 0x4E71u, 0x4E71u};
+
+    for (uint32_t k = 0u; k < 4u; k++) {
+        const bool jit = (k & 1u) != 0u;
+        const uint32_t how = ((k & 2u) != 0u) ? 0x80u : 0xC0u; /* to share, or not */
+        uint16_t w[sizeof(k_program) / 2u];
+        uint32_t d1 = 0u;
+        uint32_t d4 = 0u;
+
+        with_memory("blitter");
+        if (!atari_st_frontend.select_backend((emu_cpu_t *)(void *)c, jit)) {
+            continue;
+        }
+        memcpy(w, k_program, sizeof(w));
+        w[17] = (uint16_t)how;
+        for (uint32_t i = 0u; i < 6u; i++) {
+            const uint16_t one = w[19u + i];
+
+            wr(0x7000u + 2u * i, 2u, one);
+            /* addql #3 where it is #1 */
+            wr(0x7100u + 2u * i, 2u, (one != 0x4E71u) ? one + 0x0400u : one);
+        }
+        blit_copy(0x7000u, NEXT, 6u, 1u, 0u);
+        c->r[9] = 0x7100u;
+        c->r[10] = NEXT;
+        c->r[13] = 0x7000u;
+        c->r[1] = c->r[4] = 0u;
+        for (uint32_t i = 0u; i < TURNS; i++) {
+            const uint32_t was = ((i & 1u) == 0u) ? 1u : 3u;
+
+            d1 = 2u * d1 + 2u * was;
+            d4 = 2u * d4 + 2u * (4u - was);
+        }
+        run_program(w, sizeof(w) / 2u);
+        CHECK_EQ(c->r[1], d1);
+        CHECK_EQ(c->r[4], d4);
+
+        for (uint32_t i = 0u; i < 6u; i++) {
+            w[19u + i] = k_long[i];
+            wr(0x7000u + 2u * i, 2u, k_new[i]);
+        }
+        w[0] = 0x7E00u; /* once */
+        c->r[9] = 0x7000u;
+        run_program(w, sizeof(w) / 2u);
+        CHECK_EQ(c->r[3], 0x1234DEF0u);
+        CHECK_EQ(rl(NEXT + 2u), 0x9ABCDEF0u);
+        CHECK(atari_st_frontend.select_backend((emu_cpu_t *)(void *)c, false));
+    }
+}
+
 #if EMU_HAVE_JIT
 /* It writes over a routine that has been translated, and the next call is
  * of the new one. */
@@ -6364,6 +6516,7 @@ void test_atarist(void)
     test_blit_interrupt();
     test_blit_turns();
     test_blit_frames();
+    test_blit_over_next();
     test_blit_stopped();
 #if EMU_HAVE_JIT
     test_blit_over_code();
@@ -6383,6 +6536,7 @@ void test_atarist(void)
     test_fdc_registers();
     test_seek();
     test_read_sectors();
+    test_read_over_next();
     test_write_sectors();
     test_read_address();
     test_tracks();

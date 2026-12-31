@@ -534,12 +534,18 @@ static const char *build_memory_map(const emu_gdb_t *g)
 /* Commands                                                            */
 /* ------------------------------------------------------------------ */
 
+/* How many registers `g` and `G` carry (emu_gdb.h). */
+static unsigned g_packet_regs(const emu_gdb_t *g)
+{
+    return (g->target->g_nregs != 0u) ? g->target->g_nregs : g->target->nregs;
+}
+
 static void cmd_read_regs(emu_gdb_t *g)
 {
     char body[EMU_GDB_MAX_PACKET];
     uint32_t n = 0;
 
-    for (unsigned r = 0; r < g->target->nregs; r++) {
+    for (unsigned r = 0; r < g_packet_regs(g); r++) {
         const unsigned w = 2u * reg_width(g, r);
 
         if (n + w >= sizeof(body)) {
@@ -556,7 +562,7 @@ static void cmd_write_regs(emu_gdb_t *g, const uint8_t *p, uint32_t len)
 {
     uint32_t at = 0;
 
-    for (unsigned r = 0; r < g->target->nregs; r++) {
+    for (unsigned r = 0; r < g_packet_regs(g); r++) {
         const unsigned w = 2u * reg_width(g, r);
 
         if (at + w > len) {

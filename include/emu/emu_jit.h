@@ -27,6 +27,9 @@
 #include "emu_backend.h"
 #include "emu_cpu.h"
 
+/* Words of a core's state a differential check keeps beside its first bytes. */
+#define EMU_JIT_DIFF_WORDS 2u
+
 /*
  * Which host this build can emit for, and whether it was asked to.
  *
@@ -757,6 +760,7 @@ typedef struct emu_jit_ops {
      */
     bool (*diff_ref)(emu_cpu_t *cpu, uint32_t *retired);
     uint32_t state_bytes;
+    const uint32_t *diff_words; /* EMU_JIT_DIFF_WORDS more, by offset; 0 none */
 
     /*
      * The flag word, compared through `diff_flags_mask` only -- 0 for

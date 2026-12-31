@@ -238,11 +238,26 @@ its architecture, so it gets the default.
   here with a second core, and using it needs FreeRTOS's SMP port for it
   plus the same `EMU_SMP` the host build sets.
 
-## Investigate
+## What the contract costs
 
-- **Whether the frontend contract costs anything measurable.** It should
-  not — one indirect call per 4096 instructions — but it has never been
-  A/B'd against the pre-split code.
+One indirect call per 4,096 instructions, and nothing that can be told from where the
+linker puts things. The commit that split the frontends from the runtime (f7e79201) against
+the one before it (c9ec4b12), RV32 CoreMark on the F746, host cycles an instruction, each
+built three times with its functions aligned to 16, 32 and 64 bytes; both retire the same
+instructions, make the same 14,404 translations and print the same CRC:
+
+| | before | after | the means |
+|---|---|---|---|
+| interpreted | 115.68, 119.53, 121.36 | 118.46, 116.84, 119.89 | -0.4% |
+| JIT, 64 KB | 13.30, 13.24, 13.30 | 14.31, 14.35, 14.16 | +7.5% |
+| JIT, the data at the same addresses in both | 13.93, 14.23, 14.05 | 14.39, 14.26, 14.18 | +1.5% |
+
+The 7.5% held at the three alignments and was not the contract: the split had
+moved the hart, the block table and the code buffer about in RAM, which an alignment of the
+code does not undo. With the six of them at one address in both (a linker script for the
+occasion) the rows run from +0.2% to +3.3%. Nor is what is left the indirect call:
+in slices sixteen times longer, sixteen times fewer of them, the pair at 16 bytes is
+13.88 and 14.33, the same gap.
 
 ## Discarded
 

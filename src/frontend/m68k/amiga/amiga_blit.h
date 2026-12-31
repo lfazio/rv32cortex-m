@@ -15,7 +15,7 @@ typedef struct {
     /* --- the machine's --- */
     uint8_t *chip;
     uint32_t mask; /* of an address in it: its size, less two */
-    void (*wrote)(void *ctx, uint32_t addr); /* a word; or NULL */
+    void (*writes)(void *ctx, uint32_t addr); /* a word, before it does; or NULL */
     void *ctx;
 
     /* --- registers --- */

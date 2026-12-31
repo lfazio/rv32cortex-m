@@ -158,6 +158,15 @@ one_frontend_in() {
             echo "maint flush register-cache"
             echo 'printf "EV_SPLIT %x %x\n", $r3, $ev3.v2_int32[0]'
             echo 'set $ev3.uint64 = $sev'
+            # An SPR, which is past the end of the `g` packet: written and
+            # read back by its name. Not by `printf`: a register that gdb
+            # does not know is a variable of its own, which reads back too.
+            echo 'set $dear = 0x1234ABCD'
+            echo "maint flush register-cache"
+            echo "info registers dear"
+            echo 'set $dear = 0'
+            echo "maint flush register-cache"
+            echo "info registers spr"
         fi
         echo 'set $before = $pc'
         echo 'x/2i $pc'
@@ -206,6 +215,12 @@ one_frontend_in() {
         expect_eq "\$ev3 is 64 bits" "$(field EV_SIZE 1 "$log")" "8"
         expect_eq "\$ev3 low is r3" "$(field EV_SPLIT 1 "$log")" "55667788"
         expect_eq "\$ev3 high is ev3h" "$(field EV_SPLIT 2 "$log")" "11223344"
+        # a value has its 0x: `maint print` has a row of each name too
+        expect_eq "\$dear written" \
+                  "$(awk '$1 == "dear" && $2 ~ /^0x/ { print $2; exit }' "$log")" \
+                  "0x1234abcd"
+        expect_eq "info registers spr" \
+                  "$(grep -c '^\(srr[01]\|ivor[0-9]*\|mas[0-9]\|svr\)  *0x' "$log")" "29"
     fi
     expect_ne "stepi moves the pc" "$(field STEP 1 "$log")" \
               "$(field STEP 2 "$log")"

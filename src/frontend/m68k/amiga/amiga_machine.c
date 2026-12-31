@@ -488,9 +488,17 @@ void amiga_wrote(amiga_t *a, uint32_t addr)
 #endif
 }
 
-static void blitted(void *ctx, uint32_t addr)
+/* A word of chip memory, by somebody else than the processor and in this slot:
+ * before it is. */
+void amiga_dma_writes(amiga_t *a, uint32_t addr)
 {
-    amiga_wrote(ctx, addr);
+    m68k_dma_writes(a->cpu, addr, 2u, a->agnus.at * a->cck);
+    amiga_wrote(a, addr);
+}
+
+static void blitter_writes(void *ctx, uint32_t addr)
+{
+    amiga_dma_writes(ctx, addr);
 }
 
 /* ------------------------------------------------------------------ */
@@ -653,7 +661,7 @@ static void power_on(amiga_t *a)
     a->agnus.at = a->cpu->cycles / a->cck;
     a->blit.chip = a->chip;
     a->blit.mask = a->mask;
-    a->blit.wrote = blitted;
+    a->blit.writes = blitter_writes;
     a->blit.ctx = a;
     a->audio.irq = audio_irq;
     a->audio.pending = audio_pending;
@@ -953,11 +961,13 @@ static emu_run_reason_t run_by(emu_cpu_t *cpu, uint32_t budget, uint32_t *retire
     while (done < budget && !a->leave) {
         uint32_t did = 0u;
 
+        c->rested = 0u;
         reason = m68k_ops_until(cpu, budget - done, &did, step);
         done += did;
         if (reason == EMU_RUN_HALTED) {
             break;
         }
+        c->rested = c->cycles;
         if (reason == EMU_RUN_WFI && c->state == EMU_STATE_WFI &&
             c->cycles < c->deadline) {
             if ((c->sr_sys & M68K_SR_I) == M68K_SR_I) {

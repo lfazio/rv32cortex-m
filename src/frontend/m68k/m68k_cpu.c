@@ -7,6 +7,8 @@
 
 #include "m68k/m68k_cpu.h"
 
+#include "m68k/m68k_decode.h"
+
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
@@ -494,6 +496,65 @@ static void take(m68k_cpu_t *c, uint32_t level)
     if (stack_frame(c, pc, sr)) {
         c->r[M68K_SP] -= 6u;
         vector_to(c, vector);
+    }
+}
+
+/* The word at `at`, which is about to be written over, is what the processor
+ * runs there: unless it holds one of there already, this being the second
+ * write to it. */
+void m68k_hold(m68k_cpu_t *c, uint32_t at)
+{
+    uint16_t w;
+
+    if (c->attn.why.held == 0u) {
+        c->held[0].at = 1u;
+        c->held[1].at = 1u;
+        c->attn.why.held = 1u;
+    }
+    if (c->held[(at >> 1) & 1u].at != at &&
+        emu_bus_fetch16_be(c->bus, at, &w) == EMU_FAULT_NONE) {
+        c->held[(at >> 1) & 1u].at = at;
+        c->held[(at >> 1) & 1u].w = w;
+    }
+}
+
+/*
+ * What a blitter or a disk writes over. The last thing that an instruction
+ * does is, as a rule, to fetch a word, the second of the two that the
+ * processor then has; the first is the fetch before, or older. So of the two
+ * after an instruction that has ended, one was read in the 4 periods before
+ * that and one in the 4 before those, at the latest, and who writes later has
+ * written behind it. Inside an instruction it is the word after it alone, read
+ * as its own last word was taken; the one behind that is not asked about.
+ */
+void m68k_dma_near(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint64_t when)
+{
+    const uint32_t pc = c->pc & M68K_ADDR_MASK;
+    uint32_t i = 0u;
+    uint32_t end = 2u;
+    uint64_t fetched = c->rested; /* a word `i`, plus 8 */
+
+    if (m68k_is_later(c)) {
+        return;
+    }
+    if (c->rested == 0u) {
+        m68k_insn_t d;
+        uint16_t w;
+
+        if (emu_bus_fetch16_be(c->bus, pc, &w) != EMU_FAULT_NONE) {
+            return;
+        }
+        m68k_decode(w, &d);
+        i = d.words;
+        end = i + 1u;
+        fetched = c->cycles;
+    }
+    for (; i < end; i++) {
+        const uint32_t at = (pc + 2u * i) & M68K_ADDR_MASK;
+
+        if (addr < at + 2u && addr + size > at && when + 8u >= fetched + 4u * i) {
+            m68k_hold(c, at);
+        }
     }
 }
 
