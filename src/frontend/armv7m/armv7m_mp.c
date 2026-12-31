@@ -127,9 +127,8 @@ static void drive(uint32_t k, uint32_t source, bool level)
 {
     const uint32_t w = source >> 5;
     const uint32_t bit = 1u << (source & 31u);
-    const bool was = (g.line[k][w] & bit) != 0u;
 
-    if (source >= ARMV7M_NIRQ || was == level) {
+    if (source >= ARMV7M_NIRQ || ((g.line[k][w] & bit) != 0u) == level) {
         return;
     }
     g.line[k][w] ^= bit;
@@ -778,9 +777,7 @@ void armv7m_mp_hit(armv7m_cpu_t *c, uint32_t addr)
 #endif
     if (addr - g.code_lo < g.code_span &&
         (g.wide || marked((addr - g.base) >> 12))) {
-        g.code_span = 0u;
-        g.wide = false;
-        memset(g.bits, 0, sizeof(g.bits));
+        g.code_span = 0u; /* the next mark begins again */
         code = true;
     }
     if (gone || code) {
@@ -818,6 +815,8 @@ void armv7m_mp_reset(armv7m_cpu_t *c)
     c->wfe = false;
     c->strex = ARMV7M_STREX_NONE;
     c->fresh = false;
+    c->smc_stop = false;
+    c->smc_lo = 0u; /* of a span of nothing: the last machine's */
     if (!c->mp) {
         return;
     }
@@ -827,10 +826,8 @@ void armv7m_mp_reset(armv7m_cpu_t *c)
         memset(g.resv, 0, sizeof(g.resv));
         memset(g.line, 0, sizeof(g.line));
         memset(g.raise, 0, sizeof(g.raise));
-        memset(g.bits, 0, sizeof(g.bits));
         g.heard = HEARD_NOTHING;
         g.code_span = 0u;
-        g.wide = false;
         return;
     }
     c->state = EMU_STATE_HELD;

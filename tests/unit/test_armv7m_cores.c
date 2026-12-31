@@ -22,7 +22,9 @@
 #include "../../src/frontend/armv7m/armv8m_tz.h"
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 #if ARMV7M_CORE_COUNT > 1
@@ -30,7 +32,9 @@
 #define RAM 0x20000000u
 #define CODE (RAM + 0x1000u) /* core k's own, 1 KB each */
 #define SIO 0xD0000000u
+#define ROM 0x10000000u /* that nobody may write */
 #define NS 0x20000u
+#define CPUID 0x000u
 #define FIFO_ST 0x050u
 #define FIFO_WR 0x054u
 #define FIFO_RD 0x058u
@@ -57,9 +61,13 @@ static struct {
     emu_system_t sys;
     emu_bus_t bus[2];
     uint32_t ram[0x8000];
+    uint32_t rom[4];
     armv7m_cpu_t *c[2];
     const char *name;
 } s;
+
+/* Both as they were before they had run anything. */
+static armv7m_cpu_t g_first[2];
 
 static bool start(const char *name, unsigned cores)
 {
@@ -72,6 +80,13 @@ static bool start(const char *name, unsigned cores)
                             .kind = EMU_MEM_RAM,
                             .perm = EMU_PERM_RWX,
                             .widths = EMU_WANY};
+    const emu_region_t rom = {.base = ROM,
+                              .size = sizeof(s.rom),
+                              .host = s.rom,
+                              .name = "rom",
+                              .kind = EMU_MEM_ROM,
+                              .perm = EMU_PERM_R,
+                              .widths = EMU_WANY};
 
     if (ops == NULL) {
         return false;
@@ -81,6 +96,7 @@ static bool start(const char *name, unsigned cores)
     for (unsigned k = 0u; k < cores; k++) {
         emu_bus_init(&s.bus[k]);
         CHECK(emu_bus_add(&s.bus[k], &r));
+        CHECK(emu_bus_add(&s.bus[k], &rom));
     }
     /* The vector table: the stack, the entry, and a handler that returns. */
     s.ram[0x400] = RAM + 0x8000u;
@@ -131,10 +147,9 @@ static uint32_t run(unsigned k, uint32_t a, uint32_t b, uint32_t n)
 }
 
 /* Core 1 by the boot ROM's words. */
-static uint32_t launch(void)
+static uint32_t launch_at(uint32_t vtor, uint32_t sp, uint32_t entry)
 {
-    const uint32_t says[6] = {0u, 0u, 1u, RAM + 0x1000u, RAM + 0x7000u,
-                              CODE + 0x200u + 1u};
+    const uint32_t says[6] = {0u, 0u, 1u, vtor, sp, entry};
     uint32_t wrong = 0u;
 
     while ((rd(0u, SIO + FIFO_ST) & 1u) != 0u) {
@@ -145,6 +160,11 @@ static uint32_t launch(void)
         wrong += rd(0u, SIO + FIFO_RD) != says[i] ? 1u : 0u;
     }
     return wrong;
+}
+
+static uint32_t launch(void)
+{
+    return launch_at(RAM + 0x1000u, RAM + 0x7000u, CODE + 0x200u + 1u);
 }
 
 /* ------------------------------------------------------------------ */
@@ -172,6 +192,7 @@ static void test_launch(void)
     CHECK_EQ(s.c[1]->r[ARMV7M_PC], CODE + 0x200u);
     CHECK_EQ(s.c[1]->r[ARMV7M_SP], RAM + 0x7000u);
     CHECK_EQ(s.c[1]->vtor, RAM + 0x1000u);
+    CHECK_EQ(s.c[1]->xpsr, ARMV7M_T);
     emu_core_status(&s.sys.core[1], &st);
     CHECK_EQ(st.state, EMU_STATE_RUNNING);
     /* And once it runs a word is a word. */
@@ -263,6 +284,114 @@ static void test_fifos(void)
     CHECK(full > 200u && empty > 200u);
 }
 
+/*
+ * The board's own lines, which both cores have: any of them, up and down at
+ * any time, against a model that has a level and a latch for each. A line
+ * that went up and down before the core looked was still up; one that the
+ * core has not got is nobody's.
+ */
+static void test_lines(void)
+{
+    static const uint32_t k_source[] = {1u, 2u, 14u, 33u, 40u, 51u, 64u, 97u};
+    /* An M0+ has 32 of them here, an M33 the RP2350's 52. */
+    const uint32_t n = armv7m_is_v6(s.c[0]) ? 3u
+                       : armv7m_is_v8(s.c[0]) && !armv7m_is_v81(s.c[0]) ? 6u
+                                                                        : 8u;
+    bool level[8] = {false}, latch[2][8] = {{false}};
+    uint32_t seed = 5u, wrong = 0u, short_ones = 0u;
+
+    for (unsigned k = 0u; k < 2u; k++) {
+        for (uint32_t w = 0u; w < 4u; w++) {
+            wr(k, ICPR + 4u * w, 0xFFFFFFFFu);
+        }
+    }
+    for (uint32_t i = 0u; i < 20000u; i++) {
+        seed = seed * 1103515245u + 12345u;
+        /* Some of them at once, and then somebody looks. */
+        for (uint32_t t = (seed >> 9) & 3u; t != 0u; t--) {
+            seed = seed * 1103515245u + 12345u;
+            const uint32_t j = (seed >> 12) % n;
+
+            level[j] = !level[j];
+            latch[0][j] = latch[0][j] || level[j];
+            latch[1][j] = latch[1][j] || level[j];
+            armv7m_mp_line(k_source[j], level[j]);
+            if ((seed & 0x100000u) != 0u && level[j]) {
+                level[j] = false;
+                armv7m_mp_line(k_source[j], false);
+                short_ones++;
+            }
+        }
+        armv7m_mp_line(ARMV7M_NIRQ, true);
+        armv7m_mp_line(0xFFFFFFFFu, true);
+        const unsigned k = (seed >> 16) & 1u;
+        const uint32_t j = (seed >> 17) % n;
+        const uint32_t w = k_source[j] >> 5, b = 1u << (k_source[j] & 31u);
+
+        if ((seed & 0x400000u) != 0u) {
+            wr(k, ICPR + 4u * w, b);
+            latch[k][j] = level[j];
+        }
+        for (uint32_t o = 0u; o < n; o++) {
+            const uint32_t at = k_source[o];
+
+            wrong += (((rd(k, ISPR + 4u * (at >> 5)) >> (at & 31u)) & 1u) != 0u) !=
+                             latch[k][o]
+                         ? 1u
+                         : 0u;
+        }
+    }
+    CHECK_EQ(wrong, 0u);
+    CHECK(short_ones > 1000u);
+    for (uint32_t j = 0u; j < n; j++) {
+        armv7m_mp_line(k_source[j], false);
+        for (unsigned k = 0u; k < 2u; k++) {
+            wr(k, ICPR + 4u * (k_source[j] >> 5), 1u << (k_source[j] & 31u));
+        }
+    }
+}
+
+/* A byte and a halfword of the block's registers, and what is none. */
+static void test_narrow(void)
+{
+    const emu_fault_t bells =
+        armv7m_is_v6(s.c[0]) ? EMU_FAULT_LOAD : EMU_FAULT_NONE;
+    uint32_t v = 0u;
+
+    CHECK_EQ(rd(0u, SIO + CPUID), 0u);
+    CHECK_EQ(rd(1u, SIO + CPUID), 1u);
+    CHECK_EQ(rd(1u, SIO + FIFO_WR), 0u); /* it is for writing */
+    wr(1u, SIO + SPIN_ST, 0xFFu); /* and these for reading */
+    wr(1u, SIO + CPUID, 0xFFu);
+    CHECK_EQ(rd(1u, SIO + SPIN_ST), 0u);
+    CHECK_EQ(rd(0u, SIO + SPIN + 4u * 17u), 1u << 17);
+    CHECK_EQ(rd(1u, SIO + SPIN + 4u * 17u), 0u);
+    for (uint32_t a = 0u; a < 4u; a++) {
+        CHECK_EQ(emu_bus_read(&s.bus[1], SIO + SPIN_ST + a, 1u, &v), EMU_FAULT_NONE);
+        CHECK_EQ(v, a == 2u ? 2u : 0u);
+        if ((a & 1u) == 0u) {
+            CHECK_EQ(emu_bus_read(&s.bus[1], SIO + SPIN_ST + a, 2u, &v),
+                     EMU_FAULT_NONE);
+            CHECK_EQ(v, a == 2u ? 2u : 0u);
+        }
+    }
+    CHECK_EQ(rd(0u, SIO + SPIN + 4u * 24u), 1u << 24);
+    CHECK_EQ(emu_bus_read(&s.bus[1], SIO + SPIN_ST + 2u, 1u, &v), EMU_FAULT_NONE);
+    CHECK_EQ(v, 2u); /* and nothing of the byte above it */
+    wr(1u, SIO + SPIN + 4u * 17u, 0u);
+    wr(1u, SIO + SPIN + 4u * 24u, 0u);
+    CHECK_EQ(rd(0u, SIO + SPIN_ST), 0u);
+
+    s.c[0]->access_priv = true;
+    CHECK_EQ(emu_bus_read(&s.bus[0], SIO + BELL_SET, 4u, &v), bells);
+    CHECK_EQ(emu_bus_read(&s.bus[0], SIO + BELL_IN_CLR, 4u, &v), bells);
+    CHECK_EQ(emu_bus_write(&s.bus[0], SIO + BELL_SET, 4u, 0u),
+             bells != EMU_FAULT_NONE ? EMU_FAULT_STORE : EMU_FAULT_NONE);
+    CHECK_EQ(emu_bus_read(&s.bus[0], SIO + 0x1F0u, 4u, &v), EMU_FAULT_LOAD);
+    CHECK_EQ(v, 0u);
+    CHECK_EQ(emu_bus_write(&s.bus[0], SIO + 0x1F0u, 4u, 0u), EMU_FAULT_STORE);
+}
+
 /* An interrupt behind a disabled line: seen by nobody until it is enabled,
  * and then at once, on the core that the other sent it to. */
 static void test_waiting(void)
@@ -349,6 +478,103 @@ static void test_reservations(void)
     }
 }
 
+#define LDREX 0xE850u, 0x1F00u  /* r1, [r0] */
+#define STREX 0xE840u, 0x1200u  /* r2, r1, [r0] */
+#define LDREXB 0xE8D0u, 0x1F4Fu /* r1, [r0] */
+
+/* What a STREX answers behind what has happened since its LDREX. */
+static void test_exclusives(void)
+{
+    const uint32_t at = RAM + 0x4010u;
+    uint32_t *const word = &s.ram[0x4010u / 4u];
+    armv7m_cpu_t *c, *o;
+
+    if (armv7m_is_v6(s.c[0])) {
+        return;
+    }
+    for (unsigned k = 0u; k < 2u; k++) {
+        c = s.c[k];
+        o = s.c[k ^ 1u];
+        for (unsigned i = 0u; i < 11u; i++) {
+            const uint32_t before = 0x1000u + i;
+            bool fails = true;
+
+            c->state = o->state = EMU_STATE_RUNNING;
+            c->r[0] = o->r[0] = at;
+            *word = before;
+            (void)run(k, LDREX, 1u);
+            CHECK_EQ(c->r[1], before);
+            switch (i) {
+            case 0u: /* nothing */
+                fails = false;
+                break;
+            case 1u: /* the other's store to its last byte */
+                armv7m_mp_hit(o, at + 15u);
+                break;
+            case 2u: /* and behind it, and in front of it */
+                armv7m_mp_hit(o, at + 16u);
+                armv7m_mp_hit(o, at - 1u);
+                fails = false;
+                break;
+            case 3u: /* its own store, wherever */
+                armv7m_mp_hit(c, at);
+                fails = false;
+                break;
+            case 4u: /* the other's exclusive, which was first */
+                (void)run(k ^ 1u, LDREX, 1u);
+                o->r[1] = 0x77u;
+                (void)run(k ^ 1u, STREX, 1u);
+                CHECK_EQ(o->r[2], 0u);
+                CHECK_EQ(*word, 0x77u);
+                break;
+            case 10u: /* and one that left the word as it was */
+                (void)run(k ^ 1u, LDREX, 1u);
+                (void)run(k ^ 1u, STREX, 1u);
+                CHECK_EQ(o->r[2], 0u);
+                CHECK_EQ(*word, before);
+                break;
+            case 5u: /* the other's, of another granule */
+                o->r[0] = at + 0x40u;
+                (void)run(k ^ 1u, LDREX, 1u);
+                (void)run(k ^ 1u, STREX, 1u);
+                CHECK_EQ(o->r[2], 0u);
+                fails = false;
+                break;
+            case 6u: /* the other's reservation alone, which is its own */
+                (void)run(k ^ 1u, LDREX, 1u);
+                fails = false;
+                break;
+            case 7u: /* a sleep */
+                (void)run(k, WFE, NOP, 1u);
+                c->state = EMU_STATE_RUNNING;
+                break;
+            case 8u: /* a STREX of another size */
+                (void)run(k, LDREXB, 1u);
+                break;
+            default: /* one that has been used */
+                (void)run(k, STREX, 1u);
+                CHECK_EQ(c->r[2], 0u);
+                break;
+            }
+            {
+                const uint32_t now = *word;
+
+                c->r[1] = 0xABCDu;
+                (void)run(k, STREX, 1u);
+                CHECK_EQ(c->r[2], fails ? 1u : 0u);
+                CHECK_EQ(*word, fails ? now : 0xABCDu);
+            }
+            (void)run(k ^ 1u, 0xF3BFu, 0x8F2Fu, 1u);
+        }
+        /* Nothing is there, or nothing that may be written: a store's error,
+         * and the reservation is not asked about. */
+        CHECK_EQ(armv7m_mp_strex_bus(c, 0x60000000u, 4u, 1u), EMU_FAULT_STORE);
+        CHECK_EQ(armv7m_mp_strex_bus(c, ROM, 4u, 1u), EMU_FAULT_STORE);
+        CHECK_EQ(s.rom[0], 0u);
+        c->strex = o->strex = ARMV7M_STREX_NONE;
+    }
+}
+
 /*
  * Pages that code came from: a store to one of them is noticed on either
  * core, one to the page between is not, and once noticed all is forgotten.
@@ -384,12 +610,76 @@ static void test_marks(void)
     }
 }
 
+/* And at random: the pages against a set of them, four megabytes' worth,
+ * with what a reservation adds in front of them or behind. */
+static void test_pages(void)
+{
+    static bool is[1024];
+    const uint32_t base = RAM & ~0x3FFFFFu;
+    uint32_t seed = 3u, wrong = 0u, hits = 0u;
+
+    armv7m_mp_mark(s.c[0], base, base + 4u);
+    armv7m_mp_hit(s.c[0], base);
+    memset(is, 0, sizeof(is));
+    for (uint32_t i = 0u; i < 60000u; i++) {
+        seed = seed * 1103515245u + 12345u;
+        const uint32_t r = seed >> 7;
+        armv7m_cpu_t *const c = s.c[r & 1u];
+        const uint32_t page = (r >> 3) % 1024u;
+
+        if ((r & 6u) != 0u) {
+            uint32_t n = 1u + ((r >> 13) % 3u);
+
+            n = page + n > 1024u ? 1024u - page : n;
+            armv7m_mp_mark(c, base + 4096u * page + ((r >> 16) & 0xFFFu),
+                           base + 4096u * (page + n) - ((r >> 18) & 0x7FFu));
+            for (uint32_t p = page; p < page + n; p++) {
+                is[p] = true;
+            }
+            wrong += watched(0u, base + 4096u * page) ? 0u : 1u;
+            wrong += watched(1u, base + 4096u * (page + n) - 1u) ? 0u : 1u;
+        } else {
+            c->smc_stop = false;
+            armv7m_mp_hit(c, base + 4096u * page + ((r >> 16) & 0xFFFu));
+            wrong += c->smc_stop != is[page] ? 1u : 0u;
+            if (c->smc_stop) {
+                memset(is, 0, sizeof(is));
+                hits++;
+            }
+        }
+    }
+    CHECK_EQ(wrong, 0u);
+    CHECK(hits > 500u);
+    armv7m_mp_mark(s.c[0], base, base + 4u);
+    armv7m_mp_hit(s.c[0], base);
+
+    if (!armv7m_is_v6(s.c[0])) {
+        for (unsigned k = 0u; k < 2u; k++) {
+            for (unsigned i = 0u; i < 3u; i++) {
+                const uint32_t at = RAM + 0x4010u - 0x2000u * i;
+                const uint32_t lo = at < RAM + 0x2000u ? at : RAM + 0x2000u;
+                const uint32_t hi = i == 0u ? at + 16u : RAM + 0x3000u;
+
+                s.c[k]->r[0] = at;
+                armv7m_mp_mark(s.c[0], RAM + 0x2000u, RAM + 0x2004u);
+                (void)run(k, LDREX, 1u);
+                CHECK_EQ(s.c[k ^ 1u]->smc_lo, lo);
+                CHECK_EQ(s.c[k ^ 1u]->smc_span, hi - lo);
+                (void)run(k, 0xF3BFu, 0x8F2Fu, 1u);
+                CHECK_EQ(s.c[k ^ 1u]->smc_lo, RAM + 0x2000u);
+                CHECK_EQ(s.c[k ^ 1u]->smc_span, 0x1000u);
+                armv7m_mp_hit(s.c[0], RAM + 0x2000u);
+            }
+        }
+    }
+}
+
 /* What is left of a slice that ended in a WFI is time to SysTick, as if it
  * had been counted one by one. */
 static void test_ticks(void)
 {
     static armv7m_cpu_t by_one, was;
-    uint32_t seed = 99u, fired = 0u, wrong = 0u;
+    uint32_t seed = 99u, fired = 0u, others = 0u, wrong = 0u;
 
     for (uint32_t i = 0u; i < 4000u; i++) {
         armv7m_cpu_t *const c = s.c[i & 1u];
@@ -403,9 +693,25 @@ static void test_ticks(void)
         c->systick_value =
             ((seed >> 12) % 400u) | ((c->systick_ctrl & 1u) != 0u ? ARMV7M_SYSTICK_ON : 0u);
         c->systick_countflag = false;
+#if ARMV8M_TZ_ANY
+        if (armv7m_is_tz(c)) {
+            c->o.systick_ctrl = (seed >> 7) % 8u;
+            c->o.systick_reload = (seed >> 18) % 400u;
+            c->o.systick_value =
+                ((seed >> 14) % 400u) |
+                ((c->o.systick_ctrl & 1u) != 0u ? ARMV7M_SYSTICK_ON : 0u);
+            c->o.systick_countflag = false;
+        }
+#endif
         c->state = EMU_STATE_WFI;
         by_one = *c;
         for (uint32_t t = 0u; t < n; t++) {
+#if ARMV8M_TZ_ANY
+            if (armv7m_is_tz(c)) {
+                tz_systick_tick(&by_one, 1u);
+                continue;
+            }
+#endif
             armv7m_systick_tick(&by_one, 1u);
         }
         armv7m_mp_end(c, n);
@@ -416,34 +722,62 @@ static void test_ticks(void)
                      ? 1u
                      : 0u;
         fired += c->systick_countflag ? 1u : 0u;
+#if ARMV8M_TZ_ANY
+        wrong += memcmp(&c->o, &by_one.o, sizeof(c->o)) != 0 ? 1u : 0u;
+        others += c->o.systick_countflag ? 1u : 0u;
+#endif
         *c = was;
     }
     CHECK_EQ(wrong, 0u);
     CHECK(fired > 400u);
+    CHECK(!armv7m_is_tz(s.c[0]) || others > 400u);
 }
 
-/* Asleep, and what could end it. */
-static void test_wakeable(void)
+/* Asleep, and what could end it. A write to the SCS has the core look once
+ * more, which would answer for all that follows it: put away each time. */
+static bool wakeable(void)
 {
     emu_cpu_status_t st;
+
+    s.c[1]->pending_any = false;
+    emu_core_status(&s.sys.core[1], &st);
+    CHECK_EQ(st.state, EMU_STATE_WFI);
+    return st.wakeable;
+}
+
+static void test_wakeable(void)
+{
+    const uint32_t high = armv7m_is_v6(s.c[1]) ? 0u : 4u * (ARMV7M_NIRQ / 32u - 1u);
+    const uint32_t passes = s.c[1]->passes;
 
     wr(1u, ICER, 0xFFFFFFFFu);
     s.c[1]->state = EMU_STATE_RUNNING;
     CHECK_EQ(run(1u, WFI, NOP, 4u), 1u); /* the rest is the other core's */
-    emu_core_status(&s.sys.core[1], &st);
-    CHECK_EQ(st.state, EMU_STATE_WFI);
-    CHECK(!st.wakeable);
+    CHECK_EQ(s.c[1]->passes, passes + 2u); /* odd inside a slice */
+    CHECK(!wakeable());
     wr(1u, ISER, 1u << 3);
-    emu_core_status(&s.sys.core[1], &st);
-    CHECK(st.wakeable);
+    CHECK(wakeable());
     wr(1u, ICER, 1u << 3);
+    CHECK(!wakeable());
+    s.c[1]->enabled[high / 4u] = 1u;
+    CHECK(wakeable());
+    s.c[1]->enabled[high / 4u] = 0u;
     s.c[1]->systick_ctrl = 1u;
-    emu_core_status(&s.sys.core[1], &st);
-    CHECK(st.wakeable);
+    CHECK(wakeable());
+    s.c[1]->systick_ctrl = 6u; /* its interrupt, and it does not run */
+    CHECK(!wakeable());
     s.c[1]->systick_ctrl = 0u;
+#if ARMV8M_TZ_ANY
+    if (armv7m_is_tz(s.c[1])) {
+        s.c[1]->o.systick_ctrl = 1u;
+        CHECK(wakeable());
+        s.c[1]->o.systick_ctrl = 6u;
+        CHECK(!wakeable());
+        s.c[1]->o.systick_ctrl = 0u;
+    }
+#endif
     (void)run(1u, WFE, NOP, 4u);
-    emu_core_status(&s.sys.core[1], &st);
-    CHECK(st.wakeable); /* an event ends it, and any may be one */
+    CHECK(wakeable()); /* an event ends it, and any may be one */
 }
 
 /* A BKPT of one is the end of both, and starting again is starting. */
@@ -472,8 +806,56 @@ static void test_again(void)
     CHECK_EQ(rd(0u, SIO + FIFO_RD), 0u); /* the ROM's, and not the 77 */
     CHECK_EQ(rd(1u, SIO + FIFO_ST), 0xAu);
     CHECK_EQ(s.c[0]->smc_watch, 0u);
-    CHECK_EQ(launch(), 0u);
+    /* Again by words whose low bits are nobody's, and an entry that is not
+     * Thumb's, which is that core's to find out. */
+    CHECK_EQ(launch_at(RAM + 0x107Fu, RAM + 0x7007u, CODE + 0x200u), 0u);
     CHECK_EQ(s.c[1]->state, EMU_STATE_RUNNING);
+    CHECK_EQ(s.c[1]->vtor, RAM + 0x1000u);
+    CHECK_EQ(s.c[1]->r[ARMV7M_SP], RAM + 0x7004u);
+    CHECK_EQ(s.c[1]->r[ARMV7M_PC], CODE + 0x200u);
+    CHECK_EQ(s.c[1]->xpsr, 0u);
+}
+
+/* And the second start is the first, by the byte, but for what goes on: the
+ * count of instructions, on one core as well, and `passes`, which asks only
+ * whether a slice is another one. */
+static void test_reset(void)
+{
+    const emu_boot_info_t info = {.ram_base = RAM, .ram_size = sizeof(s.ram)};
+
+    for (unsigned k = 0u; k < 2u; k++) {
+        s.c[k]->wfe = true;
+        s.c[k]->mail = true;
+        s.c[k]->fresh = true;
+        s.c[k]->strex = ARMV7M_STREX_FAILED;
+    }
+    armv7m_mp_mark(s.c[0], RAM, RAM + 4u);
+    armv7m_mp_line(3u, true);
+    emu_system_reset(&s.sys, CODE);
+    emu_system_boot(&s.sys, &info);
+    for (unsigned k = 0u; k < 2u; k++) {
+        const uint8_t *const now = (const uint8_t *)s.c[k];
+        const uint8_t *const was = (const uint8_t *)&g_first[k];
+        uint32_t wrong = 0u;
+
+        g_first[k].retired = s.c[k]->retired;
+        g_first[k].passes = s.c[k]->passes;
+        g_first[k].fresh_at = s.c[k]->fresh_at;
+        for (size_t i = 0u; i < sizeof(armv7m_cpu_t); i++) {
+            if (now[i] != was[i]) {
+                printf("%s core %u: byte %u is %02x and was %02x\n", s.name, k,
+                       (unsigned)i, now[i], was[i]);
+                wrong++;
+            }
+        }
+        CHECK_EQ(wrong, 0u);
+    }
+    /* The line was up when the reset came, and a reset forgets it. */
+    armv7m_mp_line(3u, false);
+    CHECK_EQ(rd(0u, ISPR) & 8u, 0u);
+    armv7m_mp_line(3u, true);
+    CHECK_EQ(rd(0u, ISPR) & 8u, 8u);
+    armv7m_mp_line(3u, false);
 }
 
 void test_armv7m_cores(void)
@@ -486,14 +868,21 @@ void test_armv7m_cores(void)
         }
         test_alone();
         CHECK(start(k_names[i], 2u));
+        memcpy(&g_first[0], s.c[0], sizeof(g_first[0]));
+        memcpy(&g_first[1], s.c[1], sizeof(g_first[1]));
         test_launch();
         test_waiting();
+        test_lines();
+        test_narrow();
         test_reservations();
+        test_exclusives();
         test_marks();
+        test_pages();
         test_ticks();
         test_wakeable();
         test_fifos();
         test_again();
+        test_reset();
         ran++;
     }
     CHECK(ran > 0u);

@@ -12,6 +12,7 @@
  * writes to no effect.
  */
 
+#include "armv7m_mp.h"
 #include "armv8m_tz.h"
 
 #define SYST_CSR 0x010u
@@ -553,6 +554,7 @@ static emu_fault_t access(const view_t *w, uint32_t off, uint32_t size,
     armv7m_cpu_t *const c = w->c;
     const emu_fault_t fault = write ? EMU_FAULT_STORE : EMU_FAULT_LOAD;
 
+    ARMV7M_READ_MAIL(c);
     if (write) {
         c->irq_maybe = true; /* see armv7m_nvic.c */
         c->pending_any = true;
