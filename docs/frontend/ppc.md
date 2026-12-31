@@ -566,7 +566,8 @@ frontend in the runner, and callgrind measured RV32 under the JIT
 paying 1.7% on Dhrystone and 2.1% on crypto for it. A core that cannot
 run this round -- held, halted, parked -- is not woken for it, which
 was half a percent of a single-core PowerPC guest's whole run in task
-switches.
+switches. An RP2350 runs one on each of its cores
+([os.md](../os.md#on-the-rp2350s-two-cores)).
 
 What a single-core guest pays for the company, callgrind against the
 commit before (`-DEMU_OS_SMP` at its new default):

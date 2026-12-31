@@ -249,7 +249,9 @@ FreeRTOS core per PE ([../../os.md](../../os.md#smp-on-the-host)), and
 instruction. The cores still meet at every quantum, so it is not the
 free-running model the table above rejects -- but it does give up order
 within a round, and with it the reproducibility, whenever `--serial` is
-not passed.
+not passed. Two PEs run so on the RP2350's two cores as well
+([../../os.md](../../os.md#on-the-rp2350s-two-cores)), with
+`tests/guest/g4mh/smp2.c`: `smp.c` wants three.
 
 ## Keep the door open
 

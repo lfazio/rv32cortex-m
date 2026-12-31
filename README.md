@@ -731,6 +731,8 @@ Guest images (`tests/guest/`):
 | `fbtest`  | the framebuffer device |
 | `virtiotest`| drives a virtio queue to completion and waits for the interrupt; needs `--virtio-console`, `--disk` or `--net` |
 | `sv32bench-bare` / `sv32bench-paged` | one source built twice, differing in one `-D`: the same kernel in M-mode under Bare and in S-mode under Sv32 with PMP armed. What the inlined memory path is worth, and the only coverage of a *translated* block below M-mode |
+| `smp`, `smp-long` | two to four harts, for `--cores N`: reservations, the AMOs, fences, code that one writes and another runs, an address that is another function on each |
+| `smpwork` | the same work for as many harts as there are: what a second core is worth |
 | `remap` | another physical page of code behind an address that a block is linked to, and `SFENCE.VMA` for that address alone: the page's blocks retired one at a time, and on the F746 the cache maintenance of it (`scripts/check-icache-sync.sh`) |
 
 ARMv7-M guests are separate, in `tests/guest/armv7m/`, because they are
@@ -746,6 +748,7 @@ built with the ARM toolchain rather than the RISC-V one and run on the
 | `t2exec` | **the real Thumb-2 encoder, emitting into RAM and executing it** |
 | `mmiobench` | a driver's accesses to GPIOB against the same code on RAM, timed by TIM2, and the read-only holes checked before and after the JIT inlines the peripheral window; its checks are the board's |
 | `coremark`, `dhrystone`, `crypto` | the shared benchmarks, timed by SysTick -- which lands an interrupt in compiled code thousands of times a run |
+| `smp`, `smp-long`, `smpwork` | the second core, `--cores 2`, started as an RP2350's is: exclusives, the spinlocks, FIFO and doorbells between the two, one's code rewritten by the other; and the same work for one or two |
 | `stklim` | ARMv8-M's stack limits: twelve instructions that move sp, under none, one they meet and one they break |
 
 The same sources are built for a Cortex-M33 as `armv8m-*`, for
