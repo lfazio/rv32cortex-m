@@ -184,13 +184,20 @@ bool emu_core_open(emu_core_t *core, const emu_cpu_ops_t *ops, emu_bus_t *bus,
 /* Systems                                                             */
 /* ------------------------------------------------------------------ */
 
+unsigned emu_frontend_max_cores(const emu_cpu_ops_t *ops)
+{
+    const unsigned n = (ops->max_cores != 0u) ? ops->max_cores : ops->ncores;
+
+    return (n != 0u) ? n : 1u;
+}
+
 bool emu_system_open(emu_system_t *sys, const emu_cpu_ops_t *ops,
                      emu_bus_t *buses, unsigned ncores)
 {
     if (ncores == 0u) {
         ncores = (ops->ncores != 0u) ? ops->ncores : 1u;
     }
-    if (ncores > EMU_MAX_CORES) {
+    if (ncores > EMU_MAX_CORES || ncores > emu_frontend_max_cores(ops)) {
         return false;
     }
 

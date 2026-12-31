@@ -2067,6 +2067,45 @@ if(TARGET guest-atomics AND EMU_GUEST_ARCH_RV32)
     endif()
 endif()
 
+#
+# Several harts (docs/frontend/rv32.md, "More than one hart"): the checks
+# are counted, and a run that ends any other way has not passed. As threads
+# where the build has them and in turns, at quanta down to an instruction;
+# one hart finds no other and says so. The guest uses Zacas, PMP and Sv32,
+# which some builds leave out.
+#
+if(TARGET guest-smp AND EMU_GUEST_ARCH_RV32 AND RV32_HART_COUNT GREATER 3 AND
+   RV32_EXT_PMP AND RV32_EXT_D)
+    function(add_rv32_smp_test sfx harts checks)
+        add_test(NAME guest-rv32-smp${sfx}
+                 COMMAND emu-host --cores ${harts} ${ARGN} --max-insn 600000000
+                         "${CMAKE_BINARY_DIR}/guest/smp.elf")
+        set_tests_properties(guest-rv32-smp${sfx} PROPERTIES
+            LABELS fast
+            PASS_REGULAR_EXPRESSION
+                "RV-SMP-END harts=0000000${harts} checks=${checks} fails=00000000"
+            FAIL_REGULAR_EXPRESSION "FAIL;capped=1")
+    endfunction()
+    add_rv32_smp_test("" 4 000000a9)
+    add_rv32_smp_test(-1 1 0000000c)
+    add_rv32_smp_test(-2 2 00000043)
+    add_rv32_smp_test(-serial 4 000000a9 --serial)
+    add_rv32_smp_test(-q1 4 000000a9 --serial --quantum 1)
+    add_rv32_smp_test(-q64 4 000000a9 --serial --quantum 64)
+    if(EMU_JIT)
+        add_rv32_smp_test(-jit 4 000000a9 --jit)
+        add_rv32_smp_test(-serial-jit 4 000000a9 --serial --jit)
+        add_rv32_smp_test(-q4-jit 4 000000a9 --serial --jit --quantum 4)
+        add_rv32_smp_test(-q64-jit 4 000000a9 --serial --jit --quantum 64)
+    endif()
+    # Asking for more than there are says so, and runs nothing.
+    add_test(NAME cores-refused
+             COMMAND emu-host --cores 5 "${CMAKE_BINARY_DIR}/guest/smp.elf")
+    set_tests_properties(cores-refused PROPERTIES
+        LABELS fast
+        PASS_REGULAR_EXPRESSION "--cores 5: rv32 has [1-4] at most in this build")
+endif()
+
 # The e200z7 guest, which is the only thing that runs this frontend as a
 # program rather than as hand-assembled arrays.
 #

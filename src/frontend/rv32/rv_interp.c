@@ -276,7 +276,7 @@ static RV_INTERP_SECTION emu_run_reason_t interp_run(rv_hart_t *h,
 #endif
         {
 #if RV_LAZY_IRQ_CHECK
-            h->irq_dirty = false;
+            rv_hart_irq_look(h);
 #endif
             const rv_exc_t irq = rv_hart_pending_irq(h);
             if (EMU_UNLIKELY(irq != RV_EXC_NONE)) {
@@ -931,8 +931,8 @@ static RV_INTERP_SECTION emu_run_reason_t interp_run(rv_hart_t *h,
             const uint32_t f3 = rv_funct3(insn);
 
             /*
-             * A single hart with no store buffer and no caches between the
-             * core and its devices: FENCE is architecturally a no-op.
+             * No store buffer and no caches between the core and its
+             * devices: FENCE is a no-op but where harts are threads.
              * FENCE.I still matters, because a JIT backend must discard
              * translations for code the guest just wrote.
              */
@@ -966,12 +966,14 @@ static RV_INTERP_SECTION emu_run_reason_t interp_run(rv_hart_t *h,
 #endif /* RV_EXT_ZICBOM || RV_EXT_ZICBOZ */
 
             /*
-             * A plain FENCE does nothing, whatever its other fields say.
-             * Any other funct3 is no instruction, and until Spike was asked
+             * A plain FENCE, whatever its other fields say. Any other funct3 is no instruction, and until Spike was asked
              * (fuzz-rv32-spike) ran as one.
              */
             if (EMU_UNLIKELY(f3 != 0u)) {
                 TRAP(RV_EXC_ILLEGAL_INSN, insn);
+            }
+            if (rv_fence_orders(insn)) {
+                rv_hart_fence_all();
             }
             break;
         }
@@ -1274,6 +1276,9 @@ static RV_INTERP_SECTION emu_run_reason_t interp_run(rv_hart_t *h,
                     }
 #endif
                     h->state = EMU_STATE_WFI;
+#if RV_EXT_A && RV_HART_COUNT > 1u
+                    h->wrs_wait = false;
+#endif
                     break;
 
 #if RV_EXT_ZAWRS
@@ -1282,7 +1287,8 @@ static RV_INTERP_SECTION emu_run_reason_t interp_run(rv_hart_t *h,
                      * Wait for the reservation set to be invalidated, or
                      * for an interrupt -- with no timeout.
                      *
-                     * **With one hart, those are the same event.**
+                     * **With one hart, those are the same event** (and
+                     * another hart's store wakes it besides, wrs_wait).
                      * Nothing else can write the reserved word, so the
                      * only thing that ends the wait is an interrupt; and
                      * rv_hart_trap drops the reservation on the way in,
@@ -1314,6 +1320,9 @@ static RV_INTERP_SECTION emu_run_reason_t interp_run(rv_hart_t *h,
                     }
 #endif
                     h->state = EMU_STATE_WFI;
+#if RV_HART_COUNT > 1u
+                    h->wrs_wait = true;
+#endif
                     break;
 
                 case 0x01Du: /* WRS.STO */

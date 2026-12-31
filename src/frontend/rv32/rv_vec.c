@@ -469,10 +469,16 @@ static uint8_t *vmem_direct(rv_hart_t *h, uint64_t lo, uint64_t hi, bool load)
         return NULL;
     }
 #if RV_EXT_A
+#if RV_HART_COUNT > 1u
+    if (!load && h->resv_guard != 0u) {
+        rv_resv_break(h, (uint32_t)lo, (uint32_t)(hi - lo), true);
+    }
+#else
     if (!load && h->resv_valid && (uint64_t)h->resv_addr + 4u > lo &&
         h->resv_addr < hi) {
         h->resv_valid = false;
     }
+#endif
 #endif
     return (uint8_t *)r->host + ((uint32_t)lo - r->base);
 }
@@ -622,7 +628,7 @@ static bool vmem_indexed(rv_hart_t *h, uint32_t vd, uint32_t vs2, uint32_t base,
         return false;
     }
 #if RV_EXT_A
-    if (!load && h->resv_valid) {
+    if (!load && h->RV_RESV_GUARD) {
         return false;
     }
 #endif

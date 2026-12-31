@@ -451,6 +451,16 @@
 #endif
 
 /*
+ * Harts the frontend has: how many there may be, `--cores` saying how many
+ * there are. All of them start at reset, each with its number in a0 and
+ * mhartid, so a guest written for one is run with one, the default
+ * (docs/frontend/rv32.md, "More than one hart").
+ */
+#ifndef RV_HART_COUNT
+#define RV_HART_COUNT 1u
+#endif
+
+/*
  * Re-evaluate interrupt delivery only when something could have changed
  * it, rather than on every instruction. See rv_hart_t::irq_dirty.
  */

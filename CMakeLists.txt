@@ -815,6 +815,21 @@ option(M68K_020 "The MC68020, 68030 and 68040 as frontends, m68020 to m68040"
 # number. See docs/frontend/ppc.md.
 set(PPC_CORE_COUNT "2" CACHE STRING "e200z7 cores (1..2)")
 
+# RV32's harts: how many a run may ask for with --cores. All of them start
+# at reset, as RISC-V's do, so a run has one unless it asks. A hart is its
+# registers and its data TLB, and in an EMU_JIT build a stack for its task;
+# a board has one unless it is built for more. docs/frontend/rv32.md.
+if(EMU_PLATFORM STREQUAL "host")
+    set(_rv32_harts 4)
+else()
+    set(_rv32_harts 1)
+endif()
+set(RV32_HART_COUNT "${_rv32_harts}" CACHE STRING "RV32 harts a run may have (1..4)")
+
+# Cores a board's run has, for the frontends that start with one: the board's
+# --cores. 0 is the frontend's own count.
+set(EMU_GUEST_CORES "0" CACHE STRING "Board: cores of the guest, 0 for the frontend's count")
+
 # Processing elements to model. The RH850/U2B6 has three; the default is 1
 # because the constraint is memory -- 64 KiB of local RAM per PE does not
 # fit on an F446 -- so multicore is a host-platform feature.
@@ -1194,6 +1209,7 @@ if(EMU_GUEST_ARCH_RV32)
         RV_EXT_ZBS=$<BOOL:${RV32_EXT_ZBS}>
         RV_EXT_PMP=$<BOOL:${RV32_EXT_PMP}>
         RV_MISALIGNED_OK=$<BOOL:${RV32_MISALIGNED}>
+        RV_HART_COUNT=${RV32_HART_COUNT}u
         RV_ETRACE_STD_SUPPORT=$<BOOL:${RV32_ETRACE_STD_SUPPORT}>
         RV_ETRACE_DATA=$<BOOL:${RV32_ETRACE_DATA}>
         RV_ETRACE_DATA_CODE=$<OR:$<BOOL:${RV32_ETRACE_DATA}>,$<STREQUAL:${EMU_PLATFORM},host>>

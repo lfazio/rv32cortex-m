@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * rv_clint.c - Core local interruptor: mtime, mtimecmp, msip.
+ * rv_clint.c - Core local interruptor: mtime, and each hart's mtimecmp and
+ * msip.
  */
 
 #include "rv32/rv_clint.h"
@@ -9,24 +10,45 @@
 /* ------------------------------------------------------------------ */
 
 /* MTIP is a level signal: it is set exactly while mtime >= mtimecmp. */
-static void update_mtip(rv_clint_t *c)
+static void update_mtip(rv_clint_t *c, unsigned k)
 {
-    if (c->hart != NULL) {
-        rv_hart_set_irq(c->hart, RV_INT_M_TIMER, c->mtime >= c->mtimecmp);
+    if (c->hart[k] != NULL) {
+        rv_hart_set_irq(c->hart[k], RV_INT_M_TIMER, c->mtime >= c->mtimecmp[k]);
+    }
+}
+
+static void update_every_mtip(rv_clint_t *c)
+{
+    for (unsigned k = 0u; k < RV_HART_COUNT; k++) {
+        update_mtip(c, k);
     }
 }
 
 void rv_clint_init(rv_clint_t *c, rv_hart_t *hart)
 {
     c->mtime = 0u;
+    c->lock = (emu_lock_t)EMU_LOCK_INIT;
+    for (unsigned k = 0u; k < RV_HART_COUNT; k++) {
+        c->mtimecmp[k] = UINT64_MAX;
+        c->msip[k] = 0u;
+        c->hart[k] = NULL;
+    }
+    rv_clint_add_hart(c, 0u, hart);
+}
+
+void rv_clint_add_hart(rv_clint_t *c, unsigned k, rv_hart_t *hart)
+{
+    if (k >= RV_HART_COUNT) {
+        return;
+    }
     /*
      * Reset mtimecmp to all-ones rather than zero: at zero the comparison
      * would be true immediately and the guest would take a timer interrupt
      * before it ever programmed one.
      */
-    c->mtimecmp = UINT64_MAX;
-    c->msip = 0u;
-    c->hart = hart;
+    c->mtimecmp[k] = UINT64_MAX;
+    c->msip[k] = 0u;
+    c->hart[k] = hart;
 
     if (hart != NULL) {
         hart->mtime = &c->mtime;
@@ -36,13 +58,13 @@ void rv_clint_init(rv_clint_t *c, rv_hart_t *hart)
 void rv_clint_set_time(rv_clint_t *c, uint64_t now)
 {
     c->mtime = now;
-    update_mtip(c);
+    update_every_mtip(c);
 }
 
 void rv_clint_advance(rv_clint_t *c, uint32_t delta)
 {
     c->mtime = c->mtime + delta;
-    update_mtip(c);
+    update_every_mtip(c);
 }
 
 /* ------------------------------------------------------------------ */
@@ -66,16 +88,19 @@ static emu_fault_t clint_read(void *ctx, uint32_t off, uint32_t size,
         return EMU_FAULT_LOAD;
     }
 
+    if (off < RV_CLINT_MSIP + 4u * RV_HART_COUNT) {
+        *out = c->msip[off / 4u] & 1u;
+        return EMU_FAULT_NONE;
+    }
+    if (off >= RV_CLINT_MTIMECMP &&
+        off < RV_CLINT_MTIMECMP + 8u * RV_HART_COUNT) {
+        const uint64_t cmp = c->mtimecmp[(off - RV_CLINT_MTIMECMP) / 8u];
+
+        *out = (uint32_t)((off & 4u) != 0u ? cmp >> 32 : cmp);
+        return EMU_FAULT_NONE;
+    }
+
     switch (off) {
-    case RV_CLINT_MSIP:
-        *out = c->msip & 1u;
-        break;
-    case RV_CLINT_MTIMECMP:
-        *out = (uint32_t)c->mtimecmp;
-        break;
-    case RV_CLINT_MTIMECMP + 4u:
-        *out = (uint32_t)(c->mtimecmp >> 32);
-        break;
     case RV_CLINT_MTIME:
         *out = (uint32_t)c->mtime;
         break;
@@ -98,41 +123,51 @@ static emu_fault_t clint_write(void *ctx, uint32_t off, uint32_t size,
         return EMU_FAULT_STORE;
     }
 
-    switch (off) {
-    case RV_CLINT_MSIP:
-        c->msip = val & 1u;
-        if (c->hart != NULL) {
-            rv_hart_set_irq(c->hart, RV_INT_M_SOFT, c->msip != 0u);
+    emu_lock(&c->lock);
+    if (off < RV_CLINT_MSIP + 4u * RV_HART_COUNT) {
+        const unsigned k = off / 4u;
+
+        if (c->hart[k] != NULL) {
+            c->msip[k] = val & 1u;
+            rv_hart_set_irq(c->hart[k], RV_INT_M_SOFT, c->msip[k] != 0u);
         }
-        break;
+        emu_unlock(&c->lock);
+        return EMU_FAULT_NONE;
+    }
+    if (off >= RV_CLINT_MTIMECMP &&
+        off < RV_CLINT_MTIMECMP + 8u * RV_HART_COUNT) {
+        const unsigned k = (off - RV_CLINT_MTIMECMP) / 8u;
 
-    case RV_CLINT_MTIMECMP:
-        c->mtimecmp = (c->mtimecmp & 0xFFFFFFFF00000000ull) | val;
-        update_mtip(c);
-        break;
+        if (c->hart[k] != NULL) {
+            c->mtimecmp[k] =
+                (off & 4u) != 0u
+                    ? (c->mtimecmp[k] & 0xFFFFFFFFull) | ((uint64_t)val << 32)
+                    : (c->mtimecmp[k] & 0xFFFFFFFF00000000ull) | val;
+            update_mtip(c, k);
+        }
+        emu_unlock(&c->lock);
+        return EMU_FAULT_NONE;
+    }
 
-    case RV_CLINT_MTIMECMP + 4u:
-        c->mtimecmp = (c->mtimecmp & 0xFFFFFFFFull) | ((uint64_t)val << 32);
-        update_mtip(c);
-        break;
-
+    switch (off) {
     /*
      * mtime is writable on real CLINT hardware; guests use it to reset the
      * time base. Writing it re-evaluates MTIP.
      */
     case RV_CLINT_MTIME:
         c->mtime = (c->mtime & 0xFFFFFFFF00000000ull) | val;
-        update_mtip(c);
+        update_every_mtip(c);
         break;
 
     case RV_CLINT_MTIME + 4u:
         c->mtime = (c->mtime & 0xFFFFFFFFull) | ((uint64_t)val << 32);
-        update_mtip(c);
+        update_every_mtip(c);
         break;
 
     default:
         break; /* reserved: writes ignored */
     }
+    emu_unlock(&c->lock);
     return EMU_FAULT_NONE;
 }
 

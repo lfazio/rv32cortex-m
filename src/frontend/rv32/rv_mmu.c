@@ -91,6 +91,7 @@ void rv_mmu_flush(rv_hart_t *h)
     /* Tells the JIT its blocks may no longer describe the code at the
      * virtual addresses they were built from. */
     h->vm_gen++;
+    RV_CODE_MOVED();
 }
 
 void rv_mmu_refresh(rv_hart_t *h)

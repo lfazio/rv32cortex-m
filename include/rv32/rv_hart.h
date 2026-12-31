@@ -226,9 +226,21 @@ typedef struct rv_hart {
 #endif
 
 #if RV_EXT_A
-    /* LR/SC reservation set. One hart, so one reservation. */
+    /* This hart's LR/SC reservation: a word, by its physical address. */
     uint32_t resv_addr;
     bool resv_valid;
+#if RV_HART_COUNT > 1u
+    /*
+     * Some hart holds a reservation, this one or another: what a store
+     * asks before it may leave out the question of whose it breaks, the
+     * translated one included. Written in every hart by the one that takes
+     * or gives up a reservation (rv_hart.c).
+     */
+    uint8_t resv_guard;
+    /* Parked by WRS.NTO, which the reservation's end wakes as well. */
+    bool wrs_wait;
+    uint32_t resv_val; /* what LR read, which SC finds there or fails */
+#endif
 #endif
 
 #if RV_EXT_ZICBOM
@@ -577,8 +589,135 @@ rv_exc_t rv_hart_pending_irq(const rv_hart_t *h);
  */
 static EMU_ALWAYS_INLINE bool rv_hart_wfi_wake(const rv_hart_t *h)
 {
+#if RV_EXT_A && RV_HART_COUNT > 1u
+    if (h->wrs_wait && !h->resv_valid) {
+        return true; /* WRS.NTO: another hart wrote the reserved word */
+    }
+#endif
     return (h->mip & h->mie) != 0u;
 }
+
+/* Whether harts are threads, and what they share has to be atomic. */
+#if EMU_SMP && RV_HART_COUNT > 1u
+#define RV_HARTS_PARALLEL 1
+#else
+#define RV_HARTS_PARALLEL 0
+#endif
+
+/*
+ * The interrupt lines of a hart, which another hart's store to its msip
+ * raises while it runs: set first and cleared after, so no moment has a bit
+ * low that stays set.
+ */
+static EMU_ALWAYS_INLINE void rv_hart_mip_write(rv_hart_t *h, uint32_t mask,
+                                                uint32_t val)
+{
+#if RV_HARTS_PARALLEL
+    (void)__atomic_fetch_or(&h->mip, val & mask, __ATOMIC_SEQ_CST);
+    (void)__atomic_fetch_and(&h->mip, val | ~mask, __ATOMIC_SEQ_CST);
+#else
+    h->mip = (h->mip & ~mask) | (val & mask);
+#endif
+}
+
+/*
+ * What every translated block baked in has changed: a mapping, or the PMP's
+ * entries. Each hart counts its own (vm_gen, pmp_gen); harts that take turns
+ * share one code cache, which compares one count, and this is it.
+ */
+#if RV_HART_COUNT > 1u && !EMU_SMP
+extern uint32_t rv_code_gen;
+#define RV_CODE_MOVED() ((void)rv_code_gen++)
+#else
+#define RV_CODE_MOVED() ((void)0)
+#endif
+
+/* From one hart's stack pointer at reset to the next one's, below it. */
+#define RV_BOOT_STACK_BYTES 4096u
+
+#if RV_LAZY_IRQ_CHECK
+/*
+ * Take the flag down before looking at the lines. In parallel as one
+ * exchange: a plain store may still be on its way when the lines are read,
+ * and would then land on top of the flag another hart had put up with its
+ * line, which nothing would look at again.
+ */
+static EMU_ALWAYS_INLINE void rv_hart_irq_look(rv_hart_t *h)
+{
+#if RV_HARTS_PARALLEL
+    (void)__atomic_exchange_n(&h->irq_dirty, false, __ATOMIC_SEQ_CST);
+#else
+    h->irq_dirty = false;
+#endif
+}
+#endif
+
+/*
+ * FENCE, where another hart is running: x86's loads and stores are in the
+ * order RVWMO's fences ask for but for a store and a load behind it, and an
+ * M-profile's are asked for a DMB. With one thread there is no order to keep.
+ */
+static EMU_ALWAYS_INLINE void rv_hart_fence_all(void)
+{
+#if RV_HARTS_PARALLEL
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
+}
+
+/* Whether this FENCE has to be made at all, by its fields. */
+static EMU_ALWAYS_INLINE bool rv_fence_orders(uint32_t insn)
+{
+#if RV_HARTS_PARALLEL && defined(__x86_64__)
+    /* pred W (bit 24) and succ R (bit 21); fm = TSO leaves out the pair. */
+    return (insn & (1u << 24)) != 0u && (insn & (1u << 21)) != 0u &&
+           (insn >> 28) != 8u;
+#else
+    (void)insn;
+    return RV_HARTS_PARALLEL != 0;
+#endif
+}
+
+#if RV_EXT_A
+#if RV_HART_COUNT > 1u
+/*
+ * The harts that share memory, told by the frontend as it brings each up:
+ * number 0 begins a new set. A hart nobody told of -- a test's own -- has
+ * its own reservation and nothing else to break.
+ */
+void rv_hart_join(rv_hart_t *h);
+
+/* Reservations on any word of [addr, addr + size): this hart's, if `own`,
+ * and every other's. For rv_resv_store and an atomic's store. */
+void rv_resv_break(rv_hart_t *h, uint32_t addr, uint32_t size, bool own);
+void rv_resv_drop(rv_hart_t *h); /* this hart's, whatever it is on */
+#define RV_RESV_GUARD resv_guard
+#else
+#define RV_RESV_GUARD resv_valid
+static EMU_ALWAYS_INLINE void rv_resv_drop(rv_hart_t *h)
+{
+    h->resv_valid = false;
+}
+#endif
+
+/*
+ * A store to physical `addr`, about to be made: any store to the reserved
+ * word breaks the reservation, a hart's own and a trap handler's too.
+ */
+static EMU_ALWAYS_INLINE void rv_resv_store(rv_hart_t *h, uint32_t addr,
+                                            uint32_t size)
+{
+#if RV_HART_COUNT > 1u
+    if (EMU_UNLIKELY(h->resv_guard != 0u)) {
+        rv_resv_break(h, addr, size, true);
+    }
+#else
+    (void)size;
+    if (EMU_UNLIKELY(h->resv_valid && (addr & ~3u) == h->resv_addr)) {
+        h->resv_valid = false;
+    }
+#endif
+}
+#endif /* RV_EXT_A */
 
 /* Raise or clear a device interrupt line (RV_INT_M_*). */
 void rv_hart_set_irq(rv_hart_t *h, unsigned cause, bool level);

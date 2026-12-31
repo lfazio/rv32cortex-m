@@ -747,6 +747,12 @@ add_guest_image(atomics
     SOURCES start.S atomics.c
     FLAGS -DATOMIC_ROUNDS=${ATOMIC_ROUNDS})
 
+# Several harts, each seen by the others (docs/frontend/rv32.md). With one
+# hart it is a program that finds no other.
+add_guest_image(smp SOURCES start.S smp.c
+                FLAGS -march=rv32imafc_zicsr_zifencei_zicbom_zicboz_zacas
+                      -mabi=ilp32)
+
 # Peripheral drivers running as guest code, talking to real silicon
 # through the passthrough window. Only meaningful on the STM32 target; on
 # the host runner the peripheral window is backed by plain memory, so it

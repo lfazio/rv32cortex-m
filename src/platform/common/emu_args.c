@@ -219,6 +219,8 @@ void emu_args_usage(void)
         "                       default, is the wall clock; 6 suits DOOM",
         "  --quantum N          instructions per core per round;",
         "                       1 is instruction-interleaved lockstep",
+        "  --cores N            N cores, where the frontend has them: RV32's",
+        "                       harts and the Cortex-M's start with one",
         "  --serial             run a multicore guest's cores one after",
         "                       another on one thread: reproducible, where",
         "                       an SMP host otherwise runs them in parallel",
@@ -613,6 +615,14 @@ bool emu_args_parse(int argc, char **argv, emu_args_t *opt, int *status)
 #endif
             if (strcmp(a, "--timer-hz") == 0) {
                 if (!parse_u32(argv[++i], &opt->timer_div)) {
+                    emu_args_usage();
+                    *status = 2;
+                    return false;
+                }
+                continue;
+            }
+            if (strcmp(a, "--cores") == 0) {
+                if (!parse_u32(argv[++i], &opt->cores) || opt->cores == 0u) {
                     emu_args_usage();
                     *status = 2;
                     return false;

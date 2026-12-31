@@ -71,11 +71,12 @@ static uint32_t legal_action(uint32_t val)
 
 /*
  * The instruction the trigger signals in trig_fire are for: where it was
- * fetched, and the privilege it ran at. RV32 is one hart, as its trace
- * encoder is (rv32_frontend.c); a second would put these in rv_hart_t.
+ * fetched, and the privilege it ran at. Set at the fetch and read before the
+ * instruction is over, so of the hart that runs, whichever that is: each
+ * thread's own where harts are threads.
  */
-static uint32_t g_at_pc;
-static uint8_t g_at_priv;
+static EMU_PER_CORE uint32_t g_at_pc;
+static EMU_PER_CORE uint8_t g_at_priv;
 
 void rv_trig_write_tdata1(rv_hart_t *h, uint32_t val)
 {

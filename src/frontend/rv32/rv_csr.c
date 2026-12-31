@@ -787,8 +787,7 @@ EMU_NOINLINE rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
          * clears; the timer and external bits belong to whatever raises
          * them.
          */
-        h->mip = (h->mip & ~(h->mideleg & SIP_WMASK)) |
-                 (val & h->mideleg & SIP_WMASK);
+        rv_hart_mip_write(h, h->mideleg & SIP_WMASK, val);
 #if RV_LAZY_IRQ_CHECK
         h->irq_dirty = true;
 #endif
@@ -939,7 +938,7 @@ EMU_NOINLINE rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
          * Every implemented mip bit is driven by a device (CLINT, external
          * controller), so software writes are dropped.
          */
-        h->mip = (h->mip & ~MIP_WMASK) | (val & MIP_WMASK);
+        rv_hart_mip_write(h, MIP_WMASK, val);
         break;
 
 #if RV_EXT_SDTRIG
@@ -994,6 +993,7 @@ EMU_NOINLINE rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
         }
         h->pmpcfg[idx] = cur;
         h->pmp_gen++; /* translated blocks baked this in */
+        RV_CODE_MOVED();
 #if RV_HAVE_DTLB
         rv_dtlb_flush(h); /* and so did the data TLB */
 #endif
@@ -1096,6 +1096,7 @@ EMU_NOINLINE rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
             }
             h->pmpaddr[i] = val & RV_PMPADDR_MASK;
             h->pmp_gen++; /* translated blocks baked this in */
+        RV_CODE_MOVED();
 #if RV_HAVE_DTLB
             rv_dtlb_flush(h); /* and so did the data TLB */
 #endif

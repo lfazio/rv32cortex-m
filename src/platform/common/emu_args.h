@@ -150,6 +150,9 @@ typedef struct emu_args {
     /* 0 unless --quantum was given; emu_main then picks the default,
      * which depends on whether the cores will run in parallel. */
     uint32_t quantum;
+
+    /* --cores: how many of them, 0 for the frontend's own count. */
+    uint32_t cores;
     /* --jit-hot: misses before a pc is translated; 0 keeps the build's. */
     uint32_t jit_hot;
     /* --jit-thrash: evictions before a pc is interpreted instead; only

@@ -170,6 +170,24 @@ static inline uint64_t rv_jit_ctx_key(const rv_hart_t *h)
      * own (docs/trace.md, stage 2).
      */
     key |= (uint64_t)(h->etrace & RV_ETRACE_ON) << 43;
+#if RV_HART_COUNT > 1u && !EMU_SMP
+    /*
+     * Bits 47:44, whose, where harts share a cache and it matters whose: the
+     * PMP is each hart's own, and so is the TLB a block was fetched through,
+     * which one hart may have fenced and another not yet. In machine mode
+     * with neither, every hart runs the same blocks.
+     */
+    bool own = false;
+#if RV_EXT_SV32
+    own = own || (h->satp & SATP_MODE_SV32) != 0u;
+#endif
+#if RV_EXT_PMP
+    own = own || h->pmp_any;
+#endif
+    if (own) {
+        key |= (uint64_t)(h->hartid & 15u) << 44;
+    }
+#endif
     return key;
 }
 

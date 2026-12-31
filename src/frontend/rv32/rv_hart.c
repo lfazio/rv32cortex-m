@@ -8,6 +8,8 @@
 #include "rv32/rv_decode.h"
 #include "rv32/rv_jit.h"
 
+#include "emu/emu_lock.h"
+
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
@@ -177,8 +179,11 @@ void rv_hart_reset(rv_hart_t *h, uint32_t reset_pc)
 #endif
 
 #if RV_EXT_A
-    h->resv_valid = false;
+    rv_resv_drop(h);
     h->resv_addr = 0u;
+#if RV_HART_COUNT > 1u
+    h->wrs_wait = false;
+#endif
 #endif
 
     h->priv = RV_PRIV_M;
@@ -243,6 +248,14 @@ void rv_hart_boot(rv_hart_t *h, const emu_boot_info_t *info)
         (info->dtb != 0u) ? info->dtb : (info->ram_base + info->ram_size);
 
     h->x[2] = top & ~15u;
+
+    /*
+     * And a stack a hart: they start together, and one stack is one frame
+     * written by all of them. Hart 0 keeps the top. Each has room for
+     * start-up, or for a whole small program; a guest that wants more
+     * points sp at its own.
+     */
+    h->x[2] -= h->hartid * RV_BOOT_STACK_BYTES;
 }
 
 /* ------------------------------------------------------------------ */
@@ -443,7 +456,13 @@ void rv_hart_trap(rv_hart_t *h, uint32_t cause, uint32_t tval)
      * reason about and guarantees forward progress cannot depend on it.
      */
 #if RV_EXT_A
+#if RV_HART_COUNT > 1u
+    if (h->resv_valid) {
+        rv_resv_drop(h);
+    }
+#else
     h->resv_valid = false;
+#endif
 #endif
 
 #if RV_EXT_ZIHPM
@@ -532,11 +551,8 @@ rv_exc_t rv_hart_pending_irq(const rv_hart_t *h)
 void rv_hart_set_irq(rv_hart_t *h, unsigned cause, bool level)
 {
     const uint32_t bit = 1u << cause;
-    if (level) {
-        h->mip |= bit;
-    } else {
-        h->mip &= ~bit;
-    }
+
+    rv_hart_mip_write(h, bit, level ? bit : 0u);
 
 #if RV_LAZY_IRQ_CHECK
     /*
@@ -663,9 +679,7 @@ static rv_exc_t mem_wide(rv_hart_t *h, uint32_t va, uint32_t size,
             }
             if (store) {
 #if RV_EXT_A
-                if (h->resv_valid && (a & ~3u) == h->resv_addr) {
-                    h->resv_valid = false; /* as rv_hart_store does */
-                }
+                rv_resv_store(h, a, n); /* as rv_hart_store does */
 #endif
                 f = emu_bus_write(h->bus, a, n, (uint32_t)(v >> (done * 8u)));
             } else {
@@ -1030,6 +1044,162 @@ static uint32_t amo_dtype(uint32_t funct5)
 }
 #endif
 
+/* What an AMO leaves in memory. */
+static EMU_ALWAYS_INLINE uint32_t amo_value(uint32_t funct5, uint32_t old,
+                                            uint32_t src)
+{
+    switch (funct5) {
+    case RV_AMO_ADD:
+        return old + src;
+    case RV_AMO_SWAP:
+        return src;
+    case RV_AMO_XOR:
+        return old ^ src;
+    case RV_AMO_OR:
+        return old | src;
+    case RV_AMO_AND:
+        return old & src;
+    case RV_AMO_MIN:
+        return ((int32_t)old < (int32_t)src) ? old : src;
+    case RV_AMO_MAX:
+        return ((int32_t)old > (int32_t)src) ? old : src;
+    case RV_AMO_MINU:
+        return (old < src) ? old : src;
+    default:
+        return (old > src) ? old : src; /* MAXU */
+    }
+}
+
+#if RV_HART_COUNT > 1u
+/*
+ * Reservations, of harts that share memory.
+ *
+ * Every hart carries a byte that says some hart has one (resv_guard), so a
+ * store asks its own hart one question and only then takes the lock. With
+ * harts taking turns that is exact: a reservation goes the moment another
+ * hart's store reaches its word. In parallel a store may have looked just
+ * before the byte was set, which is what SC's compare and swap is for.
+ */
+static rv_hart_t *g_joined[RV_HART_COUNT];
+#if !EMU_SMP
+uint32_t rv_code_gen;
+#endif
+static emu_lock_t g_resv_lock = EMU_LOCK_INIT;
+
+void rv_hart_join(rv_hart_t *h)
+{
+    if (h->hartid == 0u) {
+        memset(g_joined, 0, sizeof(g_joined));
+    }
+    if (h->hartid < RV_HART_COUNT) {
+        g_joined[h->hartid] = h;
+    }
+}
+
+static bool joined(const rv_hart_t *h)
+{
+    return h->hartid < RV_HART_COUNT && g_joined[h->hartid] == h;
+}
+
+/* Under the lock: the byte in every hart, from who holds one now. */
+static void resv_tell(rv_hart_t *h)
+{
+    bool any = h->resv_valid;
+
+    if (joined(h)) {
+        for (unsigned k = 0u; k < RV_HART_COUNT; k++) {
+            any = any || (g_joined[k] != NULL && g_joined[k]->resv_valid);
+        }
+        for (unsigned k = 0u; k < RV_HART_COUNT; k++) {
+            if (g_joined[k] != NULL) {
+                __atomic_store_n(&g_joined[k]->resv_guard, any ? 1u : 0u,
+                                 __ATOMIC_RELAXED);
+            }
+        }
+    }
+    __atomic_store_n(&h->resv_guard, any ? 1u : 0u, __ATOMIC_RELAXED);
+}
+
+static void resv_take(rv_hart_t *h, uint32_t addr)
+{
+    emu_lock(&g_resv_lock);
+    h->resv_addr = addr;
+    h->resv_valid = true;
+    resv_tell(h);
+    emu_unlock(&g_resv_lock);
+    rv_hart_fence_all();
+}
+
+void rv_resv_drop(rv_hart_t *h)
+{
+    emu_lock(&g_resv_lock);
+    h->resv_valid = false;
+    resv_tell(h);
+    emu_unlock(&g_resv_lock);
+}
+
+static bool resv_hit(const rv_hart_t *o, uint32_t addr, uint32_t size)
+{
+    /* Differences, so that a range that ends at 4 GB is one too. */
+    return o->resv_valid &&
+           (o->resv_addr - (addr & ~3u)) <= ((addr & 3u) + size - 1u);
+}
+
+EMU_COLD_NOINLINE void rv_resv_break(rv_hart_t *h, uint32_t addr, uint32_t size,
+                                     bool own)
+{
+    bool gone = false;
+
+    emu_lock(&g_resv_lock);
+    if (own && resv_hit(h, addr, size)) {
+        h->resv_valid = false;
+        gone = true;
+    }
+    if (joined(h)) {
+        for (unsigned k = 0u; k < RV_HART_COUNT; k++) {
+            rv_hart_t *const o = g_joined[k];
+
+            if (o != NULL && o != h && resv_hit(o, addr, size)) {
+                o->resv_valid = false;
+                gone = true;
+            }
+        }
+    }
+    if (gone) {
+        resv_tell(h);
+    }
+    emu_unlock(&g_resv_lock);
+}
+
+/* An atomic's own store, which leaves its own hart's reservation alone. */
+#define RESV_OTHERS(h_, addr_, size_)                                          \
+    do {                                                                       \
+        if (EMU_UNLIKELY((h_)->resv_guard != 0u)) {                            \
+            rv_resv_break((h_), (addr_), (size_), false);                      \
+        }                                                                      \
+    } while (0)
+#else
+#define RESV_OTHERS(h_, addr_, size_) ((void)0)
+#endif /* RV_HART_COUNT > 1 */
+
+#if RV_HARTS_PARALLEL
+/* The host's word behind an aligned address, where it is RAM that may be
+ * written: an atomic of the host's is made there, and nowhere else. */
+static uint32_t *ram_word(rv_hart_t *h, uint32_t addr)
+{
+    const emu_region_t *const r = emu_bus_find(h->bus, addr);
+
+    if (r == NULL || r->kind != (uint8_t)EMU_MEM_RAM || r->host == NULL ||
+        (r->perm & (EMU_PERM_R | EMU_PERM_W)) != (EMU_PERM_R | EMU_PERM_W) ||
+        addr - r->base > r->size - 4u) {
+        return NULL;
+    }
+    uint8_t *const p = (uint8_t *)r->host + (addr - r->base);
+
+    return ((uintptr_t)p & 3u) == 0u ? (uint32_t *)(void *)p : NULL;
+}
+#endif
+
 rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
                      uint32_t src)
 {
@@ -1089,12 +1259,26 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
 
     if (funct5 == RV_AMO_LR) {
         uint32_t v;
+#if RV_HART_COUNT > 1u
+        /*
+         * The reservation before the read, so that a store of another
+         * hart's either is seen by the read or breaks the reservation; and
+         * one read, whose value is both rd's and the one SC expects.
+         */
+        resv_take(h, addr);
+#endif
         const emu_fault_t f = emu_bus_read(h->bus, addr, 4u, &v);
         if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
+            rv_resv_drop(h);
             return rv_exc_from_fault(f);
         }
+#if RV_HART_COUNT > 1u
+        h->resv_val = v;
+        rv_hart_fence_all();
+#else
         h->resv_addr = addr;
         h->resv_valid = true;
+#endif
         if (rd != 0u) {
             h->x[rd] = v;
         }
@@ -1124,8 +1308,33 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
             DATA_MADE(h, RV_DT_SC_FAIL, 2u, va, 0u, 0u);
             return RV_EXC_NONE;
         }
+#if RV_HARTS_PARALLEL
+        /*
+         * On RAM a compare and swap with what LR read: another hart's store
+         * may have looked before this reservation was there and land after,
+         * and nothing else would notice. One that writes the word and
+         * writes it back in that moment goes unseen, the usual price.
+         */
+        uint32_t *const hw = ram_word(h, addr);
+
+        if (hw != NULL) {
+            uint32_t expect = h->resv_val;
+            const bool stored = __atomic_compare_exchange_n(
+                hw, &expect, src, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+
+            rv_resv_break(h, addr, 4u, false);
+            rv_resv_drop(h);
+            if (rd != 0u) {
+                h->x[rd] = stored ? 0u : 1u;
+            }
+            DATA_MADE(h, stored ? RV_DT_STORE : RV_DT_SC_FAIL, 2u, va,
+                      stored ? src : 0u, 0u);
+            return RV_EXC_NONE;
+        }
+#endif
         const emu_fault_t f = emu_bus_write(h->bus, addr, 4u, src);
-        h->resv_valid = false;
+        RESV_OTHERS(h, addr, 4u);
+        rv_resv_drop(h);
         if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
             return rv_exc_from_fault(f);
         }
@@ -1137,6 +1346,38 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
     }
 
     uint32_t old;
+#if RV_HARTS_PARALLEL
+    /* Every other one on RAM is the host's own compare and swap, until it
+     * takes: another hart's plain store takes no lock of ours. */
+    uint32_t *const hw = ram_word(h, addr);
+
+    if (hw != NULL) {
+        RESV_OTHERS(h, addr, 4u);
+#if RV_EXT_ZACAS
+        if (funct5 == RV_AMO_CAS) {
+            old = h->x[rd];
+            const bool match = __atomic_compare_exchange_n(
+                hw, &old, src, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+
+            if (rd != 0u) {
+                h->x[rd] = old;
+            }
+            DATA_MADE(h, match ? RV_DT_SWAP : RV_DT_CAS_FAIL, 2u, va, old, src);
+            return RV_EXC_NONE;
+        }
+#endif
+        old = __atomic_load_n(hw, __ATOMIC_RELAXED);
+        while (!__atomic_compare_exchange_n(hw, &old, amo_value(funct5, old, src),
+                                            false, __ATOMIC_SEQ_CST,
+                                            __ATOMIC_RELAXED)) {
+        }
+        if (rd != 0u) {
+            h->x[rd] = old;
+        }
+        DATA_MADE(h, amo_dtype(funct5), 2u, va, old, src);
+        return RV_EXC_NONE;
+    }
+#endif
     emu_fault_t f = emu_bus_read(h->bus, addr, 4u, &old);
     if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
         /* An AMO reports load and store faults alike as store. */
@@ -1153,6 +1394,7 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
         const bool match = old == h->x[rd];
 
         if (match) {
+            RESV_OTHERS(h, addr, 4u);
             f = emu_bus_write(h->bus, addr, 4u, src);
             if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
                 return rv_exc_from_fault(f);
@@ -1166,38 +1408,8 @@ rv_exc_t rv_hart_amo(rv_hart_t *h, uint32_t funct5, uint32_t rd, uint32_t addr,
     }
 #endif
 
-    uint32_t val;
-    switch (funct5) {
-    case RV_AMO_ADD:
-        val = old + src;
-        break;
-    case RV_AMO_SWAP:
-        val = src;
-        break;
-    case RV_AMO_XOR:
-        val = old ^ src;
-        break;
-    case RV_AMO_OR:
-        val = old | src;
-        break;
-    case RV_AMO_AND:
-        val = old & src;
-        break;
-    case RV_AMO_MIN:
-        val = ((int32_t)old < (int32_t)src) ? old : src;
-        break;
-    case RV_AMO_MAX:
-        val = ((int32_t)old > (int32_t)src) ? old : src;
-        break;
-    case RV_AMO_MINU:
-        val = (old < src) ? old : src;
-        break;
-    default:
-        val = (old > src) ? old : src;
-        break; /* MAXU */
-    }
-
-    f = emu_bus_write(h->bus, addr, 4u, val);
+    RESV_OTHERS(h, addr, 4u);
+    f = emu_bus_write(h->bus, addr, 4u, amo_value(funct5, old, src));
     if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
         return rv_exc_from_fault(f);
     }
@@ -1245,6 +1457,30 @@ rv_exc_t rv_hart_amocas_d(rv_hart_t *h, uint32_t rd, uint32_t rs2,
     }
 #endif
 
+#if RV_HARTS_PARALLEL && defined(__x86_64__)
+    {
+        uint32_t *const hw = ram_word(h, addr);
+
+        if (hw != NULL && ram_word(h, addr + 4u) == hw + 1) {
+            uint64_t old = (rd == 0u) ? 0u
+                                      : h->x[rd] | ((uint64_t)h->x[rd + 1u] << 32);
+            const uint64_t want =
+                (rs2 == 0u) ? 0u : h->x[rs2] | ((uint64_t)h->x[rs2 + 1u] << 32);
+
+            RESV_OTHERS(h, addr, 8u);
+            const bool swapped = __atomic_compare_exchange_n(
+                (uint64_t *)(void *)hw, &old, want, false, __ATOMIC_SEQ_CST,
+                __ATOMIC_SEQ_CST);
+
+            if (rd != 0u) {
+                h->x[rd] = (uint32_t)old;
+                h->x[rd + 1u] = (uint32_t)(old >> 32);
+            }
+            DATA_MADE(h, swapped ? RV_DT_SWAP : RV_DT_CAS_FAIL, 3u, va, old, want);
+            return RV_EXC_NONE;
+        }
+    }
+#endif
     uint32_t lo, hi;
     if (emu_bus_read(h->bus, addr, 4u, &lo) != EMU_FAULT_NONE ||
         emu_bus_read(h->bus, addr + 4u, 4u, &hi) != EMU_FAULT_NONE) {
@@ -1259,6 +1495,7 @@ rv_exc_t rv_hart_amocas_d(rv_hart_t *h, uint32_t rd, uint32_t rs2,
     const bool match = lo == cmp_lo && hi == cmp_hi;
 
     if (match) {
+        RESV_OTHERS(h, addr, 8u);
         emu_fault_t f = emu_bus_write(h->bus, addr, 4u, new_lo);
         if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
             return rv_exc_from_fault(f);
@@ -1328,7 +1565,11 @@ static rv_exc_t rv_hart_zalasr(rv_hart_t *h, uint32_t insn, uint32_t *tval)
         if (EMU_UNLIKELY((addr & (size - 1u)) != 0u)) {
             return RV_EXC_STORE_MISALIGNED;
         }
-        return rv_hart_store(h, addr, size, h->x[rv_rs2(insn)]);
+        const rv_exc_t sx = rv_hart_store(h, addr, size, h->x[rv_rs2(insn)]);
+
+        /* RCsc: a load-acquire behind it is not made before it. */
+        rv_hart_fence_all();
+        return sx;
     }
 
     if (EMU_UNLIKELY(!aq || rv_rs2(insn) != 0u)) {
@@ -1532,9 +1773,7 @@ rv_exc_t rv_hart_cbo(rv_hart_t *h, uint32_t op, uint32_t addr,
 
         for (uint32_t i = 0; i < RV_CACHE_BLOCK_SIZE; i += 4u) {
 #if RV_EXT_A
-            if (h->resv_valid && ((pa + i) & ~3u) == h->resv_addr) {
-                h->resv_valid = false;
-            }
+            rv_resv_store(h, pa + i, 4u);
 #endif
             const emu_fault_t f = emu_bus_write(h->bus, pa + i, 4u, 0u);
 
@@ -1626,7 +1865,7 @@ static EMU_ALWAYS_INLINE rv_exc_t store_checked(rv_hart_t *h, uint32_t addr,
      */
 #if RV_EXT_A
     const emu_dtlb_entry_t *const e =
-        h->resv_valid ? NULL : dtlb_probe(h, va, size, true);
+        h->RV_RESV_GUARD ? NULL : dtlb_probe(h, va, size, true);
 #else
     const emu_dtlb_entry_t *const e = dtlb_probe(h, va, size, true);
 #endif
@@ -1670,9 +1909,7 @@ static EMU_ALWAYS_INLINE rv_exc_t store_checked(rv_hart_t *h, uint32_t addr,
 #endif
 
 #if RV_EXT_A
-    if (EMU_UNLIKELY(h->resv_valid && (addr & ~3u) == h->resv_addr)) {
-        h->resv_valid = false; /* as rv_hart_store does */
-    }
+    rv_resv_store(h, addr, size); /* as rv_hart_store does */
 #endif
 
     const emu_fault_t f = emu_bus_write(h->bus, addr, size, val);
@@ -1717,14 +1954,7 @@ EMU_INTERP_HELPER rv_exc_t rv_hart_store(rv_hart_t *h, uint32_t addr,
     }
 
 #if RV_EXT_A
-    /*
-     * Any store to the reserved word breaks the reservation. A single hart
-     * cannot race with itself, but its own stores (and a trap handler's)
-     * must still invalidate an outstanding LR.
-     */
-    if (EMU_UNLIKELY(h->resv_valid && (addr & ~3u) == h->resv_addr)) {
-        h->resv_valid = false;
-    }
+    rv_resv_store(h, addr, size);
 #endif
 
     return rv_exc_from_fault(emu_bus_write(h->bus, addr, size, val));

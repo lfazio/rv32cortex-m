@@ -237,19 +237,19 @@
 /* ------------------------------------------------------------------ */
 
 /*
- * One core, statically allocated. Both platforms are single-core, and a
- * static instance is what keeps the firmware's footprint known at link
- * time -- there is no allocator on the target and adding one to place a
- * struct whose size is a compile-time constant would be a step backwards.
+ * The harts there may be, statically allocated, which is what keeps the
+ * firmware's footprint known at link time -- there is no allocator on the
+ * target and adding one to place a struct whose size is a compile-time
+ * constant would be a step backwards. How many there are is the run's.
  *
  * The CLINT and APLIC live here too rather than in the platform: they are
  * part of the RISC-V privileged platform, not of the board, and what they
- * do is write this hart's mip.
+ * do is write a hart's mip.
  */
-static rv_hart_t g_hart EMU_HOT_DATA;
+static rv_hart_t g_hart[RV_HART_COUNT] EMU_HOT_DATA;
 static rv_clint_t g_clint;
 static rv_aplic_t g_aplic;
-static rv_trace_t g_trace; /* the hart's E-Trace encoder and its RAM sink */
+static rv_trace_t g_trace[RV_HART_COUNT]; /* each one's E-Trace encoder, RAM sink */
 
 /*
  * The test finisher, and what asked for the last reset through it, for
@@ -257,6 +257,23 @@ static rv_trace_t g_trace; /* the hart's E-Trace encoder and its RAM sink */
  */
 static emu_finisher_t g_finisher;
 static const char *g_reset_by;
+
+/*
+ * The machine has been stopped, by whichever hart: exit(), a power off or a
+ * reset is the run's end, and a hart parked in WFI waiting for one that will
+ * never write again would keep it going. A flag beside the states because a
+ * hart in the middle of its slice on another thread may write its own.
+ */
+static uint8_t g_stopped;
+
+static void stop_every_hart(void)
+{
+    __atomic_store_n(&g_stopped, 1u, __ATOMIC_RELEASE);
+    for (unsigned k = 0u; k < RV_HART_COUNT; k++) {
+        __atomic_store_n(&g_hart[k].state, (uint8_t)EMU_STATE_HALTED,
+                         __ATOMIC_RELEASE);
+    }
+}
 
 /*
  * Power off or fail: the platform's exit, as an M-mode exit(code) is --
@@ -270,7 +287,7 @@ static void rv32_finish(void *ctx, emu_finish_t how, uint32_t code)
 
     if (how == EMU_FINISH_RESET) {
         g_reset_by = "test finisher";
-        h->state = EMU_STATE_HALTED;
+        stop_every_hart();
         return;
     }
 #if RV_ENABLE_ECALL_HOOK
@@ -286,14 +303,12 @@ static void rv32_finish(void *ctx, emu_finish_t how, uint32_t code)
     }
 #endif
     (void)code;
-    h->state = EMU_STATE_HALTED;
+    stop_every_hart();
 }
 
 static emu_cpu_t *rv32_instance(unsigned index)
 {
-    /* Single-core. A multi-core frontend would index an array here and
-     * the rest of this file would take the hart from the emu_cpu_t. */
-    return (index == 0u) ? (emu_cpu_t *)&g_hart : NULL;
+    return (index < RV_HART_COUNT) ? (emu_cpu_t *)&g_hart[index] : NULL;
 }
 
 static EMU_ALWAYS_INLINE rv_hart_t *hart_of(const emu_cpu_t *cpu)
@@ -310,6 +325,14 @@ static void rv32_init(emu_cpu_t *cpu, emu_bus_t *bus, uint32_t coreid)
     rv_hart_t *h = hart_of(cpu);
 
     rv_hart_init(h, bus, coreid);
+#if RV_HART_COUNT > 1u && RV_EXT_A
+    rv_hart_join(h);
+#endif
+    if (coreid != 0u) {
+        rv_clint_add_hart(&g_clint, coreid, h);
+        rv_aplic_add_hart(&g_aplic, coreid, h);
+        return; /* the backend is the machine's, chosen with hart 0 */
+    }
     rv_clint_init(&g_clint, h);
     rv_aplic_init(&g_aplic, h);
     g_finisher.finish = rv32_finish;
@@ -334,7 +357,10 @@ static void rv32_reset(emu_cpu_t *cpu, uint32_t reset_pc)
 {
     rv_hart_t *h = hart_of(cpu);
     rv_hart_reset(h, reset_pc);
-    g_reset_by = NULL;
+    if (h->hartid == 0u) {
+        g_reset_by = NULL;
+        g_stopped = 0u;
+    }
     if (rv_backend->reset != NULL) {
         rv_backend->reset(cpu);
     }
@@ -387,6 +413,11 @@ static bool rv32_select_backend(emu_cpu_t *cpu, bool want_jit)
 static emu_run_reason_t rv32_run(emu_cpu_t *cpu, uint32_t budget,
                                  uint32_t *retired)
 {
+#if RV_HART_COUNT > 1u
+    if (EMU_UNLIKELY(__atomic_load_n(&g_stopped, __ATOMIC_ACQUIRE) != 0u)) {
+        hart_of(cpu)->state = EMU_STATE_HALTED;
+    }
+#endif
     return rv_backend->run(cpu, budget, retired);
 }
 
@@ -429,19 +460,23 @@ static bool rv32_add_shared_devices(emu_bus_t *bus)
 }
 
 /*
- * The ACLINT is hart-local: msip and mtimecmp exist per hart, and what
- * they drive is that hart's mip. Single-hart here, so the distinction
- * makes no difference today -- it is drawn because it is the architecture's
- * and a second hart would need it.
+ * The ACLINT is one device with registers for every hart, on every hart's
+ * bus: any of them may write another's msip, which is how one interrupts
+ * another. The trace encoder is each hart's own, at one address: a hart
+ * reaches the one that traces it, and a debugger none of the others'.
  */
 static bool rv32_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
                                   unsigned index)
 {
     rv_hart_t *const h = (rv_hart_t *)cpu;
 
-    (void)index;
-    /* E-Trace: one encoder and one sink, for the one hart (docs/trace.md). */
-    rv_trace_init(&g_trace, h, bus);
+    if (index >= RV_HART_COUNT) {
+        return false;
+    }
+    /* E-Trace: one encoder and one sink a hart (docs/trace.md). */
+    rv_trace_t *const tr = &g_trace[index];
+
+    rv_trace_init(tr, h, bus);
     h->etrace = 0u;
     rv_hart_refresh_fetch_guard(h);
     return emu_bus_add_mmio(bus, "aclint-mswi", RV_GUEST_ACLINT_MSWI_BASE,
@@ -451,9 +486,9 @@ static bool rv32_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
                             RV_ACLINT_MTIMER_SIZE, &rv_aclint_mtimer_ops,
                             &g_clint) &&
            emu_bus_add_mmio(bus, "trace-encoder", RV_GUEST_TRACE_ENCODER_BASE,
-                            RV_TRACE_ENCODER_SIZE, &rv_trace_encoder_ops, &g_trace) &&
+                            RV_TRACE_ENCODER_SIZE, &rv_trace_encoder_ops, tr) &&
            emu_bus_add_mmio(bus, "trace-ram", RV_GUEST_TRACE_RAM_BASE,
-                            RV_TRACE_RAM_SIZE, &rv_trace_ram_ops, &g_trace);
+                            RV_TRACE_RAM_SIZE, &rv_trace_ram_ops, tr);
 }
 
 static void rv32_set_irq(emu_cpu_t *cpu, uint32_t source, bool level)
@@ -530,7 +565,8 @@ static void rv32_set_cache(emu_cpu_t *cpu, const emu_cache_ops_t *ops)
 
 static void rv32_halt(emu_cpu_t *cpu)
 {
-    hart_of(cpu)->state = EMU_STATE_HALTED;
+    (void)cpu;
+    stop_every_hart(); /* exit() is the program's end, on whichever hart */
 }
 
 /* ------------------------------------------------------------------ */
@@ -542,7 +578,7 @@ static void rv32_status(const emu_cpu_t *cpu, emu_cpu_status_t *out)
     const rv_hart_t *h = hart_of(cpu);
 
     out->backend = rv_backend->name;
-    out->reset_by = g_reset_by;
+    out->reset_by = (h->hartid == 0u) ? g_reset_by : NULL;
     out->pc = h->pc;
     out->retired = h->minstret;
     out->state = (emu_state_t)h->state;
@@ -558,6 +594,15 @@ static void rv32_status(const emu_cpu_t *cpu, emu_cpu_status_t *out)
      * source that is not enabled at all can never become one.
      */
     out->wakeable = (h->mie != 0u);
+#if RV_HART_COUNT > 1u
+#if RV_EXT_A
+    /* WRS.NTO: another hart's store ends it too. */
+    out->wakeable = out->wakeable || h->wrs_wait;
+#endif
+    if (__atomic_load_n(&g_stopped, __ATOMIC_ACQUIRE) != 0u) {
+        out->state = EMU_STATE_HALTED;
+    }
+#endif
 }
 
 static uint32_t rv32_reg_read(const emu_cpu_t *cpu, unsigned r)
@@ -729,15 +774,24 @@ static void rv32_dump(const emu_cpu_t *cpu, emu_print_fn out, void *ctx)
 static void rv32_report(emu_print_fn out, void *ctx)
 {
 #if RV_HAVE_DTLB
-    if (g_hart.dtlb_fills != 0u) {
+    uint64_t fills = 0u;
+    uint64_t flushes = 0u;
+    uint64_t fetches = 0u;
+
+    for (unsigned k = 0u; k < RV_HART_COUNT; k++) {
+        fills += g_hart[k].dtlb_fills;
+        flushes += g_hart[k].dtlb_flushes;
+        fetches += g_hart[k].itlb_fills;
+    }
+    if (fills != 0u) {
         char db[21];
 
         out(ctx, "\n-- dtlb --\n  fills    ");
-        out(ctx, dec64(db, g_hart.dtlb_fills));
+        out(ctx, dec64(db, fills));
         out(ctx, "  flushes ");
-        out(ctx, dec64(db, g_hart.dtlb_flushes));
+        out(ctx, dec64(db, flushes));
         out(ctx, "  fetch fills ");
-        out(ctx, dec64(db, g_hart.itlb_fills));
+        out(ctx, dec64(db, fetches));
         out(ctx, "\n");
     }
 #endif
@@ -767,6 +821,7 @@ const emu_cpu_ops_t rv32_frontend = {
     .step = rv32_step,
 
     .ncores = 1u,
+    .max_cores = RV_HART_COUNT,
     .add_shared_devices = rv32_add_shared_devices,
     .gdb_target = rv32_gdb_target,
     .select_backend = rv32_select_backend,

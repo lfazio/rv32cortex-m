@@ -535,9 +535,9 @@ static void spk_compare(bool system, bool memory)
                 spk_diff("code", i / 4u, a, b);
             }
         }
-        spk_diff("clint.msip", 0u, g_interp.clint.msip, g_spk.clint.msip);
-        spk_diff("clint.mtimecmp", 0u, g_interp.clint.mtimecmp,
-                 g_spk.clint.mtimecmp);
+        spk_diff("clint.msip", 0u, g_interp.clint.msip[0], g_spk.clint.msip[0]);
+        spk_diff("clint.mtimecmp", 0u, g_interp.clint.mtimecmp[0],
+                 g_spk.clint.mtimecmp[0]);
         spk_diff("clint.mtime", 0u, g_interp.clint.mtime, g_spk.clint.mtime);
     }
 }

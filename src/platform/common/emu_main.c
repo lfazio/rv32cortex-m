@@ -635,6 +635,21 @@ static int emu_main_body(int argc, char **argv)
      */
     g_cfg.supervisor = args.supervisor;
 
+    {
+        const emu_cpu_ops_t *const ops =
+            (g_cfg.ops != NULL) ? g_cfg.ops : emu_frontend_default();
+        const unsigned most = emu_frontend_max_cores(ops);
+
+        if (args.cores > most) {
+            emu_console_printf("emu: --cores %u: %s has %u at most in this build\n",
+                               (unsigned)args.cores, ops->name, most);
+            status = 2;
+            emu_board_fatal(&status);
+            return status;
+        }
+        g_cfg.ncores = args.cores; /* 0: the frontend's own count */
+    }
+
     host_rate_init(args.quiet, args.rate);
 
 #if EMU_HAVE_VIRTIO

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * rv_aplic.c - APLIC, direct delivery mode, one interrupt domain, one hart.
+ * rv_aplic.c - APLIC, direct delivery mode, one interrupt domain.
  *
  * Written against "The RISC-V Advanced Interrupt Architecture", version
  * 20250312, in docs/riscv/. Section numbers below refer to it.
@@ -35,8 +35,20 @@ static bool src_active(const rv_aplic_t *a, uint32_t i)
            (a->sourcecfg[i] & 0x7u) != RV_APLIC_SM_INACTIVE;
 }
 
+/* The hart a source is for: target's hart index. */
+static uint32_t src_hart(const rv_aplic_t *a, uint32_t i)
+{
+#if RV_HART_COUNT > 1u
+    return a->to[i];
+#else
+    (void)a;
+    (void)i;
+    return 0u;
+#endif
+}
+
 /*
- * The highest-priority pending-and-enabled source, in the format topi and
+ * The highest-priority pending-and-enabled source of hart k, in the format topi and
  * claimi both use: source in bits 25:16, priority in bits 7:0. Zero when
  * there is nothing to deliver.
  *
@@ -45,14 +57,15 @@ static bool src_active(const rv_aplic_t *a, uint32_t i)
  * priority higher than any expressible threshold, and 4.5.16.1 leaves the
  * value reserved.
  */
-static uint32_t aplic_topi(const rv_aplic_t *a)
+static uint32_t aplic_topi(const rv_aplic_t *a, unsigned k)
 {
     uint32_t best_src = 0u;
     uint32_t best_prio = 0u;
 
     for (uint32_t i = 1u; i < RV_APLIC_SOURCES; i++) {
         const uint32_t w = i / 32u, b = 1u << (i % 32u);
-        if ((a->pending[w] & a->enabled[w] & b) == 0u || !src_active(a, i)) {
+        if ((a->pending[w] & a->enabled[w] & b) == 0u || !src_active(a, i) ||
+            src_hart(a, i) != k) {
             continue;
         }
         uint32_t prio = a->target[i];
@@ -71,7 +84,7 @@ static uint32_t aplic_topi(const rv_aplic_t *a)
      * ithreshold gates delivery: only priorities strictly below it qualify,
      * and zero disables the filter entirely (4.8.1.3).
      */
-    if (a->ithreshold != 0u && best_prio >= a->ithreshold) {
+    if (a->ithreshold[k] != 0u && best_prio >= a->ithreshold[k]) {
         return 0u;
     }
     return (best_src << 16) | (best_prio & 0xFFu);
@@ -84,12 +97,14 @@ static uint32_t aplic_topi(const rv_aplic_t *a)
  */
 static void aplic_update(rv_aplic_t *a)
 {
-    const bool deliver = (a->domaincfg & RV_APLIC_DOMAINCFG_IE) != 0u &&
-                         a->idelivery != 0u &&
-                         (aplic_topi(a) != 0u || a->iforce != 0u);
-
-    if (a->hart != NULL) {
-        rv_hart_set_irq(a->hart, a->target_int, deliver);
+    for (unsigned k = 0u; k < RV_HART_COUNT; k++) {
+        if (a->hart[k] == NULL) {
+            continue;
+        }
+        rv_hart_set_irq(a->hart[k], a->target_int,
+                        (a->domaincfg & RV_APLIC_DOMAINCFG_IE) != 0u &&
+                            a->idelivery[k] != 0u &&
+                            (aplic_topi(a, k) != 0u || a->iforce[k] != 0u));
     }
 }
 
@@ -127,11 +142,9 @@ static void aplic_set_pending(rv_aplic_t *a, uint32_t word, uint32_t mask)
     }
 }
 
-static emu_fault_t aplic_read(void *ctx, uint32_t off, uint32_t size,
-                              uint32_t *out)
+static emu_fault_t read_reg(rv_aplic_t *a, uint32_t off, uint32_t size,
+                            uint32_t *out)
 {
-    rv_aplic_t *a = (rv_aplic_t *)ctx;
-
     /*
      * "Only naturally aligned 32-bit simple reads and writes are supported
      * within an interrupt domain's control region" (4.5). Anything else is
@@ -157,7 +170,7 @@ static emu_fault_t aplic_read(void *ctx, uint32_t off, uint32_t size,
     if (off >= RV_APLIC_TARGET && off < RV_APLIC_TARGET + 4u * 1023u) {
         const uint32_t i = ((off - RV_APLIC_TARGET) / 4u) + 1u;
         if (i < RV_APLIC_SOURCES && src_active(a, i)) {
-            *out = a->target[i];
+            *out = (src_hart(a, i) << 18) | a->target[i];
         }
         return EMU_FAULT_NONE;
     }
@@ -193,19 +206,21 @@ static emu_fault_t aplic_read(void *ctx, uint32_t off, uint32_t size,
         break;
     }
 
-    if (off >= RV_APLIC_IDC && off < RV_APLIC_IDC + 32u) {
-        switch (off - RV_APLIC_IDC) {
+    if (off >= RV_APLIC_IDC && off < RV_APLIC_IDC + 32u * RV_HART_COUNT) {
+        const unsigned k = (off - RV_APLIC_IDC) / 32u;
+
+        switch ((off - RV_APLIC_IDC) % 32u) {
         case RV_APLIC_IDC_IDELIVERY:
-            *out = a->idelivery;
+            *out = a->idelivery[k];
             break;
         case RV_APLIC_IDC_IFORCE:
-            *out = a->iforce;
+            *out = a->iforce[k];
             break;
         case RV_APLIC_IDC_ITHRESHOLD:
-            *out = a->ithreshold;
+            *out = a->ithreshold[k];
             break;
         case RV_APLIC_IDC_TOPI:
-            *out = aplic_topi(a);
+            *out = aplic_topi(a, k);
             break;
         case RV_APLIC_IDC_CLAIMI: {
             /*
@@ -214,9 +229,9 @@ static emu_fault_t aplic_read(void *ctx, uint32_t off, uint32_t size,
              * clears iforce instead, which is how a spurious interrupt is
              * dismissed.
              */
-            const uint32_t topi = aplic_topi(a);
+            const uint32_t topi = aplic_topi(a, k);
             if (topi == 0u) {
-                a->iforce = 0u;
+                a->iforce[k] = 0u;
             } else {
                 const uint32_t src = topi >> 16;
                 aplic_clear_pending(a, src / 32u, 1u << (src % 32u));
@@ -234,11 +249,9 @@ static emu_fault_t aplic_read(void *ctx, uint32_t off, uint32_t size,
     return EMU_FAULT_NONE; /* reserved: read-only zero */
 }
 
-static emu_fault_t aplic_write(void *ctx, uint32_t off, uint32_t size,
-                               uint32_t val)
+static emu_fault_t write_reg(rv_aplic_t *a, uint32_t off, uint32_t size,
+                             uint32_t val)
 {
-    rv_aplic_t *a = (rv_aplic_t *)ctx;
-
     if (size != 4u || (off & 3u) != 0u) {
         return EMU_FAULT_STORE;
     }
@@ -277,6 +290,12 @@ static emu_fault_t aplic_write(void *ctx, uint32_t off, uint32_t size,
         const uint32_t i = ((off - RV_APLIC_TARGET) / 4u) + 1u;
         if (i < RV_APLIC_SOURCES) {
             a->target[i] = (uint8_t)(val & 0xFFu);
+#if RV_HART_COUNT > 1u
+            /* WARL: a hart there is, or the one it was for. */
+            if ((val >> 18) < RV_HART_COUNT && a->hart[val >> 18] != NULL) {
+                a->to[i] = (uint8_t)(val >> 18);
+            }
+#endif
             aplic_update(a);
         }
         return EMU_FAULT_NONE;
@@ -337,16 +356,21 @@ static emu_fault_t aplic_write(void *ctx, uint32_t off, uint32_t size,
         }
         break;
     default:
-        if (off >= RV_APLIC_IDC && off < RV_APLIC_IDC + 32u) {
-            switch (off - RV_APLIC_IDC) {
+        if (off >= RV_APLIC_IDC && off < RV_APLIC_IDC + 32u * RV_HART_COUNT) {
+            const unsigned k = (off - RV_APLIC_IDC) / 32u;
+
+            if (a->hart[k] == NULL) {
+                break;
+            }
+            switch ((off - RV_APLIC_IDC) % 32u) {
             case RV_APLIC_IDC_IDELIVERY:
-                a->idelivery = val & 1u;
+                a->idelivery[k] = val & 1u;
                 break;
             case RV_APLIC_IDC_IFORCE:
-                a->iforce = val & 1u;
+                a->iforce[k] = val & 1u;
                 break;
             case RV_APLIC_IDC_ITHRESHOLD:
-                a->ithreshold = val & 0xFFu;
+                a->ithreshold[k] = val & 0xFFu;
                 break;
             default:
                 break; /* topi and claimi are read-only */
@@ -357,6 +381,28 @@ static emu_fault_t aplic_write(void *ctx, uint32_t off, uint32_t size,
 
     aplic_update(a);
     return EMU_FAULT_NONE;
+}
+
+static emu_fault_t aplic_read(void *ctx, uint32_t off, uint32_t size,
+                              uint32_t *out)
+{
+    rv_aplic_t *const a = (rv_aplic_t *)ctx;
+
+    emu_lock(&a->lock);
+    const emu_fault_t f = read_reg(a, off, size, out);
+    emu_unlock(&a->lock);
+    return f;
+}
+
+static emu_fault_t aplic_write(void *ctx, uint32_t off, uint32_t size,
+                               uint32_t val)
+{
+    rv_aplic_t *const a = (rv_aplic_t *)ctx;
+
+    emu_lock(&a->lock);
+    const emu_fault_t f = write_reg(a, off, size, val);
+    emu_unlock(&a->lock);
+    return f;
 }
 
 const emu_dev_ops_t rv_aplic_ops = {
@@ -379,19 +425,34 @@ void rv_aplic_init(rv_aplic_t *a, struct rv_hart *hart)
     for (uint32_t i = 0; i < RV_APLIC_SOURCES; i++) {
         a->sourcecfg[i] = 0u;
         a->target[i] = 1u; /* a usable default priority */
+#if RV_HART_COUNT > 1u
+        a->to[i] = 0u;
+#endif
     }
     a->domaincfg = 0u; /* IE clear at reset (4.5.1) */
     for (uint32_t w = 0; w < RV_APLIC_WORDS; w++) {
         a->pending[w] = 0u;
         a->enabled[w] = 0u;
     }
-    a->idelivery = 0u;
-    a->iforce = 0u;
-    a->ithreshold = 0u;
-    a->hart = hart;
+    a->lock = (emu_lock_t)EMU_LOCK_INIT;
+    for (unsigned k = 0u; k < RV_HART_COUNT; k++) {
+        a->idelivery[k] = 0u;
+        a->iforce[k] = 0u;
+        a->ithreshold[k] = 0u;
+        a->hart[k] = NULL;
+    }
+    a->hart[0] = hart;
     a->eoi = NULL;
     a->eoi_ctx = NULL;
     aplic_update(a);
+}
+
+void rv_aplic_add_hart(rv_aplic_t *a, unsigned k, struct rv_hart *hart)
+{
+    if (k < RV_HART_COUNT) {
+        a->hart[k] = hart;
+        aplic_update(a);
+    }
 }
 
 void rv_aplic_set_eoi(rv_aplic_t *a, rv_aplic_eoi_fn fn, void *ctx)
@@ -405,8 +466,10 @@ void rv_aplic_raise(rv_aplic_t *a, uint32_t source)
     if (source == 0u || source >= RV_APLIC_SOURCES) {
         return;
     }
+    emu_lock(&a->lock);
     aplic_set_pending(a, source / 32u, 1u << (source % 32u));
     aplic_update(a);
+    emu_unlock(&a->lock);
 }
 
 void rv_aplic_set_smode(rv_aplic_t *a, bool on)

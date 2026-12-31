@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * rv_aplic.h - Advanced Platform-Level Interrupt Controller (AIA), the
- * subset an M-mode single-hart embedded target needs.
+ * subset an embedded target of one hart or a few needs.
  *
  * This is what lets a guest driver take an interrupt from real silicon.
  * Everything else the guest touches goes straight to the STM32 through the
@@ -28,19 +28,22 @@
  *   0x1EDC  setienum     set the enable bit named by the value written
  *   0x1F00  clrie[0]     write-1-to-clear enable
  *   0x1FDC  clrienum     clear the enable bit named by the value written
- *   0x3004  target[1] ..  IPRIO in bits 7:0 (hart index is always 0 here)
+ *   0x3004  target[1] ..  hart index in bits 31:18, IPRIO in bits 7:0
  *   0x4000  idc0.idelivery
  *   0x4004  idc0.iforce
  *   0x4008  idc0.ithreshold
  *   0x4018  idc0.topi     read-only: highest-priority pending and enabled
  *   0x401C  idc0.claimi   reading it also clears that source's pending bit
+ *   0x4000 + 32k          the same of hart k
  */
 #ifndef RV32_RV_APLIC_H
 #define RV32_RV_APLIC_H
 
+#include "rv_config.h"
 #include "rv_types.h"
 #include "emu/emu_bus.h"
 #include "emu/emu_cpu.h"
+#include "emu/emu_lock.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -110,11 +113,16 @@ typedef struct rv_aplic {
     uint8_t target[RV_APLIC_SOURCES]; /* IPRIO; 0 means "never deliver" */
     uint32_t pending[RV_APLIC_WORDS];
     uint32_t enabled[RV_APLIC_WORDS];
-    uint32_t idelivery;
-    uint32_t iforce;
-    uint32_t ithreshold;
+    /* An interrupt delivery control a hart, and whose each source is. */
+    uint32_t idelivery[RV_HART_COUNT];
+    uint32_t iforce[RV_HART_COUNT];
+    uint32_t ithreshold[RV_HART_COUNT];
+    struct rv_hart *hart[RV_HART_COUNT];
+#if RV_HART_COUNT > 1u
+    uint8_t to[RV_APLIC_SOURCES];
+#endif
+    emu_lock_t lock; /* harts that are threads reach it at once */
 
-    struct rv_hart *hart;
     rv_aplic_eoi_fn eoi;
     void *eoi_ctx;
 
@@ -142,7 +150,9 @@ typedef struct rv_aplic {
 
 extern const emu_dev_ops_t rv_aplic_ops;
 
+/* With its first hart; rv_aplic_add_hart gives it number k. */
 void rv_aplic_init(rv_aplic_t *a, struct rv_hart *hart);
+void rv_aplic_add_hart(rv_aplic_t *a, unsigned k, struct rv_hart *hart);
 
 /* Install the completion callback used to unmask a real interrupt line. */
 void rv_aplic_set_eoi(rv_aplic_t *a, rv_aplic_eoi_fn fn, void *ctx);

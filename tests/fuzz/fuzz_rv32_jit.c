@@ -423,9 +423,9 @@ static void compare(void)
         SAME_AT(mhpmcounter, i);
         SAME_AT(mhpmevent, i);
     }
-    fz_diff(&g_target, "clint.msip", 0u, g_interp.clint.msip, g_jit.clint.msip);
-    fz_diff(&g_target, "clint.mtimecmp", 0u, g_interp.clint.mtimecmp,
-            g_jit.clint.mtimecmp);
+    fz_diff(&g_target, "clint.msip", 0u, g_interp.clint.msip[0], g_jit.clint.msip[0]);
+    fz_diff(&g_target, "clint.mtimecmp", 0u, g_interp.clint.mtimecmp[0],
+            g_jit.clint.mtimecmp[0]);
     fz_diff(&g_target, "clint.mtime", 0u, g_interp.clint.mtime,
             g_jit.clint.mtime);
     fz_diff_mem(&g_target, "ram", g_interp.ram, g_jit.ram, RAM_SIZE);

@@ -63,6 +63,9 @@ endif()
 if(EMU_GUEST_ARCH_PPC AND PPC_CORE_COUNT GREATER _emu_os_cores)
     set(_emu_os_cores ${PPC_CORE_COUNT})
 endif()
+if(EMU_GUEST_ARCH_RV32 AND RV32_HART_COUNT GREATER _emu_os_cores)
+    set(_emu_os_cores ${RV32_HART_COUNT})
+endif()
 
 #
 # **Parallel by default only where a build asked for several cores.**

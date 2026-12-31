@@ -338,7 +338,7 @@ static void test_jit_generation_key(void)
     CHECK((off >> 32) != (base >> 32));
 
     /* A mapping change invalidates blocks keyed on virtual addresses. */
-    g_hart.vm_gen++;
+    rv_mmu_flush(&g_hart);
     CHECK(gen_key() != gen);
     CHECK_EQ64(ctx_key(), clean);
 }

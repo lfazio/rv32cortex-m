@@ -76,9 +76,18 @@ static bool place_image(emu_system_t *sys, const emu_session_cfg_t *cfg,
         const char *err;
 
         if (cfg->ram_size != 0u && load == rom) {
-            err = emu_elf_map(bus, cfg->image, cfg->image_size,
-                              cfg->ops->elf_machine, cfg->ops->elf_machine_alt,
-                              cfg->ram_base, cfg->ram_size, &e, NULL);
+            /*
+             * On every core's bus: what is mapped and not copied is a region
+             * of its own, and a core whose table lacks it faults at its
+             * first fetch. What goes to RAM is copied again, the same bytes
+             * to the one RAM there is, before anything runs.
+             */
+            err = NULL;
+            for (unsigned i = 0; i < sys->ncores && err == NULL; i++) {
+                err = emu_elf_map(sys->core[i].bus, cfg->image, cfg->image_size,
+                                  cfg->ops->elf_machine, cfg->ops->elf_machine_alt,
+                                  cfg->ram_base, cfg->ram_size, &e, NULL);
+            }
         } else {
             err = emu_elf_load(bus, cfg->image, cfg->image_size,
                                cfg->ops->elf_machine, cfg->ops->elf_machine_alt,

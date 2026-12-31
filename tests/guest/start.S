@@ -36,6 +36,12 @@ _start:
 .option pop
 
     /*
+     * One hart starts the program. Every hart is here at reset, a0 its
+     * number, and the others wait for a word from the first (`--cores`).
+     */
+    bnez    a0, hart_park
+
+    /*
      * The emulator hands us a stack pointer in sp and the size of guest
      * RAM in a1, because only the platform knows how much memory it could
      * spare. Fall back to the link script's _stack_top only if sp is zero,
@@ -123,6 +129,44 @@ _start:
     /* The host halts us at the ecall; spin if it ever returns. */
 3:  j       3b
     .size _start, . - _start
+
+    /*
+     * Harts 1 and up: asleep until hart k's msip is written, then
+     * hart_main(k), and asleep again when it returns. Nothing in memory is
+     * touched before that, .bss being cleared meanwhile, and the interrupt
+     * is not taken, mstatus.MIE being clear: WFI ends for one that waits.
+     *
+     * sp is the emulator's, 4 KB below the hart before; tp is hart 0's, so
+     * a hart_main that needs errno gives itself its own.
+     */
+    .type hart_park, @function
+hart_park:
+    mv      s0, a0
+.option push
+.option arch, +zicsr
+1:  li      t0, 8                   /* MSIE, and MSIP in mip */
+    csrw    mie, t0
+2:  wfi
+    csrr    t0, mip
+    andi    t0, t0, 8
+    beqz    t0, 2b
+    csrw    mie, zero
+.option pop
+    slli    t1, s0, 2
+    li      t0, 0x02000000          /* the CLINT's msip[k] */
+    add     t0, t0, t1
+    sw      zero, 0(t0)
+    mv      a0, s0
+    call    hart_main
+    j       1b
+    .size hart_park, . - hart_park
+
+    /* A program for one hart has none, and the others go on sleeping. */
+    .weak   hart_main
+    .type hart_main, @function
+hart_main:
+    ret
+    .size hart_main, . - hart_main
 
     .section .rodata.start, "a"
 start_too_small:

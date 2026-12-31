@@ -226,7 +226,7 @@ static bool rv_ir_fast_mem(emu_cpu_t *cpu, emu_ir_fastmem_t *out)
      * outstanding -- which is only ever between an LR and its SC.
      */
 #if RV_EXT_A
-    out->store_guard_offset = (uint32_t)offsetof(rv_hart_t, resv_valid);
+    out->store_guard_offset = (uint32_t)offsetof(rv_hart_t, RV_RESV_GUARD);
 #else
     out->store_guard_offset = EMU_IR_NO_GUARD;
 #endif
@@ -264,7 +264,7 @@ static bool rv_ir_dtlb(emu_cpu_t *cpu, emu_ir_dtlb_t *out)
                                    rv_dtlb_table(priv) * sizeof(h->dtlb[0]));
     out->index_mask = RV_DTLB_ENTRIES - 1u;
 #if RV_EXT_A
-    out->store_guard_offset = (uint32_t)offsetof(rv_hart_t, resv_valid);
+    out->store_guard_offset = (uint32_t)offsetof(rv_hart_t, RV_RESV_GUARD);
 #else
     out->store_guard_offset = EMU_IR_NO_GUARD;
 #endif
@@ -917,11 +917,26 @@ static EMU_IN_HOT_TEXT_LATE uint32_t rv_ir_trace_helper(emu_cpu_t *cpu, uint32_t
     return 0u;
 }
 
+#if RV_HARTS_PARALLEL
+/* FENCE, where the hosts' threads have an order to keep. */
+static uint32_t rv_ir_fence_helper(emu_cpu_t *cpu, uint32_t a, uint32_t b)
+{
+    (void)cpu;
+    (void)a;
+    (void)b;
+    rv_hart_fence_all();
+    return 0u;
+}
+#define RV_IR_H_FENCE , (const void *)rv_ir_fence_helper
+#else
+#define RV_IR_H_FENCE
+#endif
+
 static const void *const rv_ir_helpers[] = {
     RV_IR_H_FP,     RV_IR_H_AMO,   (const void *)rv_ir_csr_helper,
     (const void *)rv_ir_muldiv_helper, RV_IR_H_BITOP, RV_IR_H_CRYPTO,
     RV_IR_H_VEC,    RV_IR_H_VMEMS, (const void *)rv_ir_trace_helper,
-    RV_IR_H_VPLAIN};
+    RV_IR_H_VPLAIN RV_IR_H_FENCE};
 #define RV_IR_HELPER_FP 0u
 #define RV_IR_HELPER_AMO 1u
 #define RV_IR_HELPER_CSR 2u
@@ -932,6 +947,7 @@ static const void *const rv_ir_helpers[] = {
 #define RV_IR_HELPER_VMEMS 7u
 #define RV_IR_HELPER_TRACE 8u
 #define RV_IR_HELPER_VPLAIN 9u
+#define RV_IR_HELPER_FENCE 10u
 
 /*
  * Whether this block reports to the encoder: read at translation, and
@@ -2697,6 +2713,14 @@ static bool lower_one(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
         if (f3 != 0u) {
             return false;
         }
+#if RV_HARTS_PARALLEL
+        /* But for the ones a host's own order does not give, where harts
+         * are threads: a call, so the block stays whole. */
+        if (rv_fence_orders(insn)) {
+            (void)emu_ir_emit(b, EMU_IR_HELPER, 0u, emu_ir_const(b, 0u),
+                              EMU_IR_NO_TEMP, RV_IR_HELPER_FENCE, 0u);
+        }
+#endif
         return true;
 
     case 0x13u: { /* OP-IMM */
@@ -3870,7 +3894,14 @@ uint32_t rv_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
  */
 static uint32_t rv_ir_gen_key(const rv_hart_t *h)
 {
+#if RV_HART_COUNT > 1u && !EMU_SMP
+    /* One cache for all the harts, so one count: a word a hart would flush
+     * at every change of turn once two differed. */
+    (void)h;
+    return rv_code_gen;
+#else
     return h->vm_gen + h->pmp_gen;
+#endif
 }
 
 /*
@@ -4010,7 +4041,7 @@ static bool rv_jit_take_irq(emu_cpu_t *cpu)
     if (!h->irq_dirty) {
         return false;
     }
-    h->irq_dirty = false;
+    rv_hart_irq_look(h);
 #endif
     const rv_exc_t irq = rv_hart_pending_irq(h);
     if (irq == RV_EXC_NONE) {

@@ -276,6 +276,14 @@ typedef struct emu_cpu_ops {
      */
     unsigned ncores;
 
+    /*
+     * And how many a run may ask for (`--cores`), where every core starts
+     * at reset: a guest written for one would have all of them run its
+     * start-up on one stack, so `ncores` is one and more is asked for.
+     * Zero is ncores: cores that the guest releases itself are always there.
+     */
+    unsigned max_cores;
+
     /* --- lifecycle ------------------------------------------------- */
 
     /*
@@ -599,10 +607,12 @@ typedef struct emu_system {
  * in every one of them; this adds the frontend's own devices, shared ones
  * to each bus and per-core ones to the core they belong to.
  *
- * `ncores` of 0 means "whatever the frontend reports".
+ * `ncores` of 0 means "whatever the frontend reports"; false for more than
+ * it may be asked for.
  */
 bool emu_system_open(emu_system_t *sys, const emu_cpu_ops_t *ops,
                      emu_bus_t *buses, unsigned ncores);
+unsigned emu_frontend_max_cores(const emu_cpu_ops_t *ops);
 
 void emu_system_reset(emu_system_t *sys, uint32_t reset_pc);
 void emu_system_boot(emu_system_t *sys, const emu_boot_info_t *info);
