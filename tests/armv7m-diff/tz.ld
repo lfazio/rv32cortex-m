@@ -37,6 +37,7 @@ SECTIONS {
         *tz_ns_c.o(.text*)
         ns_code_end = .;
         *tz_ns_c.o(.rodata* .data* .bss* COMMON)
+        *lock_ns_c.o(.text* .rodata* .data* .bss* COMMON)
         . = ALIGN(32);
     } > NONSEC
     .nsc     : AT(ADDR(.nsc) + TZ_LOAD) { KEEP(*(.nsc)) } > NSC

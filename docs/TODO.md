@@ -49,10 +49,6 @@ What those pages measured and gave up is still not.
       the encoder alone; `emu_ir_lower` inside it would test Thumb-2's lowering on
       the host, under our own ARMv7-M
       ([frontend/armv7m.md](frontend/armv7m.md#not-done)).
-- [ ] **The length of a block where the buffer is small**: PowerPC's cap of 16 on
-      a microcontroller has not been measured for ARMv7-M, G4MH and the 68000
-      ([jit/tuning.md](jit/tuning.md#block-length--per-frontend-and-shorter-where-the-cache-is-small)).
-      *Small.*
 
 ## Platforms
 
@@ -133,10 +129,6 @@ hardware.
       ([frontend/armv8m-tz.md](frontend/armv8m-tz.md)).
 - [ ] **AIRCR.SYSRESETREQ restarts the guest**, where it stops the run
       ([frontend/armv7m.md](frontend/armv7m.md#not-done)).
-- [ ] **The M7 asked about CCR.BFHFNMIGN**, which is kept and does nothing there,
-      and the M33 and M55 about their lockups under TrustZone
-      ([frontend/armv7m.md](frontend/armv7m.md#not-done),
-      [frontend/armv8m-tz.md](frontend/armv8m-tz.md)). *Small.*
 - [ ] **The RP2350's IDAU**, beside the SAU
       ([frontend/armv8m-tz.md](frontend/armv8m-tz.md)).
 - [ ] **What the M55 answered and is not modelled**: VIWDUP and VDWDUP given what
@@ -187,12 +179,6 @@ hardware.
 - [ ] **The guards**: `BRGPROT`, `IPIGPROT` and `TPTGPROT`, and the bus's, by which
       the part keeps a guest from another's peripherals
       ([frontend/g4mh.md](frontend/g4mh.md#what-is-not-there)).
-- [ ] **The ECM's software alarms**, 192 to 194, and the data access errors, 255 and
-      its like, which are a SYSERR and no alarm
-      ([frontend/g4mh.md](frontend/g4mh.md)). *Small.*
-- [ ] **HALT ended by a terminating exception's request**, where its acceptance
-      conditions are not met ([frontend/g4mh.md](frontend/g4mh.md#what-is-not-there)).
-      *Small.*
 - [ ] **The debug level**, `DBTRAP` and `DBRET`: waits for a document that
       describes it ([frontend/g4mh.md](frontend/g4mh.md)). Information can be found in
       https://github.com/kaikozlov/ghidra_rh850/blob/main/docs/tooling/processor-module-audit.md

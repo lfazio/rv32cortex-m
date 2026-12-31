@@ -880,6 +880,10 @@ static info_t push_stack(armv7m_cpu_t *c, uint32_t return_pc, uint32_t *er)
         }
         k.x = merge(c, k.x, x);
     }
+    if (EXC(k.x.orig) == ARMV7M_EXC_BUSFAULT &&
+        (c->tz_ccr & CCR_BFHFNMIGN) != 0u && tz_neg(c, s)) {
+        k.x = (info_t){0}; /* lock.py `nmi-stack-ign`; not r4 to r11's */
+    }
     lower_sp(c, &k, frame);
     *er = TZ_ER_BASE | TZ_ER_DCRS | (s ? TZ_ER_S : 0u) |
           (fp ? 0u : TZ_ER_FTYPE) | (thread ? TZ_ER_MODE : 0u);
@@ -913,7 +917,8 @@ static info_t push_callee(armv7m_cpu_t *c, bool tail, uint32_t er)
 
 /* Vector[]: a table the Non-secure state may not read, or that nothing
  * answers for, is a HardFault, and one the exception cannot survive. HFSR
- * says VECTTBL, and the M33's FORCED beside it. */
+ * says VECTTBL, and the M33's FORCED beside it, but for the NMI's own (lock.py
+ * `nmi-vector`). */
 static info_t vector(armv7m_cpu_t *c, uint32_t excn, uint32_t *out)
 {
     const bool s = SECURE(excn);
@@ -929,7 +934,9 @@ static info_t vector(armv7m_cpu_t *c, uint32_t excn, uint32_t *out)
         return x;
     }
     *out = 0u;
-    c->hfsr |= HFSR_VECTTBL | (armv7m_is_v81(c) ? 0u : HFSR_FORCED);
+    c->hfsr |= HFSR_VECTTBL |
+               ((armv7m_is_v81(c) || EXC(excn) == ARMV7M_EXC_NMI) ? 0u
+                                                                  : HFSR_FORCED);
     x.terminal = true;
     return x;
 }

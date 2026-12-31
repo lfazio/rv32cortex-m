@@ -169,6 +169,10 @@ tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7,
                                 # (--board n6);
                                 # --answers FILE replays what it answered
                                 # (ctest armv7m-board-*), --pack makes one
+tests/armv7m-diff/lock.py --board f746|rp2350|n6 ...  # a fault where none can
+                                # be taken, one case a run through the probe:
+                                # what stops the core run.py cannot ask;
+                                # --one-state, for the core without TrustZone
 tests/m68k-check/sst.py BUILD/m68k-sst --jit  # the 68000 against 317,500
                                 # cases of a microcode model, both backends;
                                 # scripts/fetch-m68000-tests.sh first
@@ -293,6 +297,13 @@ Each has cost more than one session, and every one recurred.
   not got it; a sweep of 589,824 words against objdump did. And a tool of the build is built
   with the build's options: `ppc-dis` was the default core's, and "0 apart" was
   about SPE 1.1.
+- **What a suite cannot ask is written down as if the part had been asked**: "BFHFNMIGN is
+  kept and does nothing" was the emulator, and on the M7 it works; six things were wrong where
+  no fault can be taken, since a suite that is one run stops at the first lockup. One case a
+  run, through the probe, is half a second (`lock.py`).
+- **What a question leaves to chance is answered by chance**: all of the N6's 31 differences of
+  621 were a register filled by the bus, a frame that the stack happened to hold, an address of
+  the compiler's and a PRIMASK of its boot's (`lock_act.h`).
 - **A guard for one target's inputs is run on every target**: the check that a
   seed fits one input stopped `fuzz.sh ppc` and `all`, whose `*-edges` are made to
   be cut, and only a target added beside them showed it.
@@ -776,7 +787,8 @@ Each has cost more than one session, and every one recurred.
   map (`callgrind-ab.sh` refuses a stopped guest). And a clock that has not
   started measures nothing: FENCE.I is 47% of a Linux boot by the wall, 10%
   by the kernel's.
-- **A short run is a run of the translator**: 39 vector loops at 4 rounds
+- **A short run is a run of the translator** (and a third time: the 68000's CoreMark at 2 iterations,
+  126 host cycles an instruction for 15.6): 39 vector loops at 4 rounds
   read 88 host cycles an instruction, at 100 rounds 152, nine tenths of it
   scalar floating point stepped by the interpreter (`VLOOPS_ROUNDS`).
 - **A benchmark that declares its own result invalid is evidence of
@@ -1811,6 +1823,9 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   followed it matched packet for packet until a trigger ended a session
   on a reported row, and only the reference *decoder* disagreed
   (`etrace_ref.py`, 7.5.1).
+- **The list of what is to do is a reading too**: G4MH's data access errors were "a SYSERR" in
+  TODO.md, in our own page and in the tests, and in the manual no exception at all: an error of
+  the ECM's, and a load that reads 0 (`g4mh_access_error`).
 - **For G4MH and PowerPC the manual is the only authority**: a shared
   misreading is invisible to every check, so say so wherever a result is
   quoted.

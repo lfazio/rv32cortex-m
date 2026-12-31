@@ -490,12 +490,12 @@ static bool mpu_permits(const armv7m_cpu_t *c, uint32_t addr, bool priv,
  * CCR.BFHFNMIGN: an access's precise bus error, at a priority below zero,
  * is recorded and otherwise ignored -- how code asks whether something is
  * there, FAULTMASK set around a load. Asked of the M33 (sys.c
- * `bus-str-faultmask`); ARMv7-M has the bit too, and this frontend's
- * locks up on the load until the M7 has been asked (docs/frontend).
+ * `bus-str-faultmask`) and of the M7 (lock.py `bus-load-ign`), which until
+ * then locked up here whatever the bit said. The register gets something
+ * else than it had, 0 on those two, and a base is written back.
  */
-#define bus_error_ignored(c)                                 \
-    (armv7m_is_v8(c) && ((c)->ccr & CCR_BFHFNMIGN) != 0u && \
-     armv7m_exec_priority(c) < 0)
+#define bus_error_ignored(c) \
+    (((c)->ccr & CCR_BFHFNMIGN) != 0u && armv7m_exec_priority(c) < 0)
 
 /*
  * A fault with an address. There is one register for them, and it keeps the
@@ -940,22 +940,11 @@ static uint32_t push_stack(armv7m_cpu_t *c, uint32_t return_pc)
 }
 
 /*
- * ExceptionTaken: the vector, the mode, IPSR, a clear ITSTATE, the main
- * stack, the FP context marked inactive. The frame is already pushed.
- * Returns false if the vector itself could not be read.
+ * ExceptionTaken, from the vector on: the mode, IPSR, a clear ITSTATE, the
+ * main stack, the FP context marked inactive. The frame is already pushed.
  */
-static bool exception_taken(armv7m_cpu_t *c, uint32_t exc)
+static void enter_at(armv7m_cpu_t *c, uint32_t exc, uint32_t vec)
 {
-    uint32_t vec = 0u;
-    /* A table not aligned to its size repeats: the exception's bits are put
-     * into the address, not added to it (sysret.h `vect-bus`). ARMv6-M's are
-     * added, as every manual has it: no M0+ has been asked. */
-    const uint32_t at = armv7m_is_v6(c) ? (c->vtor & ~0x7Fu) + 4u * exc
-                                        : (c->vtor & ~0x7Fu) | (4u * exc);
-
-    if (emu_bus_read(c->bus, at, 4u, &vec) != EMU_FAULT_NONE) {
-        return false;
-    }
     sp_save(c);
     c->xpsr = (c->xpsr & ~(ARMV7M_IPSR_MASK | ARMV7M_T)) | exc |
               ((vec & 1u) ? ARMV7M_T : 0u);
@@ -982,6 +971,22 @@ static bool exception_taken(armv7m_cpu_t *c, uint32_t exc)
         armv7m_tu_exception(c, ARMV7M_TU_ENTER, exc);
     }
 #endif
+}
+
+/* The same from the start: false if the vector itself could not be read. */
+static bool exception_taken(armv7m_cpu_t *c, uint32_t exc)
+{
+    uint32_t vec = 0u;
+    /* A table not aligned to its size repeats: the exception's bits are put
+     * into the address, not added to it (sysret.h `vect-bus`). ARMv6-M's are
+     * added, as every manual has it: no M0+ has been asked. */
+    const uint32_t at = armv7m_is_v6(c) ? (c->vtor & ~0x7Fu) + 4u * exc
+                                        : (c->vtor & ~0x7Fu) | (4u * exc);
+
+    if (emu_bus_read(c->bus, at, 4u, &vec) != EMU_FAULT_NONE) {
+        return false;
+    }
+    enter_at(c, exc, vec);
     return true;
 }
 
@@ -995,20 +1000,46 @@ static bool exception_taken(armv7m_cpu_t *c, uint32_t exc)
  * MemManage, and the MemManage first at equal priority (sys.c
  * `stk-mm-prio`, `stk-mm`). A bad vector is a HardFault.
  */
-/* ExceptionTaken on a frame already in place; a vector that cannot be
- * read is a HardFault (VECTTBL), or a lockup from one. */
+/*
+ * An exception that cannot be entered, nor another in its place: it is the
+ * active one all the same, and the core stops there. The M7 goes on to a
+ * vector of all ones, a fetch where none may be (lock.py `nmi-vector`,
+ * `nmi-mpu-ign`).
+ */
+A7_SHARED EMU_NOINLINE void stop_in(armv7m_cpu_t *c, uint32_t exc, uint32_t pc)
+{
+    enter_at(c, exc, 0xFFFFFFFFu);
+    if (!armv7m_is_v8(c) && !armv7m_is_v6(c)) {
+        c->cfsr |= MMFSR_IACCVIOL;
+        pc = 0xFFFFFFFEu;
+    }
+    lockup(c, pc);
+}
+
+/*
+ * ExceptionTaken on a frame already in place. A vector that cannot be read is
+ * a HardFault, VECTTBL, and what was being entered pends again; a HardFault's
+ * or an NMI's own is the end. The M33 says FORCED beside VECTTBL, but for the
+ * NMI's (lock.py `nmi-vector`, `fault-vector`, `svc-vector`).
+ */
 A7_SHARED bool vector_to(armv7m_cpu_t *c, uint32_t exc, uint32_t pc)
 {
-    if (!exception_taken(c, exc)) {
-        if (exc == ARMV7M_EXC_HARDFAULT || armv7m_exec_priority(c) <= -1) {
-            lockup(c, pc);
-            return false;
-        }
-        c->hfsr |= HFSR_VECTTBL;
-        return exception_taken(c, ARMV7M_EXC_HARDFAULT) ||
-               (lockup(c, pc), false);
+    if (exception_taken(c, exc)) {
+        return true;
     }
-    return true;
+    c->hfsr |= HFSR_VECTTBL;
+    if (armv7m_is_v8(c) && !armv7m_is_v81(c) && exc != ARMV7M_EXC_NMI) {
+        c->hfsr |= HFSR_FORCED;
+    }
+    if (exc != ARMV7M_EXC_HARDFAULT && exc != ARMV7M_EXC_NMI) {
+        armv7m_set_pending(c, exc, true);
+        exc = ARMV7M_EXC_HARDFAULT;
+        if (exception_taken(c, exc)) {
+            return true;
+        }
+    }
+    stop_in(c, exc, pc);
+    return false;
 }
 
 bool armv7m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
@@ -1035,7 +1066,7 @@ bool armv7m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
                                                    : SHCSR_USGFAULTENA)) == 0u ||
             group(c, exc_prio(c, d)) >= armv7m_exec_priority(c)) {
             if (armv7m_exec_priority(c) <= -1) {
-                lockup(c, return_pc);
+                stop_in(c, exc, return_pc);
                 return false;
             }
             c->hfsr |= HFSR_FORCED;
@@ -1133,6 +1164,9 @@ void armv7m_raise(armv7m_cpu_t *c, armv7m_exc_t x, uint32_t pc)
         if (disabled || group(c, exc_prio(c, exc)) >= now) {
             if (now <= -1) {
                 lockup(c, pc);
+                if (x == ARMV7M_X_SVC) {
+                    c->fault_pc = pc - 2u; /* not what is behind it */
+                }
                 return;
             }
             c->hfsr |= HFSR_FORCED;
@@ -1177,10 +1211,10 @@ A7_SHARED EMU_NOINLINE void return_chain(armv7m_cpu_t *c, uint32_t f,
     c->r[ARMV7M_LR] = excret;
     if ((c->shcsr & ena) != 0u &&
         group(c, exc_prio(c, f)) < armv7m_exec_priority(c)) {
-        (void)exception_taken(c, f);
+        (void)vector_to(c, f, excret);
     } else if (armv7m_exec_priority(c) > -1) {
         c->hfsr |= HFSR_FORCED;
-        (void)exception_taken(c, ARMV7M_EXC_HARDFAULT);
+        (void)vector_to(c, ARMV7M_EXC_HARDFAULT, excret);
     } else {
         lockup(c, excret);
     }

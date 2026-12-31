@@ -908,6 +908,45 @@ if(EMU_JIT AND Python3_EXECUTABLE)
             endforeach()
         endforeach()
     endforeach()
+    # And what each left where no fault can be taken (lock.c, 2026-12-31): the
+    # M7, and the two others in both of their states; then those in one of
+    # them, for the core that has not got two.
+    foreach(_lock armv7m:f746:m7:96 armv8m:rp2350:m33-one:100
+                  armv8m-tz:rp2350:m33:657 armv81m:n6:m55-one:100
+                  armv81m-tz:n6:m55:657)
+        string(REPLACE ":" ";" _lock "${_lock}")
+        list(GET _lock 0 _core)
+        list(GET _lock 1 _board)
+        list(GET _lock 2 _ans)
+        list(GET _lock 3 _count)
+        string(TOUPPER "${_core}" _on)
+        string(REPLACE "-" "_" _on "${_on}")
+        if(NOT EMU_GUEST_ARCH_${_on})
+            continue()
+        endif()
+        set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
+        set(_one "")
+        if(_ans MATCHES "-one$")
+            set(_one --one-state)
+        endif()
+        foreach(_be "" -jit)
+            set(_jit "")
+            if(_be)
+                set(_jit --jit)
+            endif()
+            add_test(NAME ${_core}-board-lock${_be}
+                     COMMAND ${Python3_EXECUTABLE} "${_m7}/lock.py"
+                             --board ${_board} ${_one}
+                             --emu $<TARGET_FILE:emu-host>
+                             --answers "${_m7}/answers/${_ans}-lock.txt.xz"
+                             --out "${CMAKE_BINARY_DIR}/lock${_be}-${_ans}"
+                             ${_jit})
+            set_tests_properties(${_core}-board-lock${_be} PROPERTIES
+                LABELS "fast;oracle"
+                PASS_REGULAR_EXPRESSION
+                    "lock: ${_count} cases, .* 0 differ, 0 not asked")
+        endforeach()
+    endforeach()
     if(EMU_GUEST_ARCH_G4MH)
         add_test(NAME guest-g4mh-mmiobench-both
                  COMMAND ${Python3_EXECUTABLE} "${_both}" $<TARGET_FILE:emu-host>

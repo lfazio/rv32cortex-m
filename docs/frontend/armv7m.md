@@ -493,6 +493,52 @@ bulk count, reset.
 
 ---
 
+### Where no fault can be taken
+
+A core that has locked up is so until a reset, so `run.py`, whose suite is one
+run, had hardly asked.
+`tests/armv7m-diff/lock.py` asks one case a run. It loads `lock.c` into the
+part's RAM through the probe, its flash left alone, writes the case's number
+beside it and lets it go; then it reads `DHCSR.S_LOCKUP`, halts the core, and
+reads what is active, the fault registers and what the program logged. The
+emulator prints the same at the end of a run (`--dump`, its line `SCS:`).
+
+```
+tests/armv7m-diff/lock.py --board f746 --probe SERIAL --emu build/host/emu-host --out DIR
+tests/armv7m-diff/lock.py --board f746 --answers tests/armv7m-diff/answers/m7-lock.txt.xz ...
+```
+
+96 cases, 2026-12-31: 26 ways to go wrong, from the thread and at the three
+priorities below zero, a HardFault's, an NMI's and FAULTMASK's. 54 lock the M7
+up. Six things were wrong here:
+
+| at a priority below zero | the Cortex-M7 | here, before |
+|---|---|---|
+| a load's bus error with `CCR.BFHFNMIGN` | recorded, PRECISERR and BFAR, and the program goes on: the register has been written, with what was on the bus, and the base moved | a lockup, whatever the bit |
+| the same bit and a fetch's | a lockup all the same | the same |
+| an NMI, or a HardFault, whose vector cannot be read | it is the active exception; HFSR says VECTTBL, and the core stops at `0xFFFFFFFE` with IACCVIOL, having gone to a vector of all ones | stopped before it, the NMI pending |
+| an SVC from the thread, its vector and HardFault's not there | that of HardFault, the SVC pending | stopped before it |
+| an NMI whose frame the MPU refuses | the same, with MSTKERR and no VECTTBL | stopped before it |
+| a refused return, no vector to be read | the HardFault it becomes, active | went on, as if it had been entered |
+| an SVC | stands on the SVC | on what is behind it |
+
+What the register holds after an ignored load is the bus's: the address of the
+access on the M7, `0x67000000` on an STM32N6, 0 on an RP2350, and 0 here. The
+cases log whether it changed and not to what.
+
+Halted in a lockup the M7 gives a debugger the address of the instruction it
+cannot get past, where the M33 and the M55 give `0xEFFFFFFE`. The run's last
+lines have the instruction's for all of them.
+
+**The cases were wrong before the core was, four times**, each time because
+something was left to chance: a return to a frame that was whatever the stack
+held, a buffer whose address the compiler chose, a handler whose stack ran over
+the program's own variables, and a board whose start leaves PRIMASK set. A case
+that differed between two images of the same program said so each time.
+
+ctest `armv7m-board-lock` and `armv7m-board-lock-jit` replay the answers with no
+board.
+
 ## The decoder, twice
 
 The interpreter decodes for itself, and that decode is the one the board
@@ -1104,9 +1150,6 @@ the host's, so "copy it" is unlikely to survive contact.
 
 ## Not done
 
-- **CCR.BFHFNMIGN is kept and has no effect**: a precise bus error at
-  priority -1 or -2 is a lockup whatever it says. The M7 was not asked; the
-  M33 was, and [its core](armv8m.md) ignores the error as the bit says.
 - **The interpreter is still behind RV32's** on the F746 -- CoreMark
   143.6 host cycles an instruction against RV32's 103.0, both from
   ITCM now ([performance.md](../performance.md#the-interpreters-loops-in-itcm)). A decode cache is not the way to close it; see

@@ -450,19 +450,20 @@ ungates and runs; BSRR's set and clear checked through ODR before the
 kernels and after, on the helper's path and on the inlined one. **And
 the stores the window refuses**, as the ARMv7-M guest asks them: the
 read-only clock-tree hole (`rcc-clock`), its last word, the word above
-it, and an address past the window. Each must be MDP 91H, MEA the
-address, once; the store before it in its block made, and the add after
+it, and an address past the window. Each must set the ECM's flag of error 255,
+which the guest clears again, and be [no exception](#ecm);
+the store before it in its block made, and the add after
 it run -- the refused store is second in its block, where a translator's
-mistake about the middle would show. The crt0 every G4MH guest shares
-reports a trap and halts, so this guest points EBASE at a table of its
-own and sets PSW.EBV (`mmiobench.handlers.asm`, which
+mistake about the middle would show. That none came is asked by a table of the
+guest's own, at which it points EBASE and sets PSW.EBV
+(`mmiobench.handlers.asm`, which
 `g4mh-build-guest.sh` links when one sits beside the `.c`): every slot
-forwards to crt0's, except MDP's, which steps over the one store
+forwards to crt0's, except MDP's, which counts and steps over the one store
 `refused_store` makes and sends any other MDP to crt0's report. On the
 host the window is memory, so the hole and BSRR checks fail there by
 design, as the ARMv7-M guest's do; the store past the window is refused
 there too, and passes on both backends. On the F746, 336 checks and no
-failures on both backends (2026-11-08).
+failures on both backends (2026-12-31).
 
 **Asking it found the JIT charging a block one unit short** for an
 exception taken partway: 1,344,477 retired interpreted, 1,344,461 under
@@ -1849,16 +1850,30 @@ error 11. An internal reset stops every core and the run says what asked:
 `WDTB0`, `OSTM1`, `ECM delay timer`; the flags would say it to the program
 after the reset, and there is none here.
 
-What reports to it: the three watchdogs, OSTM1 and OSTM2, and software by the
-pseudo error registers. The other monitors are of things that do not fail in
-an emulator -- lock step, ECC, the clocks.
+What reports to it: the three watchdogs, OSTM1 and OSTM2, software by the
+pseudo error registers -- the software alarms, 192 to 194 on a U2B6, are among
+those -- and a core's data access that the bus refuses. The other monitors are
+of things that do not fail in an emulator -- lock step, ECC, the clocks.
+
+**A data access that the bus refuses is no exception.** "An error that is
+detected externally to the CPU does not generate a SYSERR exception"
+(R01UH0923EJ0130 3.2.4.1(2)(c)), and MDP is the MPU's word alone: what is told
+is error 255 of the ECM, 287 of PE1 and 319 of PE2 (3.10.12), as an interrupt,
+a reset or a flag, as the program has it, and the program goes on
+(`g4mh_access_error`). Until 2026-12-31 it was an MDP here, "which is what a
+part with an MPU over all of its memory would raise". What a load reads there
+the manual does not say, and it is 0; a store is lost; LD.DW, ST.DW and the
+quadwords ask each word by itself. A program that asks the ECM nothing hears
+nothing, so what the runner says of a stopped guest has their number and the
+last one's address. **A fetch** there is SYSERR `11H`, resumable (tables 3.104
+and 3.257: "an unimplemented area is fetch accessed").
+`test_access_errors` has each memory instruction on both backends,
+`test_access_errors_told` the interrupt, fuzz-g4mh-mpu's reference the count,
+the address and the 0 of each, and `mmiobench` the flag, on the F746 too.
 
 The three error triggers turn off the outputs that ask for it in `PSFC`
 ([the ports](#the-ports)). Not modelled: the PIC's Hi-Z control, which has the
-same triggers; the external error inputs; the
-software alarms 192 to 194, which a PE raises by registers of its own; the
-data access errors, 255 and its like, which here are a SYSERR to the core that
-made the access and no more.
+same triggers; the external error inputs.
 
 Of 407 mutants of the file the tests leave the ones that change nothing: the
 locks, which only an SMP host has, a loop's bound one past where the next
@@ -2249,6 +2264,16 @@ one pending is a request HALT resumes on now (`test_fenmi_wakes_halt`,
 both backends), and so is a FEINT that `FEINTMSK` lets through
 (`test_feint_wakes_halt`).
 
+**HALT ends on what is asked for, not on what can be taken**: "even if the
+conditions (values of PSW.ID and PSW.NP) for acknowledging it are not
+satisfied" (R01US0209EJ0220), and on a G4MH2 whatever ISPR, PLMR and
+PSW.EIMASK say too (its note 1). The core then goes on behind the HALT, so a
+loop of `di; halt` that looks at its flags turns. What does not end it is what
+the controller does not ask: a channel whose `EIMK` is set, a FEINT that
+`FEINTMSK` holds, a channel bound to another partition
+(`g4mh_cpu_halt_ends`, `test_halt_ends_on_what_waits`: eleven cases, both
+backends).
+
 **EP is cleared by an interrupt** -- EIINT, FEINT, FENMI -- and set by
 every other exception (3.2.4.1 caution 1). FEINT set it, so its handler
 ran as if an exception were being serviced and an FERET from it would
@@ -2288,7 +2313,7 @@ is reported as 0 (note 3).
 `test_mei` takes one of each memory instruction -- 69 encodings, the
 FXU's nine included, all but the four CC-RH will not assemble taken from
 CC-RH's listing -- through
-the interpreter and the JIT, into unmapped memory for MDP and to a
+the interpreter and the JIT, outside the MPU's one area for MDP and to a
 misaligned address for MAE, and compares MEI with table 3.38's fields
 packed by hand; fuzz-g4mh-mpu's reference computes it from what it
 encoded. Readings, each in `g4mh_decode.c`: LD.DW and ST.DW with an odd
@@ -2422,9 +2447,6 @@ in turn: the first one refused says whose it is (`test_violations_shared`).
   behind it.
 - **The guards of the bus**, by which the part keeps a guest from another's
   peripherals: here what a guest may reach is the MPU's to say.
-- **HALT** ends when an interrupt can be taken; the manual ends it for a
-  terminating exception's request even where the acceptance conditions are not
-  met. That is as it was before the modes, and was found beside them.
 
 ### What checks it
 

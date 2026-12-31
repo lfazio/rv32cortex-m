@@ -2920,6 +2920,37 @@ static void test_dma_near(void)
             }
         }
     }
+    /* One byte of its own first word, either of them, and then the word behind
+     * it: how long it is was read before. */
+    for (uint32_t words = 1u; words < 4u; words++) {
+        for (uint32_t byte = 0u; byte < 2u; byte++) {
+            m68k_cpu_t *const c = fresh();
+            const uint32_t at = P + 2u * words;
+
+            for (uint32_t i = 0u; i < 8u; i++) {
+                put(P + 2u * i, 2u, 0x7100u + i);
+            }
+            for (uint32_t i = 0u; i < words; i++) {
+                put(P + 2u * i, 2u, k_insn[words - 1u][i]);
+            }
+            c->pc = P;
+            c->cycles = NOW;
+            c->rested = 0u;
+            m68k_dma_writes(c, P + byte, 1u, NOW + 7u);
+            put(P + byte, 1u, k_insn[words % 3u][0] >> (8u - 8u * byte));
+            m68k_dma_writes(c, at, 2u, NOW + 7u);
+            CHECK_EQ(c->held[(at >> 1) & 1u].at, at);
+            CHECK_EQ(c->held[(at >> 1) & 1u].w, 0x7100u + words);
+
+            /* And another there, after a RESET: not the length of the last. */
+            m68k_keep_next(c, P + 0x20u, 0x4E71u);
+            put(P, 2u, k_insn[words % 3u][0]);
+            put(P + 2u * (words % 3u + 1u), 2u, 0x7200u);
+            m68k_dma_writes(c, P + 2u * (words % 3u + 1u), 2u, NOW + 7u);
+            CHECK_EQ(c->held[(words % 3u + 1u) & 1u].at, P + 2u * (words % 3u + 1u));
+            CHECK_EQ(c->held[(words % 3u + 1u) & 1u].w, 0x7200u);
+        }
+    }
 #if defined(M68K_020) && M68K_020
     { /* what the younger ones hold is their cache's to say */
         m68k_cpu_t *const c = fresh();

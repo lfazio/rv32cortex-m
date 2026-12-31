@@ -8175,3 +8175,33 @@ Nine items of [TODO.md](TODO.md) marked *Small*, asked for in one list on 2026-1
 - **What a guest does after the test is part of the test.** `remap` printed that it was right and then
   returned to an address of S-mode's, for ever: its `asm` goes to another mode and back, and said
   that it changed two registers. `sv32bench` said the same, and had been lucky.
+- **A 7.5% was where the linker had put something.** The frontend contract, measured against the code
+  before the split, came out slower on one row until the data was put at one address in both
+  ([Architecture.md](Architecture.md)). The figure to report was that there is none.
+- **A register that gdb has not been told of is a variable of gdb's.** `set $mas1 = 5` and `p $mas1`
+  agree on any target at all, with nothing sent. The check for PowerPC's 97 asks the target's own
+  packets, and a register that has bits which cannot be written.
+- **Two iterations of a benchmark were a run of the translator**, for the third time: the 68000's
+  CoreMark at 96 KB read 126 host cycles an instruction, and 15.6 at 60 iterations. The caps being
+  compared would have been the translator's.
+- **What is to be done may be described wrongly by whoever wrote it down.** The list had G4MH's data
+  access errors as "a SYSERR and no alarm", and our own page as well. The part's manual has them as no
+  exception: an error of the ECM's, 255, that a guest is told of by the interrupt if it asked for it,
+  and a load that reads 0. The code followed the page, and so did its tests. Go to the manual before
+  the list.
+- **A mutant that lives in a line just written may be the defect.** Changing the end of a range in
+  `m68k_dma_near` was noticed by nothing, because a blitter started over its own instruction already
+  changed how long that instruction was taken to be: the line was wrong either way (`run_at`).
+- **"Kept and does nothing" was about the emulator, and read as the part's.** `CCR.BFHFNMIGN` works on
+  the M7. Nobody had asked, because a suite that is one run cannot ask what stops the core; a reset for
+  each case through the probe, half a second each, was all it took
+  ([frontend/armv7m.md](frontend/armv7m.md#where-no-fault-can-be-taken)).
+- **The N6 differed on 31 cases of 621, and on none.** All 31 were the questions'. What a
+  refused load leaves in its register is what was on the bus; a refused return read a frame that the
+  stack happened to hold; an address was the compiler's to choose; and the N6's
+  start leaves PRIMASK set, so that every SVC was a HardFault. What is left to chance in a question is
+  answered by chance: name the buffer, write the frame, set the masks.
+- **Writing the mutants is asking which questions are missing.** Two of the lines had none that could
+  tell: whether BFHFNMIGN covers a frame that the MPU refuses, and a refused return with no vector to go
+  to. Asked of the three parts, the first found the M7 stopping inside the exception, where we stopped
+  before it.

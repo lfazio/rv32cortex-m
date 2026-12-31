@@ -514,6 +514,36 @@ static const char *hex8(char *b, uint32_t v)
 }
 
 /*
+ * The words of the System Control Space that say what a fault did, as the
+ * core itself would read them, privileged: what is pending and active is in
+ * no field of the core's.
+ */
+static void dump_scs(armv7m_cpu_t *c, const struct emu_dev_ops *scs,
+                     const char *whose, emu_print_fn out, void *ctx)
+{
+    static const struct {
+        const char *name;
+        uint32_t off;
+    } k_words[] = {
+        {"icsr ", 0xD04u},   {"  shcsr ", 0xD24u}, {"  cfsr ", 0xD28u},
+        {"  hfsr ", 0xD2Cu}, {"  mmfar ", 0xD34u}, {"  bfar ", 0xD38u},
+    };
+    const bool priv = c->access_priv;
+    char b[9];
+
+    c->access_priv = true;
+    out(ctx, whose);
+    for (unsigned i = 0u; i < sizeof(k_words) / sizeof(k_words[0]); i++) {
+        uint32_t v = 0u;
+
+        (void)scs->read(c, k_words[i].off, 4u, &v);
+        out(ctx, k_words[i].name);
+        out(ctx, hex8(b, v));
+    }
+    c->access_priv = priv;
+}
+
+/*
  * The state a fault leaves behind, in the order one reads it: where the
  * core is and in what mode, then the registers, then the stacks, the
  * masks, and the fault status that says why. CFSR is printed whole and
@@ -589,6 +619,36 @@ static void armv7m_dump(const emu_cpu_t *cpu, emu_print_fn out, void *ctx)
         out(ctx, hex8(b, c->o.cfsr));
     }
 #endif
+    if (!armv7m_is_v6(c)) {
+        armv7m_cpu_t *const w = (armv7m_cpu_t *)(uintptr_t)cpu;
+
+#if ARMV8M_TZ_ANY
+        if (armv7m_is_tz(c)) {
+            const bool secure = c->secure;
+
+            if (!secure) { /* the one that sees both */
+                tz_bank_swap(w);
+            }
+            dump_scs(w, &armv8m_tz_scs_ops, "\n  S:  ", out, ctx);
+            dump_scs(w, &armv8m_tz_scs_ns_ops, "\n  NS: ", out, ctx);
+            {
+                uint32_t far = 0u;
+
+                (void)armv8m_tz_scs_ops.read(w, 0xDE8u, 4u, &far);
+                out(ctx, "  sfsr ");
+                out(ctx, hex8(b, c->sfsr));
+                out(ctx, "  sfar ");
+                out(ctx, hex8(b, far));
+            }
+            if (!secure) {
+                tz_bank_swap(w);
+            }
+        } else
+#endif
+        {
+            dump_scs(w, &armv7m_scs_ops, "\n  SCS: ", out, ctx);
+        }
+    }
     out(ctx, "\n  last fault at ");
     out(ctx, hex8(b, c->fault_pc));
     out(ctx, " encoding ");

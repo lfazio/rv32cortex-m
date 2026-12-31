@@ -1075,6 +1075,12 @@ through LDSR's path, masked to five bits. Entry 31 is the harness's,
 supervisor-executable over the vector table, so every exception reaches
 its handler's HALT.
 
+What no memory answers is in the reference too, since 2026-12-31: such an
+access is no exception and a load of it reads 0, the core counts it with the
+address of the last, and a fetch from there is SYSERR `11H`
+([frontend/g4mh.md](frontend/g4mh.md#ecm)). A minute's run met 32,915 such words
+in 161,033 instructions.
+
 Readings the reference makes where the manual leaves room, each written
 in it: an instruction that both reads and writes, refused, names each
 permission it was refused (table 3.115's notes speak of a read violation

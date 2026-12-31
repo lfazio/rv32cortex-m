@@ -355,7 +355,10 @@ bool armv8m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
         }
         if (!can_take(c, d)) {
             if (now <= -1) {
-                lockup(c, return_pc);
+                if (d == ARMV7M_EXC_BUSFAULT && (c->ccr & CCR_BFHFNMIGN) != 0u) {
+                    continue; /* lock.py `nmi-stack-ign` */
+                }
+                stop_in(c, exc, return_pc);
                 return false;
             }
             c->hfsr |= HFSR_FORCED;

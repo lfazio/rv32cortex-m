@@ -10895,6 +10895,12 @@ static void test_access_errors(void)
             c->coreid = i;
             CHECK_EQ(g4mh_load(c, UNMAPPED + 4u * i, 4u, false, &v), G4MH_EXC_NONE);
             CHECK_EQ(v, 0u);
+            if (i == 0u) {
+                g_core.ops->dump(g_core.cpu, collect, NULL);
+                CHECK(strstr(g_text, "data access errors 1, the last at 70000000\n") !=
+                      NULL);
+                g_text[0] = '\0';
+            }
             for (unsigned j = 0u; j < 3u; j++) {
                 CHECK_EQ(devrd(ECM(G4MH_ECMM + G4MH_ECM_ESSTR(7u + j))),
                          j <= i ? 0x80000000u : 0u);

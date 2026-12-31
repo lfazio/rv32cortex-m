@@ -67,8 +67,9 @@ lines, 305 of them different. Then the coverage of a run was read, which named
 the lines never reached -- and one mistake in the suite: its reset
 wrote FPCCR through both views, and the second write cleared LSPEN, which the
 two states share. Three tests of the lazy save had never had one. What is
-still not reached is the lockups, which end a run on the part, guards against
-what no caller passes, and the two functions only the translator calls.
+still not reached is guards against what no caller passes and the two functions
+only the translator calls; the lockups, which end a run on the part, were asked
+[apart](#where-no-fault-can-be-taken).
 
 ### What it answered
 
@@ -80,7 +81,7 @@ Where the manual leaves a choice, or where the first reading of it was wrong:
 | a frame that cannot be read, beside something pending | the pc and xPSR are read before it looks for what is pending, the signature after; the registers hold what had been loaded by then, and the FP ones are cleared |
 | EXC_RETURN's bits 23:7 | not looked at |
 | r4 to r11 refused on the way to a Non-secure handler | the registers are not cleared; on a tail-chain they are |
-| a vector that cannot be fetched | FORCED beside VECTTBL |
+| a vector that cannot be fetched | FORCED beside VECTTBL, but for the NMI's own |
 | `BLXNS` past the stack limit | neither of its two words written |
 | a refused FNC_RETURN by a `POP` | nothing of the `POP` has happened |
 | `MSR SP_NS` below its limit | a UsageFault of the state that wrote it |
@@ -101,8 +102,34 @@ state's suite had already answered to `armv8m` (its priority reads as zero
 there) and what a core without the extension would not: see
 [armv8m.md](armv8m.md#what-it-answered-that-the-cortex-m7-does-not).
 
-**Not asked: the lockups.** A fault that nothing can take, in either state, is
-the manual's reading here and no more.
+### Where no fault can be taken
+
+`tests/armv7m-diff/lock.py`, which is described with
+[ARMv7-M](armv7m.md#where-no-fault-can-be-taken): one case a run, through the
+probe. 29 ways to go wrong, by the code of either state, from 13 places: the
+thread, a HardFault, an NMI and FAULTMASK, in the state each belongs to, with
+AIRCR.BFHFNMINS clear and set. 657 cases on the RP2350's M33 and the same 657 on
+the STM32N6's M55, 2026-12-31. More than two in five lock the part up.
+
+The manual had been read right but for two things, both on the M33:
+
+- **a frame that the bus refuses, at a priority below zero with BFHFNMIGN set,
+  is no lockup.** STKERR is said, the exception is entered, and its handler's own
+  accesses down there are ignored as well. It holds for the frame alone: r4 to
+  r11, pushed behind it on the way to a Non-secure handler, still stop the core.
+  A frame that the MPU refuses does too, whatever the bit.
+- **an NMI whose vector cannot be read says VECTTBL and no FORCED**, as the M55
+  always does.
+
+ARMv8-M's own core, which has one state, was wrong in the first as well, never
+said FORCED beside VECTTBL, and stopped *before* the exception it could not
+enter, where both parts say that it is active. It is asked the 100 cases that need no second state
+(`--one-state`, the part's Secure one).
+
+A Secure fetch of a device's memory is `INVTRAN` where the SAU gives that memory
+to the other state, and IACCVIOL on an RP2350's own peripherals: its IDAU leaves
+them out of the question, which is not modelled ([TODO](../TODO.md)). The case
+asks at `0xA0000000`, which is nobody's.
 
 ## The JIT
 

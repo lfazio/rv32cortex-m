@@ -485,9 +485,30 @@ and is translated twice.
 
 Sixteen wins everywhere the cache is thrashing and costs 6.6% in the one
 cell where the working set fits, because a shorter block is one more
-trip through the dispatcher. It has not been measured for the other
-frontends; RV32's blocks average four instructions, so a cap of 16
-would seldom apply.
+trip through the dispatcher. RV32's blocks average four instructions, so
+a cap of 16 would seldom apply.
+
+The three others were measured on 2026-12-31, on the F746 with the JIT, in
+host cycles an instruction:
+
+| | buffer | cap 64 | cap 32 | cap 16 |
+|---|---|---|---|---|
+| ARMv7-M, CoreMark | 32 KB | 114.67 | 117.58 | 104.54 |
+| | 96 KB | 13.14 | 13.15 | 13.41 |
+| G4MH, CoreMark | 32 KB | 11.91 | 11.91 | 12.20 |
+| | 64 KB | 10.77 | 10.77 | 11.06 |
+| 68000, CoreMark | 64 KB | 72.68 | 82.25 | 73.70 |
+| | 96 KB | 15.63 | 15.59 | 15.19 |
+| 68000, crypto | 64 KB | 55.64 | | 58.53 |
+| | 96 KB | 29.92 | | 29.51 |
+| PowerPC, CoreMark | 32 KB | 80.51 | 87.20 | 81.04 |
+| | 96 KB | 10.14 | 10.02 | 9.83 |
+
+**No cap was changed.** Where the code fits, 16 costs ARMv7-M and G4MH 2.0 to
+2.7% and gains the 68000 and PowerPC 1.4 to 3.1%. Where it does not, it gains
+ARMv7-M 8.8%, and costs the 68000 1.4 and 5.2% -- in a run 4.7 times slower than
+the one with 32 KB more, which is what to change. PowerPC's own 16 was worth 15%
+at 32 KB when it was chosen, in the table above, and is worth nothing there now.
 
 ## `EMU_JIT_LOOP_CAP` — an interrupt-latency knob
 
