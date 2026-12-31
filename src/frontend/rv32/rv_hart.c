@@ -1081,9 +1081,7 @@ static EMU_ALWAYS_INLINE uint32_t amo_value(uint32_t funct5, uint32_t old,
  * before the byte was set, which is what SC's compare and swap is for.
  */
 static rv_hart_t *g_joined[RV_HART_COUNT];
-#if !EMU_SMP
-uint32_t rv_code_gen;
-#endif
+EMU_PER_CORE uint32_t rv_code_gen;
 static emu_lock_t g_resv_lock = EMU_LOCK_INIT;
 
 void rv_hart_join(rv_hart_t *h)

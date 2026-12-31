@@ -70,6 +70,47 @@ Three pieces:
 
 A distribution's `poweroff` goes the same way.
 
+## Several processors
+
+`LINUX_CPUS=4 scripts/run-linux.sh RUNNER` describes four processors in the
+device tree -- the one node, four times, and each hart's lines in the CLINT's
+and the APLIC's -- and gives the runner `--cores 4`
+([frontend/rv32.md](frontend/rv32.md#more-than-one-hart)). OpenSBI takes all
+of them into its domain and starts the others through HSM when Linux asks:
+`smp: Brought up 1 node, 4 CPUs`. The kernel was already configured for it,
+`rv32_defconfig` having `CONFIG_SMP`.
+
+Virtio had to be shown to them: a device was mapped on the first core's bus
+alone, and a kernel lets whichever processor it likes drive one. All of them
+are on every core's bus now (`emu_virtio_share`), behind one lock, TinyEMU
+being one thread's.
+
+Init asks what a program can see of several, a thread held to each by
+`sched_setaffinity`, and it is ten checks more (`0x1b` with `0x11`):
+
+- one word added to by all, by AMO and by LR/SC, no turn lost;
+- a token passed round by futex, each waking the next out of its sleep on
+  another processor, which is an interrupt a turn;
+- a page replaced under readers who have its old translation, by `mmap` over
+  it, whose return says that no processor has it any more; and code rewritten
+  and `riscv_flush_icache`, which says the same of what they have fetched. The
+  readers read inside a sequence, so only what falls between two swaps counts,
+  and each must have read;
+- and processes, a word each at one address.
+
+Wall clock, to init's power-off, the disk image's copy included, one run of
+each on a host with nothing else to do:
+
+| harts | in turns | at once (`-DEMU_OS_SMP=ON`) |
+|---|---|---|
+| 1 | 2.6 s | |
+| 2 | 9.8 s | 7.0 s |
+| 4 | 17.7 s | 7.9 s |
+
+Most of what several add is the swaps: each is a `SFENCE.VMA` and a `FENCE.I`
+on every hart, and each of those discards what the hart had translated
+([below](#fencei-what-it-costs-and-where-it-comes-from)).
+
 ## Benchmarks
 
 `LINUX_BENCH=coremark scripts/run-linux.sh` builds CoreMark as a Linux

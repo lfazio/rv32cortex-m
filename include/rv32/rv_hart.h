@@ -622,11 +622,13 @@ static EMU_ALWAYS_INLINE void rv_hart_mip_write(rv_hart_t *h, uint32_t mask,
 
 /*
  * What every translated block baked in has changed: a mapping, or the PMP's
- * entries. Each hart counts its own (vm_gen, pmp_gen); harts that take turns
- * share one code cache, which compares one count, and this is it.
+ * entries. Each hart counts its own (vm_gen, pmp_gen); a code cache compares
+ * one count, and this is it: a cache is a thread's, so the count is too. The
+ * harts that take turns share both, those that run at once have one each,
+ * and `--serial` in a build for the second is the first.
  */
-#if RV_HART_COUNT > 1u && !EMU_SMP
-extern uint32_t rv_code_gen;
+#if RV_HART_COUNT > 1u
+extern EMU_PER_CORE uint32_t rv_code_gen;
 #define RV_CODE_MOVED() ((void)rv_code_gen++)
 #else
 #define RV_CODE_MOVED() ((void)0)
@@ -640,7 +642,7 @@ extern uint32_t rv_code_gen;
  * Take the flag down before looking at the lines. In parallel as one
  * exchange: a plain store may still be on its way when the lines are read,
  * and would then land on top of the flag another hart had put up with its
- * line, which nothing would look at again.
+ * line, and the interrupt would wait for the next round to be told the time.
  */
 static EMU_ALWAYS_INLINE void rv_hart_irq_look(rv_hart_t *h)
 {

@@ -37,6 +37,7 @@ void test_bus(void);
 void test_uart(void);
 #if EMU_GUEST_ARCH_RV32
 void test_aplic(void);
+void test_rv_harts(void);
 #endif
 #if EMU_GUEST_ARCH_RV32
 void test_ecall(void);

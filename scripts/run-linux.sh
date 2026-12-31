@@ -43,6 +43,8 @@
 # LINUX_DISPLAY=1 gives the machine a screen, a keyboard and a mouse --
 # boot/rv32-emu-display.dtsi -- and makes them the kernel's console beside
 # the serial line: a -DEMU_SDL=ON runner shows it in a window.
+# LINUX_CPUS=N gives it N processors, `--cores N` of a runner whose
+# RV32_HART_COUNT is that or more: the tree's one, N times.
 # LINUX_EMU_ARGS is more options for the runner.
 #
 # Needs gcc-riscv64-linux-gnu (the bare-metal riscv64-unknown-elf- one
@@ -374,7 +376,42 @@ sed -e "s|bootargs = \"[^\"]*\";|bootargs = \"$BOOTARGS\";|" \
 if [ -n "$DISPLAY_ARGS" ]; then
     cat "$ROOT/boot/rv32-emu-display.dtsi" >> "$WORK/rv32-emu.dts"
 fi
+
+#
+# More processors: cpu@0 again for each, with its number, and each one's
+# lines after the first's in the CLINT and in the APLIC, whose place in that
+# list is the number of its delivery control.
+#
+CPUS=${LINUX_CPUS:-1}
+if [ "$CPUS" -gt 1 ]; then
+    awk -v n="$CPUS" '
+        /^        cpu@0 \{/ { inside = 1 }
+        inside { cpu = cpu $0 "\n" }
+        /interrupts-extended/ {
+            m = split($0, w, /[<>]/)
+            for (k = 1; k < n; k++) {
+                one = w[2]
+                gsub(/cpu0_intc/, "cpu" k "_intc", one)
+                w[2 "all"] = w[2 "all"] " " one
+            }
+            $0 = w[1] "<" w[2] w[2 "all"] ">" w[3]
+            delete w
+        }
+        { print }
+        inside && /^        \};/ {
+            inside = 0
+            for (k = 1; k < n; k++) {
+                one = cpu
+                sub(/cpu@0/, "cpu@" k, one)
+                sub(/reg = <0>/, "reg = <" k ">", one)
+                sub(/cpu0_intc/, "cpu" k "_intc", one)
+                printf "\n%s", one
+            }
+        }' "$WORK/rv32-emu.dts" > "$WORK/rv32-emu-smp.dts"
+    mv "$WORK/rv32-emu-smp.dts" "$WORK/rv32-emu.dts"
+fi
 echo "bootargs: $BOOTARGS"
+echo "processors: $CPUS"
 dtc -I dts -O dtb -o "$DTB" "$WORK/rv32-emu.dts" 2>"$WORK/dtc.log" ||
     { echo "error: the device tree does not compile; see $WORK/dtc.log" >&2; exit 1; }
 
@@ -418,7 +455,7 @@ fi
 # mouse come after the console whatever the order here: virtio_attach's.
 # shellcheck disable=SC2086 # several options in each
 exec "$EMU" --ram 0x10000000 --load 0x80000000 --dtb "$DTB" \
-     --supervisor $JITARG \
+     --supervisor $JITARG --cores "$CPUS" \
      --disk "$DISK" --net loop --virtio-console \
      $DISPLAY_ARGS ${LINUX_EMU_ARGS:-} \
      --max-insn "$MAXINSN" "$FW"

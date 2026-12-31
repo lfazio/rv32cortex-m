@@ -682,8 +682,9 @@ Not done: the other trigger types that carry an action -- `icount`,
 alone -- and the TCI's external trigger inputs and outputs. What the
 actions do to data trace (`trTeDataTrigEnable`) is
 [below](#what-triggers-do-to-it). Action 1 waits for a debug module. Nor is there a source
-ID or a funnel, which bring several harts' traces to one sink: RV32 here has
-one hart.
+ID or a funnel, which bring several harts' traces to one sink: with
+[several harts](frontend/rv32.md#more-than-one-hart) each has an encoder of its
+own, at the same address, with its own buffer.
 
 ### Stage 3: data trace
 

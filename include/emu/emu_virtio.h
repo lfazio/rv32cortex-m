@@ -65,6 +65,13 @@ bool emu_virtio_init(emu_bus_t *bus, emu_virtio_irq_fn irq, void *irq_ctx);
 bool emu_virtio_remap(emu_bus_t *bus);
 
 /*
+ * And on another core's bus, the devices as they are: every core sees them
+ * at the same addresses, and a kernel lets whichever it likes drive one. For
+ * after the last device was added, or after emu_virtio_remap.
+ */
+bool emu_virtio_share(emu_bus_t *bus);
+
+/*
  * A console on virtio-mmio.
  *
  * Separate from the NS16550 the platform already provides, and not a

@@ -749,9 +749,22 @@ add_guest_image(atomics
 
 # Several harts, each seen by the others (docs/frontend/rv32.md). With one
 # hart it is a program that finds no other.
-add_guest_image(smp SOURCES start.S smp.c
-                FLAGS -march=rv32imafc_zicsr_zifencei_zicbom_zicboz_zacas
-                      -mabi=ilp32)
+foreach(_v "" "-short" "-long")
+    set(_short "")
+    if(_v)
+        string(REPLACE "-" "-DSMP_" _short "${_v}")
+        string(TOUPPER "${_short}" _short)
+    endif()
+    add_guest_image(smp${_v} SOURCES start.S smp.c
+                    FLAGS -march=rv32imafc_zicsr_zifencei_zicbom_zicboz_zacas
+                          -mabi=ilp32 ${_short})
+endforeach()
+
+# And work they share out, for what several are worth (docs/os.md).
+set(SMPWORK_JOBS "240" CACHE STRING "smpwork's jobs, each 16 buffers sorted and summed")
+add_guest_image(smpwork SOURCES start.S smpwork.c
+                FLAGS -march=rv32imac_zicsr -mabi=ilp32
+                      -DSMPWORK_JOBS=${SMPWORK_JOBS}u)
 
 # Peripheral drivers running as guest code, talking to real silicon
 # through the passthrough window. Only meaningful on the STM32 target; on

@@ -19,6 +19,7 @@
  */
 
 #include "virtio_glue.h"
+#include "emu/emu_lock.h"
 #include "virtio.h" /* VIRTIO_PAGE_SIZE: the bound its accesses keep */
 
 #include <stdio.h>
@@ -54,6 +55,14 @@ static PhysMemoryRange g_ranges[EMU_VIRTIO_MAX_DEVICES];
 static unsigned g_nports;
 
 /*
+ * TinyEMU is one thread's. Cores that run at once reach a device's registers
+ * at once, and what a write to one sets off -- a queue walked, a frame sent,
+ * the line raised -- is all inside it; the platform's polling is between
+ * rounds, when no core runs.
+ */
+static emu_lock_t g_lock = EMU_LOCK_INIT;
+
+/*
  * `size` is a byte count and TinyEMU wants its log2. Only 1, 2 and 4 can
  * arrive -- the bus rejects anything else before a device sees it -- so
  * this is a lookup rather than a loop, and an unexpected width is
@@ -86,7 +95,9 @@ static emu_fault_t virtio_port_read(void *ctx, uint32_t off, uint32_t size,
         return EMU_FAULT_LOAD;
     }
 
+    emu_lock(&g_lock);
     *out = p->read(p->opaque, off, log2);
+    emu_unlock(&g_lock);
     return EMU_FAULT_NONE;
 }
 
@@ -100,7 +111,9 @@ static emu_fault_t virtio_port_write(void *ctx, uint32_t off, uint32_t size,
         return EMU_FAULT_STORE;
     }
 
+    emu_lock(&g_lock);
     p->write(p->opaque, off, val, log2);
+    emu_unlock(&g_lock);
     return EMU_FAULT_NONE;
 }
 
@@ -165,17 +178,26 @@ PhysMemoryRange *cpu_register_device(PhysMemoryMap *s, uint64_t addr,
 /* virtio 1.1, 4.2.2: Status, where writing 0 resets the device. */
 #define VIRTIO_MMIO_STATUS_OFF 0x070u
 
-bool virtio_glue_remap(PhysMemoryMap *s)
+bool virtio_glue_share(emu_bus_t *bus)
 {
     for (unsigned i = 0; i < g_nports; i++) {
-        virtio_port_t *port = &g_ports[i];
-
-        if (!emu_bus_add_mmio(s->bus, "virtio", g_ranges[i].addr,
-                              g_ranges[i].size, &k_virtio_port_ops, port)) {
+        if (!emu_bus_add_mmio(bus, "virtio", g_ranges[i].addr, g_ranges[i].size,
+                              &k_virtio_port_ops, &g_ports[i])) {
             fprintf(stderr, "virtio: could not map a device at 0x%08x\n",
                     (unsigned)g_ranges[i].addr);
             return false;
         }
+    }
+    return true;
+}
+
+bool virtio_glue_remap(PhysMemoryMap *s)
+{
+    if (!virtio_glue_share(s->bus)) {
+        return false;
+    }
+    for (unsigned i = 0; i < g_nports; i++) {
+        virtio_port_t *port = &g_ports[i];
 
         /*
          * Reset it the way a driver does. The previous guest's queues

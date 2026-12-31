@@ -151,6 +151,12 @@ extern const uint32_t emu_guest_image_size;
 #define EMU_GUEST_LOAD 0u
 #endif
 
+/* The run's --cores; 0 leaves it to the frontend. The build has to have
+ * them: -DRV32_HART_COUNT, or the like. */
+#ifndef EMU_GUEST_CORES
+#define EMU_GUEST_CORES 0u
+#endif
+
 /* ------------------------------------------------------------------ */
 /* State                                                               */
 /* ------------------------------------------------------------------ */
@@ -267,12 +273,15 @@ char *const *board_argv(int *argc)
     static char slice[16];
     static char maxi[24];
     static char load[16];
+    static char cores[8];
 
     (void)snprintf(slice, sizeof(slice), "%u", (unsigned)EMU_RUN_SLICE);
     (void)snprintf(maxi, sizeof(maxi), "%u", (unsigned)EMU_MAX_INSN);
     (void)snprintf(load, sizeof(load), "0x%08x", (unsigned)EMU_GUEST_LOAD);
 
-    static char *av[10];
+    (void)snprintf(cores, sizeof(cores), "%u", (unsigned)EMU_GUEST_CORES);
+
+    static char *av[12];
     int n = 0;
 
     av[n++] = "emu";
@@ -300,6 +309,10 @@ char *const *board_argv(int *argc)
     av[n++] = slice;
     av[n++] = "--max-insn";
     av[n++] = maxi;
+    if (EMU_GUEST_CORES != 0u) {
+        av[n++] = "--cores";
+        av[n++] = cores;
+    }
     if (EMU_GUEST_LOAD != 0u) {
         av[n++] = "--load";
         av[n++] = load;

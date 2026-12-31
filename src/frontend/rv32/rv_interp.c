@@ -1278,6 +1278,16 @@ static RV_INTERP_SECTION emu_run_reason_t interp_run(rv_hart_t *h,
                     h->state = EMU_STATE_WFI;
 #if RV_EXT_A && RV_HART_COUNT > 1u
                     h->wrs_wait = false;
+                    /*
+                     * A reservation goes to sleep with nobody: an LR whose
+                     * SC was never reached would have every store of every
+                     * hart ask whose it breaks, under a lock, for as long
+                     * as this one sleeps. SC may fail for any reason, and
+                     * a loop with a WFI in it is none it must not fail in.
+                     */
+                    if (h->resv_valid) {
+                        rv_resv_drop(h);
+                    }
 #endif
                     break;
 

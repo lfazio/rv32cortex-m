@@ -98,6 +98,11 @@ bool emu_virtio_remap(emu_bus_t *bus)
     return virtio_glue_remap(&g_map);
 }
 
+bool emu_virtio_share(emu_bus_t *bus)
+{
+    return !g_ready || (bus != NULL && virtio_glue_share(bus));
+}
+
 unsigned emu_virtio_count(void)
 {
     return g_ndevs;

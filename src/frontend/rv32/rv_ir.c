@@ -3894,9 +3894,9 @@ uint32_t rv_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
  */
 static uint32_t rv_ir_gen_key(const rv_hart_t *h)
 {
-#if RV_HART_COUNT > 1u && !EMU_SMP
-    /* One cache for all the harts, so one count: a word a hart would flush
-     * at every change of turn once two differed. */
+#if RV_HART_COUNT > 1u
+    /* The cache's count and not the hart's: with a word a hart, harts that
+     * share one would flush it at every change of turn once two differed. */
     (void)h;
     return rv_code_gen;
 #else

@@ -37,7 +37,30 @@
 
 #define HARTS 4u
 #define PATIENCE 4000000u
+/*
+ * How often each thing is done. Short is for a quantum of one instruction,
+ * where the runner changes harts at each: the interleaving is what is asked
+ * for there, and it is as fine the first hundred times.
+ */
+#ifdef SMP_SHORT
+#define ROUNDS 40u
+#define SENT 10u
+#define MEETINGS 20u
+#define AGAIN 6u
+#define VERSIONS 3u
+#elif defined(SMP_LONG) /* for harts that run at once, and may meet */
 #define ROUNDS 1000u
+#define SENT 20000u
+#define MEETINGS 20000u
+#define AGAIN 200u
+#define VERSIONS 20u
+#else
+#define ROUNDS 1000u
+#define SENT 400u
+#define MEETINGS 300u
+#define AGAIN 200u
+#define VERSIONS 20u
+#endif
 
 #define csr_read(n)                                                            \
     ({                                                                         \
@@ -87,6 +110,7 @@ typedef uint32_t (*job_t)(uint32_t hart);
 static volatile job_t g_job[HARTS];
 static volatile uint32_t g_answer[HARTS];
 static volatile uint32_t g_done[HARTS];
+static volatile uint32_t g_kind; /* which of several, for the work given */
 
 void hart_main(uint32_t hart)
 {
@@ -198,6 +222,92 @@ static uint32_t claim(uint32_t hart)
     return (ip << 16) | (id << 8) | ((csr_read("mip") >> 11) & 1u);
 }
 
+/*
+ * Interrupts sent to a hart that is running, one the moment the last is
+ * answered: it comes while the hart returns from its handler, looks at its
+ * lines and writes its own mip, and each of those is a way to lose it.
+ */
+static volatile uint32_t g_taken[16] __attribute__((aligned(64)));
+
+/*
+ * Four lines that harts write at the same time: a host's core that must wait
+ * for them holds its later stores back meanwhile, and its loads go on. With
+ * FENCE left out of what the JIT makes, one meeting in four below ended out
+ * of order with this in front of it, and one in 18 without.
+ */
+static volatile uint32_t g_far[4][16] __attribute__((aligned(64)));
+
+static inline void contend(uint32_t v)
+{
+    for (uint32_t j = 0u; j < 4u; j++) {
+        g_far[j][0] = v;
+    }
+}
+
+static __attribute__((naked, aligned(4))) void on_msip(void)
+{
+    __asm__ volatile("addi sp, sp, -16\n sw t0, 0(sp)\n sw t1, 4(sp)\n"
+                     "csrr t0, mhartid\n slli t0, t0, 2\n"
+                     "li t1, 0x02000000\n add t0, t0, t1\n sw zero, 0(t0)\n"
+                     "la t0, g_taken\n lw t1, 0(t0)\n addi t1, t1, 1\n"
+                     "sw t1, 0(t0)\n"
+                     /* and a while, never the same: the next may come at
+                      * any moment of the way back */
+                     "andi t1, t1, 127\n 1: beqz t1, 2f\n addi t1, t1, -1\n"
+                     "j 1b\n 2:\n"
+                     "la t0, g_far\n sw t1, 0(t0)\n sw t1, 64(t0)\n"
+                     "sw t1, 128(t0)\n sw t1, 192(t0)\n"
+                     "lw t0, 0(sp)\n lw t1, 4(sp)\n addi sp, sp, 16\n mret");
+}
+
+static uint32_t take_them(uint32_t hart)
+{
+    uint32_t n = 0u;
+
+    (void)hart;
+    csr_write("mtvec", (uint32_t)&on_msip);
+    csr_write("mie", 8u);
+    __asm__ volatile("csrsi mstatus, 8");
+    if (g_kind == 0u) {
+        while (g_taken[0] < SENT && n < 50u * PATIENCE) {
+            n++; /* nothing here looks at an interrupt line */
+        }
+    } else {
+        while (g_taken[0] < SENT && n < 50u * PATIENCE) {
+            __asm__ volatile("csrsi mip, 2\n csrci mip, 2"); /* SSIP */
+            n++;
+        }
+    }
+    __asm__ volatile("csrci mstatus, 8");
+    csr_write("mie", 0u);
+    return g_taken[0];
+}
+
+static void while_running(uint32_t k)
+{
+    for (g_kind = 0u; g_kind < 2u; g_kind = g_kind + 1u) {
+        g_taken[0] = 0u;
+        give(k, take_them);
+        for (uint32_t i = 0u; i < 100000u && MSIP(k) != 0u; i++) {
+        } /* start.S has cleared the one that woke it */
+        for (uint32_t n = 0u; n < SENT; n++) {
+            uint32_t w = 0u;
+
+            contend(n);
+            MSIP(k) = 1u;
+            while (g_taken[0] == n && w < PATIENCE) {
+                w++;
+            }
+            if (w == PATIENCE) {
+                break; /* lost: it is not sent again */
+            }
+        }
+        check("interrupts while it runs", g_taken[0], SENT);
+        g_taken[0] = SENT;
+        (void)answer(k);
+    }
+}
+
 static void interrupts(void)
 {
     if (harts > 1u) {
@@ -223,6 +333,10 @@ static void interrupts(void)
         MTIMECMP(k)[1] = 0xFFFFFFFFu;
     }
 
+    for (uint32_t k = 1u; k < harts; k++) {
+        while_running(k);
+    }
+
     /* A source a hart: 40 + k, level 3, by software. */
     APLIC(0u) = 0x100u;
     for (uint32_t k = 0u; k < harts; k++) {
@@ -237,10 +351,13 @@ static void interrupts(void)
     APLIC(0x3000u + 4u * 50u) = (HARTS + 3u) << 18 | 9u;
     check("a hart there is not", APLIC(0x3000u + 4u * 50u) >> 18, 0u);
     for (uint32_t k = 1u; k < harts; k++) {
-        give(k, claim);
         APLIC(0x1CDCu) = 40u + k; /* setipnum */
-        check("the APLIC's to its hart", answer(k), (0x800u << 16) | ((40u + k) << 8));
-        check("and to no other", IDC(0u, 0x18u), 0u);
+        for (uint32_t j = 0u; j < harts; j++) {
+            check("the APLIC's, whose", IDC(j, 0x18u), j == k ? ((40u + k) << 16) | 3u : 0u);
+        }
+        check("and in no other's mip", csr_read("mip") & 0x800u, 0u);
+        give(k, claim);
+        check("claimed by its hart", answer(k), (0x800u << 16) | ((40u + k) << 8));
     }
 }
 
@@ -323,7 +440,7 @@ static void atomics(void)
     all(work);
     check("amoadd", g_sum[0], harts * ROUNDS);
     for (uint32_t k = 0u; k < harts; k++) {
-        /* 1,000 is 125 of each of the eight: odd, so every bit is left. */
+        /* 125 of each of the eight, or 5: odd, so every bit is left. */
         bits |= 0xFFu << (8u * k);
     }
     check("amoxor", g_sum[1], bits);
@@ -341,7 +458,6 @@ static void atomics(void)
 
 /* 64 bytes, so a cbo.zero of the one is of nothing else. */
 static volatile uint32_t g_word[32] __attribute__((aligned(64)));
-static volatile uint32_t g_kind;
 
 /* In a function of its own, run until it is translated and then once. */
 #define STORES 12u
@@ -399,7 +515,7 @@ static uint32_t warm(uint32_t hart)
 {
     (void)hart;
     csr_write("mstatus", csr_read("mstatus") | (1u << 13)); /* FS */
-    for (uint32_t i = 0u; i < 300u; i++) {
+    for (uint32_t i = 0u; i < 2u * AGAIN; i++) {
         store_as(i % STORES, &g_word[17]);
     }
     return 0u;
@@ -475,35 +591,48 @@ static void reservations(void)
 
 static volatile uint32_t g_x[2][16] __attribute__((aligned(64)));
 static volatile uint32_t g_saw[2][16] __attribute__((aligned(64)));
-static volatile uint32_t g_turn[2][16] __attribute__((aligned(64)));
-static volatile uint32_t g_neither, g_late;
-#define LITMUS 2000u
+static volatile uint32_t g_at[2][16] __attribute__((aligned(64)));
+static uint32_t g_neither, g_late;
 
-static void meet(uint32_t hart, uint32_t n)
+static uint32_t meet(uint32_t hart, uint32_t n)
 {
-    uint32_t i = 0u;
+    uint32_t w = 0u;
 
     __asm__ volatile("fence rw, rw");
-    g_turn[hart][0] = n;
-    while (g_turn[hart ^ 1u][0] < n && i < PATIENCE) {
-        i++;
-    }
-    if (i == PATIENCE) {
-        g_late = 1u;
+    g_at[hart][0] = n;
+    while (g_at[hart ^ 1u][0] < n && w < PATIENCE) {
+        w++;
     }
     __asm__ volatile("fence rw, rw");
+    /*
+     * Who comes last goes on at once, and who waited only once it has seen
+     * it: always the same one first, by more than what is looked for. So the
+     * last waits too, for as long as it may take the other, a time of every
+     * length.
+     */
+    if (w == 0u) {
+        for (uint32_t j = (n * 5u) & 63u; j != 0u; j--) {
+            __asm__ volatile("");
+        }
+    }
+    return w < PATIENCE ? 0u : 1u;
 }
 
 static uint32_t litmus(uint32_t hart)
 {
-    for (uint32_t i = 1u; i <= LITMUS && g_late == 0u; i++) {
-        meet(hart, 2u * i);
+    for (uint32_t i = 1u; i <= MEETINGS; i++) {
+        if (meet(hart, 2u * i) != 0u) {
+            return 1u;
+        }
+        contend(i + hart); /* what the host's core has to wait for first */
         g_x[hart][0] = i;
         __asm__ volatile("fence rw, rw");
         g_saw[hart][0] = g_x[hart ^ 1u][0];
-        meet(hart, 2u * i + 1u);
+        if (meet(hart, 2u * i + 1u) != 0u) {
+            return 1u;
+        }
         if (hart == 0u && g_saw[0][0] < i && g_saw[1][0] < i) {
-            g_neither = g_neither + 1u;
+            g_neither++;
         }
     }
     return 0u;
@@ -517,14 +646,19 @@ static uint32_t litmus(uint32_t hart)
 #define RET 0x00008067u
 #define ECALL 0x00000073u
 
-/* Six instructions that return n: enough for a block, whoever makes it. */
+/*
+ * A jump to the next instruction, and five that return n. What a JIT leaves
+ * to its interpreter, the MRET that comes here for one, takes with it what
+ * follows as far as a jump: without one here none of this was translated.
+ */
 static void make(volatile uint32_t *at, uint32_t n, uint32_t end)
 {
-    at[0] = ADDI_A0(0u, n);
-    for (uint32_t i = 1u; i < 5u; i++) {
+    at[0] = 0x0040006Fu; /* j .+4 */
+    at[1] = ADDI_A0(0u, n);
+    for (uint32_t i = 2u; i < 6u; i++) {
         at[i] = ADDI_A0(10u, 0u);
     }
-    at[5] = end;
+    at[6] = end;
 }
 
 /* Call `at`; what it returned, or E and the cause of the trap it was. */
@@ -549,12 +683,12 @@ static uint32_t run_code(uint32_t hart)
     uint32_t v = 0u, wrong = 0u;
 
     (void)hart;
-    for (uint32_t n = 1u; n <= 20u; n++) {
+    for (uint32_t n = 1u; n <= VERSIONS; n++) {
         if (until(&g_version[0], n) == 0u) {
             return 0xBADu;
         }
         __asm__ volatile("fence.i");
-        for (uint32_t i = 0u; i < 40u; i++) {
+        for (uint32_t i = 0u; i < AGAIN / 4u; i++) {
             v = try_call((uint32_t)&g_code[0]);
             wrong += (v != 100u + n) ? 1u : 0u;
         }
@@ -564,12 +698,20 @@ static uint32_t run_code(uint32_t hart)
     return wrong;
 }
 
+/* Entry 0, locked, so it binds machine mode: 64 bytes, read and write. And
+ * not tried here: a pc refused once is remembered as one not to translate,
+ * and hart 0's block would not be there to be found. */
 static uint32_t refuse(uint32_t hart)
 {
-    /* Entry 0, locked, so it binds machine mode: 64 bytes, read and write. */
     (void)hart;
     csr_write("pmpaddr0", ((uint32_t)&g_code[0] >> 2) | 7u);
     csr_write("pmpcfg0", 0x9Bu);
+    return csr_read("pmpcfg0");
+}
+
+static uint32_t try_it(uint32_t hart)
+{
+    (void)hart;
     return try_call((uint32_t)&g_code[0]);
 }
 
@@ -578,7 +720,7 @@ static uint32_t allowed(uint32_t hart)
     uint32_t v = 0u;
 
     (void)hart;
-    for (uint32_t i = 0u; i < 200u; i++) {
+    for (uint32_t i = 0u; i < AGAIN; i++) {
         v = try_call((uint32_t)&g_code[0]);
     }
     return v;
@@ -609,59 +751,147 @@ static __attribute__((noinline)) uint32_t supervisor(void)
     return a0;
 }
 
+static volatile uint32_t g_second[1024] __attribute__((aligned(4096)));
+static uint32_t g_expect[HARTS];
+
+/* Map this hart's own function, or with g_kind the one they all have. */
 static uint32_t own_page(uint32_t hart)
+{
+    const uint32_t ppn = (uint32_t)&g_page[hart][0] >> 12;
+    const uint32_t at = g_kind != 0u ? (uint32_t)&g_second[0] >> 12 : ppn;
+
+    if (csr_read("satp") == 0u) {
+        make(&g_page[hart][512], 700u + hart, ECALL);
+    }
+    g_page[hart][0] = (at << 10) | 0xCBu; /* D A X R V */
+    g_page[hart][VA >> 22] = (ppn << 10) | 1u;
+    g_expect[hart] = g_kind != 0u ? 777u : 700u + hart;
+    if (csr_read("satp") == 0u) {
+        csr_write("pmpaddr1", 0xFFFFFFFFu);
+        csr_write("pmpcfg0", csr_read("pmpcfg0") | 0x1F00u);
+        csr_write("satp", 0x80000000u | ppn);
+        __asm__ volatile("fence.i");
+    }
+    __asm__ volatile("sfence.vma"); /* and no FENCE.I: the code is older */
+    return 0u;
+}
+
+/* Hart 0's tables, for a hart beside it, and back to its own. */
+static uint32_t share_page(uint32_t hart)
+{
+    csr_write("satp", 0x80000000u | ((uint32_t)&g_page[0][0] >> 12));
+    __asm__ volatile("sfence.vma");
+    g_expect[hart] = 700u;
+    return 0u;
+}
+
+static uint32_t unshare_page(uint32_t hart)
+{
+    csr_write("satp", 0x80000000u | ((uint32_t)&g_page[hart][0] >> 12));
+    __asm__ volatile("sfence.vma");
+    g_expect[hart] = 700u + hart;
+    return 0u;
+}
+
+static uint32_t run_page(uint32_t hart)
 {
     uint32_t wrong = 0u;
 
-    const uint32_t ppn = (uint32_t)&g_page[hart][0] >> 12;
-
-    make(&g_page[hart][512], 700u + hart, ECALL);
-    g_page[hart][0] = (ppn << 10) | 0xCBu; /* D A X R V */
-    g_page[hart][VA >> 22] = (ppn << 10) | 1u;
-    csr_write("pmpaddr1", 0xFFFFFFFFu);
-    csr_write("pmpcfg0", csr_read("pmpcfg0") | 0x1F00u);
-    csr_write("satp", 0x80000000u | ppn);
-    __asm__ volatile("sfence.vma\n fence.i");
-    for (uint32_t i = 0u; i < 400u; i++) {
-        wrong += (supervisor() != 700u + hart) ? 1u : 0u;
+    for (uint32_t i = 0u; i < AGAIN; i++) {
+        wrong += (supervisor() != g_expect[hart]) ? 1u : 0u;
     }
-    csr_write("satp", 0u);
     return wrong;
 }
 
 static void code(void)
 {
-    make(&g_code[0], 120u, RET);
+    make(&g_code[0], 100u + VERSIONS, RET);
+    make(&g_second[512], 777u, ECALL);
     __asm__ volatile("fence.i");
     for (uint32_t k = 1u; k < harts; k++) {
+        uint32_t wrong = 0u;
+
         g_version[0] = 0u;
         g_version[1] = 0u;
         give(k, run_code);
-        for (uint32_t n = 1u; n <= 20u; n++) {
+        for (uint32_t n = 1u; n <= VERSIONS; n++) {
             make(&g_code[0], 100u + n, RET);
             __asm__ volatile("fence rw, rw\n fence.i");
-            check("code of its own writing", allowed(0u), 100u + n);
+            wrong += (allowed(0u) != 100u + n) ? 1u : 0u;
             g_version[0] = n;
             (void)until(&g_version[1], n);
         }
+        check("code of its own writing", wrong, 0u);
         check("code another wrote", answer(k), 0u);
     }
-    check("allowed", allowed(0u), 120u);
+    check("allowed", allowed(0u), 100u + VERSIONS);
     for (uint32_t k = 1u; k < harts; k++) {
         give(k, refuse);
-        check("refused by its own PMP", answer(k), 0xE0000001u);
-        check("and still allowed here", allowed(0u), 120u);
+        check("its own PMP", answer(k), 0x9Bu);
+        check("which hart 0 has not", allowed(0u), 100u + VERSIONS);
+        give(k, try_it);
+        check("refused what another runs", answer(k), 0xE0000001u);
+        check("and still allowed here", allowed(0u), 100u + VERSIONS);
     }
+    /*
+     * The tables first, on every hart, and nothing fenced after: a fence
+     * empties the code cache, and with it what one would find of another's.
+     */
+    g_kind = 0u; /* each its own: what was asked before left it at another */
     all(own_page);
-    for (uint32_t k = 1u; k < harts; k++) {
-        check("its own page", g_answer[k], 0u);
+    check("another function a hart", g_expect[harts - 1u], 700u + harts - 1u);
+    for (uint32_t turn = 0u; turn < 3u; turn++) {
+        check("hart 0's page", run_page(0u), 0u);
+        for (uint32_t k = 1u; k < harts; k++) {
+            give(k, run_page);
+            check("then another's", answer(k), 0u);
+        }
     }
-    /* In turns too, each finding the address as the one before left it. */
+    all(run_page);
     for (uint32_t k = 1u; k < harts; k++) {
-        check("hart 0's page", own_page(0u), 0u);
+        check("and all at once", g_answer[k], 0u);
+    }
+    /* Another page there, with a fence on this hart alone. */
+    for (uint32_t k = 1u; k < harts; k++) {
+        g_kind = 1u;
         give(k, own_page);
-        check("then another's", answer(k), 0u);
+        (void)answer(k);
+        give(k, run_page);
+        check("its new page", answer(k), 0u);
+        g_kind = 0u;
+        check("and hart 0's as it was", run_page(0u), 0u);
+        give(k, own_page);
+        (void)answer(k);
+        give(k, run_page);
+        check("the first again", answer(k), 0u);
     }
+    /*
+     * One table for two harts, and one entry of it changed: hart 0 fences,
+     * and the other, which has not been asked to, may go on with what it
+     * remembers. What it runs meanwhile is no answer for hart 0.
+     */
+    uint32_t old = 0u;
+
+    for (uint32_t k = 1u; k < harts; k++) {
+        give(k, share_page);
+        (void)answer(k);
+        give(k, run_page);
+        check("a table of two", answer(k), 0u);
+        g_kind = 1u;
+        (void)own_page(0u);
+        g_kind = 0u;
+        give(k, run_page);
+        old += answer(k) == 0u ? 1u : 0u;
+        check("its fence is its own", run_page(0u), 0u);
+        (void)own_page(0u);
+        give(k, unshare_page);
+        (void)answer(k);
+        give(k, run_page);
+        check("a table each again", answer(k), 0u);
+    }
+    put("harts that ran on in the old page: ");
+    hex(old);
+    put("\n");
 }
 
 /* One in a loop, and the others where nothing will wake them. */
@@ -699,10 +929,9 @@ int main(uint32_t a0)
     reservations();
     if (harts > 1u) {
         give(1u, litmus);
-        (void)litmus(0u);
-        check("the other ended", answer(1u), 0u);
-        check("and was in time", g_late, 0u);
-        check("each saw nothing of the other", g_neither, 0u);
+        g_late = litmus(0u);
+        check("they met", g_late + answer(1u), 0u);
+        check("neither saw the other", g_neither, 0u);
     }
     code();
     for (uint32_t k = 1u; k < harts; k++) {

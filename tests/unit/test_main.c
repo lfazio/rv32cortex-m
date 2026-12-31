@@ -75,6 +75,7 @@ int main(int argc, char **argv)
     RUN(test_gdb);
 #if EMU_GUEST_ARCH_RV32
     RUN(test_fpu);
+    RUN(test_rv_harts); /* it translates, and test_jit is first to */
     RUN(test_rv_vec);
     RUN(test_rv_csr);
 #endif

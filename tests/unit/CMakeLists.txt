@@ -52,7 +52,7 @@ add_executable(emu-unit
 if(EMU_GUEST_ARCH_RV32)
     target_sources(emu-unit PRIVATE
         test_decode.c test_fpu.c test_ecall.c test_aplic.c test_rv_vec.c
-        test_rv_csr.c)
+        test_rv_csr.c test_rv_harts.c)
 endif()
 if(EMU_GUEST_ARCH_G4MH)
     target_sources(emu-unit PRIVATE test_g4mh.c test_g4mh_ecm.c
@@ -2077,26 +2077,61 @@ endif()
 if(TARGET guest-smp AND EMU_GUEST_ARCH_RV32 AND RV32_HART_COUNT GREATER 3 AND
    RV32_EXT_PMP AND RV32_EXT_D)
     function(add_rv32_smp_test sfx harts checks)
+        set(_image smp)
+        if(sfx STREQUAL "-q1")
+            set(_image smp-short)
+        elseif(sfx MATCHES "-long")
+            set(_image smp-long)
+        endif()
         add_test(NAME guest-rv32-smp${sfx}
-                 COMMAND emu-host --cores ${harts} ${ARGN} --max-insn 600000000
-                         "${CMAKE_BINARY_DIR}/guest/smp.elf")
+                 COMMAND emu-host --cores ${harts} ${ARGN} --max-insn 1500000000
+                         "${CMAKE_BINARY_DIR}/guest/${_image}.elf")
         set_tests_properties(guest-rv32-smp${sfx} PROPERTIES
             LABELS fast
             PASS_REGULAR_EXPRESSION
                 "RV-SMP-END harts=0000000${harts} checks=${checks} fails=00000000"
             FAIL_REGULAR_EXPRESSION "FAIL;capped=1")
     endfunction()
-    add_rv32_smp_test("" 4 000000a9)
-    add_rv32_smp_test(-1 1 0000000c)
-    add_rv32_smp_test(-2 2 00000043)
-    add_rv32_smp_test(-serial 4 000000a9 --serial)
-    add_rv32_smp_test(-q1 4 000000a9 --serial --quantum 1)
-    add_rv32_smp_test(-q64 4 000000a9 --serial --quantum 64)
+    add_rv32_smp_test("" 4 000000a3)
+    add_rv32_smp_test(-1 1 00000010)
+    add_rv32_smp_test(-2 2 00000041)
+    add_rv32_smp_test(-serial 4 000000a3 --serial)
+    add_rv32_smp_test(-q1 4 000000a3 --serial --quantum 1)
+    add_rv32_smp_test(-q64 4 000000a3 --serial --quantum 64)
     if(EMU_JIT)
-        add_rv32_smp_test(-jit 4 000000a9 --jit)
-        add_rv32_smp_test(-serial-jit 4 000000a9 --serial --jit)
-        add_rv32_smp_test(-q4-jit 4 000000a9 --serial --jit --quantum 4)
-        add_rv32_smp_test(-q64-jit 4 000000a9 --serial --jit --quantum 64)
+        add_rv32_smp_test(-jit 4 000000a3 --jit)
+        add_rv32_smp_test(-serial-jit 4 000000a3 --serial --jit)
+        add_rv32_smp_test(-q4-jit 4 000000a3 --serial --jit --quantum 4)
+        add_rv32_smp_test(-q64-jit 4 000000a3 --serial --jit --quantum 64)
+    endif()
+    # Where harts are threads, for long enough that they meet: a FENCE left
+    # out shows once in 200 meetings interpreted, in four translated.
+    if(EMU_OS_SMP)
+        add_rv32_smp_test(-long 4 000000a3)
+        if(EMU_JIT)
+            add_rv32_smp_test(-long-jit 4 000000a3 --jit)
+        endif()
+    endif()
+    # Work shared out: 6de094fb is Python's sum of the same jobs, whoever did
+    # them and however many there were.
+    if(TARGET guest-smpwork AND SMPWORK_JOBS EQUAL 240)
+        function(add_smpwork_test sfx harts)
+            add_test(NAME guest-rv32-smpwork${sfx}
+                     COMMAND emu-host --cores ${harts} ${ARGN} --max-insn 1500000000
+                             "${CMAKE_BINARY_DIR}/guest/smpwork.elf")
+            set_tests_properties(guest-rv32-smpwork${sfx} PROPERTIES
+                LABELS fast
+                PASS_REGULAR_EXPRESSION
+                    "SMPWORK harts=${harts} jobs=240 sum=6de094fb .*SMPWORK-END"
+                FAIL_REGULAR_EXPRESSION "capped=1")
+        endfunction()
+        add_smpwork_test(-1 1)
+        add_smpwork_test(-4 4)
+        if(EMU_JIT)
+            add_smpwork_test(-1-jit 1 --jit)
+            add_smpwork_test(-2-jit 2 --jit)
+            add_smpwork_test(-4-jit 4 --jit)
+        endif()
     endif()
     # Asking for more than there are says so, and runs nothing.
     add_test(NAME cores-refused

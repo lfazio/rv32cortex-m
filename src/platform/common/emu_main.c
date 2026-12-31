@@ -194,6 +194,11 @@ bool emu_main_reload(void)
     if (!emu_virtio_remap(&g_buses[0])) {
         return false;
     }
+    for (unsigned i = 1; i < g_sys.ncores; i++) {
+        if (!emu_virtio_share(&g_buses[i])) {
+            return false;
+        }
+    }
 #endif
     return emu_session_reload(&g_sys, &g_cfg);
 }
@@ -654,11 +659,24 @@ static int emu_main_body(int argc, char **argv)
 
 #if EMU_HAVE_VIRTIO
     /*
-     * After the address space, because the devices are mapped into it,
-     * and on core 0's bus only: virtio is not per-core, and every core
-     * sees the same devices through the same addresses.
+     * After the address space, because the devices are mapped into it, and
+     * on every core's bus: they are the machine's, and a kernel lets
+     * whichever core it likes drive one. The first is where they reach
+     * memory, which is the same through any.
      */
     virtio_attach(&g_buses[0], &args);
+    {
+        const emu_cpu_ops_t *const ops =
+            (g_cfg.ops != NULL) ? g_cfg.ops : emu_frontend_default();
+        const unsigned n = (g_cfg.ncores != 0u) ? g_cfg.ncores : ops->ncores;
+
+        for (unsigned i = 1; i < n; i++) {
+            if (!emu_virtio_share(&g_buses[i])) {
+                emu_board_fatal(&status);
+                return status;
+            }
+        }
+    }
 #endif
 
     if (!emu_session_start(&g_sys, &g_cfg)) {

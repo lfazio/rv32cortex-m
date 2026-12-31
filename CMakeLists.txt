@@ -1673,6 +1673,7 @@ elseif(EMU_PLATFORM MATCHES "^(stm32(f446|f746|n6)|rp2350)$")
     set(EMU_MAX_INSN 100000000 CACHE STRING
         "board: instructions before a guest is stopped (0: never)")
     add_compile_definitions(EMU_MAX_INSN=${EMU_MAX_INSN}u)
+    add_compile_definitions(EMU_GUEST_CORES=${EMU_GUEST_CORES}u)
     add_subdirectory(src/platform/${EMU_PLATFORM})
 else()
     message(FATAL_ERROR "unknown EMU_PLATFORM '${EMU_PLATFORM}'")
