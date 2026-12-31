@@ -698,7 +698,8 @@ Each has cost more than one session, and every one recurred.
   slower at every `EMU_LAYOUT_PAD_ITCM`, until the helpers were placed
   first by name (`.itcm.0helper`). On the RP2350 it is which functions share a
   cache's set: 3.5% from a commit that changed nothing CoreMark runs, and no pad
-  moves it. On the host, callgrind is exact; under ~10%,
+  moves it -- 6% for an interpreter that nearly fills it, which the cache's own
+  counters say (`XIP_CTR_HIT`; they stop at 2^32: ask for 3 s, not for a run). On the host, callgrind is exact; under ~10%,
   best-of-five wall clock is not a measurement.
 - **Callgrind cannot see what an M7 charges for a loop's shape.** An
   interpreter change is measured on the board (PowerPC's `stretch()`:
@@ -875,6 +876,11 @@ Each has cost more than one session, and every one recurred.
   with the network off as `board-measure.sh` builds, left the default
   firmware 440 bytes past ITCM for four commits; `build-matrix.sh f746`
   has its row (`f746-rv32`).
+- **A counter that has moved leaves readers that still compile**: `jit_gen`,
+  one for two Cortex-Ms and out of the core, stood still in its old field, and
+  two fuzzers read it there. Take the field away and the compiler finds the
+  third (`ARMV7M_CODE_GEN`). And a fuzzer that does not link says so only to
+  whoever runs it: `fuzz-floppy`, from afad46a4 on (row `host-fuzz`).
 - **A row that builds is not a row that runs** (`board_argv` passed
   `--jit` to a JIT-less build); a board change is not done until a board
   row has linked (libatomic's `__atomic_load_8`) -- every board's, not

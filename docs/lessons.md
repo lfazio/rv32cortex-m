@@ -8272,3 +8272,20 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   the RP2350 the platform had passed the part's own block through. Refusing an overlap is right
   (`emu_bus_add`); what gives way is said by whoever needs it, and by no more than it needs, or the guest
   loses its pins.
+- **A counter that has moved leaves its readers behind, and they still compile.** The number that says every
+  block is wrong became one for both Cortex-Ms and a variable of its own; the field stayed in the core, moved
+  by nobody. The fuzzers read it to know that a write to a system register comes into force at the next
+  barrier, and with it standing still they called that a disagreement of the two backends: a write to CCR
+  that turns on the trap of a division by zero, eight instructions before one. The field is only there with one
+  core now, and taking it away found a third reader by itself.
+- **A fuzzer that does not link is silent.** The floppy's stands in for the machine around the controller, one
+  function at a time; the controller was given two more to call (afad46a4), and the archive brought the real
+  machine in beside the stand-in. `fuzz.sh floppy` says so to whoever asks for that one. The matrix has a
+  row that links them all.
+- **What a function has to forget is tested by using it before.** `emu_bus_clear` empties the bus's memory of
+  where it was last, and 20,000 maps compared word by word passed without that: nothing had been read before
+  the clearing (`test_bus_clear`, by its mutants).
+- **A cache in front of the flash is one more layout.** The interpreter of ARMv8-M with TrustZone was 6% slower
+  on the RP2350 with its loop's instructions the same but for the offsets of fields. Asked of the cache's own counters: as
+  many reads an instruction, and twice the misses. They stop at 2^32 and do not wrap, so a whole run reads as
+  full and says nothing; three seconds of it do.

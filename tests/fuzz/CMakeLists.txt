@@ -444,7 +444,7 @@ if(EMU_GUEST_ARCH_G4MH)
                      -max_len=512 -timeout=10)
     set_tests_properties(fuzz-g4mh-mpu-smoke PROPERTIES
         PASS_REGULAR_EXPRESSION
-            "[1-9][0-9]* completed, [1-9][0-9]* MIP, [0-9]+ MDP \\([1-9][0-9]* by the MPU\\).*[1-9][0-9]* setting checks.*jit [1-9][0-9]* translations"
+            "[1-9][0-9]* completed, [1-9][0-9]* MIP, [1-9][0-9]* MDP, .*[1-9][0-9]* setting checks.*jit [1-9][0-9]* translations"
         LABELS fuzz)
     file(GLOB _g4mpu_saved ${CMAKE_CURRENT_SOURCE_DIR}/regressions/g4mh-mpu/*)
     if(_g4mpu_saved)

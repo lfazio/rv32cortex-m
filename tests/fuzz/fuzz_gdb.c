@@ -386,7 +386,11 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         const emu_cpu_ops_t *const o =
             emu_frontends[(take(&in, 1u) + k) % nfrontends];
 
-        if (o->gdb_target != NULL && o->gdb_target() != NULL) {
+        /* A whole machine's processor is timed by its chips, which the
+         * platform lends it (`attach`) and nobody here does; the same
+         * registers and the same stub are the bare core's. */
+        if (o->gdb_target != NULL && o->gdb_target() != NULL &&
+            o->attach == NULL) {
             ops = o;
         }
     }
