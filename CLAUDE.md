@@ -1481,6 +1481,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
 - **What a tool does while the board runs, it does not hear**: `board-run.py`
   waited for the reset's tool to end before it read the console, and a guest that
   prints 50 KB at once had lost its banner by then. It reads meanwhile now.
+- **What a tool finds in memory may be the last run's**: the RP2350's console
+  block was looked for over 256 bytes, and the firmware before had left its own
+  92 bytes on: a board that ran and said nothing (`board-run.py`, `rtt setup`).
 - **A memory's timing is tested out of order**: the RP2350's faster flash
   format passed 32 words read in a row, one transaction on the wires, and
   locked up at the first jump (`FLASH_CHECK_WORDS`). What named it was the

@@ -333,9 +333,11 @@ if(EMU_GUEST_ARCH_PPC)
     target_link_libraries(fuzz-ppc-tlb PRIVATE emucore)
     target_link_options(fuzz-ppc-tlb PRIVATE -fsanitize=fuzzer)
     target_compile_options(fuzz-ppc-tlb PRIVATE -Wall -Wextra -Wundef)
+    # -seed=1 is not the same run each time: 20,000 had 4 to 17 of its ISIs,
+    # and none once.
     add_test(NAME fuzz-ppc-tlb-smoke
              COMMAND ${CMAKE_COMMAND} -E env FUZZ_STATS=1
-                     $<TARGET_FILE:fuzz-ppc-tlb> -runs=20000 -seed=1
+                     $<TARGET_FILE:fuzz-ppc-tlb> -runs=60000 -seed=1
                      -max_len=512 -timeout=10)
     set_tests_properties(fuzz-ppc-tlb-smoke PROPERTIES
         PASS_REGULAR_EXPRESSION

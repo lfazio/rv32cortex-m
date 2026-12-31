@@ -8289,3 +8289,10 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   on the RP2350 with its loop's instructions the same but for the offsets of fields. Asked of the cache's own counters: as
   many reads an instruction, and twice the misses. They stop at 2^32 and do not wrap, so a whole run reads as
   full and says nothing; three seconds of it do.
+- **A short run of a fuzzer is not the same run twice**, whatever `-seed=1` says: libFuzzer follows addresses,
+  which move. One of PowerPC's TLB expected at least one of a rare fault in 20,000 inputs and had 4 to 17,
+  and none one time. Ask for the rare thing three times over, or do not ask.
+- **What a tool finds in memory may be the last run's.** The RP2350's console is a block that the probe looks
+  for in SRAM, and `board-run.py` gave it 256 bytes to look in. The firmware before had its own 92 bytes on, and that
+  one was found, empty: the board ran and said nothing, four times of four after that firmware and never after
+  another. The address is in the image; it looks there alone now.

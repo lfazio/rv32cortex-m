@@ -511,6 +511,8 @@ firmware a line:
 | **4,096, the default** | **2.83 s** | **1.64x** |
 | 32,768 | 2.58 s | 1.81x |
 
+Two Cortex-M33 did the same work in 3.61 s for one's 6.11, 1.69x.
+
 **A round's barrier was half of what is lost.** Both sides slept on it: two
 task switches, 4,300 cycles a round, and 4,096 instructions are some 30,000.
 They look 4,096 times first now (`portROUND_SPINS`, `gate_wait` in `emu_os.c`):

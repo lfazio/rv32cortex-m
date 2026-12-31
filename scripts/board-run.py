@@ -193,7 +193,9 @@ class Rp2350:
                 self.cmd("reg pc 0x%x" % self.symbol("Secure_Start"))
             for off in range(0, 16, 4):  # the last run's identifier
                 self.cmd("mww 0x%x 0" % (addr + off))
-            self.cmd('rtt setup 0x%x 256 "SEGGER RTT"' % addr)
+            # There and nowhere behind it: another firmware's block is still
+            # in the memory, and was found first when it was 92 bytes on.
+            self.cmd('rtt setup 0x%x 16 "SEGGER RTT"' % addr)
             self.cmd("rtt polling_interval %d" % (5 if flash else 1))
             self.cmd("rtt server start %d 0" % rtt)
             self.rtt = self.connect(rtt, time.time() + 5.0)
