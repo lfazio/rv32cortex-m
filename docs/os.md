@@ -195,6 +195,11 @@ single-core port instead, and `--serial` on the command line runs every
 round inline on one task in core order -- the single-threaded
 round-robin, reproducible to the instruction -- in the same binary.
 
+RV32 has up to four harts on a host, and as many as `--cores N` asks for:
+one without it ([frontend/rv32.md](frontend/rv32.md#more-than-one-hart)).
+They take turns in a default build, and are threads in one made with
+`-DEMU_OS_SMP=ON`, as PowerPC's two cores are.
+
 ### The port
 
 **FreeRTOS has no SMP POSIX port**, in V11.1.0 or in any release up to
@@ -271,6 +276,10 @@ LL/SC took the reservation word with a second read after the load that
 gave the program its value, so another core's increment could land
 between them and be overwritten: 59,996 of 60,000 interpreted, 58,615
 translated.
+
+What RV32's harts share, and how LR/SC, the AMOs and a fence are kept
+between threads, is in
+[frontend/rv32.md](frontend/rv32.md#how-several-harts-are-held).
 
 ### How it is checked
 
@@ -381,6 +390,21 @@ inline on one task; the cooperative single-core port sends a three-PE
 round through three task switches, and the same guest takes 1.05 s that
 way against 0.60 s inline, translated -- about 57 us a round of
 switching.
+
+**RV32's harts**, on `tests/guest/smpwork.c`: 9,600 jobs (960 interpreted)
+that share nothing but the counter they are taken from, one build
+(`-DEMU_OS_SMP=ON`), `--quantum 32768` for every row, medians of five
+interleaved runs on the 20-CPU host with a load beside them:
+
+| | 1 hart | 2 | 3 | 4 | 4, `--serial` |
+|---|---|---|---|---|---|
+| JIT | 4.47 s | 1.90x | 2.73x | 3.18x | 1.08x |
+| interpreter | 5.99 s | 1.92x | 2.75x | 3.24x | 0.98x |
+
+Without `--quantum` the same runs said 2.44x, 3.51x and **4.43x**, which four
+threads cannot give: one hart runs slices of 4,096 and four of 32,768, and
+at the JIT's speed on this guest, 0.8 to 0.9 G instructions a second, the
+shorter slice alone is 5.70 s for 4.47.
 
 ### The quantum
 

@@ -190,7 +190,7 @@ static unsigned clint_after_write(fz_dev_t *d, uint32_t off, uint32_t size)
 
     (void)off;
     (void)size;
-    return (rv_hart_pending_irq(c->hart) != RV_EXC_NONE) ? FZ_ASIDE_ASYNC : 0u;
+    return (rv_hart_pending_irq(c->hart[0]) != RV_EXC_NONE) ? FZ_ASIDE_ASYNC : 0u;
 }
 
 /* The same machine on each side, from the same state. */
