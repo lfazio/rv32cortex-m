@@ -25,9 +25,10 @@ well) or a file, by default build/fuzz/corpus/ir. A line a core, and the first
 differences whole; the exit status is 0 only if every slice of every core
 reached its end with every input it was given, and none differed. What each
 slice printed is in DIR (build/ir-guest). --draw adds N inputs that are mostly
-vector operations (tests/ir-board/draw-vectors.py), which the corpus, grown by
-what x86-64 covers, has few of. --jit: under EMU's JIT, which is slower at
-this, each input's code being new; --both: interpreted, and then so.
+vector operations and N that are compares and side exits (draw-vectors.py and
+draw-exits.py in tests/ir-board), which the corpus, grown by what x86-64
+covers, has few of. --jit: under EMU's JIT, which is slower at this, each
+input's code being new; --both: interpreted, and then so.
 
 --mutant replaces the one OLD in FILE by NEW in a copy, and says whether the
 replay notices. --mutate asks that of every mutant that mutate-file.py would
@@ -156,6 +157,12 @@ class Core:
         return ("" if m[2] == "0" else "%s differ" % m[2]), text
 
 
+def refused(text):
+    """The blocks that the lowering would not take."""
+    n = sums([text], r"compared, \d+ declined by the reference, (\d+) not lowered")
+    return n[0] if n else 0
+
+
 def slices(some, size):
     out, now, at = [], [], 0
     for n, d in some:
@@ -176,6 +183,17 @@ def sums(texts, pattern):
             v = [int(x) for x in m.groups()]
             total = v if total is None else [x + y for x, y in zip(total, v)]
     return total
+
+
+def unbuilt(texts):
+    """The plain operations that no block compared had, of those the report
+    names; None where it names none."""
+    n = {}
+    for t in texts:
+        m = re.search(r"^fuzz-ir: built, of the plain ones:(.*)$", t, re.M)
+        for name, k in re.findall(r"(\w+) (\d+)", m[1]) if m else []:
+            n[name] = n.get(name, 0) + int(k)
+    return [x for x, k in n.items() if k == 0] if n else None
 
 
 def replay_all(a, cores, some, ex):
@@ -215,6 +233,10 @@ def replay_all(a, cores, some, ex):
                  r" by the reference, (\d+) not lowered")
         n = n or [0, 0, 0, 0]
         ok = ok and n[0] == len(some) and n[1] > 0
+        none = unbuilt(texts)
+        if none != [] and len(some) >= 200:
+            print("%s: in no block: %s" % (c.cpu, " ".join(none or ["any"])))
+            ok = False
         print("%s%s: %d inputs of %d, %d compared, %d not lowered: %s" %
               (c.cpu, " --jit" if jit else "", n[0], len(some), n[1], n[3],
                "clean" if ok else "NOT CLEAN"))
@@ -230,8 +252,9 @@ def mutate_file():
     return m
 
 
-def judge(c, src, text, some, limit):
-    """What became of `src` with this text: None if nothing noticed."""
+def judge(c, src, text, some, limit, usual=None):
+    """What became of `src` with this text: None if nothing noticed. `usual`:
+    how many blocks the unbroken one refuses, returned where that is None."""
     with tempfile.TemporaryDirectory() as d:
         at = os.path.join(d, os.path.basename(src))
         with open(at, "w", encoding="utf-8") as f:
@@ -242,8 +265,12 @@ def judge(c, src, text, some, limit):
         img, _ = c.image(some, d, {**c.objs, src: obj})
         if img is None:
             return "link"
-        why, _ = c.replay(img, len(some), limit)
-        return why.split()[-1] if why else None
+        why, said = c.replay(img, len(some), limit)
+        if why:
+            return why.split()[-1]
+        if usual is None:
+            return refused(said)
+        return "refused" if refused(said) != usual[c.cpu] else None
 
 
 def main():
@@ -275,15 +302,16 @@ def main():
         if not os.path.exists(p):
             sys.exit("ir-guest: no corpus at %s (scripts/fuzz.sh SECS ir)" % p)
     if a.draw:
-        drawn = os.path.join(a.out, "drawn")
-        shutil.rmtree(drawn, ignore_errors=True)
         os.makedirs(a.out, exist_ok=True)
-        r = run([sys.executable,
-                 os.path.join(ROOT, "tests/ir-board/draw-vectors.py"),
-                 drawn, str(a.draw), "1"])
-        if r.returncode:
-            sys.exit("ir-guest: " + r.stdout.decode())
-        paths = paths + [drawn]
+        for what in "vectors", "exits":
+            drawn = os.path.join(a.out, "drawn-" + what)
+            shutil.rmtree(drawn, ignore_errors=True)
+            r = run([sys.executable,
+                     os.path.join(ROOT, "tests/ir-board/draw-%s.py" % what),
+                     drawn, str(a.draw), "1"])
+            if r.returncode:
+                sys.exit("ir-guest: " + r.stdout.decode())
+            paths = paths + [drawn]
     some = inputs([os.path.join(ROOT, "tests/fuzz/regressions/ir")] + paths)
     cores = [Core(a, c) for c in a.cpu.split(",")]
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
@@ -306,15 +334,18 @@ def main():
             sys.exit("ir-guest: a mutant has one image, of 700000 bytes")
         # The unbroken one, with as many beside it as there will be.
         began = time.time()
-        for why in ex.map(lambda k: judge(cores[k % len(cores)], src, text,
-                                          some, None), range(a.jobs)):
-            if why is not None:
+        usual = {}
+        for k, why in enumerate(ex.map(
+                lambda k: judge(cores[k % len(cores)], src, text, some, None),
+                range(max(a.jobs, len(cores))))):
+            if not isinstance(why, int):
                 sys.exit("ir-guest: the unbroken file fails: " + why)
+            usual[cores[k % len(cores)].cpu] = why
         limit = max(10, 5 * (time.time() - began))
 
         def ask(new):
             for c in cores:
-                why = judge(c, src, new, some, limit)
+                why = judge(c, src, new, some, limit, usual)
                 if why is not None:
                     return "%s %s" % (c.cpu, why)
             return None

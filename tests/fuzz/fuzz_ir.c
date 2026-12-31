@@ -129,6 +129,8 @@ static struct {
     /* what the generator left out because the target declines it */
     uint32_t no_op[EMU_IR_OP_COUNT];
     uint32_t no_aux[EMU_IR_OP_COUNT];
+    /* and how many of each the blocks compared were built with */
+    uint32_t built_op[EMU_IR_OP_COUNT];
 } g_st;
 
 static uint32_t fault(fcpu_t *c, uint32_t addr)
@@ -785,8 +787,12 @@ static bool can(emu_ir_op_t op, uint8_t aux)
  * its blocks: 2,945 of 24,237 not lowered, every refusal one of these.
  * SELECT is lowered only for EQ and NE, by x86-64, so no frontend emits it
  * and neither does this.
+ *
+ * The plain ones are apart, and the report counts them: for 25 days they
+ * were the cases above the four in one switch, the "not on the board" was
+ * for them all, and no block of a replay had an ADD of two registers.
  */
-static bool lowerable(emu_ir_op_t op, uint8_t aux)
+static bool plain(emu_ir_op_t op)
 {
     switch (op) {
     case EMU_IR_ADD:
@@ -805,6 +811,18 @@ static bool lowerable(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_SEXT16:
     case EMU_IR_ZEXT8:
     case EMU_IR_ZEXT16:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool lowerable(emu_ir_op_t op, uint8_t aux)
+{
+    if (plain(op)) {
+        return true;
+    }
+    switch (op) {
     case EMU_IR_BEXT:
     case EMU_IR_BSET:
     case EMU_IR_BCLR:
@@ -2383,6 +2401,13 @@ static void print_stats(void)
         }
     }
     fprintf(stderr, "\n");
+    fprintf(stderr, "fuzz-ir: built, of the plain ones:");
+    for (uint32_t op = 0; op < (uint32_t)EMU_IR_OP_COUNT; op++) {
+        if (plain((emu_ir_op_t)op)) {
+            fprintf(stderr, " %s %lu", op_name((uint8_t)op), (unsigned long)g_st.built_op[op]);
+        }
+    }
+    fprintf(stderr, "\n");
     fprintf(stderr,
             "fuzz-ir: passes over %u blocks: gets %u puts %u setpcs %u "
             "flags %u dead %u folded %u addr %u identities %u mac %u "
@@ -2557,6 +2582,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     save(&got, &cpu, n);
 
     g_st.compared++;
+    for (uint32_t i = 0u; i < g_built.count; i++) {
+        g_st.built_op[g_built.insn[i].op]++;
+    }
     if (got.cpu.pc == TRAP_PC || got.cpu.pc == HTRAP_PC) {
         g_st.traps++;
     }

@@ -420,9 +420,9 @@ if(EMU_ARM_GCC)
 
     # And that replay itself, as a guest of our own Cortex-Ms: the lowering
     # to Thumb-2, for the three cores it makes different code for, run by
-    # both of the runner's backends. The one with Helium is given vectors.
+    # both of the runner's backends, with side exits and vectors drawn.
     find_package(Python3 COMPONENTS Interpreter QUIET)
-    foreach(core "m7;ARMV7M;0" "m33;ARMV8M;0" "m55;ARMV81M;200")
+    foreach(core "m7;ARMV7M;200" "m33;ARMV8M;200" "m55;ARMV81M;200")
         list(GET core 0 cpu)
         list(GET core 1 arch)
         list(GET core 2 drawn)

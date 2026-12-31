@@ -133,7 +133,8 @@ with open(out, "w") as f:
 lines = text.splitlines()
 summary = [l for l in lines
            if l.startswith(("IR-BOARD-START", "IR-BOARD inputs", "IR-BOARD-END",
-                            "fuzz-ir: passes", "fuzz-ir: left out"))
+                            "fuzz-ir: passes", "fuzz-ir: left out",
+                            "fuzz-ir: built"))
            or (l.startswith("fuzz-ir: ") and l[9:10].isdigit())]
 cases = [l for l in lines
          if l.startswith(("IR-BOARD", "fuzz-ir")) and l not in summary]
