@@ -8205,3 +8205,70 @@ Nine items of [TODO.md](TODO.md) marked *Small*, asked for in one list on 2026-1
   tell: whether BFHFNMIGN covers a frame that the MPU refuses, and a refused return with no vector to go
   to. Asked of the three parts, the first found the M7 stopping inside the exception, where we stopped
   before it.
+
+## More than one core, everywhere, and on a board
+
+RV32's harts, a second core for every Cortex-M, and an emulated core on each of the RP2350's two:
+2026-12-31. [os.md](os.md#on-the-rp2350s-two-cores), [frontend/rv32.md](frontend/rv32.md#more-than-one-hart)
+and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
+
+- **A second core is the only audit that "shared" gets.** The image was on the first hart's bus alone, since
+  every guest before had run from RAM, which every bus had; so were the block between two Cortex-Ms and
+  virtio. Each showed as a fault at the first instruction or access of the second, and none as a wrong value.
+- **What a core holds while it sleeps is paid by the others.** An LR whose SC was branched over kept a
+  reservation in a hart that then waited in WFI, and every store of the other three went under a lock for as
+  long as it did. The answer was right, so only the time could say (`test_guard`).
+- **A test of two cores needs them to meet.** Peterson's lock without its fence failed once in 500,000
+  rounds; two stores and two loads at a moment both have agreed on, one meeting in four. A test that passes
+  without the fence is a test of the scheduler.
+- **A variable left over from the case before made four harts' pages the same page**, and "each its own"
+  passed with the hart's number taken out of a block's context. A test of what differs checks first that it
+  does.
+- **A speed-up above the number of cores is the quantum.** Four harts were 4.43 times one: one ran slices of
+  4,096 and four of 32,768, and the longer slice alone was worth 1.28. At one quantum for all it is 3.18.
+- **Ask the part before the model is finished.** 59 lines asked of the RP2350 while the emulator's half was
+  being written corrected its boot ROM's answers to a wrong word, the FIFO's flags and the monitor's granule,
+  each of which had been read from the datasheet and would have been tested against the same reading.
+- **A question for two cores was the first to see a mistake about one.** Writing ICPR while an interrupt's
+  line is up leaves it pending; on every Cortex-M here it cleared it, since the first. No device of a guest
+  had held its line that long; a FIFO with a word in it does. The F746 said the same when it was asked.
+- **What is pending and enabled by nobody is asked about at every instruction** unless something remembers
+  that the answer was no: the interpreter ran at half its speed behind one such line, with every test
+  green. And the first correction forgot the way out that finds nothing pending at all, which no test
+  saw and callgrind did (+13.6%).
+- **A handler that repairs a fault hides the bug that made it.** The guest had an STREX whose status register
+  was its operand, which the core refuses; its fault handler stepped over it, and a lock was never taken.
+- **What a sibling has, ask of each sibling.** Three cores of the family looked at what the other core had
+  left before they read their pending bits, and the one with TrustZone, whose SCS is a file of its own, did
+  not. The unit test ran the same questions on all six and it was the only one to differ.
+- **A bound asked after the read is a read out of bounds** that no output shows: a line's number past the last
+  indexed the table and was refused in the same condition, one term later (`drive`).
+- **A mutant judged by interpreted runs alone lives in all that only translated code does.** 201 of 621
+  survived the first time; 152 with a judge that passed `--jit` and tests for what the first list had shown,
+  and 109 where the cores are threads.
+- **An operation that is atomic on the host is atomic on that host.** `amocas.d` compared and swapped eight
+  bytes on x86-64, and fell through to two loads and two stores on anything else, under an `#if` that
+  said so and that nobody had built. The first run on two real Cortex-M33 lost one addition in 2,000.
+- **A kernel's question may be a critical section.** `xTaskGetSchedulerState()` reads a variable with one core
+  and takes the kernel's locks with several; asked in the tick's handler, its end let the interrupts in, and
+  the kernel's assertion came from a function that had nothing to do with it. What found it was the core's
+  own state read through the probe: stopped in exception 15.
+- **What clears a mailbox at start-up must run before anybody can write to it.** The core that starts second
+  drained its FIFO after the first had begun to ask it to yield.
+- **Two sleepers are two task switches.** A round's barrier cost 4,300 cycles on the RP2350, a tenth of the
+  round, because each side slept on it; looking 4,096 times first costs nothing there, where nobody else
+  wants the core, and is 5.5% of the time. On a host that shares its processors it stays off.
+- **A lock taken by a thread may be asked for by an interrupt**, on a microcontroller, in the core that holds
+  it: owned and recursive is not enough, since between taking it and counting it the owner's own handler finds
+  it half taken. It is held with interrupts masked.
+- **A secret that may be written once is asked for before it is written.** Core 1 waits in the boot ROM for the
+  redundancy coprocessor's salt. A test loaded by a debugger has to give it; a firmware that the boot ROM
+  started has it already, and a second one is a fault: the test's five lines, copied, would have stopped
+  the board at each start but the debugger's.
+- **What only a board of two cores compiles, nobody had compiled**: an include inside another core's `#if`,
+  a declaration shared only where ARMv8-M is, a clock of 64 bits that wants libatomic. Five rows of the
+  matrix, one a frontend, because each of the three was in another.
+- **An emulated device and the real one may want the same address.** The Cortex-M pair is the RP2350's, and on
+  the RP2350 the platform had passed the part's own block through. Refusing an overlap is right
+  (`emu_bus_add`); what gives way is said by whoever needs it, and by no more than it needs, or the guest
+  loses its pins.

@@ -27,15 +27,6 @@ again for what they call not done, not modelled or not there, and it is here,
 each with its page: *Small* marks what looks like a change in one place.
 What those pages measured and gave up is still not.
 
-## Every frontend
-
-- [ ] **RV32 and ARMv7-M on more than one core**: `ncores` and `instance` are in
-      the contract, and only G4MH and PowerPC answer more than one
-      ([Architecture.md](Architecture.md#to-do)).
-- [ ] **Parallel cores on a board**: the RP2350 has the second core, and it needs
-      FreeRTOS's SMP port and the `EMU_SMP` of the host's build
-      ([Architecture.md](Architecture.md#to-do)).
-
 ## The IR and the backends
 
 - [ ] **The guest's flags kept in the APSR** from one instruction to the next on

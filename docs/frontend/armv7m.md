@@ -35,6 +35,7 @@ silicon was asked.
 | Local exclusive monitor | implemented; keeps no address, as the M7's does |
 | DWT, ITM and TPIU: data trace, pc samples, exceptions, a program's own words, on `--swo` ([trace.md](../trace.md#stage-4-the-dwt-the-itm-and-the-tpiu-and-the-pin)) | asked of the F746 (`swo.c`); the Cortex-M7's alone, not the other cores' |
 | ETM (ETMv4): the instruction trace, in the TPIU's frames beside the ITM's, on `--swo` or `--trace-port` ([trace.md](../trace.md#stage-5-the-etm-and-the-formatter)) | asked of the F746 (`etm.c`); the Cortex-M7's alone; translated code tells it of its branches ([stage 6](../trace.md#stage-6-translated-code-tells-the-etm)) |
+| Two cores (`--cores 2`), on every Cortex-M here | the RP2350's way to share them, asked of its own (`mp.c`) -- [below](#two-cores) |
 | Caches, breakpoints and the halting debug registers | not modelled |
 
 ---
@@ -540,6 +541,68 @@ ctest `armv7m-board-lock` and `armv7m-board-lock-jit` replay the answers with no
 board. None of it is on a path that a program runs: CoreMark on the F746 takes
 135.78 host cycles an instruction interpreted, for 135.88 before, and 13.13
 translated, for 13.31.
+
+## Two cores
+
+`--cores 2` gives any of the Cortex-Ms a second one. The architecture says
+what a core is and not how two of them find each other, so that is a part's:
+the RP2350's, which has two Cortex-M33 (chapter 3 of its datasheet), or for
+the Cortex-M0+ the RP2040's. `ARMV7M_CORE_COUNT` is 2 in a host's build and 1
+in a board's, where nothing of this is compiled; and a core that is started
+alone asks one flag of its own (`armv7m_cpu_t::mp`).
+
+| each core's own | the pair's |
+|---|---|
+| registers, NVIC, SysTick, MPU, SAU, the local monitor | RAM and ROM, the console, the passthrough window |
+| its half of SIO at `0xD000_0000`: CPUID, the FIFO it reads, its doorbells | 32 spinlocks; the same block again for the Non-secure state, which the Secure one also finds at `0xD002_0000` |
+| | a device's interrupt, which goes to both: who has it enabled is the program's affair |
+
+**Core 1 waits in the boot ROM** until core 0 has said six words through the
+FIFO -- 0, 0, 1, the vector table, the stack, the entry -- each of which comes
+back (5.3); a wrong one begins again. What the ROM does with every other word
+is as the part answered and as its code reads.
+
+**The part was asked, 59 lines** (`tests/armv7m-diff/mp.c`, `run.py --suite mp
+--board rp2350`), one core telling the other what to do and waiting, so that a
+line says what happens when a store comes *between* an LDREX and its STREX. The
+emulator gives them all back, on both backends, in turns at five quanta and as
+threads; the answers are kept, and `ctest -R board-mp` replays them. What they
+said that the manual leaves open or a program would not guess:
+
+- The global monitor's granule is 16 bytes, and a STREX of another size, or
+  from another state or privilege than the LDREX, fails.
+- **Two STREX to one word both succeed** unless ACTLR.EXTEXCLALL is set or the
+  MPU calls the address shareable: without it an exclusive never leaves the
+  core.
+- **An interrupt whose line is up stays pending when ICPR is written.** It did
+  not, here, on any Cortex-M since the first: the F746 said the same as the
+  RP2350 when it was asked through TIM7. Only a FIFO that still holds a word
+  made it visible.
+
+How they run is [os.md](../os.md#smp-on-the-host)'s: in turns, or at once on a
+host's threads and on the RP2350's own two. A store asks what it always asked,
+is the address between two bounds, and the other core's reservation widens
+them (`publish`). Translated code is one core's and a block's context has the
+core's number wherever an MPU could tell them apart. What one core leaves for
+the other -- an interrupt, an event, a word -- is a flag read where a run
+looks for an interrupt (`ARMV7M_READ_MAIL`), and wherever the program can ask
+for it: the SCS of the core with TrustZone did not, and a read of ISPR behind
+a FIFO's word had not got it.
+
+**An interrupt that is pending and not enabled halved the interpreter**: every
+instruction looked again, for as long as nobody enabled it. A write of the SCS
+asks now, and an arrival (12db6a83).
+
+On an RP2350 the platform has already given the guest the part's own SIO.
+Its GPIO registers stay the guest's; CPUID and what is from the FIFO to the
+doorbells are these two cores' (`map_block`, `emu_bus_clear`), so a guest of
+two cores there has not got the part's interpolators.
+
+Held by `tests/guest/armv7m/smp.c` (30 checks, 22 on a Cortex-M0+, at quanta
+of 1, 64 and the default, both backends, in turns and at once), the board's
+answers, and `test_armv7m_cores.c`, whose models are the datasheet's; of the
+module's 623 mutants none of what is left is seen by a program, but for the
+moments between two threads that a run may not meet.
 
 ## The decoder, twice
 

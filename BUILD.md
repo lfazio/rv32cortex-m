@@ -62,8 +62,8 @@ runner is a task and so is each further emulated core
 SoftFloat is -- `FREERTOS_KERNEL_TAG` (`V11.1.0`) into
 `FREERTOS_KERNEL_DIR`, a configure error if it cannot be -- and the port
 follows `EMU_PLATFORM`. How many cores get a task, and so a stack, is
-derived: one, or the larger of `G4MH_PE_COUNT` and `PPC_CORE_COUNT` for
-the frontends compiled in.
+derived: the largest of `G4MH_PE_COUNT`, `PPC_CORE_COUNT`,
+`RV32_HART_COUNT` and `ARMV7M_CORE_COUNT` for the frontends compiled in.
 
 On a host, `EMU_OS_SMP` runs a multicore guest's cores **in parallel**:
 it selects the SMP port in `src/platform/host/freertos_smp`, with one
@@ -73,6 +73,11 @@ emulator. It defaults ON only for a G4MH build with `G4MH_PE_COUNT > 1`
 PowerPC's default two cores included, because the SMP port makes the
 JIT's state per thread for every frontend in the runner and that costs
 RV32 under the JIT about 2% ([docs/frontend/ppc.md](docs/frontend/ppc.md#two-cores)).
+
+On the RP2350 the same option puts an emulated core on each of its two
+([docs/os.md](docs/os.md#on-the-rp2350s-two-cores)), for a frontend built for
+exactly two: `-DEMU_OS_SMP=ON -DEMU_GUEST_CORES=2` with `RV32_HART_COUNT`,
+`G4MH_PE_COUNT`, `PPC_CORE_COUNT` or `ARMV7M_CORE_COUNT` at 2.
 OFF builds the kernel's single-core POSIX port, where the cores run as
 tasks one after the other; `--serial` gets the same reproducible
 round-robin from an SMP binary at run time.
@@ -124,6 +129,7 @@ The reference frontend: three external models disagree with it
 | `RV32_EXT_ZBA/ZBB/ZBC/ZBS` | ON | bit manipulation |
 | `RV32_EXT_ZCB` | ON | in the *emulator* it is a small win; in guest **codegen** it costs ~9% |
 | `RV_EXT_ZICOND`, `RV_EXT_ZIHPM`, `RV_EXT_ZALASR`, `RV_EXT_ZAWRS`, `RV_EXT_ZACAS` | 1 | **header gates, not CMake options** -- `include/rv32/rv_config.h`; override with a compile definition. Zalasr and Zawrs follow `A`, Zihpm follows Zicntr, and each `#error`s without it. Zihintpause and Zihintntl have no gate: there is nothing to switch off |
+| `RV32_HART_COUNT` | 4 on a host, 1 on a board | the harts a run *may* have; `--cores N`, or a firmware's `EMU_GUEST_CORES`, is how many it has, one without it ([docs/frontend/rv32.md](docs/frontend/rv32.md#more-than-one-hart)) |
 | `RV32_EXT_PMP`, `RV32_EXT_SDTRIG` | ON | both are free until a guest arms them, and both are on the fetch path — measure the interpreter after touching either |
 | `RV32_ENABLE_DISASM` | | the disassembler is **not** a decoder; it lags |
 | `RV32_INTERP_IN_RAM` | OFF | measured *slower* on the F446 |
@@ -143,7 +149,7 @@ wrong.
 | `G4MH_EXT_MPU` | ON | not an option a real part omits |
 | `G4MH_MPU_ENTRIES` | 32 | the out-of-range guard is **unreachable at 32**: MPIDX is five bits. Build 8 to exercise it |
 | `G4MH_PE_COUNT` | 1 | `> 1` was untested for years and the first run found three defects |
-| `EMU_OS_SMP` | ON when `G4MH_PE_COUNT > 1` | host only: the PEs run in parallel ([docs/os.md](docs/os.md#smp-on-the-host)). OFF, or `--serial` at run time, for the reproducible round-robin |
+| `EMU_OS_SMP` | ON when `G4MH_PE_COUNT > 1` on a host | the PEs run in parallel, on a host ([docs/os.md](docs/os.md#smp-on-the-host)) or an RP2350. OFF, or `--serial` at run time, for the reproducible round-robin |
 | `G4MH_CRAM_KIB`, `G4MH_LRAM_KIB` | 128, 64 on a host; 32, 16 on a board | **per PE for LRAM.** See below |
 
 **The RAM arithmetic is what breaks the firmware.** 128 KiB of cluster
@@ -190,6 +196,7 @@ the emulator.
 |---|---|---|
 | `ARMV7M_ENABLE_DISASM` | ON | tested by assembling what it prints |
 | `ARMV7M_COREMARK_ITERATIONS` | 40 | its own count, not `COREMARK_ITERATIONS` |
+| `ARMV7M_CORE_COUNT` | 2 on a host, 1 on a board | every Cortex-M's: the second is there with `--cores 2`, and waits in the RP2350's boot ROM ([docs/frontend/armv7m.md](docs/frontend/armv7m.md#two-cores)) |
 
 `EMU_GUEST_ARCH_ARMV8M` (a Cortex-M33), `EMU_GUEST_ARCH_ARMV8M_TZ` (the same
 with TrustZone), `EMU_GUEST_ARCH_ARMV81M` (a Cortex-M55) and

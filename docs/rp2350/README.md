@@ -61,8 +61,8 @@ ROM for good.
 | address | what |
 |---|---|
 | `0x1000_0000` | flash: the vectors, the `IMAGE_DEF` block the boot ROM looks for in the first 4 KB, the code, the guest image |
-| `0x2000_0000` | 512 KB of SRAM striped over eight banks: the firmware's data, the translated code, the guest's RAM -- 314 KB with the JIT, 498 without |
-| `0x2008_0000`, `0x2008_1000` | two banks of 4 KB: the runner's stack, and the interrupts' |
+| `0x2000_0000` | 512 KB of SRAM striped over eight banks: the firmware's data, the translated code, the guest's RAM -- 318 KB with the JIT, 498 without; 259 with [both cores](#both-cores) |
+| `0x2008_0000`, `0x2008_1000` | two banks of 4 KB: the runner's stack, and the interrupts' of core 0 |
 
 What the guest sees is every platform's map ([memory.md](../memory.md)):
 its image at `0x2000_0000`, its RAM at `0x8000_0000`, and the peripherals at
@@ -163,11 +163,29 @@ interpreted, and 848 under the JIT: the run loop's slice is 4,096 guest
 instructions, and an interrupt reaches the core between two
 ([jit/tuning.md](../jit/tuning.md) has the F746's).
 
+## Both cores
+
+By default the second core stays in the boot ROM. `-DEMU_OS_SMP=ON` with a
+frontend of two cores puts an emulated one on each:
+[os.md](../os.md#on-the-rp2350s-two-cores) has how, and what it is worth, 1.64
+times on two RV32 harts under the JIT. What is this part's in it:
+
+- **Core 1 is sent out of the boot ROM** by its six words (`smp.c`), from a
+  reset of its own (PSM), since a debugger may have started the firmware again
+  with that core in the last one's. Where the debugger started it in the ROM's
+  place, core 1 still waits for the redundancy coprocessor's salt, which core
+  0's boot ROM gives both; given twice it is a fault, so it is asked first
+  whether it is there (3.6.3.1).
+- **SIO's FIFO is the kernel's**, for one core to have the other yield; the
+  doorbells were not taken because a guest can reach them.
+- **Core 0 does not sleep**: its cycle counter is the guest's clock.
+- **An interrupt of a device's comes to one core**, the one whose NVIC has the
+  line enabled: core 0 at first, then whichever emulated core last cleared it.
+- **Each core has 64 KB for translated code** and its own table of blocks, and
+  the guest 259 KB of RAM under RV32 for one core's 318.
+
 ## Limits
 
-- **One core.** The second stays in the boot ROM. FreeRTOS has an SMP port
-  for the part, and the emulator would need `EMU_SMP` there as on the host
-  ([os.md](../os.md)).
 - **No uploads**: a new guest is a new firmware. The flash arena the other
   boards write uploads to is declined (`board_arena_*`), and nothing here
   carries TFTP.

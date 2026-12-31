@@ -165,7 +165,8 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7,
                                 # ARMv8-M's against an M33 (--board rp2350,
                                 # its SRAM alone; --suite tz: both of its
-                                # states), ARMv8.1-M's against an M55
+                                # states; --suite mp: both of its cores),
+                                # ARMv8.1-M's against an M55
                                 # (--board n6);
                                 # --answers FILE replays what it answered
                                 # (ctest armv7m-board-*), --pack makes one
@@ -484,6 +485,11 @@ Each has cost more than one session, and every one recurred.
   system answers "differed" because the runner gave 1 MiB of RAM where the
   board has 320 KiB (`run.py`, `--ram 0x54000`). And a test of a collision
   needs more keys than slots: 4,096 contexts on one pc, not two.
+- **A pair of cores asks what one never did**: ICPR written while an
+  interrupt's line is up leaves it pending, and every Cortex-M here cleared it
+  until a FIFO held its line (`mp.c`; the F746 agrees). And an interrupt
+  pending behind a disabled line was looked at every instruction, half the
+  interpreter's speed with every test green (12db6a83).
 - **Ask the sibling cores what one core's extension made you ask**: questions
   written for TrustZone's frames and fault addresses, put to the M7, the M33
   and the M55 without it, found the three wrong on 109 of 258 lines, and then
@@ -1399,6 +1405,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
 
 ### Boards and probes
 
+- **A secret that may be written once is asked for first**: the RP2350's core 1
+  waits for the salt of its coprocessor, which a debugger's image has to give
+  and a second one makes a fault (`to_the_rom`, smp.c).
 - **A failed flash leaves the previous firmware running**, and repeated
   attaches can silence another board. Set `EMU_PROBE` with several
   probes, open consoles by-id, replug (or `usbreset`) when a console goes
@@ -1660,6 +1669,24 @@ image of no bytes, a division by zero (`stx-track-image-of-no-bytes`).
 
 The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
 
+- **The second core is the audit of what is shared**: an image, a block
+  between two cores and virtio were each on the first one's bus alone. And
+  what a core holds while it sleeps the others pay for: a reservation left in
+  a hart in WFI put every store of three others under a lock (`test_guard`).
+- **A test of two cores needs them to meet**: a lock without its fence failed
+  once in 500,000 rounds, two stores and two loads at an agreed moment one
+  meeting in four. And a speed-up above the number of cores is the quantum
+  (4.43 for four harts; 3.18 at one slice for all).
+- **An operation atomic on the host is atomic on that host**: `amocas.d` was
+  x86-64's exchange of eight bytes and four plain accesses elsewhere, under an
+  `#if` nobody had built; two real M33s lost one addition in 2,000.
+- **A kernel's question may be a critical section** (`xTaskGetSchedulerState`
+  with two cores, asked in the tick's handler, let interrupts in as it ended);
+  what empties a mailbox runs before anybody may write to it (`meet`); and a
+  lock that an interrupt's handler may want is held with interrupts masked
+  (`emu_lock.h`).
+- **A round's barrier is looked at before it is slept on** where nobody else
+  wants the core: 4,300 cycles to 1,700 on the RP2350 (`gate_wait`).
 - **Grep a frontend for file-scope mutable state before running two cores
   at once**, and run a parallel test forty times: PowerPC's shared decode
   cache, a lazily built index and a stale WFI each failed one run in

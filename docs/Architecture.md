@@ -226,17 +226,19 @@ combinations are checked are in [../BUILD.md](../BUILD.md).
 `e_machine`, else the first compiled in. A flat binary says nothing about
 its architecture, so it gets the default.
 
-## To do
+## More than one core
 
-- **Multi-core beyond G4MH and PowerPC.** `ncores` and
-  `instance(index)` are in the contract; G4MH brings up to three PEs
-  ([`host/g4mh/multicore.md`](host/g4mh/multicore.md)) and PowerPC two
-  ([frontend/ppc.md](frontend/ppc.md#two-cores)), each on its own
-  FreeRTOS task ([os.md](os.md)). RV32 and ARMv7-M answer one.
-- **Parallel cores on a board.** A host runs a round's quanta in
-  parallel ([os.md](os.md#smp-on-the-host)); the RP2350 is the one board
-  here with a second core, and using it needs FreeRTOS's SMP port for it
-  plus the same `EMU_SMP` the host build sets.
+`ncores` and `instance(index)` are in the contract, and each core is a
+FreeRTOS task ([os.md](os.md)). They take turns, or run at once: on a host's
+threads, and on the RP2350's two cores.
+
+| frontend | cores | what is between them |
+|---|---|---|
+| G4MH | up to three PEs (`G4MH_PE_COUNT`) | the U2B6's: INTIF, IPIR, the barrier, cluster RAM ([host/g4mh/multicore.md](host/g4mh/multicore.md)) |
+| PowerPC | two (`PPC_CORE_COUNT`) | the MPC5675K's SSCM ([frontend/ppc.md](frontend/ppc.md#two-cores)) |
+| RV32 | up to four harts (`RV32_HART_COUNT`) | the CLINT and the APLIC ([frontend/rv32.md](frontend/rv32.md#more-than-one-hart)) |
+| every Cortex-M | two (`ARMV7M_CORE_COUNT`) | the RP2350's SIO and boot ROM ([frontend/armv7m.md](frontend/armv7m.md#two-cores)) |
+| 68000 | one | |
 
 ## What the contract costs
 

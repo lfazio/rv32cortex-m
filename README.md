@@ -447,7 +447,8 @@ builds, and that pairing is the one that reaches a shell.
 Both targets go through [`scripts/run-linux.sh`](scripts/run-linux.sh),
 which builds init, the kernel and OpenSBI before it runs anything;
 `LINUX_SRC`, `LINUX_BOOTARGS`, `LINUX_DISK`, `LINUX_MAXINSN`,
-`LINUX_JIT` and `LINUX_ZBB` override the pieces, and `LINUX_EMU_ARGS` is
+`LINUX_JIT` and `LINUX_ZBB` override the pieces, `LINUX_CPUS=4` gives the
+machine as many processors, and `LINUX_EMU_ARGS` is
 more options for the runner. Ctrl-C ends the emulator; it does not reach
 the guest.
 

@@ -16,7 +16,8 @@ and the kernel is fetched by [`cmake/freertos.cmake`](../cmake/freertos.cmake).
 | `stm32f746` | `GCC/ARM_CM7/r0p1` | no: one core |
 | `stm32f446` | `GCC/ARM_CM4F` | no: one core |
 | `stm32n6` | `GCC/ARM_CM55_NTZ/non_secure`, secure-only | no: one core |
-| `rp2350` | `GCC/ARM_CM33_NTZ/non_secure`, secure-only | no: the second core stays in the boot ROM |
+| `rp2350`, `-DEMU_OS_SMP=ON` and a frontend of two cores | `src/platform/rp2350/freertos_smp` -- written here; an emulated core on each of the part's two | **yes** |
+| `rp2350`, otherwise | `GCC/ARM_CM33_NTZ/non_secure`, secure-only | no: the second core stays in the boot ROM |
 
 In a build with the network (`EMU_NET`) the IP stack has a task too,
 `net`, which runs only while the run loop waits for it -- see
@@ -24,8 +25,9 @@ In a build with the network (`EMU_NET`) the IP stack has a task too,
 slot 1, so a hand-off can never be counted as a core finishing a round.
 
 A multicore guest on a multicore host runs its cores in parallel: see
-[SMP on the host](#smp-on-the-host). Everywhere else the cores take turns,
-reproducibly. Kernel: FreeRTOS-Kernel `V11.1.0`, MIT, pinned by
+[SMP on the host](#smp-on-the-host), and
+[on the RP2350](#on-the-rp2350s-two-cores). Everywhere else the cores take
+turns, reproducibly. Kernel: FreeRTOS-Kernel `V11.1.0`, MIT, pinned by
 `FREERTOS_KERNEL_TAG` and fetched into `FREERTOS_KERNEL_DIR` at configure
 time; point the latter at a checkout to build offline.
 
@@ -198,7 +200,9 @@ round-robin, reproducible to the instruction -- in the same binary.
 RV32 has up to four harts on a host, and as many as `--cores N` asks for:
 one without it ([frontend/rv32.md](frontend/rv32.md#more-than-one-hart)).
 They take turns in a default build, and are threads in one made with
-`-DEMU_OS_SMP=ON`, as PowerPC's two cores are.
+`-DEMU_OS_SMP=ON`, as PowerPC's two cores are, and the two that every
+Cortex-M has with `--cores 2`
+([frontend/armv7m.md](frontend/armv7m.md#two-cores)).
 
 ### The port
 
@@ -406,6 +410,10 @@ threads cannot give: one hart runs slices of 4,096 and four of 32,768, and
 at the JIT's speed on this guest, 0.8 to 0.9 G instructions a second, the
 shorter slice alone is 5.70 s for 4.47.
 
+**Two Cortex-Ms**, on the same work (4,800 jobs translated, 240 interpreted,
+medians of three): 1.84x, 1.79x and 1.68x under the JIT for ARMv8-M, ARMv7-M
+and ARMv6-M, and 1.76x, 1.86x and 2.05x interpreted.
+
 ### The quantum
 
 **32,768 by default when an SMP host runs a multicore guest's cores in
@@ -448,12 +456,80 @@ short; a conformance test that does saw it at once. So a single-core run,
 which gains a few percent at most, keeps the fine clock, and only the
 case that gains 1.4x pays for the coarse one.
 
-**The boards keep 4,096.** Theirs is `EMU_RUN_SLICE`, a separate knob:
-one core, so there is no parallelism to buy, and on a board the slice is
-also how often the console and the network are serviced, which nothing
-here measured. The `g4mh-smp` ctest cases pin `--quantum 4096` for the
+**The boards keep 4,096**, the RP2350 with both of its cores at work too.
+Theirs is `EMU_RUN_SLICE`, a separate knob: on a board the slice is also how
+long an interrupt can wait for a core that sleeps, and how often the console
+and the network are serviced. What the longer one is worth there is
+[below](#on-the-rp2350s-two-cores). The `g4mh-smp` ctest cases pin `--quantum 4096` for the
 other reason: a smaller quantum interleaves the cores more finely, which
 is what a contention test wants.
+
+### On the RP2350's two cores
+
+`-DEMU_OS_SMP=ON`, a frontend built for two cores and `-DEMU_GUEST_CORES=2`
+give each of the part's Cortex-M33s an emulated core of its own:
+
+```sh
+cmake -B build/two -DEMU_PLATFORM=rp2350 \
+      -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake \
+      -DEMU_OS_SMP=ON -DEMU_GUEST_CORES=2 -DRV32_HART_COUNT=2 -DRV32_GUEST=smp
+```
+
+`G4MH_PE_COUNT=2`, `PPC_CORE_COUNT=2` and `ARMV7M_CORE_COUNT=2` are the other
+frontends'. The guests that say whether cores are right about each other --
+`smp`, and G4MH's `smp2` -- pass on it for all of them: two RV32 harts, two
+Cortex-M0+, M7 and M33, those with TrustZone, two PEs, two e200z7.
+
+**The kernel has a port here** (`src/platform/rp2350/freertos_smp`), since
+FreeRTOS's for the Cortex-M33 has no SMP and the Pico SDK's comes with the
+SDK. A task is switched by PendSV as anywhere; a core asks the other to yield
+by a word in SIO's FIFO, whose interrupt pends the other's PendSV; the kernel's
+two locks are LDREX and STREX, which reach the other core only with
+ACTLR.EXTEXCLALL set; the tick is core 0's. Each emulated core's task is bound
+to a core, so nothing that is a core's ever moves.
+
+**What is a core's own is thread-local**, as on a host, and an Armv8-M core
+has no register for a thread pointer. PSPLIM_NS is one: it limits a stack of
+the Non-secure state, in which nothing of this firmware runs, and each core
+has its own (`smp.c`). The compiler reads it by calling `__aeabi_read_tp`; the
+translator's own stubs read it in place (`EMU_T2_THREAD_POINTER`,
+`ir_lower.c`). The JIT has a buffer and a table for each core, 64 KB each by
+default.
+
+**A lock is held with interrupts masked there** (`emu_lock.h`). A device's
+interrupt raises one in the guest, which takes a lock that the core it came to
+may be holding; a thread of a host's never meets that.
+
+What two cores are worth, `smpwork` on two RV32 harts under the JIT, one
+firmware a line:
+
+| | time | |
+|---|---|---|
+| one hart, one core | 4.65 s | |
+| two harts in turns on one core | 4.75 s | 0.98x |
+| two at once, a slice of 1,024 instructions | 3.23 s | 1.44x |
+| **4,096, the default** | **2.83 s** | **1.64x** |
+| 32,768 | 2.58 s | 1.81x |
+
+**A round's barrier was half of what is lost.** Both sides slept on it: two
+task switches, 4,300 cycles a round, and 4,096 instructions are some 30,000.
+They look 4,096 times first now (`portROUND_SPINS`, `gate_wait` in `emu_os.c`):
+1,700, and 3.00 s became 2.83. The longer slice was measured before that and
+is worth what the two cores of a round differ by; it is not the default
+because it is also how late an interrupt can reach a core that waits for the
+other's slice to end.
+
+What going there showed that no host could:
+
+- **An exclusive of eight bytes is x86's.** `amocas.d` was the host's
+  compare-and-swap on x86-64 and two loads and two stores elsewhere, and two
+  harts lost one addition of 2,000. They take turns at it now.
+- **The kernel's own question is a critical section.** The tick's handler
+  asked `xTaskGetSchedulerState()`, which with two cores takes the kernel's
+  locks and lets interrupts back in as it ends, inside an interrupt: an
+  assertion of the kernel's, in another function. It is not asked any more.
+- **What empties a FIFO at start-up runs before the other core may write to
+  it**, or a request to yield is lost and the kernel waits for it.
 
 ### What it does not do
 
@@ -463,14 +539,16 @@ is what a contention test wants.
   program's answer should not.
 - **The memory model.** Guest stores land in host memory with the host's
   ordering. x86 is TSO, which is *stronger* than the RH850, so a guest
-  missing a barrier still works here -- the limitation
+  missing a barrier still works here, and two Cortex-M33 without a cache make
+  their accesses in order but for a store that a load may pass -- the limitation
   [host/g4mh/multicore.md](host/g4mh/multicore.md) records, now
   real rather than hypothetical.
 - **LL/SC's ABA case.** A word changed and changed back between LDL.W and
   STC.W is not seen, when another core's store did not land in the
   window where it breaks the reservation directly. That is the usual
   price of emulating LL/SC with compare-and-swap.
-- **Boards.** Three of the four have one core, and the port is the
-  host's. `EMU_SMP` is never set there, so the locks and `EMU_PER_CORE`
-  compile to nothing and a board binary is unchanged. The RP2350 has two
-  Cortex-M33 and runs on one; the other waits in the boot ROM.
+- **Boards but one.** Three of the four have one core, and there, as on an
+  RP2350 that is not asked for its second, `EMU_SMP` is not set: the locks and
+  `EMU_PER_CORE` compile to nothing.
+- **Three cores on two.** A build whose frontends have more than two is
+  refused by CMake for the RP2350.
