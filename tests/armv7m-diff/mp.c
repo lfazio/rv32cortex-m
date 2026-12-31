@@ -254,6 +254,21 @@ static void t_rom(void)
     }
 }
 
+/*
+ * What the last run left in the Non-secure block, for this core: a reset by
+ * the probe does not empty the FIFOs, and a word in one is an interrupt
+ * pending in every answer after it.
+ */
+static void empty_ns(void)
+{
+    while ((REG(FIFO_ST + NS) & 1u) != 0u) {
+        (void)REG(FIFO_RD + NS);
+    }
+    REG(FIFO_ST + NS) = 0u;
+    REG(BELL_IN_CLR + NS) = 0xFFu;
+    dsb();
+}
+
 static void t_launch(void)
 {
     const uint32_t w[6] = {0u, 0u, 1u, (uint32_t)&g_table1[0],
@@ -279,6 +294,8 @@ static void t_launch(void)
     on1(dsb);
     hear();
     end("launch-state");
+    on1(empty_ns);
+    empty_ns();
 }
 
 /* ------------------------------------------------------------------ */

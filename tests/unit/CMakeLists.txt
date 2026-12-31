@@ -813,8 +813,14 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # same image on the part and here (tz.c).
     if(EMU_GUEST_ARCH_ARMV8M_TZ)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        # And what left its ETM, both states' (etm8.S), 2026-12-30.
-        foreach(_ans tz:4637 etm:2851 sys:332 cases:1000 raw:1000 forms:2107)
+        # And what left its ETM, both states' (etm8.S), 2026-12-30; and its
+        # two cores of each other (mp.c), 2026-12-31.
+        set(_two "")
+        if(ARMV7M_CORE_COUNT GREATER 1)
+            set(_two mp:59)
+        endif()
+        foreach(_ans ${_two} tz:4637 etm:2851 sys:332 cases:1000 raw:1000
+                     forms:2107)
             string(REPLACE ":" ";" _ans "${_ans}")
             list(GET _ans 1 _count)
             list(GET _ans 0 _ans)
@@ -822,7 +828,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
             set(_gate --behind-gate --frontend armv8m-tz)
             if(_ans STREQUAL sys)
                 set(_suite sys)
-            elseif(_ans MATCHES "^(tz|etm)$")
+            elseif(_ans MATCHES "^(tz|etm|mp)$")
                 set(_suite ${_ans})
                 set(_gate "")
             endif()
@@ -2065,6 +2071,72 @@ if(TARGET guest-atomics AND EMU_GUEST_ARCH_RV32)
             PASS_REGULAR_EXPRESSION
                 "declined [0-9][0-9]?[0-9]? \\(cached [0-9]+\\) overflow")
     endif()
+endif()
+
+#
+# Two Cortex-Ms (docs/frontend/armv7m.md, "Two cores"), on each of the six
+# there are: in turns at slices down to an instruction and, where the build
+# has them, as threads; and work shared out, whose sum is the RV32 guest's.
+#
+if(ARMV7M_CORE_COUNT GREATER 1)
+    function(add_arm_smp_test fe image sfx checks)
+        string(REPLACE "-tz" "" _arch "${fe}")
+        add_test(NAME guest-${fe}-smp${sfx}
+                 COMMAND emu-host --frontend ${fe} --cores 2 ${ARGN}
+                         --max-insn 1500000000
+                         "${CMAKE_BINARY_DIR}/guest/${_arch}-${image}.bin")
+        set_tests_properties(guest-${fe}-smp${sfx} PROPERTIES
+            LABELS fast
+            PASS_REGULAR_EXPRESSION
+                "ARM-SMP-END checks=${checks} fails=00000000"
+            FAIL_REGULAR_EXPRESSION "FAIL;capped=1")
+    endfunction()
+    function(add_arm_smpwork_test fe sfx)
+        string(REPLACE "-tz" "" _arch "${fe}")
+        add_test(NAME guest-${fe}-smpwork${sfx}
+                 COMMAND emu-host --frontend ${fe} --cores 2 ${ARGN}
+                         --max-insn 1500000000
+                         "${CMAKE_BINARY_DIR}/guest/${_arch}-smpwork.bin")
+        set_tests_properties(guest-${fe}-smpwork${sfx} PROPERTIES
+            LABELS fast
+            PASS_REGULAR_EXPRESSION
+                "SMPWORK harts=2 jobs=240 sum=6de094fb .*SMPWORK-END"
+            FAIL_REGULAR_EXPRESSION "capped=1")
+    endfunction()
+    foreach(_fe armv7m armv8m armv8m_tz armv81m armv81m_tz armv6m)
+        string(TOUPPER "EMU_GUEST_ARCH_${_fe}" _on)
+        string(REPLACE "_tz" "" _arch "${_fe}")
+        string(REPLACE "_" "-" _fe "${_fe}")
+        if(NOT ${_on} OR NOT TARGET guest-${_arch}-smp)
+            continue()
+        endif()
+        set(_n 0000001e)
+        if(_fe STREQUAL "armv6m")
+            set(_n 00000016) # it has no exclusives
+        endif()
+        add_arm_smp_test(${_fe} smp "" ${_n})
+        add_arm_smp_test(${_fe} smp-short -q1 ${_n} --serial --quantum 1)
+        if(EMU_JIT)
+            add_arm_smp_test(${_fe} smp -jit ${_n} --jit)
+            add_arm_smp_test(${_fe} smp-short -q1-jit ${_n} --jit --serial
+                             --quantum 1)
+            add_arm_smp_test(${_fe} smp -q64-jit ${_n} --jit --serial
+                             --quantum 64)
+        endif()
+        if(EMU_OS_SMP)
+            add_arm_smp_test(${_fe} smp-long -long ${_n})
+            if(EMU_JIT)
+                add_arm_smp_test(${_fe} smp-long -long-jit ${_n} --jit)
+            endif()
+        endif()
+        if(SMPWORK_JOBS EQUAL 240)
+            if(EMU_JIT)
+                add_arm_smpwork_test(${_fe} -jit --jit)
+            else()
+                add_arm_smpwork_test(${_fe} "")
+            endif()
+        endif()
+    endforeach()
 endif()
 
 #

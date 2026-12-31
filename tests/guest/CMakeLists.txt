@@ -258,7 +258,7 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
                     COMMAND ${ARM_OBJCOPY} -O binary
                             "${_m7_dir}/${_arch}-${name}.elf"
                             "${_m7_dir}/${_arch}-${name}.bin"
-                    DEPENDS ${srcs} "${_m7_src}/guest.ld"
+                    DEPENDS ${srcs} "${_m7_src}/guest.ld" "${_m7_src}/core1.h"
                     COMMENT "Building guest ${_arch}-${name}.bin"
                     VERBATIM)
                 add_custom_target(guest-${_arch}-${name} ALL
@@ -289,6 +289,23 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
         add_armv7m_guest(swotrace V7_ONLY SOURCES start.S swotrace.c)
         # What a Cortex-M0+ refuses, faults and masks, execprio's among it.
         add_armv7m_guest(v6m V6_ONLY SOURCES start.S v6m.c)
+        # Two cores, as an RP2350 starts the second (docs/frontend/armv7m.md):
+        # short for a slice of an instruction, long for two threads.
+        add_armv7m_guest(smp SOURCES start.S smp.c)
+        add_armv7m_guest(smp-short SOURCES start.S smp.c FLAGS -DSMP_SHORT)
+        add_armv7m_guest(smp-long SOURCES start.S smp.c
+                         FLAGS -DSMP_LONG -DSMP_LOOP)
+        # What two are worth, and the same work for one (smpwork.c).
+        set(SMPWORK_JOBS "240" CACHE STRING "smpwork's jobs, each 16 buffers sorted and summed")
+        foreach(_v "" "-alone")
+            set(_alone "")
+            if(_v)
+                set(_alone -DSMPWORK_ALONE)
+            endif()
+            add_armv7m_guest(smpwork${_v} OPT -O2 SOURCES start.S
+                             EXTRA_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/smpwork.c"
+                             FLAGS -DSMPWORK_JOBS=${SMPWORK_JOBS}u ${_alone})
+        endforeach()
         # ARMv8-M's stack limits: every way sp moves down, one address
         # under no limit, one it meets and one it breaks.
         add_armv7m_guest(stklim V8_ONLY SOURCES start.S stklim.c stklim.S)

@@ -1,15 +1,17 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
- * smpwork.c - work that several harts share out: what `--cores N` buys.
+ * smpwork.c - work that several cores share out: what `--cores N` buys.
  *
  * SMPWORK_JOBS jobs that need nothing of each other, each a buffer of its own
  * filled from its number, sorted, multiplied as matrices and summed with a
- * CRC. A hart takes the next job by an AMO on one counter, which is all they
- * share, so it is the emulator that is measured and not a lock. The sum does
- * not depend on who did what, nor on how many there were, and is what the
- * test compares; the time is the guest's clock.
+ * CRC. A core takes the next job by an atomic addition on one counter, which
+ * is all they share, so it is the emulator that is measured and not a lock.
+ * The sum does not depend on who did what, nor on how many there were, and is
+ * what the test compares; the time is the guest's clock, an RV32's, and a
+ * Cortex-M's is timed from outside.
  *
- * smp.c is the other guest, for whether they are right about each other.
+ * smp.c is the other guest, and armv7m/smp.c, for whether they are right
+ * about each other.
  */
 #include <stdint.h>
 
@@ -17,9 +19,16 @@
 #define SMPWORK_JOBS 240u
 #endif
 
-#define HARTS 4u
 #define UART (*(volatile uint8_t *)0x10000000u)
+#ifdef __arm__
+#ifndef SMPWORK_ALONE
+#include "core1.h"
+#endif
+#define HARTS 2u
+#else
+#define HARTS 4u
 #define MSIP(k) (((volatile uint32_t *)0x02000000u)[k])
+#endif
 
 static volatile uint32_t g_next;
 static volatile uint32_t g_sum;
@@ -30,7 +39,25 @@ static volatile uint32_t g_go;
 
 static uint32_t next(volatile uint32_t *w, uint32_t n)
 {
-    return __atomic_fetch_add(w, n, __ATOMIC_RELAXED);
+#if __ARM_ARCH_6M__ && defined(SMPWORK_ALONE)
+    const uint32_t was = *w;
+
+    *w = was + n;
+    return was;
+#elif __ARM_ARCH_6M__ /* it has no LDREX */
+    uint32_t was;
+
+    while (SPIN(0u) == 0u) {
+    }
+    __asm__ volatile("dmb" ::: "memory");
+    was = *w;
+    *w = was + n;
+    __asm__ volatile("dmb" ::: "memory");
+    SPIN(0u) = 0u;
+    return was;
+#else
+    return __atomic_fetch_add(w, n, __ATOMIC_ACQ_REL);
+#endif
 }
 
 static uint32_t job(uint32_t n)
@@ -84,13 +111,13 @@ static void work(uint32_t hart)
     }
     g_did[hart] = did;
     (void)next(&g_sum, sum);
-    __atomic_fetch_add(&g_over, 1u, __ATOMIC_RELEASE);
+    (void)next(&g_over, 1u);
 }
 
 /* start.S: the others come here once their msip is written. */
 void hart_main(uint32_t hart)
 {
-    __atomic_fetch_add(&g_began, 1u, __ATOMIC_RELEASE);
+    (void)next(&g_began, 1u);
     while (__atomic_load_n(&g_go, __ATOMIC_ACQUIRE) == 0u) {
     }
     work(hart);
@@ -118,6 +145,47 @@ static void put_dec(uint32_t v)
     UART = (uint8_t)('0' + v % 10u);
 }
 
+#ifdef __arm__
+#ifndef SMPWORK_ALONE
+static uint32_t g_stack[1024] __attribute__((aligned(8)));
+
+__attribute__((noreturn)) static void core1(void)
+{
+#if __ARM_ARCH_8M_MAIN__
+    *(volatile uint32_t *)0xE000E008u = 1u << 29; /* ACTLR.EXTEXCLALL */
+    __asm__ volatile("dsb\n\tisb" ::: "memory");
+#endif
+    hart_main(1u);
+    for (;;) {
+        __asm__ volatile("wfe");
+    }
+}
+#endif
+
+static uint32_t now_us(void)
+{
+    return 0u;
+}
+
+static uint32_t start(void)
+{
+#if __ARM_ARCH_8M_MAIN__
+    *(volatile uint32_t *)0xE000E008u = 1u << 29;
+    __asm__ volatile("dsb\n\tisb" ::: "memory");
+#endif
+#ifdef SMPWORK_ALONE
+    return 1u;
+#else
+    if (launch(*(volatile uint32_t *)0xE000ED08u, (uint32_t)&g_stack[1024],
+               core1) != 0u) {
+        return 1u;
+    }
+    while (g_began == 0u) {
+    }
+    return 2u;
+#endif
+}
+#else
 static uint32_t now_us(void)
 {
     uint32_t v;
@@ -126,10 +194,9 @@ static uint32_t now_us(void)
     return v;
 }
 
-int main(void)
+static uint32_t start(void)
 {
     uint32_t harts = 1u;
-    uint32_t began;
 
     /* An msip that is no hart's takes nothing, and one's own is cleared by
      * the hart it wakes, which is here a moment later. */
@@ -141,6 +208,15 @@ int main(void)
             break;
         }
     }
+    return harts;
+}
+#endif
+
+int main(void)
+{
+    const uint32_t harts = start();
+    uint32_t began;
+
     began = now_us();
     __atomic_store_n(&g_go, 1u, __ATOMIC_RELEASE);
     work(0u);
