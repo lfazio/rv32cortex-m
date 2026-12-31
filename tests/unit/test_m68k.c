@@ -2949,6 +2949,18 @@ static void test_dma_near(void)
             m68k_dma_writes(c, P + 2u * (words % 3u + 1u), 2u, NOW + 7u);
             CHECK_EQ(c->held[(words % 3u + 1u) & 1u].at, P + 2u * (words % 3u + 1u));
             CHECK_EQ(c->held[(words % 3u + 1u) & 1u].w, 0x7200u);
+
+            /* Nor after those have run, and it is there again: two writes, of
+             * which the first is not of its own word. */
+            put(P, 2u, k_insn[words - 1u][0]);
+            c->attn.why.held = 0u;
+            m68k_dma_writes(c, P, 2u, NOW + 7u);
+            put(P, 2u, k_insn[words % 3u][0]);
+            c->attn.why.held = 0u;
+            m68k_dma_writes(c, P + 2u * (words % 3u + 1u), 1u, NOW + 7u);
+            c->held[(words % 3u + 1u) & 1u].at = 1u;
+            m68k_dma_writes(c, P + 2u * (words % 3u + 1u), 2u, NOW + 7u);
+            CHECK_EQ(c->held[(words % 3u + 1u) & 1u].at, P + 2u * (words % 3u + 1u));
         }
     }
 #if defined(M68K_020) && M68K_020

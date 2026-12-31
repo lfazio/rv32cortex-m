@@ -537,7 +537,9 @@ the program's own variables, and a board whose start leaves PRIMASK set. A case
 that differed between two images of the same program said so each time.
 
 ctest `armv7m-board-lock` and `armv7m-board-lock-jit` replay the answers with no
-board.
+board. None of it is on a path that a program runs: CoreMark on the F746 takes
+135.78 host cycles an instruction interpreted, for 135.88 before, and 13.13
+translated, for 13.31.
 
 ## The decoder, twice
 
