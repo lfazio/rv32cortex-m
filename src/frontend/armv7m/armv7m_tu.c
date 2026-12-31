@@ -865,7 +865,9 @@ static void exception_packet(armv7m_cpu_t *c, uint32_t what, uint32_t exc)
     }
 }
 
-void armv7m_tu_exception(armv7m_cpu_t *c, uint32_t what, uint32_t exc)
+/* Out of line: LTO had put it, and what it says it with, in ARMv8-M's run loop, by
+ * the exception's return that is inlined there. */
+EMU_NOINLINE void armv7m_tu_exception(armv7m_cpu_t *c, uint32_t what, uint32_t exc)
 {
     const bool say = dwt_speaks() && (g.ctrl & EXCTRCENA) != 0u;
 

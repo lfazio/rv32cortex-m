@@ -70,8 +70,8 @@ void test_g4mh_hv(void);
 #if EMU_GUEST_ARCH_ARMV7M
 void test_armv7m(void);
 void test_armv7m_tu(void);
-void test_armv8m_etm(void);
 #endif
+void test_armv8m_etm(void); /* any core of ARMv8-M's */
 #if EMU_GUEST_ARCH_ARMV6M
 void test_armv6m(void);
 #endif

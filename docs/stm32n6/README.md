@@ -78,7 +78,10 @@ kept because every part of it was carried out: the shared runner
   `EMU_N6_ROM_KIB` (passed to the linker script as `__emu_rom_k`), by
   what the build holds -- 280 KiB for RV32, 352 with the vector unit or for
   ARMv8.1-M, 260 for the others, and 64 more with the network (68 where it is
-  352, ROM and RAM together leaving 13 KiB of the 511). **The JIT's 128 KB buffer
+  352, ROM and RAM together leaving 13 KiB of the 511). There was no room left in it
+  for a Cortex-M55's trace units, nor for them and TrustZone: with ARMv8.1-M or the
+  Security Extension this image is built without (`EMU_ARMV7M_TU=0`), and a guest that
+  reads `CYCCNT` there has a BusFault. **The JIT's 128 KB buffer
   is not in that RAM** (2026-11-28): it is at the top of what was the
   guest's AXISRAM, just below the image (`.jitram`, `__emu_jit_k`), and
   the guest has 1,407 KiB where it had 1,535, and 1,379 with the network, whose

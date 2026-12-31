@@ -846,7 +846,7 @@ bool armv8m_below_limit(const armv7m_cpu_t *c, uint32_t v);
  * Never on ARMv7-M, which has no limits.
  */
 #if ARMV8M_ANY
-static inline bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
+static EMU_ALWAYS_INLINE bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t v)
 {
     return armv7m_is_v8(c) && EMU_UNLIKELY((c->msplim | c->psplim) != 0u) &&
            armv8m_below_limit(c, v);

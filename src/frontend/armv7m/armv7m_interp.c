@@ -2489,6 +2489,12 @@ static X t32_branch_misc(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc)
                 (armv7m_is_v8(c) && (w1 & 0x2000u) != 0u)) {
                 return ARMV7M_X_UNDEF; /* the A/R-profile CPS */
             }
+#if ARMV81M_ANY
+            if (EMU_UNLIKELY(w1 == ARMV81M_CSDB) && armv7m_is_v81(c) &&
+                armv7m_in_it(c->xpsr)) {
+                return ARMV7M_X_UNDEF; /* it_ignores_condition has it come here */
+            }
+#endif
             return OK; /* NOP, YIELD, WFE, WFI, SEV, CSDB, DBG */
         }
         if (op == 0x3Bu) { /* misc control */
@@ -2663,6 +2669,11 @@ static EMU_ALWAYS_INLINE bool it_ignores_condition(uint16_t hw, uint16_t w1,
         return true; /* SG asks no condition, and is a NOP without a gate */
     }
 #endif
+#if ARMV81M_ANY
+    if (hw == 0xF3AFu && w1 == ARMV81M_CSDB) {
+        return true; /* a NOP but for an M55, which refuses it */
+    }
+#endif
     return (hw & 0xF800u) == 0xF000u && (w1 & 0xD000u) == 0x8000u &&
            ((hw >> 7) & 7u) != 7u; /* B<cond> T3 */
 }
@@ -2755,11 +2766,11 @@ static STEP_INLINE X step(armv7m_cpu_t *c, uint16_t hw, uint16_t w1,
 again:
 #endif
 #if ARMV81M_ANY
-    if (was_in_it && armv7m_is_v81(c) && len == 4u && armv81m_not_in_it(hw, w1)) {
-        x = ARMV7M_X_UNDEF;
-    } else if (armv7m_is_v81(c) && len == 4u && armv81m_claims(hw, w1)) {
-        if (runs) {
-            x = armv81m_exec(c, hw, w1, pc);
+    if (armv7m_is_v81(c) && len == 4u && armv81m_claims(hw, w1)) {
+        if (EMU_UNLIKELY(was_in_it) && armv81m_not_in_it(hw, w1)) {
+            x = ARMV7M_X_UNDEF; /* the condition holding or not */
+        } else if (runs) {
+            x = armv81m_exec(c, hw, w1, pc); /* called here alone: in the loop */
         }
     } else
 #endif
@@ -2865,19 +2876,29 @@ armv7m_exc_t armv7m_store_u(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
  * and 164.3 host cycles an instruction at three function alignments,
  * and 143.6 to 144.3 here. Not on the N6, where it was slower. See
  * docs/frontend/armv7m.md, which also has why there is no decode cache.
+ *
+ * What the trace units ask is asked around it, in armv7m_run and in raised():
+ * the same questions in here had GCC take other pieces of the interpreter in and
+ * leave common ones out, which is 146 host cycles an instruction made 205 on
+ * ARMv8-M (docs/trace.md).
  */
-EMU_INTERP_TEXT emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget,
-                                            uint32_t *retired)
+#if ARMV7M_TU
+/* False for a register that needs the time told, before the instruction again. */
+static EMU_NOINLINE bool raised(armv7m_cpu_t *c, X x, uint32_t pc)
+{
+    if (x == ARMV7M_X_AGAIN) {
+        c->tu.once = true;
+        return false;
+    }
+    armv7m_raise(c, x, pc);
+    return true;
+}
+#endif
+
+static EMU_NOINLINE EMU_INTERP_TEXT uint32_t stretch(armv7m_cpu_t *c, uint32_t budget)
 {
     uint32_t done = 0u;
 
-#if ARMV7M_TU
-    if (EMU_UNLIKELY(c->tu.watch) && !c->tu.watching) {
-        return armv7m_tu_run(c, budget, retired);
-    }
-    c->tu.mode = (budget == 1u) ? ARMV7M_TU_EXACT : ARMV7M_TU_LOOSE;
-again:
-#endif
     while (done < budget) {
         if (c->state != EMU_STATE_RUNNING) {
             break;
@@ -2994,18 +3015,12 @@ again:
         }
         if (x != OK) {
 #if ARMV7M_TU
-            if (x == ARMV7M_X_AGAIN) {
-                /* The count written down, and this instruction once more,
-                 * the last of what is left to do for now. */
-                c->retired += done - c->tu.told;
-                c->tu.told = done;
-                c->tu.full = budget;
-                c->tu.mode = ARMV7M_TU_EXACT;
-                budget = done + 1u;
-                continue;
+            if (!raised(c, x, pc)) {
+                break;
             }
-#endif
+#else
             armv7m_raise(c, x, pc);
+#endif
             continue;
         }
 
@@ -3040,19 +3055,33 @@ again:
      * reads the count while this loop runs (the status report and the
      * JIT's count, between runs).
      */
+    c->retired += done;
+    return done;
+}
+
+/* What is asked once a run, and not once an instruction. */
+emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget, uint32_t *retired)
+{
+    uint32_t done;
+
 #if ARMV7M_TU
-    c->retired += done - c->tu.told;
-    c->tu.told = 0u;
-    if (EMU_UNLIKELY(c->tu.full != 0u)) {
-        /* It has been made: the rest, as what it wrote now asks. */
-        budget = c->tu.full;
-        c->tu.full = 0u;
+    if (EMU_UNLIKELY(c->tu.watch) && !c->tu.watching) {
+        return armv7m_tu_run(c, budget, retired);
+    }
+    c->tu.mode = (budget == 1u) ? ARMV7M_TU_EXACT : ARMV7M_TU_LOOSE;
+#endif
+    done = stretch(c, budget);
+#if ARMV7M_TU
+    while (EMU_UNLIKELY(c->tu.once)) {
+        /* The count is written down: that instruction once more, by itself, and the
+         * rest as what it wrote now asks. */
+        c->tu.once = false;
+        c->tu.mode = ARMV7M_TU_EXACT;
+        done += stretch(c, 1u);
         if (!c->tu.watch) {
-            c->tu.told = done;
             c->tu.mode = ARMV7M_TU_LOOSE;
-            goto again;
-        }
-        if (!c->tu.watching && done < budget) {
+            done += stretch(c, budget - done);
+        } else if (!c->tu.watching && done < budget) {
             uint32_t n = 0u;
             const emu_run_reason_t why = armv7m_tu_run(c, budget - done, &n);
 
@@ -3063,8 +3092,6 @@ again:
         }
     }
     c->tu.mode = ARMV7M_TU_OUT;
-#else
-    c->retired += done;
 #endif
     if (retired != NULL) {
         *retired = done;

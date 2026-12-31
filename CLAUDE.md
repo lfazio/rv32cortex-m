@@ -1709,6 +1709,11 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   flash, 229 host cycles an instruction against 163 forced in
   (`STEP_INLINE`), and then TrustZone's, 230 against 170 -- and forced for all three, ARMv8-M's at -O3 was 536
   bytes past ITCM. Look at `nm` for each core and each build type.
+- **Take the cause out of the loop, and do not force the effect back in**: given
+  the trace units, ARMv8-M was 205 host cycles an instruction for 146, `step` left in flash;
+  forced in it was 154, and four more words to the compiler moved it between 150 and 156. What
+  they ask once a run, asked around the loop and not in its function, gave 150 with
+  `step` left to GCC, and the M7 and TrustZone what they had (`stretch`, `raised`).
 - **A variable whose address a rare case takes is in memory for the common
   one**, and moving that case out can push a whole half of the interpreter
   into flash: ARMv8-M's retry off the hot path read 160 -> 179 cycles on the

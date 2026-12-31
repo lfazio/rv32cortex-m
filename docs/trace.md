@@ -1194,6 +1194,25 @@ and the loops and the return to the Secure state with it. A block that is traced
 store of its own raises an exception that is taken at once: the rest of it would have come before,
 which nobody could tell but a trace. That is the M7's too now, and four of its lines asked for it.
 
+**What it costs a guest that is not traced**, on the F746, CoreMark, host cycles an
+instruction, against 936e3026:
+
+| | before | as first written | shipped |
+|---|---|---|---|
+| Cortex-M7, interpreted | 135.84 | 135.75 | 135.88 |
+| Cortex-M33, interpreted | 146.00 | 204.84 | **150.16** |
+| Cortex-M33 with TrustZone, interpreted | 164.00 | 165.59 | **161.96** |
+| Cortex-M55, interpreted | 161.92 | 183.27 | **164.06** |
+| Cortex-M7, under the JIT | 13.26 | 13.31 | 13.14 |
+| Cortex-M33, under the JIT | 12.90 | 12.99 | 12.99 |
+| Cortex-M55, under the JIT | 14.48 | -- | 14.55 |
+
+None of the units' code runs there. What it had moved was the compiler's choice of what goes in
+the run loop, and so in ITCM: `step` had been left in flash. The loop is a function of its own now
+(`stretch`), with nothing in it of what is asked once a run, and that is what gave most of it back;
+the M33's 2.8% is still there and is not explained to the end ([lessons.md](lessons.md#what-the-trace-cost-two-cores-that-had-none)).
+The N6's firmware has no room for the units with ARMv8.1-M or with TrustZone, and is built without.
+
 **Three things that asking them needed**, none in a manual that was read:
 
 - The RP2350's M33 waits for ever when `TRCSTALLCTLR` has it wait for the trace, though

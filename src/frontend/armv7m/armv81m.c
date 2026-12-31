@@ -1182,7 +1182,7 @@ static X coprocessor(armv7m_cpu_t *c, uint32_t w0, uint32_t w1, uint32_t pc)
 EMU_NOINLINE bool armv81m_not_in_it(uint32_t w0, uint32_t w1)
 {
     if (!armv81m_claims(w0, w1)) {
-        return w0 == 0xF3AFu && w1 == 0x8014u; /* CSDB */
+        return w0 == 0xF3AFu && w1 == ARMV81M_CSDB;
     }
     if ((w0 & 0xF800u) == 0xF000u) {
         /* A branch future, which has a boff, and LCTP are not refused. */

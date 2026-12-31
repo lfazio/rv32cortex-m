@@ -356,6 +356,8 @@ static void test_cycle_match(void)
         CHECK_EQ(peek(DWT_FUNCTION0), 0x81u); /* cleared by being read */
         run(2000u, stride);
         CHECK_EQ(peek(DWT_FUNCTION0), 0x81u);
+        CHECK_EQ(peek(DWT_FUNCTION0 + 0x10u), 0x200u); /* LNK1ENA, the second's alone */
+        CHECK_EQ(peek(DWT_FUNCTION0 + 0x20u), 0u);
         said("cycle", want, sizeof(want));
     }
 }
@@ -2327,7 +2329,7 @@ static void test_etm_lazy(void)
             late += g_pin.b[i] == 0x06u && g_pin.b[i + 1u] == 0x72u;
         }
         CHECK_EQ(late, traced);
-        CHECK(traced != 0u || g_pin.n <= 16u); /* where it begins, and its end */
+        CHECK(traced != 0u || g_pin.n == 0u);
         g_pin.n = 0u;
     }
 }

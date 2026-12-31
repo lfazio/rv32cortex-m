@@ -8117,3 +8117,36 @@ An STM32F100 behind an ST-LINK/V1 and an STM32L031 ([trace.md](trace.md#the-orac
   a Nucleo beside it. By its USB number, then, since the V1's serial number is not text. And a
   probe unplugged between two runs was "taken by another program": what was
   searched for was the absence of an answer, and an absent probe has the same.
+
+## What the trace cost two cores that had none
+
+The units had been measured on the M7 when they were its own ([frontend/armv7m.md](frontend/armv7m.md#the-trace-units-cost)),
+and nothing was thought to be left to measure when the M33 and the M55 were given them.
+
+- **A feature given to a second core is measured on the second core.** ARMv8-M's interpreter had
+  gone from 146.00 host cycles an instruction to 204.84 on the F746 and ARMv8.1-M's from 161.92
+  to 183.27, with every host test green and callgrind having no word for it: GCC had left
+  `step` out of the run loop, in flash. It was looked at as the last thing before a merge.
+- **Forcing pieces of it back moved the figure and did not settle it.** `step` forced
+  inline, 154.02; the exception's trace out of line, 153.28; the stack limit's question
+  forced in, 150.09, and with that and a question moved the M55 went from 165.89 to 172.09, `t32_dual_excl`
+  having come into its loop and the shifts gone out; the exception's return out of the loop, 155.86. Each is
+  the compiler's answer to a different question. What it had been asked was in the loop's
+  own function: whether a unit watches, which mode it is in, a count written down and the budget cut
+  to one. None of it is asked once an instruction. Moved around the loop (`armv7m_run`,
+  `stretch`), with the one word a trap has for it (`raised`), M33 150.16, M55 164.06, the M7
+  135.88 for 135.84 and TrustZone's M33 161.96 for 164.00, with the M33's `step` left to GCC as before.
+- **A pad says what it is not.** The new state had moved the guest's RAM by 776 bytes; the old firmware
+  with as many bytes of padding reads 145.99 and 161.92, so that was not it, and a profile
+  (at 154.19) shows the difference spread over the whole loop: `armv7m_in_it` 1.98% to 3.68%, `t16_ldst`
+  2.63% to 3.82%. The 2.8% that is left to the M33 is not explained to the end: with the
+  units compiled out of the same source, before `raised`, it read 148.48.
+- **A question asked of each instruction to refuse 55 words**: "is it in an IT block, and is it
+  one that may not be there?" stood in front of all of an M55's own. It is asked now of
+  those that ARMv8.1-M adds (`armv81m_claims`).
+- **An image with no room says so on the day it is built, and in no other**: the units are
+  1 to 19 KB too many for the N6 with ARMv8.1-M or TrustZone, and are left out there. Only the matrix's
+  rows for that board said it.
+- **A test that compares two backends does not see what neither does.** Two calls taken out by
+  mutants, from the entry to an exception and from its return, passed: both backends say it
+  by the same function. The bytes of a whole exception are written out now (`test_exception`).

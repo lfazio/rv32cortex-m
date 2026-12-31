@@ -11,7 +11,7 @@
  *   - the time is instructions retired, which the loop counts in a register and
  *     a block when it ends. A register that needs it to the instruction refuses
  *     the access the first time (ARMV7M_X_AGAIN), and the loop writes the count
- *     down and makes the instruction again, the last of a budget cut to it;
+ *     down and ends, and the instruction is made again in a run of its own;
  *   - what has to see each access or a moment of the cycle counter is run by
  *     armv7m_tu_run, an instruction or a stretch at a time. The JIT stands aside
  *     while that is so (`jit_blocked`), and the bus's fast paths are emptied so that
@@ -53,8 +53,7 @@ typedef struct {
     bool data;       /* each access is to be told (armv7m_tu_access)       */
     bool exceptions; /* each entry, exit and return is                     */
     bool again;      /* an access has been refused for want of the time    */
-    uint32_t told;   /* of the loop's count, what `retired` has already    */
-    uint32_t full;   /* the budget, while it is cut to one instruction     */
+    bool once;       /* one instruction more by itself, the count written   */
     uint32_t pc;     /* of the instruction that accesses are now made by;
                       * of the one stepped, in a block that is traced      */
 } armv7m_tu_hot_t;

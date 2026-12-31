@@ -1065,6 +1065,13 @@ else()
 endif()
 target_compile_definitions(emucore PUBLIC EMU_IR_VECTOR=${_emu_ir_vector})
 
+# A Cortex-M's DWT, ITM, ETM and TPIU (armv7m_tu.h): not with ARMv8.1-M in the N6's
+# image, whose 352 KB they put 1.2 KB past, nor with TrustZone, whose 384 KB they put
+# 19 past and ARMv8-M's 260, 11.
+if(EMU_PLATFORM STREQUAL "stm32n6" AND (_any_armv81m OR _any_armv8m_tz))
+    target_compile_definitions(emucore PUBLIC EMU_ARMV7M_TU=0)
+endif()
+
 target_include_directories(emucore PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
 

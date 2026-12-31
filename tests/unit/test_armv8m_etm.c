@@ -25,13 +25,15 @@
 #include <stdint.h>
 #include <string.h>
 
-#if ARMV7M_TU && ARMV8M_TZ_ANY
+#if ARMV7M_TU && ARMV8M_ANY
 
 #define RAM_BASE 0x20000000u
 #define RAM_SIZE 0x10000u
 #define CODE (RAM_BASE + 0x1000u)
 #define HANDLER_AT (RAM_BASE + 0x0800u)
 
+#define ITM_TCR 0xE0000E80u
+#define DWT_CTRL 0xE0001000u
 #define TPIU_FFCR 0xE0040304u
 #define TRCPRGCTLR 0xE0041004u
 #define TRCCONFIGR 0xE0041010u
@@ -52,6 +54,7 @@ static armv7m_cpu_t g_cpu;
 static emu_bus_t g_bus;
 static uint64_t g_began;
 static bool g_m55;
+static bool g_tz;
 
 static struct {
     uint8_t b[1u << 18];
@@ -95,12 +98,20 @@ static void fresh(const uint16_t *hw, uint32_t n, uint32_t configr)
                            &armv7m_tu_ops, c));
     CHECK(emu_bus_add_mmio(&g_bus, "tpiu", ARMV7M_TPIU_BASE, ARMV7M_TPIU_SIZE,
                            &armv7m_tpiu_ops, c));
-    CHECK(emu_bus_add_mmio(&g_bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,
-                           &armv8m_tz_scs_ops, c));
+#if ARMV8M_TZ_ANY
+    const struct emu_dev_ops *const scs = g_tz ? &armv8m_tz_scs_ops : &armv7m_scs_ops;
+#else
+    const struct emu_dev_ops *const scs = &armv7m_scs_ops;
+#endif
+    CHECK(emu_bus_add_mmio(&g_bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE, scs, c));
     c->bus = &g_bus;
     c->v8 = true;
+#if ARMV81M_ANY
     c->v81 = g_m55;
-    c->tz = true;
+#endif
+#if ARMV8M_TZ_ANY
+    c->tz = g_tz;
+#endif
     armv7m_reset_state(c);
     c->state = EMU_STATE_RUNNING;
     c->vtor = RAM_BASE;
@@ -111,6 +122,7 @@ static void fresh(const uint16_t *hw, uint32_t n, uint32_t configr)
     put(CODE, hw, n);
     put(HANDLER_AT, k_handler, WORDS(k_handler));
     poke(RAM_BASE + 4u * ARMV7M_EXC_PENDSV, HANDLER_AT | 1u);
+    poke(RAM_BASE + 4u * 17u, HANDLER_AT | 1u); /* and of interrupt 1 */
     armv7m_tu_reset(c);
     armv7m_tu_set_swo(c, true, pin, NULL);
     armv7m_tu_enable(c, true);
@@ -122,8 +134,8 @@ static void fresh(const uint16_t *hw, uint32_t n, uint32_t configr)
     g_began = c->retired;
 }
 
-/* What the port's frames hold of the ETM's, in g_etm (IHI 0029, D4.2). */
-static void read_frames(void)
+/* What the port's frames hold of source `id`, in g_etm (IHI 0029, D4.2). */
+static void read_frames(uint32_t id)
 {
     uint32_t of = 0u;
 
@@ -141,11 +153,11 @@ static void read_frames(void)
 
             if ((b[i] & 1u) != 0u) {
                 of = b[i] >> 1;
-            } else if (of == 2u) {
+            } else if (of == id) {
                 g_etm.b[g_etm.n++] = (uint8_t)(b[i] | low);
             }
             /* The byte behind a change is still the one before's, if it says so. */
-            if (i != 14u && ((b[i] & 1u) != 0u && low != 0u ? was : of) == 2u) {
+            if (i != 14u && ((b[i] & 1u) != 0u && low != 0u ? was : of) == id) {
                 g_etm.b[g_etm.n++] = b[i + 1u];
             }
         }
@@ -193,7 +205,7 @@ static void go(bool jit, uint32_t *entered, uint32_t *fell)
     CHECK_EQ(g_cpu.state, EMU_STATE_HALTED);
     poke(TRCPRGCTLR, 0u);
     poke(TPIU_FFCR, 0x100u);
-    read_frames();
+    read_frames(2u);
 }
 
 /*
@@ -325,6 +337,85 @@ static void test_raised(void)
             CHECK_EQ(g_cpu.r[2], 40u);
         }
     }
+
+    /* A byte at an odd address: the priority of an interrupt that waits. */
+    static const uint16_t k_byte[] = {
+        0xF24E, 0x1000, /*    movw   r0, #0xE100     */
+        0xF2CE, 0x0000, /*    movt   r0, #0xE000     */
+        0x2402,         /*    movs   r4, #2          */
+        0x6004,         /*    str    r4, [r0]        */
+        0x2340,         /*    movs   r3, #0x40       */
+        0xF383, 0x8811, /*    msr    basepri, r3     */
+        0x2528,         /*    movs   r5, #40         */
+        0x2380,         /*    movs   r3, #0x80       */
+        0x2700,         /*    movs   r7, #0          */
+        0xF880, 0x3301, /* 1: strb.w r3, [r0, #0x301] */
+        0xF8C0, 0x4100, /*    str.w  r4, [r0, #0x100] */
+        0xF880, 0x7301, /*    strb.w r7, [r0, #0x301] */
+        0x3201,         /*    adds   r2, #1          */
+        0x3D01,         /*    subs   r5, #1          */
+        0xD1F6,         /*    bne    1b              */
+        BKPT,
+    };
+
+    for (uint32_t i = 0u; i < WORDS(k_options); i++) {
+        both(k_byte, WORDS(k_byte), k_options[i], 0u);
+        CHECK_EQ(g_cpu.r[6], 40u);
+        CHECK_EQ(g_cpu.r[2], 40u);
+    }
+}
+
+/*
+ * An exception and its return, whole: by the ETM, and by the DWT, whose packets have the
+ * exception's number (DDI 0553B, D3.3). Of both cores, with TrustZone and without.
+ */
+static void test_exception(void)
+{
+    static const uint16_t hw[] = {
+        0xF04F, 0x20E0, /*    mov.w r0, #0xE000E000  */
+        0xF04F, 0x5480, /*    mov.w r4, #0x10000000  */
+        0xF8C0, 0x4D04, /*    str.w r4, [r0, #0xD04] */
+        BKPT,
+    };
+    static const uint8_t k_dwt[] = {0x0E, 0x0E, 0x10,  /* entered: 14 */
+                                    0x0E, 0x0E, 0x20,  /* left        */
+                                    0x0E, 0x00, 0x30}; /* back in 0   */
+    static const uint8_t k_etm[] = {
+        0x06, 0x1D,                         /* exception 14                     */
+        0x96, 0x06,                         /* from CODE + 12, in the short form */
+        0x83, 0x00, 0x08, 0x00, 0x20, 0x03, /* the handler, in Handler mode     */
+        0xF7,                               /* bx lr                            */
+        0x07,                               /* a return from an exception       */
+        0x83, 0x06, 0x10, 0x00, 0x20, 0x00, /* CODE + 12, in Thread mode        */
+        0x00, 0x03,                         /* turned off                       */
+    };
+    uint32_t entered;
+    uint32_t fell;
+
+    for (uint32_t jit = 0u; jit <= (uint32_t)(EMU_HAVE_JIT != 0); jit++) {
+        fresh(hw, WORDS(hw), 0u);
+        poke(ITM_TCR, 0x00010009u); /* its source is 1 */
+        poke(DWT_CTRL, 1u << 16);   /* EXCTRCENA       */
+        go(jit != 0u, &entered, &fell);
+        CHECK_EQ(g_cpu.r[6], 1u);
+        CHECK_EQ(g_etm.n, 22u + sizeof(k_etm)); /* behind where it begins */
+        CHECK(memcmp(&g_etm.b[22], k_etm, sizeof(k_etm)) == 0);
+        read_frames(1u);
+        CHECK_EQ(g_etm.n, sizeof(k_dwt));
+        CHECK(memcmp(g_etm.b, k_dwt, sizeof(k_dwt)) == 0);
+    }
+}
+
+/* There is no mask of an address in ARMv8-M: it is a comparator with a limit. */
+static void test_no_mask(void)
+{
+    static const uint16_t k_code[] = {BKPT};
+    uint32_t v = 1u;
+
+    fresh(k_code, 1u, 0u);
+    poke(0xE0001024u, 31u);
+    CHECK_EQ(emu_bus_read(&g_bus, 0xE0001024u, 4u, &v), EMU_FAULT_NONE);
+    CHECK_EQ(v, 0u);
 }
 
 /*
@@ -425,7 +516,7 @@ static void test_kinds(void)
     }
 }
 
-#if EMU_GUEST_ARCH_ARMV81M_TZ
+#if ARMV81M_ANY
 /* CSEL and its kin have a condition of their own, in no IT block: the trace of all
  * conditions says whether it held, and that of the loads and stores nothing. */
 static void test_selects(void)
@@ -558,24 +649,49 @@ static void test_loops(void)
         CHECK_EQ(g_cpu.r[1], 300u);
         CHECK_EQ(g_cpu.r[2], 100u);
     }
+
+    /* and one for ever, that a branch leaves: 1: adds; cmp r1, #200; beq 2f; le 1b; 2: */
+    static const uint16_t k_ever[] = {0x2100, 0x3101, 0x29C8, 0xD001, 0xF02F, 0xC805, BKPT};
+
+    for (uint32_t i = 0u; i < WORDS(k_options); i++) {
+        both(k_ever, WORDS(k_ever), k_options[i], 20u);
+        CHECK_EQ(g_cpu.r[1], 200u);
+    }
 }
 #endif
 
+/* With the Security Extension and without: two entries and two returns (armv8m_exc.c,
+ * armv8m_tz.c). */
+static void test_core(bool m55, bool tz)
+{
+    g_m55 = m55;
+    g_tz = tz;
+    test_branches();
+    test_kinds();
+    test_raised();
+    test_exception();
+    test_no_mask();
+#if ARMV81M_ANY
+    if (m55) {
+        test_selects();
+        test_loops();
+    }
+#endif
+}
+
 void test_armv8m_etm(void)
 {
+#if EMU_GUEST_ARCH_ARMV8M
+    test_core(false, false);
+#endif
 #if EMU_GUEST_ARCH_ARMV8M_TZ
-    g_m55 = false;
-    test_branches();
-    test_kinds();
-    test_raised();
+    test_core(false, true);
+#endif
+#if EMU_GUEST_ARCH_ARMV81M
+    test_core(true, false);
 #endif
 #if EMU_GUEST_ARCH_ARMV81M_TZ
-    g_m55 = true;
-    test_branches();
-    test_kinds();
-    test_selects();
-    test_raised();
-    test_loops();
+    test_core(true, true);
 #endif
     armv7m_tu_set_swo(&g_cpu, false, NULL, NULL);
 }
