@@ -144,6 +144,12 @@ typedef struct m68k_cpu {
     uint8_t *super_host;
     uint32_t super_base;
     uint32_t super_size;
+    /*
+     * While why.held: the first word of the instruction at `run_at`, which
+     * something wrote over as it ran, and may write behind next.
+     */
+    uint32_t run_at;
+    uint16_t run_w;
 
 #if EMU_HAVE_JIT
     /* --- the translator's (m68k_ir.c) --- */

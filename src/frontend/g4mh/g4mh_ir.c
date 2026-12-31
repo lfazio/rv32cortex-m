@@ -2046,17 +2046,13 @@ static bool g4mh_jit_is_idle(emu_cpu_t *cpu)
     return ((g4mh_cpu_t *)cpu)->state == EMU_STATE_WFI;
 }
 
-/*
- * Waking is the interpreter's business: a parked G4MH core restarts only
- * when a channel is pending, and deciding that means walking the INTC.
- * Returning false here leaves the framework to report WFI, and the
- * interrupt path below is what actually restarts it.
- */
+/* A core that is let go looks for what it can take, at once: what let it go
+ * may be nothing it can, and then it goes on behind the HALT. */
 static bool g4mh_jit_wake(emu_cpu_t *cpu)
 {
     g4mh_cpu_t *const c = (g4mh_cpu_t *)cpu;
 
-    if (!g4mh_cpu_pending_fe(c) && g4mh_cpu_pending_irq(c) < 0) {
+    if (!g4mh_cpu_halt_ends(c)) {
         return false;
     }
     c->state = EMU_STATE_RUNNING;

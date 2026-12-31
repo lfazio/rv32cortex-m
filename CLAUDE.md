@@ -1854,7 +1854,8 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
 stay that way — it builds for ARMv6-M through ARMv8.1-M and for the host. It
 knows about regions, permissions and access widths; it does not know what an
 architecture calls the fault that results. Accesses report an `emu_fault_t` and
-the frontend maps it (`rv_exc_from_fault`, `g4mh_exc_from_fault`).
+the frontend maps it (`rv_exc_from_fault`; G4MH's, a data access that traps
+nothing, `g4mh_access_error`).
 
 `src/frontend/<isa>/` owns one instruction set. Shared semantics within a
 frontend (`rv_hart_amo`, `rv_hart_cbo`) live beside the state so that

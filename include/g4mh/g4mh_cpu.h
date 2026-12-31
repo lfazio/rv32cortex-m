@@ -278,6 +278,16 @@ typedef struct g4mh_cpu {
     uint32_t fault_addr;
 
     /*
+     * Data accesses that the bus answered with an error, and the address of
+     * the last: no exception of the core's (g4mh_access_error). Counted here
+     * for the state dump, since a guest that has not asked the ECM for them
+     * is told nothing.
+     */
+    struct g4mh_ecm *ecm;
+    uint32_t access_errors;
+    uint32_t access_error_at;
+
+    /*
      * The performance counters are brought up to `retired` when something
      * reads them or changes what they count (g4mh_pm_settle): the count
      * they were last brought up to; and, where a block's helper changed
@@ -495,6 +505,17 @@ void g4mh_cpu_eiret_priority(g4mh_cpu_t *c);
  */
 bool g4mh_cpu_pending_fe(const g4mh_cpu_t *c);
 
+/*
+ * Whether a core parked in HALT goes on: once an interrupt is asked of it,
+ * "even if the conditions (values of PSW.ID and PSW.NP) for acknowledging it
+ * are not satisfied" (R01US0209EJ0220, HALT), and whatever ISPR, PLMR and
+ * PSW.EIMASK say of it, a G4MH2 being one that those do not hold there (its
+ * note 1). A mask of the controller's does: EICn's, FEINTMSK, and a guest's
+ * interrupt that another partition is bound to. If it cannot be taken the
+ * core goes on behind the HALT.
+ */
+bool g4mh_cpu_halt_ends(const g4mh_cpu_t *c);
+
 /* Take one of those at `pc`, both backends; false if none. */
 bool g4mh_cpu_take_fe(g4mh_cpu_t *c, uint32_t pc);
 
@@ -547,13 +568,9 @@ g4mh_exc_t g4mh_mdp(g4mh_cpu_t *c, uint32_t addr, uint32_t size, bool rd,
 /* MIP, for an instruction at `pc` that g4mh_fetch_permitted refused. */
 g4mh_exc_t g4mh_mip(g4mh_cpu_t *c, uint32_t pc);
 
-/*
- * What an access the bus refused is, there being nothing at `addr` or
- * nothing that allows it: the code an MPU violation gets, which is this
- * model's choice, a real one having no such answer; and the host's where
- * there is one, so that GMCFG.HMP says who hears of it.
- */
-g4mh_exc_t g4mh_fault(g4mh_cpu_t *c, emu_fault_t f, uint32_t addr);
+/* A data access that the bus answered with an error: the ECM's to report,
+ * and no exception. */
+void g4mh_access_error(g4mh_cpu_t *c, uint32_t addr);
 
 /*
  * An exception from one word of PREPARE, DISPOSE, PUSHSP or POPSP, while

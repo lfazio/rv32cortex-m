@@ -310,6 +310,7 @@ static void devices_reset(uint32_t coreid, uint32_t reset_pc)
     g4mh_ipir_bind(&g_ipir, coreid, &g_intc[coreid]);
     g4mh_tptm_bind(&g_tptm, coreid, &g_intc[coreid]);
     g4mh_ecm_attach(&g_ecm, coreid, &g_intc[coreid]);
+    c->ecm = &g_ecm;
 
     /*
      * Virtualized or not, as OPBT9 has it for this PE: a part is shipped
@@ -925,6 +926,9 @@ static const char *cause_name(uint32_t cause)
     if (cause == G4MH_EXC_FENMI) {
         return "FENMI, the non-maskable interrupt";
     }
+    if (cause == G4MH_EXC_SYSERR_FETCH) {
+        return "system error, fetching where there is nothing";
+    }
     if (cause == G4MH_EXC_SYSERR_BANK) {
         return "system error, saving to a register bank";
     }
@@ -1056,6 +1060,12 @@ static void g4mh_ops_dump(const emu_cpu_t *cpu, emu_print_fn out, void *ctx)
     out(ctx, "  exceptions ");
     out(ctx, dec64(db, c->exc_count));
 #endif
+    if (c->access_errors != 0u) { /* no exception: only the ECM is told */
+        out(ctx, "\n  data access errors ");
+        out(ctx, dec64(db, c->access_errors));
+        out(ctx, ", the last at ");
+        out(ctx, hex32(hb, c->access_error_at));
+    }
     out(ctx, "\n");
 }
 

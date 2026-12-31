@@ -144,6 +144,7 @@ static struct {
     uint32_t r[32];
     uint32_t pc, psw;
     uint32_t fepc, fepsw, feic, mea, mei;
+    uint32_t errors, error_at;
     uint32_t mcr;
     /* Virtualization: the mode the input chose and the one that a step is
      * in, which an exception may change; the context not running. */
@@ -166,9 +167,9 @@ static struct {
 } g_cur;
 
 static struct {
-    uint64_t inputs, steps, insns, completed, mip, mdp, mdp_detail, mae, pie;
+    uint64_t inputs, steps, insns, completed, mip, mdp, mae, pie;
     uint64_t straddles, mcc, mcc_ov, mcc_some, translations, entries;
-    uint64_t partial;
+    uint64_t partial, no_answer;
     uint64_t host, guest, own, hosts, to_host, tried, kept;
 } g_st;
 
@@ -176,10 +177,11 @@ static void print_stats(void)
 {
     fprintf(stderr,
             "fuzz-g4mh-mpu: %llu inputs, %llu steps, %llu instructions: "
-            "%llu completed, %llu MIP, %llu MDP (%llu by the MPU), %llu MAE, "
+            "%llu completed, %llu MIP, %llu MDP, %llu MAE, "
             "%llu PIE at a user HALT; "
             "%llu fetches across a word into another area's decision, "
-            "%llu block transfers stopped partway; "
+            "%llu block transfers stopped partway; %llu words that the bus "
+            "has not; "
             "%llu setting checks (%llu OV, %llu with a bit set); "
             "%llu in the host's mode, %llu in a guest's: %llu refused by its "
             "own entries, %llu by the host's, %llu of them the host's to "
@@ -188,9 +190,10 @@ static void print_stats(void)
             (unsigned long long)g_st.inputs, (unsigned long long)g_st.steps,
             (unsigned long long)g_st.insns, (unsigned long long)g_st.completed,
             (unsigned long long)g_st.mip, (unsigned long long)g_st.mdp,
-            (unsigned long long)g_st.mdp_detail, (unsigned long long)g_st.mae,
+            (unsigned long long)g_st.mae,
             (unsigned long long)g_st.pie, (unsigned long long)g_st.straddles,
-            (unsigned long long)g_st.partial, (unsigned long long)g_st.mcc,
+            (unsigned long long)g_st.partial,
+            (unsigned long long)g_st.no_answer, (unsigned long long)g_st.mcc,
             (unsigned long long)g_st.mcc_ov, (unsigned long long)g_st.mcc_some,
             (unsigned long long)g_st.host, (unsigned long long)g_st.guest,
             (unsigned long long)g_st.own, (unsigned long long)g_st.hosts,
@@ -444,11 +447,14 @@ static uint32_t mip_cause(by_t by)
            ((R.psw & G4MH_PSW_UM) != 0u ? 1u << 18 : 1u << 21);
 }
 
-/* What this frontend makes of a bus that refuses, which is outside the
- * guest: MDP with no detail, and with virtualization the host's. */
-static uint32_t bus_cause(void)
+/* A bus that refuses, for want of memory or because it is a ROM's, is no
+ * exception (R01UH0923EJ0130 3.2.4.1(2)(c), "detected externally to the CPU"): the
+ * ECM's error, counted here, and what is read is this frontend's 0. */
+static void ref_no_answer(uint32_t addr)
 {
-    return R.vm == M_OFF ? 0x91u : 0x99u;
+    R.errors++;
+    R.error_at = addr;
+    g_st.no_answer++;
 }
 
 /*
@@ -518,7 +524,6 @@ static void ref_trap(uint32_t cause, uint32_t ret_pc, bool set_mea,
         g_st.mip++;
     } else if ((code & ~8u) == 0x91u) {
         g_st.mdp++;
-        g_st.mdp_detail += (cause >> 16) != 0u;
     } else if (code == 0xA0u) {
         g_st.pie++;
     } else {
@@ -943,9 +948,9 @@ static void ref_set(uint32_t reg, uint32_t v)
 
 /*
  * One data access as the core makes it: misalignment (MAE), the MPU
- * (MDP with detail), the bus (MDP without: this frontend reports a bus
- * fault as the protection exception). `kind` is the instruction's
- * detail bit. False with the trap entered; `pc` is the instruction's.
+ * (MDP), the bus, which refuses without a trap. `kind` is the
+ * instruction's detail bit. False with the trap entered; `pc` is the
+ * instruction's.
  */
 static bool ref_access(uint32_t pc, uint32_t addr, uint32_t size,
                        uint32_t align, acc_t acc, uint32_t kind, uint32_t *val)
@@ -964,8 +969,10 @@ static bool ref_access(uint32_t pc, uint32_t addr, uint32_t size,
     }
     if (acc == A_READ ? !ref_read(addr, size, val)
                       : !ref_write(addr, size, *val)) {
-        ref_trap(bus_cause() | kind, pc, true, addr);
-        return false;
+        ref_no_answer(addr);
+        if (acc == A_READ) {
+            *val = 0u;
+        }
     }
     return true;
 }
@@ -994,12 +1001,12 @@ static bool ref_dw(uint32_t pc, uint32_t addr, bool store, uint32_t rd)
         return false;
     }
     if (store ? !ref_write(addr, 4u, lo) : !ref_read(addr, 4u, &lo)) {
-        ref_trap(bus_cause(), pc, true, addr);
-        return false;
+        ref_no_answer(addr);
+        lo = 0u;
     }
     if (store ? !ref_write(addr + 4u, 4u, hi) : !ref_read(addr + 4u, 4u, &hi)) {
-        ref_trap(bus_cause(), pc, true, addr + 4u);
-        return false;
+        ref_no_answer(addr + 4u);
+        hi = 0u;
     }
     if (!store) {
         ref_set(rd, lo);
@@ -1335,6 +1342,8 @@ static void run_side(side_t *sd, uint32_t pc, uint32_t psw,
     c->sr[0][G4MH_SR_FEIC] = SENT_FEIC;
     c->sr[2][G4MH_SR_MEA] = SENT_MEA;
     c->sr[2][G4MH_SR_MEI] = SENT_MEI;
+    c->access_errors = 0u;
+    c->access_error_at = 0u;
     c->sr[0][G4MH_SR_FEPSWH] = SENT_FEPSWH;
     c->sr[9][GM_PSW] = R.hpsw;
     c->sr[9][GM_FEPC] = SENT_FEPC + SENT_OTHER;
@@ -1381,6 +1390,8 @@ static void compare(const side_t *sd)
     expect(sd, "feic", 0u, c->sr[0][G4MH_SR_FEIC], R.feic);
     expect(sd, "mea", 0u, c->sr[2][G4MH_SR_MEA], R.mea);
     expect(sd, "mei", 0u, c->sr[2][G4MH_SR_MEI], R.mei);
+    expect(sd, "errors", 0u, c->access_errors, R.errors);
+    expect(sd, "error", 0u, c->access_error_at, R.error_at);
     expect(sd, "mcr", 0u, g4mh_sr_read(c, 5u, G4MH_SR_MCR), R.mcr);
     expect(sd, "mode", 0u, c->vm, (uint32_t)R.vm);
     expect(sd, "pswh", 0u, c->sr[0][G4MH_SR_PSWH],
@@ -1543,6 +1554,8 @@ static void do_insn(in_t *in, unsigned k, uint32_t flags)
     R.feic = SENT_FEIC;
     R.mea = SENT_MEA;
     R.mei = SENT_MEI;
+    R.errors = 0u;
+    R.error_at = 0u;
     R.fepswh = SENT_FEPSWH;
     R.other = (ctx_t){R.hpsw,
                       SENT_FEPC + SENT_OTHER,

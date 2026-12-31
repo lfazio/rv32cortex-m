@@ -89,6 +89,7 @@ struct g4mh_ostm;
 #define G4MH_ECM_ERR_OSTM(n) (79u + (n)) /* OSTM1 and OSTM2 */
 #define G4MH_ECM_ERR_DCLS(pe) (224u + 32u * (pe))
 #define G4MH_ECM_ERR_WDTB(n) (228u + 32u * (n))
+#define G4MH_ECM_ERR_ACCESS(pe) (255u + 32u * (pe))
 
 /* Its interrupts on each core's INTC1 (table 56.5). */
 #define G4MH_ECM_CHANNEL 8u

@@ -513,8 +513,12 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
         }
 
         if (EMU_UNLIKELY(c->state == EMU_STATE_WFI)) {
-            reason = EMU_RUN_WFI;
-            break;
+            /* None can be taken; one that waits ends it all the same. */
+            if (!g4mh_cpu_halt_ends(c)) {
+                reason = EMU_RUN_WFI;
+                break;
+            }
+            c->state = EMU_STATE_RUNNING;
         }
 
         /* --- fetch ------------------------------------------------- */
@@ -538,7 +542,7 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
         uint16_t w0;
         emu_fault_t f = emu_bus_fetch16(c->bus, pc, &w0);
         if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-            EXC(g4mh_fault(c, f, pc));
+            EXC(G4MH_EXC_SYSERR_FETCH);
         }
 
         unsigned len = g4mh_insn_len(w0);
@@ -549,7 +553,7 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
             uint16_t h;
             f = emu_bus_fetch16(c->bus, pc + 2u, &h);
             if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-                EXC(g4mh_fault(c, f, pc));
+                EXC(G4MH_EXC_SYSERR_FETCH);
             }
             w1 = h;
             /* Only now can a 48-bit form be told from a 32-bit one. */
@@ -557,7 +561,7 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
                 len = 6u;
                 f = emu_bus_fetch16(c->bus, pc + 4u, &h);
                 if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-                    EXC(g4mh_fault(c, f, pc));
+                    EXC(G4MH_EXC_SYSERR_FETCH);
                 }
                 w2 = h;
                 /* And only PREPARE's imm32 form goes further. */
@@ -565,7 +569,7 @@ static EMU_INTERP_TEXT emu_run_reason_t interp_run(g4mh_cpu_t *c, uint32_t budge
                     len = 8u;
                     f = emu_bus_fetch16(c->bus, pc + 6u, &h);
                     if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-                        EXC(g4mh_fault(c, f, pc));
+                        EXC(G4MH_EXC_SYSERR_FETCH);
                     }
                     w3 = h;
                 }

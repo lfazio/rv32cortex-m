@@ -2864,8 +2864,79 @@ static void test_pair_table(void)
 }
 #endif
 
+/*
+ * Who writes near the program and is not the processor, asked directly: at
+ * each address round it, of each size, at each period round the times that
+ * decide. Between two instructions the word that runs next was fetched by 8
+ * periods before and the one behind it by 4; inside one, the word that follows
+ * it alone, 4 periods later for each word that the instruction has.
+ */
+static void test_dma_near(void)
+{
+    enum { P = CODE + 0x100, NOW = 1000 };
+    static const uint16_t k_insn[3][3] = {{0x7001u, 0u, 0u}, /* moveq #1,d0 */
+                                          {0x363Cu, 0x1234u, 0u}, /* move.w #,d3 */
+                                          {0x263Cu, 0x1234u, 0x5678u}}; /* .l */
+
+    for (uint32_t words = 0u; words < 4u; words++) { /* 0: between two */
+        for (uint32_t size = 1u; size <= 4u; size *= 2u) {
+            for (uint32_t addr = P - 6u; addr < P + 14u; addr++) {
+                for (uint32_t when = NOW - 14u; when < NOW + 8u; when++) {
+                    m68k_cpu_t *const c = fresh();
+                    uint32_t got = 0u, want = 0u, wrong = 0u;
+
+                    for (uint32_t i = 0u; i < 8u; i++) {
+                        put(P + 2u * i, 2u, 0x7100u + i);
+                    }
+                    for (uint32_t i = 0u; i < words; i++) {
+                        put(P + 2u * i, 2u, k_insn[words - 1u][i]);
+                    }
+                    c->pc = P;
+                    c->cycles = NOW;
+                    c->rested = words == 0u ? NOW : 0u;
+                    for (uint32_t twice = 0u; twice < 2u; twice++) {
+                        m68k_dma_writes(c, addr, size, when);
+                        for (uint32_t i = 0u; i < size; i++) { /* and it does */
+                            put(addr + i, 1u, 0xEEu);
+                        }
+                    }
+                    for (uint32_t i = 0u; i < 5u; i++) {
+                        const uint32_t at = P + 2u * i;
+
+                        if (c->attn.why.held != 0u && c->held[(at >> 1) & 1u].at == at) {
+                            got |= 1u << i;
+                            wrong += c->held[(at >> 1) & 1u].w != 0x7100u + i;
+                        }
+                        if (addr <= at + 1u && addr + size - 1u >= at &&
+                            ((words == 0u && i == 0u && when >= NOW - 8u) ||
+                             (words == 0u && i == 1u && when >= NOW - 4u) ||
+                             (words != 0u && i == words && when >= NOW - 8u + 4u * words))) {
+                            want |= 1u << i;
+                        }
+                    }
+                    CHECK_EQ(got, want);
+                    CHECK_EQ(wrong, 0u);
+                }
+            }
+        }
+    }
+#if defined(M68K_020) && M68K_020
+    { /* what the younger ones hold is their cache's to say */
+        m68k_cpu_t *const c = fresh();
+
+        c->ext.model = (uint8_t)M68K_MODEL_68020;
+        c->pc = P;
+        c->cycles = c->rested = NOW;
+        m68k_dma_writes(c, P, 4u, NOW);
+        CHECK_EQ(c->attn.why.held, 0u);
+        (void)fresh();
+    }
+#endif
+}
+
 void test_m68k(void)
 {
+    test_dma_near();
     test_alu_table();
     test_bytes_exhaustive();
     test_decimal_exhaustive();

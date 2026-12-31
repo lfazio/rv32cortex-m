@@ -4,6 +4,7 @@
  */
 
 #include "g4mh/g4mh_decode.h"
+#include "g4mh/g4mh_ecm.h"
 #include "g4mh/g4mh_cpu.h"
 #include "g4mh/g4mh_intc.h"
 #include "g4mh/g4mh_memmap.h"
@@ -802,6 +803,16 @@ bool g4mh_cpu_pending_fe(const g4mh_cpu_t *c)
     return g4mh_intc_fe_pending(c->intc);
 }
 
+bool g4mh_cpu_halt_ends(const g4mh_cpu_t *c)
+{
+    g4mh_intc_for_t whose;
+    unsigned pri;
+
+    return c->intc != NULL &&
+           (g4mh_intc_fenmi_pending(c->intc) || g4mh_intc_fe_pending(c->intc) ||
+            g4mh_intc_pending_for(c->intc, c->coreid, &pri, &whose) >= 0);
+}
+
 /*
  * Take a pending FE-level interrupt at `pc`, FENMI ahead of FEINT, for
  * both backends; false if there is none. The JIT's copy of the FEINT
@@ -998,11 +1009,24 @@ EMU_NOINLINE g4mh_exc_t g4mh_mdp(g4mh_cpu_t *c, uint32_t addr, uint32_t size,
 #endif
 }
 
-EMU_NOINLINE g4mh_exc_t g4mh_fault(g4mh_cpu_t *c, emu_fault_t f, uint32_t addr)
+/*
+ * A data access that the bus answered with an error, there being nothing at
+ * the address or something that refused it. "An error that is detected
+ * externally to the CPU does not generate a SYSERR exception" (R01UH0923EJ0130
+ * 3.2.4.1(2)(c)), nor is it a protection violation: it is error 255 of the
+ * ECM, 287 of PE1 and 319 of PE2 (3.10.12), and the program goes on. What a
+ * load reads there the manual does not say; it is 0 here, as it says of the
+ * registers of the units that answer so.
+ *
+ * It was MDP, under a comment that the part has no other name for it.
+ */
+EMU_NOINLINE void g4mh_access_error(g4mh_cpu_t *c, uint32_t addr)
 {
-    c->fault_addr = addr;
-    return g4mh_exc_from_fault(f) |
-           (c->vm != G4MH_VM_OFF ? G4MH_EXC_BY_HOST : 0u);
+    c->access_errors++;
+    c->access_error_at = addr;
+    if (c->ecm != NULL) {
+        g4mh_ecm_error(c->ecm, G4MH_ECM_ERR_ACCESS(c->coreid));
+    }
 }
 
 #if G4MH_EXT_MPU
@@ -1164,9 +1188,9 @@ G4MH_ACCESS_PLACE g4mh_exc_t g4mh_load(g4mh_cpu_t *c, uint32_t addr,
 #endif
 
     uint32_t v;
-    const emu_fault_t f = emu_bus_read(c->bus, addr, size, &v);
-    if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-        return g4mh_fault(c, f, addr);
+    if (EMU_UNLIKELY(emu_bus_read(c->bus, addr, size, &v) != EMU_FAULT_NONE)) {
+        g4mh_access_error(c, addr);
+        v = 0u;
     }
 
     if (sign_extend && size < 4u) {
@@ -1197,9 +1221,9 @@ G4MH_ACCESS_PLACE g4mh_exc_t g4mh_store(g4mh_cpu_t *c, uint32_t addr,
     }
 #endif
 
-    const emu_fault_t f = emu_bus_write(c->bus, addr, size, val);
-    if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-        return g4mh_fault(c, f, addr);
+    if (EMU_UNLIKELY(emu_bus_write(c->bus, addr, size, val) != EMU_FAULT_NONE)) {
+        g4mh_access_error(c, addr);
+        return G4MH_EXC_NONE;
     }
 
     /*
@@ -1493,13 +1517,13 @@ g4mh_exc_t g4mh_load_dw(g4mh_cpu_t *c, uint32_t addr, uint32_t *lo,
         return g4mh_mdp(c, addr, 8u, true, false,
                         (addr & 4u) ? G4MH_EXC_D_MS : 0u);
     }
-    emu_fault_t f = emu_bus_read(c->bus, addr, 4u, lo);
-    if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-        return g4mh_fault(c, f, addr);
+    if (EMU_UNLIKELY(emu_bus_read(c->bus, addr, 4u, lo) != EMU_FAULT_NONE)) {
+        g4mh_access_error(c, addr);
+        *lo = 0u;
     }
-    f = emu_bus_read(c->bus, addr + 4u, 4u, hi);
-    if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-        return g4mh_fault(c, f, addr + 4u);
+    if (EMU_UNLIKELY(emu_bus_read(c->bus, addr + 4u, 4u, hi) != EMU_FAULT_NONE)) {
+        g4mh_access_error(c, addr + 4u);
+        *hi = 0u;
     }
     return G4MH_EXC_NONE;
 }
@@ -1539,10 +1563,10 @@ g4mh_exc_t g4mh_load_qw(g4mh_cpu_t *c, uint32_t addr, uint32_t w[4])
         return g4mh_mdp(c, addr, 16u, true, false, 0u);
     }
     for (unsigned n = 0u; n < 4u; n++) {
-        const emu_fault_t f = emu_bus_read(c->bus, addr + 4u * n, 4u, &w[n]);
-
-        if (EMU_UNLIKELY(f != EMU_FAULT_NONE)) {
-            return g4mh_fault(c, f, addr + 4u * n);
+        if (EMU_UNLIKELY(emu_bus_read(c->bus, addr + 4u * n, 4u, &w[n]) !=
+                         EMU_FAULT_NONE)) {
+            g4mh_access_error(c, addr + 4u * n);
+            w[n] = 0u;
         }
     }
     return G4MH_EXC_NONE;

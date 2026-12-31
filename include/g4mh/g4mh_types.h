@@ -42,10 +42,12 @@ typedef uint32_t g4mh_exc_t;
 /*
  * SYSERR is a range, 10H-1FH (table 3.104), and every reader of a cause
  * must treat it as one -- UCPOP's 81H went to the wrong vector at the
- * wrong level because two switches knew 80H. These two are the register
+ * wrong level because two switches knew 80H. The first is a fetch that a
+ * bus slave answered with an error, or none did; the others are the register
  * banks': saving onto one at an interrupt (terminating; the interrupt is
  * held) and RESBANK with none in use (resumable).
  */
+#define G4MH_EXC_SYSERR_FETCH 0x0011u /* the bus has nothing there */
 #define G4MH_EXC_SYSERR_BANK 0x001Cu
 #define G4MH_EXC_SYSERR_RESBANK 0x001Du
 #define G4MH_EXC_IS_SYSERR(code) (((code) & 0xFFF0u) == G4MH_EXC_SYSERR)
@@ -162,26 +164,6 @@ typedef uint32_t g4mh_exc_t;
 #define G4MH_EXC_IS_BG(code) (((code) & 0xF000u) == G4MH_EXC_BGEIINT)
 #define G4MH_EXC_HVTRAP 0xF000u /* HVTRAP 0..31, +vector        */
 #define G4MH_EXC_IS_HVTRAP(code) (((code) & 0xFFE0u) == G4MH_EXC_HVTRAP)
-
-/*
- * Map a bus fault onto the G4MH exception that reports it.
- *
- * MIP for a fetch and MDP for data: RH850 has no "access fault" separate
- * from a protection violation, so an unmapped address is reported as the
- * memory-protection exception, which is what a part with the MPU covering
- * all of memory would raise. Only ever reached on a fault, so the table
- * lookup stays off the hot path.
- */
-static EMU_ALWAYS_INLINE g4mh_exc_t g4mh_exc_from_fault(emu_fault_t f)
-{
-    static const uint16_t cause[] = {
-        [EMU_FAULT_NONE] = 0u, /* never read; the test below shorts it */
-        [EMU_FAULT_FETCH] = G4MH_EXC_MIP,
-        [EMU_FAULT_LOAD] = G4MH_EXC_MDP,
-        [EMU_FAULT_STORE] = G4MH_EXC_MDP,
-    };
-    return (f == EMU_FAULT_NONE) ? G4MH_EXC_NONE : cause[f];
-}
 
 /* ------------------------------------------------------------------ */
 /* PSW                                                                 */

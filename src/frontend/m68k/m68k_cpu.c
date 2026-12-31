@@ -499,6 +499,17 @@ static void take(m68k_cpu_t *c, uint32_t level)
     }
 }
 
+/* Words are held from here on: none of them yet. */
+static void begin_hold(m68k_cpu_t *c)
+{
+    if (c->attn.why.held == 0u) {
+        c->held[0].at = 1u;
+        c->held[1].at = 1u;
+        c->run_at = 1u;
+        c->attn.why.held = 1u;
+    }
+}
+
 /* The word at `at`, which is about to be written over, is what the processor
  * runs there: unless it holds one of there already, this being the second
  * write to it. */
@@ -506,11 +517,7 @@ void m68k_hold(m68k_cpu_t *c, uint32_t at)
 {
     uint16_t w;
 
-    if (c->attn.why.held == 0u) {
-        c->held[0].at = 1u;
-        c->held[1].at = 1u;
-        c->attn.why.held = 1u;
-    }
+    begin_hold(c);
     if (c->held[(at >> 1) & 1u].at != at &&
         emu_bus_fetch16_be(c->bus, at, &w) == EMU_FAULT_NONE) {
         c->held[(at >> 1) & 1u].at = at;
@@ -541,8 +548,17 @@ void m68k_dma_near(m68k_cpu_t *c, uint32_t addr, uint32_t size, uint64_t when)
         m68k_insn_t d;
         uint16_t w;
 
-        if (emu_bus_fetch16_be(c->bus, pc, &w) != EMU_FAULT_NONE) {
+        /* Its own first word may have been the last one written: a blitter
+         * that was started over the instruction that starts it. */
+        if (c->attn.why.held != 0u && c->run_at == pc) {
+            w = c->run_w;
+        } else if (emu_bus_fetch16_be(c->bus, pc, &w) != EMU_FAULT_NONE) {
             return;
+        }
+        if (addr < pc + 2u && addr + size > pc) {
+            begin_hold(c);
+            c->run_at = pc;
+            c->run_w = w;
         }
         m68k_decode(w, &d);
         i = d.words;
@@ -562,6 +578,7 @@ void m68k_keep_next(m68k_cpu_t *c, uint32_t at, uint16_t w)
 {
     const uint32_t i = (at >> 1) & 1u;
 
+    c->run_at = 1u;
     c->held[i].at = at;
     c->held[i].w = w;
     c->held[i ^ 1u].at = 1u;

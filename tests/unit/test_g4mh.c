@@ -458,6 +458,27 @@ static uint32_t sreg(unsigned bank, unsigned idx)
     return ((const g4mh_cpu_t *)(const void *)g_core.cpu)->sr[bank][idx];
 }
 
+/*
+ * What makes an MDP: the MPU, with all of the RAM its one area, so that
+ * whatever is outside is refused. A data access that only the bus refuses is
+ * none (test_access_errors).
+ */
+static void only_ram(g4mh_cpu_t *c)
+{
+#if G4MH_EXT_MPU
+    g4mh_sr_write(c, 5u, G4MH_SR_MPIDX, 0u);
+    g4mh_sr_write(c, 5u, G4MH_SR_MPLA, EMU_GUEST_RAM_BASE);
+    g4mh_sr_write(c, 5u, G4MH_SR_MPUA, EMU_GUEST_RAM_BASE + TEST_RAM_SIZE - 1u);
+    g4mh_sr_write(c, 5u, G4MH_SR_MPAT,
+                  G4MH_MPAT_E | G4MH_MPAT_RG | G4MH_MPAT_WG | G4MH_MPAT_SR |
+                      G4MH_MPAT_SW | G4MH_MPAT_SX);
+    g4mh_sr_write(c, 5u, G4MH_SR_MPM, G4MH_MPM_MPE | G4MH_MPM_SVP);
+    g4mh_jit_ctx_refresh(c);
+#else
+    (void)c;
+#endif
+}
+
 /* A word of guest RAM, little-endian. */
 static uint32_t ram32(uint32_t off)
 {
@@ -1774,16 +1795,26 @@ static void test_irq_vector_methods(void)
     CHECK_EQ(vec, base + 0x100u + pri * 0x10u);
 
     /*
-     * A table read that faults reports rather than vectoring somewhere.
+     * A table read that is refused reports rather than vectoring somewhere.
      * The caller must not acknowledge the channel in that case, which is
      * why this returns a cause at all: 95H, the table read's own code
-     * (U2B table 3.103), with MEA the entry's address. Nothing mapped
-     * is a bus fault, so no permission detail.
+     * (U2B table 3.103), with MEA the entry's address, and SR, a read as
+     * the supervisor. Where there is nothing at all and no MPU, it is the
+     * ECM's: a handler at 0.
      */
     c->sr[1][G4MH_SR_RBASE] = base;
     c->sr[1][G4MH_SR_INTBP] = 0xE0000000u; /* nothing mapped here */
-    CHECK_EQ(g4mh_cpu_irq_vector(c, chan, &vec), G4MH_EXC_MDP_TABLE);
+    CHECK_EQ(g4mh_cpu_irq_vector(c, chan, &vec), G4MH_EXC_NONE);
+    CHECK_EQ(vec, 0u);
+    CHECK_EQ(c->access_errors, 1u);
+    CHECK_EQ(c->access_error_at, 0xE0000000u + chan * 4u);
+#if G4MH_EXT_MPU
+    only_ram(c);
+    CHECK_EQ(g4mh_cpu_irq_vector(c, chan, &vec), G4MH_EXC_MDP_TABLE | G4MH_EXC_D_SR);
     CHECK_EQ(c->fault_addr, 0xE0000000u + chan * 4u);
+    CHECK_EQ(c->access_errors, 1u);
+    g4mh_sr_write(c, 5u, G4MH_SR_MPM, 0u);
+#endif
 
     /* A channel not set to table reference never reads memory, so an
      * unmapped INTBP cannot affect it. */
@@ -2633,11 +2664,18 @@ static void test_jit_flags_whole_after_a_budget_stop(void)
  */
 static void flags_raise_setup(void)
 {
-    ((g4mh_cpu_t *)(void *)g_core.cpu)->r[6] = 0x70000000u; /* unmapped */
+    g4mh_cpu_t *const c = (g4mh_cpu_t *)(void *)g_core.cpu;
+
+    c->r[6] = 0x70000000u; /* outside the MPU's area */
+    only_ram(c);
 }
 
 static void test_jit_flags_across_a_raise(void)
 {
+    if (!G4MH_EXT_MPU) { /* what refuses here */
+        return;
+    }
+
     uint16_t prog[0x70];
     static const unsigned slot[5] = {0x40u, 0x60u, 0x80u, 0xA0u, 0xC0u};
 
@@ -10568,8 +10606,8 @@ static bool priv_run(const uint16_t *code, unsigned n, unsigned pass,
  * The encodings are CC-RH's (scripts/g4mh-check-encodings.sh), except
  * PUSHSP, POPSP, STM.MP and LDM.MP, which it will not assemble and which
  * are written from R01US0209EJ0220's opcode diagrams; the expected words
- * are table 3.38's fields, packed by hand. MDP comes from an unmapped
- * address (UNMAPPED), MAE from a misaligned one.
+ * are table 3.38's fields, packed by hand. MDP comes from an address
+ * outside the MPU's one area (UNMAPPED), MAE from a misaligned one.
  *
  * The block transfers are the cases the encoding cannot answer: REG is
  * the register whose word was refused, and two are refused partway --
@@ -10665,6 +10703,7 @@ static const struct mei_case {
 };
 
 static const struct mei_case *g_mei_case;
+static bool g_mei_mpu;
 
 static void mei_setup(g4mh_cpu_t *c)
 {
@@ -10679,6 +10718,13 @@ static void mei_setup(g4mh_cpu_t *c)
 #if G4MH_EXT_FXU
     c->psw |= G4MH_PSW_CU1; /* the FXU's rows */
 #endif
+    if (g_mei_mpu) {
+        only_ram(c);
+        return;
+    }
+    for (unsigned i = 1u; i < 32u; i++) { /* so that a 0 is what was read */
+        c->r[i] = c->r[i] != 0u ? c->r[i] : 0x01010100u * i + 2u;
+    }
 }
 
 static void test_mei(void)
@@ -10690,7 +10736,15 @@ static void test_mei(void)
          i++) {
         for (unsigned pass = 0; pass < 2u; pass++) {
             g_mei_case = &k_mei_cases[i];
-            if (!priv_run(g_mei_case->hw, g_mei_case->n, pass, mei_setup)) {
+            if (!G4MH_EXT_MPU && g_mei_case->code == 0x91u) {
+                continue;
+            }
+            g_mei_mpu = true;
+            const bool ok =
+                priv_run(g_mei_case->hw, g_mei_case->n, pass, mei_setup);
+
+            g_mei_mpu = false;
+            if (!ok) {
                 return;
             }
             const uint32_t feic = sreg(0, G4MH_SR_FEIC) & 0xFFFFu;
@@ -10738,6 +10792,176 @@ static void test_mei(void)
                            EMU_GUEST_RAM_BASE);
         g4mh_cpu_exception(c, G4MH_EXC_RIE, EMU_GUEST_RAM_BASE);
         CHECK_EQ(sreg(2, G4MH_SR_MEI), PRIV_SENT_MEI);
+    }
+}
+
+/*
+ * The same instructions where the bus has nothing and no MPU says a word: no
+ * exception, a load of 0, and error 255 of the ECM (R01UH0923EJ0130 3.2.4 and
+ * 3.10.12). Three of them read there where to go: CALLT and SYSCALL to the
+ * table itself, whose entry reads 0, and a SYSERR for the fetch, and DISPOSE to
+ * 0, where the flash is.
+ */
+static char g_text[4096];
+
+static void collect(void *ctx, const char *s)
+{
+    (void)ctx;
+    strncat(g_text, s, sizeof(g_text) - strlen(g_text) - 1u);
+}
+
+static void test_access_errors(void)
+{
+    for (size_t i = 0; i < sizeof(k_mei_cases) / sizeof(k_mei_cases[0]); i++) {
+        const struct mei_case *const k = &k_mei_cases[i];
+        const bool call = strncmp(k->name, "callt", 5u) == 0;
+        const bool sys = strncmp(k->name, "syscall", 7u) == 0;
+        const bool lp = strstr(k->name, "[lp]") != NULL;
+        const bool goes = call || sys;
+        uint32_t was[32], errors = 0u;
+        uint64_t retired = 0u;
+
+        if (k->code != 0x91u) {
+            continue;
+        }
+        for (unsigned pass = 0; pass < 2u; pass++) {
+            g_mei_case = k;
+            if (!priv_run(k->hw, k->n, pass, mei_setup)) {
+                return;
+            }
+            const g4mh_cpu_t *const c = (const g4mh_cpu_t *)(void *)g_core.cpu;
+            const unsigned to = (k->mei >> 16) & 0x1Fu;
+
+            if (c->access_errors == 0u || sreg(0, G4MH_SR_FEIC) !=
+                                              (goes ? 0x11u : PRIV_SENT_FEIC)) {
+                fprintf(stderr, "  no memory: %s (%s)\n", k->name,
+                        pass == 0u ? "interp" : "jit");
+            }
+            CHECK_EQ(sreg(0, G4MH_SR_FEIC), goes ? 0x11u : PRIV_SENT_FEIC);
+            CHECK_EQ(sreg(2, G4MH_SR_MEI), PRIV_SENT_MEI);
+            CHECK(c->access_errors != 0u);
+            CHECK_EQ(devrd(ECM(G4MH_ECMM + G4MH_ECM_ESSTR(7u))), ECM_BIT(255u));
+            if (lp) {
+                CHECK(c->pc < 0x100u && reg(31) == 0u);
+            } else {
+                /* CAXI gives its slice back when it finds another value */
+                for (unsigned n = 0u; n < 2u && c->state != EMU_STATE_WFI; n++) {
+                    uint32_t did;
+
+                    (void)emu_core_run(&g_core, 64u, &did);
+                }
+                CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + 0x44u);
+            }
+            if (goes) {
+                CHECK_EQ(sreg(0, G4MH_SR_FEPC), UNMAPPED);
+            } else if (strncmp(k->name, "ld", 2u) == 0 ||
+                       strncmp(k->name, "sld", 3u) == 0) {
+                if (strstr(k->name, "v") == NULL && strstr(k->name, ".mp") == NULL) {
+                    CHECK_EQ(reg(to), 0u);
+                }
+            } else if (strncmp(k->name, "tst1", 4u) == 0) {
+                CHECK((c->psw & G4MH_PSW_Z) != 0u);
+            }
+            for (unsigned n = 0u; n < 32u; n++) {
+                if (pass != 0u) {
+                    CHECK_EQ(reg(n), was[n]);
+                }
+                was[n] = reg(n);
+            }
+            if (pass != 0u) {
+                CHECK_EQ(c->access_errors, errors);
+                CHECK_EQ64(c->retired, retired);
+            }
+            errors = c->access_errors;
+            retired = c->retired;
+        }
+    }
+
+    /* Each PE has a number of its own, and there is somewhere to read it. */
+    {
+        static const uint16_t halt[] = {0x07E0u, SUB_HALT};
+        uint32_t v = 1u;
+
+        if (!priv_run(halt, 2u, 0u, NULL)) {
+            return;
+        }
+        g4mh_cpu_t *const c = (g4mh_cpu_t *)(void *)g_core.cpu;
+        const unsigned pe = c->coreid;
+
+        g_text[0] = '\0';
+        g_core.ops->dump(g_core.cpu, collect, NULL);
+        CHECK(strstr(g_text, "data access errors") == NULL);
+        for (unsigned i = 0u; i < 3u; i++) {
+            c->coreid = i;
+            CHECK_EQ(g4mh_load(c, UNMAPPED + 4u * i, 4u, false, &v), G4MH_EXC_NONE);
+            CHECK_EQ(v, 0u);
+            for (unsigned j = 0u; j < 3u; j++) {
+                CHECK_EQ(devrd(ECM(G4MH_ECMM + G4MH_ECM_ESSTR(7u + j))),
+                         j <= i ? 0x80000000u : 0u);
+            }
+        }
+        c->coreid = pe;
+        g_core.ops->dump(g_core.cpu, collect, NULL);
+        CHECK(strstr(g_text, "data access errors 3, the last at 70000008\n") != NULL);
+    }
+}
+
+/* A guest is told by the interrupt that it has asked of the ECM for. */
+static void access_error_setup(g4mh_cpu_t *c)
+{
+    devwr(ECM(G4MH_ECM_KCPROT), 0xA5A5A501u);
+    devwr(ECM(G4MH_ECM_INCFG(0u, 7u)), ECM_BIT(255u));
+    (void)emu_bus_write(&g_bus, G4MH_INTC1_SELF_BASE + 2u * G4MH_ECM_CHANNEL,
+                        2u, 0u); /* EIC8: unmasked, priority 0 */
+    c->psw &= ~G4MH_PSW_ID;
+    c->r[6] = UNMAPPED;
+    c->r[9] = 0u;
+}
+
+/* Where a fetch finds nothing: SYSERR 11H at the instruction, whichever of
+ * its halfwords it was, and whatever PSW.NP says. */
+static uint32_t g_fetch_at;
+
+static void fetch_setup(g4mh_cpu_t *c)
+{
+    c->r[6] = g_fetch_at;
+    c->psw |= G4MH_PSW_NP;
+    c->sr[2][G4MH_SR_MEA] = 0x55AA55AAu;
+    g_ram[TEST_RAM_SIZE - 2u] = 0x26u; /* the half of ld.w 16[r6], r7 */
+    g_ram[TEST_RAM_SIZE - 1u] = 0x3Fu;
+}
+
+static void test_access_errors_told(void)
+{
+    static const uint16_t told[] = {
+        0x3F26u, 0x0011u, /* ld.w 16[r6], r7 */
+        0x4A41u, /* add 1, r9 */
+        0x4A41u, 0x07E0u, SUB_HALT,
+    };
+    static const uint16_t away[] = {0x0066u}; /* jmp [r6] */
+    static const uint32_t to[] = {UNMAPPED + 0x20u,
+                                  EMU_GUEST_RAM_BASE + TEST_RAM_SIZE - 2u,
+                                  EMU_GUEST_RAM_BASE + TEST_RAM_SIZE};
+
+    for (unsigned pass = 0u; pass < 2u; pass++) {
+        if (!priv_run(told, 6u, pass, access_error_setup)) {
+            return;
+        }
+        CHECK_EQ(sreg(0, G4MH_SR_EIIC), 0x1000u + G4MH_ECM_CHANNEL);
+        CHECK_EQ(sreg(0, G4MH_SR_FEIC), PRIV_SENT_FEIC);
+        CHECK_EQ(reg(7), 0u);
+        for (unsigned i = 0u; i < 3u; i++) {
+            g_fetch_at = to[i];
+            if (!priv_run(away, 1u, pass, fetch_setup)) {
+                return;
+            }
+            CHECK_EQ(sreg(0, G4MH_SR_FEIC), 0x11u);
+            CHECK_EQ(sreg(0, G4MH_SR_FEPC), to[i]);
+            CHECK((sreg(0, G4MH_SR_FEPSW) & G4MH_PSW_NP) != 0u);
+            CHECK_EQ(sreg(2, G4MH_SR_MEA), 0x55AA55AAu);
+            CHECK_EQ(((g4mh_cpu_t *)(void *)g_core.cpu)->pc, EMU_GUEST_RAM_BASE + 0x44u);
+            CHECK_EQ(((g4mh_cpu_t *)(void *)g_core.cpu)->access_errors, 0u);
+        }
     }
 }
 
@@ -10827,6 +11051,7 @@ static void refused_mid_block_setup(g4mh_cpu_t *c)
     c->r[6] = UNMAPPED;
     c->r[7] = 0x12345678u;
     c->r[8] = EMU_GUEST_RAM_BASE + 0x400u;
+    only_ram(c);
 }
 
 static bool refused_run(const uint16_t *code, unsigned n,
@@ -10856,6 +11081,10 @@ static bool refused_run(const uint16_t *code, unsigned n,
 
 static void test_refused_store_stepped_over(void)
 {
+    if (!G4MH_EXT_MPU) { /* what refuses here */
+        return;
+    }
+
     static const uint16_t code[] = {
         0x3F68u, 0x0011u, /* st.w r7, 0x10[r8]           */
         0x3F66u, 0x0011u, /* st.w r7, 0x10[r6]: MDP      */
@@ -10911,6 +11140,10 @@ static void test_refused_store_stepped_over(void)
  */
 static void test_refused_store_fault_loop(void)
 {
+    if (!G4MH_EXT_MPU) { /* what refuses here */
+        return;
+    }
+
     static const uint16_t code[] = {0x3F66u, 0x0011u, 0x07E0u, SUB_HALT};
     static const uint16_t handler[] = {0x3F66u, 0x0011u, 0x07E0u, SUB_HALT};
 
@@ -11445,7 +11678,7 @@ static void test_register_bank_round_trip(void)
 }
 
 /*
- * RESBANK whose bank is not there, as a guest on both backends: an MDP
+ * RESBANK whose bank it may not read, as a guest on both backends: an MDP
  * at the RESBANK (resumable), with MEI's RESBANK row -- the length of
  * the instruction, a word, type 10110B, a read. Only an instruction can
  * show it: MEI is decoded from the faulting one.
@@ -11454,10 +11687,15 @@ static void resbank_unmapped_setup(g4mh_cpu_t *c)
 {
     c->sr[G4MH_SELID_INT][G4MH_SR_RBNR] = 1u;
     c->sr[G4MH_SELID_INT][G4MH_SR_RBIP] = UNMAPPED + 0x100u;
+    only_ram(c);
 }
 
 static void test_resbank_mei(void)
 {
+    if (!G4MH_EXT_MPU) { /* what refuses here */
+        return;
+    }
+
     static const uint16_t prog[] = {0x07E0u, 0x8160u}; /* resbank */
 
     for (unsigned pass = 0; pass < 2u; pass++) {
@@ -11839,6 +12077,100 @@ static void test_feint_wakes_halt(void)
         CHECK_EQ(sreg(0, G4MH_SR_FEIC), G4MH_EXC_FEINT);
         CHECK_EQ(sreg(0, G4MH_SR_FEPC), EMU_GUEST_RAM_BASE + 4u);
         CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + 0xF4u);
+    }
+}
+
+/*
+ * A request that the core may not take yet ends HALT too, and it goes on
+ * behind it (R01US0209EJ0220 HALT, R01UH0923EJ0130 3.2.1.3(4)): held by
+ * PSW.ID, by NP, by ISPR, PLMR or PSW.EIMASK, which a G4MH2 has among those
+ * that do not hold it there, or of priority 63, which none takes. One that the
+ * controller masks, or that is a guest's while none runs, does not. The second
+ * HALT finds the request there already.
+ */
+static void test_halt_ends_on_what_waits(void)
+{
+    enum { EI = 1, FE = 2, CH = 9 };
+    static const uint16_t k_prog[] = {
+        0x07E0u, SUB_HALT, 0x5241u, /* halt; add 1,r10 */
+        0x07E0u, SUB_HALT, 0x5241u, 0x0585u, /* and again; br . */
+    };
+    static const struct {
+        const char *held;
+        uint32_t psw, plmr, ispr, cfg, eeic, bind, feintmsk;
+        unsigned what;
+        bool ends;
+    } k[] = {
+        {"nothing asked", G4MH_PSW_ID, G4MH_PLMR_RESET, 0u, 0u, 5u, 0u, 3u, 0u, false},
+        {"ID", G4MH_PSW_ID, G4MH_PLMR_RESET, 0u, 0u, 5u, 0u, 7u, EI, true},
+        {"NP", G4MH_PSW_NP, G4MH_PLMR_RESET, 0u, 0u, 5u, 0u, 7u, EI, true},
+        {"PLMR", 0u, 5u, 0u, 0u, 5u, 0u, 7u, EI, true},
+        {"ISPR", 0u, G4MH_PLMR_RESET, 4u, 0u, 5u, 0u, 7u, EI, true},
+        {"EIMASK", 5u << G4MH_PSW_EIMASK_SHIFT, G4MH_PLMR_RESET, 0u, G4MH_INTCFG_EPL, 5u, 0u, 7u,
+         EI, true},
+        {"63", 63u << G4MH_PSW_EIMASK_SHIFT, 63u, 0u, G4MH_INTCFG_EPL, 63u, 0u, 7u, EI,
+         true},
+        {"EIMK", G4MH_PSW_ID, G4MH_PLMR_RESET, 0u, 0u, 5u | G4MH_EEIC_EIMK, 0u, 7u, EI, false},
+        {"a guest's", G4MH_PSW_ID, G4MH_PLMR_RESET, 0u, 0u, 5u, G4MH_EIBD_GM, 7u, EI, false},
+        {"FEINT, NP", G4MH_PSW_NP, G4MH_PLMR_RESET, 0u, 0u, 5u, 0u, 3u, FE, true},
+        {"FEINT, masked", G4MH_PSW_NP, G4MH_PLMR_RESET, 0u, 0u, 5u, 0u, 7u, FE, false},
+    };
+
+    for (unsigned i = 0u; i < 2u * sizeof(k) / sizeof(k[0]); i++) {
+        const unsigned n = i / 2u;
+        emu_run_reason_t why;
+        uint32_t retired = 0u;
+
+        g_force_backend = (i & 1u) == 0u ? &g4mh_backend_interp : NULL;
+        const bool ok = load_and_run(k_prog, 7u, 64u, &why, &retired);
+
+        g_force_backend = NULL;
+        CHECK(ok);
+        if (!ok) {
+            return;
+        }
+        g4mh_cpu_t *const c = (g4mh_cpu_t *)(void *)g_core.cpu;
+
+        CHECK_EQ(why, EMU_RUN_WFI);
+        CHECK_EQ(reg(10u), 0u);
+        c->psw = (c->psw & ~(G4MH_PSW_ID | G4MH_PSW_NP | G4MH_PSW_EIMASK_MASK)) | k[n].psw;
+        c->sr[0][G4MH_SR_PSW] = c->psw;
+        c->sr[G4MH_SELID_INT][G4MH_SR_PLMR] = k[n].plmr;
+        c->sr[G4MH_SELID_INT][G4MH_SR_ISPR] = k[n].ispr;
+        c->sr[G4MH_SELID_INT][G4MH_SR_INTCFG] = k[n].cfg;
+        (void)g4mh_intc1_ops.write(c->intc, G4MH_INTC1_EEIC + CH * 4u, 4u, k[n].eeic);
+        c->intc->eibd[CH] |= k[n].bind;
+        devwr(FEINC0(G4MH_FEINC_FEINTMSK), k[n].feintmsk);
+        if (k[n].what == EI) {
+            g4mh_intc_raise(c->intc, CH);
+        } else if (k[n].what == FE) {
+            g4mh_intc_raise_fe(c->intc, G4MH_FEINT_ECM);
+        }
+        /* a HALT gives the rest of its slice back */
+        for (unsigned slice = 0u; slice < 4u; slice++) {
+            why = emu_core_run(&g_core, 16u, &retired);
+        }
+        if (reg(10u) != (k[n].ends ? 2u : 0u)) {
+            printf("  HALT, held by %s: r10 %u\n", k[n].held, (unsigned)reg(10u));
+        }
+        CHECK_EQ(reg(10u), k[n].ends ? 2u : 0u);
+        CHECK_EQ(c->pc, EMU_GUEST_RAM_BASE + (k[n].ends ? 12u : 4u));
+        CHECK_EQ(c->state, k[n].ends ? EMU_STATE_RUNNING : EMU_STATE_WFI);
+        CHECK_EQ(why, k[n].ends ? EMU_RUN_BUDGET : EMU_RUN_WFI);
+        CHECK_EQ(sreg(0, G4MH_SR_EIIC), 0u);
+        CHECK_EQ(sreg(0, G4MH_SR_FEIC), 0u);
+        if (!k[n].ends || k[n].what != EI || (k[n].eeic & 63u) == 63u) {
+            continue;
+        }
+        /* and is taken once it may be, where the core has gone on to */
+        c->psw &= ~(G4MH_PSW_ID | G4MH_PSW_NP | G4MH_PSW_EIMASK_MASK);
+        c->psw |= 63u << G4MH_PSW_EIMASK_SHIFT;
+        c->sr[G4MH_SELID_INT][G4MH_SR_PLMR] = G4MH_PLMR_RESET;
+        c->sr[G4MH_SELID_INT][G4MH_SR_ISPR] = 0u;
+        c->irq_dirty = true;
+        (void)emu_core_run(&g_core, 1u, &retired);
+        CHECK_EQ(sreg(0, G4MH_SR_EIIC), 0x1000u + CH);
+        CHECK_EQ(sreg(0, G4MH_SR_EIPC), EMU_GUEST_RAM_BASE + 12u);
     }
 }
 
@@ -12537,6 +12869,8 @@ void test_g4mh(void)
     test_table_reads_as_supervisor();
 #endif
     test_mei();
+    test_access_errors();
+    test_access_errors_told();
     test_refused_store_stepped_over();
     test_refused_store_fault_loop();
     test_sr_permissions();
@@ -12640,6 +12974,7 @@ void test_g4mh(void)
     test_resbank_mei();
     test_fenmi();
     test_fenmi_wakes_halt();
+    test_halt_ends_on_what_waits();
 #if G4MH_EXT_MPU
     test_register_bank_mpu();
 #endif

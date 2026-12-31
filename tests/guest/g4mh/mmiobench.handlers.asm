@@ -1,17 +1,18 @@
 ; SPDX-License-Identifier: Apache-2.0
 ;
-; mmiobench.handlers.asm - a vector table that steps over one refused
-; store, for mmiobench.c's checks of what the window refuses.
+; mmiobench.handlers.asm - a vector table that would step over one
+; refused store, for mmiobench.c's checks of what the window refuses.
 ;
-; The shared crt0 reports any trap and halts, which is right for every
-; guest but this one: here a refused store is the question, asked eight
-; times before the kernels and eight after, once the JIT has inlined the
-; window. So the guest points EBASE at this table and sets PSW.EBV
+; What the bus refuses is the ECM's to tell and no exception, and that
+; there was none is one of the checks: a store asked eight times before
+; the kernels and eight after, once the JIT has inlined the window. It
+; was an MDP here until 2026-12-31, and the shared crt0 reports any trap
+; and halts, so the guest points EBASE at this table and sets PSW.EBV
 ; (mdp_install). Every slot forwards to the same slot of crt0's table,
 ; which records the slot and reports as it always has, except MIP/MDP's:
 ; an MDP at the one store in refused_store is recorded -- FEIC, MEA, a
-; count -- and stepped over. An MIP, or an MDP anywhere else, still
-; halts with crt0's report.
+; count -- and stepped over, for the check to fail with a name. An MIP,
+; or an MDP anywhere else, still halts with crt0's report.
 ;
 ; Linked after the C by scripts/g4mh-build-guest.sh, which takes a
 ; <guest>.handlers.asm beside <guest>.c. The table is in .text, whose
@@ -143,7 +144,7 @@ _mdp_install:
 ; Stores v to ok, which the window permits, then to addr, which it must
 ; refuse, and returns v + 1, computed after the refused store: the
 ; instructions past it are seen to run. The refused store is second in
-; its block, because a fault at a block's first instruction cannot see a
+; its block, because a refusal at a block's first instruction cannot see a
 ; translator's mistake about the middle.
 _refused_store:
 	st.w r7, 0x00000000[r6]

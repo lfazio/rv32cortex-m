@@ -1897,8 +1897,16 @@ static void test_gsr(void)
         }
         CHECK_EQ(word(to + 36u * 4u), 0x77777777u);
 
-        /* The last word outside the memory: MDP, at it, and MEI's row. */
+#if G4MH_EXT_MPU
+        /* The last word past the host's one area: MDP, at it, and MEI's row. */
         halts(RBASE);
+        wr(5u, G4MH_SR_MPCFG, 0u);
+        entry(0u, RAM, RAM + RAM_SIZE - 1u,
+              G4MH_MPAT_E | G4MH_MPAT_RG | G4MH_MPAT_WG | 0x3Fu);
+        wr(5u, G4MH_SR_MPM, G4MH_MPM_MPE | G4MH_MPM_SVP);
+        for (unsigned i = 0u; i < 36u; i++) {
+            want[i] = rd(k[i].bank, k[i].reg);
+        }
         for (unsigned store = 0u; store < 2u; store++) {
             const uint32_t end = RAM + RAM_SIZE - 35u * 4u;
 
@@ -1910,7 +1918,8 @@ static void test_gsr(void)
             g_c->state = EMU_STATE_RUNNING;
             wr(0u, G4MH_SR_PSW, 0u);
             (void)emu_core_run(&g_core, 2u, &retired);
-            CHECK_EQ(rd(0u, G4MH_SR_FEIC), 0x99u);
+            CHECK_EQ(rd(0u, G4MH_SR_FEIC),
+                     0x99u | (store != 0u ? G4MH_EXC_D_SW : G4MH_EXC_D_SR));
             CHECK_EQ(rd(0u, G4MH_SR_FEPC),
                      RAM + (store != 0u ? 0x104u : 0x100u));
             CHECK_EQ(rd(2u, G4MH_SR_MEA), RAM + RAM_SIZE);
@@ -1920,6 +1929,7 @@ static void test_gsr(void)
                 CHECK_EQ(rd(k[i].bank, k[i].reg), want[i]);
             }
         }
+#endif
     }
 }
 
@@ -2565,35 +2575,51 @@ static void test_dump(void)
     CHECK(strstr(g_said, "  psw ") != NULL && strstr(g_said, "pswh") == NULL);
 }
 
-/* An access that the bus refuses: whose, and which word of several. */
+/* An access that the bus refuses is nobody's exception, in a mode or in none:
+ * the words that are there are read and written, and the others are 0. */
 static void test_bus_refuses(void)
 {
     const uint32_t end = RAM + RAM_SIZE;
-    const uint32_t w[4] = {0u, 0u, 0u, 0u};
+    const uint32_t w[4] = {1u, 2u, 3u, 4u};
     uint32_t lo, hi, q[4];
 
     for (unsigned hve = 0u; hve < 2u; hve++) {
-        const uint32_t code = 0x91u | hve << 3;
+        const uint32_t code = G4MH_EXC_NONE;
 
         if (!shipped(false)) {
             return;
         }
         g4mh_hv_enable(g_c, hve != 0u);
+        put(end - 4u, 0x12345678u);
+        lo = hi = q[0] = q[1] = q[2] = q[3] = 5u;
         CHECK_EQ(g4mh_load_dw(g_c, end - 4u, &lo, &hi), code);
-        CHECK_EQ(g_c->fault_addr, end);
-        CHECK_EQ(g4mh_store_dw(g_c, end - 4u, 0u, 0u), code);
-        CHECK_EQ(g_c->fault_addr, end);
+        CHECK_EQ(lo, 0x12345678u);
+        CHECK_EQ(hi, 0u);
+        CHECK_EQ(g_c->access_errors, 1u);
+        CHECK_EQ(g_c->access_error_at, end);
+        CHECK_EQ(g4mh_load_dw(g_c, RAM - 4u, &lo, &hi), code);
+        CHECK_EQ(lo, 0u);
+        CHECK_EQ(g_c->access_error_at, RAM - 4u);
+        CHECK_EQ(g4mh_store_dw(g_c, end - 4u, 0x9ABCDEF0u, 0u), code);
+        CHECK_EQ(word(end - 4u), 0x9ABCDEF0u);
+        CHECK_EQ(g_c->access_errors, 3u);
+        CHECK_EQ(g_c->access_error_at, end);
         CHECK_EQ(g4mh_load_qw(g_c, end, q), code);
-        CHECK_EQ(g_c->fault_addr, end);
-        CHECK_EQ(g4mh_store_qw(g_c, end, w), code);
-        CHECK_EQ(g_c->fault_addr, end);
-        /* And a fetch: the instruction's address, and MIP's code. */
+        CHECK_EQ(q[0] | q[1] | q[2] | q[3], 0u);
+        CHECK_EQ(g_c->access_errors, 7u);
+        CHECK_EQ(g_c->access_error_at, end + 12u);
+        CHECK_EQ(g4mh_store_qw(g_c, end + 16u, w), code);
+        CHECK_EQ(g_c->access_errors, 11u);
+        CHECK_EQ(g_c->access_error_at, end + 28u);
+        /* And a fetch: a SYSERR, which leaves MEA as it was. */
         g_c->sr[1][G4MH_SR_RBASE] = RBASE;
         halts(RBASE);
         g_c->pc = end;
         (void)emu_core_run(&g_core, 1u, &lo);
-        CHECK_EQ(rd(0u, G4MH_SR_FEIC), 0x90u | hve << 3);
-        CHECK_EQ(rd(2u, G4MH_SR_MEA), end);
+        CHECK_EQ(rd(0u, G4MH_SR_FEIC), 0x11u);
+        CHECK_EQ(rd(0u, G4MH_SR_FEPC), end);
+        CHECK_EQ(rd(2u, G4MH_SR_MEA), 0u);
+        CHECK_EQ(g_c->access_errors, 11u);
     }
 }
 

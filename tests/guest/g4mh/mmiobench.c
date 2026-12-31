@@ -24,11 +24,12 @@
  * the helper's path and on the inlined one. So are the stores the
  * window refuses, as the ARMv7-M guest asks them: the read-only
  * clock-tree hole, its last word, the word above it, and an address
- * past the window. Each is MDP 91H, resumable, with MEA the address.
- * The crt0 every G4MH guest shares reports a trap and halts, so this
- * guest has a table of its own (mmiobench.handlers.asm), which steps
- * over the one store refused_store makes and forwards everything else
- * to crt0's. On the host the window is memory and the hole is not
+ * past the window. None is an exception: the core goes on, and error 255
+ * of the ECM is what says so (R01UH0923EJ0130 3.10.12), read here and
+ * cleared after each. That no MDP came is asked too: this guest has a
+ * table of its own (mmiobench.handlers.asm), which counts one at the
+ * store refused_store makes and steps over it, and forwards everything
+ * else to crt0's. On the host the window is memory and the hole is not
  * refused, so those checks fail there by design, as the ARMv7-M
  * guest's do.
  *
@@ -65,8 +66,11 @@
 #define OUTSIDE_ADDR 0x60000000u
 #define OUTSIDE (*(volatile unsigned *)OUTSIDE_ADDR)
 
-/* MDP for an access the bus refuses: no MPU, so no detail bits. */
-#define CAUSE_MDP 0x91u
+/* The ECM's flag of an access error of PE0's, 255, and its clearing. */
+#define ECM_KCPROT (*(volatile unsigned *)0xFFCCD4B4u)
+#define ECM_MESSTR7 (*(volatile unsigned *)0xFFCCE064u)
+#define ECM_ESSTC7 (*(volatile unsigned *)0xFFCCD494u)
+#define ACCESS_ERROR 0x80000000u
 
 #define ITER 50000u
 
@@ -78,7 +82,8 @@ extern void mdp_install(void);
 extern unsigned refused_store(volatile unsigned *ok, unsigned v,
                               volatile unsigned *addr);
 
-/* Written by the MDP handler: how many, and the last one's FEIC and MEA. */
+/* Written by the MDP handler, of which there should be none: how many, and
+ * the last one's FEIC and MEA. */
 volatile unsigned g_mdp_count;
 volatile unsigned g_mdp_feic;
 volatile unsigned g_mdp_mea;
@@ -198,16 +203,22 @@ static void check(const char *name, unsigned got, unsigned want)
     }
 }
 
-/*
- * refused_store(&g_ram_reg, v, addr) has run: one MDP, cause 91H, at
- * this address; the store before it made and the add after it run.
- */
-static void check_refused(const char *name, unsigned before, unsigned addr,
-                          unsigned v, unsigned ret)
+static unsigned access_error(void)
 {
-    check(name, g_mdp_count - before, 1u);
-    check(name, g_mdp_feic, CAUSE_MDP);
-    check(name, g_mdp_mea, addr);
+    return ECM_MESSTR7 & ACCESS_ERROR;
+}
+
+/*
+ * refused_store(&g_ram_reg, v, addr) has run: no exception, and the ECM's
+ * flag; the store before it made and the add after it run.
+ */
+static void check_refused(const char *name, unsigned v, unsigned ret)
+{
+    check(name, g_mdp_count, 0u);
+    check(name, access_error(), ACCESS_ERROR);
+    ECM_KCPROT = 0xA5A5A501u;
+    ECM_ESSTC7 = ACCESS_ERROR;
+    check(name, access_error(), 0u);
     check(name, g_ram_reg, v);
     check(name, ret, v + 1u);
 }
@@ -218,7 +229,6 @@ static void verify(void)
 
     /* Repeated: the first pass may run interpreted. */
     for (pass = 0u; pass < 8u; pass++) {
-        unsigned before;
         unsigned cr;
         unsigned v;
         unsigned ret;
@@ -235,29 +245,24 @@ static void verify(void)
         check("odr-clear", GPIOB_ODR & 0xA0u, 0u);
 
         /* A hole is readable... */
-        before = g_mdp_count;
         cr = RCC_CR;
-        check("hole-load-ok", g_mdp_count - before, 0u);
+        check("hole-load-ok", access_error(), 0u);
 
         /* ...and not writable; the value written back is the one read. */
-        before = g_mdp_count;
         ret = refused_store(&g_ram_reg, cr, &RCC_CR);
-        check_refused("hole-store", before, RCC_CR_ADDR, cr, ret);
+        check_refused("hole-store", cr, ret);
 
-        before = g_mdp_count;
         ret = refused_store(&g_ram_reg, 0u, &RCC_CIR);
-        check_refused("hole-end", before, RCC_CIR_ADDR, 0u, ret);
+        check_refused("hole-end", 0u, ret);
 
         /* Immediately above it: permitted (AHB1RSTR, written its reset 0). */
-        before = g_mdp_count;
         ABOVE_HOLE = 0u;
-        check("above-hole-ok", g_mdp_count - before, 0u);
+        check("above-hole-ok", access_error(), 0u);
 
-        /* Outside the window: a fault, not a wild store. */
-        before = g_mdp_count;
+        /* Outside the window: refused, not a wild store. */
         v = 0x100u + pass;
         ret = refused_store(&g_ram_reg, v, &OUTSIDE);
-        check_refused("outside", before, OUTSIDE_ADDR, v, ret);
+        check_refused("outside", v, ret);
     }
 }
 
