@@ -25,9 +25,9 @@ well) or a file, by default build/fuzz/corpus/ir. A line a core, and the first
 differences whole; the exit status is 0 only if every slice of every core
 reached its end with every input it was given, and none differed. What each
 slice printed is in DIR (build/ir-guest). --draw adds N inputs that are mostly
-vector operations and N that are compares and side exits (draw-vectors.py and
-draw-exits.py in tests/ir-board), which the corpus, grown by what x86-64
-covers, has few of. --jit: under EMU's JIT, which is slower at this, each
+vector operations, N that are compares and side exits and N of vectors of odd
+floats (draw-vectors.py, draw-exits.py and draw-floats.py in tests/ir-board),
+which the corpus, grown by what x86-64 covers, has few of. --jit: under EMU's JIT, which is slower at this, each
 input's code being new; --both: interpreted, and then so.
 
 --mutant replaces the one OLD in FILE by NEW in a copy, and says whether the
@@ -236,7 +236,7 @@ def replay_all(a, cores, some, ex):
         none = unbuilt(texts)
         if none != [] and len(some) >= 200:
             print("%s: in no block: %s" % (c.cpu, " ".join(none or ["any"])))
-            ok = False
+            ok = ok and bool(a.corpus) and not a.draw  # inputs for one thing
         print("%s%s: %d inputs of %d, %d compared, %d not lowered: %s" %
               (c.cpu, " --jit" if jit else "", n[0], len(some), n[1], n[3],
                "clean" if ok else "NOT CLEAN"))
@@ -303,7 +303,7 @@ def main():
             sys.exit("ir-guest: no corpus at %s (scripts/fuzz.sh SECS ir)" % p)
     if a.draw:
         os.makedirs(a.out, exist_ok=True)
-        for what in "vectors", "exits":
+        for what in "vectors", "exits", "floats":
             drawn = os.path.join(a.out, "drawn-" + what)
             shutil.rmtree(drawn, ignore_errors=True)
             r = run([sys.executable,

@@ -429,6 +429,26 @@ vmrs      r2, p0
 vidup.u8  q0, r0, #1
 vidup.u32 q0, r0, #1
 vidup.u32 q5, r12, #4
+vadd.f32  q2, q3, q7
+vsub.f32  q0, q1, q0
+vmul.f32  q7, q0, q1
+vfma.f32  q2, q0, q1
+vfms.f32  q0, q2, q1
+vmaxnm.f32 q0, q1, q2
+vminnm.f32 q3, q0, q7
+vbic      q2, q3, q1
+vabs.f32  q0, q7
+vneg.f32  q2, q2
+vcvt.f32.s32 q0, q1
+vcvt.f32.u32 q3, q0
+vcvt.s32.f32 q0, q0
+vcvt.u32.f32 q7, q2
+vcvtn.s32.f32 q0, q1
+vcvtn.u32.f32 q1, q0
+vcmp.f32  eq, q0, q1
+vcmp.f32  ne, q3, q7
+vcmp.f32  ge, q1, q0
+vcmp.f32  gt, q0, q1
 EOF
 
 cat >"$work/emit.c" <<'EOF'
@@ -953,6 +973,27 @@ int main(void)
     t2_vidup(0u, 0u, 0u, 1u);
     t2_vidup(2u, 0u, 0u, 1u);
     t2_vidup(2u, 5u, 12u, 4u);
+    /* single precision (lower_vfop_mve, lower_vfcmp_mve) */
+    t2_mve3(T2_MVE_VFADD_HI, T2_MVE_VFADD_LO, 2u, 3u, 7u);
+    t2_mve3(T2_MVE_VFSUB_HI, T2_MVE_VFADD_LO, 0u, 1u, 0u);
+    t2_mve3(T2_MVE_VFMUL_HI, T2_MVE_VFMUL_LO, 7u, 0u, 1u);
+    t2_mve3(T2_MVE_VFMA_HI, T2_MVE_VFMA_LO, 2u, 0u, 1u);
+    t2_mve3(T2_MVE_VFMS_HI, T2_MVE_VFMA_LO, 0u, 2u, 1u);
+    t2_mve3(T2_MVE_VMAXNM_HI, T2_MVE_VMAXNM_LO, 0u, 1u, 2u);
+    t2_mve3(T2_MVE_VMINNM_HI, T2_MVE_VMAXNM_LO, 3u, 0u, 7u);
+    t2_mve3(T2_MVE_VBIC_HI, T2_MVE_VLOGIC_LO, 2u, 3u, 1u);
+    t2_mve3(T2_MVE_VFABS_HI, T2_MVE_VFABS_LO, 0u, 0u, 7u);
+    t2_mve3(T2_MVE_VFABS_HI, T2_MVE_VFNEG_LO, 2u, 0u, 2u);
+    t2_mve3(T2_MVE_VCVT_HI, T2_MVE_VCVT_F32_S32, 0u, 0u, 1u);
+    t2_mve3(T2_MVE_VCVT_HI, T2_MVE_VCVT_F32_U32, 3u, 0u, 0u);
+    t2_mve3(T2_MVE_VCVT_HI, T2_MVE_VCVT_S32_F32, 0u, 0u, 0u);
+    t2_mve3(T2_MVE_VCVT_HI, T2_MVE_VCVT_U32_F32, 7u, 0u, 2u);
+    t2_mve3(T2_MVE_VCVT_HI, T2_MVE_VCVTN_S32_F32, 0u, 0u, 1u);
+    t2_mve3(T2_MVE_VCVT_HI, T2_MVE_VCVTN_U32_F32, 1u, 0u, 0u);
+    t2_vfcmp_mve(T2_VCC_EQ, 0u, 1u);
+    t2_vfcmp_mve(T2_VCC_NE, 3u, 7u);
+    t2_vfcmp_mve(T2_VCC_GE, 1u, 0u);
+    t2_vfcmp_mve(T2_VCC_GT, 0u, 1u);
     for (uint8_t *p = buf; p < emu_jit_cursor; p++) {
         printf("%02x", *p);
     }

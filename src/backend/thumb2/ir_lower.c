@@ -3311,7 +3311,7 @@ static void st_pair(uint32_t r0, uint32_t r1, uint32_t off)
 typedef struct cold {
     void (*emit)(const struct cold *c, const emu_ir_target_t *t);
     const emu_ir_insn_t *in;
-    uint8_t *at[5]; /* B<c>.W to it; at[0] apart, if `emit` says so */
+    uint8_t *at[8]; /* B<c>.W to it; at[0] apart, if `emit` says so */
     uint8_t *back;
     uint32_t nat;
     uint32_t end; /* vwhole_t's */
@@ -4810,7 +4810,9 @@ static void mve_vreg_addr(uint32_t rd, uint32_t off)
  * in order -- VLDRB.<S|U>16 or VLDRH.<S|U>32 from 8 bytes of vs2's group
  * (r1) and vs1's (r2), or the scalar extended and duplicated once -- vd
  * multiplied and added at the wide width, then the tail kept as
- * lower_vop_mve keeps it, unless vl fills the group.
+ * lower_vop_mve keeps it, unless vl fills the group. Under a mask, vd's old
+ * value kept where P0 is clear (mve_active, at vd's width), which takes r1 and
+ * r2: the sources' addresses are made again for each register then.
  */
 static void lower_vop_wide_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
@@ -4823,6 +4825,9 @@ static void lower_vop_wide_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t
     const bool sgn_b = op == EMU_IR_V_WMACC || op == EMU_IR_V_WMACCSU; /* vs1 */
     const uint32_t wsew = sew + 1u;
     const uint16_t sz = T2_MVE_SZ(wsew);
+    const bool masked = in->op == (uint8_t)EMU_IR_VOPM;
+    const uint32_t o2 = EMU_IR_VREG_BYTES * EMU_IR_VOP_VS2(in->imm);
+    const uint32_t o1 = EMU_IR_VREG_BYTES * EMU_IR_VOP_VS1(in->imm);
     uint16_t enc;
 
     if (vx) {
@@ -4841,20 +4846,32 @@ static void lower_vop_wide_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t
         t2_vdup(wsew, 1u, T2_R0);
     }
     ld_operand_k(T2_R3, in->b);
-    t2_shift_imm(T2_LSL, T2_R3, T2_R3, wsew); /* vl in vd's bytes */
-    t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
-    t2_sub(T2_R3, T2_R2, T2_R3);
-    mve_vfile(t);
-    mve_vreg_addr(T2_R1, EMU_IR_VREG_BYTES * EMU_IR_VOP_VS2(in->imm));
-    (void)t2_expand_imm(EMU_IR_VREG_BYTES * 2u * nregs, &enc);
-    t2_sub_imm(T2_R0, T2_R2, enc);
-    if (!vx) {
-        mve_vreg_addr(T2_R2, EMU_IR_VREG_BYTES * EMU_IR_VOP_VS1(in->imm));
+    if (!masked) {
+        t2_shift_imm(T2_LSL, T2_R3, T2_R3, wsew); /* vl in vd's bytes */
+        t2_imm32(T2_R2, (uint32_t)(uintptr_t)(k_vop_window + 128u));
+        t2_sub(T2_R3, T2_R2, T2_R3);
     }
-    t2_cmp(T2_R3, T2_R0); /* Z: vl fills vd's group */
+    mve_vfile(t);
+    if (!masked) {
+        mve_vreg_addr(T2_R1, o2);
+        (void)t2_expand_imm(EMU_IR_VREG_BYTES * 2u * nregs, &enc);
+        t2_sub_imm(T2_R0, T2_R2, enc);
+        if (!vx) {
+            mve_vreg_addr(T2_R2, o1);
+        }
+        t2_cmp(T2_R3, T2_R0); /* Z: vl fills vd's group */
+    }
     for (uint32_t j = 0; j < 2u * nregs; j++) {
         const int32_t od = (int32_t)(EMU_IR_VREG_BYTES * (vd + j));
 
+        if (masked) {
+            pool_check_reach();
+            mve_active(wsew, j, true, EMU_IR_VOP_MREG(in->imm));
+            mve_vreg_addr(T2_R1, o2);
+            if (!vx) {
+                mve_vreg_addr(T2_R2, o1);
+            }
+        }
         t2_vldr_widen(sew, sgn_a, 0u, T2_R1, 8u * j);
         if (!vx) {
             t2_vldr_widen(sew, sgn_b, 1u, T2_R2, 8u * j);
@@ -4862,7 +4879,9 @@ static void lower_vop_wide_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t
         t2_vldrw(2u, T2_R12, od);
         t2_mve3(T2_MVE_VMUL_HI | sz, T2_MVE_VMUL_LO, 0u, 0u, 1u);
         t2_mve3(T2_MVE_VADD_HI | sz, T2_MVE_VADD_LO, 0u, 0u, 2u);
-        {
+        if (masked) {
+            t2_mve3(T2_MVE_VPSEL_HI, T2_MVE_VPSEL_LO, 0u, 0u, 2u);
+        } else {
             uint8_t *const full = t2_bcond_forward(0x0u); /* EQ: no tail */
 
             t2_vldrb(3u, T2_R3, (int32_t)(16u * j));
@@ -4882,10 +4901,11 @@ static void lower_vop_wide_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t
  * rounds half up, for a clip under rnu), a clip clamped to the narrow
  * range with VMIN/VMAX and its saturated active lanes found by comparing
  * with the unclamped value (VCMP into P0, ANDed with the active lanes,
- * ORed into lr) -- then its active elements' low halves stored by a
- * predicated narrowing store into 8 bytes of vd's group (r1). The count
- * is the scalar, duplicated once, or vs1's elements read widened from r2.
- * vxsat is set at the end if lr is not 0.
+ * ORed into r0) -- then its active elements' low halves stored by a
+ * predicated narrowing store into 8 bytes of vd's group. The count
+ * is the scalar, duplicated once, or vs1's elements read widened. r3 is
+ * vl, r1, r2 and lr are mve_active's and whoever's needs one after it.
+ * vxsat is set at the end if r0 is not 0.
  */
 static void lower_vop_narrow_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
@@ -4900,9 +4920,8 @@ static void lower_vop_narrow_mve(const emu_ir_insn_t *in, const emu_ir_target_t 
     const bool clip = op == EMU_IR_V_NCLIPU || op == EMU_IR_V_NCLIP;
     const bool sign = op == EMU_IR_V_NSRA || op == EMU_IR_V_NCLIP;
     const uint32_t cmask = (16u << sew) - 1u; /* the wide element's bits */
-    const uint32_t per = EMU_IR_VREG_BYTES >> wsew; /* elements a source register */
     const uint32_t bits = 8u << sew;
-    uint16_t enc;
+    const bool masked = in->op == (uint8_t)EMU_IR_VOPM;
 
     if (vx) {
         ld_operand_k(T2_R0, in->a);
@@ -4912,20 +4931,18 @@ static void lower_vop_narrow_mve(const emu_ir_insn_t *in, const emu_ir_target_t 
     }
     ld_operand_k(T2_R3, in->b);
     mve_vfile(t);
-    if (!vx) {
-        mve_vreg_addr(T2_R2, EMU_IR_VREG_BYTES * EMU_IR_VOP_VS1(in->imm));
-    }
     if (clip) {
-        /* Not MOVS: its 16-bit form has no lr, and t2_movs_imm8 then emits
-         * nothing -- lr kept what it held, and vxsat read it as set. */
-        t2_imm32(T2_LR, 0u);
+        (void)t2_movs_imm8(T2_R0, 0u);
     }
     for (uint32_t i = 0; i < 2u * nregs; i++) {
+        pool_check_reach();
+        mve_active(wsew, i, masked, EMU_IR_VOP_MREG(in->imm));
         t2_vldrw(0u, T2_R12, (int32_t)(EMU_IR_VREG_BYTES * (vs2 + i)));
         if (!vx) {
-            t2_vldr_widen(sew, false, 1u, T2_R2, 8u * i);
-            t2_imm32(T2_R0, cmask);
-            t2_vdup(wsew, 3u, T2_R0);
+            mve_vreg_addr(T2_R1, EMU_IR_VREG_BYTES * EMU_IR_VOP_VS1(in->imm));
+            t2_vldr_widen(sew, false, 1u, T2_R1, 8u * i);
+            t2_imm32(T2_R1, cmask);
+            t2_vdup(wsew, 3u, T2_R1);
             t2_mve3(T2_MVE_VAND_HI, T2_MVE_VLOGIC_LO, 1u, 1u, 3u);
             t2_vneg(wsew, 1u, 1u);
         }
@@ -4934,14 +4951,6 @@ static void lower_vop_narrow_mve(const emu_ir_insn_t *in, const emu_ir_target_t 
                     0u, 1u, 0u);
         } else {
             t2_vshl(wsew, !sign, 0u, 0u, 1u);
-        }
-        /* the active elements' count, into r0 */
-        if (i == 0u) {
-            t2_usat(T2_R0, 8u, T2_R3);
-        } else {
-            (void)t2_expand_imm(per * i, &enc);
-            t2_sub_imm(T2_R0, T2_R3, enc);
-            t2_usat(T2_R0, 8u, T2_R0);
         }
         if (clip) {
             t2_mve3(T2_MVE_VORR_HI, T2_MVE_VLOGIC_LO, 2u, 0u, 0u); /* unclamped */
@@ -4957,22 +4966,19 @@ static void lower_vop_narrow_mve(const emu_ir_insn_t *in, const emu_ir_target_t 
                 t2_vdup(wsew, 3u, T2_R1);
                 t2_mve3(T2_MVE_VMIN_HI | T2_MVE_U | sz, T2_MVE_VMIN_LO, 0u, 0u, 3u);
             }
-            t2_vctp(wsew, T2_R0);
             t2_vmrs_p0(T2_R1); /* the active lanes */
             t2_vcmp_ne(wsew, 0u, 2u);
-            t2_vmrs_p0(T2_R0); /* the saturated ones */
-            t2_and(T2_R0, T2_R0, T2_R1);
-            t2_orr(T2_LR, T2_LR, T2_R0);
+            t2_vmrs_p0(T2_R2); /* the saturated ones */
+            t2_and(T2_R2, T2_R2, T2_R1);
+            t2_orr(T2_R0, T2_R0, T2_R2);
             t2_vmsr_p0(T2_R1);
-        } else {
-            t2_vctp(wsew, T2_R0);
         }
         mve_vreg_addr(T2_R1, EMU_IR_VREG_BYTES * EMU_IR_VOP_VD(in->imm));
         t2_vpst();
         t2_vstr_narrow(sew, 0u, T2_R1, 8u * i);
     }
     if (clip) {
-        (void)t2_cmp_imm8(T2_LR, 0u);
+        (void)t2_cmp_imm8(T2_R0, 0u);
         uint8_t *const none = t2_bcond_forward(0x0u); /* EQ: nothing saturated */
 
         t2_ldr_imm(T2_R0, T2_CPU, t->vsat_offset);
@@ -5317,7 +5323,7 @@ static void lower_viota(const emu_ir_insn_t *in, const emu_ir_target_t *t)
  * element is not compared, so it raises nothing: r12 the mask's word,
  * shifted out. r3 vl, r1 the elements left. Kept as lower_vcmp's.
  */
-static void lower_vfcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+static void vfcmp_loop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 {
     static const uint8_t k_cc[EMU_IR_VFC_COUNT] = {
         0x0u /* EQ */, 0x1u /* NE */, 0x4u /* LT: MI */,
@@ -5330,10 +5336,6 @@ static void lower_vfcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     uint8_t *skip = NULL;
     uint16_t enc;
 
-    if (vf) {
-        t2_vmov_core(T2_S3, use_reg(in->a, T2_R0), false);
-    }
-    ld_operand(T2_R3, in->b);
     (void)t2_cmp_imm8(T2_R3, 0u);
 
     uint8_t *const none = t2_bcond_forward(0x0u); /* EQ: vd as it was */
@@ -5380,6 +5382,15 @@ static void lower_vfcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     t2_shift_reg(T2_LSR, T2_R2, T2_R2, T2_R1);
     vcmp_keep(in, t, 0u);
     patch_branch(none, emu_jit_here(), true);
+}
+
+static void lower_vfcmp(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    if (EMU_IR_VCMP_VX(in->aux)) {
+        t2_vmov_core(T2_S3, use_reg(in->a, T2_R0), false);
+    }
+    ld_operand(T2_R3, in->b);
+    vfcmp_loop(in, t);
 }
 
 /*
@@ -6869,9 +6880,8 @@ static void vfop_misc(const emu_ir_insn_t *in, uint32_t op, uint32_t sb)
 }
 
 /* vl of at most `lanes` into r3, and the branch taken where it is 0. */
-static uint8_t *vfop_count(const emu_ir_insn_t *in, uint32_t lanes)
+static uint8_t *vfop_fit(uint32_t lanes)
 {
-    ld_operand(T2_R3, in->b);
     (void)t2_cmp_imm8(T2_R3, lanes);
 
     uint8_t *const fits = t2_bcond_forward(0x9u); /* LS: vl within the group */
@@ -6880,6 +6890,12 @@ static uint8_t *vfop_count(const emu_ir_insn_t *in, uint32_t lanes)
     patch_branch(fits, emu_jit_here(), true);
     (void)t2_cmp_imm8(T2_R3, 0u);
     return t2_bcond_forward(0x0u); /* EQ: vl 0, vd kept */
+}
+
+static uint8_t *vfop_count(const emu_ir_insn_t *in, uint32_t lanes)
+{
+    ld_operand(T2_R3, in->b);
+    return vfop_fit(lanes);
 }
 
 /*
@@ -6930,13 +6946,14 @@ static void lower_vfncvt(const emu_ir_insn_t *in, const emu_ir_target_t *t)
 }
 
 /*
- * EMU_IR_VFOP, an element at a time in VFP under the block's FPSCR:
+ * EMU_IR_VFOP's loop, an element at a time in VFP under the block's FPSCR:
  * round to nearest, and the default NaN, which is RISC-V's canonical
  * one; the flags are harvested at the exit as the scalar FP's are. r12
  * the vector file -- a group's registers adjacent in it, as the vector
  * moves' loop assumes too -- r3 vl's bytes, at most the group's, r2 the
  * element's offset, r0 r12 + r2, and for a masked operation r1 the
  * mask's first word, shifted out a bit an element: 32 elements at most.
+ * A scalar operand is in s3.
  * An inactive element is not computed, so it raises nothing. An element
  * is written as soon as it is computed: element i reads only element i
  * of each source, and two groups overlap whole or not at all.
@@ -6945,40 +6962,16 @@ static void lower_vfncvt(const emu_ir_insn_t *in, const emu_ir_target_t *t)
  * for vfmadd's -- with the instruction the scalar FMA picks: NEG_ADD
  * (the addend negated) chooses VFNMS/VFNMA, NEG_MUL is `sub`.
  */
-static void lower_vfop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+static void vfop_loop(const emu_ir_insn_t *in)
 {
     const uint32_t op = EMU_IR_VFOP_OP(in->aux);
-    const uint32_t lanes = EMU_IR_VOP_NREGS(in->imm) * (EMU_IR_VREG_BYTES / 4u);
     const uint32_t od = EMU_IR_VREG_BYTES * EMU_IR_VOP_VD(in->imm);
     const uint32_t o2 = EMU_IR_VREG_BYTES * EMU_IR_VOP_VS2(in->imm);
     const uint32_t o1 = EMU_IR_VREG_BYTES * EMU_IR_VOP_VS1(in->imm);
     const bool masked = EMU_IR_VFOP_MASKED(in->imm) != 0u;
     const uint32_t sb = EMU_IR_VFOP_VF(in->imm) ? T2_S3 : T2_S2; /* b */
-    const uint32_t base = t->vreg_offset(0u);
     uint8_t *skip = NULL;
     uint16_t enc;
-
-    if (EMU_IR_VF_IS_NARROW(op)) {
-        lower_vfncvt(in, t);
-        return;
-    }
-    if (EMU_IR_VFOP_VF(in->imm)) {
-        t2_vmov_core(T2_S3, use_reg(in->a, T2_R0), false);
-    }
-
-    uint8_t *const none = vfop_count(in, lanes);
-
-    t2_shift_imm(T2_LSL, T2_R3, T2_R3, 2u);
-    if (base < 4096u) {
-        t2_addw(T2_R12, T2_CPU, (uint16_t)base);
-    } else {
-        t2_imm32(T2_R12, base);
-        t2_add(T2_R12, T2_R12, T2_CPU);
-    }
-    if (masked) {
-        t2_ldr_imm(T2_R1, T2_R12, EMU_IR_VREG_BYTES * EMU_IR_VOP_MREG(in->imm));
-    }
-    (void)t2_movs_imm8(T2_R2, 0u);
 
     uint8_t *const loop = emu_jit_here();
 
@@ -7060,11 +7053,295 @@ static void lower_vfop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     (void)t2_expand_imm(4u, &enc);
     t2_add_imm(T2_R2, T2_R2, enc);
     t2_cmp(T2_R2, T2_R3);
+    patch_branch(t2_bcond_forward(0x1u), loop, true); /* NE: the next */
+}
 
-    uint8_t *const back = t2_bcond_forward(0x1u); /* NE: the next */
+static void lower_vfop(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    if (EMU_IR_VF_IS_NARROW(EMU_IR_VFOP_OP(in->aux))) {
+        lower_vfncvt(in, t);
+        return;
+    }
+    if (EMU_IR_VFOP_VF(in->imm)) {
+        t2_vmov_core(T2_S3, use_reg(in->a, T2_R0), false);
+    }
 
-    patch_branch(back, loop, true);
+    uint8_t *const none =
+        vfop_count(in, EMU_IR_VOP_NREGS(in->imm) * (EMU_IR_VREG_BYTES / 4u));
+
+    t2_shift_imm(T2_LSL, T2_R3, T2_R3, 2u);
+    mve_vfile(t);
+    if (EMU_IR_VFOP_MASKED(in->imm) != 0u) {
+        t2_ldr_imm(T2_R1, T2_R12, EMU_IR_VREG_BYTES * EMU_IR_VOP_MREG(in->imm));
+    }
+    (void)t2_movs_imm8(T2_R2, 0u);
+    vfop_loop(in);
     patch_branch(none, emu_jit_here(), true);
+}
+
+#define FPSCR_IOC 0x01u /* an invalid operation */
+#define FPSCR_UFC 0x08u /* a result too small, or flushed */
+#define FPSCR_IDC 0x80u /* a subnormal operand taken for 0 */
+
+/* What MVE has of VFP's. No division, no root. */
+static bool vfop_mve(uint32_t op)
+{
+    return op != EMU_IR_VF_DIV && op != EMU_IR_VF_RDIV && op != EMU_IR_VF_SQRT &&
+           !EMU_IR_VF_IS_NARROW(op);
+}
+
+/*
+ * What in FPSCR says that MVE's answer may not be the guest's. It flushes
+ * whatever FZ says, an operand (IDC) and a result (UFC, which it raises for one
+ * that is tiny before rounding, so for all of t2_uf_fix's as well). Of a signalling
+ * NaN's minimum it makes a NaN, where RISC-V has the other operand, and of a
+ * NaN's integer 0: IOC. A sign is moved, and an integer is no subnormal.
+ */
+static uint32_t vfop_mve_doubt(uint32_t op)
+{
+    switch (op) {
+    case EMU_IR_VF_SGNJ:
+    case EMU_IR_VF_SGNJN:
+    case EMU_IR_VF_SGNJX:
+    case EMU_IR_VF_FROM_I:
+    case EMU_IR_VF_FROM_U:
+        return 0u;
+    case EMU_IR_VF_MIN:
+    case EMU_IR_VF_MAX:
+    case EMU_IR_VF_TO_I:
+    case EMU_IR_VF_TO_U:
+        return FPSCR_IDC | FPSCR_IOC;
+    default:
+        return FPSCR_IDC | FPSCR_UFC;
+    }
+}
+
+/* The register at r2 and those after it, by vfop_loop: FPSCR as it was before
+ * MVE tried (r0), the scalar from Q1, the mask from that register's bit. */
+static void cold_vfop(const cold_t *c, const emu_ir_target_t *t)
+{
+    const emu_ir_insn_t *const in = c->in;
+
+    (void)t;
+    cold_patch(c, 0u);
+    t2_vmsr(T2_R0);
+    if (EMU_IR_VFOP_VF(in->imm)) {
+        t2_vfp1(T2_VABS_VMOV, false, T2_S3, 4u);
+    }
+    if (EMU_IR_VFOP_MASKED(in->imm) != 0u) {
+        t2_ldr_imm(T2_R1, T2_R12, EMU_IR_VREG_BYTES * EMU_IR_VOP_MREG(in->imm));
+        t2_shift_imm(T2_LSR, T2_LR, T2_R2, 2u);
+        t2_shift_reg(T2_LSR, T2_R1, T2_R1, T2_LR);
+    }
+
+    uint8_t *const none = vfop_fit(EMU_IR_VOP_NREGS(in->imm) * (EMU_IR_VREG_BYTES / 4u));
+
+    t2_shift_imm(T2_LSL, T2_R3, T2_R3, 2u);
+    vfop_loop(in);
+    patch_branch(none, emu_jit_here(), true);
+    cold_back(c);
+}
+
+/* vs2 in Q0, b in Q1, a fused form's vd in Q2, for a sign its bit in Q3; the
+ * result's register back.
+ * Only the arithmetic is predicated, a lane that is not active raising
+ * nothing; the store is the caller's, and predicated too. */
+static uint32_t vfop_mve_one(uint32_t op, uint32_t rm, bool same)
+{
+    if (same && op >= EMU_IR_VF_SGNJ && op <= EMU_IR_VF_SGNJX) { /* vfneg.v, vfabs.v */
+        if (op != EMU_IR_VF_SGNJ) {
+            t2_mve3(T2_MVE_VFABS_HI,
+                    (op == EMU_IR_VF_SGNJN) ? T2_MVE_VFNEG_LO : T2_MVE_VFABS_LO, 0u, 0u, 0u);
+        }
+        return 0u;
+    }
+    if (EMU_IR_VF_IS_FMA(op)) {
+        const bool acc = op <= EMU_IR_VF_NMSAC; /* vd the addend */
+        const uint32_t to = acc ? 2u : 0u;
+        const bool neg_add = op == EMU_IR_VF_NMACC || op == EMU_IR_VF_MSAC ||
+                             op == EMU_IR_VF_NMADD || op == EMU_IR_VF_MSUB;
+        const bool neg_mul = op == EMU_IR_VF_NMACC || op == EMU_IR_VF_NMSAC ||
+                             op == EMU_IR_VF_NMADD || op == EMU_IR_VF_NMSUB;
+
+        if (neg_add) {
+            t2_mve3(T2_MVE_VFABS_HI, T2_MVE_VFNEG_LO, to, 0u, to);
+        }
+        t2_vpst();
+        t2_mve3(neg_mul ? T2_MVE_VFMS_HI : T2_MVE_VFMA_HI, T2_MVE_VFMA_LO, to, 2u - to, 1u);
+        return to;
+    }
+    switch (op) {
+    case EMU_IR_VF_SGNJ:
+    case EMU_IR_VF_SGNJN:
+    case EMU_IR_VF_SGNJX:
+        if (op == EMU_IR_VF_SGNJN) {
+            t2_mve3(T2_MVE_VBIC_HI, T2_MVE_VLOGIC_LO, 2u, 3u, 1u);
+        } else {
+            t2_mve3(T2_MVE_VAND_HI, T2_MVE_VLOGIC_LO, 2u, 3u, 1u);
+        }
+        if (op != EMU_IR_VF_SGNJX) {
+            t2_mve3(T2_MVE_VBIC_HI, T2_MVE_VLOGIC_LO, 0u, 0u, 3u);
+        }
+        t2_mve3(T2_MVE_VEOR_HI, T2_MVE_VLOGIC_LO, 0u, 0u, 2u);
+        return 0u;
+    default:
+        break;
+    }
+    t2_vpst();
+    switch (op) {
+    case EMU_IR_VF_ADD: t2_mve3(T2_MVE_VFADD_HI, T2_MVE_VFADD_LO, 0u, 0u, 1u); break;
+    case EMU_IR_VF_SUB: t2_mve3(T2_MVE_VFSUB_HI, T2_MVE_VFADD_LO, 0u, 0u, 1u); break;
+    case EMU_IR_VF_RSUB: t2_mve3(T2_MVE_VFSUB_HI, T2_MVE_VFADD_LO, 0u, 1u, 0u); break;
+    case EMU_IR_VF_MUL: t2_mve3(T2_MVE_VFMUL_HI, T2_MVE_VFMUL_LO, 0u, 0u, 1u); break;
+    case EMU_IR_VF_MIN: t2_mve3(T2_MVE_VMINNM_HI, T2_MVE_VMAXNM_LO, 0u, 0u, 1u); break;
+    case EMU_IR_VF_MAX: t2_mve3(T2_MVE_VMAXNM_HI, T2_MVE_VMAXNM_LO, 0u, 0u, 1u); break;
+    case EMU_IR_VF_FROM_I: t2_mve3(T2_MVE_VCVT_HI, T2_MVE_VCVT_F32_S32, 0u, 0u, 0u); break;
+    case EMU_IR_VF_FROM_U: t2_mve3(T2_MVE_VCVT_HI, T2_MVE_VCVT_F32_U32, 0u, 0u, 0u); break;
+    case EMU_IR_VF_TO_I:
+        t2_mve3(T2_MVE_VCVT_HI,
+                (rm == EMU_IR_FRM_RTZ) ? T2_MVE_VCVT_S32_F32 : T2_MVE_VCVTN_S32_F32, 0u, 0u,
+                0u);
+        break;
+    default: /* TO_U */
+        t2_mve3(T2_MVE_VCVT_HI,
+                (rm == EMU_IR_FRM_RTZ) ? T2_MVE_VCVT_U32_F32 : T2_MVE_VCVTN_U32_F32, 0u, 0u,
+                0u);
+        break;
+    }
+    return 0u;
+}
+
+/*
+ * EMU_IR_VFOP in MVE, a register of the group at a time: P0 its active
+ * elements, the operation, and FPSCR read after it. Where that has a flag of
+ * vfop_mve_doubt's the register is not written, and it and those after it are
+ * vfop_loop's, at the block's end. r0 is FPSCR as it was before the register:
+ * the flags of those that were written are in it, and the guest's of before.
+ * One of them the same as a doubt's sends every register of the block that way,
+ * until its exit takes them: slower, and right.
+ */
+static void lower_vfop_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t op = EMU_IR_VFOP_OP(in->aux);
+    const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
+    const bool vf = EMU_IR_VFOP_VF(in->imm) != 0u;
+    const bool masked = EMU_IR_VFOP_MASKED(in->imm) != 0u;
+    const bool same = !vf && EMU_IR_VOP_VS1(in->imm) == EMU_IR_VOP_VS2(in->imm);
+    const uint32_t doubt = vfop_mve_doubt(op);
+    cold_t c = {.emit = cold_vfop, .in = in};
+
+    if (vf) {
+        ld_operand_k(T2_R0, in->a);
+        t2_vdup(2u, 1u, T2_R0);
+    }
+    if (op >= EMU_IR_VF_SGNJ && op <= EMU_IR_VF_SGNJX && !same) {
+        t2_imm32(T2_R1, 0x80000000u);
+        t2_vdup(2u, 3u, T2_R1);
+    }
+    ld_operand_k(T2_R3, in->b);
+    mve_vfile(t);
+    if (doubt != 0u) {
+        t2_vmrs(T2_R0);
+    }
+    for (uint32_t r = 0; r < nregs; r++) {
+        const int32_t od = (int32_t)(EMU_IR_VREG_BYTES * (EMU_IR_VOP_VD(in->imm) + r));
+
+        pool_check_reach();
+        mve_active(2u, r, masked, EMU_IR_VOP_MREG(in->imm));
+        t2_vldrw(0u, T2_R12, (int32_t)(EMU_IR_VREG_BYTES * (EMU_IR_VOP_VS2(in->imm) + r)));
+        if (!vf && !EMU_IR_VF_IS_UNARY(op)) {
+            t2_vldrw(1u, T2_R12, (int32_t)(EMU_IR_VREG_BYTES * (EMU_IR_VOP_VS1(in->imm) + r)));
+        }
+        if (EMU_IR_VF_IS_FMA(op)) {
+            t2_vldrw(2u, T2_R12, od);
+        }
+
+        const uint32_t q = vfop_mve_one(op, EMU_IR_VFOP_RM(in->aux), same);
+
+        if (doubt != 0u) {
+            t2_vmrs(T2_R1);
+            (void)t2_movs_imm8(T2_R2, EMU_IR_VREG_BYTES * r);
+            t2_tst_imm(T2_R1, (uint16_t)doubt);
+            c.at[c.nat++] = t2_bcond_forward(0x1u); /* NE */
+            if (r + 1u != nregs) {
+                t2_mov(T2_R0, T2_R1);
+            }
+        }
+        t2_vpst();
+        t2_vstrw(q, T2_R12, od);
+    }
+    if (doubt != 0u) {
+        cold_note(&c, t);
+    }
+}
+
+/* The whole of it by vfcmp_loop, nothing having been written, under FPSCR as it
+ * was (s8). */
+static void cold_vfcmp(const cold_t *c, const emu_ir_target_t *t)
+{
+    cold_patch(c, 0u);
+    t2_vmov_core(8u, T2_R1, true);
+    t2_vmsr(T2_R1);
+    if (EMU_IR_VCMP_VX(c->in->aux)) {
+        t2_vfp1(T2_VABS_VMOV, false, T2_S3, 4u);
+    }
+    vfcmp_loop(c->in, t);
+    cold_back(c);
+}
+
+/*
+ * EMU_IR_VFCMP in MVE, as lower_vcmp_mve for words, but the active elements in
+ * P0 first: one that is not raises nothing. The bits gather in r0. Less is
+ * greater with its operands changed over: VCMP's LT is "not GE", true of a NaN.
+ * And it signals for a quiet NaN whatever it asks, where RISC-V's equal and not
+ * equal do not: an invalid operation is theirs a doubt, as a subnormal is.
+ */
+static void lower_vfcmp_mve(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    static const uint8_t k_cc[EMU_IR_VFC_COUNT] = {
+        T2_VCC_EQ, T2_VCC_NE, T2_VCC_GT /* swapped */, T2_VCC_GE /* swapped */,
+        T2_VCC_GT, T2_VCC_GE,
+    };
+    const uint32_t cmp = EMU_IR_VCMP_OP(in->aux);
+    const bool vf = EMU_IR_VCMP_VX(in->aux);
+    const uint32_t nregs = EMU_IR_VOP_NREGS(in->imm);
+    const bool swap = cmp == EMU_IR_VFC_LT || cmp == EMU_IR_VFC_LE;
+    const uint32_t doubt = FPSCR_IDC | ((cmp <= EMU_IR_VFC_NE) ? FPSCR_IOC : 0u);
+    cold_t c = {.emit = cold_vfcmp, .in = in};
+
+    t2_vmrs(T2_R1);
+    t2_vmov_core(8u, T2_R1, false);
+    if (vf) {
+        ld_operand_k(T2_R0, in->a);
+        t2_vdup(2u, 1u, T2_R0);
+    }
+    ld_operand_k(T2_R3, in->b);
+    mve_vfile(t);
+    emit_pooled(T2_R1, (uint32_t)(uintptr_t)k_vcmp_w32);
+    t2_vldrw(3u, T2_R1, 0);
+    for (uint32_t r = 0; r < nregs; r++) {
+        const uint32_t into = (r == 0u) ? T2_R0 : T2_R2;
+
+        pool_check_reach();
+        mve_active(2u, r, EMU_IR_VCMP_MASKED(in->aux), EMU_IR_VOP_MREG(in->imm));
+        t2_vldrw(0u, T2_R12, (int32_t)(EMU_IR_VREG_BYTES * (EMU_IR_VOP_VS2(in->imm) + r)));
+        if (!vf) {
+            t2_vldrw(1u, T2_R12, (int32_t)(EMU_IR_VREG_BYTES * (EMU_IR_VOP_VS1(in->imm) + r)));
+        }
+        t2_vpst();
+        t2_vfcmp_mve(k_cc[cmp], swap ? 1u : 0u, swap ? 0u : 1u);
+        t2_vpst();
+        t2_vredv(T2_MVE_VADDVA_HI, T2_MVE_VADDV_LO, 2u, true, into, 3u);
+        if (r != 0u) {
+            t2_orr_shift(T2_R0, T2_R0, T2_R2, T2_LSL, 4u * r);
+        }
+    }
+    t2_vmrs(T2_R1);
+    t2_tst_imm(T2_R1, (uint16_t)doubt);
+    c.at[c.nat++] = t2_bcond_forward(0x1u); /* NE */
+    t2_mov(T2_R2, T2_R0);
+    vcmp_keep(in, t, 0u);
+    cold_note(&c, t);
 }
 
 #endif /* EMU_IR_VECTOR */
@@ -7947,17 +8224,7 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
             t->vreg_offset == NULL) {
             return false;
         }
-        if (in->op == (uint8_t)EMU_IR_VOPM && have_mve() && vfile_mve(t)) {
-            const uint32_t vop = EMU_IR_VOP_OP(in->aux);
-
-            /* the single-width forms and the merge, under P0 (VPSEL) */
-            if (vop == EMU_IR_V_MERGE ||
-                vop_mve(vop, EMU_IR_VOP_SEW(in->aux), EMU_IR_VOP_RM(in->imm))) {
-                lower_vop_mve(in, t);
-                break;
-            }
-        }
-        if (in->op == (uint8_t)EMU_IR_VOP && have_mve() && vfile_mve(t)) {
+        if (have_mve() && vfile_mve(t)) { /* a mask, and the merge's, in P0 */
             const uint32_t vop = EMU_IR_VOP_OP(in->aux);
             const uint32_t vsew = EMU_IR_VOP_SEW(in->aux);
 
@@ -7970,7 +8237,7 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
                 lower_vop_narrow_mve(in, t);
                 break;
             }
-            if (vop_mve(vop, vsew, EMU_IR_VOP_RM(in->imm))) {
+            if (vop == EMU_IR_V_MERGE || vop_mve(vop, vsew, EMU_IR_VOP_RM(in->imm))) {
                 lower_vop_mve(in, t);
                 break;
             }
@@ -8015,6 +8282,10 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         if (!emu_ir_can_lower(EMU_IR_VFCMP, in->aux) || t->vreg_offset == NULL) {
             return false;
         }
+        if (have_mve() && vfile_mve(t)) {
+            lower_vfcmp_mve(in, t);
+            break;
+        }
         lower_vfcmp(in, t);
         break;
 
@@ -8051,6 +8322,10 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         if (!emu_ir_can_lower(EMU_IR_VFOP, in->aux) || t->vreg_offset == NULL ||
             t->vreg_offset(31u) != t->vreg_offset(0u) + 31u * EMU_IR_VREG_BYTES) {
             return false;
+        }
+        if (have_mve() && vfile_mve(t) && vfop_mve(EMU_IR_VFOP_OP(in->aux))) {
+            lower_vfop_mve(in, t);
+            break;
         }
         lower_vfop(in, t);
         break;
@@ -8774,7 +9049,7 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
         st_slot(T2_R0, SCRATCH_FPSCR);
         t2_imm32(T2_R1, 0x02000000u); /* DN */
         t2_orr(T2_R0, T2_R0, T2_R1);
-        t2_imm32(T2_R1, ~0x01C0001Fu); /* FZ, RMode, IOC..IXC */
+        t2_imm32(T2_R1, ~0x01C0009Fu); /* FZ, RMode, IOC..IXC, IDC */
         t2_and(T2_R0, T2_R0, T2_R1);
         t2_vmsr(T2_R0);
     }

@@ -30,9 +30,8 @@
  * through the RAM window inlined in full or in part, with the image
  * window, or through a four-entry data TLB, as the input chooses.
  *
- * What it cannot see: the FP exception flags (the reference computes
- * none), FSQRT and FMA (the reference declines them), how EMU_IR_VFOP
- * rounds (its reference is C's floats on the same FPU, f_vfop), and the Thumb-2
+ * What it cannot see: the scalar FP's exception flags (the reference
+ * computes none), FSQRT and FMA (the reference declines them), and the Thumb-2
  * lowering, which needs a board -- where this same file runs the corpus
  * built here, compiled with EMU_IR_BOARD into a firmware of its own
  * (tests/ir-board, scripts/ir-board.sh): the Thumb-2 lowering against
@@ -429,21 +428,16 @@ static void f_fp_flags(emu_cpu_t *cpu, uint32_t flags)
 }
 
 /*
- * EMU_IR_VFOP's element, for the reference: C's float arithmetic under
- * round to nearest, a NaN made the canonical one. It is the host's FPU,
- * which the lowering uses too -- so this sees how an operation is
- * lowered (its operands, the mask, vl, the fused forms' signs, the NaN)
- * and not how the unit rounds, which test_lower_vfop asks of x86-64 and
- * the guests of the board. No flags, as for the scalar operations, but
- * for the compares of floats, whose one flag is exact: invalid for a
- * signalling NaN, and for LT and LE a quiet one (g_fe_exact) -- and for
- * what is not arithmetic at all, whose answers and flags are vf_ref.h's.
- * The generator asks only for RNE, and for RTZ of the conversions.
+ * EMU_IR_VFOP's element, for the reference: vf_ref.h's, in integers, answer
+ * and flags. It was C's float arithmetic, on the FPU that the lowering uses
+ * too, and no flags, until a line that puts FPSCR back was taken out of
+ * lower_vfop_mve and nothing here said so. The compares of floats have one
+ * flag: invalid for a signalling NaN, and for LT and LE a quiet one. The
+ * generator asks only for RNE, and for RTZ of the conversions.
  */
 static uint32_t f_vfop(uint32_t op, uint32_t a, uint32_t b, uint32_t c,
                        uint32_t rm, uint32_t *flags)
 {
-    float x, y, z, r;
     uint32_t u;
 
     if (vf_ref_more(op, a, b, rm, flags, &u)) {
@@ -465,28 +459,7 @@ static uint32_t f_vfop(uint32_t op, uint32_t a, uint32_t b, uint32_t c,
         }
         return (op == EMU_IR_VF_FEQ) ? ka == kb : (op == EMU_IR_VF_FLT) ? ka < kb : ka <= kb;
     }
-    memcpy(&x, &a, 4u);
-    memcpy(&y, &b, 4u);
-    memcpy(&z, &c, 4u);
-    switch (op) {
-    case EMU_IR_VF_ADD: r = x + y; break;
-    case EMU_IR_VF_SUB: r = x - y; break;
-    case EMU_IR_VF_RSUB: r = y - x; break;
-    case EMU_IR_VF_MUL: r = x * y; break;
-    case EMU_IR_VF_DIV: r = x / y; break;
-    case EMU_IR_VF_RDIV: r = y / x; break;
-    case EMU_IR_VF_SQRT: r = __builtin_sqrtf(x); break;
-    case EMU_IR_VF_MACC: r = __builtin_fmaf(y, x, z); break;
-    case EMU_IR_VF_NMACC: r = __builtin_fmaf(-y, x, -z); break;
-    case EMU_IR_VF_MSAC: r = __builtin_fmaf(y, x, -z); break;
-    case EMU_IR_VF_NMSAC: r = __builtin_fmaf(-y, x, z); break;
-    case EMU_IR_VF_MADD: r = __builtin_fmaf(y, z, x); break;
-    case EMU_IR_VF_NMADD: r = __builtin_fmaf(-y, z, -x); break;
-    case EMU_IR_VF_MSUB: r = __builtin_fmaf(y, z, -x); break;
-    default: r = __builtin_fmaf(-y, z, x); break; /* NMSUB */
-    }
-    memcpy(&u, &r, 4u);
-    return ((u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u) ? 0x7FC00000u : u;
+    return vf_ref_arith(op, a, b, c, flags);
 }
 
 static uint32_t off_reg(uint32_t n)
@@ -2287,8 +2260,8 @@ static int g_show = -1;
 
 /*
  * Whether the reference reports every FP flag this block raises: its
- * arithmetic goes by the host's FPU and reports none, so only a block
- * whose FP is all compares into a mask. Until it asked this, `fe` was
+ * scalar arithmetic goes by the host's FPU and reports none, so only a block
+ * whose FP is all on vectors. Until it asked this, `fe` was
  * never compared, and an LT quiet for a quiet NaN passed 778 inputs, 14
  * of them made to show it.
  */
@@ -2299,17 +2272,8 @@ static bool fe_exact(const emu_ir_block_t *b)
     for (uint32_t i = 0; i < b->count; i++) {
         const uint8_t op = b->insn[i].op;
 
-        if (op == (uint8_t)EMU_IR_VFOP &&
-            EMU_IR_VFOP_OP(b->insn[i].aux) >= EMU_IR_VF_MIN) {
-            continue; /* vf_ref.h's: exact */
-        }
-        if (op == (uint8_t)EMU_IR_VFRED &&
-            EMU_IR_VFOP_OP(b->insn[i].aux) != EMU_IR_VFR_SUM) {
-            continue;
-        }
-        if (op == (uint8_t)EMU_IR_VFOP || op == (uint8_t)EMU_IR_VFRED ||
-            (op >= (uint8_t)EMU_IR_FADD && op <= (uint8_t)EMU_IR_FCLASS &&
-             op != (uint8_t)EMU_IR_FSGNJ)) {
+        if (op >= (uint8_t)EMU_IR_FADD && op <= (uint8_t)EMU_IR_FCLASS &&
+            op != (uint8_t)EMU_IR_FSGNJ) {
             return false;
         }
     }

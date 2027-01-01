@@ -668,7 +668,8 @@ special value -- a zero, a subnormal, the largest finite, an infinity, a
 quiet or signalling NaN -- into one of its groups. The reference is C's
 floats (`f_vfop`), on the host's FPU as the lowering is: it sees which
 operand is which, the mask, vl, the fused forms' signs and the NaN, not
-the rounding or the flags. Two minutes on the host, 249,932 blocks
+the rounding or the flags (integers, rounding and flags since 2027-01-01,
+[below](#vectors-of-floats-and-their-flags)). Two minutes on the host, 249,932 blocks
 compared clean; SSE's reversed subtract not reversed found at input
 #8053, the mask not ANDed in at #220. The corpus on the F746, 14,457
 inputs in four slices, clean; on its first slice the fused product's
@@ -787,7 +788,8 @@ flags. A compare's one flag it can have exactly, and a block whose only
 FP is compares is held to it (`fe_exact`). On x86-64 the mutant that
 compares the inactive lanes too, which changes nothing but NV, is found
 at input 54,125. The flags of `EMU_IR_VFOP` are `test_lower_vfop`'s and the
-guests' still.
+guests' still -- until 2027-01-01, when it had them as well
+([vectors of floats](#vectors-of-floats-and-their-flags)).
 
 `regressions/ir/vfirst-first-bit-past-word-1`,
 `vfcmp-inactive-lane-raises-nv` and `vfcmp-ge-of-a-quiet-nan` keep them.
@@ -976,6 +978,9 @@ put right):
 | M7, M33 | 33,273 | 33,128 | 92 | **0** |
 | M55, with Helium's lowerings | 33,273 | 33,136 | 84 | **0** |
 
+And on the F746 itself, the corpus in seven slices of two minutes: 31,266
+given, none different.
+
 The rest are blocks that the reference declines, as on the host. The M55's is
 the first corpus that Helium's lowerings have had: the N6's checks were
 guests.
@@ -1025,7 +1030,44 @@ table above.
 
 What keeps it: the report counts each plain operation in the blocks compared,
 `ir-guest.py` adds the counts up, and a replay of 200 inputs or more with none of one
-is not clean. With the old switch put back it names ten of the sixteen.
+is not clean. With the old switch put back it names ten of the sixteen. For a directory
+named on its command line, whose inputs may be for one thing, it says so and no more.
+
+### Vectors of floats, and their flags
+
+Helium's floats need a way out: it flushes subnormals, and what it doubts goes to a
+loop of VFP's ([backend/thumb2.md](backend/thumb2.md#floats)). 37,140 blocks were
+the same on the emulated M55, and few of them had gone that way: the generator puts one
+special value in the first elements of a group, all alike, and what is worth asking is a
+doubt that begins at a register that is not the first.
+
+`tests/ir-board/draw-floats.py DIR COUNT [SEED]` fills the three groups of an operation
+first: ordinary numbers, one or a few that are not, at a place, and ordinary ones again
+under it. It is the third of `ir-guest.py --draw`'s. How many inputs differ with one line
+broken, on an ordinary draw of vector operations, on the whole corpus and on this one:
+
+| | of 1,262 | of 31,266 | of 400 |
+|---|---|---|---|
+| no way out | 21 | 494 | 60 |
+| the loop begins at the group's first register | 7 | 20 | 15 |
+| the mask not moved on with it | 5 | 34 | 9 |
+| an equality of quiet NaNs taken at its word | 2 | 29 | 3 |
+| the flags of the registers before it lost | 1 | 1 | 3 |
+| FPSCR not put back | 0 | 4 | 2 |
+
+Four of the last column's are kept (`tests/fuzz/regressions/ir/floats-*`).
+
+The last two rows are with what follows. Before it they were nought but for one input, of
+the 400. A register that
+Helium calls an underflow and is none (an exact subnormal) leaves the flag set, and the
+replay kept the flags of vector arithmetic and did not compare them: its reference was C's
+floats, on the FPU that the lowering uses too, with no flags at all. Nor did `vecfp`
+notice, on the N6 itself. So `vf_ref.h` does the arithmetic in integers now, answer and
+flags, with tininess after rounding, and is held to the host's SSE and FMA3 over a million
+cases (`test_vf_ref_arith`) -- which wanted a relation of its own, `(1 + k)(1 - k)` of the
+least normal, to ask about a number that is tiny before it is rounded and not after.
+Nothing else differed for being asked: the 31,266 inputs on x86-64, and VFP's loop on the
+M7 and the M33, the F746's own M7 among them for the thousand of floats.
 
 
 ## Translation and protection: RV32

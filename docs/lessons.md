@@ -8342,3 +8342,25 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
 - **The word that a move is over may be written another way.** Writes were kept for a later exit where the next SETF
   wrote over their bits. On a target whose flags are a register of the guest's a PUT writes over them as well: for x86-64,
   which moves PUTs too, it was looked at; Thumb-2 moves none, and there it was not even seen (`emu_ir_sink`).
+- **What was measured and given up is asked again when the measure was a short one.** "MVE's single precision was
+  tried and taken out: at most 5.6% of vfbench", on 2026-11-18, and it stood in the list as a thing hardly worth its
+  guard. With the guard it is 27% of vfbench at 3,000 rounds. At the guest's 20 rounds, its default, the same two
+  firmwares are 44.66 and 41.22, 7.7%: most of that run is the translator's. The third benchmark
+  here whose default size was one for a test (`VLOOPS_ROUNDS`, the 68000's CoreMark).
+- **A way out for odd data is drawn odd data.** Helium's floats go back to an element at a time where FPSCR
+  has a doubt, and 37,140 blocks agreed. How many had asked? With the group begun again at its first register, 7 of an
+  ordinary draw of 1,262 and 20 of the corpus's 31,266 see it; of 400 drawn for it, 15 (`draw-floats.py`). The count is asked with each
+  line broken, on each set of inputs. The first version of this lesson said that the corpus had agreed with no way out at all:
+  written from memory, and run before it was committed, 494 of its inputs do not.
+- **A reference that says nothing of a thing leaves it to everybody else, and nobody else asked.** The replay took a
+  vector's arithmetic from C's floats, with a comment that it sees no flags. The line that puts FPSCR back before the
+  second try could go: none of 31,266 blocks replayed was different, and `vecfp`, which folds fflags, printed the same sum on the
+  N6. Two hundred lines of integers give the answer and the flags; the host's own FPU holds them over a million cases, and one of
+  the four mutants of those lines lived until a product was made that is tiny before rounding and not after.
+- **A lowering is paid for in room by the board that has none.** Flags in the APSR were measured on three boards,
+  replayed on three cores and pushed, and `n6-armv81m-tz` had not linked since: 160 bytes to spare before it, 4,736
+  short after. Helium's floats took two more rows with them, found by building the tightest first. The fifth time here.
+  `build-matrix.sh n6` is seven rows; it goes with every change to `src/backend/thumb2/`.
+- **Moving a table moves what is beside it.** The table of the JIT's blocks went to the memory where its buffer is, above
+  it, and the buffer slid 20 KB down: CoreMark 0.8% slower and `vfbench` 1.0%. The table below and the buffer at the address it had:
+  0.4% and nothing.

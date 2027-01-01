@@ -385,7 +385,9 @@ Each has cost more than one session, and every one recurred.
   (`every-write-of-*`).
 - **Before drawing more, ask how many of the inputs get there**: a trap in place
   of the line. Mutants lived through 4,000 inputs that reached it in one of 150:
-  its numbers were ones no instruction can hold (`draw-exits.py`).
+  its numbers were ones no instruction can hold (`draw-exits.py`). And a way out for
+  odd data is drawn odd data: a broken line of Helium's was seen by 7 inputs of 1,262, and
+  20 of a corpus of 31,266, and by 15 of 400 drawn for it (`draw-floats.py`).
 - **A permit is as narrow as what it permits, or it hides the next defect**: three
   of `fuzz-rv32-spike`'s asked for the CSR and not for the difference, and each hid
   one that was known; every saved input replayed on the code from before showed it.
@@ -425,7 +427,9 @@ Each has cost more than one session, and every one recurred.
   asks**: fuzz-ir accumulated the FP flags and left them out of
   `same()`, with a comment; `VCMPE` made `VCMP` passed 14 inputs made to
   show it. Compare what the reference has exactly, where it has it
-  (`fe_exact`).
+  (`fe_exact`) -- and give it what it has not: it said nothing of the flags of a
+  vector's arithmetic, and FPSCR not put back passed that replay and a guest on the
+  N6 (`vf_ref_arith`, in integers).
 - **A surviving mutant may be a line that does nothing**: three of
   four SysTick-flag mutants passed a latency test written for them,
   because `scs_write` sets the flag for every SCS write first. Read the
@@ -809,7 +813,8 @@ Each has cost more than one session, and every one recurred.
   map (`callgrind-ab.sh` refuses a stopped guest). And a clock that has not
   started measures nothing: FENCE.I is 47% of a Linux boot by the wall, 10%
   by the kernel's.
-- **A short run is a run of the translator** (and a third time: the 68000's CoreMark at 2 iterations,
+- **A short run is a run of the translator** (Helium's floats, given up as "at most 5.6%"
+  of vfbench, were 7.7% of its 20 rounds and 27% of 3,000; and a third time: the 68000's CoreMark at 2 iterations,
   126 host cycles an instruction for 15.6): 39 vector loops at 4 rounds
   read 88 host cycles an instruction, at 100 rounds 152, nine tenths of it
   scalar floating point stepped by the interpreter (`VLOOPS_ROUNDS`).
@@ -905,7 +910,9 @@ Each has cost more than one session, and every one recurred.
   for the kernels' figure while its default build, carrying isatest, sat
   13.5 KB past its ROM -- and again, 1,472 bytes, under a vector figure
   taken with a smaller guest, and 17 KB in the row with the network, from
-  the permutations' commit to the next whole matrix. And a row that links may not start: from
+  the permutations' commit to the next whole matrix, and 4.7 KB in ARMv8.1-M's with
+  TrustZone from the APSR's: a change to the lowering is followed by
+  `build-matrix.sh n6`. And a row that links may not start: from
   1ed5be1 the N6 started no RV32 guest -- its region table two short,
   hidden by the two RV32 left spare until E-Trace took them -- through
   every matrix run, until a board run was made there for something else

@@ -3906,7 +3906,7 @@ static void test_lower_vmems(void)
  * (a signalling NaN, a zero divisor) fails on fflags alone. RMM is not
  * asked: C cannot set it.
  */
-#include <xmmintrin.h>
+#include <immintrin.h>
 
 #include "../fuzz/vf_ref.h"
 
@@ -4205,6 +4205,111 @@ static void test_lower_vfop(void)
     CHECK_EQ(refs, EMU_IR_VF_COUNT * 4u * 4u * 40u);
     /* the flags were asked, not just zero */
     CHECK(flagged > EMU_IR_VF_MIN * 4u * 4u * 40u / 2u);
+}
+
+/*
+ * And its arithmetic, against SSE's and FMA3's: a million pairs and triples
+ * whose exponents make the result subnormal, overflow, or cancel, with special
+ * values among them, answer and flags. x86 has RISC-V's tininess, after
+ * rounding, and its NaN once made canonical.
+ */
+__attribute__((target("fma"))) static float vf_hw_fma(float a, float b, float c)
+{
+    volatile float r = _mm_cvtss_f32(_mm_fmadd_ss(_mm_set_ss(a), _mm_set_ss(b), _mm_set_ss(c)));
+
+    return r;
+}
+
+static uint32_t vf_edge(uint32_t *seed)
+{
+    static const uint32_t k[] = {
+        0u, 1u, 0x007FFFFFu, 0x00800000u, 0x00800001u, 0x3F7FFFFFu, 0x3F800000u,
+        0x7F7FFFFFu, 0x7F800000u, 0x7FC00000u, 0x7F800001u, 0x3F000000u,
+    };
+    const uint32_t s = *seed = *seed * 1664525u + 1013904223u;
+    const uint32_t r = (s >> 7) ^ (s << 13), sign = s & 0x80000000u;
+    static const uint8_t near[8] = {0u, 1u, 2u, 24u, 64u, 127u, 190u, 253u};
+
+    if ((r & 7u) == 0u) {
+        return sign | k[(r >> 3) % (sizeof(k) / sizeof(k[0]))];
+    }
+    /* few bits, half the time: the exact ones and the ties */
+    return sign | (((uint32_t)near[(r >> 3) & 7u] + ((r >> 6) & 3u)) % 255u) << 23 |
+           (((r & 0x100u) != 0u) ? (r >> 9) & 0x7FFFFFu : (r << 14) & 0x7C0000u);
+}
+
+static void test_vf_ref_arith(void)
+{
+    const uint32_t ops = __builtin_cpu_supports("fma") ? EMU_IR_VF_MIN : EMU_IR_VF_MACC;
+    unsigned bad = 0u, under = 0u, tiny_exact = 0u, over = 0u, exact = 0u;
+    uint32_t seed = 0x1F83D9ABu;
+
+    for (uint32_t i = 0; i < 1000000u; i++) {
+        const uint32_t op = i % ops;
+        uint32_t a = vf_edge(&seed), b = vf_edge(&seed);
+        uint32_t c = (i & 0x40u) != 0u ? a ^ 0x80000000u : vf_edge(&seed);
+
+        if (i % 11u == 0u) { /* 1 - k^2 2^-46 of the least normal, which it rounds to */
+            const uint32_t k = 1u + (seed >> 9) % 2000u;
+
+            a = 0x3F800000u + k;
+            b = 0x00800000u - k;
+            c = (op < EMU_IR_VF_MADD) ? seed & 0x80000000u : a;
+            if (op >= EMU_IR_VF_MADD) {
+                a = 0u;
+            }
+        }
+        const uint32_t saved = _mm_getcsr();
+        volatile float x = vf_f(a), y = vf_f(b), z = vf_f(c), g;
+        uint32_t flags = 0u, r;
+
+        _mm_setcsr(0x1F80u);
+        switch (op) {
+        case EMU_IR_VF_ADD: g = x + y; break;
+        case EMU_IR_VF_SUB: g = x - y; break;
+        case EMU_IR_VF_RSUB: g = y - x; break;
+        case EMU_IR_VF_MUL: g = x * y; break;
+        case EMU_IR_VF_DIV: g = x / y; break;
+        case EMU_IR_VF_RDIV: g = y / x; break;
+        case EMU_IR_VF_SQRT: g = _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x))); break;
+        case EMU_IR_VF_MACC: g = vf_hw_fma(y, x, z); break;
+        case EMU_IR_VF_NMACC: g = vf_hw_fma(-y, x, -z); break;
+        case EMU_IR_VF_MSAC: g = vf_hw_fma(y, x, -z); break;
+        case EMU_IR_VF_NMSAC: g = vf_hw_fma(-y, x, z); break;
+        case EMU_IR_VF_MADD: g = vf_hw_fma(y, z, x); break;
+        case EMU_IR_VF_NMADD: g = vf_hw_fma(-y, z, -x); break;
+        case EMU_IR_VF_MSUB: g = vf_hw_fma(y, z, -x); break;
+        default: g = vf_hw_fma(-y, z, x); break;
+        }
+        uint32_t fe = vf_fe(_mm_getcsr());
+        uint32_t want = vf_u(g);
+
+        _mm_setcsr(saved);
+        if (vf_is_nan(want)) {
+            want = VF_QNAN;
+        }
+        if (op >= EMU_IR_VF_MACC) { /* x86 is quiet for inf * 0 + qNaN; RISC-V not */
+            const uint32_t m = (op >= EMU_IR_VF_MADD) ? c : a, p = b & 0x7FFFFFFFu;
+
+            if (((m & 0x7FFFFFFFu) == VF_INF && p == 0u) ||
+                ((m & 0x7FFFFFFFu) == 0u && p == VF_INF)) {
+                fe |= EMU_IR_FE_INVALID;
+            }
+        }
+        r = vf_ref_arith(op, a, b, c, &flags);
+        if ((r != want || flags != fe) && bad++ < 10u) {
+            printf("  op %u of %08x %08x %08x: %08x %x, x86 %08x %x\n", (unsigned)op,
+                   (unsigned)a, (unsigned)b, (unsigned)c, (unsigned)r, (unsigned)flags,
+                   (unsigned)want, (unsigned)fe);
+        }
+        under += (fe & EMU_IR_FE_UNDERFLOW) != 0u;
+        over += (fe & EMU_IR_FE_OVERFLOW) != 0u;
+        exact += fe == 0u;
+        tiny_exact += fe == 0u && (want & 0x7F800000u) == 0u && (want << 1) != 0u;
+    }
+    CHECK_EQ(bad, 0u);
+    /* each was asked, and often */
+    CHECK(under > 20000u && over > 20000u && exact > 100000u && tiny_exact > 1000u);
 }
 
 /*
@@ -6886,6 +6991,7 @@ void test_ir(void)
     test_lower_vmems();
     test_lower_vmem();
     test_vf_ref_conversions();
+    test_vf_ref_arith();
     test_lower_vfop();
     test_lower_vfred();
     test_lower_vfcmp();

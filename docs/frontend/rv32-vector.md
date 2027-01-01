@@ -478,7 +478,10 @@ GCC vectorised, three have their `vsetvli` outside the loop.
 single-width operations and the whole-group copies 16 bytes an
 instruction, where the F746's DSP extension does 4: vecbench under the
 JIT 25.02 to 20.45 host cycles an instruction
-([backend/thumb2.md](../backend/thumb2.md#helium-mve-on-the-n6)).
+([backend/thumb2.md](../backend/thumb2.md#helium-mve-on-the-n6)). Single
+precision too since 2027-01-01, a register at a time where no subnormal is
+in the way: vfbench 17.52 to 12.79
+([backend/thumb2.md](../backend/thumb2.md#floats)).
 `tests/guest/vecops.c` (`guest-vecops-both`) runs every operation it
 covers -- and the reductions, masked operations and `vmerge`, and at
 e8 and e16 under m1 and m2 the widening multiply-adds and narrowing
@@ -547,8 +550,7 @@ the whole group ([backend/thumb2.md](../backend/thumb2.md#a-whole-group-in-line-
 **Also the helper's, on every backend, and
 in none of these loops**: `vdiv` and `vrem`, `vadc` and `vmadc`, the
 saturating adds, `vsmul`, `vfwcvt`, `vfclass` and the estimates, `vsm.v`, the
-fault-only-first loads. On the N6 the masked widening and narrowing forms
-keep the DSP path. Nor is a group of m4 or m8 walked by a loop on Thumb-2,
+fault-only-first loads. Nor is a group of m4 or m8 walked by a loop on Thumb-2,
 which matters only under a 32 KB buffer (vecbench 15.25 host cycles an
 instruction at 64 KB, 39.41 at 16), and no firmware with the vector unit has
 one. On the boards, 40 rounds, 4,104,354

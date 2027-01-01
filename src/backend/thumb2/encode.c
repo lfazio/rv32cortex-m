@@ -1298,6 +1298,15 @@ void t2_vcmp_mve(uint32_t sew, uint32_t cc, uint32_t qn, uint32_t qm)
                          (cc & 1u) | (qm << 1)));
 }
 
+/* VCMP.F32 cc, Qn, Qm, by the same bits: vcmp.f32 gt, q1, q0 is EE33 1F01.
+ * An operand that is a NaN makes LT and LE true, being "not GE", "not GT". */
+void t2_vfcmp_mve(uint32_t cc, uint32_t qn, uint32_t qm)
+{
+    t2_emit32((uint16_t)(0xEE31u | (qn << 1)),
+              (uint16_t)(0x0F00u | (((cc >> 2) & 1u) << 12) | (((cc >> 1) & 1u) << 7) |
+                         (cc & 1u) | (qm << 1)));
+}
+
 /* VPST: the next instruction predicated on P0. */
 void t2_vpst(void)
 {

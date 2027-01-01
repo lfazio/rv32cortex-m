@@ -874,11 +874,67 @@ default) -- two compares into v0, a masked `vrsub` and `vmerge` at e16
 The default vecbench, which has neither, translates the same code: on
 the N6 at 4,000 rounds 14.85 to 14.75, on the F746 15.24 to 15.25.
 
-Not yet in MVE: the vector FP -- which MVE computes flushing subnormals
-to zero whatever FPSCR says (`vfmul` of 0x3F7FFFFF and 0x00800000 gave
-0 and UF), and which was at most 5.6% of vfbench even without the
-guard that would need -- and the masked widening
-and narrowing forms, which keep the DSP path.
+**The masked widening and narrowing forms** (2027-01-01) take the unmasked ones' road
+with `mve_active`'s P0 in place of the window and of `VCTP`: a multiply-add keeps vd's old
+value where P0 is clear by `VPSEL`, a narrowing store is predicated as it was. `mve_active`
+wants r1, r2 and lr, so the sources' addresses are made again for each register, and the
+lanes that saturate gather in r0. No guest here is made of them.
+
+#### Floats
+
+MVE has single precision, and not RISC-V's: it rounds to nearest and flushes subnormals
+whatever FPSCR says (`vfmul` of 0x3F7FFFFF and 0x00800000 gave 0 and UF). This page had
+left it at that, tried on 2026-11-18 without a guard and worth "at most 5.6% of vfbench".
+That was at the size of a test: guard and all, it is 7.7% of vfbench's default 20 rounds
+(44.66 to 41.22), most of which are the translator's, and 27% of 3,000.
+
+`lower_vfop_mve` makes a register of the group at once -- the elements that are active in
+P0, the operation predicated, so that one that is not raises nothing -- and then reads
+FPSCR. What it looks for depends on the operation (`vfop_mve_doubt`):
+
+| | doubt |
+|---|---|
+| add, subtract, multiply, the fused forms | IDC, an operand flushed; UFC, a result |
+| least and greatest, to an integer | IDC; IOC, a NaN, of which MVE makes another answer |
+| the signs, from an integer | none |
+
+Without one the register is stored. With one it is not, and it and those after it are done an
+element at a time by VFP's loop, the one the M7 has, at the block's end (`cold_vfop`), under
+FPSCR as it was before that register: MVE says UFC for every result that is tiny before it is
+rounded, exact ones too, where RISC-V has a flag for those that are inexact and still tiny
+after. Division and the square root are not MVE's.
+
+A flag of the guest's own that is one of those sends every register of its kind to the loop
+until the block's exit takes it. That is right, and slower.
+
+**The compares** (`lower_vfcmp_mve`) are `VCMP` into P0, the bits gathered as the integers'
+are. Less is greater with its operands changed over, since MVE's LT is "not GE" and true of a
+NaN. And it signals for a quiet NaN whatever it asks, where RISC-V's equal and not equal do
+not: for those two IOC is a doubt as well. The first draw of 3,024 inputs found that, twice.
+
+On the N6 under the JIT, host cycles an instruction, checksums the same, 3,000 rounds:
+
+| `vfbench` | before | now | |
+|---|---|---|---|
+| the default seven | 17.52 | **12.79** | -27.0% |
+| `EMU_LAYOUT_PAD=1588` | 17.53 | **12.79** | -27.0% |
+| `saxpy` | 55.98 | 33.46 | -40.2% |
+| `dot` | 34.83 | 21.94 | -37.0% |
+| `arith` | 12.45 | 9.52 | -23.5% |
+| `norm`, a square root and a division | 18.84 | 16.52 | -12.3% |
+| `clamp` | 78.84 | 40.60 | -48.5% |
+| `horner` | 49.72 | 26.68 | -46.3% |
+| `convert` | 9.25 | 7.37 | -20.3% |
+| `select`, with the compares | 44.79 | 33.74 | -24.7% |
+
+`vloops`, the C loops, 36.90 to 35.80 and 36.74 to 36.01 at the two layouts; `vecbench` 13.60
+to 13.50. Where the numbers are made to be doubtful it costs: `vecmaskop-f`, whose compares
+have NaNs in most of their groups, is 24.82 to 26.00.
+
+`vecfp`, `vecround`, `vecops`, `vecmaskop-f`, `veccmp` and `fpedge-v` print on the N6 what
+they printed before. In the replay on our own M55, 37,277 inputs, none different; what it took to
+make that mean something is in
+[../fuzzing.md](../fuzzing.md#vectors-of-floats-and-their-flags).
 
 ## The guest pc, stored lazily
 
@@ -1817,6 +1873,10 @@ kept for an exit and made there over a later write of the whole word
 `ir-guest.py` on three cores, with inputs that are compares and side exits
 (`tests/ir-board/draw-exits.py`): the flags of an operation, of its result, of
 the same value against a number or its negation, and a branch on any of them.
+The whole corpus on them and on the F746, none different. Of 274 mutants of the
+new lines 118 live on 3,200 of those inputs: they lose a saving and no result,
+or are CMP3's, which that draw has not and the corpus finds. One was neither, `a + 0x80000000` for `a - 0x80000000`, which are one
+number with two Vs, and has its input now (`add-of-the-most-negative`).
 
 ### A loop's guest registers in host ones: measured, not kept
 

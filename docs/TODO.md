@@ -27,12 +27,6 @@ again for what they call not done, not modelled or not there, and it is here,
 each with its page: *Small* marks what looks like a change in one place.
 What those pages measured and gave up is still not.
 
-## The IR and the backends
-
-- [ ] **MVE for the vector FP and the masked widening and narrowing forms**, which
-      take the DSP path on the N6. MVE flushes subnormals whatever FPSCR says, so
-      the first needs a guard ([backend/thumb2.md](backend/thumb2.md)).
-
 ## Platforms
 
 ### The boards' peripherals, from a PC

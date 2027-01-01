@@ -338,6 +338,30 @@ void t2_vmrs_apsr(void);
 #define T2_MVE_VMAXV_HI 0xEEE2u
 #define T2_MVE_VMAXV_LO 0x0F00u
 /* VPSEL Qd, Qn, Qm: Qn where P0's bit for the byte is set, Qm where not */
+/* Single precision: rounded to nearest and flushed whatever FPSCR says. */
+#define T2_MVE_VFADD_HI 0xEF00u
+#define T2_MVE_VFSUB_HI 0xEF20u
+#define T2_MVE_VFADD_LO 0x0D40u
+#define T2_MVE_VFMUL_HI 0xFF00u
+#define T2_MVE_VFMUL_LO 0x0D50u
+#define T2_MVE_VFMA_HI 0xEF00u /* Qd += Qn * Qm */
+#define T2_MVE_VFMS_HI 0xEF20u
+#define T2_MVE_VFMA_LO 0x0C50u
+#define T2_MVE_VMAXNM_HI 0xFF00u
+#define T2_MVE_VMINNM_HI 0xFF20u
+#define T2_MVE_VMAXNM_LO 0x0F50u
+#define T2_MVE_VBIC_HI 0xEF10u /* Qn & ~Qm */
+/* Of one operand, Qn 0. */
+#define T2_MVE_VFABS_HI 0xFFB9u
+#define T2_MVE_VFABS_LO 0x0740u
+#define T2_MVE_VFNEG_LO 0x07C0u
+#define T2_MVE_VCVT_HI 0xFFBBu
+#define T2_MVE_VCVT_F32_S32 0x0640u
+#define T2_MVE_VCVT_F32_U32 0x06C0u
+#define T2_MVE_VCVT_S32_F32 0x0740u /* toward zero */
+#define T2_MVE_VCVT_U32_F32 0x07C0u
+#define T2_MVE_VCVTN_S32_F32 0x0140u /* to nearest */
+#define T2_MVE_VCVTN_U32_F32 0x01C0u
 #define T2_MVE_VPSEL_HI 0xFE31u
 #define T2_MVE_VPSEL_LO 0x0F01u
 void t2_vldrw(uint32_t qd, uint32_t rn, int32_t off);
@@ -366,6 +390,7 @@ void t2_vcmp_ne(uint32_t sew, uint32_t qn, uint32_t qm);
 #define T2_VCC_GT 5u
 #define T2_VCC_LE 7u
 void t2_vcmp_mve(uint32_t sew, uint32_t cc, uint32_t qn, uint32_t qm);
+void t2_vfcmp_mve(uint32_t cc, uint32_t qn, uint32_t qm);
 void t2_vredv(uint16_t hi, uint16_t lo, uint32_t sew, bool u, uint32_t rda,
               uint32_t qm);
 void t2_vmsr_p0(uint32_t rt);
