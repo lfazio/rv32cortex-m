@@ -4,9 +4,9 @@
  * multiply-adds, by their function fields: which are instructions, and what
  * those do to the flags and to the register they write.
  *
- * probe-march: rv32imafd_zfhmin_zicsr_zifencei
+ * probe-march: rv32imafd_zfh_zicsr_zifencei
  * probe-models: spike
- * probe-spike-isa: rv32imafd_zfhmin_zicsr_zifencei
+ * probe-spike-isa: rv32imafd_zfh_zicsr_zifencei
  * probe-max-insn: 4000000
  * probe-regs: s1 s2 s3 s4 s5 s6 s7 s8 s9 a1
  *

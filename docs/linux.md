@@ -452,7 +452,9 @@ the fix gives 6 failures.
 
 **It does not have to be a PLIC.** Established by booting without one: the kernel reaches driver
 init with *no* interrupt controller in the device tree, because
-the timer comes from the SBI TIME extension, IPIs from SBI IPI
+the timer comes from the SBI TIME extension (from `stimecmp` since the core
+has Sstc, whose ticks no longer go through M: one processor, two and
+four boot so), IPIs from SBI IPI
 and the console from SBI DBCN. So this blocks devices, not boot.
 Use the **APLIC the emulator already has** rather than writing a
 PLIC: a 6.12 kernel has `CONFIG_RISCV_APLIC=y` as well as

@@ -1560,8 +1560,8 @@ if((EMU_GUEST_ARCH_RV32 AND RV32_EXT_F) OR (EMU_GUEST_ARCH_G4MH AND G4MH_EXT_FPU
     # and G4MH's .D operations are the same SoftFloat entry points.
     #
     #
-    # Half precision, converted and never computed: ARMv7-M's VCVTB/VCVTT
-    # and RV32's Zfhmin, which rv_config.h turns on with F.
+    # Half precision, converted and never computed: ARMv7-M's VCVTB/VCVTT,
+    # and RV32's Zfh, whose arithmetic is that of singles (rv_fpu.c, h_end).
     #
     set(_need_f16 OFF)
     if(_any_cortex_m)
@@ -1598,7 +1598,8 @@ if((EMU_GUEST_ARCH_RV32 AND RV32_EXT_F) OR (EMU_GUEST_ARCH_G4MH AND G4MH_EXT_FPU
         list(APPEND _sf_names
             f16_add f16_sub f16_mul f16_div f16_sqrt f16_mulAdd
             f16_eq f16_lt f16_lt_quiet f16_roundToInt f64_roundToInt
-            s_addMagsF16 s_subMagsF16 s_mulAddF16 s_normRoundPackToF16)
+            s_addMagsF16 s_subMagsF16 s_mulAddF16 s_normRoundPackToF16
+            f16_to_f64 f64_to_f16)
     endif()
     if(_need_f64)
         list(APPEND _sf_names
@@ -1617,10 +1618,6 @@ if((EMU_GUEST_ARCH_RV32 AND RV32_EXT_F) OR (EMU_GUEST_ARCH_G4MH AND G4MH_EXT_FPU
             s_shiftRightJam128 s_shortShiftRightJam128
             s_shiftRightJam128Extra s_shortShiftRightJam128Extra
             s_le128 s_lt128)
-    endif()
-    # Zfhmin's FCVT.D.H and FCVT.H.D.
-    if(_need_f16 AND _need_f64)
-        list(APPEND _sf_names f16_to_f64 f64_to_f16)
     endif()
 
     set(_sf_src "")
@@ -1929,9 +1926,9 @@ if(EMU_GUEST_ARCH_RV32)
     if(RV32_EXT_A)
         string(APPEND _isa "_zacas_zalasr_zawrs")
     endif()
-    # Zfhmin follows F, as rv_config.h has it.
+    # Zfh follows F, as rv_config.h has it.
     if(RV32_EXT_F)
-        string(APPEND _isa "_zfhmin")
+        string(APPEND _isa "_zfh_zfhmin")
     endif()
     if(RV32_EXT_C AND RV32_EXT_ZCB)
         string(APPEND _isa "_zcb")
@@ -1970,7 +1967,7 @@ if(EMU_GUEST_ARCH_RV32)
     endif()
     # Sscofpmf and Svinval follow S and Zihpm, which have no option:
     # rv_config.h turns them on.
-    string(APPEND _isa "_sscofpmf_svinval")
+    string(APPEND _isa "_sscofpmf_sstc_svinval")
     if(BUILD_TESTING AND TARGET emu-host AND TARGET guest-hello)
         add_test(NAME rv32-isa-string
                  COMMAND emu-host "${CMAKE_BINARY_DIR}/guest/hello.bin")

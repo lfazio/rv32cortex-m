@@ -103,11 +103,7 @@ cfg_src="$here/tests/arch-test/$cfg_name"
 # and account for every directory, by adding it here or by saying below
 # why not.
 #
-#   Zabha, ZacasZabha, Zcmop, Zfa*, Zfh, ZfhD,
-#   Zfbfmin, Zimop                                   not implemented --
-#                                                    Zfh is the half
-#                                                    arithmetic; Zfhmin
-#                                                    and ZfhminD are named
+#   Zabha, ZacasZabha, Zcmop, Zfa*, Zfbfmin, Zimop   not implemented
 #   (Zkr has no directory: the checkout generates no
 #   test for it, so tests/arch-test/probes/zkr.S
 #   holds it to Sail and Spike)
@@ -116,7 +112,7 @@ cfg_src="$here/tests/arch-test/$cfg_name"
 #                                                    MISALIGNED_LDST false
 #   Svadu, SvaduPMP, Svnapot, Svpbmt                 not implemented;
 #                                                    Svade is the choice
-extensions="${ARCH_TEST_EXTENSIONS:-I,M,Zmmul,Zaamo,Zalrsc,Zca,Zicsr,Zicntr,Zifencei,Zicbom,Zicbop,Zicboz,Zicond,Zihintntl,ZihintntlZca,Zihintpause,Zihpm,Zbb,Zba,Zbc,Zbs,Zbkb,Zbkc,Zbkx,Zknd,Zkne,Zknh,Zksed,Zksh,Zacas,F,D,Zcb,ZcbM,ZcbZbb,Zcf,Zcd,PMPU,PMPF,PMPS,PMPSm,PMPZaamo,PMPZalrsc,PMPZca,PMPZicbo,Sv,Svbare,Svade,SvZicbo,ExceptionsSv,ExceptionsSvZaamo,ExceptionsSvZalrsc,SvPMP,SvPMPZicbo,Zfhmin,ZfhminD,Svinval}"
+extensions="${ARCH_TEST_EXTENSIONS:-I,M,Zmmul,Zaamo,Zalrsc,Zca,Zicsr,Zicntr,Zifencei,Zicbom,Zicbop,Zicboz,Zicond,Zihintntl,ZihintntlZca,Zihintpause,Zihpm,Zbb,Zba,Zbc,Zbs,Zbkb,Zbkc,Zbkx,Zknd,Zkne,Zknh,Zksed,Zksh,Zacas,F,D,Zcb,ZcbM,ZcbZbb,Zcf,Zcd,PMPU,PMPF,PMPS,PMPSm,PMPZaamo,PMPZalrsc,PMPZca,PMPZicbo,Sv,Svbare,Svade,SvZicbo,ExceptionsSv,ExceptionsSvZaamo,ExceptionsSvZalrsc,SvPMP,SvPMPZicbo,Zfhmin,ZfhminD,Zfh,ZfhD,Svinval}"
 [[ -n "${ARCH_TEST_EXTENSIONS:-}" ]] && ext_given=1 || ext_given=0
 jobs="$(nproc)"
 verbose=""

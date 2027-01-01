@@ -32,7 +32,8 @@ implemented_extensions:
   - { name: Zalrsc, version: "= 1.0.0" }
   - { name: F, version: "= 2.2" }
   - { name: D, version: "= 2.2" }
-  # Half precision moved and converted, not computed (rv_fpu.c).
+  # Half precision; Zfhmin is the part of it that RVA22 asks for.
+  - { name: Zfh, version: "= 1.0.0" }
   - { name: Zfhmin, version: "= 1.0.0" }
   - { name: Zacas, version: "= 1.0.0" }
   # Load-acquire and store-release. UDB knows it; Sail 0.13.1 does not,
@@ -109,6 +110,8 @@ implemented_extensions:
   # There is no suite for it; declaring it is what makes the harness
   # clear mhpmevent*h at start-up, which every test then exercises.
   - { name: Sscofpmf, version: "= 1.0.0" }
+  # The supervisor's timer compare. No suite either: probes/sstc.S.
+  - { name: Sstc, version: "= 1.0.0" }
   # SINVAL.VMA and the two fences around it. SFENCE.VMA's invalidation
   # and traps, and fences that one hart has nothing to order.
   - { name: Svinval, version: "= 1.0.0" }

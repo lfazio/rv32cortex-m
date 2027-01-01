@@ -155,6 +155,8 @@ static const struct {
     {CSR_SSTATUS, "sstatus"},
     {CSR_SIE, "sie"},
     {CSR_SIP, "sip"},
+    {CSR_STIMECMP, "stimecmp"},
+    {CSR_STIMECMPH, "stimecmph"},
     {CSR_STVEC, "stvec"},
     {CSR_SCOUNTEREN, "scounteren"},
     {CSR_SSCRATCH, "sscratch"},
@@ -446,6 +448,10 @@ static bool spk_permit(rv_hart_t *h, bool trapped)
         trapped && h->priv == RV_PRIV_M) {
         return false; /* with 16 entries, the other 48's CSRs: none, or 0 */
     }
+    if (trapped && g_spk_was.csr == 0x312u && h->priv == RV_PRIV_M &&
+        h->mcause == RV_EXC_ILLEGAL_INSN) {
+        return false; /* medelegh, of version 1.13; this hart is of 1.12 */
+    }
     if (!trapped && (g_spk_was.reads || g_spk_was.writes)) {
         return spk_permit_csr(h);
     }
@@ -576,6 +582,9 @@ static void spk_build(void)
     (void)spk_set_csr(CSR_MSTATUS, h->mstatus);
     (void)spk_set_csr(CSR_MTVEC, h->mtvec);
     (void)spk_set_csr(CSR_MIE, h->mie);
+    /* what a reset leaves there is the hart's to choose, and Spike's is 0 */
+    (void)spk_set_csr(CSR_STIMECMP, (uint32_t)h->stimecmp);
+    (void)spk_set_csr(CSR_STIMECMPH, (uint32_t)(h->stimecmp >> 32));
     spk_lines();
 }
 
@@ -670,7 +679,8 @@ static void spk_input(void)
         trapped = h->trap_count != traps;
         if (trapped) {
             g_spk_stats.traps++;
-            if ((h->mcause & RV_CAUSE_INTERRUPT) != 0u) {
+            if ((((h->priv == RV_PRIV_M) ? h->mcause : h->scause) &
+                 RV_CAUSE_INTERRUPT) != 0u) {
                 g_spk_stats.interrupts++;
             }
         }

@@ -394,6 +394,10 @@ static void compare(void)
     SAME(mcycle);
     SAME(mcounteren);
     SAME(menvcfg);
+#if RV_EXT_SSTC
+    SAME(menvcfgh);
+    SAME(stimecmp);
+#endif
     SAME(senvcfg);
     SAME(stvec);
     SAME(sscratch);

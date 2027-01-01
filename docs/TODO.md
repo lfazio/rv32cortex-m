@@ -59,12 +59,6 @@ USB are at the other end of a link ([virtio.md](virtio.md)).
       is implemented, and RVA20 and RVA22 are defined for 64 bits alone
       ([frontend/rv32.md](frontend/rv32.md#profiles)).
 
-- [ ] **Zfh**, half precision's arithmetic, where Zfhmin only moves and converts
-      ([frontend/rv32.md](frontend/rv32.md#profiles)).
-- [ ] **Sstc**, the supervisor's own timer compare, the one option of RVA22S that
-      Linux would use and has not got here
-      ([frontend/rv32.md](frontend/rv32.md#profiles)).
-
 ## PowerPC
 
 - [ ] **The rest of the SPE in translated code**: the `evfs*`, SPE 2.1's but for

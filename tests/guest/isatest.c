@@ -4572,6 +4572,110 @@ static void test_cbo_below_m(void)
     check("s-cbo-paged-hole-tval", g_cbo_paged[4], VA_NEVER + 0x48u);
 }
 
+/* ---- Sstc: the supervisor's own timer ------------------------------- */
+
+#define STIMECMP "0x14d"
+#define STIMECMPH "0x15d"
+#define MENVCFGH "0x31a"
+#define STIP (1u << 5)
+
+static volatile uint32_t g_st_taken;
+static volatile uint32_t g_st_cause;
+static volatile uint64_t g_st_at; /* time, in the handler */
+static volatile uint32_t g_st_after; /* sip, its compare moved away */
+static volatile uint64_t g_st_cmp[2];
+static volatile uint64_t g_st_was[2];
+static volatile uint32_t g_st_early[2];
+
+static uint64_t read_time64(void)
+{
+    uint32_t hi;
+    uint32_t lo;
+
+    do {
+        hi = csr_read("timeh");
+        lo = csr_read("time");
+    } while (hi != csr_read("timeh"));
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static void set_stimecmp(uint64_t at)
+{
+    csr_write(STIMECMPH, 0xFFFFFFFFu); /* never due on the way */
+    csr_write(STIMECMP, (uint32_t)at);
+    csr_write(STIMECMPH, (uint32_t)(at >> 32));
+}
+
+__attribute__((interrupt("supervisor"), aligned(4), used)) static void
+stimer_handler(void)
+{
+    g_st_at = read_time64();
+    g_st_cause = csr_read("scause");
+    csr_write(STIMECMPH, 0xFFFFFFFFu);
+    g_st_after = csr_read("sip") & STIP;
+    g_st_taken++;
+}
+
+/* Twice: in a loop, which is translated code's, and asleep. */
+static void smode_stimer(void)
+{
+    csr_write("stvec", (uint32_t)(uintptr_t)stimer_handler);
+    csr_write(STIMECMPH, 0xFFFFFFFFu);
+    csr_write("sie", STIP);
+    csr_set("sstatus", 1u << 1); /* SIE */
+    for (uint32_t k = 0; k < 2u; k++) {
+        const uint64_t at = read_time64() + 2000u;
+        volatile uint32_t guard = 0;
+
+        g_st_cmp[k] = at;
+        set_stimecmp(at);
+        g_st_early[k] = g_st_taken;
+        while (g_st_taken == k && guard < 50000000u) {
+            guard++;
+            if (k == 1u) {
+                __asm__ volatile("wfi");
+            }
+        }
+        g_st_was[k] = g_st_at;
+    }
+    csr_clear("sstatus", 1u << 1);
+    csr_write("sie", 0u);
+    LEAVE_SMODE();
+}
+
+static void test_sstc(void)
+{
+    const uint32_t before = g_trap_count;
+
+    csr_write(MENVCFGH, 0xFFFFFFFFu);
+    check("sstc-menvcfgh", csr_read(MENVCFGH), 1u << 31);
+    csr_write("mcounteren", 2u);
+    csr_write("mideleg", STIP);
+    csr_write("mie", 0u);
+    enter_smode(smode_stimer);
+
+    check("sstc-taken", g_st_taken, 2u);
+    check("sstc-cause", g_st_cause, 0x80000005u);
+    check("sstc-not-early", g_st_early[0] | (g_st_early[1] << 8), 1u << 8);
+    check("sstc-time-loop", g_st_was[0] >= g_st_cmp[0], 1u);
+    check("sstc-time-wfi", g_st_was[1] >= g_st_cmp[1], 1u);
+    check("sstc-compare-clears", g_st_after, 0u);
+    check("sstc-none-in-m", g_trap_count - before, 1u); /* the way back */
+
+    /* M's again, and its own to post */
+    csr_write(MENVCFGH, 0u);
+    csr_write(STIMECMPH, 0u);
+    check("sstc-off-not-due", csr_read("mip") & STIP, 0u);
+    csr_set("mip", STIP);
+    check("sstc-off-m-posts", csr_read("mip") & STIP, STIP);
+    csr_clear("mip", STIP);
+    check("sstc-off-m-clears", csr_read("mip") & STIP, 0u);
+    csr_write(STIMECMPH, 0xFFFFFFFFu);
+    csr_write("mideleg", 0u);
+    csr_write("mcounteren", 0u);
+    csr_write("stvec", 0u);
+}
+
 /* ---- a store-conditional that could never have stored -------------- */
 
 static void test_sc_nowhere(void)
@@ -4748,6 +4852,96 @@ static void test_zfhmin(void)
     before = g_trap_count;
     __asm__ volatile(".word 0x441555d3"); /* fcvt.h.d f11, f10, rm=5 */
     check("fcvt.h.d-rm5-taken", g_trap_count - before, 1u);
+}
+#endif
+
+/* ---- Zfh: the arithmetic of halves ------------------------------------ */
+
+#if defined(__riscv_flen) && (__riscv_flen >= 32)
+/* A half in fa0, fa1 and fa2, one operation into fa3 or t0, and what it gave
+ * with its flags above it. What each has to be is Python's: its fractions,
+ * and the half nearest to them. */
+#define ZFH_RUN(op, a, b, c)                                                   \
+    __extension__({                                                            \
+        uint32_t zfh_r;                                                        \
+        csr_write("fflags", 0u);                                               \
+        __asm__ volatile(WITH_EXT("d, +zfh", "fmv.h.x fa0, %1\n"               \
+                                             "fmv.h.x fa1, %2\n"               \
+                                             "fmv.h.x fa2, %3\n" op "\n"       \
+                                             "fmv.x.h %0, fa3")                \
+                         : "=&r"(zfh_r)                                        \
+                         : "r"(opaque(a)), "r"(opaque(b)), "r"(opaque(c))      \
+                         : "fa0", "fa1", "fa2", "fa3");                        \
+        (zfh_r & 0xFFFFu) | (csr_read("fflags") << 16);                        \
+    })
+
+#define ZFH_TO_X(op, a, b)                                                     \
+    __extension__({                                                            \
+        uint32_t zfh_r;                                                        \
+        __asm__ volatile(WITH_EXT("d, +zfh", "fmv.h.x fa0, %1\n"               \
+                                             "fmv.h.x fa1, %2\n" op)           \
+                         : "=&r"(zfh_r)                                        \
+                         : "r"(opaque(a)), "r"(opaque(b))                      \
+                         : "fa0", "fa1");                                      \
+        zfh_r;                                                                 \
+    })
+
+static void test_zfh(void)
+{
+    csr_set("mstatus", 1u << 13);
+    csr_write("fcsr", 0u);
+
+    /* 1 + 2^-11 is halfway, and 1 is even; from 1 + 2^-10 it is not */
+    check("fadd.h-tie", ZFH_RUN("fadd.h fa3, fa0, fa1", 0x3C00u, 0x1000u, 0u), 0x013C00u);
+    check("fadd.h-tie-odd", ZFH_RUN("fadd.h fa3, fa0, fa1", 0x3C01u, 0x1000u, 0u), 0x013C02u);
+    check("fsub.h-over", ZFH_RUN("fsub.h fa3, fa0, fa1", 0x7BFFu, 0xFBFFu, 0u), 0x057C00u);
+    check("fmul.h-tie", ZFH_RUN("fmul.h fa3, fa0, fa1", 0x3555u, 0x4200u, 0u), 0x013C00u);
+    check("fmul.h-tiny", ZFH_RUN("fmul.h fa3, fa0, fa1", 0x0401u, 0x3800u, 0u), 0x030200u);
+    check("fdiv.h-third", ZFH_RUN("fdiv.h fa3, fa0, fa1", 0x3C00u, 0x4200u, 0u), 0x013555u);
+    check("fdiv.h-zero", ZFH_RUN("fdiv.h fa3, fa0, fa1", 0xBC00u, 0u, 0u), 0x08FC00u);
+    check("fsqrt.h-2", ZFH_RUN("fsqrt.h fa3, fa0", 0x4000u, 0u, 0u), 0x013DA8u);
+    check("fsqrt.h-below", ZFH_RUN("fsqrt.h fa3, fa0", 0xBC00u, 0u, 0u), 0x107E00u);
+
+    /* (1 + 2^-10) (1 - 2^-10) is 1 - 2^-20, and 1 in a half: one rounding */
+    check("fmadd.h", ZFH_RUN("fmadd.h fa3, fa0, fa1, fa2", 0x3C01u, 0x3BFEu, 0x3C00u), 0x014000u);
+    check("fmsub.h", ZFH_RUN("fmsub.h fa3, fa0, fa1, fa2", 0x3C01u, 0x3BFEu, 0x3C00u), 0x008010u);
+    check("fnmsub.h", ZFH_RUN("fnmsub.h fa3, fa0, fa1, fa2", 0x3C01u, 0x3BFEu, 0x3C00u), 0x000010u);
+    check("fnmadd.h", ZFH_RUN("fnmadd.h fa3, fa0, fa1, fa2", 0x3C01u, 0x3BFEu, 0x3C00u), 0x01C000u);
+
+    /* -0 is below +0; a NaN is the other one, quietly unless it signals */
+    check("fmin.h-zeros", ZFH_RUN("fmin.h fa3, fa0, fa1", 0u, 0x8000u, 0u), 0x008000u);
+    check("fmax.h-zeros", ZFH_RUN("fmax.h fa3, fa0, fa1", 0x8000u, 0u, 0u), 0x000000u);
+    check("fmin.h-nan", ZFH_RUN("fmin.h fa3, fa0, fa1", 0x7E00u, 0x4500u, 0u), 0x004500u);
+    check("fmax.h-snan", ZFH_RUN("fmax.h fa3, fa0, fa1", 0xC500u, 0x7C01u, 0u), 0x10C500u);
+    check("fsgnjx.h", ZFH_RUN("fsgnjx.h fa3, fa0, fa1", 0xC500u, 0x8001u, 0u), 0x004500u);
+
+    check("feq.h-zeros", ZFH_TO_X("feq.h %0, fa0, fa1", 0u, 0x8000u), 1u);
+    check("flt.h", ZFH_TO_X("flt.h %0, fa0, fa1", 0xC500u, 0xC400u), 1u);
+    check("fle.h-not", ZFH_TO_X("fle.h %0, fa0, fa1", 0x3C01u, 0x3C00u), 0u);
+    check("fclass.h-subnormal", ZFH_TO_X("fclass.h %0, fa0", 0x8001u, 0u), 1u << 2);
+    check("fcvt.w.h-rne", ZFH_TO_X("fcvt.w.h %0, fa0, rne", 0xC100u, 0u), (uint32_t)-2); /* -2.5 */
+    check("fcvt.w.h-rdn", ZFH_TO_X("fcvt.w.h %0, fa0, rdn", 0xC100u, 0u), (uint32_t)-3);
+    check("fcvt.wu.h-below", ZFH_TO_X("fcvt.wu.h %0, fa0, rtz", 0xC100u, 0u), 0u);
+
+    {
+        uint32_t r;
+
+        csr_write("fflags", 0u);
+        __asm__ volatile(WITH_EXT("d, +zfh", "fcvt.h.w fa0, %1\n"
+                                             "fmv.x.h %0, fa0")
+                         : "=r"(r)
+                         : "r"(opaque(2051u))
+                         : "fa0");
+        check("fcvt.h.w-tie", r, 0x6802u);
+        check("fcvt.h.w-nx", csr_read("fflags"), 1u);
+        __asm__ volatile(WITH_EXT("d, +zfh", "fcvt.h.wu fa0, %1\n"
+                                             "fmv.x.h %0, fa0")
+                         : "=r"(r)
+                         : "r"(opaque(65520u))
+                         : "fa0");
+        check("fcvt.h.wu-over", r, 0x7C00u);
+        check("fcvt.h.wu-of", csr_read("fflags"), 5u);
+    }
 }
 #endif
 
@@ -5759,6 +5953,7 @@ int main(void)
 #if defined(__riscv_flen) && (__riscv_flen >= 32)
     test_fpu();
     test_zfhmin();
+    test_zfh();
     test_fma_double();
     test_fs_dirty_chained();
 #endif
@@ -5775,6 +5970,7 @@ int main(void)
     test_zawrs();
     test_zihpm();
     test_sscofpmf();
+    test_sstc();
     test_discarded_reads();
     test_warl_widths();
     test_cbo_below_m();

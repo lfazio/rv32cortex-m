@@ -17,10 +17,16 @@ static void update_mtip(rv_clint_t *c, unsigned k)
     }
 }
 
-static void update_every_mtip(rv_clint_t *c)
+/* Time has moved: every hart's two compares. */
+static void time_moved(rv_clint_t *c)
 {
     for (unsigned k = 0u; k < RV_HART_COUNT; k++) {
         update_mtip(c, k);
+#if RV_EXT_SSTC
+        if (c->hart[k] != NULL) {
+            rv_hart_stimer(c->hart[k]);
+        }
+#endif
     }
 }
 
@@ -58,13 +64,13 @@ void rv_clint_add_hart(rv_clint_t *c, unsigned k, rv_hart_t *hart)
 void rv_clint_set_time(rv_clint_t *c, uint64_t now)
 {
     c->mtime = now;
-    update_every_mtip(c);
+    time_moved(c);
 }
 
 void rv_clint_advance(rv_clint_t *c, uint32_t delta)
 {
     c->mtime = c->mtime + delta;
-    update_every_mtip(c);
+    time_moved(c);
 }
 
 /* ------------------------------------------------------------------ */
@@ -156,12 +162,12 @@ static emu_fault_t clint_write(void *ctx, uint32_t off, uint32_t size,
      */
     case RV_CLINT_MTIME:
         c->mtime = (c->mtime & 0xFFFFFFFF00000000ull) | val;
-        update_every_mtip(c);
+        time_moved(c);
         break;
 
     case RV_CLINT_MTIME + 4u:
         c->mtime = (c->mtime & 0xFFFFFFFFull) | ((uint64_t)val << 32);
-        update_every_mtip(c);
+        time_moved(c);
         break;
 
     default:

@@ -88,8 +88,8 @@ came to document an `RV32_PLATFORM` option that has never existed.
 What belongs here is only what the recipes do not say:
 
 ```sh
-./scripts/run-arch-test.sh      # 544/544; EMU_EXTRA_ARGS=--jit for the JIT
-./scripts/run-arch-test.sh --misaligned  # 557/557: the *default* build
+./scripts/run-arch-test.sh      # 659/659; EMU_EXTRA_ARGS=--jit for the JIT
+./scripts/run-arch-test.sh --misaligned  # 672/672: the *default* build
 ./scripts/run-riscv-tests.sh    # Berkeley suite, 77/77; EMU_HOST=<a wrapper
                                 # adding --jit> for the JIT -- it takes no flag
 ./scripts/build-matrix.sh --test # every configuration, and its ctest
@@ -928,6 +928,9 @@ Each has cost more than one session, and every one recurred.
   every matrix run, until a board run was made there for something else
   (`BOARD_REGIONS_FIT`, `test_devices_fit_their_share`) -- and a fifth time, the
   F746 with both of its virtio devices, which that check did not count.
+- **Before adding an arithmetic, ask whether the next one up gives it**: RV32's halves had
+  sixteen files of SoftFloat's, and the N6 with the network and Zve32f no room for 1,184 bytes of
+  them. A single cut to odd rounds to the half that one rounding gives, flags too (`h_end`).
 - **An index past a row is undefined even where the rows are adjacent**:
   `v[vd][i]` for a group's i past 15 computed the wrong bytes at -O3 and
   the right ones at -O2, in a test's reference; address the file as
@@ -1842,6 +1845,9 @@ The SMP design is in [docs/os.md](docs/os.md#smp-on-the-host).
   state goes at the end of a hot struct -- unless the struct's size
   places what follows it: E-Trace's flags at `rv_hart_t`'s end cost the
   JIT 0.48% (the buffer after it moved), in its padding 0.24%.
+- **A CSR that can be read is a case in the interpreter's loop**: `stimecmp`'s, 112 bytes of
+  `interp_run`, cost RV32 CoreMark 0.4% on the F746, which reads none; out of line 0.24%, and asked for in the
+  `default:` instead, which looked cheaper still, 0.6% (`stimecmp_read`).
 - **A counter costs everyone who never reads it**: keep it where its
   question is asked; remove one nothing reads (G4MH's `cycles`: 4.5%
   interpreted on the F446).

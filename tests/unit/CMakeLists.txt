@@ -55,7 +55,8 @@ add_executable(emu-unit
 if(EMU_GUEST_ARCH_RV32)
     target_sources(emu-unit PRIVATE
         test_decode.c test_fpu.c test_ecall.c test_aplic.c test_rv_vec.c
-        test_rv_csr.c test_rv_harts.c test_rv_fp.c)
+        test_rv_csr.c test_rv_harts.c test_rv_fp.c
+        test_rv_zfh.c)
 endif()
 if(EMU_GUEST_ARCH_G4MH)
     target_sources(emu-unit PRIVATE test_g4mh.c test_g4mh_ecm.c

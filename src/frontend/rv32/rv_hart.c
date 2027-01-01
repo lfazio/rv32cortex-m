@@ -130,6 +130,10 @@ void rv_hart_reset(rv_hart_t *h, uint32_t reset_pc)
 
     h->mcounteren = 0u;
     h->menvcfg = 0u;
+#if RV_EXT_SSTC
+    h->menvcfgh = 0u;
+    h->stimecmp = UINT64_MAX; /* as the CLINT's: nothing due until asked */
+#endif
 #if RV_EXT_S
     h->senvcfg = 0u;
 #endif
@@ -564,6 +568,15 @@ void rv_hart_set_irq(rv_hart_t *h, unsigned cause, bool level)
     h->irq_dirty = true;
 #endif
 }
+
+#if RV_EXT_SSTC
+void rv_hart_stimer(rv_hart_t *h)
+{
+    if ((h->menvcfgh & MENVCFGH_STCE) != 0u && h->mtime != NULL) {
+        rv_hart_set_irq(h, RV_INT_S_TIMER, *h->mtime >= h->stimecmp);
+    }
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Memory access                                                       */

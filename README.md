@@ -10,7 +10,7 @@ backends (Thumb-2 and x86-64) behind one shared IR; and four platforms
 (a native host runner and STM32F4/F7/N6 firmware).
 Validated against the official
 [RISC-V Architecture Test Suite](https://github.com/riscv/riscv-arch-test)
-at **544/544** -- **557/557** for the default build, whose misaligned
+at **659/659** -- **672/672** for the default build, whose misaligned
 accesses complete and so qualify for four more suites -- and the
 Berkeley `riscv-tests` at **77/77**, on hardware
 as well as on a host. The RV32 core implements the **RVI20U32** profile
@@ -574,8 +574,8 @@ Figures and what they have already disproved are in
 ### Validation
 
 ```sh
-./scripts/run-arch-test.sh      # official riscv-arch-test, 544/544
-./scripts/run-arch-test.sh --misaligned  # the default build: 557/557
+./scripts/run-arch-test.sh      # official riscv-arch-test, 659/659
+./scripts/run-arch-test.sh --misaligned  # the default build: 672/672
 ./scripts/run-riscv-tests.sh    # Berkeley suite, 77/77
 ./scripts/fetch-spike.sh && ./scripts/run-probe.py tests/arch-test/probes/zalasr.S
                                 # a probe against Sail and Spike, where no suite exists

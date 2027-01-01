@@ -73,13 +73,12 @@
 #define RV_EXT_ZACAS 1
 #endif
 /*
- * Zfhmin: half precision moved and converted, never computed -- FLH,
- * FSH, FMV.X.H, FMV.H.X, and conversion to and from single and, with
- * D, double. RVA22 mandates it. SoftFloat's f16 conversions are the
- * implementation, as SoftFloat is for the rest of F.
+ * Zfh: half precision, all that F is in sixteen bits, and with it Zfhmin,
+ * the part of it that moves and converts, which RVA22 mandates. It is computed
+ * in singles, by SoftFloat as the rest of F is (rv_fpu.c, h_end).
  */
-#ifndef RV_EXT_ZFHMIN
-#define RV_EXT_ZFHMIN RV_EXT_F
+#ifndef RV_EXT_ZFH
+#define RV_EXT_ZFH RV_EXT_F
 #endif
 /*
  * Svinval: SINVAL.VMA, SFENCE.W.INVAL and SFENCE.INVAL.IR -- an
@@ -147,6 +146,13 @@
  */
 #ifndef RV_EXT_SSCOFPMF
 #define RV_EXT_SSCOFPMF (RV_EXT_ZIHPM && RV_EXT_S)
+#endif
+/*
+ * Sstc: stimecmp, a compare of the supervisor's own against time, whose
+ * interrupt is STIP. Nothing until M sets menvcfg's STCE.
+ */
+#ifndef RV_EXT_SSTC
+#define RV_EXT_SSTC (RV_EXT_ZICNTR && RV_EXT_S)
 #endif
 /*
  * Each of the three leans on state another extension owns -- the

@@ -95,10 +95,11 @@ struct rv_hart;
  * The environment-configuration registers, which say what a *lower*
  * privilege level may do. Only the cache-block bits do anything here:
  * FIOM (fence of I/O implies memory) orders what one thread orders, and
- * every field in the high half belongs to an extension this core does not
- * have -- PBMTE to Svpbmt, STCE to Sstc, and ADUE to Svadu, whose absence
- * is precisely the statement that A and D are software's to set.
+ * of the high half this core has Sstc's STCE and no other: PBMTE belongs to
+ * Svpbmt and ADUE to Svadu, whose absence is precisely the statement that A
+ * and D are software's to set.
  */
+#define MENVCFGH_STCE (1u << 31)
 #define ENVCFG_FIOM (1u << 0)
 #define ENVCFG_CBIE (3u << 4)
 #define ENVCFG_CBIE_FLUSH (1u << 4) /* cbo.inval runs, as a flush   */
@@ -139,6 +140,8 @@ struct rv_hart;
 #define CSR_SCAUSE 0x142
 #define CSR_STVAL 0x143
 #define CSR_SIP 0x144
+#define CSR_STIMECMP 0x14D
+#define CSR_STIMECMPH 0x15D
 
 /* Supervisor address translation. */
 #define CSR_SATP 0x180

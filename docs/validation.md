@@ -48,9 +48,9 @@ Current state:
 
 | | result | runs on |
 |---|---|---|
-| `riscv-arch-test`, interpreter | **510 / 510** | host |
-| `riscv-arch-test`, `EMU_EXTRA_ARGS=--jit` | **510 / 510** — the whole suite through translated code | host, x86-64 |
-| `riscv-arch-test --misaligned`, both backends | **523 / 523** — the default build, `RV32_MISALIGNED=ON`, and the four `Misalign*` suites it qualifies for | host |
+| `riscv-arch-test`, interpreter | **659 / 659** | host |
+| `riscv-arch-test`, `EMU_EXTRA_ARGS=--jit` | **659 / 659** — the whole suite through translated code | host, x86-64 |
+| `riscv-arch-test --misaligned`, both backends | **672 / 672** — the default build, `RV32_MISALIGNED=ON`, and the four `Misalign*` suites it qualifies for | host |
 | `riscv-tests`, interpreter | **77 / 77** | host |
 | `riscv-tests`, `--jit` through an `EMU_HOST` wrapper | **77 / 77** | host, x86-64 |
 | `ctest`, the default host tree -- all four frontends (`host-all`) | **56 tests**: unit, the guests of every frontend, most of them again under `--jit`, and `gdb-check`. 20 of them failed in this configuration until their flat images named a frontend: a `.bin` carries no architecture and runs as RV32 | host |
@@ -219,6 +219,8 @@ Current state:
 | Linux 6.12 on an Amiga 4000/040, `scripts/run-linux-m68k.sh` | boots to a first process of ours, **73 checks**: FPU, copy on write, refused accesses made after all, Motorola's package, disk, display, keyboard. Interpreted and translated alike to the instruction | host, both backends |
 | CoreMark, 120 iterations | `crcfinal 0xd340` on the interpreter and on the JIT at four cache sizes | Nucleo-F746ZG |
 | The guest's flags kept in the host's APSR on Thumb-2, writes moved to the exits that need them on both backends, and conditions of an add taken from its sum ([backend/thumb2.md](backend/thumb2.md#the-flags-kept-in-the-apsr-2026-12-31)) | `t2-check-encodings`, 263 instructions; `test_cond_forwarded_add`, `test_sink_places`, `test_sink_flag_word`, `test_lower_sunk`; fuzz-ir's 31,266 inputs with 2,000 drawn ones on the emulated M7, M33 and M55, none different, and 3,200 of side exits on the F746; nine fuzzers, 85 s each; CoreMark on the F746 under the JIT at two layouts, five frontends of six 3.0-4.9% faster, each with the retired count and CRC it had; RV32's x2000 in 32 KB, 49 s |
+| Zfh, half precision's arithmetic, in singles cut to odd ([frontend/rv32.md](frontend/rv32.md#profiles)) | the architecture suite 659/659 and misaligned 672/672, both backends, 115 of its tests new; `test_rv_zfh`, 10,079,537 comparisons with an exact model in integers, and 9,551,856 in a build without D; `mutate-file.py`, 185 mutants, those left changing nothing; `fp-words.S`; isatest's 1,008 checks on the F746 (2027-01-01) | host, Nucleo-F746ZG |
+| Sstc, the supervisor's timer compare ([frontend/rv32.md](frontend/rv32.md#the-small-extensions)) | `probes/sstc.S`, 15 registers equal on Sail, Spike and both backends; `test_rv_csr`, 42 mutants of 43 found and the other in a line this build leaves out; four fuzzers 45 s each, two inputs of its own beside Spike; Linux 6.12 on one processor, two and four, its ticks from it; isatest on the F746; CoreMark there 97.19-97.21 to 97.43-97.44 interpreted and 7.68-7.72 to 7.70-7.75 under the JIT, at three layouts (2027-01-01) | host, Nucleo-F746ZG |
 | Single precision, its compares and the masked widening and narrowing forms in Helium ([backend/thumb2.md](backend/thumb2.md#floats)) | `t2-check-encodings`, 114 of MVE; 37,277 inputs on the emulated M55 and 1,000 of `draw-floats.py`, answer and flags; `test_vf_ref_arith`, that reference against SSE and FMA3, a million cases; `vecfp`, `vecround`, `vecops`, `vecmaskop-f`, `veccmp` and `fpedge-v` on the N6, the lines they printed before; `vfbench` there 27% faster, the checksum the same |
 | x86-64: the flags alone made at a side exit, and no look where nothing is kept for one ([backend/x86_64.md](backend/x86_64.md#what-a-side-exit-writes)) | `test_sink_places`, `test_sink_flag_word`, `test_lower_sunk`; the whole ctest, 528 with the 68000's cases and EmuTOS, 40 Kickstarts and 28 Workbenches; ten fuzzers, 120 s each; 20 mutants of the new lines, of which 2 live, both a look that is not saved; callgrind over fourteen runs on nine frontends, output and retired counts the same |
 
@@ -317,7 +319,7 @@ Three of the unary ops (`c.sext.b`, `c.zext.h`, `c.sext.h`) expand to Zbb
 instructions, which is why the spec makes Zcb depend on Zbb — without it there
 would be nothing to expand them into.
 
-## Official RISC-V Architecture Test Suite — 510/510
+## Official RISC-V Architecture Test Suite — 659/659
 
 [`riscv/riscv-arch-test`](https://github.com/riscv/riscv-arch-test), the RVCP
 suite governed by RISC-V International. Modern versions are self-checking: the
@@ -335,7 +337,7 @@ and the UDB gems, then builds and runs.
 Prerequisites beyond the normal toolchain: `uv`, Ruby, and Bundler
 (`gem install --user-install bundler`).
 
-**What 510 covers is what the script names.** ACT selects suites by
+**What 659 covers is what the script names.** ACT selects suites by
 *directory name*, so a suite nobody names is a suite nobody runs,
 whatever the core implements. The total stood at 378 for months, and
 that was a statement about thirty directory names:
@@ -346,9 +348,11 @@ that was a statement about thirty directory names:
 | Zicond, Zihintpause, Zihintntl, `ZihintntlZca`, Zihpm | 13 | the extensions were added |
 | `Zcf`, `Zcd`, `ZcbM`, `ZcbZbb`, seven more PMP directories, `SvZicbo`, `SvPMPZicbo`, two `ExceptionsSv*` | 99 | listing the checkout to find `ZihintntlZca` |
 | Zicbop | 6 | claimed -- three in its own directory, and three that had been sitting in `SvZicbo` and `PMPZicbo`, already named, waiting for the description to say the extension was there |
+| Zbkb, Zbkc, Zbkx, Zknd, Zkne, Zknh, Zksed, Zksh | 34 | the extensions were added |
+| Zfh, ZfhD | 115 | the extension was added: half precision's arithmetic |
 | Zfhmin, ZfhminD, Svinval | 14 | the extensions were added. Sscofpmf, after them, has no directory: [frontend/rv32.md](frontend/rv32.md#the-small-extensions) has the probe that stands in for one |
 
-That last row is both halves of the mechanism in one line. Naming a
+The row of Zicbop is both halves of the mechanism in one line. Naming a
 directory *offers* its tests; each test's own requirements, checked
 against the UDB description, decide whether it is built. A suite can be
 named and still be silently short.
@@ -401,12 +405,12 @@ description that still says "raises". What it changes:
 | `MISALIGNED_SPLIT_STRATEGY` | `sequential_bytes` | every part is checked before any is performed, and a fault names the lowest part refused |
 | `MISALIGNED_LDST_EXCEPTION_PRIORITY` | high, unchanged | AMOs and LR/SC still raise, and check alignment first; UDB allows high only with a zero granule |
 
-**523/523 on both backends**: the 510 and the thirteen. The thirteen were
+**672/672 on both backends**: the 659 and the thirteen. The thirteen were
 then run against the OFF build and all thirteen failed, which is what
 says they test the property and not merely run.
 
-Four extensions the core implements have **no suite at all**: Zalasr,
-Zawrs, Sscofpmf and Zkt. The first three are held by probes against
+Five extensions the core implements have **no suite at all**: Zalasr,
+Zawrs, Sscofpmf, Sstc and Zkt. The first four are held by probes against
 the reference models -- [below](#probes-and-the-reference-models) --
 and Zkt, a promise about timing, by an examination of every path its
 instructions take ([frontend/rv32.md](frontend/rv32.md#profiles)). And
@@ -441,6 +445,7 @@ ctest -L probe                                        # all of them, both backen
 |---|---|---|---|
 | `zawrs.S` | WRS.NTO and WRS.STO in M and below M under TW, with and without a reservation | agrees | differs on one case, permitted |
 | `zalasr.S` | every load-acquire and store-release, sign extension, misaligned, unmapped, the eight reserved encodings, an SC after a store-release | has no Zalasr | differs on one register, permitted |
+| `sstc.S` | `stimecmp` and `menvcfgh`: who may reach them, whose STIP is, the interrupt in S and in M | agrees | agrees |
 | `sscofpmf.S` | which bits of `mhpmevent3h` exist, `mideleg`, `sie`, `scountovf` and `sip` from S, STI against LCOFI | agrees | agrees |
 | `sstvala.S` | `stval` for 23 traps from S to S under Sv32: 16- and 32-bit illegal instructions, ones illegal by FS, TVM, TW, TSR or `mcounteren`, page and access faults on fetch, load and store, an instruction straddling pages, misaligned LR and AMO, an S-mode trigger | agrees but for two, permitted: no Sdtrig, and WFI completes | agrees |
 | `umode.S` | every privileged instruction from U-mode with TW, TSR and TVM clear | agrees | agrees |

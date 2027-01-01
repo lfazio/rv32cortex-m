@@ -161,7 +161,8 @@ static unsigned both(const uint32_t *w, unsigned n, const uint64_t *f, const uin
         s->h.fcsr = fcsr;
         s->h.mstatus = (s->h.mstatus & ~MSTATUS_FS_MASK) | (2u << MSTATUS_FS_SHIFT);
         for (unsigned i = 0u; i < 32u; i++) {
-            s->h.f[i] = f[i & 7u];
+            /* without D nothing writes a register's upper half, or reads it */
+            s->h.f[i] = RV_EXT_D ? f[i & 7u] : (uint32_t)f[i & 7u];
             s->h.x[i] = (i == 0u) ? 0u : x[i & 7u];
         }
 

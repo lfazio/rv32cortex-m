@@ -8433,3 +8433,19 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   backend does one now with what every x86-64 has. My first version used FMA3, and passed: this machine has none,
   the block was declined as before, and the mutant that put the bug back said "not found". The documentation
   said already that the Ivy Bridge has no FMA3.
+- **A narrower arithmetic is the wider one, if it is rounded right.** Zfh was written the way the other two precisions
+  are: SoftFloat has the functions, and there were sixteen of its files. It passed everything, and then the N6's row with
+  the network and the vector floats would not link, by 1,184 bytes. My first thought was for what else
+  could go. But a half widens to a single exactly, and the trouble with computing there is only that the result is
+  rounded twice. If the first time it is not rounded but cut, and its last bit set when anything was lost, then the second
+  rounding sees all that it has to. That holds in five modes and for the flags, and for the fused one, where "compute in the
+  wider one and convert" is wrong without it. One case is not covered by cutting towards zero: x - x is -0 where the mode
+  is downwards, so there the first step goes downwards too, and one is taken back from a negative result. The
+  exact model of integers, written before for the other implementation, said yes to 9.4 million cases in the first run and no
+  to each of the six ways I tried to break it. The two conversions that are only exact had nothing that looked at the flags an
+  instruction before had left, which two of its mutants said.
+- **What the interpreter inlines, a CSR makes longer.** The reading of CSRs is part of RV32's loop, since a guest's clock
+  is one. Two cases more in that switch for Sstc, and the whole of `interp_run` came out 112 bytes longer with
+  its registers dealt differently: 0.4% of CoreMark interpreted on the F746, for a guest that never reads
+  one. Out of line it is 0.24%. The third form, no case at all and a question in the `default:`, makes the function shorter by 68
+  bytes than the second and runs 0.4% slower. None of that could be said from the code.

@@ -1604,7 +1604,7 @@ alike it cannot see. `fuzz-rv32-spike` (`tests/fuzz/rv32_spike.h`) is the same
 machine and the same inputs with the interpreter beside a hart of Spike's, and
 after every instruction the pc, the mode, the integer and floating-point
 registers, fcsr and mstatus are compared; after a SYSTEM instruction or a trap
-31 CSRs and the PMP's too; after a store the whole memory and the CLINT; and
+33 CSRs and the PMP's too; after a store the whole memory and the CLINT; and
 after a vector instruction the file. Spike is a library as well as a program:
 `spike_side.cc` answers its accesses, and is the one C++ file of the tree.
 `fuzz-rv32-vm-spike` (`rv32_vm_spike.h`) is `fuzz-rv32-vm` with Spike at every
@@ -1625,7 +1625,8 @@ What the specification leaves to the hart is in `spk_permit` and
 so that the run goes on, and where it cannot be the run ends. They are: which
 bits of misa, of satp's and pmpaddr's top two, and of a trigger can be written;
 a reserved mode of mtvec and stvec, and W without R in pmpcfg; Smepmp's bits,
-which Spike always has; the CSRs of PMP entries 16 to 63, none or zero; the
+which Spike always has; the CSRs of PMP entries 16 to 63, none or zero; `medelegh`,
+which version 1.13 of the privileged architecture added and this hart, of 1.12, has not got; the
 cause of a misaligned atomic access; where an access refused at a page's end
 is reported; what an SC.W reserves; medeleg's bit for an error nothing here
 raises; and the counters of time and of events. 5,211 inputs of a corpus, 3.4
@@ -1664,7 +1665,7 @@ Each is held by `test_rv_csr.c`, which needs no Spike, by an input in
 **Fifty-three million instructions had not asked.** With FIOM and medeleg still
 wrong, 14 processes ran for a minute with nothing to say, and then a mutant that let mepc
 be odd was not found in 40 s. Random bytes write a CSR often and seldom with
-a value that says anything. `every-write-of-*`, six inputs, write 0, ones,
+a value that says anything. `every-write-of-*`, seven inputs, write 0, ones,
 `AAAAAAAA` and `55555555` to each CSR and set and clear bits of it: FIOM and
 medeleg were in the first run, and the mutant is. `every-mret`, `every-sret`
 and `every-delegated-ecall` go to each mode and back with each bit of mstatus

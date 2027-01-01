@@ -270,6 +270,155 @@ static void test_clint(void)
     }
 }
 
+#if RV_EXT_SSTC
+#define STIP (1u << 5)
+/* The specification's numbers, as the words of a program would have them. */
+#define CMP 0x14Du
+#define CMPH 0x15Du
+
+static uint32_t stip(void)
+{
+    uint32_t v = 0u;
+
+    CHECK_EQ(rv_csr_read(&s.h, CSR_MIP, &v), RV_EXC_NONE);
+    return (v & STIP) != 0u;
+}
+
+/*
+ * Sstc: STIP is "time >= stimecmp" from whatever moves either, unsigned over
+ * all 64 bits, while menvcfg's bit 63 is set, and M's own to write when not.
+ */
+static void test_stimer(void)
+{
+    static rv_clint_t clint;
+    static const uint64_t k_t[] = {0u,
+                                   1u,
+                                   0xFFFFFFFFu,
+                                   0x100000000ull,
+                                   0x100000001ull,
+                                   0x7FFFFFFFFFFFFFFFull,
+                                   0x8000000000000000ull,
+                                   0xFFFFFFFFFFFFFFFEull,
+                                   0xFFFFFFFFFFFFFFFFull};
+    uint32_t v = 0u;
+
+    build();
+    rv_clint_init(&clint, &s.h);
+
+    /* out of reset: not enabled, nothing due, and STIP M's */
+    CHECK_EQ(rv_csr_read(&s.h, 0x31Au, &v), RV_EXC_NONE);
+    CHECK_EQ(v, 0u);
+    rv_clint_set_time(&clint, 5u);
+    CHECK_EQ(stip(), 0u);
+    CHECK_EQ(rv_csr_write(&s.h, CSR_MIP, STIP), RV_EXC_NONE);
+    CHECK_EQ(stip(), 1u);
+    rv_clint_set_time(&clint, 6u); /* time leaves it alone */
+    CHECK_EQ(stip(), 1u);
+    CHECK_EQ(rv_csr_write(&s.h, CMP, 0u), RV_EXC_NONE); /* and so does the compare */
+    CHECK_EQ(rv_csr_write(&s.h, CMPH, 0u), RV_EXC_NONE);
+    CHECK_EQ(rv_csr_write(&s.h, CSR_MIP, 0u), RV_EXC_NONE);
+    CHECK_EQ(stip(), 0u);
+    rv_clint_set_time(&clint, 7u);
+    CHECK_EQ(stip(), 0u);
+
+    /* enabled, it is the compare's at once, and of the field one bit is */
+    CHECK_EQ(rv_csr_write(&s.h, 0x31Au, 0xFFFFFFFFu), RV_EXC_NONE);
+    CHECK_EQ(rv_csr_read(&s.h, 0x31Au, &v), RV_EXC_NONE);
+    CHECK_EQ(v, 0x80000000u);
+    CHECK_EQ(stip(), 1u);
+
+    for (unsigned i = 0; i < sizeof k_t / sizeof k_t[0]; i++) {
+        for (unsigned j = 0; j < sizeof k_t / sizeof k_t[0]; j++) {
+            const uint32_t due = k_t[j] >= k_t[i];
+
+            /* the compare last, its low half last, its high half last, and
+             * time last: whichever moves, STIP follows */
+            rv_clint_set_time(&clint, k_t[j]);
+            CHECK_EQ(rv_csr_write(&s.h, CMPH, (uint32_t)(k_t[i] >> 32)), RV_EXC_NONE);
+            CHECK_EQ(rv_csr_write(&s.h, CMP, (uint32_t)k_t[i]), RV_EXC_NONE);
+            CHECK_EQ(stip(), due);
+            CHECK_EQ(rv_csr_write(&s.h, CMPH, ~(uint32_t)(k_t[i] >> 32)), RV_EXC_NONE);
+            CHECK_EQ(rv_csr_write(&s.h, CMPH, (uint32_t)(k_t[i] >> 32)), RV_EXC_NONE);
+            CHECK_EQ(stip(), due);
+            rv_clint_set_time(&clint, ~k_t[j]);
+            rv_clint_set_time(&clint, k_t[j]);
+            CHECK_EQ(stip(), due);
+            CHECK_EQ(rv_csr_read(&s.h, CMP, &v), RV_EXC_NONE);
+            CHECK_EQ(v, (uint32_t)k_t[i]);
+            CHECK_EQ(rv_csr_read(&s.h, CMPH, &v), RV_EXC_NONE);
+            CHECK_EQ(v, (uint32_t)(k_t[i] >> 32));
+
+            /* M's other bits are still M's, and this one is not */
+            CHECK_EQ(rv_csr_write(&s.h, CSR_MIP, due ? (1u << 9) : (STIP | 2u)), RV_EXC_NONE);
+            CHECK_EQ(rv_csr_read(&s.h, CSR_MIP, &v), RV_EXC_NONE);
+            CHECK_EQ(v & 0x222u, due ? (STIP | (1u << 9)) : 2u);
+        }
+    }
+
+    /* time moves four ways: set, advanced, and written by either half */
+    CHECK_EQ(rv_csr_write(&s.h, CMPH, 1u), RV_EXC_NONE);
+    CHECK_EQ(rv_csr_write(&s.h, CMP, 8u), RV_EXC_NONE);
+    for (unsigned low = 0; low < 2u; low++) {
+        rv_clint_set_time(&clint, 0x100000007ull);
+        CHECK_EQ(stip(), 0u);
+        rv_clint_advance(&clint, 1u);
+        CHECK_EQ(stip(), 1u);
+        CHECK_EQ(rv_clint_ops.write(&clint, RV_CLINT_MTIME + (low ? 0u : 4u),
+                                    4u, 0u),
+                 EMU_FAULT_NONE);
+        CHECK_EQ(stip(), 0u);
+        CHECK_EQ(rv_clint_ops.write(&clint, RV_CLINT_MTIME + (low ? 0u : 4u),
+                                    4u, 9u),
+                 EMU_FAULT_NONE);
+        CHECK_EQ(stip(), 1u);
+    }
+
+    /* the interrupt reaches S where M delegates it, and a hart in WFI */
+    rv_clint_set_time(&clint, 99u);
+    CHECK_EQ(rv_csr_write(&s.h, CMPH, 0u), RV_EXC_NONE);
+    CHECK_EQ(rv_csr_write(&s.h, CMP, 100u), RV_EXC_NONE);
+    CHECK_EQ(rv_csr_write(&s.h, CSR_MIP, 0u), RV_EXC_NONE);
+    CHECK_EQ(rv_csr_write(&s.h, CSR_MIE, STIP), RV_EXC_NONE);
+    CHECK_EQ(rv_csr_write(&s.h, CSR_MIDELEG, STIP), RV_EXC_NONE);
+    s.h.priv = RV_PRIV_S;
+    s.h.mstatus |= MSTATUS_SIE;
+    CHECK_EQ(rv_hart_pending_irq(&s.h), RV_EXC_NONE);
+    CHECK(!rv_hart_wfi_wake(&s.h));
+    s.h.irq_dirty = false;
+    rv_clint_set_time(&clint, 100u);
+    CHECK(s.h.irq_dirty);
+    CHECK_EQ(rv_hart_pending_irq(&s.h), RV_INT_S_TIMER);
+    CHECK(rv_hart_wfi_wake(&s.h));
+
+    /* who may reach it: each of the four grants, from S and from U */
+    for (unsigned k = 0; k < 8u; k++) {
+        const bool ok = (k & 3u) == 3u && (k & 4u) == 0u;
+        const rv_exc_t want = ok ? RV_EXC_NONE : RV_EXC_ILLEGAL_INSN;
+
+        s.h.priv = RV_PRIV_M;
+        CHECK_EQ(rv_csr_write(&s.h, 0x31Au, (k & 1u) << 31), RV_EXC_NONE);
+        CHECK_EQ(rv_csr_write(&s.h, CSR_MCOUNTEREN, (k & 2u) ? 2u : ~2u),
+                 RV_EXC_NONE);
+        CHECK_EQ(rv_csr_write(&s.h, CSR_SCOUNTEREN, 2u), RV_EXC_NONE);
+        CHECK_EQ(rv_csr_write(&s.h, CMP, 0x11u), RV_EXC_NONE);
+        CHECK_EQ(rv_csr_write(&s.h, CMPH, 0u), RV_EXC_NONE);
+        s.h.priv = (k & 4u) != 0u ? RV_PRIV_U : RV_PRIV_S;
+        v = 0x77u;
+        CHECK_EQ(rv_csr_read(&s.h, CMP, &v), want);
+        CHECK_EQ(v, ok ? 0x11u : 0x77u);
+        CHECK_EQ(rv_csr_read(&s.h, CMPH, &v), want);
+        CHECK_EQ(rv_csr_write(&s.h, CMP, 0x22u), want);
+        CHECK_EQ(rv_csr_write(&s.h, CMPH, 0x33u), want);
+        CHECK_EQ64(s.h.stimecmp, ok ? 0x3300000022ull : 0x11ull);
+    }
+
+    /* and a reset takes it all back */
+    rv_hart_reset(&s.h, RAM);
+    CHECK_EQ(s.h.menvcfgh, 0u);
+    CHECK_EQ64(s.h.stimecmp, UINT64_MAX);
+}
+#endif
+
 /*
  * An access over two pages, from M by MPRV in S: what refuses the first part
  * is reported, whatever would refuse the second, and none of it is made.
@@ -337,5 +486,8 @@ void test_rv_csr(void)
     test_misc_mem();
     test_cbo();
     test_clint();
+#if RV_EXT_SSTC
+    test_stimer();
+#endif
     test_two_pages();
 }

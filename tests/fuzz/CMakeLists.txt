@@ -135,8 +135,8 @@ if(EMU_GUEST_ARCH_RV32 AND EXISTS "${EMU_SPIKE}/lib/libriscv.so")
         string(APPEND _isa "v")
     endif()
     string(APPEND _isa "_zicbom_zicboz_zicntr_zicond_zicsr_zifencei_zihpm"
-                       "_zacas_zalasr_zawrs_zfhmin_zcb_zbc_zbkb_zbkc_zbkx"
-                       "_zknd_zkne_zknh_zkr_zksed_zksh_sscofpmf_svinval")
+                       "_zacas_zalasr_zawrs_zfh_zcb_zbc_zbkb_zbkc_zbkx"
+                       "_zknd_zkne_zknh_zkr_zksed_zksh_sscofpmf_sstc_svinval")
     if(RV32_MISALIGNED)
         string(APPEND _isa "_zicclsm")
     endif()

@@ -458,6 +458,12 @@ typedef struct rv_hart {
      * a seed access only, so with the cold state at the end. */
     uint32_t mseccfg;
 #endif
+#if RV_EXT_SSTC
+    /* menvcfg's upper half, which is STCE, and the compare it is about:
+     * looked at when time moves and when a CSR of theirs is written. */
+    uint32_t menvcfgh;
+    uint64_t stimecmp;
+#endif
 } rv_hart_t;
 
 #if RV_HAVE_DTLB
@@ -619,6 +625,12 @@ static EMU_ALWAYS_INLINE void rv_hart_mip_write(rv_hart_t *h, uint32_t mask,
     h->mip = (h->mip & ~mask) | (val & mask);
 #endif
 }
+
+#if RV_EXT_SSTC
+/* STIP as the supervisor's compare and time have it now, while M lets it
+ * have one; otherwise STIP is M's to write, and is left. */
+void rv_hart_stimer(rv_hart_t *h);
+#endif
 
 /*
  * What every translated block baked in has changed: a mapping, or the PMP's

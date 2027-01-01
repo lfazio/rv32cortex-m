@@ -81,6 +81,7 @@ int main(int argc, char **argv)
     RUN(test_rv_vec);
     RUN(test_rv_csr);
     RUN(test_rv_fp);
+    RUN(test_rv_zfh);
 #endif
 #if EMU_GUEST_ARCH_G4MH
     RUN(test_g4mh);

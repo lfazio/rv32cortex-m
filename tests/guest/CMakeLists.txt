@@ -678,7 +678,7 @@ endfunction()
 # completes or raises. The architecture permits either, so the test has
 # to assert what this build chose -- and passing the flag here is what
 # keeps the two from drifting. Its floating point is F's, D's and
-# Zfhmin's cases in one, all of them or none.
+# Zfh's cases in one, all of them or none.
 #
 set(_isatest_march ${RV_GUEST_MARCH})
 if(NOT RV32_EXT_D)

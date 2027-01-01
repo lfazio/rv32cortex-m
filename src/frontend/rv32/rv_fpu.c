@@ -158,11 +158,9 @@ static void fw32(rv_hart_t *h, unsigned r, uint32_t v)
 #endif
 }
 
-#if RV_EXT_ZFHMIN
+#if RV_EXT_ZFH
 /*
- * Half precision, Zfhmin: moved and converted, never computed.
- *
- * The same box one size down. A half in an f register carries all-ones
+ * Half precision: the same box one size down. A half in an f register carries all-ones
  * in *every* bit above its sixteen -- 48 of them with D, 16 without --
  * or reads as the canonical half NaN, 0x7E00. And the same asymmetry as
  * the single forms: FLH and FMV.H.X write boxed, FSH and FMV.X.H move
@@ -200,13 +198,99 @@ static void fw16(rv_hart_t *h, unsigned r, uint32_t v)
 #endif
 }
 
-static float16_t h_v(uint32_t bits)
+/*
+ * A half is computed as a single and rounded twice, and comes out as if once:
+ * the first result is made *odd* -- cut short, its last bit set if anything was
+ * cut off -- and 24 bits of that say everything that rounding to 11 or fewer
+ * asks, in each mode, for the four operations, the root, the fused one and the
+ * conversions. So there is no second arithmetic: between h_begin and h_end
+ * is one operation of singles, whose operands h_wide gives exactly.
+ *
+ * Cut towards zero, or downwards where that is the mode, since the sign of
+ * x - x is the mode's to say.
+ */
+static void h_begin(uint32_t rm)
+{
+    f_begin((rm == FRM_RDN) ? FRM_RDN : FRM_RTZ);
+}
+
+static float32_t h_wide(uint32_t bits)
 {
     float16_t f;
     f.v = (uint16_t)bits;
-    return f;
+    return f16_to_f32(f);
 }
-#endif /* RV_EXT_ZFHMIN */
+
+static uint32_t h_end(float32_t r, uint32_t rm, uint32_t *flags)
+{
+    if ((softfloat_exceptionFlags & softfloat_flag_inexact) != 0) {
+        /* downwards took a negative one away from zero: one back, and odd */
+        r.v = (r.v - ((rm == FRM_RDN) ? r.v >> 31 : 0u)) | 1u;
+    }
+    softfloat_roundingMode = (uint_fast8_t)rm;
+    r.v = f32_to_f16(r).v;
+    return f_end(r, flags);
+}
+
+/* A number that is no NaN as an integer in the same order, the two zeros one. */
+static int32_t h_order(uint32_t x)
+{
+    const int32_t m = (int32_t)(x & 0x7FFFu);
+
+    return ((x & 0x8000u) != 0u) ? -m : m;
+}
+
+/* f_minmax32 and f_cmp32 for halves, by the same rules. */
+static uint32_t h_minmax(uint32_t a, uint32_t b, bool max, uint32_t *flags)
+{
+    if (h_is_snan(a) || h_is_snan(b)) {
+        *flags |= FFLAG_NV;
+    }
+    if (h_is_nan(a)) {
+        return h_is_nan(b) ? H_CANON_NAN : b;
+    }
+    if (h_is_nan(b)) {
+        return a;
+    }
+    if (h_order(a) == h_order(b)) { /* one number, or the zeros: -0 is below */
+        return max ? (a & b) : (a | b);
+    }
+    return ((h_order(a) < h_order(b)) != max) ? a : b;
+}
+
+static uint32_t h_cmp(uint32_t a, uint32_t b, uint32_t kind, uint32_t *flags)
+{
+    if (h_is_nan(a) || h_is_nan(b)) {
+        if (kind != 2u || h_is_snan(a) || h_is_snan(b)) {
+            *flags |= FFLAG_NV;
+        }
+        return 0u;
+    }
+    return (kind == 0u)   ? (h_order(a) <= h_order(b))
+           : (kind == 1u) ? (h_order(a) < h_order(b))
+                          : (h_order(a) == h_order(b));
+}
+
+static uint32_t h_classify(uint32_t a)
+{
+    const bool neg = (a & 0x8000u) != 0u;
+    const uint32_t m = a & 0x7FFFu;
+
+    if (m == 0x7C00u) {
+        return neg ? (1u << 0) : (1u << 7);
+    }
+    if (m > 0x7C00u) {
+        return h_is_snan(a) ? (1u << 8) : (1u << 9);
+    }
+    if (m == 0u) {
+        return neg ? (1u << 3) : (1u << 4);
+    }
+    if (m < 0x0400u) {
+        return neg ? (1u << 2) : (1u << 5);
+    }
+    return neg ? (1u << 1) : (1u << 6);
+}
+#endif /* RV_EXT_ZFH */
 
 #if RV_EXT_D
 
@@ -704,19 +788,10 @@ static rv_exc_t fp_op_d(rv_hart_t *h, uint32_t insn, uint32_t funct5,
         break;
 
     case 0x08u: /* FCVT.D.S -- widening, in the D group */
-#if RV_EXT_ZFHMIN
+#if RV_EXT_ZFH
         if (rs2 == 2u) { /* FCVT.D.H */
-            const uint32_t ha = fr16(h, rs1);
-
-            if (h_is_snan(ha)) {
-                flags |= FFLAG_NV;
-                res = D_CANON_NAN;
-            } else if (h_is_nan(ha)) {
-                res = D_CANON_NAN;
-            } else {
-                f_begin(f_rm(h, rm));
-                res = d_end(f16_to_f64(h_v(ha)), &flags);
-            }
+            f_begin(f_rm(h, rm));
+            res = d_end(f32_to_f64(h_wide(fr16(h, rs1))), &flags);
             break;
         }
 #endif
@@ -751,12 +826,16 @@ static rv_exc_t fp_op_d(rv_hart_t *h, uint32_t insn, uint32_t funct5,
 }
 #endif /* RV_EXT_D */
 
-#if RV_EXT_ZFHMIN
+#if RV_EXT_ZFH
 /*
- * The half-precision group: Zfhmin's four, which is everything with a
- * half as its *destination* or a move of one's bits. FCVT.S.H and
- * FCVT.D.H have a half as their source and live in the S and D groups,
- * by the rule FCVT.S.D states there.
+ * The half-precision group: everything with a half as its *destination*,
+ * and what goes from one to an X register. FCVT.S.H and FCVT.D.H have a
+ * half as their source and live in the S and D groups, by the rule
+ * FCVT.S.D states there.
+ *
+ * A NaN is SoftFloat's to answer for here, whose RISC-V specialisation
+ * gives the canonical one and NV for a signalling one; the other two widths
+ * look first, which is as old as their host arithmetic.
  *
  * Every conversion's rm is checked, the exact widening ones' included
  * (rv_hart_fp): the golden model does.
@@ -765,52 +844,117 @@ static rv_exc_t fp_op_h(rv_hart_t *h, uint32_t insn, uint32_t funct5,
                         uint32_t rd, uint32_t rm, uint32_t rs1, uint32_t rs2,
                         uint32_t *tval)
 {
+    const uint32_t a = fr16(h, rs1);
+    const uint32_t b = fr16(h, rs2);
+    const uint32_t mode = f_rm(h, rm);
     uint32_t flags = 0u;
     uint32_t res;
 
     switch (funct5) {
+    case 0x00u: /* FADD.H */
+        h_begin(mode);
+        res = h_end(f32_add(h_wide(a), h_wide(b)), mode, &flags);
+        break;
+
+    case 0x01u: /* FSUB.H */
+        h_begin(mode);
+        res = h_end(f32_sub(h_wide(a), h_wide(b)), mode, &flags);
+        break;
+
+    case 0x02u: /* FMUL.H */
+        h_begin(mode);
+        res = h_end(f32_mul(h_wide(a), h_wide(b)), mode, &flags);
+        break;
+
+    case 0x03u: /* FDIV.H */
+        h_begin(mode);
+        res = h_end(f32_div(h_wide(a), h_wide(b)), mode, &flags);
+        break;
+
+    case 0x0Bu: /* FSQRT.H */
+        if (rs2 != 0u) {
+            *tval = insn;
+            return RV_EXC_ILLEGAL_INSN;
+        }
+        h_begin(mode);
+        res = h_end(f32_sqrt(h_wide(a)), mode, &flags);
+        break;
+
+    case 0x04u: /* FSGNJ.H / FSGNJN.H / FSGNJX.H */
+        if (rm > 2u) {
+            *tval = insn;
+            return RV_EXC_ILLEGAL_INSN;
+        }
+        res = (rm == 2u) ? a ^ (b & 0x8000u)
+                         : (a & 0x7FFFu) |
+                               ((b ^ ((rm == 1u) ? 0x8000u : 0u)) & 0x8000u);
+        break;
+
+    case 0x05u: /* FMIN.H / FMAX.H */
+        if (rm > 1u) {
+            *tval = insn;
+            return RV_EXC_ILLEGAL_INSN;
+        }
+        res = h_minmax(a, b, rm == 1u, &flags);
+        break;
+
+    case 0x14u: /* FLE.H / FLT.H / FEQ.H */
+        if (rm > 2u) {
+            *tval = insn;
+            return RV_EXC_ILLEGAL_INSN;
+        }
+        res = h_cmp(a, b, rm, &flags);
+        f_accrue(h, flags);
+        h->x[rd] = res;
+        h->x[0] = 0u;
+        return RV_EXC_NONE;
+
+    case 0x18u: /* FCVT.W.H / FCVT.WU.H */
+        if (rs2 > 1u) {
+            *tval = insn;
+            return RV_EXC_ILLEGAL_INSN;
+        }
+        res = f_to_int(h_wide(a).v, rs2 == 0u, mode, &flags);
+        f_accrue(h, flags);
+        h->x[rd] = res;
+        h->x[0] = 0u;
+        return RV_EXC_NONE;
+
+    case 0x1Au: /* FCVT.H.W / FCVT.H.WU */
+        if (rs2 > 1u) {
+            *tval = insn;
+            return RV_EXC_ILLEGAL_INSN;
+        }
+        h_begin(mode);
+        res = h_end((rs2 == 0u) ? i32_to_f32((int32_t)h->x[rs1])
+                                : ui32_to_f32(h->x[rs1]),
+                    mode, &flags);
+        break;
+
     case 0x08u: /* FCVT.H.S, FCVT.H.D -- narrowing, so they round */
         if (rs2 == 0u) {
-            const uint32_t sa = fr32(h, rs1);
-
-            if (f_is_snan(sa)) {
-                flags |= FFLAG_NV;
-                res = H_CANON_NAN;
-            } else if (f_is_nan(sa)) {
-                res = H_CANON_NAN;
-            } else {
-                f_begin(f_rm(h, rm));
-                res = f32_to_f16(f_v(sa)).v;
-                flags |= (uint32_t)softfloat_exceptionFlags;
-            }
+            h_begin(mode);
+            res = h_end(f_v(fr32(h, rs1)), mode, &flags);
             break;
         }
 #if RV_EXT_D
         if (rs2 == 1u) {
-            const uint64_t da = fr64(h, rs1);
-
-            if (d_is_snan(da)) {
-                flags |= FFLAG_NV;
-                res = H_CANON_NAN;
-            } else if (d_is_nan(da)) {
-                res = H_CANON_NAN;
-            } else {
-                f_begin(f_rm(h, rm));
-                res = f64_to_f16(d_v(da)).v;
-                flags |= (uint32_t)softfloat_exceptionFlags;
-            }
+            h_begin(mode);
+            res = h_end(f64_to_f32(d_v(fr64(h, rs1))), mode, &flags);
             break;
         }
 #endif
         *tval = insn;
         return RV_EXC_ILLEGAL_INSN;
 
-    case 0x1Cu: /* FMV.X.H: the low sixteen bits, raw, sign-extended */
-        if (rs2 != 0u || rm != 0u) {
+    case 0x1Cu: /* FMV.X.H: the low sixteen bits, raw, sign-extended; FCLASS.H */
+        if (rs2 != 0u || rm > 1u) {
             *tval = insn;
             return RV_EXC_ILLEGAL_INSN;
         }
-        h->x[rd] = (uint32_t)(int32_t)(int16_t)(uint16_t)h->f[rs1];
+        h->x[rd] = (rm == 1u)
+                       ? h_classify(a)
+                       : (uint32_t)(int32_t)(int16_t)(uint16_t)h->f[rs1];
         h->x[0] = 0u;
         return RV_EXC_NONE;
 
@@ -823,7 +967,6 @@ static rv_exc_t fp_op_h(rv_hart_t *h, uint32_t insn, uint32_t funct5,
         break;
 
     default:
-        /* Zfh's arithmetic, compares and the rest: not Zfhmin. */
         *tval = insn;
         return RV_EXC_ILLEGAL_INSN;
     }
@@ -833,7 +976,7 @@ static rv_exc_t fp_op_h(rv_hart_t *h, uint32_t insn, uint32_t funct5,
     f_dirty(h);
     return RV_EXC_NONE;
 }
-#endif /* RV_EXT_ZFHMIN */
+#endif /* RV_EXT_ZFH */
 
 rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
 {
@@ -874,14 +1017,14 @@ rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
         const bool wide = (rm == 3u);
         const bool half = (rm == 1u);
 
-        if (rm != 2u && !(RV_EXT_D && wide) && !(RV_EXT_ZFHMIN && half)) {
+        if (rm != 2u && !(RV_EXT_D && wide) && !(RV_EXT_ZFH && half)) {
             *tval = insn;
             return RV_EXC_ILLEGAL_INSN;
         }
         if (opcode == OP_LOAD_FP) {
             const uint32_t addr = h->x[rs1] + (uint32_t)((int32_t)insn >> 20);
             rv_exc_t exc;
-#if RV_EXT_ZFHMIN
+#if RV_EXT_ZFH
             if (half) {
                 uint32_t hv;
 
@@ -943,7 +1086,7 @@ rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
                 return rv_hart_store64(h, addr, fr64(h, rs2), tval);
             }
 #endif
-#if RV_EXT_ZFHMIN
+#if RV_EXT_ZFH
             if (half) {
                 /* The low sixteen bits, raw, as FSW stores its low 32. */
                 const rv_exc_t hexc =
@@ -985,10 +1128,31 @@ rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
         opcode == OP_NMADD) {
         const uint32_t fmt = funct7 & 3u;
 
-        if (fmt > (RV_EXT_D ? 1u : 0u)) {
+        if (fmt == 3u || (fmt == 1u && !RV_EXT_D) || (fmt == 2u && !RV_EXT_ZFH)) {
             *tval = insn;
-            return RV_EXC_ILLEGAL_INSN; /* only S, and D when built in */
+            return RV_EXC_ILLEGAL_INSN; /* Q, and what is not built in */
         }
+#if RV_EXT_ZFH
+        if (fmt == 2u) {
+            /* the signs on the operands, as the other two have them below */
+            const uint32_t ha =
+                fr16(h, rs1) ^
+                ((opcode == OP_NMSUB || opcode == OP_NMADD) ? 0x8000u : 0u);
+            const uint32_t hc =
+                fr16(h, rs3) ^
+                ((opcode == OP_MSUB || opcode == OP_NMADD) ? 0x8000u : 0u);
+
+            const uint32_t mode = f_rm(h, rm);
+
+            h_begin(mode);
+            fw16(h, rd,
+                 h_end(f32_mulAdd(h_wide(ha), h_wide(fr16(h, rs2)), h_wide(hc)),
+                       mode, &flags));
+            h->fcsr |= flags;
+            f_dirty(h);
+            return RV_EXC_NONE;
+        }
+#endif
 #if RV_EXT_D
         if (fmt == 1u) {
             const uint64_t a = fr64(h, rs1), b = fr64(h, rs2);
@@ -1040,7 +1204,7 @@ rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
     /* --- OP-FP ------------------------------------------------------- */
     const uint32_t funct5 = funct7 >> 2;
 
-#if RV_EXT_ZFHMIN
+#if RV_EXT_ZFH
     if ((funct7 & 3u) == 2u) {
         return fp_op_h(h, insn, funct5, rd, rm, rs1, rs2, tval);
     }
@@ -1099,7 +1263,7 @@ rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
         break;
     }
 
-#if RV_EXT_D || RV_EXT_ZFHMIN
+#if RV_EXT_D || RV_EXT_ZFH
     case 0x08u: /* FCVT.S.D -- narrowing, and it lives in the S group */
         /*
          * The pair FCVT.S.D / FCVT.D.S is split across the two formats:
@@ -1108,19 +1272,10 @@ rv_exc_t rv_hart_fp(rv_hart_t *h, uint32_t insn, uint32_t *tval)
          * reads backwards until you notice that fmt is the result type
          * everywhere else too.
          */
-#if RV_EXT_ZFHMIN
+#if RV_EXT_ZFH
         if (rs2 == 2u) { /* FCVT.S.H: widening, so exact */
-            const uint32_t ha = fr16(h, rs1);
-
-            if (h_is_snan(ha)) {
-                flags |= FFLAG_NV;
-                res = F_CANON_NAN;
-            } else if (h_is_nan(ha)) {
-                res = F_CANON_NAN;
-            } else {
-                f_begin(f_rm(h, rm));
-                res = f_end(f16_to_f32(h_v(ha)), &flags);
-            }
+            f_begin(f_rm(h, rm));
+            res = f_end(h_wide(fr16(h, rs1)), &flags);
             break;
         }
 #endif

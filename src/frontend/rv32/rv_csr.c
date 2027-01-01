@@ -190,6 +190,29 @@ static bool counter_enabled(const rv_hart_t *h, uint32_t csr)
     return true;
 }
 
+#if RV_EXT_SSTC
+/*
+ * May stimecmp be reached? M always may. S with STCE set, and with `time`
+ * itself, which mcounteren's TM gives; U cannot, by the CSR's number.
+ */
+static bool stimecmp_allowed(const rv_hart_t *h)
+{
+    return h->priv == RV_PRIV_M || ((h->menvcfgh & MENVCFGH_STCE) != 0u &&
+                                    counter_enabled(h, CSR_TIME));
+}
+
+/* Out of line, as the write is: the reads are in the interpreter's loop. */
+static EMU_NOINLINE rv_exc_t stimecmp_read(const rv_hart_t *h, uint32_t csr,
+                                           uint32_t *out)
+{
+    if (!stimecmp_allowed(h)) {
+        return RV_EXC_ILLEGAL_INSN;
+    }
+    *out = (uint32_t)((csr == CSR_STIMECMP) ? h->stimecmp : h->stimecmp >> 32);
+    return RV_EXC_NONE;
+}
+#endif
+
 #if RV_EXT_ZIHPM
 /* ------------------------------------------------------------------ */
 /* Zihpm                                                               */
@@ -460,9 +483,12 @@ rv_exc_t rv_csr_read(rv_hart_t *h, uint32_t csr, uint32_t *out)
     case CSR_MENVCFG:
         *out = h->menvcfg;
         break;
-    /* The high half is entirely fields of extensions this core lacks. */
     case CSR_MENVCFGH:
-        *out = 0u;
+#if RV_EXT_SSTC
+        *out = h->menvcfgh;
+#else
+        *out = 0u; /* entirely fields of extensions this core lacks */
+#endif
         break;
 
 #if RV_EXT_S
@@ -480,6 +506,11 @@ rv_exc_t rv_csr_read(rv_hart_t *h, uint32_t csr, uint32_t *out)
     case CSR_SIP:
         *out = h->mip & h->mideleg;
         break;
+#if RV_EXT_SSTC
+    case CSR_STIMECMP:
+    case CSR_STIMECMPH:
+        return stimecmp_read(h, csr, out);
+#endif
     case CSR_STVEC:
         *out = h->stvec;
         break;
@@ -808,6 +839,18 @@ EMU_NOINLINE rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
     case CSR_SENVCFG:
         h->senvcfg = envcfg_legal(val);
         break;
+#if RV_EXT_SSTC
+    case CSR_STIMECMP:
+    case CSR_STIMECMPH:
+        if (!stimecmp_allowed(h)) {
+            return RV_EXC_ILLEGAL_INSN;
+        }
+        h->stimecmp = (csr == CSR_STIMECMP)
+                          ? (h->stimecmp & 0xFFFFFFFF00000000ull) | val
+                          : (h->stimecmp & 0xFFFFFFFFull) | ((uint64_t)val << 32);
+        rv_hart_stimer(h);
+        break;
+#endif
     case CSR_SSCRATCH:
         h->sscratch = val;
         break;
@@ -866,7 +909,11 @@ EMU_NOINLINE rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
         h->menvcfg = envcfg_legal(val);
         break;
     case CSR_MENVCFGH:
-        break; /* every field belongs to an absent extension */
+#if RV_EXT_SSTC
+        h->menvcfgh = val & MENVCFGH_STCE;
+        rv_hart_stimer(h);
+#endif
+        break; /* the other fields belong to absent extensions */
 
 #if RV_EXT_ZKR
     case CSR_SEED:
@@ -935,9 +982,16 @@ EMU_NOINLINE rv_exc_t rv_csr_write(rv_hart_t *h, uint32_t csr, uint32_t val)
 
     case CSR_MIP:
         /*
-         * Every implemented mip bit is driven by a device (CLINT, external
-         * controller), so software writes are dropped.
+         * M's own bits are driven by devices (CLINT, external controller),
+         * so software writes are dropped; the supervisor's are M's to
+         * post, but STIP, while it is a compare's.
          */
+#if RV_EXT_SSTC
+        if ((h->menvcfgh & MENVCFGH_STCE) != 0u) {
+            rv_hart_mip_write(h, MIP_WMASK & ~MIP_STIP, val);
+            break;
+        }
+#endif
         rv_hart_mip_write(h, MIP_WMASK, val);
         break;
 
@@ -1207,6 +1261,12 @@ const char *rv_csr_name(uint32_t csr)
 #endif
     case CSR_SENVCFG:
         return "senvcfg";
+#if RV_EXT_SSTC
+    case CSR_STIMECMP:
+        return "stimecmp";
+    case CSR_STIMECMPH:
+        return "stimecmph";
+#endif
     case CSR_SSCRATCH:
         return "sscratch";
     case CSR_SEPC:

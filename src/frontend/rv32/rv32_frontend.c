@@ -160,10 +160,10 @@
 #else
 #define RV32_S_ZCB ""
 #endif
-#if RV_EXT_ZFHMIN
-#define RV32_S_ZFHMIN "_zfhmin"
+#if RV_EXT_ZFH
+#define RV32_S_ZFH "_zfh_zfhmin" /* the second is in the first, and is asked for by name */
 #else
-#define RV32_S_ZFHMIN ""
+#define RV32_S_ZFH ""
 #endif
 #if RV_EXT_ZK
 #define RV32_S_ZBK "_zbkb_zbkc_zbkx"
@@ -209,6 +209,11 @@
 #else
 #define RV32_S_SSCOFPMF ""
 #endif
+#if RV_EXT_SSTC
+#define RV32_S_SSTC "_sstc"
+#else
+#define RV32_S_SSTC ""
+#endif
 #if RV_EXT_SVINVAL
 #define RV32_S_SVINVAL "_svinval"
 #else
@@ -228,9 +233,9 @@
         RV32_S_ZIC64B RV32_S_ZICBOM                                            \
     "_zicbop" RV32_S_ZICBOZ RV32_S_ZICNTR RV32_S_ZICOND RV32_S_ZICSR           \
         RV32_S_ZIFENCEI RV32_S_ZIHINT RV32_S_ZIHPM RV32_S_ZACAS RV32_S_ZALASR  \
-            RV32_S_ZAWRS RV32_S_ZFHMIN RV32_S_ZCB RV32_S_ZBC RV32_S_ZBK        \
+            RV32_S_ZAWRS RV32_S_ZFH RV32_S_ZCB RV32_S_ZBC RV32_S_ZBK        \
                 RV32_S_ZKN RV32_S_ZKR RV32_S_ZKS RV32_S_ZKT RV32_S_ZVE                \
-                    RV32_S_SSCOFPMF RV32_S_SVINVAL
+                    RV32_S_SSCOFPMF RV32_S_SSTC RV32_S_SVINVAL
 
 /* ------------------------------------------------------------------ */
 /* State                                                               */
