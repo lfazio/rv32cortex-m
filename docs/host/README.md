@@ -28,8 +28,9 @@ nothing. Sized to `0x24000` so it reaches RCC at `0x4002_3800` — a driver's
 first act is to ungate its own clock, and a window that stops short of RCC
 faults on the first store every real guest driver makes.
 
-virtio-mmio devices — block, network, console, input, 9p — are added on
-request from `0x1000_1000` upwards; see the README.
+virtio-mmio devices — block, network, console, input, 9p, and a USB device's
+controller — are added on request from `0x1000_1000` upwards; see the README and
+[virtio.md](../virtio.md).
 
 **A reload keeps them.** A guest uploaded over TFTP replaces the running
 one through `emu_main_reload`, which rebuilds the bus from empty, and
@@ -44,8 +45,8 @@ guest's queues and a key press landed in the new guest's RAM
 (`test_virtio`, which the mutant without the reset fails four ways).
 `scripts/check-host-net.sh` uploads `virtiotest` twice to a runner with
 a virtio console and grades both runs; with the call taken out of
-`emu_main_reload`, both stop at the first register read. A board has no
-virtio devices, so this is the host's.
+`emu_main_reload`, both stop at the first register read. A board's two devices
+are kept in the same way, and each guest sent to one over TFTP is the check.
 
 ## Choosing a frontend
 

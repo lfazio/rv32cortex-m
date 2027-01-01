@@ -8405,3 +8405,21 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   flash, said the two builds side by side: the one "without" had `EMU_VIRTIO=ON` in its cache since the day that it
   was made, from a default that no board had ever looked at. Turned off for real, 5.5 KB and 15 of RAM. And the
   host, where the option was to be believed, had never linked without it: three files called the devices whatever it said.
+- **A check of what fits counts what was there when it was written.** The F746 with both of its virtio devices linked,
+  started its network, answered pings and said, in the middle of its banner, "could not bring the cores up": the region
+  table was one short, for the fifth time. `BOARD_REGIONS_FIT` had been made for the fourth and is an assertion at build
+  time; it adds up the board's windows, the base regions and the frontend's, and the two virtio devices are none of
+  those. What read as "the PC sees no USB device" was no guest at all, and the banner, which I had read for its lines
+  about virtio and the network, had said so the whole time. They are in the sum now, and the sum failed to compile until the table
+  was larger.
+- **An answer is to the question that was asked, or to the next one.** A PC waits five seconds for a USB device's
+  answer and then asks something else. The guest may have been about to answer: it has not read that there is a new
+  request, and the controller, which has one endpoint for all of them, would send the old answer to the new question. Each
+  request is numbered where it arrives, the answer carries the number, and one with an old number is given back
+  undone. Writing the unit test found the half that the number does not cover by itself: a request that the
+  controller has and that nobody has looked at is not numbered yet, so what has happened is asked first, each time.
+- **A return value of somebody else's that says it failed has to get as far as somebody.** TinyEMU walks a chain of
+  descriptors and copies; where a descriptor points at no memory its innermost copy returns -1, and the walker goes on and
+  returns 0. Its own devices do not look at either. Ours did, and sent the PC the last transfer's bytes as if
+  they had been the guest's. A test with a buffer at an address where there is nothing was written to see "failed", and
+  saw "done".

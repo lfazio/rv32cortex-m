@@ -112,7 +112,9 @@ static uint64_t now(void)
 #define VIO_F_NEXT 1u
 #define VIO_F_WRITE 2u
 
-#define VIO_RING 8u /* a power of two, and no more than the device takes */
+#ifndef VIO_RING /* a power of two, and no more than the device's 16 */
+#define VIO_RING 8u
+#endif
 
 typedef struct {
     uint32_t addr, addr_high, len;

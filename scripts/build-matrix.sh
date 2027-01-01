@@ -156,7 +156,8 @@ f446-g4|stm32f446|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON|**the defau
 f446-m68k|stm32f446|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_M68K=ON|the 68000 and its translator on the smallest part, whose guest has 31 KiB
 f746-eth|stm32f746|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON -DEMU_NET_LINK=eth|the part with its own Ethernet controller as the link, and the UART a console
 f746-usb|stm32f746|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON -DEMU_NET_LINK=usb|the part as a network card on its own USB connector (tinyusb), and the DHCP server that gives the PC its address
-f746-virtio|stm32f746|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON -DEMU_NET_LINK=eth -DEMU_VIRTIO=ON|the devices that a guest finds on a board and on a host alike: a network card on the link of the board itself
+f746-virtio|stm32f746|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON -DEMU_NET_LINK=eth -DEMU_VIRTIO=ON|the devices that a guest finds on a board and on a host alike: a network card on the link of the board itself, and the controller of a USB device on its USB connector
+f746-vusb|stm32f746|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=OFF -DEMU_VIRTIO=ON|the USB device alone, where the emulator has no network
 f446-net|stm32f446|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON|**the other value here**: the M4 with PPP, which it had no option for until the wiring moved to cmake/emu_net.cmake
 n6-rv32|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF|the Armv8.1-M port: cortex-m55, -mcmse, no internal flash, 1471 KiB of guest RAM
 n6-g4|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON|the contract check on the newest platform: a frontend swap must need nothing from src/platform/
@@ -166,6 +167,7 @@ n6-zve32f-net|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DRV32_
 n6-eth|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_NET=ON -DEMU_NET_LINK=eth|its own Ethernet controller as the link, and uploads to RAM
 n6-usb|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_NET=ON -DEMU_NET_LINK=usb|the same at high speed, from the crystal that only the USB PHY uses here
 n6-virtio|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_NET=ON -DEMU_NET_LINK=usb -DEMU_VIRTIO=ON|the same, over its USB
+n6-vusb|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_NET=ON -DEMU_NET_LINK=eth -DEMU_VIRTIO=ON|and over its Ethernet, with the USB connector the device of the guest: the largest image there is here
 n6-armv81m|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M=ON|a Cortex-M55 on a Cortex-M55: MVE lowered back to MVE
 n6-armv81m-tz|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=ON|a Cortex-M55 with TrustZone on a Cortex-M55
 rp2350-rv32|rp2350|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF|**the first part that is not an STM32**: a Cortex-M33, no vendor HAL, its own start-up code and link script, and a console in SRAM a probe reads

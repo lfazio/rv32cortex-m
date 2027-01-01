@@ -655,4 +655,20 @@ if(EMU_VIRTIO_BUILT)
             PASS_REGULAR_EXPRESSION "Done [0-9]+ runs"
             LABELS fuzz)
     endif()
+
+    # fuzz-virtio-board: the two that a board has, the network over its own link
+    # and the USB device over its controller, both played by the fuzzer.
+    add_executable(fuzz-virtio-board fuzz_virtio.c)
+    target_compile_definitions(fuzz-virtio-board PRIVATE FUZZ_BOARD=1)
+    target_link_libraries(fuzz-virtio-board PRIVATE emucore)
+    target_link_options(fuzz-virtio-board PRIVATE -fsanitize=fuzzer)
+    target_compile_options(fuzz-virtio-board PRIVATE -Wall -Wextra -Wundef)
+    add_test(NAME fuzz-virtio-board-smoke
+             COMMAND sh -c "rm -rf virtio-board-smoke && mkdir virtio-board-smoke && cp \"$1\"/* virtio-board-smoke/ && FUZZ_STATS=1 exec \"$2\" -runs=20000 -seed=1 -max_len=1024 -timeout=10 virtio-board-smoke"
+                     sh ${CMAKE_CURRENT_SOURCE_DIR}/seeds/virtio-board
+                     $<TARGET_FILE:fuzz-virtio-board>)
+    set_tests_properties(fuzz-virtio-board-smoke PROPERTIES
+        PASS_REGULAR_EXPRESSION
+            "[1-9][0-9]* frames out, [1-9][0-9]* things on the bus, [1-9][0-9]* endpoints opened, [1-9][0-9]* pieces of transfers, [1-9][0-9]* ended"
+        LABELS fuzz)
 endif()

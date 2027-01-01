@@ -21,7 +21,7 @@ what the DOOM and Quake ports could not do.
 
 ## What is modified
 
-**`virtio.c`'s two descriptor-chain walkers, and one field of a header.**
+**`virtio.c`'s two descriptor-chain walkers, one field of a header, and a hook.**
 `get_desc_rw_size` and `memcpy_to_from_queue` follow `next` links the
 guest wrote, and upstream follows them with no bound, uses a descriptor
 whose read failed as if it had succeeded, and sums the guest's lengths
@@ -39,6 +39,10 @@ three files and `git apply third_party/tinyemu/bounded-chains.patch`.
 And `one-buffer.patch`, after it: the header in front of a frame received says
 `num_buffers` 1, where upstream leaves 0 and virtio 1.1 has "the device MUST set
 num_buffers to 1" (5.1.6.4.1).
+And `own-device.patch`, after both, for a device that is not among TinyEMU's
+(`src/emu/virtio/virtio_usbd.c`): a hook that is called at the end of a reset, and a
+copy to or from an address where there is no memory answered with a failure, where
+upstream says that it was done.
 Not done in the wrapper below because it cannot be: the walkers are
 `static` and called from inside `virtio.c`, so a replacement can be
 neither linked in nor reached by a call from outside.

@@ -14,6 +14,7 @@ add_executable(emu-unit
     # a test nobody notices has stopped running.
     #
     test_virtio.c
+    test_virtio_usbd.c
     test_ir.c
     #
     # The JIT framework, driven through a stub frontend: the negative
@@ -1802,6 +1803,32 @@ if(TARGET guest-isatest AND EMU_GUEST_ARCH_RV32)
         set_tests_properties(guest-virtiotest PROPERTIES
             LABELS fast
             PASS_REGULAR_EXPRESSION "VIRTIOTEST-PASS")
+
+        # A guest that is a USB device, and a PC that asks it everything over
+        # USB/IP, at both speeds: scripts/vusb-check.py starts the runner, on a
+        # port that nobody has.
+        foreach(_usb_as "" jit)
+            foreach(_usb_at high full)
+                set(_usb_args)
+                if(_usb_at STREQUAL "full")
+                    list(APPEND _usb_args --full)
+                endif()
+                if(_usb_as STREQUAL "jit")
+                    list(APPEND _usb_args --jit)
+                    set(_usb_name guest-vusb-${_usb_at}-jit)
+                else()
+                    set(_usb_name guest-vusb-${_usb_at})
+                endif()
+                add_test(NAME ${_usb_name}
+                         COMMAND "${CMAKE_SOURCE_DIR}/scripts/vusb-check.py" run
+                                 $<TARGET_FILE:emu-host>
+                                 "${CMAKE_BINARY_DIR}/guest/vusb.bin"
+                                 ${_usb_args})
+                set_tests_properties(${_usb_name} PROPERTIES
+                    LABELS fast TIMEOUT 120
+                    PASS_REGULAR_EXPRESSION "vusb-check: 58 of 58")
+            endforeach()
+        endforeach()
 
         # The same, against a disk.
         #

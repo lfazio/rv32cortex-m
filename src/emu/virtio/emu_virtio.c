@@ -596,6 +596,20 @@ bool emu_virtio_add_net_wire(uint32_t base, int irq_num,
     return wire != NULL && net_add(base, irq_num, wire->mac);
 }
 
+bool emu_virtio_add_usbd(uint32_t base, int irq_num,
+                         const emu_usbd_ops_t *hw, const char **why)
+{
+    VIRTIOBusDef def;
+    VIRTIODevice *dev = NULL;
+
+    *why = "no room for another device";
+    if (bus_def_for(base, irq_num, &def) == NULL) {
+        return false;
+    }
+    *why = emu_virtio_usbd_make(&def, hw, &dev);
+    return *why == NULL && remember(dev, "usb", base);
+}
+
 #if EMU_VIRTIO_HOSTED
 bool emu_virtio_add_net(uint32_t base, int irq_num, const char *spec)
 {

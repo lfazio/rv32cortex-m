@@ -156,13 +156,25 @@ if(EMU_NET)
     elseif(EMU_NET_LINK STREQUAL "usb")
         # And its USB device, on the board's CN13.
         include(${CMAKE_SOURCE_DIR}/cmake/tinyusb.cmake)
-        tinyusb_attach(emu-stm32f746 OPT_MCU_STM32F7)
+        tinyusb_attach(emu-stm32f746 OPT_MCU_STM32F7 NET)
         target_sources(emu-stm32f746 PRIVATE
             usb.c "${CMAKE_SOURCE_DIR}/src/platform/stm32/mac.c")
     endif()
 else()
     target_compile_definitions(emu-stm32f746 PRIVATE EMU_NET=0)
 endif()
+
+# The guest's own USB device (virtio-usb), on the connector that the network is
+# not on.
+if(EMU_VIRTIO_BUILT AND NOT (EMU_NET AND EMU_NET_LINK STREQUAL "usb"))
+    set(EMU_USBD 1)
+    include(${CMAKE_SOURCE_DIR}/cmake/tinyusb.cmake)
+    tinyusb_attach(emu-stm32f746 OPT_MCU_STM32F7 DEVICE)
+    target_sources(emu-stm32f746 PRIVATE usb.c)
+else()
+    set(EMU_USBD 0)
+endif()
+target_compile_definitions(emu-stm32f746 PRIVATE EMU_USBD=${EMU_USBD})
 
 # guest_image.S pulls the binary in with .incbin.
 set_source_files_properties("${CMAKE_SOURCE_DIR}/src/platform/mcu/guest_image.S" PROPERTIES

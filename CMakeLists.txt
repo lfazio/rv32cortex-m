@@ -931,8 +931,10 @@ foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M ARMV81M_TZ ARMV6M M68K
         set(_regions_frontend ${_regions_${_fe_l}})
     endif()
 endforeach()
-if(EMU_VIRTIO AND NOT EMU_PLATFORM STREQUAL "host") # its network and its USB
-    math(EXPR _regions_platform "${_regions_platform} + 2")
+if(EMU_VIRTIO AND NOT EMU_PLATFORM STREQUAL "host")
+    # Its network and its USB, and the hole in the board's windows where the
+    # second controller is as well.
+    math(EXPR _regions_platform "${_regions_platform} + 3")
 endif()
 math(EXPR _regions_default "${_regions_platform} + ${_regions_frontend}")
 set(EMU_MAX_REGIONS "${_regions_default}" CACHE STRING "Bus region table size")
@@ -1033,9 +1035,10 @@ add_library(emucore STATIC
 # virtio-mmio, over TinyEMU's implementation.
 #
 # The host has all of it. A board has the network, on the link that the emulator
-# has over its own Ethernet or USB (src/net/net_ether.c); what needs files or a
+# has over its own Ethernet or USB (src/net/net_ether.c), and a USB device's
+# controller on the USB connector where that is not the link; what needs files or a
 # heap -- block, console, input, 9p -- is the host's alone. There it is asked for,
-# 15 KB of a guest's RAM being what it takes.
+# 15 to 20 KB of a guest's RAM being what it takes.
 #
 # The vendored sources are compiled with warnings relaxed: they are not
 # this project's code to tidy, and warnings nobody will act on train
@@ -1047,7 +1050,7 @@ if(EMU_PLATFORM STREQUAL "host")
 else()
     set(_virtio_default OFF)
 endif()
-option(EMU_VIRTIO "virtio-mmio devices; a board's is its network"
+option(EMU_VIRTIO "virtio-mmio devices; a board's: its network, its USB device"
        ${_virtio_default})
 
 #
@@ -1083,6 +1086,7 @@ if(EMU_VIRTIO_BUILT)
         src/emu/virtio/virtio_tinyemu.c
         src/emu/virtio/virtio_glue.c
         src/emu/virtio/virtio_nopci.c
+        src/emu/virtio/virtio_usbd.c
         src/emu/virtio/emu_virtio.c)
 
     target_include_directories(emucore PRIVATE

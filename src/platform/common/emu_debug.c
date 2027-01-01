@@ -386,6 +386,7 @@ void emu_board_poll(void)
      * presents as a link that works in one direction.
      */
     emu_virtio_net_poll();
+    emu_virtio_usbd_poll();
 #endif
     board_poll();
 }

@@ -359,6 +359,8 @@ static void test_virtio_wire(emu_bus_t *bus)
     CHECK_EQ((uint32_t)lost, 4u);
 }
 
+void test_virtio_usbd(emu_bus_t *bus); /* test_virtio_usbd.c */
+
 void test_virtio(void)
 {
     emu_bus_t bus;
@@ -490,5 +492,6 @@ void test_virtio(void)
 
     test_virtio_reload(&bus);
     test_virtio_wire(&bus);
+    test_virtio_usbd(&bus);
 }
 #endif /* EMU_HAVE_VIRTIO */

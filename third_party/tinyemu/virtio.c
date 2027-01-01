@@ -148,6 +148,8 @@ struct VIRTIODevice {
     VIRTIODeviceRecvFunc *device_recv;
     void (*config_write)(VIRTIODevice *s); /* called after the config
                                               is written */
+    void (*device_reset)(VIRTIODevice *s); /* rv32cortex-m: and after a
+                                              reset */
     uint32_t config_space_size; /* in bytes, must be multiple of 4 */
     uint8_t config_space[MAX_CONFIG_SPACE_SIZE];
 };
@@ -176,6 +178,8 @@ static void virtio_reset(VIRTIODevice *s)
         qs->used_addr = 0;
         qs->last_avail_idx = 0;
     }
+    if (s->device_reset)
+        s->device_reset(s);
 }
 
 static uint8_t *virtio_pci_get_ram_ptr(VIRTIODevice *s, virtio_phys_addr_t paddr, BOOL is_rw)
@@ -443,10 +447,10 @@ static int memcpy_to_from_queue(VIRTIODevice *s, uint8_t *buf,
 
     for(;;) {
         l = min_int(count, desc.len - offset);
-        if (to_queue)
-            virtio_memcpy_to_ram(s, desc.addr + offset, buf, l);
-        else
-            virtio_memcpy_from_ram(s, buf, desc.addr + offset, l);
+        /* rv32cortex-m: and not done where there is no memory */
+        if ((to_queue ? virtio_memcpy_to_ram(s, desc.addr + offset, buf, l)
+                      : virtio_memcpy_from_ram(s, buf, desc.addr + offset, l)) < 0)
+            return -1;
         count -= l;
         if (count == 0)
             break;

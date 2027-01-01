@@ -126,6 +126,10 @@ typedef struct emu_args {
      */
     const char *net_spec;
 
+    /* The guest's USB device (emu_virtio_add_usbd), or NULL for none: what
+     * board_usbd takes, which on the host is a port for USB/IP. */
+    const char *usb_spec;
+
     /*
      * For a frontend that is a whole machine (emu_machine.h): the disk
      * images in its floppy drives, its own options, and whether to run it

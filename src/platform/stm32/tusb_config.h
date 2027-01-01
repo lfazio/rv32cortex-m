@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 /*
  * tusb_config.h - tinyusb as usb_net.c uses it: a device with one function, a
- * network card (CDC-NCM), on the part's first port.
+ * network card (CDC-NCM), on the part's first port; and its driver of that port
+ * alone for usb_dev.c (EMU_USBD), which has no function at all.
  *
  * Without an operating system, though there is one: every call into it is made
  * on the IP stack's task, and the interrupt only queues (emu_ether.h).
@@ -30,7 +31,7 @@
 
 #define CFG_TUD_ENDPOINT0_SIZE 64
 
-#define CFG_TUD_NCM 1
+#define CFG_TUD_NCM !EMU_USBD
 /*
  * A transfer holds several frames. 2,048 bytes is the least that either end
  * has to take, and is one of the longest and its headers; enough for what the

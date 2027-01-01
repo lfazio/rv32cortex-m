@@ -206,7 +206,7 @@ and the boards do not. A PowerPC firmware takes `-DPPC_GUEST=` instead
 | `EMU_JIT_BLOCKS` | 256 | Blocks a microcontroller's JIT keeps track of, a power of two, 76 bytes of RAM each; 512 with ARMv6-M compiled in and a buffer over 64 KB ([tuning.md](docs/jit/tuning.md#framework-table-sizes)) |
 | `EMU_JIT_LOOP_CAP` | `128` | Guest instructions per block entry: an interrupt-latency knob, not a throughput one. |
 | `EMU_NET` | `ON` on the F746, `OFF` elsewhere | lwIP over PPP (or SLIP, `EMU_NET_LINK`) on the console UART: telnet, gdb and TFTP. **The UART stops being a console** -- `OFF` gets it back, and `EMU_NET_LINK=eth`, the board's own Ethernet (the N6's default link), and `usb`, a network card on its own USB connector, never take it. |
-| `EMU_VIRTIO` | `ON` on the host, `OFF` elsewhere | virtio-mmio devices. On the F746 and the N6, a network card for the guest on the emulator's own link, `EMU_NET_LINK=eth` or `usb`, for 5.5 KB of ROM and 15 KB of RAM ([docs/virtio.md](docs/virtio.md)) |
+| `EMU_VIRTIO` | `ON` on the host, `OFF` elsewhere | virtio-mmio devices. On the F746 and the N6, a network card for the guest on the emulator's own link, `EMU_NET_LINK=eth` or `usb`, and the controller of a USB device where the link is not USB; for 5.5 to 14 KB of ROM and 15 to 20 KB of RAM ([docs/virtio.md](docs/virtio.md)) |
 | `EMU_ENABLE_TRACE` | `OFF` | Per-instruction trace hook. Slow, and the fastest way to find where execution diverges. |
 | `RV32_EXT_PMP` / `RV32_EXT_SDTRIG` | `ON` | Each costs a little even unused; `OFF` removes it. |
 | `RV32_EXT_ZK` | `ON` | The scalar cryptography, Zkn and Zks ([docs/frontend/rv32.md](docs/frontend/rv32.md#scalar-cryptography-zkn-and-zks)); needs Zbb and Zbc. Under the JIT on x86-64, AES-NI and PCLMULQDQ where the CPU has them (`EMU_HOST_CRYPTO=0` declines them). |
@@ -501,6 +501,7 @@ dtc -I dts -O dtb -o rv32-emu.dtb boot/rv32-emu.dts
 |---|---|
 | `--supervisor` | delivers external interrupts to S-mode, where an OS under OpenSBI runs. Without it every register reads correctly and the interrupt arrives where nothing is listening. |
 | `--virtio-input` | a virtio keyboard and mouse, for a driver to bind to. The simple polled devices stay; both see the same events. |
+| `--usb PORT[:full]` | a USB device's controller, for a guest that is the device; the PC is at the other end of USB/IP on this port of localhost ([docs/virtio.md](docs/virtio.md#the-usb-device)) |
 | `--9p [TAG:]DIR` | a host directory as a filesystem: `mount -t 9p -o trans=virtio,version=9p2000.L TAG /mnt` |
 
 Devices land at `0x1000_1000` upwards, `0x1000` apart, on interrupts
@@ -509,8 +510,8 @@ to agree and nothing checks that it does -- they are two descriptions
 of one machine, and disagreeing is silent.
 
 The virtio devices themselves are TinyEMU's, vendored under
-[third_party/tinyemu/](third_party/tinyemu/README.md) and unmodified;
-the porting layer is four functions.
+[third_party/tinyemu/](third_party/tinyemu/README.md) with three patches;
+the porting layer is four functions. The USB device's controller is ours.
 
 ### The G4MH toolchain
 
@@ -734,6 +735,8 @@ Guest images (`tests/guest/`):
 | `crypto`  | TinyCrypt AES-128 and SHA-256 against their published vectors — a real library, checked against FIPS rather than against itself |
 | `fbtest`  | the framebuffer device |
 | `virtiotest`| drives a virtio queue to completion and waits for the interrupt; needs `--virtio-console`, `--disk` or `--net` |
+| `vnet` | a station on a network over virtio-net, for `scripts/vnet-check.py`; needs `--net link`, or a board |
+| `vusb` | a serial port on a USB cable over the emulator's USB device, for `scripts/vusb-check.py`; needs `--usb`, or a board |
 | `sv32bench-bare` / `sv32bench-paged` | one source built twice, differing in one `-D`: the same kernel in M-mode under Bare and in S-mode under Sv32 with PMP armed. What the inlined memory path is worth, and the only coverage of a *translated* block below M-mode |
 | `smp`, `smp-long` | two to four harts, for `--cores N`: reservations, the AMOs, fences, code that one writes and another runs, an address that is another function on each |
 | `smpwork` | the same work for as many harts as there are: what a second core is worth |

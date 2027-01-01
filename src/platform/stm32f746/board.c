@@ -40,7 +40,7 @@ static void Error_Handler(void)
 /*
  * 216 MHz from the internal 16 MHz HSI.
  *
- * But over USB (EMU_NET_LINK=usb), which needs 48 MHz within a quarter of a
+ * But with USB (EMU_NET_LINK=usb, or the guest's virtio-usb), which needs 48 MHz within a quarter of a
  * percent where the HSI is within one: there from the ST-LINK's 8 MHz, as the
  * board is made (UM1974, 7.8.1), and from the HSI where that does not come --
  * the firmware then runs and says that it has no USB.
@@ -64,7 +64,7 @@ static void clock_init(void)
     __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
 
     osc.PLL.PLLM = 0u;
-#if EMU_NET && EMU_NET_USB
+#if (EMU_NET && EMU_NET_USB) || EMU_USBD
     osc.OscillatorType = RCC_OSCILLATORTYPE_HSE;
     osc.HSEState = RCC_HSE_BYPASS;
     osc.PLL.PLLState = RCC_PLL_NONE;

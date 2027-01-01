@@ -203,6 +203,10 @@ void emu_args_usage(void)
         "                       that already exists; 'link' is a second",
         "                       station on the emulator's own network,",
         "                       where that is Ethernet or USB.",
+        "  --usb PORT[:full]    a virtio USB device's controller, for a",
+        "                       guest that is the device: on this port of",
+        "                       localhost by USB/IP ('usbip attach -r",
+        "                       localhost -b 1-1'), at 480 Mb/s or 12.",
         "  --virtio-console     a virtio console beside the NS16550.",
         "  --virtio-input       present a virtio keyboard and mouse, for an",
         "                       OS driver to bind to. The simple polled",
@@ -408,6 +412,15 @@ bool emu_args_parse(int argc, char **argv, emu_args_t *opt, int *status)
                     return false;
                 }
                 opt->net_spec = argv[i];
+                continue;
+            }
+            if (strcmp(a, "--usb") == 0) {
+                if (argv[++i] == NULL) {
+                    emu_args_usage();
+                    *status = 2;
+                    return false;
+                }
+                opt->usb_spec = argv[i];
                 continue;
             }
             if (strcmp(a, "--virtio-console") == 0) {

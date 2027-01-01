@@ -95,22 +95,24 @@ static const board_region_t g_periph_map[] = {
     {"rcc-periph", 0x40023810u, 0x000003F0u, EMU_PERM_RW},
     /* Flash interface: ACR, keys, control, option bytes */
     {"flash-ctl", 0x40023C00u, 0x00000400u, EMU_PERM_R},
-#if EMU_NET && EMU_NET_USB
-    /* BKPSRAM, DMA1/2, Ethernet, USB OTG HS; then not OTG_FS at 0x50000000,
-     * which is the emulator's while it is its link: a guest finds nothing
-     * there, and is told so by a fault. Then the rest of AHB2. */
-    {"ahb1b", 0x40024000u, 0x0FFDC000u, EMU_PERM_RW},
-    {"ahb2", 0x50040000u, 0x0FFC0000u, EMU_PERM_RW},
-#elif EMU_NET && EMU_NET_ETHER
+#if EMU_NET && EMU_NET_ETHER && !EMU_NET_USB
     /* BKPSRAM and DMA1/2; then not the Ethernet controller at 0x40028000,
      * which is the emulator's while it is its link: a guest finds nothing
      * there, and is told so by a fault. */
     {"ahb1b", 0x40024000u, 0x00004000u, EMU_PERM_RW},
-    /* DMA2D, USB OTG HS, and AHB2 up to 0x5FFFFFFF */
-    {"ahb1c+ahb2", 0x4002A000u, 0x1FFD6000u, EMU_PERM_RW},
+#define AHB1C 0x4002A000u /* DMA2D on */
 #else
-    /* BKPSRAM, DMA1/2, USB OTG HS, and AHB2 up to 0x5FFFFFFF */
-    {"ahb1b+ahb2", 0x40024000u, 0x1FFDC000u, EMU_PERM_RW},
+#define AHB1C 0x40024000u /* BKPSRAM, DMA1/2 and Ethernet with it */
+#endif
+#if (EMU_NET && EMU_NET_USB) || EMU_USBD
+    /* As far as USB OTG HS; then not OTG_FS at 0x50000000, the emulator's as
+     * its link or as what is under the guest's virtio-usb; and the rest of
+     * AHB2. */
+    {"ahb1c", AHB1C, 0x50000000u - AHB1C, EMU_PERM_RW},
+    {"ahb2", 0x50040000u, 0x0FFC0000u, EMU_PERM_RW},
+#else
+    /* All of it, and AHB2 up to 0x5FFFFFFF */
+    {"ahb1c+ahb2", AHB1C, 0x60000000u - AHB1C, EMU_PERM_RW},
 #endif
 };
 

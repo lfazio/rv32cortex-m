@@ -24,10 +24,17 @@
  * driver resets one, by writing 0 to Status; the loopback's and the
  * input devices' queues are drained by that reset too.
  *
+ * FUZZ_BOARD=1 is the same guest with what a board has (fuzz-virtio-board): a
+ * network over frames of the platform's, and the USB device over a controller.
+ * Both are played here, and the controller looks at what it is asked: nothing on
+ * an endpoint that is not open, nothing longer than its buffer, and no transfer
+ * where one is going on. A run ends with an abort where it is.
+ *
  * FUZZ_STATS=1 prints what the run covered at exit.
  */
 
 #include "emu/emu_bus.h"
+#include "emu/emu_usbd.h"
 #include "emu/emu_virtio.h"
 
 #include <stdbool.h>
@@ -41,7 +48,18 @@
 #define RAM_SIZE 0xF9FEu /* ends on no word and no page */
 #define DEV_BASE 0x10001000u
 #define DEV_STRIDE 0x1000u
+#ifndef FUZZ_BOARD
+#define FUZZ_BOARD 0
+#endif
+#if FUZZ_BOARD
+#define NDEV 2u
+#define NOPS 10u
+#define NAME "fuzz-virtio-board"
+#else
 #define NDEV 5u
+#define NOPS 8u
+#define NAME "fuzz-virtio"
+#endif
 
 /* virtio-mmio, version 2. */
 #define R_DEV_FEAT_SEL 0x014u
@@ -62,18 +80,29 @@ static emu_bus_t g_bus;
 
 static struct {
     uint64_t inputs, mmio, queues, posts, chains, keys, irqs;
+    uint64_t frames, happened, opened, pieces, ended;
 } g_st;
 
 static void stats_at_exit(void)
 {
     fprintf(stderr,
-            "fuzz-virtio: %llu inputs, %llu register writes, %llu queues "
+            NAME ": %llu inputs, %llu register writes, %llu queues "
             "set up, %llu buffers posted (%llu with a chain), %llu input "
             "events, %llu interrupts raised\n",
             (unsigned long long)g_st.inputs, (unsigned long long)g_st.mmio,
             (unsigned long long)g_st.queues, (unsigned long long)g_st.posts,
             (unsigned long long)g_st.chains, (unsigned long long)g_st.keys,
             (unsigned long long)g_st.irqs);
+    if (FUZZ_BOARD) {
+        fprintf(stderr,
+                NAME ": %llu frames out, %llu things on the bus, %llu endpoints "
+                     "opened, %llu pieces of transfers, %llu ended\n",
+                (unsigned long long)g_st.frames,
+                (unsigned long long)g_st.happened,
+                (unsigned long long)g_st.opened,
+                (unsigned long long)g_st.pieces,
+                (unsigned long long)g_st.ended);
+    }
 }
 
 static void irq(void *ctx, int num, int level)
@@ -133,6 +162,257 @@ static uint32_t pick_addr(in_t *in)
     }
 }
 
+#if FUZZ_BOARD
+/* ---- a board's hardware ---------------------------------------------- */
+
+static uint8_t *g_frame[2]; /* out, in: a frame each, and ASan behind it */
+static uint32_t g_here_len;
+static unsigned g_room, g_here;
+
+static uint8_t *wire_tx(void)
+{
+    return (g_room != 0u) ? g_frame[0] : NULL;
+}
+
+static void wire_tx_send(uint32_t len)
+{
+    if (len > EMU_VIRTIO_FRAME || g_room == 0u) {
+        abort();
+    }
+    g_room--;
+    g_st.frames++;
+}
+
+static const uint8_t *wire_rx(uint32_t *len)
+{
+    *len = g_here_len;
+    return (g_here != 0u) ? g_frame[1] : NULL;
+}
+
+static void wire_rx_done(void)
+{
+    g_here--;
+}
+
+static const emu_virtio_wire_t k_wire = {
+    .mac = {2, 0, 0, 0, 0, 1},
+    .tx = wire_tx,
+    .tx_send = wire_tx_send,
+    .rx = wire_rx,
+    .rx_done = wire_rx_done,
+};
+
+#define HW_BUFFER 512u
+#define HW_EVENTS 16u
+
+static struct {
+    uint8_t *buf[2][EMU_USBD_ENDPOINTS];
+    bool open[2][EMU_USBD_ENDPOINTS];
+    bool going[2][EMU_USBD_ENDPOINTS];
+    uint32_t len[2][EMU_USBD_ENDPOINTS];
+    bool late; /* what is stopped had just ended */
+    emu_usbd_event_t ev[HW_EVENTS];
+    unsigned nev;
+} g_hw;
+
+static void hw_say(emu_usbd_event_t e)
+{
+    if (g_hw.nev < HW_EVENTS) {
+        g_hw.ev[g_hw.nev++] = e;
+    }
+}
+
+static void hw_over(unsigned in, unsigned k, uint32_t len, bool ok)
+{
+    g_hw.going[in][k] = false;
+    g_st.ended++;
+    hw_say((emu_usbd_event_t){.kind = EMU_USBD_DONE,
+                              .ep = (uint8_t)(in << 7 | k),
+                              .ok = ok,
+                              .len = len});
+}
+
+static void hw_stop(unsigned in, unsigned k)
+{
+    if (g_hw.going[in][k] && g_hw.late) {
+        hw_over(in, k, g_hw.len[in][k], true);
+    }
+    g_hw.going[in][k] = false;
+}
+
+static void hw_close_all(void)
+{
+    for (unsigned k = 1u; k < EMU_USBD_ENDPOINTS; k++) {
+        for (unsigned in = 0u; in < 2u; in++) {
+            hw_stop(in, k);
+            g_hw.open[in][k] = false;
+        }
+    }
+}
+
+static const char *hw_init(void)
+{
+    /* No malloc of a whole number of packets hides what is behind it. */
+    for (unsigned k = 0u; k < EMU_USBD_ENDPOINTS; k++) {
+        for (unsigned in = 0u; in < 2u; in++) {
+            g_hw.buf[in][k] =
+                calloc(1u, (k == 0u) ? EMU_USBD_EP0_PACKET : HW_BUFFER);
+            if (g_hw.buf[in][k] == NULL) {
+                return "no memory";
+            }
+        }
+    }
+    g_hw.open[0][0] = g_hw.open[1][0] = true;
+    return NULL;
+}
+
+static void hw_connect(bool on)
+{
+    (void)on;
+}
+
+static void hw_set_address(uint8_t address)
+{
+    if (address > 127u) {
+        abort();
+    }
+}
+
+static bool hw_open(const uint8_t desc[7])
+{
+    const unsigned in = desc[2] >> 7, k = desc[2] & 0xFu;
+    const uint32_t packet = desc[4] | ((desc[5] & 7u) << 8);
+
+    if (k == 0u || k >= EMU_USBD_ENDPOINTS || g_hw.open[in][k] ||
+        packet == 0u || packet > HW_BUFFER || (desc[3] & 3u) < 2u) {
+        abort();
+    }
+    if (packet == 13u) {
+        return false; /* of which this one has not got any */
+    }
+    g_hw.open[in][k] = true;
+    g_st.opened++;
+    return true;
+}
+
+static void hw_stall(uint8_t ep, bool on)
+{
+    if (!g_hw.open[ep >> 7][ep & 0xFu]) {
+        abort();
+    }
+    if (on) {
+        hw_stop(ep >> 7, ep & 0xFu);
+    }
+}
+
+static uint8_t *hw_buffer(uint8_t ep, uint32_t *size)
+{
+    *size = ((ep & 0xFu) == 0u) ? EMU_USBD_EP0_PACKET : HW_BUFFER;
+    return g_hw.buf[ep >> 7][ep & 0xFu];
+}
+
+static bool hw_xfer(uint8_t ep, uint32_t len)
+{
+    const unsigned in = ep >> 7, k = ep & 0xFu;
+
+    if (!g_hw.open[in][k] || g_hw.going[in][k] ||
+        len > ((k == 0u) ? EMU_USBD_EP0_PACKET : HW_BUFFER)) {
+        abort();
+    }
+    if (in != 0u && len != 0u && g_hw.buf[in][k][0] == 0xA5u) {
+        return false;
+    }
+    g_hw.going[in][k] = true;
+    g_hw.len[in][k] = len;
+    g_st.pieces++;
+    return true;
+}
+
+static bool hw_event(emu_usbd_event_t *e)
+{
+    if (g_hw.nev == 0u) {
+        return false;
+    }
+    *e = g_hw.ev[0];
+    g_hw.nev--;
+    memmove(g_hw.ev, &g_hw.ev[1], g_hw.nev * sizeof(g_hw.ev[0]));
+    return true;
+}
+
+static const emu_usbd_ops_t k_hw = {
+    .speed = EMU_USBD_FULL,
+    .init = hw_init,
+    .connect = hw_connect,
+    .set_address = hw_set_address,
+    .open = hw_open,
+    .close_all = hw_close_all,
+    .stall = hw_stall,
+    .buffer = hw_buffer,
+    .xfer = hw_xfer,
+    .event = hw_event,
+};
+
+/* Something on one of the two wires. */
+static void outside(in_t *in)
+{
+    const uint32_t what = take(in, 1u);
+    emu_usbd_event_t e = {.kind = (emu_usbd_kind_t)(what % 8u)};
+
+    g_st.happened++;
+    switch (what % 8u) {
+    case EMU_USBD_RESET:
+    case EMU_USBD_GONE:
+        /* An endpoint is shut by it, and no word said of what was going on. */
+        e.speed = (uint8_t)(1u + (what >> 7));
+        g_hw.going[0][0] = g_hw.going[1][0] = false;
+        g_hw.late = false;
+        hw_close_all();
+        hw_say(e);
+        break;
+    case EMU_USBD_SETUP:
+        for (unsigned k = 0u; k < 8u; k++) {
+            e.setup[k] = (uint8_t)take(in, 1u);
+        }
+        g_hw.going[0][0] = g_hw.going[1][0] = false;
+        hw_say(e);
+        break;
+    case EMU_USBD_SUSPEND:
+    case EMU_USBD_RESUME:
+        hw_say(e);
+        break;
+    case EMU_USBD_DONE: {
+        const unsigned way = what >> 7;
+        const uint32_t which = take(in, 1u);
+
+        for (unsigned k = 0u; k < EMU_USBD_ENDPOINTS; k++) {
+            const unsigned n = (which + k) % EMU_USBD_ENDPOINTS;
+            const uint32_t all = g_hw.len[way][n];
+
+            if (g_hw.going[way][n]) {
+                const bool whole = (which & 0x10u) == 0u || way != 0u;
+                const uint32_t some = whole ? all : take(in, 2u) % (all + 1u);
+
+                if (way == 0u) {
+                    memset(g_hw.buf[0][n], (int)which, some);
+                }
+                hw_over(way, n, some, (which & 0x60u) != 0x60u);
+                break;
+            }
+        }
+        break;
+    }
+    case 0u:
+        g_hw.late = (what & 0x80u) != 0u;
+        break;
+    default:
+        g_room = (what >> 3) & 7u;
+        g_here = what >> 6;
+        g_here_len = take(in, 2u) % (EMU_VIRTIO_FRAME + 1u);
+        break;
+    }
+}
+#endif /* FUZZ_BOARD */
+
 /* Each queue's rings, as the fuzzer last set them, so a post can find
  * them; nothing stops the input from moving them meanwhile. */
 static struct {
@@ -140,18 +420,53 @@ static struct {
     uint16_t idx;
 } g_q[NDEV][2];
 
+#if FUZZ_BOARD
+static uint32_t ram16(uint32_t addr)
+{
+    const uint32_t at = addr - RAM_BASE;
+
+    return (at < RAM_SIZE - 1u) ? g_ram[at] | (uint32_t)g_ram[at + 1u] << 8 : 0u;
+}
+
+/* Of the last event that the guest has: what an answer to the PC is marked
+ * with, and no random number is. */
+static uint32_t last_tag(void)
+{
+    const uint32_t num = g_q[1][0].num != 0u ? g_q[1][0].num : 1u;
+    const uint32_t last = (ram16(g_q[1][0].used + 2u) - 1u) % num;
+    const uint32_t d =
+        g_q[1][0].desc + 16u * ram16(g_q[1][0].used + 4u + 8u * last);
+
+    return ram16((ram16(d) | ram16(d + 2u) << 16) + 2u);
+}
+#endif
+
 static void reset_devices(void)
 {
     for (unsigned d = 0u; d < NDEV; d++) {
         reg(d, R_STATUS, 0u);
     }
+#if FUZZ_BOARD
+    g_room = g_here = 0u;
+    g_hw.late = false;
+    for (unsigned in = 0u; in < 2u; in++) {
+        for (unsigned k = 0u; k < EMU_USBD_ENDPOINTS; k++) {
+            g_hw.going[in][k] = false;
+            memset(g_hw.buf[in][k], 0, 64u);
+        }
+    }
+    emu_virtio_usbd_poll();
+    if (g_hw.nev != 0u) {
+        abort(); /* which a reset hears, and a poll */
+    }
+#endif
     memset(g_ram, 0, RAM_SIZE);
     memset(g_q, 0, sizeof(g_q));
 }
 
 static void event(in_t *in)
 {
-    const uint32_t op = take(in, 1u) % 8u;
+    const uint32_t op = take(in, 1u) % NOPS;
     const unsigned d = take(in, 1u) % NDEV;
     const unsigned q = take(in, 1u) % 2u;
 
@@ -228,6 +543,47 @@ static void event(in_t *in)
         ram_put(off, buf, n);
         break;
     }
+#if FUZZ_BOARD
+    case 6u:
+        outside(in);
+        break;
+    case 8u: /* a whole request to the USB device, as a driver would */
+    case 9u: {
+        /* In 4 KiB of its own: the header, its data, and the answer. */
+        const uint32_t i = (take(in, 1u) % 8u) * 2u;
+        const uint32_t to = 0x8000u + i * 0x100u;
+        const uint32_t num = g_q[1][1].num != 0u ? g_q[1][1].num : 1u;
+        const uint32_t a = g_q[1][1].avail - RAM_BASE;
+        const uint32_t tag = last_tag();
+        uint8_t h[15];
+        uint32_t d[8] = {0};
+
+        h[0] = (uint8_t)(take(in, 1u) % 8u);
+        h[1] = (uint8_t)take(in, 1u);
+        h[2] = (uint8_t)tag;
+        h[3] = (uint8_t)(tag >> 8);
+        h[4] = (uint8_t)take(in, 1u);
+        memset(&h[5], 0, 3u);
+        for (unsigned k = 8u; k < 15u; k++) {
+            h[k] = (h[0] == 3u || h[0] == 6u) ? (uint8_t)take(in, 1u) : 0u;
+        }
+        ram_put(to, h, sizeof(h));
+        d[0] = RAM_BASE + to;
+        d[2] = 8u + ((h[0] == 6u) ? take(in, 2u) % 0x500u : 7u);
+        d[3] = 1u | (i + 1u) << 16;
+        d[4] = RAM_BASE + to + 0x100u;
+        d[6] = 8u + ((h[0] == 6u) ? take(in, 2u) % 0x500u : 0u);
+        d[7] = 2u;
+        ram_put(g_q[1][1].desc - RAM_BASE + i * 16u, d, sizeof(d));
+        put16(a + 4u + (g_q[1][1].idx % num) * 2u, (uint16_t)i);
+        g_q[1][1].idx++;
+        put16(a + 2u, g_q[1][1].idx);
+        reg(1u, R_QUEUE_NOTIFY, 1u);
+        g_st.posts++;
+        g_st.chains++;
+        break;
+    }
+#else
     case 6u:
         g_st.keys++;
         if (take(in, 1u) & 1u) {
@@ -237,13 +593,31 @@ static void event(in_t *in)
                                    (int8_t)take(in, 1u), take(in, 1u));
         }
         break;
+#endif
     default:
         emu_virtio_net_poll();
+        emu_virtio_usbd_poll();
         reg(d, R_INT_ACK, take(in, 1u));
         break;
     }
 }
 
+#if FUZZ_BOARD
+static bool setup(void)
+{
+    const char *why;
+
+    g_ram = malloc(RAM_SIZE);
+    g_frame[0] = calloc(1u, EMU_VIRTIO_FRAME);
+    g_frame[1] = calloc(1u, EMU_VIRTIO_FRAME);
+    emu_bus_init(&g_bus);
+    return g_ram != NULL && g_frame[0] != NULL && g_frame[1] != NULL &&
+           emu_bus_add_ram(&g_bus, "ram", RAM_BASE, g_ram, RAM_SIZE) &&
+           emu_virtio_init(&g_bus, irq, NULL) &&
+           emu_virtio_add_net_wire(DEV_BASE, 1, &k_wire) &&
+           emu_virtio_add_usbd(DEV_BASE + DEV_STRIDE, 2, &k_hw, &why);
+}
+#else
 static bool setup(void)
 {
     char disk[] = "/tmp/fuzz-virtio-disk-XXXXXX";
@@ -278,6 +652,7 @@ static bool setup(void)
     }
     return true;
 }
+#endif
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
@@ -289,7 +664,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (!once) {
         once = true;
         if (!setup()) {
-            fprintf(stderr, "fuzz-virtio: could not set the devices up\n");
+            fprintf(stderr, NAME ": could not set the devices up\n");
             abort();
         }
         if (getenv("FUZZ_STATS") != NULL) {

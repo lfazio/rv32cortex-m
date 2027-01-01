@@ -136,14 +136,16 @@ nothing to clean out of a cache. Under it, a file a board:
 
 - `src/platform/stm32f746/usb.c`: OTG_FS and its own PHY, 12 Mb/s. USB wants 48 MHz
   within a quarter of a percent, which the part's internal oscillator is not: with this
-  link alone the clocks start from the ST-LINK's 8 MHz, and where that does not come
+  link, or a guest's USB device on the connector, the clocks start from the ST-LINK's 8 MHz, and where that does not come
   the firmware runs from the other and says `no 8 MHz from the ST-LINK`.
 - `src/platform/stm32n6/usb.c`: OTG1 and a high speed PHY, 480 Mb/s, from the board's
   48 MHz crystal, which nothing else here uses. The USB-C connector's power chip is left
   as reset has it: what a PC sees is a device.
 
 Their registers are the emulator's, as the Ethernet controller's are above:
-0x50000000 to 0x5003FFFF on the F746 and 0x5803FC00 to 0x5807FFFF on the N6.
+0x50000000 to 0x5003FFFF on the F746 and 0x5803FC00 to 0x5807FFFF on the N6. With
+another link and `-DEMU_VIRTIO=ON` they are what is under the guest's own USB device
+([virtio.md](virtio.md#the-usb-device)), and just as hidden.
 
 Measured on 2027-01-01, `scripts/check-board-net.sh --no-flash` passing on both:
 
@@ -174,7 +176,8 @@ The DHCP server is held by `test_dhcpd` and by `fuzz-dhcpd`
 ### And a guest's
 
 With `-DEMU_VIRTIO=ON` the guest has a network card on the same link, Ethernet or
-USB, with an address of its own ([virtio.md](virtio.md#the-network-card)).
+USB, with an address of its own ([virtio.md](virtio.md#the-network-card)); and where
+the link is not USB, the board's USB connector is the guest's.
 
 ### On a task of its own
 

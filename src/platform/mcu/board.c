@@ -325,6 +325,10 @@ char *const *board_argv(int *argc)
     av[n++] = "--net";
     av[n++] = "link";
 #endif
+#if EMU_USBD
+    av[n++] = "--usb";
+    av[n++] = "connector";
+#endif
     if (EMU_GUEST_LOAD != 0u) {
         av[n++] = "--load";
         av[n++] = load;

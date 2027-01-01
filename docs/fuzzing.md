@@ -59,6 +59,7 @@ both backends shared it.
 | `fuzz-floppy` | what the `.MSA`, `.ST` and `.STX` formats say of a disk made here: which sector a command finds, when it is over, its status, every byte of memory and of the file |
 | `fuzz-gdb` | the protocol's framing, and that a packet writes no more memory than it carries; the sanitizers for the rest |
 | `fuzz-virtio` | the sanitizers and the timeout: a device must neither reach past guest RAM nor follow a chain for ever |
+| `fuzz-virtio-board` | the same, and the controller's side of `emu_usbd_ops_t`: nothing on an endpoint that is not open, nothing longer than its buffer, one transfer at a time |
 | `fuzz-telnet` | RFC 854 for what the guest reads from the console's byte stream; for what reaches the client, the bytes the guest wrote, in order, within the window |
 | `fuzz-dhcpd` | RFC 2131 for who is answered by the board's DHCP server, with what, in which fields and options |
 
@@ -1753,8 +1754,19 @@ Held to the sanitizers and the timeout. Not virtio-9p, which carries
 out a guest's file operations on a host directory: fuzzing it is
 fuzzing the host's filesystem. Seeded with one complete console write.
 
+**`fuzz-virtio-board`** is the same guest with the two devices that a board has
+([virtio.md](virtio.md)): the network card over frames of the platform's, and the USB
+device over a controller. Both are the fuzzer's too -- frames come, a PC resets,
+asks, gives up, a transfer ends whole or short or not at all, and sometimes just as it
+is stopped -- and a whole request is one step of it, with the tag of the last event,
+which no random byte has. Four seeds, each run alone and read. The network's are
+TinyEMU's walkers again; of the USB device it found nothing that
+`test_virtio_usbd.c` had not as it was written. Broken on purpose: a packet longer than
+the controller's buffer is found by fuzzing (input 601), a second transfer on an
+endpoint that has one by a seed.
+
 ```sh
-scripts/fuzz.sh 300 elf      # and upload, floppy, gdb, virtio
+scripts/fuzz.sh 300 elf      # and upload, floppy, gdb, virtio, virtio-board
 ```
 
 | defect | found | where | held by |

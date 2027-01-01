@@ -106,6 +106,9 @@ tests/trace/etrace_data_check.py ...  # E-Trace's data trace against Spike's
 ./scripts/run-linux-m68k.sh EMU  # Linux on an Amiga 4000/040, to 73 checks of
                                 # a first process of ours (docs/linux.md)
 ./scripts/gdb-check.sh BUILD    # a real gdb against each frontend's stub
+./scripts/vusb-check.py run EMU VUSB.bin  # a guest that is a USB device, asked
+                                # all a PC asks, over USB/IP; `tty /dev/ttyACM0`:
+                                # a board's; vnet-check.py: a guest's network
 ./scripts/callgrind-ab.sh OLD NEW [ROW...]  # host instructions, two runners;
                                 # exact, so one run a side; both built
                                 # -DEMU_LTO_PARTITION=one
@@ -120,7 +123,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|rv32-v|ir|rv32-mmu|rv32-vm|rv32-spike|rv32-v-spike|rv32-vm-spike|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|armv8m-tz-etm|armv81m-tz-etm|ppc-spe2|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|dhcpd|unit|all]
+./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|rv32-v|ir|rv32-mmu|rv32-vm|rv32-spike|rv32-v-spike|rv32-vm-spike|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|armv8m-tz-etm|armv81m-tz-etm|ppc-spe2|ppc-tlb|elf|upload|floppy|gdb|virtio|virtio-board|telnet|dhcpd|unit|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -921,7 +924,8 @@ Each has cost more than one session, and every one recurred.
   1ed5be1 the N6 started no RV32 guest -- its region table two short,
   hidden by the two RV32 left spare until E-Trace took them -- through
   every matrix run, until a board run was made there for something else
-  (`BOARD_REGIONS_FIT`, `test_devices_fit_their_share`).
+  (`BOARD_REGIONS_FIT`, `test_devices_fit_their_share`) -- and a fifth time, the
+  F746 with both of its virtio devices, which that check did not count.
 - **An index past a row is undefined even where the rows are adjacent**:
   `v[vd][i]` for a group's i past 15 computed the wrong bytes at -O3 and
   the right ones at -O2, in a test's reference; address the file as
@@ -1622,6 +1626,12 @@ image of no bytes, a division by zero (`stx-track-image-of-no-bytes`).
   kept the old guest's queues, and a key press landed in the new
   guest's RAM. A reload maps them again and resets each
   (`emu_virtio_remap`).
+- **An answer is marked with what it answers**: a PC that gives up a request and
+  makes another has the first one's answer for the second's, unless whoever answers
+  says which (`tag`, virtio_usbd.c; 300 given up in a row, each next one right).
+- **A failure that a caller drops is a success**: TinyEMU's copy from a queue said
+  that it was done of a buffer that is in no memory, and a transfer went out with what
+  the one before had left (`own-device.patch`, `test_to_the_pc`).
 - **A pointer handed out without a length is bounded by what the
   callee promises**: TinyEMU copies to a page's end, the glue checked
   one byte. Vendored code whose walkers are `static` can only be

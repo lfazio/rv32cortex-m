@@ -54,6 +54,7 @@
 #include "emu/emu_cpu.h"
 #include "emu/emu_entropy.h"
 #include "emu/emu_gdb.h"
+#include "emu/emu_virtio.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -145,19 +146,25 @@ const board_region_t *board_regions(unsigned *count);
  * at build time (BOARD_REGIONS_FIT): emu_build_address_space adds the
  * guest RAM, a flat image and the console before the table, and the
  * frontend its devices after it, up to EMU_REGIONS_FRONTEND, which
- * test_cpu holds each frontend to. A full table fails at start-up with
+ * test_cpu holds each frontend to; the virtio devices are between. A full table fails at start-up with
  * "could not bring the cores up" -- a message about cores -- and did
  * four times: the last was the N6, 18 regions where 16 were counted,
  * living on two that RV32 did not use until E-Trace's encoder and sink
- * took them (1ed5be1), after which no RV32 guest started on it.
+ * took them (1ed5be1), after which no RV32 guest started on it. And a fifth,
+ * the F746 with both of its virtio devices, which this did not count.
  */
 #define BOARD_BASE_REGIONS 3u
+#if EMU_HAVE_VIRTIO && !EMU_VIRTIO_HOSTED
+#define BOARD_VIRTIO_REGIONS 2u /* the network, and the USB device */
+#else
+#define BOARD_VIRTIO_REGIONS 0u
+#endif
 #define BOARD_REGIONS_FIT(table)                                          \
     _Static_assert(sizeof(table) / sizeof((table)[0]) + BOARD_BASE_REGIONS + \
-                           EMU_REGIONS_FRONTEND <=                        \
+                           BOARD_VIRTIO_REGIONS + EMU_REGIONS_FRONTEND <= \
                        EMU_MAX_REGIONS,                                   \
-                   "the board's windows, the base regions and the "      \
-                   "frontend's devices do not fit EMU_MAX_REGIONS "      \
+                   "the board's windows, the base regions, the virtio "  \
+                   "and the frontend's devices do not fit EMU_MAX_REGIONS " \
                    "(CMakeLists.txt, _regions_platform)")
 
 /*
@@ -438,6 +445,21 @@ void board_pins_start(struct emu_pins *pins);
  */
 bool board_pins_listened(void);
 void board_pins_report(const struct emu_pins *pins, uint32_t seq, uint32_t ms);
+
+/* ------------------------------------------------------------------ */
+/* The guest's USB connector                                           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The controller that the guest's virtio-usb device is over, for a platform
+ * that has one and is not using it itself (EMU_USBD); `spec` is --usb's. NULL
+ * where that says nothing it knows.
+ */
+#ifndef EMU_USBD
+#define EMU_USBD 0
+#endif
+struct emu_usbd_ops;
+const struct emu_usbd_ops *board_usbd(const char *spec);
 
 /* ------------------------------------------------------------------ */
 /* board_gdb_ -- the transport a debugger is served over               */

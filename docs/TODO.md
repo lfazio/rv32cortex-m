@@ -37,16 +37,12 @@ and the backends' items are all done since (2027-01-01:
 Asked for on 2026-12-30, in this order. What it is for: an emulator started on a PC
 uses the peripherals that the boards have, with cores that are somewhere else and
 peripherals that are somewhere else, and firmware is developed on the PC against real
-hardware. The first two are there since 2027-01-01: both boards' own Ethernet
-([network.md](network.md#over-ethernet)), and a network card on their own USB connector
-([network.md](network.md#over-usb)).
+hardware. The first three are there since 2027-01-01: both boards' own Ethernet
+([network.md](network.md#over-ethernet)), a network card on their own USB connector
+([network.md](network.md#over-usb)), and virtio devices for the two, so that a guest
+has one driver for them whether the hardware is under it or a PC's network and a PC's
+USB are at the other end of a link ([virtio.md](virtio.md)).
 
-- [ ] **virtio devices for the two in the emulator**, so that a guest has one driver
-      for them whether the hardware is under it or at the other end of a link. The
-      host's runner has virtio's block, network, console, input and 9p over
-      virtio-mmio ([linux.md](linux.md#virtio)). The network is there on both boards
-      since 2027-01-01 ([virtio.md](virtio.md#the-network-card)); there is none for a
-      USB device yet.
 - [ ] **PCIe over USB, and PCIe over Ethernet**: the link that the peripherals and the
       cores are reached by. The design of an emulated PCIe peripheral whose other end
       is on a board, and of the firmware that each board runs to offer the peripherals

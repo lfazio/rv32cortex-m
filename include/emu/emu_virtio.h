@@ -27,7 +27,8 @@
 #include "emu/emu_bus.h"
 
 /* 0 on a board, which has no files, no heap and no terminal of its own: there
- * the device is the one over a platform's hardware, emu_virtio_add_net_wire. */
+ * the devices are the two over a platform's hardware, emu_virtio_add_net_wire
+ * and emu_virtio_add_usbd. */
 #ifndef EMU_VIRTIO_HOSTED
 #define EMU_VIRTIO_HOSTED 1
 #endif
@@ -185,6 +186,16 @@ bool emu_virtio_add_net_wire(uint32_t base, int irq_num,
  * more.
  */
 void emu_virtio_net_poll(void);
+
+/*
+ * A USB device's controller, for a guest that is the device (docs/virtio.md):
+ * a virtio device of our own over the platform's `hw`, which is its alone. False,
+ * and `why`, where that does not start. Its poll belongs beside the network's.
+ */
+struct emu_usbd_ops;
+bool emu_virtio_add_usbd(uint32_t base, int irq_num,
+                         const struct emu_usbd_ops *hw, const char **why);
+void emu_virtio_usbd_poll(void);
 
 /* Frames transmitted, received, and dropped for want of a buffer. */
 void emu_virtio_net_stats(uint64_t *tx, uint64_t *rx, uint64_t *dropped);

@@ -105,6 +105,12 @@ else()
     target_compile_definitions(emu-host PRIVATE EMU_NET=0)
 endif()
 
+# The guest's USB device, over USB/IP (--usb): where the virtio devices are.
+if(EMU_VIRTIO_BUILT)
+    target_sources(emu-host PRIVATE host_usbip.c)
+    target_compile_definitions(emu-host PRIVATE EMU_USBD=1)
+endif()
+
 #
 # The display, on the same terms as the network above: defined either
 # way so `#if EMU_SDL` is meaningful and -Wundef can catch a typo.

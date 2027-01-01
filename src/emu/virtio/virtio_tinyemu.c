@@ -217,6 +217,76 @@ bool emu_virtio_net_listens(const EthernetDevice *es)
     return ((const VIRTIODevice *)es->device_opaque)->queue[0].ready != 0u;
 }
 
+/* ------------------------------------------------------------------ */
+/* A device of ours                                                     */
+/* ------------------------------------------------------------------ */
+
+static VIRTIODevice g_own;
+static int (*g_own_recv)(int queue, int desc, int readable, int writable);
+static void (*g_own_reset)(void);
+
+static int own_recv(VIRTIODevice *s, int queue_idx, int desc_idx, int read_size,
+                    int write_size)
+{
+    (void)s;
+    return g_own_recv(queue_idx, desc_idx, read_size, write_size);
+}
+
+static void own_reset(VIRTIODevice *s)
+{
+    (void)s;
+    g_own_reset();
+}
+
+VIRTIODevice *emu_virtio_own_init(VIRTIOBusDef *bus, int device_id,
+                                  const uint8_t *config, int config_size,
+                                  int (*recv)(int queue, int desc, int readable,
+                                              int writable),
+                                  void (*reset)(void))
+{
+    virtio_init(&g_own, bus, (uint32_t)device_id, config_size, own_recv);
+    memcpy(g_own.config_space, config, (size_t)config_size);
+    g_own.queue[0].manual_recv = TRUE;
+    g_own_recv = recv;
+    g_own_reset = reset;
+    g_own.device_reset = own_reset;
+    return &g_own;
+}
+
+bool emu_virtq_read(VIRTIODevice *s, int queue, int desc, int at, void *to,
+                    int n)
+{
+    return memcpy_from_queue(s, to, queue, desc, at, n) == 0;
+}
+
+bool emu_virtq_write(VIRTIODevice *s, int queue, int desc, int at,
+                     const void *from, int n)
+{
+    return memcpy_to_queue(s, queue, desc, at, from, n) == 0;
+}
+
+void emu_virtq_done(VIRTIODevice *s, int queue, int desc, int written)
+{
+    virtio_consume_desc(s, queue, desc, written);
+}
+
+bool emu_virtq_next(VIRTIODevice *s, int queue, int *desc, int *writable)
+{
+    QueueState *const qs = &s->queue[queue];
+    int readable;
+
+    if (!qs->ready || virtio_read16(s, qs->avail_addr + 2) == qs->last_avail_idx) {
+        return false;
+    }
+    *desc = virtio_read16(s, qs->avail_addr + 4 +
+                                 (qs->last_avail_idx & (qs->num - 1)) * 2);
+    if (get_desc_rw_size(s, &readable, writable, queue, *desc) < 0) {
+        *writable = 0;
+    }
+    qs->last_avail_idx++;
+    return true;
+}
+
 VIRTIODevice *emu_virtio_block_init(VIRTIOBusDef *bus, BlockDevice *bs)
 {
     VIRTIODevice *const s = virtio_block_init(bus, bs);

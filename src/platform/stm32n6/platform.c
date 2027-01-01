@@ -153,21 +153,21 @@ static const board_region_t g_periph_map[] = {
     /* The set and clear aliases of all of the above, and the security
      * configuration. Read-only, or the carve-outs above are decorative. */
     {"rcc-alias", 0x560282C0u, 0x00001D40u, EMU_PERM_R},
-#if EMU_NET && EMU_NET_USB
-    /* APB5 and AHB5: LTDC, GFXMMU, DCMIPP, SDMMC, XSPI, Ethernet; then not
-     * USB1's PHY and controller at 0x5803FC00, which are the emulator's while
-     * they are its link; and USB2. */
-    {"apb5+ahb5", 0x5602A000u, 0x02015C00u, EMU_PERM_RW},
-    {"ahb5b", 0x58080000u, 0x07F80000u, EMU_PERM_RW},
-#elif EMU_NET && EMU_NET_ETHER
+#if EMU_NET && EMU_NET_ETHER && !EMU_NET_USB
     /* APB5 and AHB5: LTDC, GFXMMU, DCMIPP, SDMMC, XSPI; then not the Ethernet
-     * controller at 0x58036000, which is the emulator's while it is its link;
-     * and USB. */
+     * controller at 0x58036000, which is the emulator's while it is its link. */
     {"apb5+ahb5", 0x5602A000u, 0x0200C000u, EMU_PERM_RW},
-    {"ahb5b", 0x58038000u, 0x07FC8000u, EMU_PERM_RW},
+#define AHB5B 0x58038000u /* USB */
 #else
-    /* APB5 and AHB5: LTDC, GFXMMU, DCMIPP, SDMMC, XSPI, Ethernet, USB */
-    {"apb5+ahb5", 0x5602A000u, 0x09FD6000u, EMU_PERM_RW},
+#define AHB5B 0x5602A000u /* and all of the above, and Ethernet */
+#endif
+#if (EMU_NET && EMU_NET_USB) || EMU_USBD
+    /* Then not USB1's PHY and controller at 0x5803FC00, the emulator's as its
+     * link or as what is under the guest's virtio-usb; and USB2. */
+    {"ahb5b", AHB5B, 0x5803FC00u - AHB5B, EMU_PERM_RW},
+    {"usb2", 0x58080000u, 0x07F80000u, EMU_PERM_RW},
+#else
+    {"ahb5b", AHB5B, 0x60000000u - AHB5B, EMU_PERM_RW},
 #endif
 };
 

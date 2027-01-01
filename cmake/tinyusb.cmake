@@ -1,11 +1,17 @@
 # SPDX-License-Identifier: Apache-2.0
 #
-# tinyusb (MIT, https://github.com/hathach/tinyusb): the USB device stack under
-# EMU_NET_LINK=usb. A device with one function, CDC-NCM, which every PC takes for
-# a network card; src/platform/stm32/usb_net.c is what is on top of it, and
-# tusb_config.h beside that what it is built for.
+# tinyusb (MIT, https://github.com/hathach/tinyusb), in one of two places:
 #
-#   tinyusb_attach(emu-stm32f746 OPT_MCU_STM32F7)
+#   NET     the USB device stack under EMU_NET_LINK=usb: a device with one
+#           function, CDC-NCM, which every PC takes for a network card.
+#           src/platform/stm32/usb_net.c is on top of it.
+#   DEVICE  its driver of the controller and no more, under the guest's
+#           virtio-usb (EMU_VIRTIO, where the link is another):
+#           src/platform/stm32/usb_dev.c.
+#
+# tusb_config.h beside those two is what it is built for.
+#
+#   tinyusb_attach(emu-stm32f746 OPT_MCU_STM32F7 NET)
 #
 # Named file by file, the device's half and the controller of these parts alone:
 # its own CMakeLists builds for a board of its own, and is not configured (see
@@ -31,13 +37,20 @@ endif()
 
 FetchContent_MakeAvailable(tinyusb)
 
-function(tinyusb_attach tgt mcu)
+function(tinyusb_attach tgt mcu what)
     set(_src "${tinyusb_SOURCE_DIR}/src")
-    set(_srcs
-        "${_src}/tusb.c"
+    if(what STREQUAL "NET")
+        set(_ours usb_net.c)
+        set(_srcs
+            "${_src}/tusb.c"
+            "${_src}/device/usbd.c"
+            "${_src}/class/net/ncm_device.c")
+    else()
+        set(_ours usb_dev.c)
+        set(_srcs)
+    endif()
+    list(APPEND _srcs
         "${_src}/common/tusb_fifo.c"
-        "${_src}/device/usbd.c"
-        "${_src}/class/net/ncm_device.c"
         "${_src}/portable/synopsys/dwc2/dcd_dwc2.c"
         "${_src}/portable/synopsys/dwc2/dwc2_common.c")
 
@@ -45,7 +58,7 @@ function(tinyusb_attach tgt mcu)
     # header, with the part's definitions.
     target_sources(${tgt} PRIVATE
         ${_srcs}
-        "${CMAKE_SOURCE_DIR}/src/platform/stm32/usb_net.c")
+        "${CMAKE_SOURCE_DIR}/src/platform/stm32/${_ours}")
     target_include_directories(${tgt} SYSTEM PRIVATE "${_src}")
     target_include_directories(${tgt} PRIVATE
         "${CMAKE_SOURCE_DIR}/src/platform/stm32")

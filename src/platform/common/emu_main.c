@@ -352,6 +352,24 @@ static void virtio_attach(emu_bus_t *bus, const emu_args_t *args)
         }
     }
 
+#if EMU_USBD
+    if (args->usb_spec != NULL) {
+        const uint32_t base = EMU_VIRTIO_BASE + n * EMU_VIRTIO_STRIDE;
+        const struct emu_usbd_ops *const hw = board_usbd(args->usb_spec);
+        const char *why = "no such connector";
+
+        if (hw != NULL &&
+            emu_virtio_add_usbd(base, EMU_VIRTIO_IRQ_BASE + (int)n, hw, &why)) {
+            emu_console_printf("virtio-usb  '%s' at 0x%08x irq %d\n",
+                               args->usb_spec, (unsigned)base,
+                               EMU_VIRTIO_IRQ_BASE + (int)n);
+            n++;
+        } else {
+            emu_console_printf("virtio-usb  '%s': %s\n", args->usb_spec, why);
+        }
+    }
+#endif
+
 #if EMU_VIRTIO_HOSTED
     if (args->virtio_console) {
         const uint32_t base = EMU_VIRTIO_BASE + n * EMU_VIRTIO_STRIDE;
