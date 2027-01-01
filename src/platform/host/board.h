@@ -64,6 +64,10 @@ bool board_console_open(const char *dev, char *slave_out, unsigned n);
 
 uint32_t board_led_count(board_led_t led);
 
+/* The TAP device that is the stack's Ethernet, before the link starts
+ * (host_ether.c; a build with EMU_NET_LINK=eth has it). */
+void host_ether_set_tap(const char *name);
+
 /* ------------------------------------------------------------------ */
 /* This platform's own extras                                          */
 /* ------------------------------------------------------------------ */

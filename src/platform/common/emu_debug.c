@@ -40,9 +40,16 @@
  * this file calls into lwIP directly any more; everything it used to
  * call goes through these.
  */
+typedef struct {
+    const char *why;
+    bool ok;
+} net_init_args_t;
+
 static void net_init_job(void *arg)
 {
-    *(bool *)arg = emu_net_init();
+    net_init_args_t *const a = (net_init_args_t *)arg;
+
+    a->ok = emu_net_init(&a->why);
 }
 
 typedef struct {
@@ -99,19 +106,34 @@ bool emu_board_link_up(void)
     return net_serving();
 }
 
+bool emu_board_link_wakes(void)
+{
+#if EMU_NET
+    return EMU_NET_ETHER && emu_net_active();
+#else
+    return false;
+#endif
+}
+
 bool emu_board_link_start(void)
 {
 #if EMU_NET
-    emu_console_printf("net    %s on this port; telnet %s 23\n",
-                       EMU_NET_LINK_PPP ? "PPP" : "SLIP", emu_net_addr_str());
-    bool ok = false;
+    net_init_args_t a = {NULL, false};
 
-    emu_os_net_call(net_init_job, &ok);
-    if (ok) {
+    if (!EMU_NET_ETHER) {
+        emu_console_printf("net    %s on this port; telnet %s 23\n",
+                           emu_net_link_name(), emu_net_addr_str());
+    }
+    emu_os_net_call(net_init_job, &a);
+    if (a.ok) {
+        if (EMU_NET_ETHER) {
+            emu_console_printf("net    %s; this port stays a console\n",
+                               emu_net_link_name());
+        }
         return true;
     }
-    emu_console_printf("net    failed to start; staying on the serial "
-                       "console\n");
+    emu_console_printf("net    failed to start (%s); staying on the serial "
+                       "console\n", a.why);
 #endif
     return false;
 }
@@ -187,8 +209,13 @@ void emu_debug_start(emu_system_t *sys, const emu_cpu_ops_t *ops)
             emu_console_printf("gdb    stub failed to start\n");
             return;
         }
-        emu_console_printf("gdb    target remote %s:1234\n",
-                           emu_net_addr_str());
+        if (EMU_NET_ETHER) {
+            /* The address comes later, and net_news says it. */
+            emu_console_printf("gdb    on port 1234 of it\n");
+        } else {
+            emu_console_printf("gdb    target remote %s:1234\n",
+                               emu_net_addr_str());
+        }
 #endif
         /*
          * No wait over the link: the guest is served for as long as the
@@ -296,6 +323,28 @@ void emu_debug_poll(void)
     board_gdb_poll();
 }
 
+#if EMU_NET
+/* The cable put in or taken out, and the address that came of it. */
+static void net_news(void)
+{
+    static uint32_t seen;
+    emu_net_link_t l;
+
+    if (!emu_net_link_news(&seen, &l)) {
+        return;
+    }
+    if (!l.up) {
+        emu_console_printf("net    no cable, or nobody at its other end\n");
+    } else if (l.addr == NULL) {
+        emu_console_printf("net    %u Mb/s, %s duplex; asking for an address\n",
+                           (unsigned)l.mbps, l.full ? "full" : "half");
+    } else {
+        emu_console_printf("net    %s%s; telnet 23, gdb 1234, tftp\n", l.addr,
+                           l.given ? "" : ", its own: no DHCP server answers");
+    }
+}
+#endif
+
 /*
  * The platform's own work between guest slices, plus the IP stack's.
  *
@@ -309,6 +358,7 @@ void emu_board_poll(void)
 #if EMU_NET
     if (net_serving() && emu_net_wants_poll()) {
         emu_os_net_call(net_poll_job, NULL);
+        net_news();
     }
 #endif
     emu_pinout_poll();

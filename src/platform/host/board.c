@@ -1482,6 +1482,9 @@ bool board_init(const emu_args_t *args, emu_session_cfg_t *cfg,
      * Not fatal if it fails: a runner that cannot get a pty is still a
      * runner, and saying so beats refusing to run the guest.
      */
+#if EMU_NET && EMU_NET_ETHER
+    host_ether_set_tap(g_opt.tap);
+#endif
     if (g_opt.ppp) {
         char slave[64] = "";
 

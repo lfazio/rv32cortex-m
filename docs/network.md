@@ -5,22 +5,86 @@ image over TFTP, reports over telnet and serves gdb — so running the
 274-test architecture suite on hardware costs seconds per test instead of
 a reflash.
 
-There is no second wire. IP runs over the **ST-LINK's virtual COM
-port**, the same one the serial console used, rather than bringing up the
-on-board LAN8742A — which would mean an ETH driver, DMA descriptors
-maintained by hand on a part with caches, and PHY bring-up.
-
-Two link layers, chosen at build time with `EMU_NET_LINK`:
+By default there is no second wire: IP runs over the **ST-LINK's virtual
+COM port**, the same one the serial console used. Or over the board's own
+RJ45, and then that port is a console still. Chosen at build time with
+`EMU_NET_LINK`:
 
 | | host end | why |
 |---|---|---|
+| `eth` | nothing: a cable, to the network or to a PC | [the part's own Ethernet controller](#over-ethernet): faster, with nothing to start on the PC, and the UART is left to the console |
 | `ppp` (default) | `scripts/ppp-up.sh`, which runs `pppd` and so needs root | the two ends *negotiate*: addresses come from IPCP rather than being compiled into the firmware and configured again on the host, and a link that goes down is detected |
 | `slip` | `scripts/slip-up.sh`, or `scripts/slip-tun.py` without root | a framing rule in thirty lines, kept buildable because it is what there is when `pppd` is not |
 
-> **The UART stops being a console.** `emu_net_init()` is a one-way
-> handover: after it the serial line carries nothing but IP. Text and
-> a framed link cannot share a wire, so this cannot be a fallback. Build
-> with `-DEMU_NET=OFF` to get the serial console back.
+> **On a serial link the UART stops being a console.** `emu_net_init()` is
+> a one-way handover: after it the serial line carries nothing but IP. Text
+> and a framed link cannot share a wire, so this cannot be a fallback. Build
+> with `-DEMU_NET=OFF`, or `-DEMU_NET_LINK=eth`, to get the serial console
+> back.
+
+### Over Ethernet
+
+```sh
+cmake -B build/f7eth -DEMU_PLATFORM=stm32f746 -DEMU_NET_LINK=eth \
+      -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake
+cmake --build build/f7eth --target flash      # and a cable in the RJ45
+```
+
+The serial console says what there is to connect to, and says it again each
+time that the cable goes in or out:
+
+```
+net    Ethernet; this port stays a console
+net    100 Mb/s, full duplex; asking for an address
+net    192.168.1.74; telnet 23, gdb 1234, tftp
+```
+
+**The address is given by DHCP**, under the name `emu-` and the last six
+digits of the board's MAC address. On a cable to a PC that gives none the
+board waits six seconds and is `EMU_NET_ADDR`, 192.168.7.2, and the PC's end is
+set by hand (`ip addr add 192.168.7.1/24 dev <its port>`); DHCP goes on asking
+meanwhile, and is believed once somebody answers. The MAC address is made of the
+part's serial number, with the bit that says that nobody gave it.
+
+**Whoever is on that network can use the board**: telnet, gdb and TFTP ask for no
+password, and an upload runs. A serial link had one other end; this has as many
+as the network does.
+
+Both consoles have everything: what the firmware and the guest print goes to
+the UART and to telnet, and a key is taken from either.
+
+What is under it is `src/net/emu_ether.h`, nine functions, and net_ether.c
+between them and lwIP, which copies each frame in and out. Three things fill it:
+
+- `src/platform/stm32f746/eth.c`, **the F746's controller**, on the Nucleo-144's
+  pins (UM1974 table 11: JP6 and JP7 on, as they come). Four buffers to receive
+  and two to send, 1,536 bytes each, in ordinary RAM behind the D-cache: each
+  descriptor is a cache line of its own, which its longer form is the size of,
+  and is cleaned out or discarded as it changes hands. A frame's arrival is an
+  interrupt that sets a word; the run loop reads that word between two slices,
+  as it reads the UART's ring, and a parked board sleeps until it.
+- `src/platform/stm32/phy.c`, the PHY beside it, by the registers that 802.3
+  gives every one.
+- `src/platform/host/host_ether.c`, a TAP device, `emu-host --tap NAME`.
+
+**The controller is the emulator's then, and no more the guest's**: its
+registers, 0x40028000 to 0x40029FFF, are left out of the peripheral window, and a
+guest that reads them is given a fault.
+
+Measured on the F746 on 2027-01-01, on a 100 Mb/s switch: 0.17 ms for a ping of 56
+bytes and 0.49 for 1,472; an address 3.8 s after the start, 1.8 of them the two
+ends agreeing on a speed; 205 to 233 kB/s for an upload, which is the flash being
+written and one block at a time. RV32 CoreMark x400 under the JIT at 7.30 cycles an
+instruction with the cable in, 30 hand-offs to the stack in 3.3 s, and 7.44 with a
+ping each 2 ms, 1,325 hand-offs; nothing dropped in either. It leaves the guest 148
+KiB, for 156 over PPP.
+
+`scripts/check-host-net.sh` runs the whole check over it with no root and no board:
+a TAP device in a network namespace, first where nobody gives an address and then
+with a DHCP server that knows one address (`scripts/dhcp-one.py`); the matrix's
+`host-eth`. On a board: `EMU_NET_ADDR=<its address> scripts/check-board-net.sh
+--no-flash`. The cable taken out and put back was tried by turning the PHY off and
+on through the probe.
 
 ### On a task of its own
 
@@ -255,7 +319,9 @@ What makes it fragile, and what each costs:
 
 A frontend whose part has ports (G4MH's U2B6:
 [frontend/g4mh.md](frontend/g4mh.md#the-ports)) reports every output's state
-to the host end of the link, `EMU_NET_PEER`, port `EMU_PINS_PORT` (5850). The
+to the host end of the link, `EMU_NET_PEER`, port `EMU_PINS_PORT` (5850) -- or,
+where a DHCP server gave the address and there is no one other end, to the whole of
+that network. The
 host runner does without a link: `--pins-udp HOST:PORT`, a socket of the
 process's own, an IPv6 address in brackets.
 
@@ -317,8 +383,9 @@ counter stops only while DBGMCU_CR.DBG_SLEEP is clear, which every build
 there now sets: a quarter of a second of WFI counts 53,999,852 cycles
 with it, and 43,558 without -- only the time awake, across 250 SysTick
 wake-ups ([stm32f446/README.md](stm32f446/README.md#interrupts)). So the
-park loop could sleep there with the stack up; it does not, since a parked
-firmware saves nothing anyone here has asked for.
+park loop can sleep there with the stack up, and does over Ethernet, whose
+frames wake it (`emu_board_link_wakes`); over a serial line it does not, since
+a parked firmware saves nothing anyone here has asked for.
 
 **The host end of the wire has two settings that fail silently.**
 `slattach -s 921600` does not work — net-tools maps `-s` through a fixed

@@ -237,7 +237,10 @@ void emu_args_usage(void)
         "  --trace-port PORT|FILE  the same of its parallel trace port",
         "  --pins-udp HOST:PORT report what the guest's part puts on its",
         "                       pins, a datagram a change (docs/network.md)",
-#if EMU_NET
+#if EMU_NET && EMU_NET_ETHER
+        "  --tap NAME           the IP stack a board runs -- telnet, TFTP",
+        "                       and gdb -- on this TAP device",
+#elif EMU_NET
         "  --ppp[=DEV]          the IP stack a board runs -- telnet, TFTP",
         "                       and gdb -- over a new pty, or DEV",
 #endif
@@ -522,7 +525,12 @@ bool emu_args_parse(int argc, char **argv, emu_args_t *opt, int *status)
                 }
                 continue;
             }
-#if EMU_NET
+#if EMU_NET && EMU_NET_ETHER
+            if (strcmp(a, "--tap") == 0) {
+                opt->tap = argv[++i];
+                continue;
+            }
+#elif EMU_NET
             if (strcmp(a, "--ppp") == 0 || strncmp(a, "--ppp=", 6) == 0) {
                 /*
                  * The same IP stack the board runs, over a pty instead of

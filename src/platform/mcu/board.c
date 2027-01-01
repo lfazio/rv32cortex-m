@@ -513,7 +513,12 @@ bool board_parks_after_run(void)
  */
 void board_idle(void)
 {
-    if (emu_board_link_up()) {
+    /*
+     * With a link of its own the wire wakes the core, and the tick does a
+     * millisecond later at most; the parts that have one count their cycles
+     * asleep too (DBG_SLEEP on the F746, and the N6 does by itself).
+     */
+    if (emu_board_link_up() && !emu_board_link_wakes()) {
         return;
     }
     board_wfi();

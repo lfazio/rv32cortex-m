@@ -36,10 +36,10 @@ uses the peripherals that the boards have, with cores that are somewhere else an
 peripherals that are somewhere else, and firmware is developed on the PC against real
 hardware.
 
-- [ ] **The native network of the Nucleos that have the connector, the F746 and the
-      N6**: the part's Ethernet controller and the board's PHY under the lwIP that is
-      there. IP goes over the ST-LINK's serial port today, on the F746 by PPP or SLIP
-      ([network.md](network.md)), and that port would be a console again.
+- [ ] **The native network of the N6's Nucleo**: the part's Ethernet controller and
+      the board's PHY under the lwIP that is there, as the F746 has it
+      ([network.md](network.md#over-ethernet)). Its network is off by default, since
+      an upload has no flash to go to: that comes with it.
 - [ ] **The native USB device of the same two boards**, on their own USB connector:
       tinyusb (https://github.com/hathach/tinyusb), a network device first. lwIP runs
       on a FreeRTOS task of its own ([network.md](network.md#on-a-task-of-its-own)),

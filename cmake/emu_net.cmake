@@ -40,10 +40,23 @@
 # dropped link is detected instead of silently swallowing frames, and
 # any host with pppd can talk to the board without a bespoke script.
 #
-set(EMU_NET_LINK "ppp" CACHE STRING "Serial link layer: ppp or slip")
-set_property(CACHE EMU_NET_LINK PROPERTY STRINGS ppp slip)
+# **eth is the part's own**, where it has one: the controller and the PHY of
+# the F746's Nucleo, and a TAP device on the host. It carries Ethernet frames
+# (src/net/emu_ether.h), needs nothing set up at the other end but a cable, and
+# leaves the UART to the console. It is what EMU_NET_ETHER says.
+#
+set(EMU_NET_LINK "ppp" CACHE STRING
+    "What carries the network: ppp or slip, over the console's UART, or eth")
+set_property(CACHE EMU_NET_LINK PROPERTY STRINGS ppp slip eth)
 
-set(EMU_NET_ADDR "192.168.7.2"   CACHE STRING "Board IP address")
+if(EMU_NET_LINK STREQUAL "eth")
+    set(EMU_NET_ETHER TRUE)
+else()
+    set(EMU_NET_ETHER FALSE)
+endif()
+
+set(EMU_NET_ADDR "192.168.7.2"   CACHE STRING
+    "Board IP address; on Ethernet, where no DHCP server answers")
 set(EMU_NET_PEER "192.168.7.1"   CACHE STRING "Host IP address")
 set(EMU_NET_MASK "255.255.255.0" CACHE STRING "Netmask")
 set(EMU_PINS_PORT "5850" CACHE STRING
@@ -56,11 +69,14 @@ function(emu_net_attach tgt)
     # the board through board.h, which lives in the platform's directory.
     target_sources(${tgt} PRIVATE
         "${CMAKE_SOURCE_DIR}/src/net/net.c"
-        "${CMAKE_SOURCE_DIR}/src/net/net_sio.c"
+        "${CMAKE_SOURCE_DIR}/src/net/net_ether.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_telnet.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_tftp.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_gdb.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_pins.c")
+    if(NOT EMU_NET_ETHER)
+        target_sources(${tgt} PRIVATE "${CMAKE_SOURCE_DIR}/src/net/net_sio.c")
+    endif()
 
     # emu_gdb.c and the frontends' register maps are already in emucore,
     # which this links: naming them again compiled a second copy and tied

@@ -6,11 +6,13 @@
  * guest image per test, and there are 274 of them. Rebuilding and
  * reflashing the firmware for each is minutes per test and wears the
  * part; pushing the image over a wire is seconds. The Nucleo already has
- * a wire that works -- the ST-LINK's virtual COM port -- so the stack
- * runs SLIP over it rather than bringing up the Ethernet PHY.
+ * a wire that works -- the ST-LINK's virtual COM port -- and the stack
+ * runs PPP or SLIP over it; or the part's own Ethernet controller is the
+ * link (EMU_NET_LINK=eth, emu_ether.h), and then the UART is left alone:
+ * the console stays on it, and is on telnet as well.
  *
- * The consequence, and the thing to understand before using this: the
- * UART stops being a console the moment emu_net_init() succeeds. SLIP
+ * The consequence of a serial link, and the thing to understand before
+ * using one: the UART stops being a console the moment emu_net_init() succeeds. SLIP
  * frames and printable text cannot share a serial line, so from that
  * point the console is a telnet connection and the UART carries nothing
  * but IP. Everything printed before then went to the UART and can be
@@ -32,18 +34,22 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifndef EMU_NET_ETHER
+#define EMU_NET_ETHER 0
+#endif
+
 /*
- * Bring the stack up and hand the console UART to SLIP. Nothing may write
- * to the UART afterwards.
+ * Bring the stack up and, on a serial link, hand the console UART to it:
+ * nothing may write to the UART afterwards.
  *
- * Returns false if the interface would not start, in which case the UART
- * is left alone and the caller should carry on with a serial console --
+ * Returns false if the interface would not start, and why: the UART is
+ * left alone and the caller should carry on with a serial console --
  * a board that cannot reach the network is still a board that can run a
  * guest and say so.
  */
-bool emu_net_init(void);
+bool emu_net_init(const char **why);
 
-/* True once the handover has happened. */
+/* True once the stack is up: on a serial link, the UART is no console. */
 bool emu_net_active(void);
 
 /*
@@ -84,6 +90,26 @@ void emu_net_pins_send(const struct emu_pins *pins, uint32_t seq, uint32_t ms);
 
 /* The board's address, as dotted quad, for the banner. */
 const char *emu_net_addr_str(void);
+/* And what carries it: "PPP", "SLIP" or the controller's name. */
+const char *emu_net_link_name(void);
+
+/*
+ * What is new of a link with a cable: true each time that it has changed
+ * since `*seen`, which the caller keeps and starts at 0. A serial link has
+ * nothing to say. Not while the stack has its turn.
+ */
+typedef struct {
+    bool up;
+    bool full; /* duplex */
+    bool given; /* the address, by a DHCP server */
+    uint16_t mbps;
+    const char *addr; /* NULL: none yet */
+} emu_net_link_t;
+
+bool emu_net_link_news(uint32_t *seen, emu_net_link_t *l);
+
+/* What arrived and nobody had room for: bytes of a serial line, or frames. */
+uint32_t emu_net_rx_drops(void);
 
 /* ------------------------------------------------------------------ */
 /* Guest images over TFTP                                              */
@@ -132,6 +158,11 @@ void emu_net_image_abandon(uint32_t len);
 /* ------------------------------------------------------------------ */
 /* Internal to src/net/                                                */
 /* ------------------------------------------------------------------ */
+
+struct netif;
+/* net_ether.c, for a link that carries Ethernet frames. */
+signed char emu_net_ether_init(struct netif *netif);
+void emu_net_ether_poll(struct netif *netif);
 
 bool emu_net_telnet_init(void);
 void emu_net_telnet_poll(void);

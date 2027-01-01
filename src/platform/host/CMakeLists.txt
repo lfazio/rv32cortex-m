@@ -11,7 +11,7 @@
 # and TFTP servers become debuggable with the tools a development machine
 # already has -- every network defect this project has had needed a board,
 # a flash cycle and a UART to find.
-option(EMU_NET "IP/TFTP/telnet/gdb transport over a pty" OFF)
+option(EMU_NET "IP/TFTP/telnet/gdb transport over a pty, or a TAP device" OFF)
 option(EMU_SDL "show the guest framebuffer in an SDL3 window" OFF)
 
 add_executable(emu-host
@@ -98,6 +98,9 @@ target_link_libraries(emu-host PRIVATE emucore emu_freertos)
 if(EMU_NET)
     include(${CMAKE_SOURCE_DIR}/cmake/emu_net.cmake)
     emu_net_attach(emu-host)
+    if(EMU_NET_LINK STREQUAL "eth")
+        target_sources(emu-host PRIVATE host_ether.c)
+    endif()
 else()
     target_compile_definitions(emu-host PRIVATE EMU_NET=0)
 endif()

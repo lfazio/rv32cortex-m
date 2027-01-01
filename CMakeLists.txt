@@ -883,6 +883,8 @@ if(EMU_PLATFORM STREQUAL "stm32n6")
     set(_regions_platform 18)
 elseif(EMU_PLATFORM STREQUAL "rp2350")
     set(_regions_platform 17) # 14 + 3
+elseif(EMU_PLATFORM STREQUAL "stm32f746" AND EMU_NET_LINK STREQUAL "eth")
+    set(_regions_platform 11) # the window around the Ethernet controller
 else()
     set(_regions_platform 10)
 endif()

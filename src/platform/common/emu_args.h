@@ -174,6 +174,7 @@ typedef struct emu_args {
     bool trace_port; /* which is the parallel port and no single pin */
     bool ppp; /* the IP stack, over a pty            */
     const char *ppp_dev; /* an existing device instead          */
+    const char *tap; /* or over Ethernet, on this TAP device */
 
     uint64_t trace_skip;
     uint64_t trace_count;

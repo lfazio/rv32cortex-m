@@ -72,7 +72,8 @@ void emu_board_poll(void);
  * as text -- whether the stack came up and what address to connect to --
  * and then hands the wire to the IP stack. Text and SLIP cannot share a
  * wire, so it is one-way and announced; after it, silence on the serial
- * port is expected and silence on the network is the fault.
+ * port is expected and silence on the network is the fault. A link of its
+ * own, Ethernet's, takes nothing from the port, which stays a console.
  *
  * `emu_board_link_up` is what a board asks before deciding it still has
  * somewhere to report a failure. Both are constant-false with EMU_NET
@@ -100,6 +101,11 @@ struct emu_guest_exit;
 bool emu_board_after_run(const struct emu_guest_exit *exit, bool capped,
                          uint32_t slice, int *status);
 bool emu_board_link_up(void);
+
+/* The link's arrivals are an interrupt of their own, so that a board which
+ * waits for one in Sleep has not lost it: Ethernet's are, and a UART's fill a
+ * ring that only a turn of the stack's empties. */
+bool emu_board_link_wakes(void);
 
 /*
  * Run control while the guest is parked -- after it has halted, rather

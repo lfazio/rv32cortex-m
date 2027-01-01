@@ -129,6 +129,7 @@ host-v|host|-DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON -DRV32_EXT_ZVE64X=ON -DRV3
 host-jitdiff|host|-DEMU_JIT_DIFF=ON|every fresh block run against the IR interpreter as well -- an option no row built, whose counters went unprinted from 8f55ed0 until fuzz-ir needed them
 host-net|host|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON|the IP stack on the host, over a pty -- this row exists because it did not, and the whole EMU_NET path stopped compiling here while every other row passed
 host-slip|host|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON -DEMU_NET_LINK=slip|**the link, exercised without root**: under --test, scripts/check-host-net.sh -- ping, an upload, the console, gdb -- in a network namespace of its own
+host-eth|host|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON -DEMU_NET_LINK=eth|**the link that is Ethernet, without root**: under --test, scripts/check-host-net.sh on a TAP device, where nobody gives an address and where a DHCP server does
 f746-rv32|stm32f746|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF|the shipping firmware: Thumb-2 emitter, lwIP/SLIP/TFTP (EMU_NET defaults ON)
 f746-rv32-nojit|stm32f746|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_JIT=OFF|**the one that was broken**
 f746-etrace-data|stm32f746|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DRV32_ETRACE_DATA=ON|the data trace in a firmware, beside the network: its room in ROM and in ITCM
@@ -153,6 +154,7 @@ f746-slip|stm32f746|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON -DEMU_NET_LINK=slip|**
 f446-rv32|stm32f446|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF|the M4: no caches, no DWT lock
 f446-g4|stm32f446|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON|**the default links**: G4MH on a 128 KiB part, interpreted, at the cluster and local RAM a board backs -- it did not, and a G4MH firmware here ran the RV32 isatest until the shared guest staging
 f446-m68k|stm32f446|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_M68K=ON|the 68000 and its translator on the smallest part, whose guest has 31 KiB
+f746-eth|stm32f746|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON -DEMU_NET_LINK=eth|the part with its own Ethernet controller as the link, and the UART a console
 f446-net|stm32f446|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON|**the other value here**: the M4 with PPP, which it had no option for until the wiring moved to cmake/emu_net.cmake
 n6-rv32|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF|the Armv8.1-M port: cortex-m55, -mcmse, no internal flash, 1471 KiB of guest RAM
 n6-g4|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON|the contract check on the newest platform: a frontend swap must need nothing from src/platform/
@@ -283,7 +285,8 @@ echo "$matrix" | while IFS='|' read -r name plat opts why; do
     #
     if [ "$run_tests" -eq 1 ] && [ "$plat" = host ] && [ "$name" = host-net ]; then
         echo "ok (built; tests skipped -- the console is the link)"
-    elif [ "$run_tests" -eq 1 ] && [ "$name" = host-slip ]; then
+    elif [ "$run_tests" -eq 1 ] &&
+        { [ "$name" = host-slip ] || [ "$name" = host-eth ]; }; then
         rc=0
         "$ROOT/scripts/check-host-net.sh" "$dir" </dev/null >>"$dir.log" 2>&1 || rc=$?
         if [ "$rc" -eq 0 ]; then

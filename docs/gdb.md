@@ -269,7 +269,7 @@ is misbehaving rather than the guest:
   in the **emulator**, not one delivered to the guest — the firmware dies
   rather than the test failing.
 
-**With `EMU_NET=ON` the serial console is gone**: `emu_net_init()` is a
+**With `EMU_NET=ON` over PPP or SLIP the serial console is gone**: `emu_net_init()` is a
 one-way handover and after it the wire carries only IP. Debug output is
 telnet, and a firmware that has given its console away cannot report its
 own failure — which is why `fatal_halt` must not mask interrupts.

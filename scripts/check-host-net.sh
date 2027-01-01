@@ -8,7 +8,10 @@
 #   scripts/check-host-net.sh --board DEV build-dir
 #   scripts/check-host-net.sh [--board DEV] build-dir -- CMD [ARG...]
 #
-# The build must be -DEMU_NET=ON -DEMU_NET_LINK=slip. The checks are
+# The build must be -DEMU_NET=ON -DEMU_NET_LINK=slip, or =eth: then the
+# wire is a TAP device, and everything is asked twice, where nobody gives
+# an address and the board takes its own, and where a DHCP server of ours
+# (scripts/dhcp-one.py) gives another. The checks are
 # scripts/check-board-net.sh's: ping, a guest uploaded over TFTP and
 # graded from the telnet console, and gdb. What this adds is the other
 # end of the wire.
@@ -71,8 +74,11 @@ if [ -z "$DEV" ] && [ ! -x "$BUILD/emu-host" ]; then
     echo "check-host-net: no $BUILD/emu-host" >&2
     exit 1
 fi
-if [ "$(cache EMU_NET)" != ON ] || [ "$(cache EMU_NET_LINK)" != slip ]; then
-    echo "check-host-net: $BUILD is not -DEMU_NET=ON -DEMU_NET_LINK=slip" >&2
+LINK=$(cache EMU_NET_LINK)
+if [ "$(cache EMU_NET)" != ON ] || { [ "$LINK" != slip ] &&
+    { [ "$LINK" != eth ] || [ -n "$DEV" ]; }; }; then
+    echo "check-host-net: $BUILD is not -DEMU_NET=ON -DEMU_NET_LINK=slip," \
+         "or =eth without --board" >&2
     exit 1
 fi
 
@@ -99,9 +105,11 @@ fi
 work=$(mktemp -d)
 emu_pid=
 slip_pid=
+dhcp_pid=
 # shellcheck disable=SC2329 # invoked by the trap below
 cleanup() {
     [ -n "$slip_pid" ] && kill "$slip_pid" 2>/dev/null
+    [ -n "$dhcp_pid" ] && kill "$dhcp_pid" 2>/dev/null
     [ -n "$emu_pid" ] && kill "$emu_pid" 2>/dev/null
     wait 2>/dev/null
     rm -rf "$work"
@@ -109,6 +117,72 @@ cleanup() {
 trap cleanup EXIT
 
 ip link set lo up
+
+#
+# Over Ethernet. Twice, one after the other on a device each: first nobody
+# answers the board, which waits six seconds and is $ADDR; then the server
+# gives it an address that is not in the build, and its console has to say
+# so before it is used.
+#
+if [ "$LINK" = eth ]; then
+    net=${PEER%.*}
+    rc=0
+    for given in "" "$net.77"; do
+        tap=emu0
+        [ -n "$given" ] && tap=emu1
+        ip tuntap add mode tap name "$tap"
+        ip addr add "$PEER/24" dev "$tap"
+        ip link set "$tap" up
+        want=$ADDR
+        if [ -n "$given" ]; then
+            want=$given
+            python3 "$ROOT/scripts/dhcp-one.py" "$tap" "$PEER" "$given" \
+                >"$work/dhcp.out" 2>&1 &
+            dhcp_pid=$!
+        fi
+        virtio=
+        [ "$(cache EMU_VIRTIO)" = ON ] && virtio=--virtio-console
+        # shellcheck disable=SC2086
+        "$BUILD/emu-host" --tap "$tap" --dump --max-insn 100000000 $virtio \
+            ${EMU_NET_GUEST:-"$BUILD/guest/hello.bin"} \
+            >"$work/emu.out" 2>"$work/emu.err" </dev/null &
+        emu_pid=$!
+        n=0
+        while ! grep -q "^net    $want" "$work/emu.out" && [ $n -lt 150 ]; do
+            n=$((n + 1))
+            sleep 0.1
+        done
+        line=$(grep "^net    $want" "$work/emu.out" || true)
+        case "$given|$line" in
+        "|"*"no DHCP server answers"*) echo "check-host-net: $line" ;;
+        "$net.77|net    $net.77;"*) echo "check-host-net: $line" ;;
+        *)
+            echo "check-host-net: the runner did not take $want" >&2
+            sed 's/^/    /' "$work/emu.out" "$work/emu.err" | tail -20 >&2
+            [ -n "$given" ] && sed 's/^/    dhcp: /' "$work/dhcp.out" >&2
+            exit 1
+            ;;
+        esac
+        if [ $# -gt 0 ]; then
+            EMU_NET_ADDR=$want "$@" || rc=$?
+        else
+            EMU_BOARD_BUILD=$BUILD EMU_NET_ADDR=$want \
+                EMU_NET_VIRTIO=$([ -n "$virtio" ] && echo 1 || echo 0) \
+                "$ROOT/scripts/check-board-net.sh" --no-flash || rc=$?
+        fi
+        # And the port that a serial link takes is a console here.
+        if [ $# -eq 0 ] && ! grep -q "running uploaded image" "$work/emu.out"; then
+            echo "check-host-net: the run is not on the console itself" >&2
+            rc=1
+        fi
+        kill "$emu_pid" 2>/dev/null
+        wait "$emu_pid" 2>/dev/null || true
+        emu_pid=
+        ip link del "$tap" 2>/dev/null || true
+    done
+    exit "$rc"
+fi
+
 ip tuntap add mode tun name emu0
 ip addr add "$PEER" peer "$ADDR" dev emu0
 ip link set emu0 up

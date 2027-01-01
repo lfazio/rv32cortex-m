@@ -170,7 +170,8 @@ picocom -b 921600 /dev/serial/by-id/usb-STMicroelectronics_*-if0[12]
 On the F746 the network is **on by default**, so that port carries IP
 rather than text once the banner is out: the console becomes telnet, gdb
 listens on 1234 and guest images go up by TFTP, all over PPP on the same
-wire (SLIP with `-DEMU_NET_LINK=slip`). See
+wire (SLIP with `-DEMU_NET_LINK=slip`). With `-DEMU_NET_LINK=eth` they
+go over the board's own RJ45 instead, and that port stays a console. See
 [docs/network.md](docs/network.md); build `-DEMU_NET=OFF` for a plain
 serial console, which is what the board figures in
 [docs/jit/tuning.md](docs/jit/tuning.md) were measured with.
@@ -203,7 +204,7 @@ and the boards do not. A PowerPC firmware takes `-DPPC_GUEST=` instead
 | `EMU_JIT_CODE_BYTES` | per board | Code cache, on a microcontroller: on the F746 64 KB, or 96 KB with PowerPC or ARMv7-M compiled in (and 64 again with G4MH); 128 on the N6; 32 on the F446. **The dominant performance term, and a threshold rather than a dial**: below a guest's translated working set the JIT is *slower* than the interpreter -- see [docs/jit/tuning.md](docs/jit/tuning.md). A host has 64 MB. |
 | `EMU_JIT_BLOCKS` | 256 | Blocks a microcontroller's JIT keeps track of, a power of two, 76 bytes of RAM each; 512 with ARMv6-M compiled in and a buffer over 64 KB ([tuning.md](docs/jit/tuning.md#framework-table-sizes)) |
 | `EMU_JIT_LOOP_CAP` | `128` | Guest instructions per block entry: an interrupt-latency knob, not a throughput one. |
-| `EMU_NET` | `ON` on the F746, `OFF` elsewhere | lwIP over PPP (or SLIP, `EMU_NET_LINK`) on the console UART: telnet, gdb and TFTP. **The UART stops being a console** -- `OFF` gets it back. |
+| `EMU_NET` | `ON` on the F746, `OFF` elsewhere | lwIP over PPP (or SLIP, `EMU_NET_LINK`) on the console UART: telnet, gdb and TFTP. **The UART stops being a console** -- `OFF` gets it back, and `EMU_NET_LINK=eth`, the F746's own Ethernet, never takes it. |
 | `EMU_ENABLE_TRACE` | `OFF` | Per-instruction trace hook. Slow, and the fastest way to find where execution diverges. |
 | `RV32_EXT_PMP` / `RV32_EXT_SDTRIG` | `ON` | Each costs a little even unused; `OFF` removes it. |
 | `RV32_EXT_ZK` | `ON` | The scalar cryptography, Zkn and Zks ([docs/frontend/rv32.md](docs/frontend/rv32.md#scalar-cryptography-zkn-and-zks)); needs Zbb and Zbc. Under the JIT on x86-64, AES-NI and PCLMULQDQ where the CPU has them (`EMU_HOST_CRYPTO=0` declines them). |

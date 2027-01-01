@@ -17,13 +17,25 @@
  *   and netconn APIs and leaves the raw callback API, which is what
  *   net_telnet.c and net_tftp.c are written against.
  *
- *   The link is SLIP, which is point to point. There is no ARP, no
- *   Ethernet header and no broadcast, so all of that is off -- not as a
- *   size optimisation but because none of it means anything on a serial
- *   line with exactly two ends.
+ *   A serial link, SLIP or PPP, is point to point. There is no ARP, no
+ *   Ethernet header and no broadcast, so all of that is off there -- not as
+ *   a size optimisation but because none of it means anything on a line with
+ *   exactly two ends. On a link that carries Ethernet frames it is on.
  */
 #ifndef EMU_LWIPOPTS_H
 #define EMU_LWIPOPTS_H
+
+/*
+ * The link, chosen by EMU_NET_LINK: PPP or SLIP over the console's UART, or
+ * one that carries Ethernet frames (emu_ether.h). Both are defined on lwIP's
+ * own target too (cmake/lwip.cmake): its sources are what read this file.
+ */
+#ifndef EMU_NET_LINK_PPP
+#define EMU_NET_LINK_PPP 0
+#endif
+#ifndef EMU_NET_ETHER
+#define EMU_NET_ETHER 0
+#endif
 
 #define NO_SYS 1
 #define SYS_LIGHTWEIGHT_PROT 0
@@ -56,14 +68,27 @@
  * a full-MTU frame takes three. Eight is two such frames in flight.
  */
 #define PBUF_POOL_SIZE 8
+#if EMU_NET_ETHER
+/* Here a frame is copied in whole, and one with a block of TFTP's, 560 bytes
+ * and the two in front of them, is one buffer. */
+#define PBUF_POOL_BUFSIZE 592
+#else
 #define PBUF_POOL_BUFSIZE 512
+#endif
 
 /*
  * No link-layer header to leave room for -- SLIP frames its packets with
  * escape bytes rather than prefixing them, so an outgoing pbuf needs no
  * headroom at all. The default 14 is Ethernet's.
  */
+#if EMU_NET_ETHER
+/* Two bytes in front of the fourteen, which puts the IP header behind them on
+ * a word (net_ether.c takes them off). */
+#define ETH_PAD_SIZE 2
+#define PBUF_LINK_HLEN (14 + ETH_PAD_SIZE)
+#else
 #define PBUF_LINK_HLEN 0
+#endif
 #define PBUF_LINK_ENCAPSULATION_HLEN 0
 
 #define MEMP_NUM_PBUF 8
@@ -115,7 +140,11 @@
 #define LWIP_TCP 1
 #define LWIP_ICMP 1 /* ping is the bring-up test */
 #define LWIP_RAW 0
-#define LWIP_DHCP 0
+/* On a link with others on it somebody gives the addresses, or nobody does
+ * and it is EMU_NET_ADDR's (net.c). */
+#define LWIP_DHCP EMU_NET_ETHER
+#define LWIP_DHCP_DOES_ACD_CHECK 0
+#define LWIP_DHCP_GET_NTP_SRV 0
 #define LWIP_AUTOIP 0
 #define LWIP_IGMP 0
 #define LWIP_DNS 0
@@ -123,12 +152,13 @@
 /*
  * Point to point: the peer is whatever is on the other end of the wire,
  * and there is no address to resolve. Turning ARP off also drops the
- * whole Ethernet path, which is most of what LWIP_ETHERNET brings.
+ * whole Ethernet path, which is most of what LWIP_ETHERNET brings. On
+ * Ethernet both are what there is.
  */
-#define LWIP_ARP 0
-#define LWIP_ETHERNET 0
-#define LWIP_NETIF_HOSTNAME 0
-#define LWIP_NETIF_STATUS_CALLBACK 0
+#define LWIP_ARP EMU_NET_ETHER
+#define LWIP_ETHERNET EMU_NET_ETHER
+#define LWIP_NETIF_HOSTNAME EMU_NET_ETHER
+#define LWIP_NETIF_STATUS_CALLBACK EMU_NET_ETHER
 #define LWIP_NETIF_LINK_CALLBACK 0
 
 /*
@@ -215,10 +245,6 @@
  * nothing here, since the traffic is telnet keystrokes and TFTP blocks
  * rather than long-lived bulk streams with compressible headers.
  */
-#ifndef EMU_NET_LINK_PPP
-#define EMU_NET_LINK_PPP 0
-#endif
-
 #if EMU_NET_LINK_PPP
 
 #define PPP_SUPPORT 1

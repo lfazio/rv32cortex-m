@@ -5,9 +5,8 @@
 # The transport for running a test suite on the board without reflashing
 # between tests: an IP stack over SLIP on the same USART the console
 # already uses, carrying TFTP for the guest image and telnet for its
-# output. There is no second wire -- the Nucleo has an Ethernet PHY, but
-# using it would mean an ETH driver, DMA descriptors in uncached memory
-# and PHY bring-up, where SLIP needs a UART that already works.
+# output. On the F746 the part's own Ethernet controller is another way
+# (EMU_NET_LINK=eth), and leaves the UART a console.
 #
 # Fetched exactly as the Cube packs are, from ST's own mirror rather than
 # upstream lwIP, so the version matches what ST validates against these
@@ -70,8 +69,10 @@ if(EMU_NET_LINK STREQUAL "ppp")
     list(APPEND _emu_net_link_srcs ${lwipppp_SRCS})
 elseif(EMU_NET_LINK STREQUAL "slip")
     list(APPEND _emu_net_link_srcs "${LWIP_DIR}/src/netif/slipif.c")
+elseif(EMU_NET_ETHER)
+    list(APPEND _emu_net_link_srcs "${LWIP_DIR}/src/netif/ethernet.c")
 else()
-    message(FATAL_ERROR "EMU_NET_LINK must be ppp or slip, not '${EMU_NET_LINK}'")
+    message(FATAL_ERROR "EMU_NET_LINK must be ppp, slip or eth, not '${EMU_NET_LINK}'")
 endif()
 
 add_library(lwip STATIC
@@ -101,7 +102,8 @@ target_include_directories(lwip PUBLIC
 # driven by a netif expecting the other.
 #
 target_compile_definitions(lwip PUBLIC
-    EMU_NET_LINK_PPP=$<STREQUAL:${EMU_NET_LINK},ppp>)
+    EMU_NET_LINK_PPP=$<STREQUAL:${EMU_NET_LINK},ppp>
+    EMU_NET_ETHER=$<BOOL:${EMU_NET_ETHER}>)
 
 # Vendor code, not ours to make warning-clean under the emulator's flags.
 target_compile_options(lwip PRIVATE

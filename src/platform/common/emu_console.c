@@ -22,10 +22,12 @@
  * Two things decide that and both belong here rather than in a platform:
  * the board supplies the wire through board_console_putc, and EMU_NET
  * decides whether the wire is still a console at all. After
- * emu_net_init() succeeds the UART carries IP and everything printed
- * goes to a ring a telnet client drains -- which is the same rule on
- * every platform, and was written out twice because it lived in each
- * runner.
+ * emu_net_init() succeeds over a serial link the UART carries IP and
+ * everything printed goes to a ring a telnet client drains -- which is the
+ * same rule on every platform, and was written out twice because it lived
+ * in each runner. With a link of its own (EMU_NET_ETHER) the UART is a
+ * console still, and the ring has it too: both say the same, and a key is
+ * taken from either.
  *
  * The branch is a load and a test per character, which is nothing: the
  * console is written by human-readable output and by the guest's virtual
@@ -36,7 +38,9 @@ void emu_console_putc(uint8_t c)
 #if EMU_NET
     if (emu_net_active()) {
         emu_net_console_putc(c);
-        return;
+        if (!EMU_NET_ETHER) {
+            return;
+        }
     }
 #endif
     board_console_putc(c);
@@ -46,7 +50,11 @@ int emu_console_getchar(void)
 {
 #if EMU_NET
     if (emu_net_active()) {
-        return emu_net_console_getc();
+        const int c = emu_net_console_getc();
+
+        if (!EMU_NET_ETHER || c >= 0) {
+            return c;
+        }
     }
 #endif
     return board_console_getc();

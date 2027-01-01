@@ -16,7 +16,11 @@
 #include "lwip/ip_addr.h"
 #include "lwip/netif.h"
 #include "lwip/timeouts.h"
-#if EMU_NET_LINK_PPP
+#if EMU_NET_ETHER
+#include "emu_ether.h"
+#include "lwip/dhcp.h"
+#include "netif/ethernet.h"
+#elif EMU_NET_LINK_PPP
 #include "lwip/sio.h"
 #include "netif/ppp/pppos.h"
 #include "netif/ppp/ppp.h"
@@ -25,6 +29,8 @@
 #endif
 
 #include "board.h"
+
+#include <string.h>
 
 /*
  * The two ends of the wire. A SLIP link is point to point and carries no
@@ -56,8 +62,105 @@
 #define EMU_NET_MASK "255.255.255.0"
 #endif
 
-static struct netif g_slip;
-static bool g_link_up;
+static struct netif g_netif;
+
+#if EMU_NET_ETHER
+/* ------------------------------------------------------------------ */
+/* A link with others on it                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * There an address is given by somebody, and asked for each time that the
+ * cable is put in. Nobody answers on a cable to a PC that has nothing of the
+ * kind, and then it is EMU_NET_ADDR, as on a serial link -- while DHCP goes on
+ * asking, now and then, and is believed once it is answered.
+ */
+#define LINK_POLL_MS 250u
+#define DHCP_PATIENCE_MS 6000u
+
+static struct dhcp g_dhcp;
+static char g_name[sizeof("emu-000000")];
+static emu_ether_link_t g_link;
+static uint32_t g_link_since, g_link_asked;
+static bool g_link_told; /* that there is no cable */
+static uint32_t g_link_seq; /* counts what emu_net_link_news would say */
+
+static void link_poll(uint32_t now)
+{
+    if ((now - g_link_asked) >= LINK_POLL_MS) {
+        const emu_ether_link_t l = board_ether.link();
+
+        g_link_asked = now;
+        if (l.up != g_link.up) {
+            g_link = l;
+            g_link_seq++;
+            g_link_told = true;
+            g_link_since = now;
+            if (l.up) {
+                netif_set_link_up(&g_netif); /* and DHCP asks again */
+            } else {
+                netif_set_link_down(&g_netif);
+                netif_set_addr(&g_netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4,
+                               IP4_ADDR_ANY4);
+            }
+        }
+    }
+    /* The two ends take two or three seconds to agree, and until then it is
+     * no news that they have not. */
+    if (!g_link_told && (now - g_link_since) >= DHCP_PATIENCE_MS) {
+        g_link_told = true;
+        g_link_seq++;
+    }
+    if (g_link.up && ip4_addr_isany(netif_ip4_addr(&g_netif)) &&
+        (now - g_link_since) >= DHCP_PATIENCE_MS) {
+        ip4_addr_t addr, mask, peer;
+
+        (void)ip4addr_aton(EMU_NET_ADDR, &addr);
+        (void)ip4addr_aton(EMU_NET_MASK, &mask);
+        (void)ip4addr_aton(EMU_NET_PEER, &peer);
+        netif_set_addr(&g_netif, &addr, &mask, &peer);
+    }
+}
+
+/* lwIP's word that the address is another, whoever gave it. */
+static void addr_changed(struct netif *netif)
+{
+    (void)netif;
+    if (g_link.up) {
+        g_link_seq++;
+    }
+}
+
+static bool link_init(const char **why)
+{
+    static const char hex[] = "0123456789abcdef";
+    uint8_t mac[ETH_HWADDR_LEN];
+
+    board_ether_mac(mac);
+    if (!board_ether.init(mac, why)) {
+        return false;
+    }
+    if (netif_add(&g_netif, NULL, NULL, NULL, NULL, emu_net_ether_init,
+                  netif_input) == NULL) {
+        *why = "lwIP takes no interface";
+        return false;
+    }
+    SMEMCPY(g_netif.hwaddr, mac, ETH_HWADDR_LEN);
+
+    /* The name in the DHCP server's list, which is where to look for it. */
+    SMEMCPY(g_name, "emu-", 4u);
+    for (unsigned k = 0u; k < 6u; k++) {
+        g_name[4u + k] = hex[(mac[3u + k / 2u] >> ((k & 1u) ? 0u : 4u)) & 0xFu];
+    }
+    netif_set_hostname(&g_netif, g_name);
+    netif_set_status_callback(&g_netif, addr_changed);
+
+    netif_set_default(&g_netif);
+    netif_set_up(&g_netif);
+    dhcp_set_struct(&g_netif, &g_dhcp);
+    return dhcp_start(&g_netif) == ERR_OK;
+}
+#endif /* EMU_NET_ETHER */
 
 #if EMU_NET_LINK_PPP
 static ppp_pcb *g_ppp;
@@ -101,10 +204,8 @@ static void ppp_status(ppp_pcb *pcb, int err, void *ctx)
     (void)ctx;
 
     if (err == PPPERR_NONE) {
-        g_link_up = true;
         return;
     }
-    g_link_up = false;
     /* 0 = connect immediately; there is no modem to wait for. */
     ppp_connect(g_ppp, 0);
 }
@@ -190,6 +291,9 @@ void emu_net_assert_fail(const char *msg, const char *file, int line)
 
     for (const char *p = msg; *p != '\0'; p++) {
         emu_net_console_putc((uint8_t)*p);
+        if (EMU_NET_ETHER) {
+            board_console_putc((uint8_t)*p);
+        }
     }
     emu_net_console_putc('\n');
     emu_net_telnet_poll();
@@ -207,17 +311,71 @@ bool emu_net_active(void)
 
 const char *emu_net_addr_str(void)
 {
+#if EMU_NET_ETHER
+    static char text[IP4ADDR_STRLEN_MAX];
+
+    return ip4addr_ntoa_r(netif_ip4_addr(&g_netif), text, sizeof(text));
+#else
     return EMU_NET_ADDR;
+#endif
 }
 
-bool emu_net_init(void)
+const char *emu_net_link_name(void)
 {
-    ip4_addr_t addr, mask, peer;
+#if EMU_NET_ETHER
+    return board_ether.name;
+#elif EMU_NET_LINK_PPP
+    return "PPP";
+#else
+    return "SLIP";
+#endif
+}
+
+uint32_t emu_net_rx_drops(void)
+{
+#if EMU_NET_ETHER
+    return board_ether.dropped();
+#else
+    return board_console_rx_overruns();
+#endif
+}
+
+bool emu_net_link_news(uint32_t *seen, emu_net_link_t *l)
+{
+#if EMU_NET_ETHER
+    if (*seen == g_link_seq) {
+        return false;
+    }
+    *seen = g_link_seq;
+    l->up = g_link.up;
+    l->full = g_link.full;
+    l->mbps = g_link.mbps;
+    l->given = dhcp_supplied_address(&g_netif) != 0u;
+    l->addr = ip4_addr_isany(netif_ip4_addr(&g_netif)) ? NULL
+                                                       : emu_net_addr_str();
+    return true;
+#else
+    (void)seen;
+    (void)l;
+    return false;
+#endif
+}
+
+bool emu_net_init(const char **why)
+{
+    *why = "the stack does not start";
 
     /* Seed the clock before anything can ask it the time. */
     g_last_cycles = board_cycles();
 
     lwip_init();
+
+#if EMU_NET_ETHER
+    if (!link_init(why)) {
+        return false;
+    }
+#else
+    ip4_addr_t addr, mask, peer;
 
     if (!ip4addr_aton(EMU_NET_ADDR, &addr) ||
         !ip4addr_aton(EMU_NET_MASK, &mask) ||
@@ -253,7 +411,7 @@ bool emu_net_init(void)
         return false;
     }
 
-    g_ppp = pppos_create(&g_slip, ppp_output, ppp_status, NULL);
+    g_ppp = pppos_create(&g_netif, ppp_output, ppp_status, NULL);
     if (g_ppp == NULL) {
         return false;
     }
@@ -274,21 +432,21 @@ bool emu_net_init(void)
         return false;
     }
 #else
-    if (netif_add(&g_slip, &addr, &mask, &peer, (void *)0, slipif_init,
+    if (netif_add(&g_netif, &addr, &mask, &peer, (void *)0, slipif_init,
                   netif_input) == NULL) {
         return false;
     }
 
-    netif_set_default(&g_slip);
-    netif_set_up(&g_slip);
+    netif_set_default(&g_netif);
+    netif_set_up(&g_netif);
     /*
      * A serial line has no carrier to detect, so nothing will ever raise
      * this on its own -- and with it down, lwIP silently discards
      * everything queued for output.
      */
-    netif_set_link_up(&g_slip);
-    g_link_up = true;
+    netif_set_link_up(&g_netif);
 #endif
+#endif /* EMU_NET_ETHER */
 
     if (!emu_net_telnet_init()) {
         return false;
@@ -298,8 +456,8 @@ bool emu_net_init(void)
     }
 
     /*
-     * Last, and only once everything above has succeeded: from here the
-     * UART carries SLIP and the console is telnet. A failure before this
+     * Last, and only once everything above has succeeded: from here a
+     * serial link has the UART and the console is telnet. A failure before this
      * point leaves the caller with a working serial console to report it
      * on, which is the only reason the flag is not set at the top.
      */
@@ -321,11 +479,21 @@ static uint32_t g_sleep_cycles;
  * sys_now()'s wrap-correct accumulation both want a regular turn, and
  * 216 MHz times a second still fits the 32-bit difference.
  */
+#if EMU_NET_ETHER
+#define EMU_NET_MAX_SLEEP_MS LINK_POLL_MS
+#else
 #define EMU_NET_MAX_SLEEP_MS 1000u
+#endif
 
 bool emu_net_wants_poll(void)
 {
-    return board_console_rx_ready() || emu_net_telnet_pending() ||
+#if EMU_NET_ETHER
+    const bool arrived = board_ether.rx_ready();
+#else
+    const bool arrived = board_console_rx_ready();
+#endif
+
+    return arrived || emu_net_telnet_pending() ||
            emu_net_gdb_pending() ||
            (board_cycles() - g_poll_cycles) >= g_sleep_cycles;
 }
@@ -339,7 +507,9 @@ void emu_net_poll(void)
      * it is 2 KiB deep and the wire fills it in 22 ms -- so it happens
      * every call.
      */
-#if EMU_NET_LINK_PPP
+#if EMU_NET_ETHER
+    emu_net_ether_poll(&g_netif);
+#elif EMU_NET_LINK_PPP
     /*
      * pppos has no poll of its own: it is fed. Draining the ring here is
      * the same requirement SLIP had -- 2 KiB deep, filled by the wire in
@@ -354,7 +524,7 @@ void emu_net_poll(void)
         }
     }
 #else
-    slipif_poll(&g_slip);
+    slipif_poll(&g_netif);
 #endif
     emu_net_telnet_poll();
     emu_net_gdb_poll();
@@ -372,6 +542,9 @@ void emu_net_poll(void)
         last_ms = now;
         sys_check_timeouts();
         emu_net_tftp_poll();
+#if EMU_NET_ETHER
+        link_poll(now);
+#endif
     }
 
     u32_t sleep_ms = sys_timeouts_sleeptime();

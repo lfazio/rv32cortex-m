@@ -130,8 +130,10 @@ target_link_libraries(emu-stm32f746 PRIVATE emucore emu_freertos stm32cube)
 #     away has no channel to report its own failure on, which is why
 #     fatal_halt must not mask interrupts.
 #
-# Build with -DEMU_NET=OFF to get the serial console back.
-option(EMU_NET "IP/TFTP/telnet/gdb transport over the console UART" ON)
+# Build with -DEMU_NET=OFF to get the serial console back -- or with
+# -DEMU_NET_LINK=eth, and a cable in the board's RJ45: the network is there
+# then, and the UART a console.
+option(EMU_NET "IP/TFTP/telnet/gdb transport, over EMU_NET_LINK" ON)
 
 
 #
@@ -143,6 +145,14 @@ option(EMU_NET "IP/TFTP/telnet/gdb transport over the console UART" ON)
 if(EMU_NET)
     include(${CMAKE_SOURCE_DIR}/cmake/emu_net.cmake)
     emu_net_attach(emu-stm32f746)
+    if(EMU_NET_LINK STREQUAL "eth")
+        # The part's own controller, and the PHY beside it.
+        target_sources(emu-stm32f746 PRIVATE
+            eth.c
+            "${CMAKE_SOURCE_DIR}/src/platform/stm32/phy.c")
+        target_include_directories(emu-stm32f746 PRIVATE
+            "${CMAKE_SOURCE_DIR}/src/platform/stm32")
+    endif()
 else()
     target_compile_definitions(emu-stm32f746 PRIVATE EMU_NET=0)
 endif()

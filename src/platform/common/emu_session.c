@@ -582,7 +582,7 @@ void emu_session_report(emu_system_t *sys, uint64_t retired,
      */
     if (emu_net_active()) {
         emu_console_printf("\n-- net --\n  rx drops %u  tftp reclaims %u\n",
-                           (unsigned)board_console_rx_overruns(),
+                           (unsigned)emu_net_rx_drops(),
                            (unsigned)emu_net_tftp_reclaims());
     }
 #endif
