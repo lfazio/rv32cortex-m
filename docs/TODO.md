@@ -25,7 +25,10 @@ off everything that was neither.
 On 2026-12-30 the pages of the frontends, the IR and the backends were read
 again for what they call not done, not modelled or not there, and it is here,
 each with its page: *Small* marks what looks like a change in one place.
-What those pages measured and gave up is still not.
+What those pages measured and gave up is still not. Of what that added, the IR's
+and the backends' items are all done since (2027-01-01:
+[backend/thumb2.md](backend/thumb2.md), [backend/x86_64.md](backend/x86_64.md),
+[jit/](jit/README.md)), as is what every frontend shared.
 
 ## Platforms
 
@@ -34,13 +37,15 @@ What those pages measured and gave up is still not.
 Asked for on 2026-12-30, in this order. What it is for: an emulator started on a PC
 uses the peripherals that the boards have, with cores that are somewhere else and
 peripherals that are somewhere else, and firmware is developed on the PC against real
-hardware.
+hardware. The first, both boards' own Ethernet, is there since 2027-01-01
+([network.md](network.md#over-ethernet)).
 
 - [ ] **The native USB device of the F746's and the N6's Nucleos**, on their own USB
-      connector, as they have their own Ethernet ([network.md](network.md#over-ethernet)):
-      tinyusb (https://github.com/hathach/tinyusb), a network device first. lwIP runs
-      on a FreeRTOS task of its own ([network.md](network.md#on-a-task-of-its-own)),
-      which the events of either would wake.
+      connector (CN13 and CN8), **begun**:
+      tinyusb (https://github.com/hathach/tinyusb), a network device first, under the
+      same few functions as their Ethernet (`src/net/emu_ether.h`) and on the same
+      task ([network.md](network.md#on-a-task-of-its-own)). To try it each needs a
+      cable from that connector to the PC.
 - [ ] **virtio devices for the two in the emulator**, so that a guest has one driver
       for them whether the hardware is under it or at the other end of a link. The
       host's runner has virtio's block, network, console, input and 9p over
