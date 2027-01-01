@@ -171,7 +171,8 @@ On the F746 the network is **on by default**, so that port carries IP
 rather than text once the banner is out: the console becomes telnet, gdb
 listens on 1234 and guest images go up by TFTP, all over PPP on the same
 wire (SLIP with `-DEMU_NET_LINK=slip`). With `-DEMU_NET_LINK=eth` they
-go over the board's own RJ45 instead, and that port stays a console. See
+go over the board's own RJ45 instead, with `usb` over its own USB connector, where
+the PC finds a network card, and that port stays a console. See
 [docs/network.md](docs/network.md); build `-DEMU_NET=OFF` for a plain
 serial console, which is what the board figures in
 [docs/jit/tuning.md](docs/jit/tuning.md) were measured with.
@@ -204,7 +205,7 @@ and the boards do not. A PowerPC firmware takes `-DPPC_GUEST=` instead
 | `EMU_JIT_CODE_BYTES` | per board | Code cache, on a microcontroller: on the F746 64 KB, or 96 KB with PowerPC or ARMv7-M compiled in (and 64 again with G4MH); 128 on the N6; 32 on the F446. **The dominant performance term, and a threshold rather than a dial**: below a guest's translated working set the JIT is *slower* than the interpreter -- see [docs/jit/tuning.md](docs/jit/tuning.md). A host has 64 MB. |
 | `EMU_JIT_BLOCKS` | 256 | Blocks a microcontroller's JIT keeps track of, a power of two, 76 bytes of RAM each; 512 with ARMv6-M compiled in and a buffer over 64 KB ([tuning.md](docs/jit/tuning.md#framework-table-sizes)) |
 | `EMU_JIT_LOOP_CAP` | `128` | Guest instructions per block entry: an interrupt-latency knob, not a throughput one. |
-| `EMU_NET` | `ON` on the F746, `OFF` elsewhere | lwIP over PPP (or SLIP, `EMU_NET_LINK`) on the console UART: telnet, gdb and TFTP. **The UART stops being a console** -- `OFF` gets it back, and `EMU_NET_LINK=eth`, the board's own Ethernet, never takes it (the N6's default link). |
+| `EMU_NET` | `ON` on the F746, `OFF` elsewhere | lwIP over PPP (or SLIP, `EMU_NET_LINK`) on the console UART: telnet, gdb and TFTP. **The UART stops being a console** -- `OFF` gets it back, and `EMU_NET_LINK=eth`, the board's own Ethernet (the N6's default link), and `usb`, a network card on its own USB connector, never take it. |
 | `EMU_ENABLE_TRACE` | `OFF` | Per-instruction trace hook. Slow, and the fastest way to find where execution diverges. |
 | `RV32_EXT_PMP` / `RV32_EXT_SDTRIG` | `ON` | Each costs a little even unused; `OFF` removes it. |
 | `RV32_EXT_ZK` | `ON` | The scalar cryptography, Zkn and Zks ([docs/frontend/rv32.md](docs/frontend/rv32.md#scalar-cryptography-zkn-and-zks)); needs Zbb and Zbc. Under the JIT on x86-64, AES-NI and PCLMULQDQ where the CPU has them (`EMU_HOST_CRYPTO=0` declines them). |
@@ -242,11 +243,12 @@ device layer (register definitions, `startup_stm32f446xx.s`,
 Nothing reimplements a peripheral the vendor already supports.
 
 These are fetched at configure time from ST's modular repositories, and
-lwIP from its own when the network is on (the F746's default). To build
+lwIP from its own when the network is on (the F746's default), tinyusb when it
+goes over USB. To build
 offline, point at a directory of local checkouts named `cmsis_core`,
 `cmsis_device_<family>` and `stm32<family>xx_hal_driver` -- `f4`, `f7`
 or `n6`; the names are this build's, underscored, even where ST's N6
-repositories use hyphens -- and `lwip`:
+repositories use hyphens -- `lwip` and `tinyusb`:
 
 ```sh
 cmake -B build/f746 ... -DSTM32CUBE_LOCAL_DIR=/path/to/checkouts
@@ -699,7 +701,7 @@ src/platform/
   stm32/          and what the STM32s do
   stm32f446/ stm32f746/ stm32n6/ rp2350/   firmware: clocks, linker scripts,
                   vendor glue
-src/net/          lwIP over SLIP or PPP: telnet, gdb, TFTP
+src/net/          lwIP over SLIP, PPP, Ethernet or USB: telnet, gdb, TFTP
 tests/
   unit/           host unit tests, per layer and per frontend
   guest/          programs that run inside the emulator

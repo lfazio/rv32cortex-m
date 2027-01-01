@@ -37,15 +37,10 @@ and the backends' items are all done since (2027-01-01:
 Asked for on 2026-12-30, in this order. What it is for: an emulator started on a PC
 uses the peripherals that the boards have, with cores that are somewhere else and
 peripherals that are somewhere else, and firmware is developed on the PC against real
-hardware. The first, both boards' own Ethernet, is there since 2027-01-01
-([network.md](network.md#over-ethernet)).
+hardware. The first two are there since 2027-01-01: both boards' own Ethernet
+([network.md](network.md#over-ethernet)), and a network card on their own USB connector
+([network.md](network.md#over-usb)).
 
-- [ ] **The native USB device of the F746's and the N6's Nucleos**, on their own USB
-      connector (CN13 and CN8), **begun**:
-      tinyusb (https://github.com/hathach/tinyusb), a network device first, under the
-      same few functions as their Ethernet (`src/net/emu_ether.h`) and on the same
-      task ([network.md](network.md#on-a-task-of-its-own)). To try it each needs a
-      cable from that connector to the PC.
 - [ ] **virtio devices for the two in the emulator**, so that a guest has one driver
       for them whether the hardware is under it or at the other end of a link. The
       host's runner has virtio's block, network, console, input and 9p over

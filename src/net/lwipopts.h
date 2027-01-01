@@ -36,6 +36,9 @@
 #ifndef EMU_NET_ETHER
 #define EMU_NET_ETHER 0
 #endif
+#ifndef EMU_NET_USB
+#define EMU_NET_USB 0
+#endif
 
 #define NO_SYS 1
 #define SYS_LIGHTWEIGHT_PROT 0
@@ -142,7 +145,12 @@
 #define LWIP_RAW 0
 /* On a link with others on it somebody gives the addresses, or nobody does
  * and it is EMU_NET_ADDR's (net.c). */
-#define LWIP_DHCP EMU_NET_ETHER
+/* Asked for on a cable that others are on; over USB the board is the server
+ * (net_dhcpd.c), and takes a question from somebody with no address. */
+#define LWIP_DHCP (EMU_NET_ETHER && !EMU_NET_USB)
+#if EMU_NET_USB
+#define LWIP_IP_ACCEPT_UDP_PORT(port) ((port) == PP_NTOHS(67))
+#endif
 #define LWIP_DHCP_DOES_ACD_CHECK 0
 #define LWIP_DHCP_GET_NTP_SRV 0
 #define LWIP_AUTOIP 0

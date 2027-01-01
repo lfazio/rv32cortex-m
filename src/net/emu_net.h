@@ -8,7 +8,8 @@
  * part; pushing the image over a wire is seconds. The Nucleo already has
  * a wire that works -- the ST-LINK's virtual COM port -- and the stack
  * runs PPP or SLIP over it; or the part's own Ethernet controller is the
- * link (EMU_NET_LINK=eth, emu_ether.h), and then the UART is left alone:
+ * link (EMU_NET_LINK=eth, emu_ether.h), or a network card that the board is on
+ * its USB connector (=usb), and then the UART is left alone:
  * the console stays on it, and is on telnet as well.
  *
  * The consequence of a serial link, and the thing to understand before
@@ -35,7 +36,10 @@
 #include <stdint.h>
 
 #ifndef EMU_NET_ETHER
-#define EMU_NET_ETHER 0
+#define EMU_NET_ETHER 0 /* frames: eth or usb */
+#endif
+#ifndef EMU_NET_USB
+#define EMU_NET_USB 0
 #endif
 
 /*
@@ -104,6 +108,7 @@ typedef struct {
     bool given; /* the address, by a DHCP server */
     uint16_t mbps;
     const char *addr; /* NULL: none yet */
+    const char *theirs; /* what the other end is given, NULL: not by us */
 } emu_net_link_t;
 
 bool emu_net_link_news(uint32_t *seen, emu_net_link_t *l);

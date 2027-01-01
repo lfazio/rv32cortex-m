@@ -203,7 +203,13 @@ target_link_libraries(emu-stm32n6 PRIVATE emucore emu_freertos stm32cube)
 # console.
 option(EMU_NET "IP/TFTP/telnet/gdb transport, over EMU_NET_LINK" OFF)
 set(EMU_NET_LINK "eth" CACHE STRING
-    "What carries the network: ppp or slip, over the console's UART, or eth")
+    "What carries the network: ppp or slip, over the console's UART, eth or usb")
+# Over USB each board is a network of its own with the PC, and two of them may
+# be there at once: this one's is not the F746's.
+if(EMU_NET_LINK STREQUAL "usb")
+    set(EMU_NET_ADDR "192.168.8.2" CACHE STRING "Board IP address")
+    set(EMU_NET_PEER "192.168.8.1" CACHE STRING "Host IP address")
+endif()
 
 # EMU_NET is defined either way, never left undefined. `#if` on a macro
 # that does not exist is 0 without a word, which is how the JIT statistics
@@ -215,9 +221,16 @@ if(EMU_NET)
         # The part's own controller, and the PHY beside it.
         target_sources(emu-stm32n6 PRIVATE
             eth.c
+            "${CMAKE_SOURCE_DIR}/src/platform/stm32/mac.c"
             "${CMAKE_SOURCE_DIR}/src/platform/stm32/phy.c")
         target_include_directories(emu-stm32n6 PRIVATE
             "${CMAKE_SOURCE_DIR}/src/platform/stm32")
+    elseif(EMU_NET_LINK STREQUAL "usb")
+        # And its USB device, on the board's CN8.
+        include(${CMAKE_SOURCE_DIR}/cmake/tinyusb.cmake)
+        tinyusb_attach(emu-stm32n6 OPT_MCU_STM32N6)
+        target_sources(emu-stm32n6 PRIVATE
+            usb.c "${CMAKE_SOURCE_DIR}/src/platform/stm32/mac.c")
     endif()
 else()
     target_compile_definitions(emu-stm32n6 PRIVATE EMU_NET=0)
@@ -375,6 +388,8 @@ if(EMU_NET)
     math(EXPR _n6_top_kib "${_n6_top_kib} + 28")
     if(EMU_NET_LINK STREQUAL "eth")
         math(EXPR _n6_top_kib "${_n6_top_kib} + 19") # its rings and buffers
+    elseif(EMU_NET_LINK STREQUAL "usb")
+        math(EXPR _n6_top_kib "${_n6_top_kib} + 14") # tinyusb's transfers
     endif()
     target_compile_definitions(lwip PRIVATE MEMP_MEM_INIT=1)
 endif()

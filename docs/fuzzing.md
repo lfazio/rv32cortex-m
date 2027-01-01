@@ -11,9 +11,9 @@ third side ([below](#spike-as-a-third-side-rv32)); one each for G4MH's
 and the Cortex-Ms' MPUs and PowerPC's TLB, against references written from
 their manuals ([G4MH](#protection-g4mh),
 [ARMv7-M and ARMv8-M](#protection-armv7-m-and-armv8-m), [PowerPC](#translation-powerpc)); and
-six for what arrives from outside the guest -- an image, a disk, a
+seven for what arrives from outside the guest -- an image, a disk, a
 debugger's packets, an upload, a guest's virtio rings, a telnet client's
-bytes ([below](#what-arrives-from-outside-the-guest)). The first four of
+bytes, a PC's request for an address ([below](#what-arrives-from-outside-the-guest)). The first four of
 those found sixteen defects, ten by running and six by being written. The
 first ten targets found
 eighteen defects in code that every suite passed -- twenty since
@@ -60,6 +60,7 @@ both backends shared it.
 | `fuzz-gdb` | the protocol's framing, and that a packet writes no more memory than it carries; the sanitizers for the rest |
 | `fuzz-virtio` | the sanitizers and the timeout: a device must neither reach past guest RAM nor follow a chain for ever |
 | `fuzz-telnet` | RFC 854 for what the guest reads from the console's byte stream; for what reaches the client, the bytes the guest wrote, in order, within the window |
+| `fuzz-dhcpd` | RFC 2131 for who is answered by the board's DHCP server, with what, in which fields and options |
 
 No GPL emulator is consulted, by any of them.
 
@@ -1818,6 +1819,16 @@ options first, in order, never past the window. Writing it found that
 IAC IAC, the data byte 255, was read as a command taking an option
 byte; four mutants -- that, an option byte delivered as data, a write
 past the window, the ring's overflow -- are each found in seconds.
+
+**`fuzz-dhcpd`** (`fuzz_dhcpd.c`) asks the DHCP server that a board is over USB
+(`net_dhcpd.c`, #included): one input in four is the packet as it is, and the others
+a good header with the addresses that mean something there, the three options that
+decide, and the rest of the input behind them. The reference takes the options apart
+another way, all at once, and says who is answered and with what; each packet is as
+long as its allocation. 2.9 million in 20 s found nothing. Of 121 mutants of the
+server it and `test_dhcpd` miss three, which change nothing; the fourth, a client's
+address copied a byte too long into the field behind it, is why both now look at the
+fields that are to stay at nought.
 
 Not reached: TFTP's packet parsing and SLIP's framing, which are lwIP's
 (only the TFTP callbacks are ours); virtio-9p;

@@ -335,6 +335,9 @@ static void net_news(void)
     }
     if (!l.up) {
         emu_console_printf("net    no cable, or nobody at its other end\n");
+    } else if (l.theirs != NULL) {
+        emu_console_printf("net    %s, and %s for the PC; telnet 23, gdb 1234, "
+                           "tftp\n", l.addr, l.theirs);
     } else if (l.addr == NULL) {
         emu_console_printf("net    %u Mb/s, %s duplex; asking for an address\n",
                            (unsigned)l.mbps, l.full ? "full" : "half");

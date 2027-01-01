@@ -4,6 +4,7 @@ add_executable(emu-unit
     test_main.c
     test_bus.c
     test_emupins.c
+    test_dhcpd.c
     test_uart.c
     test_fb.c
     #

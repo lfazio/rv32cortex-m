@@ -230,8 +230,10 @@ links.
 | `f446-net`, interpreted | 228,244 | 85,768 | |
 | `f746-rv32`, with the network | 298,848 of 1 MB | 163,552 | **ITCM: 14,992 of 16,384** |
 | `f746-eth`, over its own Ethernet | 308,560 | 151,432 | |
+| `f746-usb`, over its own USB | 313,320 | 146,016 | ITCM: 15,048 |
 | `f746-g4`, with the network | 233,020 | 103,728 | **ITCM: 14,784** |
 | `n6-rv32` | 264,064 of 280 KB | 1,420,288 | ROM: 92% |
+| `n6-usb`, over its own USB | 331,904 of 344 KB | 1,377,280 | ROM: 94% |
 | `n6-zve32f-net`, over its own Ethernet | 433,248 of 432 KB (442,368) | 1,372,160 | **ROM: 97.9%**, the emulator's RAM 88% |
 | `n6-armv81m-tz` | 402,240 of 416 KB | 1,420,288 | ROM: 94%; with the network it does not link |
 | `rp2350-rv32` | 229,140 of 4 MB | 326,264 | |

@@ -40,6 +40,11 @@ static void Error_Handler(void)
 /*
  * 216 MHz from the internal 16 MHz HSI.
  *
+ * But over USB (EMU_NET_LINK=usb), which needs 48 MHz within a quarter of a
+ * percent where the HSI is within one: there from the ST-LINK's 8 MHz, as the
+ * board is made (UM1974, 7.8.1), and from the HSI where that does not come --
+ * the firmware then runs and says that it has no USB.
+ *
  * HSI rather than HSE because X3 is unpopulated on this board: HSE would
  * come from the ST-LINK's 8 MHz MCO and only with the right solder
  * bridges, which vary by board revision. HSI works on an unmodified board.
@@ -58,12 +63,24 @@ static void clock_init(void)
     __HAL_RCC_PWR_CLK_ENABLE();
     __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
 
-    osc.OscillatorType = RCC_OSCILLATORTYPE_HSI;
-    osc.HSIState = RCC_HSI_ON;
-    osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+    osc.PLL.PLLM = 0u;
+#if EMU_NET && EMU_NET_USB
+    osc.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+    osc.HSEState = RCC_HSE_BYPASS;
+    osc.PLL.PLLState = RCC_PLL_NONE;
+    if (HAL_RCC_OscConfig(&osc) == HAL_OK) {
+        osc.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+        osc.PLL.PLLM = 4;
+    }
+#endif
+    if (osc.PLL.PLLM == 0u) {
+        osc.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+        osc.HSIState = RCC_HSI_ON;
+        osc.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+        osc.PLL.PLLSource = RCC_PLLSOURCE_HSI;
+        osc.PLL.PLLM = 8;
+    }
     osc.PLL.PLLState = RCC_PLL_ON;
-    osc.PLL.PLLSource = RCC_PLLSOURCE_HSI;
-    osc.PLL.PLLM = 8;
     osc.PLL.PLLN = 216;
     osc.PLL.PLLP = RCC_PLLP_DIV2;
     osc.PLL.PLLQ = 9;

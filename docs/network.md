@@ -7,20 +7,21 @@ a reflash.
 
 By default there is no second wire: IP runs over the **ST-LINK's virtual
 COM port**, the same one the serial console used. Or over the board's own
-RJ45, and then that port is a console still. Chosen at build time with
-`EMU_NET_LINK`:
+RJ45 or its own USB connector, and then that port is a console still. Chosen at
+build time with `EMU_NET_LINK`:
 
 | | host end | why |
 |---|---|---|
 | `eth` | nothing: a cable, to the network or to a PC | [the part's own Ethernet controller](#over-ethernet): faster, with nothing to start on the PC, and the UART is left to the console |
+| `usb` | nothing: a USB cable to the PC, which finds a network card | [the part's own USB device](#over-usb): a board with no network near it, and nobody else on the link |
 | `ppp` (default) | `scripts/ppp-up.sh`, which runs `pppd` and so needs root | the two ends *negotiate*: addresses come from IPCP rather than being compiled into the firmware and configured again on the host, and a link that goes down is detected |
 | `slip` | `scripts/slip-up.sh`, or `scripts/slip-tun.py` without root | a framing rule in thirty lines, kept buildable because it is what there is when `pppd` is not |
 
 > **On a serial link the UART stops being a console.** `emu_net_init()` is
 > a one-way handover: after it the serial line carries nothing but IP. Text
 > and a framed link cannot share a wire, so this cannot be a fallback. Build
-> with `-DEMU_NET=OFF`, or `-DEMU_NET_LINK=eth`, to get the serial console
-> back.
+> with `-DEMU_NET=OFF`, or `-DEMU_NET_LINK=eth` or `usb`, to get the serial
+> console back.
 
 ### Over Ethernet
 
@@ -56,7 +57,8 @@ Both consoles have everything: what the firmware and the guest print goes to
 the UART and to telnet, and a key is taken from either.
 
 What is under it is `src/net/emu_ether.h`, nine functions, and net_ether.c
-between them and lwIP, which copies each frame in and out. Four things fill it:
+between them and lwIP, which copies each frame in and out. Four things fill it, and
+a fifth [below](#over-usb):
 
 - `src/platform/stm32f746/eth.c`, **the F746's controller**, on the Nucleo-144's
   pins (UM1974 table 11: JP6 and JP7 on, as they come). Four buffers to receive
@@ -97,6 +99,77 @@ with a DHCP server that knows one address (`scripts/dhcp-one.py`); the matrix's
 `host-eth`. On a board: `EMU_NET_ADDR=<its address> scripts/check-board-net.sh
 --no-flash`, which both boards pass. The cable taken out and put back was tried on the
 F746, by turning its PHY off and on through the probe.
+
+### Over USB
+
+```sh
+cmake -B build/f7usb -DEMU_PLATFORM=stm32f746 -DEMU_NET_LINK=usb \
+      -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake   # CN13, micro-USB
+cmake -B build/n6usb -DEMU_PLATFORM=stm32n6 -DEMU_NET=ON -DEMU_NET_LINK=usb \
+      -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake   # CN8, USB-C
+```
+
+A second cable, from the board's **user** USB connector to the PC, beside the
+ST-LINK's. The board has to be powered by the ST-LINK before that cable goes in: on
+the F746's Nucleo CN13 powers nothing, and the manual warns of current through the
+pins (UM1974, 7.10). The PC finds a network card (`lsusb`: `1209:0001`, numbers that
+pid.codes keeps for what does not leave a bench) and has a driver for it, CDC-NCM;
+only Linux's, `cdc_ncm`, was tried. The console says:
+
+```
+net    USB; this port stays a console
+net    192.168.7.2, and 192.168.7.1 for the PC; telnet 23, gdb 1234, tftp
+```
+
+**The board gives the PC its address**, by a DHCP server of ours with one to give
+(`src/net/net_dhcpd.c`): `EMU_NET_PEER`, for the board's `EMU_NET_ADDR`. With
+NetworkManager there is nothing to do by hand. It names no router and no name server,
+so that the PC keeps its own. The N6's are 192.168.8.2 and 192.168.8.1, and both
+boards can be on one PC at once.
+
+[tinyusb](https://github.com/hathach/tinyusb) 0.22.0 (MIT) is the USB stack, fetched as
+lwIP is (`cmake/tinyusb.cmake`), its device half alone and built for no operating
+system: it is called on lwIP's task and nowhere else, as `src/platform/stm32/usb_net.c`
+fills the same nine functions as a controller of Ethernet, and the interrupt moves the
+bytes between the part's FIFOs and the buffers, and queues what happened. No DMA, so
+nothing to clean out of a cache. Under it, a file a board:
+
+- `src/platform/stm32f746/usb.c`: OTG_FS and its own PHY, 12 Mb/s. USB wants 48 MHz
+  within a quarter of a percent, which the part's internal oscillator is not: with this
+  link alone the clocks start from the ST-LINK's 8 MHz, and where that does not come
+  the firmware runs from the other and says `no 8 MHz from the ST-LINK`.
+- `src/platform/stm32n6/usb.c`: OTG1 and a high speed PHY, 480 Mb/s, from the board's
+  48 MHz crystal, which nothing else here uses. The USB-C connector's power chip is left
+  as reset has it: what a PC sees is a device.
+
+Their registers are the emulator's, as the Ethernet controller's are above:
+0x50000000 to 0x5003FFFF on the F746 and 0x5803FC00 to 0x5807FFFF on the N6.
+
+Measured on 2027-01-01, `scripts/check-board-net.sh --no-flash` passing on both:
+
+| | F746, 12 Mb/s | N6, 480 Mb/s |
+|---|---:|---:|
+| a ping of 56 bytes, and of 1,472 | 1.7 ms, 4.6 ms | 1.5 ms, 1.5 ms |
+| answers to bursts of eight of 1,400 bytes, each way | 514 kB/s | 3,383 kB/s |
+| an upload (`isatest`, 61 kB) | 124 kB/s, to flash | 340 to 356 kB/s, to RAM |
+| CoreMark x400 under the JIT, cycles an instruction | 7.28 | 10.43 |
+| the same with a ping each 2 ms | 7.59 | 10.46 |
+| left for the guest | 142 KiB | 1,345 KiB |
+
+**Most of a ping's time is the PC's.** Linux's driver keeps a frame for 400 µs or more
+in case another comes to go with it (`/sys/class/net/<it>/cdc_ncm/tx_timer_usecs`), and
+TFTP, which sends one block and waits, goes at that pace. The same driver drops what it
+cannot queue when more comes at once than the cable takes: of 320 frames of 1,400 bytes
+in bursts of sixteen the F746 answered 261, the PC counting the 59 others itself
+(`statistics/tx_dropped`). With room for one such frame a transfer it did so from bursts
+of five on, which is why the board takes transfers of 3,200 bytes. What reached a board
+was answered, each byte of it.
+
+The cable taken out is a bus that goes silent, and the console says `no cable, or nobody
+at its other end`; tried on the F746, by its controller's own disconnection, and back.
+
+The DHCP server is held by `test_dhcpd` and by `fuzz-dhcpd`
+([fuzzing.md](fuzzing.md#what-arrives-from-outside-the-guest)).
 
 ### On a task of its own
 

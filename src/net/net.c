@@ -19,6 +19,7 @@
 #if EMU_NET_ETHER
 #include "emu_ether.h"
 #include "lwip/dhcp.h"
+#include "net_dhcpd.h"
 #include "netif/ethernet.h"
 #elif EMU_NET_LINK_PPP
 #include "lwip/sio.h"
@@ -74,11 +75,16 @@ static struct netif g_netif;
  * cable is put in. Nobody answers on a cable to a PC that has nothing of the
  * kind, and then it is EMU_NET_ADDR, as on a serial link -- while DHCP goes on
  * asking, now and then, and is believed once it is answered.
+ *
+ * Over USB there is one other, and this end is who gives: it has EMU_NET_ADDR
+ * always, and the PC that asks is given EMU_NET_PEER.
  */
 #define LINK_POLL_MS 250u
 #define DHCP_PATIENCE_MS 6000u
 
+#if LWIP_DHCP
 static struct dhcp g_dhcp;
+#endif
 static char g_name[sizeof("emu-000000")];
 static emu_ether_link_t g_link;
 static uint32_t g_link_since, g_link_asked;
@@ -100,8 +106,10 @@ static void link_poll(uint32_t now)
                 netif_set_link_up(&g_netif); /* and DHCP asks again */
             } else {
                 netif_set_link_down(&g_netif);
+#if LWIP_DHCP
                 netif_set_addr(&g_netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4,
                                IP4_ADDR_ANY4);
+#endif
             }
         }
     }
@@ -140,7 +148,23 @@ static bool link_init(const char **why)
     if (!board_ether.init(mac, why)) {
         return false;
     }
-    if (netif_add(&g_netif, NULL, NULL, NULL, NULL, emu_net_ether_init,
+    ip4_addr_t *at = NULL;
+    ip4_addr_t *peer = NULL;
+    ip4_addr_t *mask = NULL;
+#if !LWIP_DHCP
+    ip4_addr_t given[3];
+
+    if (!ip4addr_aton(EMU_NET_ADDR, &given[0]) ||
+        !ip4addr_aton(EMU_NET_MASK, &given[1]) ||
+        !ip4addr_aton(EMU_NET_PEER, &given[2])) {
+        *why = "EMU_NET_ADDR, _MASK or _PEER is no address";
+        return false;
+    }
+    at = &given[0];
+    mask = &given[1];
+    peer = &given[2];
+#endif
+    if (netif_add(&g_netif, at, mask, peer, NULL, emu_net_ether_init,
                   netif_input) == NULL) {
         *why = "lwIP takes no interface";
         return false;
@@ -157,8 +181,12 @@ static bool link_init(const char **why)
 
     netif_set_default(&g_netif);
     netif_set_up(&g_netif);
+#if LWIP_DHCP
     dhcp_set_struct(&g_netif, &g_dhcp);
     return dhcp_start(&g_netif) == ERR_OK;
+#else
+    return emu_net_dhcpd_init(EMU_NET_PEER);
+#endif
 }
 #endif /* EMU_NET_ETHER */
 
@@ -350,9 +378,15 @@ bool emu_net_link_news(uint32_t *seen, emu_net_link_t *l)
     l->up = g_link.up;
     l->full = g_link.full;
     l->mbps = g_link.mbps;
-    l->given = dhcp_supplied_address(&g_netif) != 0u;
     l->addr = ip4_addr_isany(netif_ip4_addr(&g_netif)) ? NULL
                                                        : emu_net_addr_str();
+#if LWIP_DHCP
+    l->given = dhcp_supplied_address(&g_netif) != 0u;
+    l->theirs = NULL;
+#else
+    l->given = false;
+    l->theirs = EMU_NET_PEER;
+#endif
     return true;
 #else
     (void)seen;

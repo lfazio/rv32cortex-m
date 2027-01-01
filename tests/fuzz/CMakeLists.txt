@@ -568,6 +568,22 @@ add_test(NAME fuzz-telnet-regressions
 set_tests_properties(fuzz-telnet-regressions PROPERTIES
     PASS_REGULAR_EXPRESSION "Done [0-9]+ runs" LABELS fuzz)
 
+#
+# fuzz-dhcpd: what the PC at the other end of the board's USB cable asks of its
+# DHCP server, against RFC 2131 (fuzz_dhcpd.c).
+#
+add_executable(fuzz-dhcpd fuzz_dhcpd.c)
+target_link_options(fuzz-dhcpd PRIVATE -fsanitize=fuzzer)
+target_compile_options(fuzz-dhcpd PRIVATE -Wall -Wextra -Wundef)
+add_test(NAME fuzz-dhcpd-smoke
+         COMMAND ${CMAKE_COMMAND} -E env FUZZ_STATS=1
+                 $<TARGET_FILE:fuzz-dhcpd> -runs=50000 -seed=1 -max_len=700
+                 -timeout=10)
+set_tests_properties(fuzz-dhcpd-smoke PROPERTIES
+    PASS_REGULAR_EXPRESSION
+        "[1-9][0-9]* offers, [1-9][0-9]* acks, [1-9][0-9]* naks, [1-9][0-9]* informs, [1-9][0-9]* to one address, [1-9][0-9]* not answered"
+    LABELS fuzz)
+
 file(GLOB _upload_saved ${CMAKE_CURRENT_SOURCE_DIR}/regressions/upload/*)
 if(_upload_saved)
     add_test(NAME fuzz-upload-regressions

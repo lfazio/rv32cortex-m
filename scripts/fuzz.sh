@@ -4,7 +4,7 @@
 # fuzz.sh - build the fuzz tree and run an interpreter-against-JIT
 # fuzzer.
 #
-#   scripts/fuzz.sh [SECONDS] [rv32|rv32-vec|rv32-v|rv32-spike|rv32-v-spike|rv32-vm-spike|armv6m|armv7m|armv8m|armv8m-tz|armv8m-tz-etm|armv81m|armv81m-tz|armv81m-tz-etm|g4mh|g4mh-smp|ppc|ppc-spe2|m68k|m68k-later|ir|rv32-mmu|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|telnet|unit|all] [libFuzzer options...]
+#   scripts/fuzz.sh [SECONDS] [rv32|rv32-vec|rv32-v|rv32-spike|rv32-v-spike|rv32-vm-spike|armv6m|armv7m|armv8m|armv8m-tz|armv8m-tz-etm|armv81m|armv81m-tz|armv81m-tz-etm|g4mh|g4mh-smp|ppc|ppc-spe2|m68k|m68k-later|ir|rv32-mmu|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|ppc-tlb|rv32-vm|elf|upload|floppy|gdb|virtio|telnet|dhcpd|unit|all] [libFuzzer options...]
 #
 # Configures build/fuzz (FUZZ_BUILD overrides) with clang and
 # -DEMU_FUZZ=ON, which builds the whole tree under ASan and UBSan with
@@ -65,14 +65,14 @@ T=${1:-rv32}
 [ $# -gt 0 ] && shift
 
 case $T in
-rv32 | rv32-vec | rv32-v | rv32-spike | rv32-v-spike | rv32-vm-spike | armv6m | armv7m | armv8m | armv8m-tz | armv8m-tz-etm | armv81m | armv81m-tz | armv81m-tz-etm | g4mh | g4mh-smp | ppc | ppc-spe2 | m68k | m68k-later | ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | unit | all) ;;
+rv32 | rv32-vec | rv32-v | rv32-spike | rv32-v-spike | rv32-vm-spike | armv6m | armv7m | armv8m | armv8m-tz | armv8m-tz-etm | armv81m | armv81m-tz | armv81m-tz-etm | g4mh | g4mh-smp | ppc | ppc-spe2 | m68k | m68k-later | ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | dhcpd | unit | all) ;;
 *)
-    echo "fuzz: no target '$T' (rv32, rv32-vec, rv32-v, rv32-spike, rv32-v-spike, rv32-vm-spike, armv6m, armv7m, armv8m, armv8m-tz, armv8m-tz-etm, armv81m, armv81m-tz, armv81m-tz-etm, g4mh, g4mh-smp, ppc, ppc-spe2, m68k, m68k-later, ir, rv32-mmu, g4mh-mpu, armv6m-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet, unit or all)"
+    echo "fuzz: no target '$T' (rv32, rv32-vec, rv32-v, rv32-spike, rv32-v-spike, rv32-vm-spike, armv6m, armv7m, armv8m, armv8m-tz, armv8m-tz-etm, armv81m, armv81m-tz, armv81m-tz-etm, g4mh, g4mh-smp, ppc, ppc-spe2, m68k, m68k-later, ir, rv32-mmu, g4mh-mpu, armv6m-mpu, armv7m-mpu, armv8m-mpu, armv8m-tz-mpu, armv81m-mpu, armv81m-tz-mpu, ppc-tlb, rv32-vm, elf, upload, floppy, gdb, virtio, telnet, dhcpd, unit or all)"
     exit 2
     ;;
 esac
 if [ "$T" = all ]; then
-    for t in rv32 rv32-v rv32-spike rv32-v-spike rv32-vm-spike armv6m armv7m armv8m armv8m-tz armv8m-tz-etm armv81m armv81m-tz armv81m-tz-etm g4mh ppc ppc-spe2 m68k m68k-later g4mh-smp ir rv32-mmu g4mh-mpu armv6m-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet unit; do
+    for t in rv32 rv32-v rv32-spike rv32-v-spike rv32-vm-spike armv6m armv7m armv8m armv8m-tz armv8m-tz-etm armv81m armv81m-tz armv81m-tz-etm g4mh ppc ppc-spe2 m68k m68k-later g4mh-smp ir rv32-mmu g4mh-mpu armv6m-mpu armv7m-mpu armv8m-mpu armv8m-tz-mpu armv81m-mpu armv81m-tz-mpu ppc-tlb rv32-vm elf upload floppy gdb virtio telnet dhcpd unit; do
         FUZZ_ALL=1 "$0" "$SECS" "$t" "$@" || exit 1
     done
     exit 0
@@ -97,7 +97,7 @@ SEEDS=$T-jit
 # instruction stream: the guests that seed fuzz-elf are tens of KB.
 MAXLEN=1024
 case $T in
-ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet)
+ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | upload | floppy | gdb | virtio | telnet | dhcpd)
     BIN=fuzz-$T
     SET=$T
     ;;

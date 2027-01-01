@@ -15,7 +15,7 @@
 #include "lwip/pbuf.h"
 #include "lwip/udp.h"
 
-#if EMU_NET_ETHER
+#if LWIP_DHCP
 #include "lwip/dhcp.h"
 #include "lwip/netif.h"
 #endif
@@ -34,7 +34,7 @@
  */
 static bool peer(ip_addr_t *to)
 {
-#if EMU_NET_ETHER
+#if LWIP_DHCP
     const struct netif *const n = netif_default;
 
     if (n != NULL && dhcp_supplied_address(n)) {

@@ -95,7 +95,13 @@ static const board_region_t g_periph_map[] = {
     {"rcc-periph", 0x40023810u, 0x000003F0u, EMU_PERM_RW},
     /* Flash interface: ACR, keys, control, option bytes */
     {"flash-ctl", 0x40023C00u, 0x00000400u, EMU_PERM_R},
-#if EMU_NET && EMU_NET_ETHER
+#if EMU_NET && EMU_NET_USB
+    /* BKPSRAM, DMA1/2, Ethernet, USB OTG HS; then not OTG_FS at 0x50000000,
+     * which is the emulator's while it is its link: a guest finds nothing
+     * there, and is told so by a fault. Then the rest of AHB2. */
+    {"ahb1b", 0x40024000u, 0x0FFDC000u, EMU_PERM_RW},
+    {"ahb2", 0x50040000u, 0x0FFC0000u, EMU_PERM_RW},
+#elif EMU_NET && EMU_NET_ETHER
     /* BKPSRAM and DMA1/2; then not the Ethernet controller at 0x40028000,
      * which is the emulator's while it is its link: a guest finds nothing
      * there, and is told so by a fault. */

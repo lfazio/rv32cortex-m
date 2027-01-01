@@ -68,25 +68,6 @@ const char *phy_init(phy_t *p)
     return NULL;
 }
 
-/*
- * An address that nobody gave: bit 1 of the first byte says so, and the other
- * five are the part's serial number, which two parts of one wafer differ in by
- * a few bits, multiplied over all of them (FNV-1a).
- */
-void board_ether_mac(uint8_t mac[6])
-{
-    const uint32_t id[3] = {HAL_GetUIDw0(), HAL_GetUIDw1(), HAL_GetUIDw2()};
-    uint64_t h = 0xCBF29CE484222325u;
-
-    for (unsigned k = 0u; k < 12u; k++) {
-        h = (h ^ ((id[k / 4u] >> (8u * (k % 4u))) & 0xFFu)) * 0x100000001B3u;
-    }
-    mac[0] = 0x02u;
-    for (unsigned k = 1u; k < 6u; k++) {
-        mac[k] = (uint8_t)(h >> (8u * k));
-    }
-}
-
 emu_ether_link_t phy_link(const phy_t *p)
 {
     emu_ether_link_t l = {false, false, 0u};

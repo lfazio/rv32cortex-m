@@ -8387,3 +8387,11 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   a ping and dies at the first block of an upload. The fault's own registers said a wild address, in `memp_free`, out
   of a table that is `const`; the flash read back and compared with the image said the rest in one line. The end of the
   image is the linker's to give now, and ten uploads in a row, past the erase, are the check.
+- **A frame lost between two ends is counted by one of them.** Of 320 pings in bursts of eight, 241 came back from the
+  F746 over USB at 12 Mb/s. A transfer of that size takes 1.7 ms to leave, twice that with as much coming in, and the board
+  gives up on a frame after 2: written down in a comment, made 5, flashed, and exactly as many were lost.
+  The PC's `tx_dropped` had gone up by as many each time. Linux's driver keeps one frame for the next transfer, and
+  drops it for the one behind where a transfer holds one alone; with room for two, none of 480. The 5 went back to 2.
+- **A pin that a PHY has answers for the PHY.** Is there a PC at the other end of a USB cable? D+ and D- read through the
+  GPIO with a pull one way and then the other would say, and read 1 with D+ driven to 0. With the PHY powered they are
+  its own. Turned off first, the same four readings said "nobody", and a cable was asked for.

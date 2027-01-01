@@ -43,16 +43,25 @@
 # **eth is the part's own**, where it has one: the controller and the PHY of
 # the F746's Nucleo, and a TAP device on the host. It carries Ethernet frames
 # (src/net/emu_ether.h), needs nothing set up at the other end but a cable, and
-# leaves the UART to the console. It is what EMU_NET_ETHER says.
+# leaves the UART to the console.
+#
+# **usb is a cable too, to the board's own USB connector**, and the PC finds a
+# network card at the end of it (cmake/tinyusb.cmake). There are two ends, so
+# the addresses are the two below, and the board is the DHCP server that gives
+# the PC its own. Ethernet frames as well: EMU_NET_ETHER is both of them, and
+# EMU_NET_USB this one.
 #
 set(EMU_NET_LINK "ppp" CACHE STRING
-    "What carries the network: ppp or slip, over the console's UART, or eth")
-set_property(CACHE EMU_NET_LINK PROPERTY STRINGS ppp slip eth)
+    "What carries the network: ppp or slip, over the console's UART, eth or usb")
+set_property(CACHE EMU_NET_LINK PROPERTY STRINGS ppp slip eth usb)
 
+set(EMU_NET_ETHER FALSE)
+set(EMU_NET_USB FALSE)
 if(EMU_NET_LINK STREQUAL "eth")
     set(EMU_NET_ETHER TRUE)
-else()
-    set(EMU_NET_ETHER FALSE)
+elseif(EMU_NET_LINK STREQUAL "usb")
+    set(EMU_NET_ETHER TRUE)
+    set(EMU_NET_USB TRUE)
 endif()
 
 set(EMU_NET_ADDR "192.168.7.2"   CACHE STRING
@@ -70,6 +79,7 @@ function(emu_net_attach tgt)
     target_sources(${tgt} PRIVATE
         "${CMAKE_SOURCE_DIR}/src/net/net.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_ether.c"
+        "${CMAKE_SOURCE_DIR}/src/net/net_dhcpd.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_telnet.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_tftp.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_gdb.c"

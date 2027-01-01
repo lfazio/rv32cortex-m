@@ -873,7 +873,7 @@ set(G4MH_PE_COUNT "1" CACHE STRING "G4MH processing elements (1..3)")
 # The platform's term is its board_regions() table plus the three that
 # emu_build_address_space adds before it (RAM, the image, the console):
 # 7 + 3 on the F746 and the F446, 15 + 3 on the N6 and one more on either
-# with its Ethernet controller left out, 14 + 3 on the
+# with its Ethernet or USB controller left out, 14 + 3 on the
 # RP2350. The N6's was 16, and
 # RV32's spare two hid it until E-Trace took them: from 1ed5be1 no RV32
 # guest started there -- a fourth time, and a build row the matrix only
@@ -884,8 +884,8 @@ if(EMU_PLATFORM STREQUAL "stm32n6")
     set(_regions_platform 19)
 elseif(EMU_PLATFORM STREQUAL "rp2350")
     set(_regions_platform 17) # 14 + 3
-elseif(EMU_PLATFORM STREQUAL "stm32f746" AND EMU_NET_LINK STREQUAL "eth")
-    set(_regions_platform 11) # the window around the Ethernet controller
+elseif(EMU_PLATFORM STREQUAL "stm32f746" AND EMU_NET_LINK MATCHES "^(eth|usb)$")
+    set(_regions_platform 11) # the window around the link's controller
 else()
     set(_regions_platform 10)
 endif()

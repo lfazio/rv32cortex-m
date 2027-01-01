@@ -131,8 +131,8 @@ target_link_libraries(emu-stm32f746 PRIVATE emucore emu_freertos stm32cube)
 #     fatal_halt must not mask interrupts.
 #
 # Build with -DEMU_NET=OFF to get the serial console back -- or with
-# -DEMU_NET_LINK=eth, and a cable in the board's RJ45: the network is there
-# then, and the UART a console.
+# -DEMU_NET_LINK=eth, and a cable in the board's RJ45, or =usb and one from CN13
+# to the PC: the network is there then, and the UART a console.
 option(EMU_NET "IP/TFTP/telnet/gdb transport, over EMU_NET_LINK" ON)
 
 
@@ -149,9 +149,16 @@ if(EMU_NET)
         # The part's own controller, and the PHY beside it.
         target_sources(emu-stm32f746 PRIVATE
             eth.c
+            "${CMAKE_SOURCE_DIR}/src/platform/stm32/mac.c"
             "${CMAKE_SOURCE_DIR}/src/platform/stm32/phy.c")
         target_include_directories(emu-stm32f746 PRIVATE
             "${CMAKE_SOURCE_DIR}/src/platform/stm32")
+    elseif(EMU_NET_LINK STREQUAL "usb")
+        # And its USB device, on the board's CN13.
+        include(${CMAKE_SOURCE_DIR}/cmake/tinyusb.cmake)
+        tinyusb_attach(emu-stm32f746 OPT_MCU_STM32F7)
+        target_sources(emu-stm32f746 PRIVATE
+            usb.c "${CMAKE_SOURCE_DIR}/src/platform/stm32/mac.c")
     endif()
 else()
     target_compile_definitions(emu-stm32f746 PRIVATE EMU_NET=0)

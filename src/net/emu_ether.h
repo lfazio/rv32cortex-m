@@ -3,7 +3,7 @@
  * emu_ether.h - a link that carries Ethernet frames, as the stack sees it.
  *
  * What is under it is the platform's: a part's own controller and the PHY
- * beside it, or a TAP device on the host. The stack asks for a frame, and
+ * beside it, its USB device, or a TAP device on the host. The stack asks for a frame, and
  * for room to put one. net_ether.c is the lwIP half.
  *
  * Every call is made on the stack's task but rx_ready, which the run loop

@@ -120,7 +120,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|rv32-v|ir|rv32-mmu|rv32-vm|rv32-spike|rv32-v-spike|rv32-vm-spike|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|armv8m-tz-etm|armv81m-tz-etm|ppc-spe2|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|unit|all]
+./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|rv32-v|ir|rv32-mmu|rv32-vm|rv32-spike|rv32-v-spike|rv32-vm-spike|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|armv8m-tz-etm|armv81m-tz-etm|ppc-spe2|ppc-tlb|elf|upload|floppy|gdb|virtio|telnet|dhcpd|unit|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -1558,6 +1558,9 @@ The design is in [docs/network.md](docs/network.md).
 - **A firmware that gave its console away cannot report its own
   failure**: `fatal_halt` keeps polling the stack, and failures name
   their mechanism (`addr=... halerr=...`).
+- **A frame lost between two ends is counted by one of them: ask both first.** 79 of 320 were
+  explained by a wait of 2 ms on the board, which was made 5, and as many were lost: the PC's driver
+  had dropped them before the cable (`tx_dropped`).
 - **Text and SLIP cannot share a wire**: the handover is one-way and
   announced, and an upload test needs a guest with a non-empty `.rw`
   (`coremark`), or it never exercises the half that was zeroed.
