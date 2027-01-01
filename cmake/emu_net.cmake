@@ -80,6 +80,7 @@ function(emu_net_attach tgt)
         "${CMAKE_SOURCE_DIR}/src/net/net.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_ether.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_dhcpd.c"
+        "${CMAKE_SOURCE_DIR}/src/net/net_switch.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_telnet.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_tftp.c"
         "${CMAKE_SOURCE_DIR}/src/net/net_gdb.c"

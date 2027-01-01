@@ -493,6 +493,9 @@ getty through `emu_uart_poll`'s line.
 
 ## virtio
 
+What a guest finds, on the host and on a board, is in [virtio.md](virtio.md); here
+is how it came, and what Linux makes of it.
+
 **virtio-mmio transport**, done by importing rather than
 writing: TinyEMU's `virtio.c` is vendored byte-identical under
 `third_party/tinyemu/` (MIT), and the porting layer is four
@@ -520,7 +523,8 @@ inline. `guest-virtiotest-blk` reads sector 0 and asserts its
 *content*, since a device that signalled and filled nothing
 would pass every other check in the guest.
 
-virtio-net is `--net loop` and `--net tap:NAME`. The loopback
+virtio-net is `--net loop`, `--net tap:NAME` and, on the emulator's own link,
+`--net link` ([virtio.md](virtio.md#the-network-card)). The loopback
 backend exists because a tap cannot be tested: it needs a device
 node, a persistent interface and an address on it, none of which
 a suite can assume, so a device offered only over tap would ship

@@ -8395,3 +8395,13 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
 - **A pin that a PHY has answers for the PHY.** Is there a PC at the other end of a USB cable? D+ and D- read through the
   GPIO with a pull one way and then the other would say, and read 1 with D+ driven to 0. With the PHY powered they are
   its own. Turned off first, the same four readings said "nobody", and a cable was asked for.
+- **A server of ours answers at once, and a real one does not.** The guest with a network card of its own asked for an
+  address and had it, on the host, in a millisecond, and on the board from a router never: "nobody gives one". The ring's
+  counts, read through the probe, had frames both ways. Made to print what it received, the guest had an offer each
+  time within 10 ms -- and its confirmation 2.04 s after asking for it, the router looking first whether the address is free,
+  where the guest began again after 2.00 (and after 1, the first time, which hid the 2). RFC 2131 says four. Made of
+  numbers of one's own, a time to wait is a guess at somebody else's.
+- **A cache variable that did nothing does something the day that it is read.** What did virtio cost a board? 16 bytes of
+  flash, said the two builds side by side: the one "without" had `EMU_VIRTIO=ON` in its cache since the day that it
+  was made, from a default that no board had ever looked at. Turned off for real, 5.5 KB and 15 of RAM. And the
+  host, where the option was to be believed, had never linked without it: three files called the devices whatever it said.

@@ -26,6 +26,12 @@
 
 #include "emu/emu_bus.h"
 
+/* 0 on a board, which has no files, no heap and no terminal of its own: there
+ * the device is the one over a platform's hardware, emu_virtio_add_net_wire. */
+#ifndef EMU_VIRTIO_HOSTED
+#define EMU_VIRTIO_HOSTED 1
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -141,6 +147,30 @@ bool emu_virtio_add_block(uint32_t base, int irq_num, const char *path,
 bool emu_virtio_add_net(uint32_t base, int irq_num, const char *spec);
 
 /*
+ * The same interface over a link that the platform has: a board's own Ethernet
+ * or USB, with the emulator's stack on it too (src/net/net_ether.c). Frames of
+ * up to EMU_VIRTIO_FRAME bytes, without their FCS. Every call is made on the
+ * guest's task.
+ */
+#define EMU_VIRTIO_FRAME 1514u
+
+typedef struct {
+    uint8_t mac[6];
+
+    /* Room for one frame, NULL while there is none: the guest's queue stops
+     * there, and is looked at again by emu_virtio_net_poll. Then that it goes. */
+    uint8_t *(*tx)(void);
+    void (*tx_send)(uint32_t len);
+
+    /* The oldest frame for the guest, which stays until rx_done; NULL: none. */
+    const uint8_t *(*rx)(uint32_t *len);
+    void (*rx_done)(void);
+} emu_virtio_wire_t;
+
+bool emu_virtio_add_net_wire(uint32_t base, int irq_num,
+                             const emu_virtio_wire_t *wire);
+
+/*
  * Move whatever the host has into the guest's receive queue.
  *
  * **Must be called from the run loop**, and is a no-op for the loopback
@@ -191,8 +221,25 @@ bool emu_virtio_add_mouse(uint32_t base, int irq_num);
  * Both are no-ops when the device was never created, so a caller does
  * not have to ask first.
  */
+#if defined(EMU_HAVE_VIRTIO) && !EMU_HAVE_VIRTIO
+/* A build without the devices: whoever draws the window posts all the same. */
+static inline void emu_virtio_key_event(bool down, uint16_t evdev_code)
+{
+    (void)down;
+    (void)evdev_code;
+}
+static inline void emu_virtio_mouse_event(int dx, int dy, int dz,
+                                          unsigned int buttons)
+{
+    (void)dx;
+    (void)dy;
+    (void)dz;
+    (void)buttons;
+}
+#else
 void emu_virtio_key_event(bool down, uint16_t evdev_code);
 void emu_virtio_mouse_event(int dx, int dy, int dz, unsigned int buttons);
+#endif
 
 /*
  * How many devices have been added, which is what a device-tree builder

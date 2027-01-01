@@ -850,7 +850,8 @@ Each has cost more than one session, and every one recurred.
   build-matrix.sh's rows broke twice in a round on an apostrophe, and
   every row after ran as shell; ctest `build-matrix-table` lists it.
 - **CMake cache variables outlive the tree you set them in** (every figure
-  once used an inherited 48 KB cache). Check `CMakeCache.txt` before
+  once used an inherited 48 KB cache; and a default that no board read, `EMU_VIRTIO=ON`, was
+  both sides of an A/B the day that one did). Check `CMakeCache.txt` before
   quoting; `build-matrix.sh` removes each row's cache.
 - **Two trees' ctests at once are not independent**: every tree's
   `arch-test-I` runs in the one `build/arch-test`, whose run directory
@@ -1561,6 +1562,9 @@ The design is in [docs/network.md](docs/network.md).
 - **A frame lost between two ends is counted by one of them: ask both first.** 79 of 320 were
   explained by a wait of 2 ms on the board, which was made 5, and as many were lost: the PC's driver
   had dropped them before the cable (`tx_dropped`).
+- **A server of ours answers at once, and a real one does not**: a router confirms an
+  address after 2.04 s, and a client that began again after 2 never had one. The time to
+  wait is the RFC's (4 s; `vnet.c`).
 - **Text and SLIP cannot share a wire**: the handover is one-way and
   announced, and an upload test needs a guest with a non-empty `.rw`
   (`coremark`), or it never exercises the half that was zeroed.

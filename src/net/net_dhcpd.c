@@ -161,6 +161,8 @@ uint32_t emu_dhcpd_answer(const emu_dhcpd_t *d, const uint8_t *q, uint32_t n,
 
 #if EMU_NET && EMU_NET_USB
 
+#include "emu_net.h"
+
 #include "lwip/ip_addr.h"
 #include "lwip/netif.h"
 #include "lwip/pbuf.h"
@@ -171,6 +173,9 @@ uint32_t emu_dhcpd_answer(const emu_dhcpd_t *d, const uint8_t *q, uint32_t n,
 #define LEASE_S 3600u
 
 static emu_dhcpd_t g_server;
+#if EMU_NET_STATION
+static uint8_t g_pcs[4], g_guests[4];
+#endif
 
 static void asked(void *arg, struct udp_pcb *pcb, struct pbuf *p,
                   const ip_addr_t *from, u16_t port)
@@ -185,6 +190,17 @@ static void asked(void *arg, struct udp_pcb *pcb, struct pbuf *p,
     (void)from;
     (void)port;
     (void)pbuf_free(p);
+#if EMU_NET_STATION
+    /* Two stations may ask, the PC and the guest, and each has its own. */
+    uint8_t guest[6];
+
+    emu_net_guest_mac(guest);
+    (void)memcpy(g_server.them,
+                 (n > CHADDR + 6u && memcmp(&q[CHADDR], guest, 6u) == 0)
+                     ? g_guests
+                     : g_pcs,
+                 4u);
+#endif
     if (a == NULL) {
         return; /* it asks again */
     }
@@ -217,6 +233,14 @@ bool emu_net_dhcpd_init(const char *them)
     (void)memcpy(g_server.us, netif_ip4_addr(netif_default), 4u);
     (void)memcpy(g_server.mask, netif_ip4_netmask(netif_default), 4u);
     (void)memcpy(g_server.them, &given, 4u);
+#if EMU_NET_STATION
+    /* The next after ours that is not the PC's. */
+    (void)memcpy(g_pcs, &given, 4u);
+    (void)memcpy(g_guests, g_server.us, 4u);
+    do {
+        g_guests[3]++;
+    } while (memcmp(g_guests, g_pcs, 4u) == 0);
+#endif
     g_server.lease_s = LEASE_S;
     udp_recv(pcb, asked, NULL);
     return true;

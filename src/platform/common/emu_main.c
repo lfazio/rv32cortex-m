@@ -28,6 +28,9 @@
 #include "emu_console.h"
 #include "emu_debug.h"
 #include "emu_pinout.h"
+#if EMU_NET
+#include "emu_net.h"
+#endif
 #include "emu_args.h"
 
 void host_rate_init(bool quiet, bool force);
@@ -47,6 +50,7 @@ bool host_swo_start(emu_system_t *sys, bool parallel, const char *where, bool wa
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 /*
  * The machine. EMU_MAX_CORES buses, because the frontend decides the
@@ -286,6 +290,29 @@ static void uart_irq(void *ctx, int level)
 #define EMU_VIRTIO_STRIDE 0x1000u
 #define EMU_VIRTIO_IRQ_BASE 1
 
+/* What is under --net: the emulator's own link, or something of the host's. */
+static bool net_attach(uint32_t base, int irq, const char *spec,
+                       uint8_t mac[6])
+{
+    static const uint8_t fixed[6] = {0x02u, 0u, 0u, 0u, 0u, 0x01u};
+
+    (void)memcpy(mac, fixed, sizeof(fixed)); /* emu_virtio_add_net's */
+#if EMU_NET && EMU_NET_STATION
+    if (strcmp(spec, "link") == 0) {
+        emu_net_guest_mac(mac);
+        return emu_virtio_add_net_wire(base, irq, emu_net_guest_wire());
+    }
+#endif
+#if EMU_VIRTIO_HOSTED
+    return emu_virtio_add_net(base, irq, spec);
+#else
+    (void)base;
+    (void)irq;
+    (void)spec;
+    return false;
+#endif
+}
+
 static void virtio_attach(emu_bus_t *bus, const emu_args_t *args)
 {
     unsigned n = 0;
@@ -294,6 +321,7 @@ static void virtio_attach(emu_bus_t *bus, const emu_args_t *args)
         return;
     }
 
+#if EMU_VIRTIO_HOSTED
     /* A machine has it already, behind a controller of its own. */
     if (args->disk_path != NULL && g_cfg.ops->attach == NULL) {
         const uint32_t base = EMU_VIRTIO_BASE + n * EMU_VIRTIO_STRIDE;
@@ -307,20 +335,24 @@ static void virtio_attach(emu_bus_t *bus, const emu_args_t *args)
             n++;
         }
     }
+#endif
 
     if (args->net_spec != NULL) {
         const uint32_t base = EMU_VIRTIO_BASE + n * EMU_VIRTIO_STRIDE;
+        uint8_t mac[6];
 
-        if (emu_virtio_add_net(base, EMU_VIRTIO_IRQ_BASE + (int)n,
-                               args->net_spec)) {
+        if (net_attach(base, EMU_VIRTIO_IRQ_BASE + (int)n, args->net_spec,
+                       mac)) {
             emu_console_printf("virtio-net  '%s' at 0x%08x irq %d, "
-                               "mac 02:00:00:00:00:01\n",
+                               "mac %02x:%02x:%02x:%02x:%02x:%02x\n",
                                args->net_spec, (unsigned)base,
-                               EMU_VIRTIO_IRQ_BASE + (int)n);
+                               EMU_VIRTIO_IRQ_BASE + (int)n, mac[0], mac[1],
+                               mac[2], mac[3], mac[4], mac[5]);
             n++;
         }
     }
 
+#if EMU_VIRTIO_HOSTED
     if (args->virtio_console) {
         const uint32_t base = EMU_VIRTIO_BASE + n * EMU_VIRTIO_STRIDE;
 
@@ -369,6 +401,7 @@ static void virtio_attach(emu_bus_t *bus, const emu_args_t *args)
             n++;
         }
     }
+#endif /* EMU_VIRTIO_HOSTED */
 }
 #endif /* EMU_HAVE_VIRTIO */
 

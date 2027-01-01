@@ -22,18 +22,18 @@
  * transport, and the message says exactly that.
  */
 
-#include <stdio.h>
-#include <stdlib.h>
+#include "virtio_glue.h"
 
 #include "pci.h"
 
 static void refuse(const char *what)
 {
-    fprintf(stderr,
-            "virtio: %s was called, which means something asked for the PCI\n"
-            "        transport. This build has MMIO only -- there is no PCI\n"
-            "        host bridge -- so the device could never have answered.\n",
-            what);
+    VIRTIO_SAY(
+        "virtio: %s was called, which means something asked for the PCI\n"
+        "        transport. This build has MMIO only -- there is no PCI\n"
+        "        host bridge -- so the device could never have answered.\n",
+        what);
+    (void)what;
     abort();
 }
 

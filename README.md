@@ -206,6 +206,7 @@ and the boards do not. A PowerPC firmware takes `-DPPC_GUEST=` instead
 | `EMU_JIT_BLOCKS` | 256 | Blocks a microcontroller's JIT keeps track of, a power of two, 76 bytes of RAM each; 512 with ARMv6-M compiled in and a buffer over 64 KB ([tuning.md](docs/jit/tuning.md#framework-table-sizes)) |
 | `EMU_JIT_LOOP_CAP` | `128` | Guest instructions per block entry: an interrupt-latency knob, not a throughput one. |
 | `EMU_NET` | `ON` on the F746, `OFF` elsewhere | lwIP over PPP (or SLIP, `EMU_NET_LINK`) on the console UART: telnet, gdb and TFTP. **The UART stops being a console** -- `OFF` gets it back, and `EMU_NET_LINK=eth`, the board's own Ethernet (the N6's default link), and `usb`, a network card on its own USB connector, never take it. |
+| `EMU_VIRTIO` | `ON` on the host, `OFF` elsewhere | virtio-mmio devices. On the F746 and the N6, a network card for the guest on the emulator's own link, `EMU_NET_LINK=eth` or `usb`, for 5.5 KB of ROM and 15 KB of RAM ([docs/virtio.md](docs/virtio.md)) |
 | `EMU_ENABLE_TRACE` | `OFF` | Per-instruction trace hook. Slow, and the fastest way to find where execution diverges. |
 | `RV32_EXT_PMP` / `RV32_EXT_SDTRIG` | `ON` | Each costs a little even unused; `OFF` removes it. |
 | `RV32_EXT_ZK` | `ON` | The scalar cryptography, Zkn and Zks ([docs/frontend/rv32.md](docs/frontend/rv32.md#scalar-cryptography-zkn-and-zks)); needs Zbb and Zbc. Under the JIT on x86-64, AES-NI and PCLMULQDQ where the CPU has them (`EMU_HOST_CRYPTO=0` declines them). |
@@ -825,6 +826,7 @@ VLE or Book E:
 | [docs/os.md](docs/os.md) | FreeRTOS on every platform: a task per emulated core, synchronised every quantum -- in parallel on a multicore host |
 | [docs/gdb.md](docs/gdb.md) | the guest stub and the emulator stub -- two connections, different programs |
 | [docs/network.md](docs/network.md) | the board over IP: telnet, gdb and TFTP, and what the handover costs |
+| [docs/virtio.md](docs/virtio.md) | the devices that a guest finds on the host and on a board alike |
 | [docs/linux.md](docs/linux.md) | Linux: on RV32, OpenSBI, the kernel, a distribution to a login prompt, and what the JIT had to learn for it; and on an Amiga 4000 |
 | [docs/games.md](docs/games.md) | DOOM and Quake as guests: the framebuffer and input, and which frontends run them |
 | [docs/porting.md](docs/porting.md) | porting to another target |

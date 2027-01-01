@@ -1,0 +1,12 @@
+diff --git a/third_party/tinyemu/virtio.c b/third_party/tinyemu/virtio.c
+index 61d8cf06..c2d336de 100644
+--- a/third_party/tinyemu/virtio.c
++++ b/third_party/tinyemu/virtio.c
+@@ -1242,6 +1242,7 @@ static void virtio_net_write_packet(EthernetDevice *es, const uint8_t *buf, int
+     if (len > write_size)
+         return;
+     memset(&h, 0, s1->header_size);
++    h.num_buffers = 1; /* rv32cortex-m: virtio 1.1, 5.1.6.4.1 */
+     memcpy_to_queue(s, queue_idx, desc_idx, 0, &h, s1->header_size);
+     memcpy_to_queue(s, queue_idx, desc_idx, s1->header_size, buf, buf_len);
+     virtio_consume_desc(s, queue_idx, desc_idx, len);

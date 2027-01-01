@@ -19,6 +19,8 @@
 
 #include "tests.h"
 
+#if EMU_HAVE_VIRTIO
+
 #include "emu/emu_bus.h"
 #include "emu/emu_virtio.h"
 
@@ -31,6 +33,7 @@
 #define VIRTIO_MMIO_CONFIG 0x100u
 
 #define VIRTIO_MAGIC_VALUE 0x74726976u /* 'virt', little-endian */
+#define VIRTIO_ID_NET 1u
 #define VIRTIO_ID_9P 9u
 #define VIRTIO_ID_INPUT 18u
 
@@ -40,6 +43,7 @@
 #define VIRTIO_MMIO_QUEUE_SEL 0x030u
 #define VIRTIO_MMIO_QUEUE_NUM 0x038u
 #define VIRTIO_MMIO_QUEUE_READY 0x044u
+#define VIRTIO_MMIO_QUEUE_NOTIFY 0x050u
 #define VIRTIO_MMIO_STATUS 0x070u
 #define VIRTIO_MMIO_QUEUE_DESC_LOW 0x080u
 #define VIRTIO_MMIO_QUEUE_AVAIL_LOW 0x090u
@@ -165,6 +169,194 @@ static void test_virtio_reload(emu_bus_t *bus)
     emu_virtio_key_event(true, 31u);
     emu_virtio_key_event(false, 31u);
     CHECK(memcmp(before, g_ram, sizeof(g_ram)) == 0);
+}
+
+/* ---- a network card over a platform's link (emu_virtio_add_net_wire) ---- */
+
+/* The link: room for so many frames, what was sent, and what there is to have. */
+static struct {
+    uint8_t to[EMU_VIRTIO_FRAME + 2u];
+    uint32_t room, sent, len;
+    uint8_t from[EMU_VIRTIO_FRAME];
+    uint32_t here, here_len;
+} g_wire;
+
+static uint8_t *wire_tx(void)
+{
+    if (g_wire.room == 0u) {
+        return NULL;
+    }
+    (void)memset(g_wire.to, 0xEE, sizeof(g_wire.to));
+    return g_wire.to;
+}
+
+static void wire_tx_send(uint32_t len)
+{
+    g_wire.room--;
+    g_wire.sent++;
+    g_wire.len = len;
+}
+
+static const uint8_t *wire_rx(uint32_t *len)
+{
+    *len = g_wire.here_len;
+    return (g_wire.here != 0u) ? g_wire.from : NULL;
+}
+
+static void wire_rx_done(void)
+{
+    g_wire.here--;
+}
+
+static void net_queue(emu_bus_t *bus, uint32_t dev, uint32_t q, uint32_t at)
+{
+    wr(bus, dev + VIRTIO_MMIO_QUEUE_SEL, q);
+    wr(bus, dev + VIRTIO_MMIO_QUEUE_NUM, 8u);
+    wr(bus, dev + VIRTIO_MMIO_QUEUE_DESC_LOW, 0x80000000u + at);
+    wr(bus, dev + VIRTIO_MMIO_QUEUE_AVAIL_LOW, 0x80000000u + at + 0x80u);
+    wr(bus, dev + VIRTIO_MMIO_QUEUE_USED_LOW, 0x80000000u + at + 0xA0u);
+    wr(bus, dev + VIRTIO_MMIO_QUEUE_READY, 1u);
+}
+
+/* Descriptor `i` of the queue at `at`, and it alone given to the device. */
+static void net_give(uint32_t at, uint32_t i, uint32_t buf, uint32_t len,
+                     bool write, uint16_t idx)
+{
+    put32(at + i * 16u, 0x80000000u + buf);
+    put32(at + i * 16u + 4u, 0u);
+    put32(at + i * 16u + 8u, len);
+    put16(at + i * 16u + 12u, write ? 2u : 0u);
+    put16(at + 0x84u + (uint32_t)((idx - 1u) % 8u) * 2u, (uint16_t)i);
+    put16(at + 0x82u, idx);
+}
+
+static void test_virtio_wire(emu_bus_t *bus)
+{
+    static const emu_virtio_wire_t wire = {
+        .mac = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55},
+        .tx = wire_tx,
+        .tx_send = wire_tx_send,
+        .rx = wire_rx,
+        .rx_done = wire_rx_done,
+    };
+    enum { RX = 0x000, TX = 0x100, BUF = 0x200, HEAD = 12 };
+    const uint32_t dev = TEST_VIRTIO_BASE + 0x3000u;
+    uint64_t tx = 0u, rx = 0u, lost = 0u;
+    uint32_t v = 0u;
+
+    CHECK(!emu_virtio_add_net_wire(dev, 4, NULL));
+    if (!emu_virtio_add_net_wire(dev, 4, &wire)) {
+        CHECK(false);
+        return;
+    }
+    CHECK_EQ(rd(bus, dev + VIRTIO_MMIO_DEVICE_ID), VIRTIO_ID_NET);
+    for (uint32_t i = 0u; i < 6u; i++) {
+        CHECK_EQ(emu_bus_read(bus, dev + VIRTIO_MMIO_CONFIG + i, 1u, &v),
+                 EMU_FAULT_NONE);
+        CHECK_EQ(v & 0xFFu, wire.mac[i]);
+    }
+
+    /* No driver yet: what arrives is nobody's, and does not wait for one. */
+    g_wire.here = 3u;
+    g_wire.here_len = 60u;
+    emu_virtio_net_poll();
+    CHECK_EQ(g_wire.here, 0u);
+    emu_virtio_net_stats(&tx, &rx, &lost);
+    CHECK_EQ((uint32_t)rx, 0u);
+    CHECK_EQ((uint32_t)lost, 3u);
+
+    memset(g_ram, 0, sizeof(g_ram));
+    wr(bus, dev + VIRTIO_MMIO_STATUS, 0x3u);
+    net_queue(bus, dev, 0u, RX);
+    net_queue(bus, dev, 1u, TX);
+    wr(bus, dev + VIRTIO_MMIO_STATUS, 0xFu);
+
+    /* Two frames sent and room for one: the second waits in the queue, and goes
+     * at the first look after there is room. */
+    for (uint32_t i = 0u; i < 200u; i++) {
+        g_ram[BUF + HEAD + i] = (uint8_t)(i * 7u + 1u);
+    }
+    g_wire.room = 1u;
+    net_give(TX, 0u, BUF, HEAD + 61u, false, 1u);
+    net_give(TX, 1u, BUF + 64u, HEAD + 62u, false, 2u);
+    wr(bus, dev + VIRTIO_MMIO_QUEUE_NOTIFY, 1u);
+    CHECK_EQ(g_wire.sent, 1u);
+    CHECK_EQ(g_wire.len, 61u);
+    CHECK(memcmp(g_wire.to, &g_ram[BUF + HEAD], 61u) == 0);
+    CHECK_EQ(g_wire.to[61], 0xEEu); /* and not a byte more */
+    CHECK_EQ(g_ram[TX + 0xA2u], 1u);
+
+    emu_virtio_net_poll(); /* no room yet */
+    CHECK_EQ(g_wire.sent, 1u);
+    CHECK_EQ(g_ram[TX + 0xA2u], 1u);
+
+    g_wire.room = 5u;
+    emu_virtio_net_poll();
+    CHECK_EQ(g_wire.sent, 2u);
+    CHECK_EQ(g_wire.len, 62u);
+    CHECK(memcmp(g_wire.to, &g_ram[BUF + 64u + HEAD], 62u) == 0);
+    CHECK_EQ(g_ram[TX + 0xA2u], 2u);
+
+    /* What no wire carries is given back unsent: shorter than an address and a
+     * type, longer than a frame, nothing but a header, and not that. */
+    static const uint32_t bad[] = {HEAD + 13u, HEAD + EMU_VIRTIO_FRAME + 1u,
+                                   HEAD, 5u};
+
+    for (uint32_t i = 0u; i < 4u; i++) {
+        net_give(TX, 2u, BUF, bad[i], false, (uint16_t)(3u + i));
+        wr(bus, dev + VIRTIO_MMIO_QUEUE_NOTIFY, 1u);
+        CHECK_EQ(g_ram[TX + 0xA2u], 3u + i);
+    }
+    CHECK_EQ(g_wire.sent, 2u);
+    /* and the two lengths beside those are carried */
+    net_give(TX, 2u, BUF, HEAD + 14u, false, 7u);
+    wr(bus, dev + VIRTIO_MMIO_QUEUE_NOTIFY, 1u);
+    CHECK_EQ(g_wire.len, 14u);
+    net_give(TX, 2u, BUF, HEAD + EMU_VIRTIO_FRAME, false, 8u);
+    wr(bus, dev + VIRTIO_MMIO_QUEUE_NOTIFY, 1u);
+    CHECK_EQ(g_wire.len, EMU_VIRTIO_FRAME);
+    CHECK_EQ(g_wire.sent, 4u);
+    CHECK_EQ(g_wire.to[EMU_VIRTIO_FRAME], 0xEEu);
+
+    /* One that arrives and has no buffer waits for it, and is then whole, behind
+     * a header of noughts but for the one buffer that it took. */
+    for (uint32_t i = 0u; i < sizeof(g_wire.from); i++) {
+        g_wire.from[i] = (uint8_t)(i * 5u + 3u);
+    }
+    g_wire.here = 2u;
+    g_wire.here_len = 99u;
+    emu_virtio_net_poll();
+    CHECK_EQ(g_wire.here, 2u);
+
+    memset(&g_ram[BUF], 0xAA, 256u);
+    net_give(RX, 0u, BUF, HEAD + 120u, true, 1u);
+    wr(bus, dev + VIRTIO_MMIO_QUEUE_NOTIFY, 0u);
+    emu_virtio_net_poll();
+    CHECK_EQ(g_wire.here, 1u); /* one buffer, one frame */
+    CHECK_EQ(g_ram[RX + 0xA2u], 1u);
+    CHECK_EQ(g_ram[RX + 0xA8u], HEAD + 99u);
+    CHECK(memcmp(&g_ram[BUF + HEAD], g_wire.from, 99u) == 0);
+    CHECK_EQ(g_ram[BUF + HEAD + 99u], 0xAAu);
+    for (uint32_t i = 0u; i < HEAD; i++) {
+        CHECK_EQ(g_ram[BUF + i], (i == 10u) ? 1u : 0u);
+    }
+    emu_virtio_net_stats(&tx, &rx, &lost);
+    CHECK_EQ((uint32_t)tx, 4u);
+    CHECK_EQ((uint32_t)rx, 1u);
+    CHECK_EQ((uint32_t)lost, 3u);
+
+    /* A driver that goes while a frame of its waits: the room that comes later
+     * is not filled from a queue that is no longer there. */
+    g_wire.room = 0u;
+    net_give(TX, 2u, BUF, HEAD + 60u, false, 9u);
+    wr(bus, dev + VIRTIO_MMIO_QUEUE_NOTIFY, 1u);
+    wr(bus, dev + VIRTIO_MMIO_STATUS, 0u);
+    g_wire.room = 9u;
+    emu_virtio_net_poll();
+    CHECK_EQ(g_wire.sent, 4u);
+    CHECK_EQ(g_wire.here, 0u); /* and what was left for it is nobody's */
+    emu_virtio_net_stats(&tx, &rx, &lost);
+    CHECK_EQ((uint32_t)lost, 4u);
 }
 
 void test_virtio(void)
@@ -297,4 +489,6 @@ void test_virtio(void)
     CHECK_EQ((uint32_t)g_irq_calls, 0u);
 
     test_virtio_reload(&bus);
+    test_virtio_wire(&bus);
 }
+#endif /* EMU_HAVE_VIRTIO */

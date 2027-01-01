@@ -74,7 +74,7 @@ tests/
   ppc-check/      the PowerPC decoder against binutils, its semantics
                   against a Python model, its FP unit against rationals
   tools/          disassemblers and the FP units as commands
-third_party/      TinyEMU's virtio devices, vendored unmodified
+third_party/      TinyEMU's virtio devices, vendored, with two patches
 ```
 
 Vendor reference PDFs are under `docs/arm/`, `docs/riscv/`, `docs/st/`,

@@ -394,10 +394,20 @@ static uint32_t ether_dropped(void)
     return g_dropped;
 }
 
+/* The second of its four, and what is for some. */
+static void ether_also(const uint8_t mac[6])
+{
+    ETH1->MACA1HR = ETH_MACAxHR_AE | ((uint32_t)mac[5] << 8) | mac[4];
+    ETH1->MACA1LR = ((uint32_t)mac[3] << 24) | ((uint32_t)mac[2] << 16) |
+                    ((uint32_t)mac[1] << 8) | mac[0];
+    ETH1->MACPFR = ETH_MACPFR_PM;
+}
+
 const emu_ether_ops_t board_ether = {
     .name = "Ethernet",
     .init = ether_init,
     .rx_ready = ether_rx_ready,
+    .also = ether_also,
     .rx = ether_rx,
     .rx_done = rx_give,
     .tx = ether_tx,

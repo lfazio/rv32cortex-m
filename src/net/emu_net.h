@@ -41,6 +41,14 @@
 #ifndef EMU_NET_USB
 #define EMU_NET_USB 0
 #endif
+#ifndef EMU_HAVE_VIRTIO
+#define EMU_HAVE_VIRTIO 0
+#endif
+/* The guest's network card on the same link: net_ether.c. */
+#define EMU_NET_STATION (EMU_NET_ETHER && EMU_HAVE_VIRTIO)
+#if EMU_NET_STATION
+#include "emu/emu_virtio.h"
+#endif
 
 /*
  * Bring the stack up and, on a serial link, hand the console UART to it:
@@ -116,6 +124,14 @@ bool emu_net_link_news(uint32_t *seen, emu_net_link_t *l);
 /* What arrived and nobody had room for: bytes of a serial line, or frames. */
 uint32_t emu_net_rx_drops(void);
 
+#if EMU_NET_STATION
+/* The guest's end of the link, its hardware address, and the frames for it that
+ * it was too far behind to have. */
+const emu_virtio_wire_t *emu_net_guest_wire(void);
+void emu_net_guest_mac(uint8_t mac[6]);
+uint32_t emu_net_guest_dropped(void);
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Guest images over TFTP                                              */
 /* ------------------------------------------------------------------ */
@@ -167,6 +183,9 @@ void emu_net_image_abandon(uint32_t len);
 struct netif;
 /* net_ether.c, for a link that carries Ethernet frames. */
 signed char emu_net_ether_init(struct netif *netif);
+/* After the link's own, which has `mac`. */
+void emu_net_ether_start(const uint8_t mac[6]);
+bool emu_net_ether_ready(void);
 void emu_net_ether_poll(struct netif *netif);
 
 bool emu_net_telnet_init(void);

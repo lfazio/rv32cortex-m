@@ -50,6 +50,7 @@ void test_fb_refresh(void);
 void test_input(void);
 void test_emupins(void);
 void test_dhcpd(void);
+void test_net_switch(void);
 void test_ir(void);
 void test_jit(void);
 void test_cycles(void);

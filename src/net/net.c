@@ -148,6 +148,7 @@ static bool link_init(const char **why)
     if (!board_ether.init(mac, why)) {
         return false;
     }
+    emu_net_ether_start(mac);
     ip4_addr_t *at = NULL;
     ip4_addr_t *peer = NULL;
     ip4_addr_t *mask = NULL;
@@ -522,7 +523,7 @@ static uint32_t g_sleep_cycles;
 bool emu_net_wants_poll(void)
 {
 #if EMU_NET_ETHER
-    const bool arrived = board_ether.rx_ready();
+    const bool arrived = emu_net_ether_ready();
 #else
     const bool arrived = board_console_rx_ready();
 #endif

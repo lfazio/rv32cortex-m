@@ -171,6 +171,11 @@ at its other end`; tried on the F746, by its controller's own disconnection, and
 The DHCP server is held by `test_dhcpd` and by `fuzz-dhcpd`
 ([fuzzing.md](fuzzing.md#what-arrives-from-outside-the-guest)).
 
+### And a guest's
+
+With `-DEMU_VIRTIO=ON` the guest has a network card on the same link, Ethernet or
+USB, with an address of its own ([virtio.md](virtio.md#the-network-card)).
+
 ### On a task of its own
 
 lwIP runs on a FreeRTOS task of its own, and every call into it is made

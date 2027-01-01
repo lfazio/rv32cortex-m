@@ -69,6 +69,7 @@ int main(int argc, char **argv)
     RUN(test_input);
     RUN(test_emupins);
     RUN(test_dhcpd);
+    RUN(test_net_switch);
     RUN(test_ir);
     RUN(test_jit);
     RUN(test_cycles);

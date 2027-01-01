@@ -120,8 +120,8 @@ static VIRTIOBusDef *bus_def_for(uint32_t base, int irq_num,
                                  VIRTIOBusDef *out)
 {
     if (!g_ready || g_ndevs >= EMU_VIRTIO_MAX_DEVICES) {
-        fprintf(stderr, "virtio: not initialised, or more than %d devices\n",
-                EMU_VIRTIO_MAX_DEVICES);
+        VIRTIO_SAY("virtio: not initialised, or more than %d devices\n",
+                   EMU_VIRTIO_MAX_DEVICES);
         return NULL;
     }
 
@@ -137,9 +137,11 @@ static VIRTIOBusDef *bus_def_for(uint32_t base, int irq_num,
 
 static bool remember(VIRTIODevice *dev, const char *what, uint32_t base)
 {
+    (void)what; /* said to nobody on a board */
+    (void)base;
     if (dev == NULL) {
-        fprintf(stderr, "virtio: could not create %s at 0x%08x\n", what,
-                (unsigned)base);
+        VIRTIO_SAY("virtio: could not create %s at 0x%08x\n", what,
+                   (unsigned)base);
         return false;
     }
 
@@ -148,6 +150,7 @@ static bool remember(VIRTIODevice *dev, const char *what, uint32_t base)
     return true;
 }
 
+#if EMU_VIRTIO_HOSTED /* down to the network: a terminal, and files */
 /* ------------------------------------------------------------------ */
 /* Console                                                             */
 /* ------------------------------------------------------------------ */
@@ -343,6 +346,7 @@ bool emu_virtio_add_block(uint32_t base, int irq_num, const char *path,
 
     return remember(emu_virtio_block_init(&def, &blk.dev), "block", base);
 }
+#endif /* EMU_VIRTIO_HOSTED */
 
 /* ------------------------------------------------------------------ */
 /* Network                                                             */
@@ -367,6 +371,7 @@ bool emu_virtio_add_block(uint32_t base, int irq_num, const char *path,
  */
 typedef struct emu_net {
     EthernetDevice es;
+    const emu_virtio_wire_t *wire; /* the platform's link, or NULL */
     int fd; /* tap; -1 for loopback */
     bool loopback;
     uint64_t tx_packets;
@@ -376,6 +381,31 @@ typedef struct emu_net {
 
 static emu_net_dev_t g_net;
 static bool g_net_ready;
+
+/*
+ * The platform's link, both ways. A frame for a guest that has not set its
+ * queue up, or has been reset, is nobody's: kept, the ones of a minute ago
+ * would be its first.
+ */
+static void wire_poll(emu_net_dev_t *n)
+{
+    uint32_t len;
+    const uint8_t *frame;
+
+    while ((frame = n->wire->rx(&len)) != NULL) {
+        if (emu_virtio_net_listens(&n->es)) {
+            if (!n->es.device_can_write_packet(&n->es)) {
+                break; /* no buffer: until the guest gives one */
+            }
+            n->es.device_write_packet(&n->es, frame, (int)len);
+            n->rx_packets++;
+        } else {
+            n->rx_dropped++;
+        }
+        n->wire->rx_done();
+    }
+    emu_virtio_net_resume(&n->es);
+}
 
 /*
  * The guest transmitted a frame.
@@ -393,6 +423,9 @@ static void net_write_packet(EthernetDevice *es, const uint8_t *buf, int len)
 
     n->tx_packets++;
 
+    if (n->wire != NULL) {
+        return; /* and it has gone: emu_virtio_net_init's has put it there */
+    }
     if (n->loopback) {
         if (es->device_can_write_packet != NULL &&
             es->device_can_write_packet(es)) {
@@ -432,8 +465,13 @@ static void net_write_packet(EthernetDevice *es, const uint8_t *buf, int len)
  */
 void emu_virtio_net_poll(void)
 {
-#if defined(__linux__)
     emu_net_dev_t *const n = &g_net;
+
+    if (g_net_ready && n->wire != NULL) {
+        wire_poll(n);
+        return;
+    }
+#if EMU_VIRTIO_HOSTED && defined(__linux__)
     uint8_t frame[2048];
 
     if (!g_net_ready || n->loopback || n->fd < 0) {
@@ -457,7 +495,7 @@ void emu_virtio_net_poll(void)
 #endif
 }
 
-#if defined(__linux__)
+#if EMU_VIRTIO_HOSTED && defined(__linux__)
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <linux/if.h>
@@ -516,10 +554,59 @@ static int tap_open(const char *name)
 }
 #endif /* __linux__ */
 
-bool emu_virtio_add_net(uint32_t base, int irq_num, const char *spec)
+/* g_net says what is under it, and this puts the device on top. */
+static bool net_add(uint32_t base, int irq_num, const uint8_t mac[6])
 {
     VIRTIOBusDef def;
     VIRTIODevice *dev;
+
+    memcpy(g_net.es.mac_addr, mac, 6);
+    g_net.es.opaque = &g_net;
+    g_net.es.write_packet = net_write_packet;
+
+    if (bus_def_for(base, irq_num, &def) == NULL) {
+        return false;
+    }
+
+    dev = emu_virtio_net_init(&def, &g_net.es, g_net.wire);
+    if (!remember(dev, "net", base)) {
+        return false;
+    }
+
+    /*
+     * The link comes up. Without this the guest's driver sees
+     * VIRTIO_NET_S_LINK_UP clear and, depending on the driver, either
+     * waits for a carrier that never arrives or brings the interface up
+     * and reports it down -- neither of which looks like a missing call.
+     */
+    if (g_net.es.device_set_carrier != NULL) {
+        g_net.es.device_set_carrier(&g_net.es, TRUE);
+    }
+
+    g_net_ready = true;
+    return true;
+}
+
+bool emu_virtio_add_net_wire(uint32_t base, int irq_num,
+                             const emu_virtio_wire_t *wire)
+{
+    memset(&g_net, 0, sizeof(g_net));
+    g_net.fd = -1;
+    g_net.wire = wire;
+    return wire != NULL && net_add(base, irq_num, wire->mac);
+}
+
+#if EMU_VIRTIO_HOSTED
+bool emu_virtio_add_net(uint32_t base, int irq_num, const char *spec)
+{
+    /*
+     * A locally administered address -- bit 1 of the first octet -- so
+     * it cannot collide with a real manufacturer's. Fixed rather than
+     * random because a guest that caches its address across runs, and a
+     * DHCP server that hands out leases by MAC, both behave far more
+     * predictably when it does not move.
+     */
+    static const uint8_t mac[6] = {0x02u, 0x00u, 0x00u, 0x00u, 0x00u, 0x01u};
 
     if (spec == NULL) {
         return false;
@@ -547,46 +634,9 @@ bool emu_virtio_add_net(uint32_t base, int irq_num, const char *spec)
                 spec);
         return false;
     }
-
-    /*
-     * A locally administered address -- bit 1 of the first octet -- so
-     * it cannot collide with a real manufacturer's. Fixed rather than
-     * random because a guest that caches its address across runs, and a
-     * DHCP server that hands out leases by MAC, both behave far more
-     * predictably when it does not move.
-     */
-    g_net.es.mac_addr[0] = 0x02u;
-    g_net.es.mac_addr[1] = 0x00u;
-    g_net.es.mac_addr[2] = 0x00u;
-    g_net.es.mac_addr[3] = 0x00u;
-    g_net.es.mac_addr[4] = 0x00u;
-    g_net.es.mac_addr[5] = 0x01u;
-
-    g_net.es.opaque = &g_net;
-    g_net.es.write_packet = net_write_packet;
-
-    if (bus_def_for(base, irq_num, &def) == NULL) {
-        return false;
-    }
-
-    dev = emu_virtio_net_init(&def, &g_net.es);
-    if (!remember(dev, "net", base)) {
-        return false;
-    }
-
-    /*
-     * The link comes up. Without this the guest's driver sees
-     * VIRTIO_NET_S_LINK_UP clear and, depending on the driver, either
-     * waits for a carrier that never arrives or brings the interface up
-     * and reports it down -- neither of which looks like a missing call.
-     */
-    if (g_net.es.device_set_carrier != NULL) {
-        g_net.es.device_set_carrier(&g_net.es, TRUE);
-    }
-
-    g_net_ready = true;
-    return true;
+    return net_add(base, irq_num, mac);
 }
+#endif /* EMU_VIRTIO_HOSTED */
 
 void emu_virtio_net_stats(uint64_t *tx, uint64_t *rx, uint64_t *dropped)
 {
@@ -601,6 +651,7 @@ void emu_virtio_net_stats(uint64_t *tx, uint64_t *rx, uint64_t *dropped)
     }
 }
 
+#if EMU_VIRTIO_HOSTED /* to the end: a keyboard, a mouse, files */
 /* ------------------------------------------------------------------ */
 /* Input                                                               */
 /* ------------------------------------------------------------------ */
@@ -704,3 +755,4 @@ bool emu_virtio_add_9p(uint32_t base, int irq_num, const char *tag,
 
     return remember(virtio_9p_init(&def, fs, tag), "9p", base);
 }
+#endif /* EMU_VIRTIO_HOSTED */

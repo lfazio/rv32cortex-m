@@ -114,7 +114,7 @@ host-sdl|host|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_GUEST_AR
 host-all|host||**the default**, every frontend in one runner, with no -D naming any: a flat image runs as the default unless its test names the frontend, which 20 tests did not; and gdb-check reaches all four here
 host-trace|host|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=ON -DEMU_GUEST_ARCH_PPC=OFF -DEMU_GUEST_ARCH_ARMV7M=OFF -DEMU_GUEST_ARCH_ARMV8M=OFF -DEMU_GUEST_ARCH_ARMV8M_TZ=OFF -DEMU_GUEST_ARCH_ARMV81M=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=OFF -DEMU_GUEST_ARCH_ARMV6M=OFF -DEMU_GUEST_ARCH_M68K=OFF -DEMU_ENABLE_TRACE=ON -DEMU_JIT=OFF|the trace build, which is how pc deltas get read. RV32 and G4MH, as it always was: a trace line lands between every two bytes of guest output, which splits the OKAAA armv7m-hello looks for
 host-nopmp|host|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_GUEST_ARCH_PPC=OFF -DEMU_GUEST_ARCH_ARMV7M=OFF -DEMU_GUEST_ARCH_ARMV8M=OFF -DEMU_GUEST_ARCH_ARMV8M_TZ=OFF -DEMU_GUEST_ARCH_ARMV81M=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=OFF -DEMU_GUEST_ARCH_ARMV6M=OFF -DEMU_GUEST_ARCH_M68K=OFF -DRV32_EXT_PMP=OFF|PMP compiled out: an absent CSR once read as success here unseen, and isatest hung -- it now tests that the PMP CSRs trap instead
-host-rv32-small|host|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_GUEST_ARCH_PPC=OFF -DEMU_GUEST_ARCH_ARMV7M=OFF -DEMU_GUEST_ARCH_ARMV8M=OFF -DEMU_GUEST_ARCH_ARMV8M_TZ=OFF -DEMU_GUEST_ARCH_ARMV81M=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=OFF -DEMU_GUEST_ARCH_ARMV6M=OFF -DEMU_GUEST_ARCH_M68K=OFF -DRV32_EXT_F=OFF -DRV32_EXT_D=OFF -DRV32_EXT_SDTRIG=OFF -DRV32_ETRACE_DATA=ON -DRV32_HART_COUNT=1|**a hart without F, D or triggers**, its data trace on: amocas.d moves eight bytes without D, and three things of the data trace were wrong in builds like this one, which nothing made -- and with one hart, which is every board: the default elsewhere is four, and their tests are skipped here
+host-rv32-small|host|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_GUEST_ARCH_PPC=OFF -DEMU_GUEST_ARCH_ARMV7M=OFF -DEMU_GUEST_ARCH_ARMV8M=OFF -DEMU_GUEST_ARCH_ARMV8M_TZ=OFF -DEMU_GUEST_ARCH_ARMV81M=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=OFF -DEMU_GUEST_ARCH_ARMV6M=OFF -DEMU_GUEST_ARCH_M68K=OFF -DRV32_EXT_F=OFF -DRV32_EXT_D=OFF -DRV32_EXT_SDTRIG=OFF -DRV32_ETRACE_DATA=ON -DRV32_HART_COUNT=1 -DEMU_VIRTIO=OFF|**a hart without F, D or triggers**, its data trace on: amocas.d moves eight bytes without D, and three things of the data trace were wrong in builds like this one, which nothing made -- and with one hart, which is every board: the default elsewhere is four, and their tests are skipped here; and **no virtio device**, which no build had ever been without: the link failed
 host-rv32-smp|host|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_GUEST_ARCH_PPC=OFF -DEMU_GUEST_ARCH_ARMV7M=OFF -DEMU_GUEST_ARCH_ARMV8M=OFF -DEMU_GUEST_ARCH_ARMV8M_TZ=OFF -DEMU_GUEST_ARCH_ARMV81M=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=OFF -DEMU_GUEST_ARCH_ARMV6M=OFF -DEMU_GUEST_ARCH_M68K=OFF -DEMU_OS_SMP=ON|**four harts at once**, a thread and a code cache each: the reservations under a lock, SC and the AMOs as the host has them
 host-pairs|host|-DEMU_PAIR_STATS=ON|the instruction histograms of every frontend -- the instrument that names what a JIT still interprets, and a build option no other row turned on
 host-fuzz|host|-DEMU_FUZZ=ON -DCMAKE_C_COMPILER=clang|**every fuzzer, linked**: fuzz-floppy had not been able to since a function that it stands in for was given a neighbour, and nobody had asked for that one; under --test, what ctest has of them, their short runs and the inputs kept
@@ -156,6 +156,7 @@ f446-g4|stm32f446|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON|**the defau
 f446-m68k|stm32f446|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_M68K=ON|the 68000 and its translator on the smallest part, whose guest has 31 KiB
 f746-eth|stm32f746|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON -DEMU_NET_LINK=eth|the part with its own Ethernet controller as the link, and the UART a console
 f746-usb|stm32f746|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON -DEMU_NET_LINK=usb|the part as a network card on its own USB connector (tinyusb), and the DHCP server that gives the PC its address
+f746-virtio|stm32f746|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON -DEMU_NET_LINK=eth -DEMU_VIRTIO=ON|the devices that a guest finds on a board and on a host alike: a network card on the link of the board itself
 f446-net|stm32f446|-DEMU_GUEST_ARCH_RV32=ON -DEMU_NET=ON|**the other value here**: the M4 with PPP, which it had no option for until the wiring moved to cmake/emu_net.cmake
 n6-rv32|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF|the Armv8.1-M port: cortex-m55, -mcmse, no internal flash, 1471 KiB of guest RAM
 n6-g4|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON|the contract check on the newest platform: a frontend swap must need nothing from src/platform/
@@ -164,6 +165,7 @@ n6-zve32x|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DRV32_EXT_
 n6-zve32f-net|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DRV32_EXT_ZVE32X=ON -DRV32_EXT_ZVE32F=ON -DEMU_NET=ON|**the tightest link there is**: every vector lowering and the network in AXISRAM2, 13 KiB of its 511 to spare
 n6-eth|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_NET=ON -DEMU_NET_LINK=eth|its own Ethernet controller as the link, and uploads to RAM
 n6-usb|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_NET=ON -DEMU_NET_LINK=usb|the same at high speed, from the crystal that only the USB PHY uses here
+n6-virtio|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_NET=ON -DEMU_NET_LINK=usb -DEMU_VIRTIO=ON|the same, over its USB
 n6-armv81m|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M=ON|a Cortex-M55 on a Cortex-M55: MVE lowered back to MVE
 n6-armv81m-tz|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=ON|a Cortex-M55 with TrustZone on a Cortex-M55
 rp2350-rv32|rp2350|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF|**the first part that is not an STM32**: a Cortex-M33, no vendor HAL, its own start-up code and link script, and a console in SRAM a probe reads
@@ -264,7 +266,7 @@ echo "$matrix" | while IFS='|' read -r name plat opts why; do
             echo "ok (link exercised)"
         else
             echo "LINK FAILED       (see $dir.log)"
-            grep -m4 -E 'FAIL --' "$dir.log" | sed 's/^/    /'
+            grep -m4 -E 'FAIL ' "$dir.log" | sed 's/^/    /'
             echo "$name link" >>"$failures"
         fi
         continue
@@ -292,13 +294,19 @@ echo "$matrix" | while IFS='|' read -r name plat opts why; do
         { [ "$name" = host-slip ] || [ "$name" = host-eth ]; }; then
         rc=0
         "$ROOT/scripts/check-host-net.sh" "$dir" </dev/null >>"$dir.log" 2>&1 || rc=$?
+        if [ "$name" = host-eth ] && [ "$rc" -eq 0 ]; then
+            # and a guest that is a station on the same link
+            EMU_NET_GUEST="--jit --net link $dir/guest/vnet.bin" \
+                "$ROOT/scripts/check-host-net.sh" "$dir" -- \
+                "$ROOT/scripts/vnet-check.py" </dev/null >>"$dir.log" 2>&1 || rc=$?
+        fi
         if [ "$rc" -eq 0 ]; then
             echo "ok (link exercised)"
         elif [ "$rc" -eq 77 ]; then
             echo "ok (built; no network namespace to exercise it in)"
         else
             echo "LINK FAILED       (see $dir.log)"
-            grep -m4 -E 'FAIL --' "$dir.log" | sed 's/^/    /'
+            grep -m4 -E 'FAIL ' "$dir.log" | sed 's/^/    /'
             echo "$name link" >>"$failures"
             continue
         fi

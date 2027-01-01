@@ -31,6 +31,12 @@
 #pragma GCC diagnostic ignored "-Wundef"
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+#include "virtio_glue.h"
+#if !EMU_VIRTIO_HOSTED
+/* There is no heap: net_recv below answers what these would have served. */
+#define malloc(size) ((void)(size), (void *)NULL)
+#define free(p) ((void)(p))
+#endif
 #include "virtio.c"
 #pragma GCC diagnostic pop
 
@@ -146,14 +152,69 @@ static int net_recv(VIRTIODevice *s, int queue_idx, int desc_idx,
                                    write_size);
 }
 
-VIRTIODevice *emu_virtio_net_init(VIRTIOBusDef *bus, EthernetDevice *es)
+/*
+ * The same over the platform's link, without a buffer of the frame's length,
+ * which is the guest's to say. One that no wire carries is returned unsent.
+ */
+static const emu_virtio_wire_t *g_wire;
+static bool g_wire_full; /* the queue stopped at a frame that had no room */
+
+static int wire_recv(VIRTIODevice *s, int queue_idx, int desc_idx,
+                     int read_size, int write_size)
+{
+    const int head = ((const VIRTIONetDevice *)s)->header_size;
+    const int len = read_size - head;
+
+    (void)write_size;
+    if (queue_idx != 1) {
+        return 0;
+    }
+    if (len >= 14 && len <= (int)EMU_VIRTIO_FRAME) {
+        uint8_t *const to = g_wire->tx();
+
+        if (to == NULL) {
+            g_wire_full = true;
+            return -1;
+        }
+        if (memcpy_from_queue(s, to, queue_idx, desc_idx, head, len) == 0) {
+            EthernetDevice *const es = ((VIRTIONetDevice *)s)->es;
+
+            g_wire->tx_send((uint32_t)len);
+            es->write_packet(es, to, len); /* to be counted */
+        }
+    }
+    virtio_consume_desc(s, queue_idx, desc_idx, 0);
+    return 0;
+}
+
+VIRTIODevice *emu_virtio_net_init(VIRTIOBusDef *bus, EthernetDevice *es,
+                                  const emu_virtio_wire_t *wire)
 {
     VIRTIODevice *const s = virtio_net_init(bus, es);
 
+    g_wire = wire;
+    g_wire_full = false;
     if (s != NULL) {
-        s->device_recv = net_recv;
+        s->device_recv = (wire != NULL) ? wire_recv : net_recv;
     }
     return s;
+}
+
+void emu_virtio_net_resume(EthernetDevice *es)
+{
+    VIRTIODevice *const s = (VIRTIODevice *)es->device_opaque;
+
+    if (g_wire_full) {
+        g_wire_full = false;
+        if (s->queue[1].ready) {
+            queue_notify(s, 1);
+        }
+    }
+}
+
+bool emu_virtio_net_listens(const EthernetDevice *es)
+{
+    return ((const VIRTIODevice *)es->device_opaque)->queue[0].ready != 0u;
 }
 
 VIRTIODevice *emu_virtio_block_init(VIRTIOBusDef *bus, BlockDevice *bs)

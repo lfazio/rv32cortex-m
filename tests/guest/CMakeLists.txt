@@ -804,6 +804,9 @@ add_guest_image(rp2350drv SOURCES start.S rp2350drv.c)
 #
 add_guest_image(virtiotest SOURCES start.S virtiotest.c)
 
+# A station on a network over virtio-net, for scripts/vnet-check.py.
+add_guest_image(vnet SOURCES start.S vnet.c)
+
 # The CMSIS-Core shim, taking the same interrupt through the vendor API
 # rather than through APLIC registers.
 add_guest_image(cmsistest

@@ -931,6 +931,9 @@ foreach(_fe RV32 G4MH PPC ARMV7M ARMV8M ARMV8M_TZ ARMV81M ARMV81M_TZ ARMV6M M68K
         set(_regions_frontend ${_regions_${_fe_l}})
     endif()
 endforeach()
+if(EMU_VIRTIO AND NOT EMU_PLATFORM STREQUAL "host") # its network and its USB
+    math(EXPR _regions_platform "${_regions_platform} + 2")
+endif()
 math(EXPR _regions_default "${_regions_platform} + ${_regions_frontend}")
 set(EMU_MAX_REGIONS "${_regions_default}" CACHE STRING "Bus region table size")
 
@@ -1029,17 +1032,23 @@ add_library(emucore STATIC
 #
 # virtio-mmio, over TinyEMU's implementation.
 #
-# **Host only, and off elsewhere by construction.** virtio walks the
-# guest's descriptor rings through host pointers and TinyEMU's 9p
-# backend calls openat, statfs and friends -- neither is available on a
-# microcontroller, and neither would fit in its flash if it were.
+# The host has all of it. A board has the network, on the link that the emulator
+# has over its own Ethernet or USB (src/net/net_ether.c); what needs files or a
+# heap -- block, console, input, 9p -- is the host's alone. There it is asked for,
+# 15 KB of a guest's RAM being what it takes.
 #
 # The vendored sources are compiled with warnings relaxed: they are not
 # this project's code to tidy, and warnings nobody will act on train
 # people to ignore the ones that matter. The glue beside them is built
 # with the project's usual flags, because that part *is* ours.
 #
-option(EMU_VIRTIO "virtio-mmio devices (host only)" ON)
+if(EMU_PLATFORM STREQUAL "host")
+    set(_virtio_default ON)
+else()
+    set(_virtio_default OFF)
+endif()
+option(EMU_VIRTIO "virtio-mmio devices; a board's is its network"
+       ${_virtio_default})
 
 #
 # **Asked for, and possible, are two different things, and the macro has
@@ -1057,16 +1066,13 @@ option(EMU_VIRTIO "virtio-mmio devices (host only)" ON)
 # is here for the same reason recorded in CLAUDE.md: a capability that
 # depends on nobody selecting it is not a capability that is off.
 #
-if(EMU_VIRTIO AND EMU_PLATFORM STREQUAL "host")
-    set(EMU_VIRTIO_BUILT ON)
-else()
-    set(EMU_VIRTIO_BUILT OFF)
-    # Say so, rather than silently doing less than was asked. Only when
-    # it was actually requested: the default being ON, an unqualified
-    # note would fire on every board build and say nothing.
-    if(EMU_VIRTIO)
-        message(STATUS
-            "virtio: not built for platform '${EMU_PLATFORM}' (host only)")
+set(EMU_VIRTIO_BUILT OFF)
+if(EMU_VIRTIO)
+    if(EMU_PLATFORM MATCHES "^(host|stm32f746|stm32n6)$")
+        set(EMU_VIRTIO_BUILT ON)
+    else()
+        # Say so, rather than silently doing less than was asked.
+        message(STATUS "virtio: nothing of it on platform '${EMU_PLATFORM}'")
     endif()
 endif()
 
@@ -1075,8 +1081,6 @@ if(EMU_VIRTIO_BUILT)
     # unmodified and completes the block requests it drops -- see there.
     target_sources(emucore PRIVATE
         src/emu/virtio/virtio_tinyemu.c
-        third_party/tinyemu/fs.c
-        third_party/tinyemu/fs_disk.c
         src/emu/virtio/virtio_glue.c
         src/emu/virtio/virtio_nopci.c
         src/emu/virtio/emu_virtio.c)
@@ -1085,10 +1089,17 @@ if(EMU_VIRTIO_BUILT)
         ${CMAKE_CURRENT_SOURCE_DIR}/third_party/tinyemu
         ${CMAKE_CURRENT_SOURCE_DIR}/src/emu/virtio)
 
-    set_source_files_properties(
-        third_party/tinyemu/fs.c
-        third_party/tinyemu/fs_disk.c
-        PROPERTIES COMPILE_OPTIONS "-w")
+    if(EMU_PLATFORM STREQUAL "host")
+        target_sources(emucore PRIVATE
+            third_party/tinyemu/fs.c
+            third_party/tinyemu/fs_disk.c)
+        set_source_files_properties(
+            third_party/tinyemu/fs.c
+            third_party/tinyemu/fs_disk.c
+            PROPERTIES COMPILE_OPTIONS "-w")
+    else()
+        target_compile_definitions(emucore PUBLIC EMU_VIRTIO_HOSTED=0)
+    endif()
 endif()
 
 target_compile_definitions(emucore PUBLIC

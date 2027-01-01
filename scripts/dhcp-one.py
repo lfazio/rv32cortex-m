@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""dhcp-one.py IFACE SERVER OFFER - gives one address to whoever asks.
+"""dhcp-one.py IFACE SERVER OFFER - gives an address to whoever asks: OFFER to the
+first, the one after it to the second, and so on.
 
 The DHCP server of scripts/check-host-net.sh, in the network namespace that it
 makes: RFC 2131's four messages and nothing kept. Not for a network that has
@@ -34,6 +35,7 @@ def main():
         sys.exit(__doc__)
     iface, server, offer = sys.argv[1:]
     me = socket.inet_aton(server)
+    given = {}
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -50,10 +52,12 @@ def main():
               o.get(12, b"").decode("latin-1"), flush=True)
         if kind not in (DISCOVER, REQUEST):
             continue
+        last = given.setdefault(m[28:34], int(offer.split(".")[3]) + len(given))
+        to = socket.inet_aton(offer)[:3] + bytes([last])
         # op, htype, hlen, hops, xid, secs, flags, ciaddr, yiaddr, siaddr,
         # giaddr, chaddr, then sname and file, which are empty
         r = struct.pack("!4B4s2s2s4s4s4s4s16s192x", 2, 1, 6, 0, m[4:8],
-                        b"\0\0", m[10:12], b"\0" * 4, socket.inet_aton(offer),
+                        b"\0\0", m[10:12], b"\0" * 4, to,
                         me, b"\0" * 4, m[28:44])
         r += MAGIC
         r += bytes([53, 1, OFFER if kind == DISCOVER else ACK])

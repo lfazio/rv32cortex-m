@@ -29,6 +29,9 @@
 #include "emu_debug.h"
 #include "emu_run.h"
 #include "emu_session.h"
+#if EMU_NET
+#include "emu_net.h"
+#endif
 
 /* emucore. */
 #include "emu/emu_cycles.h"
@@ -286,7 +289,7 @@ char *const *board_argv(int *argc)
 
     (void)snprintf(cores, sizeof(cores), "%u", (unsigned)EMU_GUEST_CORES);
 
-    static char *av[12];
+    static char *av[16];
     int n = 0;
 
     av[n++] = "emu";
@@ -318,6 +321,10 @@ char *const *board_argv(int *argc)
         av[n++] = "--cores";
         av[n++] = cores;
     }
+#if EMU_NET && EMU_NET_STATION
+    av[n++] = "--net";
+    av[n++] = "link";
+#endif
     if (EMU_GUEST_LOAD != 0u) {
         av[n++] = "--load";
         av[n++] = load;

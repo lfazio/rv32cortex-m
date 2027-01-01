@@ -22,7 +22,23 @@
 #include "emu/emu_lock.h"
 #include "virtio.h" /* VIRTIO_PAGE_SIZE: the bound its accesses keep */
 
-#include <stdio.h>
+#if !EMU_VIRTIO_HOSTED
+/* Each device's state and its queues', some 700 bytes: two of them. */
+#define POOL_BYTES 2048u
+
+void *mallocz(size_t size)
+{
+    static uint64_t pool[POOL_BYTES / sizeof(uint64_t)];
+    static size_t used;
+    const size_t units = (size + sizeof(uint64_t) - 1u) / sizeof(uint64_t);
+
+    if (units > POOL_BYTES / sizeof(uint64_t) - used) {
+        return NULL;
+    }
+    used += units;
+    return &pool[used - units]; /* .bss, and never given back */
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /* MMIO                                                                */
@@ -141,15 +157,14 @@ PhysMemoryRange *cpu_register_device(PhysMemoryMap *s, uint64_t addr,
      */
     if ((devio_flags & (DEVIO_SIZE8 | DEVIO_SIZE16 | DEVIO_SIZE32)) !=
         (DEVIO_SIZE8 | DEVIO_SIZE16 | DEVIO_SIZE32)) {
-        fprintf(stderr, "virtio: device at 0x%08x wants a width subset "
-                        "(flags 0x%x), which this adapter does not model\n",
-                (unsigned)addr, (unsigned)devio_flags);
+        VIRTIO_SAY("virtio: device at 0x%08x wants a width subset "
+                   "(flags 0x%x), which this adapter does not model\n",
+                   (unsigned)addr, (unsigned)devio_flags);
         return NULL;
     }
 
     if (g_nports >= EMU_VIRTIO_MAX_DEVICES) {
-        fprintf(stderr, "virtio: more than %d devices\n",
-                EMU_VIRTIO_MAX_DEVICES);
+        VIRTIO_SAY("virtio: more than %d devices\n", EMU_VIRTIO_MAX_DEVICES);
         return NULL;
     }
 
@@ -166,8 +181,8 @@ PhysMemoryRange *cpu_register_device(PhysMemoryMap *s, uint64_t addr,
 
     if (!emu_bus_add_mmio(s->bus, "virtio", (uint32_t)addr, (uint32_t)size,
                           &k_virtio_port_ops, port)) {
-        fprintf(stderr, "virtio: could not map a device at 0x%08x\n",
-                (unsigned)addr);
+        VIRTIO_SAY("virtio: could not map a device at 0x%08x\n",
+                   (unsigned)addr);
         return NULL;
     }
 
@@ -183,8 +198,8 @@ bool virtio_glue_share(emu_bus_t *bus)
     for (unsigned i = 0; i < g_nports; i++) {
         if (!emu_bus_add_mmio(bus, "virtio", g_ranges[i].addr, g_ranges[i].size,
                               &k_virtio_port_ops, &g_ports[i])) {
-            fprintf(stderr, "virtio: could not map a device at 0x%08x\n",
-                    (unsigned)g_ranges[i].addr);
+            VIRTIO_SAY("virtio: could not map a device at 0x%08x\n",
+                       (unsigned)g_ranges[i].addr);
             return false;
         }
     }
@@ -221,7 +236,7 @@ void phys_mem_set_addr(PhysMemoryRange *pr, uint64_t addr, BOOL enabled)
     (void)pr;
     (void)addr;
     (void)enabled;
-    fprintf(stderr, "virtio: phys_mem_set_addr is PCI-only and unsupported\n");
+    VIRTIO_SAY("virtio: phys_mem_set_addr is PCI-only and unsupported\n");
 }
 
 uint8_t *phys_mem_get_ram_ptr(PhysMemoryMap *map, uint64_t paddr, BOOL is_rw)

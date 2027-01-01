@@ -30,6 +30,7 @@
 #include <string.h>
 
 #include "emu/emu_bus.h"
+#include "emu/emu_virtio.h"
 
 /* ------------------------------------------------------------------ */
 /* cutils.h                                                            */
@@ -47,6 +48,15 @@ typedef int BOOL;
 #define FALSE 0
 #endif
 
+/*
+ * A board has no heap and nobody to read stderr. There, a device is cut from a
+ * pool at start-up and is there for good, and what upstream allocates a request
+ * at a time is not to be had: virtio_tinyemu.c answers those requests itself.
+ */
+#if EMU_VIRTIO_HOSTED
+#include <stdio.h>
+#define VIRTIO_SAY(...) ((void)fprintf(stderr, __VA_ARGS__))
+
 static inline void *mallocz(size_t size)
 {
     void *const p = malloc(size);
@@ -56,6 +66,12 @@ static inline void *mallocz(size_t size)
     }
     return p;
 }
+#else
+#define VIRTIO_SAY(...) ((void)0)
+#undef abort
+#define abort() __builtin_trap() /* and nothing to go back to */
+void *mallocz(size_t size); /* virtio_glue.c, from the pool */
+#endif
 
 static inline int min_int(int a, int b)
 {

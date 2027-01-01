@@ -48,6 +48,10 @@ typedef struct {
 
     /* Frames that arrived and found no room, since init. */
     uint32_t (*dropped)(void);
+
+    /* What is sent to this address is wanted too, and what is sent to some:
+     * after init. NULL where whatever comes is given. */
+    void (*also)(const uint8_t mac[6]);
 } emu_ether_ops_t;
 
 /* The one that EMU_NET_LINK names; each platform that has it defines it. */
