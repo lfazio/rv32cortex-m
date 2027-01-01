@@ -8378,3 +8378,12 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   readings were two instructions late, one at each end. Where the buffer has compacted between the two the second is the
   interpreter's, and exact. At 20 sizes of the buffer on four cores 57 runs of 80 are 2 apart, and it was so before any
   of this work. The ticks may be a block apart now, 64 where a lost interrupt is 10,000, and the retired count not one.
+- **A comment that says the link would fail is asked of the linker.** The F746 keeps uploaded guests in flash from
+  sector 5 on, 0x08040000, and the note above the constant was written for a firmware of 124 KiB: a larger one "runs out
+  of room and the link fails instead". Nothing told the linker so, whose flash is the part's whole megabyte. At 310 KiB the
+  last 50 were in sector 5, and nothing showed it, since the arena is erased only when it is full and a flash leaves it
+  as it was: the check of the network, run dozens of times over PPP and Ethernet, had each time started in what was left.
+  The first time that it was full was the day of the USB link, which read as the USB's fault -- a board that answers
+  a ping and dies at the first block of an upload. The fault's own registers said a wild address, in `memp_free`, out
+  of a table that is `const`; the flash read back and compared with the image said the rest in one line. The end of the
+  image is the linker's to give now, and ten uploads in a row, past the erase, are the check.

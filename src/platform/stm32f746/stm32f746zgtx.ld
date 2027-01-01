@@ -253,6 +253,9 @@ SECTIONS
     } > RAM AT> FLASH
     __tdata_source = LOADADDR(.tdata);
     __tdata_size = SIZEOF(.tdata);
+    /* The last thing that the firmware has in flash: what is behind it is
+     * erased for an upload (board.c). */
+    __flash_image_end = LOADADDR(.tdata) + SIZEOF(.tdata);
 
     .tbss (NOLOAD) : ALIGN(8)
     {

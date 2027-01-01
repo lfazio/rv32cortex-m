@@ -310,7 +310,7 @@ What makes it fragile, and what each costs:
 
   The board used to commit an abandoned transfer and run it, and every
   first upload after a flash was one: that upload erased the arena
-  first, three 256 KiB sectors, during which the board hears nothing;
+  first, its 256 KiB sectors, during which the board hears nothing;
   the client retransmitted its request, was refused as a second
   session, and stopped after one block; and the watchdog committed the
   512 bytes and ran them. The F746 no longer erases there if the
@@ -318,6 +318,12 @@ What makes it fragile, and what each costs:
   usually is. `check-board-net.sh` sends one block and goes silent, and
   requires the board to say it dropped it; with the commit put back that
   check fails, on the host and on the board.
+- **On the F746 the arena is the 256 KiB sectors that the firmware is not in**,
+  asked of the linker (`__flash_image_end`): two of them, 512 KiB, behind a firmware of
+  310. Until 2027-01-01 it was all three from 0x08040000 on, whatever the firmware
+  was, and the upload that found it full erased the emulator's own end: the next call
+  into lwIP was a fault. Ten uploads in a row are the check, one of which is refused
+  and erases.
 - **TFTP and gdb's `load` share the arena, and one upload at a time
   owns it.** Whichever client begins takes the upload over: the other's
   later writes are refused, and whatever the abandoned one programmed is

@@ -937,7 +937,9 @@ Each has cost more than one session, and every one recurred.
   halfword-aligned pc" let a 32-bit instruction at `...E` run from a
   refused area, FPSR's FS "set out of reset" was 0 and its windows
   "routed" were plain storage; the LMC1992's tone controls "near their full
-  12 dB" gave 7 on the way down (`test_sound_tones`). A constant chosen to avoid another
+  12 dB" gave 7 on the way down (`test_sound_tones`), and the F746's room for uploads was
+  sector 5 on, "or the link fails instead": 310 KB of firmware linked, and an upload erased the
+  end of it (`__flash_image_end`). A constant chosen to avoid another
   (FETRAP at `90H`, dodging an MDP that was itself wrong) is a reason to
   check the other.
 - **Prose telling a maintainer to change a constant is a constant that

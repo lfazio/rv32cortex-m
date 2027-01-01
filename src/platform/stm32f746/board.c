@@ -315,16 +315,21 @@ static void itcm_init(void)
 /* ------------------------------------------------------------------ */
 
 /*
- * Sectors 5, 6 and 7: 256 KiB each at 0x08040000, and the firmware is
- * 124 KiB, which fits inside sectors 0 to 3. Sector 4 is left as a gap
- * rather than used, so that growing the firmware past 128 KiB does not
- * silently start overwriting the arena -- it runs out of room and the
- * link fails instead.
+ * Those of sectors 5, 6 and 7, 256 KiB each from 0x08040000, that the firmware
+ * is not in: asked of the linker, which knows where the firmware ends. It was
+ * sector 5 whatever that was, for a firmware of 124 KiB and under a note that a
+ * larger one would not link. It linked; at 310 KiB, the first upload to find the
+ * arena full erased the last 50 of them under the code that was running.
+ *
+ * None where a firmware with a large guest in it leaves none: every upload is
+ * refused then.
  */
-#define ARENA_BASE 0x08040000u
-#define ARENA_SIZE (768u * 1024u)
-#define ARENA_SECTOR0 FLASH_SECTOR_5
-#define ARENA_SECTORS 3u
+#define ARENA_SECTOR (256u * 1024u)
+#define FLASH_LIMIT (FLASH_BASE + 4u * ARENA_SECTOR)
+extern const uint8_t __flash_image_end[];
+#define ARENA_BASE                                                             \
+    (((uintptr_t)__flash_image_end + ARENA_SECTOR - 1u) & ~(ARENA_SECTOR - 1u))
+#define ARENA_SIZE (FLASH_LIMIT - ARENA_BASE)
 
 static uint32_t g_arena_used;
 static bool g_arena_erased;
@@ -352,8 +357,8 @@ __attribute__((section(".itcm"), noinline)) static bool arena_erase(void)
     uint32_t bad = 0;
 
     e.TypeErase = FLASH_TYPEERASE_SECTORS;
-    e.Sector = ARENA_SECTOR0;
-    e.NbSectors = ARENA_SECTORS;
+    e.Sector = FLASH_SECTOR_4 + (ARENA_BASE - FLASH_BASE) / ARENA_SECTOR;
+    e.NbSectors = ARENA_SIZE / ARENA_SECTOR;
     /*
      * VOLTAGE_RANGE_3 is 2.7-3.6 V, which is what a Nucleo runs at, and
      * it selects x32 parallelism. Declaring a lower range would still
@@ -395,10 +400,13 @@ static bool arena_ensure_erased(void)
     if (g_arena_erased) {
         return true;
     }
+    if (ARENA_SIZE == 0u) {
+        return false;
+    }
 
     /*
      * **Not on the first upload after a reset, if what the arena holds
-     * leaves room.** Erasing three 256 KiB sectors takes seconds during
+     * leaves room.** Erasing its 256 KiB sectors takes seconds during
      * which the board hears nothing, and a client retransmitting its
      * request meanwhile is refused and gives up: every first upload after
      * a flash failed that way. A reflash leaves the arena as the last
