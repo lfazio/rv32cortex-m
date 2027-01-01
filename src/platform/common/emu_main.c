@@ -208,6 +208,29 @@ bool emu_main_reload(void)
 }
 
 /*
+ * The guest reset the system, and starts again: the same image, in the
+ * memory it left. One line for each, since a guest that does nothing else
+ * would otherwise look like one that hangs.
+ */
+static bool restart_guest(void)
+{
+    for (unsigned i = 0; i < g_sys.ncores; i++) {
+        emu_cpu_status_t st;
+
+        emu_core_status(&g_sys.core[i], &st);
+        if (st.reset_by != NULL) {
+            emu_console_printf("\nemu: core %u: system reset by %s, pc %08x; "
+                               "the guest starts again\n",
+                               i, st.reset_by, (unsigned)st.pc);
+        }
+    }
+#if EMU_HAVE_VIRTIO
+    emu_virtio_reset();
+#endif
+    return emu_session_restart(&g_sys, &g_cfg);
+}
+
+/*
  * A board's ISR has masked a real interrupt line and is handing it to the
  * guest.
  *
@@ -782,8 +805,11 @@ static int emu_main_body(int argc, char **argv)
         bool capped = false;
 
         {
-            const emu_run_outcome_t out =
-                emu_run_system(&g_sys, &env, &retired);
+            emu_run_outcome_t out;
+
+            do {
+                out = emu_run_system(&g_sys, &env, &retired);
+            } while (out == EMU_RUN_OUTCOME_RESTART && restart_guest());
 
             if (out == EMU_RUN_OUTCOME_RELOAD) {
                 continue;

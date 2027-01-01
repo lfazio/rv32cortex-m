@@ -106,12 +106,10 @@ static uint32_t rd(emu_bus_t *bus, uint32_t addr)
  * anywhere in RAM -- the case a frame or a key arriving between the
  * upload and the new driver's probe would be.
  */
-static void test_virtio_reload(emu_bus_t *bus)
+static void keyboard_at_work(emu_bus_t *bus)
 {
-    static uint8_t before[sizeof(g_ram)];
     const uint32_t kb = TEST_VIRTIO_BASE + 0x1000u;
     const uint32_t ram = 0x80000000u;
-    uint32_t v = 0;
 
     /* Descriptors at 0, avail at 0x100, used at 0x200, buffers at 0x400. */
     memset(g_ram, 0, sizeof(g_ram));
@@ -137,6 +135,32 @@ static void test_virtio_reload(emu_bus_t *bus)
     CHECK_EQ(g_ram[0x402], 30u); /* KEY_A */
     CHECK_EQ(g_ram[0x404], 1u);  /* down */
     CHECK_EQ(g_ram[0x202], 2u);  /* used idx: KEY and SYN */
+}
+
+/* Reset: nothing the old driver wrote survives, and a key press after it
+ * reaches nothing, all of RAM compared. */
+static void keyboard_is_reset(emu_bus_t *bus)
+{
+    static uint8_t before[sizeof(g_ram)];
+    const uint32_t kb = TEST_VIRTIO_BASE + 0x1000u;
+
+    CHECK_EQ(rd(bus, kb + VIRTIO_MMIO_STATUS), 0u);
+    wr(bus, kb + VIRTIO_MMIO_QUEUE_SEL, 0u);
+    CHECK_EQ(rd(bus, kb + VIRTIO_MMIO_QUEUE_READY), 0u);
+    CHECK_EQ(rd(bus, kb + VIRTIO_MMIO_QUEUE_DESC_LOW), 0u);
+    memcpy(before, g_ram, sizeof(g_ram));
+    emu_virtio_key_event(true, 31u);
+    emu_virtio_key_event(false, 31u);
+    CHECK(memcmp(before, g_ram, sizeof(g_ram)) == 0);
+}
+
+static void test_virtio_reload(emu_bus_t *bus)
+{
+    const uint32_t kb = TEST_VIRTIO_BASE + 0x1000u;
+    const uint32_t ram = 0x80000000u;
+    uint32_t v = 0;
+
+    keyboard_at_work(bus);
 
     /* The reload: the bus from empty, then RAM, as emu_main_reload. */
     emu_bus_init(bus);
@@ -158,17 +182,12 @@ static void test_virtio_reload(emu_bus_t *bus)
     CHECK_EQ(rd(bus, TEST_VIRTIO_BASE + 0x2000u + VIRTIO_MMIO_DEVICE_ID),
              VIRTIO_ID_INPUT);
 
-    /* Reset: nothing the old driver wrote survives. */
-    CHECK_EQ(rd(bus, kb + VIRTIO_MMIO_STATUS), 0u);
-    wr(bus, kb + VIRTIO_MMIO_QUEUE_SEL, 0u);
-    CHECK_EQ(rd(bus, kb + VIRTIO_MMIO_QUEUE_READY), 0u);
-    CHECK_EQ(rd(bus, kb + VIRTIO_MMIO_QUEUE_DESC_LOW), 0u);
+    keyboard_is_reset(bus);
 
-    /* And a key press after it reaches nothing: all of RAM compared. */
-    memcpy(before, g_ram, sizeof(g_ram));
-    emu_virtio_key_event(true, 31u);
-    emu_virtio_key_event(false, 31u);
-    CHECK(memcmp(before, g_ram, sizeof(g_ram)) == 0);
+    /* And a guest that starts again, where nothing leaves the bus. */
+    keyboard_at_work(bus);
+    emu_virtio_reset();
+    keyboard_is_reset(bus);
 }
 
 /* ---- a network card over a platform's link (emu_virtio_add_net_wire) ---- */

@@ -132,6 +132,10 @@ typedef struct emu_uart {
 
 extern const emu_dev_ops_t emu_uart_ops;
 
+/* The registers as a reset leaves them; the transport, and a byte that has
+ * come and was not read, stay. */
+void emu_uart_reset(emu_uart_t *u);
+
 void emu_uart_init(emu_uart_t *u, void (*tx)(void *ctx, uint8_t c),
                    int (*rx)(void *ctx), void *ctx);
 

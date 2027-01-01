@@ -198,8 +198,8 @@ def build(out, target, suite="cases"):
                 ["-T", os.path.join(HERE, BOARD.ld)])
     if suite in ("sys", "swo", "etm"):
         body = [os.path.join(HERE, suite + ".c"), os.path.join(HERE, suite + ".S")]
-    elif suite == "mp":
-        body = [os.path.join(HERE, "mp.c")]
+    elif suite in ("mp", "reset"):
+        body = [os.path.join(HERE, suite + ".c")]
     else:
         body = [os.path.join(HERE, "harness.c"), os.path.join(out, "cases.S")]
         if BOARD.asm_cpu:
@@ -217,7 +217,7 @@ def build(out, target, suite="cases"):
         flags += BOARD.etm.flags
     if suite == "mp" and target != "emu":
         flags.append("-DDIFF_SECURE")
-    if suite in ("sys", "swo", "etm"):
+    if suite in ("sys", "swo", "etm", "reset"):
         # sys.c moves values through s0 itself; floats still travel in core
         # registers, so nothing else about the build changes.
         flags[flags.index("-mfloat-abi=soft")] = "-mfloat-abi=softfp"
@@ -288,7 +288,7 @@ def run_emu(out, emu, extra=()):
 PINS = {"swo": 0, "etm": 1}
 
 # Those that print a line a question and not one a case.
-LINES = ("sys", "tz", "mp") + tuple(PINS)
+LINES = ("sys", "tz", "mp", "reset") + tuple(PINS)
 
 
 def whole(a, text):
@@ -997,7 +997,7 @@ def main():
                     help="ask the board and keep what it says: of units that "
                          "the emulator has not got, an M33's or an M55's ETM")
     ap.add_argument("--suite", choices=["cases", "sys", "raw", "mve", "tz", "swo",
-                                        "etm", "mp"],
+                                        "etm", "mp", "reset"],
                     default="cases",
                     help="raw: encodings rather than instructions, see "
                          "rawgen.py; tz: the Security Extension, from the "

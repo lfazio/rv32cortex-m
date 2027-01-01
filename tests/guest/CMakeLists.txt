@@ -295,6 +295,9 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
         add_armv7m_guest(smp-short SOURCES start.S smp.c FLAGS -DSMP_SHORT)
         add_armv7m_guest(smp-long SOURCES start.S smp.c
                          FLAGS -DSMP_LONG -DSMP_LOOP)
+        # A system reset, and what the next start finds: one core and two.
+        add_armv7m_guest(again SOURCES start.S again.c)
+        add_armv7m_guest(again-smp SOURCES start.S again.c FLAGS -DAGAIN_CORES)
         # What two are worth, and the same work for one (smpwork.c).
         set(SMPWORK_JOBS "240" CACHE STRING "smpwork's jobs, each 16 buffers sorted and summed")
         foreach(_v "" "-alone")

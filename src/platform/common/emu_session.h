@@ -168,6 +168,9 @@ void emu_session_poll_uart(void);
  */
 bool emu_session_reload(emu_system_t *sys, const emu_session_cfg_t *cfg);
 
+/* And start the same one again, its memory as it is: a system reset. */
+bool emu_session_restart(emu_system_t *sys, const emu_session_cfg_t *cfg);
+
 /*
  * What the run did: the counters every platform reports, in one order and
  * one format.

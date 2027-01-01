@@ -75,7 +75,7 @@ if(EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M OR EMU_GUEST_ARCH_ARMV8M_TZ O
 endif()
 if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M OR
    EMU_GUEST_ARCH_ARMV8M_TZ OR EMU_GUEST_ARCH_ARMV81M_TZ OR EMU_GUEST_ARCH_ARMV6M)
-    target_sources(emu-unit PRIVATE test_armv7m_cores.c)
+    target_sources(emu-unit PRIVATE test_armv7m_cores.c test_armvm_window.c)
 endif()
 if(EMU_GUEST_ARCH_ARMV6M)
     target_sources(emu-unit PRIVATE test_armv6m.c)
@@ -771,6 +771,25 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         set_tests_properties(guest-armv7m-execprio-both PROPERTIES
             LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
     endif()
+    # A system reset and the next start, four times (again.c).
+    if(TARGET guest-armv7m-again)
+        set(_bes interp)
+        if(EMU_JIT)
+            list(APPEND _bes jit)
+        endif()
+        foreach(_be IN LISTS _bes)
+            set(_jit "")
+            if(_be STREQUAL "jit")
+                set(_jit --jit)
+            endif()
+            add_test(NAME guest-armv7m-again-${_be}
+                     COMMAND emu-host --frontend armv7m ${_jit} --max-insn 200000
+                             "${CMAKE_BINARY_DIR}/guest/armv7m-again.bin")
+            set_tests_properties(guest-armv7m-again-${_be} PROPERTIES
+                LABELS fast PASS_REGULAR_EXPRESSION "AGAIN-OK 4 starts"
+                FAIL_REGULAR_EXPRESSION "AGAIN-BAD;capped=1")
+        endforeach()
+    endif()
     if(TARGET guest-armv7m-faulthead)
         add_test(NAME guest-armv7m-faulthead-both
                  COMMAND ${Python3_EXECUTABLE} "${_both}" $<TARGET_FILE:emu-host>
@@ -786,9 +805,10 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
         # And what left its trace pin, the DWT's and the ITM's (swo.c), and
         # with them the ETM's (etm.c), 2026-12-29.
-        foreach(_ans sys cases raw swo etm)
+        # What SYSRESETREQ leaves (reset.c), 2027-01-01.
+        foreach(_ans sys cases raw swo etm reset)
             set(_suite cases)
-            if(_ans MATCHES "^(sys|swo|etm)$")
+            if(_ans MATCHES "^(sys|swo|etm|reset)$")
                 set(_suite ${_ans})
             endif()
             foreach(_be "" -jit)
@@ -804,7 +824,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
                                  ${_jit})
                 set_tests_properties(armv7m-board-${_ans}${_be} PROPERTIES
                     LABELS "fast;oracle"
-                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran (211|856|1000|2357)"
+                    PASS_REGULAR_EXPRESSION "differ 0,.* board ran (103|211|856|1000|2357)"
                     FAIL_REGULAR_EXPRESSION "missing from emulator [1-9]")
             endforeach()
         endforeach()
@@ -1026,6 +1046,7 @@ foreach(_core armv8m armv8m-tz armv81m armv81m-tz armv6m)
                stklim:STKLIM-OK:1000000
                tzone:TZONE-OK:2000000
                v6m:V6M-OK:100000
+               again:AGAIN-OK\ 4\ starts:200000
                coremark:Correct\ operation\ validated:400000000
                dhrystone:Dhrystones\ per\ Second:400000000
                crypto:failures\ 0x00000000:400000000)
@@ -1045,8 +1066,8 @@ foreach(_core armv8m armv8m-tz armv81m armv81m-tz armv6m)
                 PASS_REGULAR_EXPRESSION "${_want}")
             # And translated: line for line and to the instruction, but
             # for the two that print when a SysTick came, which is up to a
-            # chain later there (a7_count).
-            if(EMU_JIT AND _name MATCHES "^(nvic|dhrystone)$")
+            # chain later there (a7_count), and the one that waits for it.
+            if(EMU_JIT AND _name MATCHES "^(nvic|dhrystone|again)$")
                 add_test(NAME guest-${_core}-${_name}-jit
                          COMMAND emu-host --frontend ${_core} --jit
                                  --max-insn ${_cap}
@@ -2172,6 +2193,18 @@ if(ARMV7M_CORE_COUNT GREATER 1)
                 "SMPWORK harts=2 jobs=240 sum=6de094fb .*SMPWORK-END"
             FAIL_REGULAR_EXPRESSION "capped=1")
     endfunction()
+    # One of the two resets the system, and the other has stopped with it.
+    function(add_arm_again_test fe sfx)
+        string(REPLACE "-tz" "" _arch "${fe}")
+        add_test(NAME guest-${fe}-again-smp${sfx}
+                 COMMAND emu-host --frontend ${fe} --cores 2 ${ARGN}
+                         --max-insn 20000000
+                         "${CMAKE_BINARY_DIR}/guest/${_arch}-again-smp.bin")
+        set_tests_properties(guest-${fe}-again-smp${sfx} PROPERTIES
+            LABELS fast
+            PASS_REGULAR_EXPRESSION "AGAIN-OK 5 starts"
+            FAIL_REGULAR_EXPRESSION "AGAIN-BAD;capped=1")
+    endfunction()
     foreach(_fe armv7m armv8m armv8m_tz armv81m armv81m_tz armv6m)
         string(TOUPPER "EMU_GUEST_ARCH_${_fe}" _on)
         string(REPLACE "_tz" "" _arch "${_fe}")
@@ -2185,7 +2218,10 @@ if(ARMV7M_CORE_COUNT GREATER 1)
         endif()
         add_arm_smp_test(${_fe} smp "" ${_n})
         add_arm_smp_test(${_fe} smp-short -q1 ${_n} --serial --quantum 1)
+        add_arm_again_test(${_fe} "")
+        add_arm_again_test(${_fe} -q1 --serial --quantum 1)
         if(EMU_JIT)
+            add_arm_again_test(${_fe} -jit --jit)
             add_arm_smp_test(${_fe} smp -jit ${_n} --jit)
             add_arm_smp_test(${_fe} smp-short -q1-jit ${_n} --jit --serial
                              --quantum 1)

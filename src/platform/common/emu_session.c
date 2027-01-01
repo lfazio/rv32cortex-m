@@ -153,25 +153,34 @@ static bool add_devices(emu_system_t *sys, const emu_session_cfg_t *cfg)
  * frontend's devices do not fit on the bus" with seven of sixteen regions
  * used, which reads as a size problem and is a duplicate one.
  */
+static uint32_t g_entry; /* where the image that runs was started */
+
+static bool begin(emu_system_t *sys, const emu_session_cfg_t *cfg);
+
 static bool finish(emu_system_t *sys, const emu_session_cfg_t *cfg)
 {
-    uint32_t entry = 0u;
-
     /* Before the image, because an ELF's segments and its .bss land in
      * here and zeroing afterwards would erase them. */
     if (cfg->ram_host != NULL && cfg->ram_size != 0u) {
         memset(cfg->ram_host, 0, cfg->ram_size);
     }
 
-    if (!place_image(sys, cfg, &entry)) {
+    if (!place_image(sys, cfg, &g_entry)) {
         return false;
     }
+    return begin(sys, cfg);
+}
+
+/* Reset and boot what is in memory: a start's second half, and all of a
+ * restart. */
+static bool begin(emu_system_t *sys, const emu_session_cfg_t *cfg)
+{
 
     /*
      * Cleared *before* the image is placed would be wrong -- an ELF's
      * segments land in it -- so this is here, between the two.
      */
-    emu_system_reset(sys, entry);
+    emu_system_reset(sys, g_entry);
 
     /*
      * The device tree goes at the top of RAM, below which the frontend
@@ -227,6 +236,24 @@ static bool finish(emu_system_t *sys, const emu_session_cfg_t *cfg)
 bool emu_session_reload(emu_system_t *sys, const emu_session_cfg_t *cfg)
 {
     return add_devices(sys, cfg) && finish(sys, cfg);
+}
+
+/*
+ * The guest asked for a system reset (emu_cpu_status_t::restarts).
+ *
+ * **Memory stays as it was**, which is what a reset means to a program: a
+ * count of starts in RAM that no crt0 clears, a boot loader's message to the
+ * application. So nothing is placed again either, and a guest whose .data was
+ * loaded where it runs, with no copy to start from, finds it as it left it --
+ * as on a part. The buses and what is on them stay; the devices that the
+ * platform has are put back as a reset finds them.
+ */
+bool emu_session_restart(emu_system_t *sys, const emu_session_cfg_t *cfg)
+{
+    if (cfg->uart != NULL) {
+        emu_uart_reset(cfg->uart);
+    }
+    return begin(sys, cfg);
 }
 
 /*

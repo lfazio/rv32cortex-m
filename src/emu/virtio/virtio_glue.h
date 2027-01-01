@@ -187,6 +187,9 @@ void phys_mem_set_addr(PhysMemoryRange *pr, uint64_t addr, BOOL enabled);
  */
 bool virtio_glue_remap(PhysMemoryMap *s);
 
+/* Reset each, where it is. For a guest that starts again. */
+void virtio_glue_reset(void);
+
 /* The same regions on another core's bus, the devices left as they are. */
 bool virtio_glue_share(emu_bus_t *bus);
 

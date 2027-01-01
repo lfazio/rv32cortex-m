@@ -211,18 +211,22 @@ bool virtio_glue_remap(PhysMemoryMap *s)
     if (!virtio_glue_share(s->bus)) {
         return false;
     }
+    virtio_glue_reset();
+    return true;
+}
+
+/*
+ * Reset each the way a driver does. The queues of what ran before point
+ * into RAM that is now somebody else's, and a frame or a key arriving
+ * before the new driver resets the device would be written there.
+ */
+void virtio_glue_reset(void)
+{
     for (unsigned i = 0; i < g_nports; i++) {
         virtio_port_t *port = &g_ports[i];
 
-        /*
-         * Reset it the way a driver does. The previous guest's queues
-         * point into RAM the new guest now owns, and a frame or a key
-         * arriving before the new driver resets the device would be
-         * written there.
-         */
         port->write(port->opaque, VIRTIO_MMIO_STATUS_OFF, 0u, 2);
     }
-    return true;
 }
 
 /*

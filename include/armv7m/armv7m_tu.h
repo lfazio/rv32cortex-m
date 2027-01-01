@@ -64,6 +64,11 @@ struct armv7m_cpu;
 void armv7m_tu_set_swo(struct armv7m_cpu *c, bool parallel, emu_swo_fn fn, void *ctx);
 
 void armv7m_tu_reset(struct armv7m_cpu *c);
+
+/* A reset that the guest asked for, at the pc where it did, which these units
+ * sleep through; and the core about to run again, which is exception 1. */
+void armv7m_tu_sleeps(const struct armv7m_cpu *c);
+void armv7m_tu_started(struct armv7m_cpu *c);
 /* The run is over: the time is told, and the bytes are handed on. */
 void armv7m_tu_slice(struct armv7m_cpu *c);
 /* Between two of translated code's blocks, when the core's count is the time:

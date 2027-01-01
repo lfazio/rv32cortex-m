@@ -103,6 +103,7 @@ int main(int argc, char **argv)
 #if EMU_GUEST_ARCH_ARMV7M || EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV81M ||         \
     EMU_GUEST_ARCH_ARMV8M_TZ || EMU_GUEST_ARCH_ARMV81M_TZ || EMU_GUEST_ARCH_ARMV6M
     RUN(test_armv7m_cores);
+    RUN(test_armvm_window);
 #endif
 #if EMU_GUEST_ARCH_ARMV6M
     RUN(test_armv6m);

@@ -1480,6 +1480,8 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   nothing (`check-wfi-attach.sh TREE stm32n6`). And one family is three
   peripheral lists: the F446 has no RNG, so Zkr is off there -- only
   its build said so.
+- **A system reset is not a start**: the F746 keeps its trace units through
+  SYSRESETREQ, locks, comparators and a running CYCCNT (`reset.c`, 103 lines).
 - **A register only a power-on reset clears is set by whoever wrote it
   last -- the probe included.** Without DBGMCU_CR.DBG_SLEEP a WFI on the
   F746 stops CYCCNT (43,558 cycles in 250 ms) and shuts the probe out;

@@ -195,12 +195,19 @@ typedef struct emu_cpu_status {
     const char *fault_why;
     /*
      * Set when the core stopped because the guest asked for a system
-     * reset, naming what asked: SYSRESETREQ, a watchdog. No platform
-     * here restarts a guest, so a reset ends the run -- and a run that
-     * ended on one has to say so, or a watchdog that fired reads like a
-     * guest that finished.
+     * reset, naming what asked: SYSRESETREQ, a watchdog. A reset ends the
+     * run -- and a run that ended on one has to say so, or a watchdog that
+     * fired reads like a guest that finished.
      */
     const char *reset_by;
+    /*
+     * ...unless this is set beside it: then the guest starts again, as on
+     * the part, with its memory as it left it (emu_session_restart); every
+     * core of the system reads as halted until then. The frontend's `reset`
+     * is called with `reset_by` still standing, which is how it knows a
+     * reset from a power-on.
+     */
+    bool restarts;
 } emu_cpu_status_t;
 
 /* ------------------------------------------------------------------ */

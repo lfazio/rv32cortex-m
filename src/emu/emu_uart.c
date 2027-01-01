@@ -46,6 +46,19 @@ void emu_uart_init(emu_uart_t *u, void (*tx)(void *ctx, uint8_t c),
     u->line = false;
 }
 
+void emu_uart_reset(emu_uart_t *u)
+{
+    u->ier = 0u;
+    u->lcr = 0u;
+    u->mcr = 0u;
+    u->scr = 0u;
+    u->thre_pending = false;
+    if (u->line && u->irq != NULL) {
+        u->irq(u->irq_ctx, 0);
+    }
+    u->line = false;
+}
+
 void emu_uart_set_irq(emu_uart_t *u, void (*irq)(void *ctx, int level),
                       void *irq_ctx)
 {

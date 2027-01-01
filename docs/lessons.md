@@ -8454,3 +8454,10 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   runner refuses the option, never opens its port, and the test said "connection refused" after five seconds, which
   reads as a fault of the network. It is what `board_argv` had done to the boards, and the same answer: the question
   is put behind `if(EMU_JIT)`.
+- **A reset is not a start.** SYSRESETREQ was to begin the guest again, and the code that begins one was there: reset, boot,
+  run. I asked the F746 first, 103 lines of what a program finds afterwards, and some were not what a start gives:
+  the trace units had not been reset. TRCENA, the DWT's comparators, the ITM's ports, the lock that the
+  program had opened, all stood, and CYCCNT had gone on counting; the manual says, register by register, that a power-on
+  resets them and that a "Local reset" need not, which I had read as "a reset does". The DWT even has the reset itself
+  in its stream, as an entry to exception 1. And a condition I had added to the run loop for two cores lived through its
+  mutant: the frontend says of every core that it has stopped when one has asked, so that the line did nothing. It is gone.

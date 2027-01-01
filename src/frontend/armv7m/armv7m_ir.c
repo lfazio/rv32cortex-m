@@ -621,7 +621,7 @@ const emu_ir_target_t armv7m_ir_target = {
  * The window is the RAM the stack is in. That is the region a compiled
  * program's loads and stores overwhelmingly go to, and asking the bus
  * where sp points finds it on any platform without this file knowing a
- * memory map. Flash is not in it; a literal load from flash is folded
+ * memory map: an M7's ITCM at nought is one like another. Flash is not in it; a literal load from flash is folded
  * to a constant instead, see lower_ldst.
  *
  * The store guard is smc_watch: once any block has been translated from
@@ -676,7 +676,7 @@ static bool a7_fast_mem(armv7m_cpu_t *c, emu_ir_fastmem_t *out)
     }
     r = emu_bus_find(c->bus, c->r[13] - 4u);
     if (r == NULL || r->kind != (uint8_t)EMU_MEM_RAM || r->host == NULL ||
-        r->size == 0u || r->base < 0x10000000u ||
+        r->size == 0u ||
         (r->perm & (EMU_PERM_R | EMU_PERM_W)) != (EMU_PERM_R | EMU_PERM_W)) {
         return false;
     }

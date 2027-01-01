@@ -332,6 +332,11 @@ static void armv7m_ops_boot(emu_cpu_t *cpu, const emu_boot_info_t *info)
     }
     /* The main stack is the one reset selects, and r13 mirrors it. */
     c->msp = c->r[ARMV7M_SP];
+#if ARMV7M_TU
+    if (armv7m_has_tu(c)) {
+        armv7m_tu_started(c);
+    }
+#endif
 }
 
 /*
@@ -544,6 +549,7 @@ static void armv7m_ops_status(const emu_cpu_t *cpu, emu_cpu_status_t *out)
     out->fault_why =
         c->lockup ? "lockup, a fault at a priority that cannot take one" : NULL;
     out->reset_by = c->reset_by;
+    out->restarts = c->reset_by != NULL;
 #if ARMV7M_CORE_COUNT > 1
     if (c->mp) {
         out->wakeable = armv7m_mp_wakeable(c);

@@ -1430,6 +1430,24 @@ void armv7m_tu_reset(armv7m_cpu_t *c)
     look(c);
 }
 
+static bool g_slept;
+
+void armv7m_tu_sleeps(const armv7m_cpu_t *c)
+{
+    g.from = c->r[ARMV7M_PC];
+    g_slept = true;
+}
+
+void armv7m_tu_started(armv7m_cpu_t *c)
+{
+    if (!g_slept) {
+        return;
+    }
+    g_slept = false;
+    armv7m_tu_exception(c, ARMV7M_TU_ENTER, 1u);
+    look(c);
+}
+
 void armv7m_tu_set_swo(armv7m_cpu_t *c, bool parallel, emu_swo_fn fn, void *ctx)
 {
     g_swo.parallel = parallel;

@@ -30,6 +30,7 @@ typedef enum {
     EMU_RUN_OUTCOME_HALTED = 0, /* the guest stopped, or parked for ever */
     EMU_RUN_OUTCOME_CAPPED, /* the instruction cap was reached       */
     EMU_RUN_OUTCOME_RELOAD, /* a new image arrived; rebuild and rerun*/
+    EMU_RUN_OUTCOME_RESTART, /* the guest reset the system; go on    */
 } emu_run_outcome_t;
 
 typedef struct emu_run_env {

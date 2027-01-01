@@ -92,16 +92,12 @@ USB are at the other end of a link ([virtio.md](virtio.md)).
 - [ ] **Breakpoints and the halting debug registers**: the FPB, DHCSR and its
       neighbours ([frontend/armv7m.md](frontend/armv7m.md)); and Secure debug
       ([frontend/armv8m-tz.md](frontend/armv8m-tz.md)).
-- [ ] **AIRCR.SYSRESETREQ restarts the guest**, where it stops the run
-      ([frontend/armv7m.md](frontend/armv7m.md#not-done)).
 - [ ] **The RP2350's IDAU**, beside the SAU
       ([frontend/armv8m-tz.md](frontend/armv8m-tz.md)).
 - [ ] **What the M55 answered and is not modelled**: VIWDUP and VDWDUP given what
       the manual forbids, a branch to `0xF0000000`
       ([frontend/armv81m.md](frontend/armv81m.md)); and its performance counters,
       RAS and the TCMs' registers.
-- [ ] **Inlined memory for a guest whose RAM is below 0x10000000**
-      ([frontend/armv7m.md](frontend/armv7m.md#not-done)). *Small.*
 - [ ] **The whole F746 firmware as a guest**: it drives 366 registers of the STM32,
       so it is a model of the part, and a change of direction to be decided first
       ([frontend/armv7m.md](frontend/armv7m.md#not-done)).

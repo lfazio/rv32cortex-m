@@ -59,6 +59,8 @@
 #define TRCLAR 0xE0041FB0u
 #define TRCLSR 0xE0041FB4u
 
+extern const emu_cpu_ops_t armv7m_frontend;
+
 static uint8_t g_ram[RAM_SIZE];
 static armv7m_cpu_t g_cpu;
 static emu_bus_t g_bus;
@@ -948,6 +950,49 @@ static void test_reset(void)
     CHECK_EQ(g_cpu.r[1], 3u); /* locked, and with a lock */
     CHECK_EQ(g_cpu.r[3], 3u);
     CHECK_EQ(g_pin.n, 0u);
+}
+
+/*
+ * One that the program asked for is not a start to these units: an F746 has all
+ * of them as they were, CYCCNT counting, and its DWT says that exception 1 has
+ * been entered (tests/armv7m-diff/reset.c, for the registers).
+ */
+static void test_system_reset(void)
+{
+    static const uint8_t k_said[] = {0x0Eu, 0x01u, 0x10u};
+    const emu_boot_info_t info = {.ram_base = RAM_BASE, .ram_size = RAM_SIZE};
+    emu_cpu_t *const cpu = (emu_cpu_t *)(void *)&g_cpu;
+
+    for (unsigned asked = 0u; asked < 2u; asked++) {
+        fresh();
+        code((const uint16_t[]){0xE7FEu}, 1u);
+        g_ram[4] = (uint8_t)((CODE + 1u) & 0xFFu);
+        g_ram[5] = (uint8_t)((CODE >> 8) & 0xFFu);
+        g_ram[7] = (uint8_t)(CODE >> 24);
+        poke(ITM_LAR, 0xC5ACCE55u);
+        poke(DWT + 0xFB0u, 0xC5ACCE55u);
+        poke(ITM_TER, 1u);
+        poke(ITM_TCR, 1u | (1u << 3) | (1u << 16));
+        poke(DWT, 1u | (1u << 16));
+        run(100u, 7u);
+        g_pin.n = 0u;
+        if (asked != 0u) {
+            CHECK_EQ(armv7m_scs_ops.write(&g_cpu, 0xD0Cu, 4u, 0x05FA0004u),
+                     EMU_FAULT_NONE);
+            CHECK_EQ(g_cpu.state, EMU_STATE_HALTED);
+        }
+        armv7m_frontend.reset(cpu, RAM_BASE);
+        armv7m_frontend.boot(cpu, &info);
+        CHECK_EQ(g_cpu.r[ARMV7M_PC], CODE);
+        CHECK_EQ(armv7m_tu_enabled(), asked != 0u);
+        armv7m_tu_slice(&g_cpu);
+        said("a system reset", k_said, asked != 0u ? sizeof(k_said) : 0u);
+        if (asked != 0u) {
+            CHECK_EQ(peek(DWT_CYCCNT), 100u);
+            run(10u, 10u);
+            CHECK_EQ(peek(DWT_CYCCNT), 110u);
+        }
+    }
 }
 
 /*
@@ -2562,6 +2607,7 @@ void test_armv7m_tu(void)
     test_stamped_by_a_program();
     test_values_of_a_fault();
     test_reset();
+    test_system_reset();
     armv7m_tu_set_swo(&g_cpu, false, NULL, NULL);
 }
 #else

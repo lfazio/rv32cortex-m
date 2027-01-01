@@ -542,6 +542,39 @@ board. None of it is on a path that a program runs: CoreMark on the F746 takes
 135.78 host cycles an instruction interpreted, for 135.88 before, and 13.13
 translated, for 13.31.
 
+## A system reset
+
+AIRCR.SYSRESETREQ starts the guest again, on all six Cortex-Ms: every core is
+reset, each device that the emulator makes is as it was at the start, and
+**memory is left alone**, so that a program finds what it kept there. The run
+says so and goes on, its count of instructions and its cap with it:
+
+```
+emu: core 0: system reset by SYSRESETREQ, pc 08000258; the guest starts again
+```
+
+The F746 was asked what it leaves (`tests/armv7m-diff/reset.c`, `run.py --suite
+reset`, 2027-01-01): 103 lines, all given back on both backends, and replayed by
+`ctest -R board-reset`. SRAM1 and the ITCM keep what they held, and the
+registers of the system are a start's. **The trace units are not reset at all**:
+DEMCR.TRCENA, the DWT, the ITM, the TPIU and the ETM are as the program left
+them, locks included, and CYCCNT goes on counting -- as the manual has it, and as
+nothing here did. With exceptions traced, the DWT says that exception 1 was
+entered. What the ETM says through a reset is a reading of its manual: on the
+board the reset changes the clock in the middle of the stream, and what came was
+not to be read.
+
+`again.c` is a guest that asks for it three times, from a line of a program,
+from a loop that is in translated code by then and from SysTick's handler, and
+with two cores a fourth, from the second: that one has stopped with the first
+and waits in the boot ROM again.
+
+A frontend says that its reset starts the guest again by
+`emu_cpu_status_t::restarts`, beside the name of what asked, and the run loop
+does the rest (`emu_session_restart`). The watchdogs of PowerPC and G4MH do not
+say it: a guest that started again there would hide the one event that a
+watchdog's test is about, and the run stops.
+
 ## Two cores
 
 `--cores 2` gives any of the Cortex-Ms a second one. The architecture says
@@ -741,7 +774,12 @@ What a block may assume, and what invalidates it:
   the dispatcher looks.
 - **Generation** (`jit_gen`): any MPU register write, and CCR's
   UNALIGN_TRP or DIV_0_TRP changing. The inlined memory window and the
-  native divide are specialised on those.
+  native divide are specialised on those. The window is the RAM the stack
+  is in, **at any address**: below `0x10000000` it was refused from the
+  first commit on, with no reason beside it, and a guest there took the
+  checked path for every access. With its RAM at `0x10000` Dhrystone took
+  418.5 M host instructions for 117.7 now, CoreMark 319.7 for 144.6
+  (callgrind, 2027-01-01; `test_armvm_window`).
 - **Self-modifying code**: nothing on this architecture announces it, so
   a store into a page translated code came from (`smc_*`, a bitmap of
   writable pages) discards the translations -- and **stops the block
@@ -1225,14 +1263,6 @@ the host's, so "copy it" is unlikely to survive contact.
   143.6 host cycles an instruction against RV32's 103.0, both from
   ITCM now ([performance.md](../performance.md#the-interpreters-loops-in-itcm)). A decode cache is not the way to close it; see
   [the run loop in ITCM](#the-run-loop-in-itcm-and-the-decode-cache-that-lost).
-- **AIRCR.SYSRESETREQ stops the run** rather than restarting the
-  guest -- no platform here restarts one -- and the run summary says
-  so: `emu: core 0 stopped: system reset by SYSRESETREQ`
-  (`emu_cpu_status_t::reset_by`, which the PowerPC watchdog uses too).
-  It used to halt with nothing printed.
-- **Guests below 0x10000000 get no inlined memory.** The window is the
-  RAM the stack is in; a guest whose RAM is mapped low takes the checked
-  path for every access.
 - **Interrupt latency under the JIT is a block**, and SysTick advances at
   block boundaries; a guest reading `SYST_CVR` inside a block sees the
   value from its start.

@@ -71,6 +71,9 @@ bool emu_virtio_init(emu_bus_t *bus, emu_virtio_irq_fn irq, void *irq_ctx);
  */
 bool emu_virtio_remap(emu_bus_t *bus);
 
+/* Each device reset where it is: the guest that used them starts again. */
+void emu_virtio_reset(void);
+
 /*
  * And on another core's bus, the devices as they are: every core sees them
  * at the same addresses, and a kernel lets whichever it likes drive one. For

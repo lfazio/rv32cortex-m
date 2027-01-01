@@ -42,10 +42,29 @@ static bool waits_for_nmi(emu_system_t *sys, const emu_run_env_t *env)
     return st.state == EMU_STATE_WFI;
 }
 
+/*
+ * Has a guest asked for a reset that starts it again? A core that has stopped
+ * gives its slice back short, so nothing is asked until one has; and where
+ * there are several, a system reset has stopped them all.
+ */
+static bool restarts(emu_system_t *sys)
+{
+    for (unsigned i = 0; i < sys->ncores; i++) {
+        emu_cpu_status_t st;
+
+        emu_core_status(&sys->core[i], &st);
+        if (st.reset_by != NULL && st.restarts) {
+            return true;
+        }
+    }
+    return false;
+}
+
 emu_run_outcome_t emu_run_system(emu_system_t *sys, const emu_run_env_t *env,
                                  uint64_t *retired_total)
 {
-    uint64_t nmi_at = env->nmi_at;
+    /* Once in a run, which a guest's restart goes on with. */
+    uint64_t nmi_at = (env->nmi_at > *retired_total) ? env->nmi_at : 0u;
 
     for (;;) {
         uint32_t did = 0u;
@@ -99,6 +118,16 @@ emu_run_outcome_t emu_run_system(emu_system_t *sys, const emu_run_env_t *env,
          */
         emu_board_poll();
         emu_debug_poll();
+
+        /*
+         * Before an image that arrived in the same slice: what a reset
+         * leaves standing is this guest's (emu_cpu_status_t::restarts). And
+         * after the cap, or a guest that only resets would never meet it.
+         */
+        if (did < slice && restarts(sys) &&
+            (env->max_insn == 0u || *retired_total < (uint64_t)env->max_insn)) {
+            return EMU_RUN_OUTCOME_RESTART;
+        }
 
         /*
          * An image can arrive at any point, and the caller has to rebuild

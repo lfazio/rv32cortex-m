@@ -141,6 +141,13 @@ void armv7m_set_pending(armv7m_cpu_t *c, uint32_t exc, bool on)
  */
 void armv7m_reset_state(armv7m_cpu_t *c)
 {
+#if ARMV7M_TU
+    const bool again = c->reset_by != NULL;
+
+    if (again && armv7m_has_tu(c)) {
+        armv7m_tu_sleeps(c);
+    }
+#endif
     memset(c->r, 0, sizeof(c->r));
     c->xpsr = ARMV7M_T;
     c->msp = 0u;
@@ -205,7 +212,12 @@ void armv7m_reset_state(armv7m_cpu_t *c)
     }
 #endif
 #if ARMV7M_TU
-    armv7m_tu_reset(c);
+    /* A power-on's alone: what SYSRESETREQ finds in DEMCR.TRCENA, the DWT,
+     * the ITM, the TPIU and the ETM it leaves there, and CYCCNT counts on
+     * (reset.c, which an F746 answered). */
+    if (!again) {
+        armv7m_tu_reset(c);
+    }
 #endif
 #if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) {
