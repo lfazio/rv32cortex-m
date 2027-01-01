@@ -8364,3 +8364,17 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
 - **Moving a table moves what is beside it.** The table of the JIT's blocks went to the memory where its buffer is, above
   it, and the buffer slid 20 KB down: CoreMark 0.8% slower and `vfbench` 1.0%. The table below and the buffer at the address it had:
   0.4% and nothing.
+- **What one backend's measure threw out is asked of the other before it stays there.** Writes of guest state that
+  only a side exit can show were moved to the exit, flags and registers alike. On the F746 the registers' were no
+  faster on four frontends and were taken out, with the reason beside it; x86-64 kept them, and the list had "callgrind
+  of the host, before and after" as a thing to do if there was time. The whole matrix's one red row, `host-evict`, was a
+  clock two ticks out, because code 1 to 9% larger had filled a 256 KB buffer that it used to fit. Then the count was
+  taken: RV32 CoreMark +2.6%, PowerPC's +1.2%. Three causes, and each needed the last one gone to be seen: the
+  registers; PowerPC's CR field at the offset where the others have their flags, moved as if it were flags, +1.0% of
+  what its translated code runs; and every exit looking through the block for what was kept for it, in blocks where nothing
+  was. Both are 0.00% now, and ARMv7-M went from -1.65% to -2.37%.
+- **Two readings late by the same amount agree.** `guest-armv6m-coremark-both` asked for the same ticks from both backends
+  and had them, so a comment said that they "must". SysTick read in translated code is its value where the chain began: both
+  readings were two instructions late, one at each end. Where the buffer has compacted between the two the second is the
+  interpreter's, and exact. At 20 sizes of the buffer on four cores 57 runs of 80 are 2 apart, and it was so before any
+  of this work. The ticks may be a block apart now, 64 where a lost interrupt is 10,000, and the retired count not one.

@@ -4695,7 +4695,7 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
          */
         cmp_operands(in->a, in->b);
         uint8_t *const not_taken = x86_jcc32((uint8_t)(k_cc[in->aux] ^ 1u));
-        if (!lower_sunk((uint32_t)(in - g_insns), t)) {
+        if (g_sink.outs && !lower_sunk((uint32_t)(in - g_insns), t)) {
             return false;
         }
         x86_st_cpu_imm32(t->pc_offset, in->imm);

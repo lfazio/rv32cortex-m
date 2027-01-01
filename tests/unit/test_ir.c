@@ -5448,8 +5448,8 @@ static void sink_block(bool exits)
 /*
  * The flags' word may be a register too. A PUT of it writes over a SETF's
  * bits: they are for the exits before it, and made at one behind it they are
- * wrong. That PUT itself is moved by a backend with a slow path and by no
- * other, even where the next writes over it.
+ * wrong. That PUT itself is not moved to an exit, even where the next writes
+ * over it: PowerPC, which has no flags, has a field of its CR at that offset.
  */
 static void test_sink_flag_word(void)
 {
@@ -5476,9 +5476,9 @@ static void test_sink_flag_word(void)
         for (uint32_t i = 0u; i < COUNT; i++) {
             g_b.insn[i].live = g_b.insn[i].defs;
         }
-        CHECK_EQ(emu_ir_sink(&g_b, &t, access != 0u, &s), 1u + access);
+        CHECK_EQ(emu_ir_sink(&g_b, &t, access != 0u, &s), 1u);
         CHECK_EQ(s.until[SET], OUT1);
-        CHECK_EQ(s.until[WORD], (access != 0u) ? OUT2 : 0u);
+        CHECK_EQ(s.until[WORD], 0u);
         /* four bits do not write over a word */
         CHECK_EQ(s.until[WORD2], 0u);
         CHECK_EQ(s.until[SET2], 0u);
@@ -5489,21 +5489,22 @@ static void test_sink_flag_word(void)
  * Where each write is made, one by one, for a backend with a slow path to an
  * access and for one without: for the flags, the last exit that is before
  * the next flags; for what computes for them alone, theirs. A PUT is kept for
- * an access and an exit alike by the first, and for neither by the second,
- * to which an access is where everything has to be in place.
+ * an access by the first, unless an exit comes before the next of its
+ * register, and for neither by the second, to which an access is where
+ * everything has to be in place.
  */
 static void test_sink_places(void)
 {
     static emu_ir_sink_t s;
-    enum { MUL = 2, SUB, PUT, OUT1, ADD, PUT1, OUT2, XOR, XORF, PC, LOAD, OUT3, LAST,
-           PUT2, OUT, COUNT };
+    enum { MUL = 2, SUB, PUT, OUT1, ADD, PUT1, OUT2, XOR, XORF, PUT4, PC, LOAD, PUT5, OUT3,
+           LAST, PUT2, OUT, COUNT };
     static const uint16_t k_want[2][COUNT] = {
         {[MUL] = OUT1, [SUB] = OUT1, [OUT1] = EMU_IR_SINK_BARRIER, [ADD] = OUT2,
          [OUT2] = EMU_IR_SINK_BARRIER, [OUT3] = EMU_IR_SINK_BARRIER,
          [OUT] = EMU_IR_SINK_BARRIER},
         /* the product is wanted by an exit, where x86-64 does not make one */
-        {[SUB] = OUT1, [PUT] = OUT1, [OUT1] = EMU_IR_SINK_BARRIER, [ADD] = OUT2,
-         [PUT1] = OUT3, [OUT2] = EMU_IR_SINK_BARRIER, [XOR] = OUT3, [XORF] = OUT3,
+        {[SUB] = OUT1, [OUT1] = EMU_IR_SINK_BARRIER, [ADD] = OUT2,
+         [OUT2] = EMU_IR_SINK_BARRIER, [XOR] = OUT3, [XORF] = OUT3, [PUT4] = LOAD,
          [PC] = LOAD, [OUT3] = EMU_IR_SINK_BARRIER, [OUT] = EMU_IR_SINK_BARRIER},
     };
 
@@ -5527,11 +5528,13 @@ static void test_sink_places(void)
 
         (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_LOGIC, x, EMU_IR_NO_TEMP, 0u,
                           EMU_IR_F_ALL);
+        emu_ir_put(&g_b, 4u, a);
         setpc(0x600u);
 
         const uint16_t v = emu_ir_emit(&g_b, EMU_IR_LOAD, EMU_IR_MEM_AUX(4u, 0u), a,
                                        EMU_IR_NO_TEMP, 0u, 0u);
 
+        emu_ir_put(&g_b, 4u, b);
         (void)emu_ir_emit(&g_b, EMU_IR_EXIT_IF, EMU_IR_C_NE, v, b, 0x708u, 0u);
         (void)emu_ir_emit(&g_b, EMU_IR_SETF, EMU_IR_FS_LOGIC, v, EMU_IR_NO_TEMP, 0u,
                           EMU_IR_F_ALL);

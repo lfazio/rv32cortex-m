@@ -726,6 +726,12 @@ follows it, where the interpreter would have reloaded the old value
 first. Both are timing, as an interrupt arriving a block late is; the
 nvic guest waits for CVR to move before it changes RVR.
 
+CoreMark's ticks are two such readings, and mostly agree with the
+interpreter's because both are late by the same two instructions. Where the buffer
+has compacted in between, the second is made by the interpreter and is exact: at 57
+of 80 sizes of the buffer, 72 KB to 256 on four cores, the total was 2 more. Its
+`-both` tests allow a block's 64 (`SAME_NEAR`); the retired count is compared exactly.
+
 What a block may assume, and what invalidates it:
 
 - **Context** (`armv7m_jit_ctx`): Thumb, inside IT, Handler mode,

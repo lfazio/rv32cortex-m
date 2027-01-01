@@ -270,6 +270,10 @@ Each has cost more than one session, and every one recurred.
 - **A pass pattern without a fail pattern passes a failing run**: PowerPC's
   isatest printed FAIL lines and its end marker, and its ctest matched
   only the marker (fixed in 83115b8).
+- **Two readings late by the same amount agree**: CoreMark's ticks were equal on both backends by
+  two instructions' lateness at each end, and 2 apart at 57 of 80 sizes of the code buffer, on
+  `main` too; only the row that compacts on the host (`host-evict`) ever stood at another
+  (`SAME_NEAR`).
 - **"Nothing failed" also passes when nothing ran.** Assert something only
   a completed run produces (`PPC-ISATEST-END`); a capped run is a verdict
   of its own (riscv-tests reported 77/77 while 64 of them looped in their
@@ -1199,6 +1203,10 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   was 1.6-2.0% slower until SETF stopped copying its operands into r0
   and r1, then 0.62% faster. Read the emitted code before blaming the
   design.
+- **What one backend's measure threw out is asked of the other before it stays there**: registers
+  written at the exits that need them were left out of Thumb-2, no faster on the F746, and left in
+  x86-64 unmeasured, where PowerPC's translated code ran 1.0% more and was 9% larger
+  (`emu_ir_sink_t::outs`). The word that the flags are in is a CR field where there are none.
 - **What the JIT emits is the cost on a fixed cache** -- and on a fixed
   temp budget: PowerPC's efsmul in IR took 60 of Thumb-2's 256 temps a
   block, cut Whetstone's blocks (entries +38%) and was 19% slower, where

@@ -1057,6 +1057,10 @@ foreach(_core armv8m armv8m-tz armv81m armv81m-tz armv6m)
                                  ${_want} --frontend ${_core} --max-insn ${_cap})
                 set_tests_properties(guest-${_core}-${_name}-both PROPERTIES
                     LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
+                if(_name STREQUAL "coremark") # a block's length, A7_MAX_BLOCK_INSNS
+                    set_tests_properties(guest-${_core}-${_name}-both PROPERTIES
+                        ENVIRONMENT "SAME_NEAR=64 ^Total ticks")
+                endif()
             endif()
         endif()
     endforeach()

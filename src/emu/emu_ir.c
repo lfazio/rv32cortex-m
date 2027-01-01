@@ -2471,16 +2471,21 @@ typedef struct {
     uint32_t at;
     uint32_t bits;
     uint16_t last;
+    bool out; /* an exit before that may be taken with it */
 } over_t;
 
 #define SINK_WORDS 24u
 
-/* Insn i reads every word but the one at `but`: it is their last reader, for
- * those that have had none since, going back. */
-static void over_read(over_t *w, uint32_t n, uint32_t i, uint32_t but)
+/* Insn i reads every word, or an exit there every one but the pc: it is their
+ * last reader, for those that have had none since, going back. */
+static void over_read(over_t *w, uint32_t n, uint32_t i, bool out, uint32_t pc)
 {
     for (uint32_t k = 0u; k < n; k++) {
-        if (w[k].last == 0u && w[k].at != but) {
+        if (out && w[k].at == pc) {
+            continue;
+        }
+        w[k].out |= out;
+        if (w[k].last == 0u) {
             w[k].last = (uint16_t)i;
         }
     }
@@ -2505,6 +2510,7 @@ uint32_t emu_ir_sink(const emu_ir_block_t *b, const emu_ir_target_t *t,
     const uint32_t nt =
         (b->next_temp < EMU_IR_MAX_TEMPS) ? b->next_temp : EMU_IR_MAX_TEMPS;
 
+    s->outs = false;
     memset(s->until, 0, b->count * sizeof(s->until[0]));
     memset(s->late, 0, nt * sizeof(s->late[0]));
     memset(s->here, 0, nt * sizeof(s->here[0]));
@@ -2554,7 +2560,7 @@ uint32_t emu_ir_sink(const emu_ir_block_t *b, const emu_ir_target_t *t,
         case EMU_IR_LOAD:
         case EMU_IR_STORE:
             if (access) {
-                over_read(w, n, i, UINT32_MAX);
+                over_read(w, n, i, false, t->pc_offset);
             } else {
                 n = 0u;
             }
@@ -2568,7 +2574,7 @@ uint32_t emu_ir_sink(const emu_ir_block_t *b, const emu_ir_target_t *t,
                 w[0] = (over_t){.at = t->pc_offset, .bits = UINT32_MAX};
                 n = 1u;
             } else {
-                over_read(w, n, i, t->pc_offset);
+                over_read(w, n, i, true, t->pc_offset);
             }
             break;
         default:
@@ -2584,9 +2590,12 @@ uint32_t emu_ir_sink(const emu_ir_block_t *b, const emu_ir_target_t *t,
         if (bits != 0u) {
             over_t *o = over_find(w, n, at);
 
+            /* To an exit go the flags alone: a PUT made there saves a store,
+             * and keeps its value's register until then. */
             if (o != NULL && (bits & ~o->bits) == 0u &&
-                (access || in->op == (uint8_t)EMU_IR_SETF)) {
+                (in->op == (uint8_t)EMU_IR_SETF || (access && !o->out))) {
                 s->until[i] = o->last; /* 0 with no access to keep it for */
+                s->outs |= o->out && in->op == (uint8_t)EMU_IR_SETF;
             }
             if (o == NULL && n < SINK_WORDS) {
                 o = &w[n++];

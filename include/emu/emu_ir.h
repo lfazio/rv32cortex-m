@@ -2422,13 +2422,15 @@ uint32_t emu_ir_regalloc(const emu_ir_block_t *b, uint32_t nregs, bool consts,
  * taken, and what is written over before anything else reads it is for that
  * path alone. Compiled code is full of it -- a compare, a branch, and the
  * next compare. Each up to and with `until` makes the write where it
- * leaves; the pc is not among them, since the exit writes its own.
+ * leaves; the pc is not among them, since the exit writes its own. Nor is a
+ * PUT, which has an exit for a barrier: made there it saves a store and
+ * keeps its value's register until then, and CoreMark was no faster for it
+ * on any of four frontends on the F746 and 1% slower for PowerPC on x86-64
+ * (docs/backend/thumb2.md, docs/backend/x86_64.md).
  *
  * `access` is false for a backend that has no slow path to make a write in
  * (Thumb-2). Then a LOAD or a STORE is a barrier to all that is before it,
- * and what is sunk is a SETF and what computes for it: a PUT there saved a
- * store and kept its value's register longer, and CoreMark on the F746 was
- * no faster for it on any of four frontends (docs/backend/thumb2.md).
+ * and what is sunk is a SETF and what computes for it.
  */
 #define EMU_IR_SINK_BARRIER 0xFFFFu
 
@@ -2438,6 +2440,7 @@ struct emu_ir_sink {
      * anything else does */
     uint16_t late[EMU_IR_MAX_TEMPS];
     bool here[EMU_IR_MAX_TEMPS];
+    bool outs; /* something is kept for an EXIT_IF: else none has to look */
 };
 
 static inline bool emu_ir_sunk(const emu_ir_sink_t *s, uint32_t i)
