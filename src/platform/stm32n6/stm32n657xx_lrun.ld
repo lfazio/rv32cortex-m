@@ -400,6 +400,19 @@ SECTIONS
   _eNSCVeneer = .;
 
   /*
+   * The table of the JIT's blocks, 18 KiB at 256 of them, below its buffer.
+   * Nothing zeroes it: an entry is written whole when a block is made, and
+   * none is read past their count, which is in .bss (emu_jit.c,
+   * g_block_count).
+   */
+  .jittab (NOLOAD) :
+  {
+    . = ALIGN(8);
+    *(.bss.g_blocks .bss.g_blocks.lto_priv*)
+    . = ALIGN(8);
+  } >JITRAM
+
+  /*
    * Before .bss, whose wildcard would otherwise take the buffer first.
    * By name as well as by section: a build directory whose cache still
    * says EMU_JIT_CODE_SECTION="" puts it in .bss.g_static_code. NOLOAD:
@@ -407,7 +420,7 @@ SECTIONS
    */
   .jitram (NOLOAD) :
   {
-    . = ALIGN(8);
+    . = ALIGN(4096);
     *(.jitram)
     *(.bss.g_static_code*)
     . = ALIGN(8);

@@ -70,21 +70,24 @@ kept because every part of it was carried out: the shared runner
   the first thing that would *check* that claim.
 - Helium (MVE) is **not** the port: it is a second, wider emitter, and
   it is where a guest has vector instructions to lower -- RV32's vector
-  unit: the unmasked single-width integer operations and the
-  whole-group copies, vecbench 18% fewer cycles under the JIT
+  unit: the integer operations, the compares, the whole-group copies and
+  single precision, vecbench 18% fewer cycles under the JIT for the first
+  of them and vfbench 27% for the last
   ([backend/thumb2.md](../backend/thumb2.md#helium-mve-on-the-n6)).
   The boot ROM loads the image into AXISRAM2 at `0x34180400`, 511 KiB at
   most, which the firmware's code and its RAM share: the line is
   `EMU_N6_ROM_KIB` (passed to the linker script as `__emu_rom_k`), by
-  what the build holds -- 280 KiB for RV32, 352 with the vector unit or for
-  ARMv8.1-M, 260 for the others, and 64 more with the network (68 where it is
-  352, ROM and RAM together leaving 13 KiB of the 511). There was no room left in it
+  what the build holds -- 280 KiB for RV32, 368 with the vector unit or for
+  ARMv8.1-M, 416 for that with TrustZone, 260 for the others, and 64 more with the
+  network, with which TrustZone does not fit
+  ([memory.md](../memory.md#the-room-left-on-each-board)). There was no room left in it
   for a Cortex-M55's trace units, nor for them and TrustZone: with ARMv8.1-M or the
   Security Extension this image is built without (`EMU_ARMV7M_TU=0`), and a guest that
   reads `CYCCNT` there has a BusFault. **The JIT's 128 KB buffer
   is not in that RAM** (2026-11-28): it is at the top of what was the
   guest's AXISRAM, just below the image (`.jitram`, `__emu_jit_k`), and
-  the guest has 1,407 KiB where it had 1,535, and 1,379 with the network, whose
+  the guest has 1,387 KiB where it had 1,535, the table of the buffer's blocks
+  below it (`.jittab`, 2027-01-01), and 1,359 with the network, whose
   heap, pools, rings and stack are beside it (`.netram`, 28 KiB, 2026-12-29:
   ping, telnet and gdb over SLIP, asked with `check-host-net.sh --board DEV
   BUILD -- CMD`). With the buffer in

@@ -328,20 +328,25 @@ endif()
 # With TrustZone, 32 more, the two halves of its default guest with it:
 # 368 of code and 80 of RAM.
 #
+# Helium's floats (2027-01-01) are 3.6 KiB of lowering, and put the vector
+# unit's build 416 bytes past 352 KiB and the network's 3,424 past 420, with
+# 1.6 KiB of RAM to give. The table of the JIT's blocks went up below its
+# buffer (`.jittab`), 18 KiB, and the vector unit's line is 368. ARMv8.1-M's
+# with TrustZone had linked with 160 bytes to spare on 2026-12-31, and was
+# 4,736 over from the flags' work of the same day (92c74046) and 9,024 with
+# this: 393 KiB of code and 66 of RAM, 416 (build-matrix's n6-armv81m-tz).
+# With the network as well it is 455 and 71, which these 511 do not hold.
+#
 if(EMU_GUEST_ARCH_ARMV81M_TZ)
-    set(_n6_rom_kib 384)
+    set(_n6_rom_kib 416)
 elseif((RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32) OR _any_armv81m)
-    set(_n6_rom_kib 352)
+    set(_n6_rom_kib 368)
 elseif(EMU_GUEST_ARCH_RV32)
     set(_n6_rom_kib 280)
 else()
     set(_n6_rom_kib 260)
 endif()
-if(EMU_NET AND _n6_rom_kib GREATER 352)
-    math(EXPR _n6_rom_kib "${_n6_rom_kib} + 44")
-elseif(EMU_NET AND _n6_rom_kib EQUAL 352)
-    math(EXPR _n6_rom_kib "${_n6_rom_kib} + 68")
-elseif(EMU_NET)
+if(EMU_NET)
     math(EXPR _n6_rom_kib "${_n6_rom_kib} + 64")
 endif()
 set(EMU_N6_ROM_KIB "${_n6_rom_kib}" CACHE STRING
@@ -353,10 +358,14 @@ if(EMU_JIT AND EMU_JIT_CODE_BYTES GREATER 32768)
 else()
     set(_n6_jit_kib 0)
 endif()
-# And the network's buffers beside it, which nothing zeroes at the start.
+# And below it the table of its blocks, 72 bytes each and 80 with the byte
+# statistics, and the network's buffers. Nothing zeroes any of them.
 set(_n6_top_kib ${_n6_jit_kib})
+if(EMU_JIT)
+    math(EXPR _n6_top_kib "${_n6_top_kib} + (${EMU_JIT_BLOCKS} * 80 + 1023) / 1024")
+endif()
 if(EMU_NET)
-    math(EXPR _n6_top_kib "${_n6_jit_kib} + 28")
+    math(EXPR _n6_top_kib "${_n6_top_kib} + 28")
     target_compile_definitions(lwip PRIVATE MEMP_MEM_INIT=1)
 endif()
 target_link_options(emu-stm32n6 PRIVATE

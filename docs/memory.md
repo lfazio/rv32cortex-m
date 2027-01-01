@@ -218,7 +218,8 @@ own, and a board of what is left ([frontend/amiga.md](frontend/amiga.md)).
 
 ## The room left on each board
 
-As `build-matrix.sh` links them on 2026-12-24, each with its default guest.
+As `build-matrix.sh` links them on 2026-12-24, the N6's on 2027-01-01, each with its
+default guest.
 The guest's RAM is what the firmware does not use; under 8 KiB of it nothing
 links.
 
@@ -229,16 +230,22 @@ links.
 | `f446-net`, interpreted | 228,244 | 85,768 | |
 | `f746-rv32`, with the network | 298,848 of 1 MB | 163,552 | **ITCM: 14,992 of 16,384** |
 | `f746-g4`, with the network | 233,020 | 103,728 | **ITCM: 14,784** |
-| `n6-rv32` | 254,272 of 280 KB | 1,440,768 | ROM: 89% |
-| `n6-zve32f-net` | 422,656 of 420 KB (430,080) | 1,412,096 | **ROM: 98.3%**, the emulator's RAM 93% |
+| `n6-rv32` | 264,064 of 280 KB | 1,420,288 | ROM: 92% |
+| `n6-zve32f-net` | 433,504 of 432 KB (442,368) | 1,391,616 | **ROM: 98.0%**, the emulator's RAM 87% |
+| `n6-armv81m-tz` | 402,240 of 416 KB | 1,420,288 | ROM: 94%; with the network it does not link |
 | `rp2350-rv32` | 229,140 of 4 MB | 326,264 | |
 
 Two are walls: the next thing placed in the F746's ITCM may not fit, and a
 build with the network off, some 1 KB lighter there, does not show it; and
-the N6 with the vector unit and the network has 7,424 bytes of ROM left, and
-6,656 of RAM, since 2026-12-29: the vector permutations as instructions had put
-it 17,216 past its ROM, and the network's own 24 KB of buffers went to the top
-of the guest's memory, beside the JIT's (`.netram`). The
+the N6 with the vector unit and the network has 8,864 bytes of ROM left, and
+10,656 of RAM. Twice what the emulator holds went to the top of the guest's memory
+for it, where the JIT's buffer is: on 2026-12-29 the network's 24 KB of buffers
+(`.netram`), the vector permutations as instructions having put it 17,216 past its
+ROM, and on 2027-01-01 the table of the JIT's blocks (`.jittab`, 18 KB), Helium's
+floats having put it 3,424 past. The second cost RV32 CoreMark 0.4 to 0.6% under the JIT
+(10.38 to 10.42 host cycles an instruction, and 10.37 to 10.43 at another layout), and
+twice that while it had moved the buffer. What is left there for a third is the
+translator's own block, 10 KB. The
 F746's is a wall for a build type too: all of these are the default's,
 `RelWithDebInfo`, and at `Release`'s `-O3` what goes in ITCM is 20,400 bytes
 with RV32 and 17,008 with G4MH, which do not link (2026-12-28). The
