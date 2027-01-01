@@ -763,7 +763,8 @@ The same sources are built for a Cortex-M33 as `armv8m-*`, for
 armv81m`, with `vloops` besides: RV32's vectorised loops, for Helium. The
 Cortex-M33's run on `--frontend armv8m-tz` as well, in the Secure state all
 along, and `armv8m-tzone` on it alone: a Secure program with gates and a
-Non-secure one that calls them, in one image. The Cortex-M55's do the same
+Non-secure one that calls them, in one image; `armv8m-tzone-sram` is that again,
+linked in RAM for `--part rp2350`. The Cortex-M55's do the same
 on `--frontend armv81m-tz`, with `armv81m-tzone`. For a Cortex-M0+ they are
 `armv6m-*`, for `--frontend armv6m`, less the four that need an
 instruction or a fault register of ARMv7-M's, and

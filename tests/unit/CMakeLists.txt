@@ -873,7 +873,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         if(ARMV7M_CORE_COUNT GREATER 1)
             set(_two mp:59)
         endif()
-        foreach(_ans ${_two} tz:4637 etm:2851 sys:332 cases:1000 raw:1000
+        foreach(_ans ${_two} tz:4699 etm:2851 sys:332 cases:1000 raw:1000
                      forms:2107)
             string(REPLACE ":" ";" _ans "${_ans}")
             list(GET _ans 1 _count)
@@ -1090,6 +1090,41 @@ foreach(_core armv8m armv8m-tz armv81m armv81m-tz armv6m)
         endif()
     endforeach()
 endforeach()
+# The two halves in RAM, in an RP2350, whose own attribution unit has nothing to
+# say of it; and in flash, where it has.
+if(TARGET guest-armv8m-tzone-sram)
+    set(_bes interp)
+    if(EMU_JIT)
+        list(APPEND _bes jit)
+    endif()
+    foreach(_be IN LISTS _bes)
+        set(_jit "")
+        if(_be STREQUAL "jit")
+            set(_jit --jit)
+        endif()
+        add_test(NAME guest-armv8m-tz-tzone-rp2350-${_be}
+                 COMMAND emu-host --frontend armv8m-tz --part rp2350 ${_jit}
+                         --load 0x20010000 --max-insn 2000000
+                         "${CMAKE_BINARY_DIR}/guest/armv8m-tzone-sram.bin")
+        set_tests_properties(guest-armv8m-tz-tzone-rp2350-${_be} PROPERTIES
+            LABELS fast PASS_REGULAR_EXPRESSION "TZONE-OK")
+    endforeach()
+    # A part that is not this core's is refused and not ignored.
+    set(_ps armv8m-tz:stm32)
+    if(EMU_GUEST_ARCH_ARMV8M)
+        list(APPEND _ps armv8m:rp2350)
+    endif()
+    foreach(_p IN LISTS _ps)
+        string(REPLACE ":" ";" _p "${_p}")
+        list(GET _p 0 _fe)
+        list(GET _p 1 _part)
+        add_test(NAME part-${_fe}-${_part}
+                 COMMAND emu-host --frontend ${_fe} --part ${_part}
+                         "${CMAKE_BINARY_DIR}/guest/armv8m-tzone-sram.bin")
+        set_tests_properties(part-${_fe}-${_part} PROPERTIES
+            LABELS fast PASS_REGULAR_EXPRESSION "nothing of it is ${_fe}'s")
+    endforeach()
+endif()
 # How many blocks EMU_JIT_DIFF had an answer for: a reference that declines a
 # block says nothing, and declined most of ARMv7-M's while its flag word was out
 # of the state that was kept (106 checked of CoreMark's 520).

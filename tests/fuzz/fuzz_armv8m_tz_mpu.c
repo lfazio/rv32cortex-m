@@ -55,8 +55,13 @@
 #ifndef FUZZ_ARMV81M
 #define FUZZ_ARMV81M 0
 #endif
+#ifndef FUZZ_IDAU
+#define FUZZ_IDAU 0
+#endif
 #if FUZZ_ARMV81M
 #define NAME "fuzz-armv81m-tz-mpu"
+#elif FUZZ_IDAU
+#define NAME "fuzz-armv8m-tz-idau-mpu"
 #else
 #define NAME "fuzz-armv8m-tz-mpu"
 #endif
@@ -65,9 +70,17 @@
 /* The machine                                                         */
 /* ------------------------------------------------------------------ */
 
+#if FUZZ_IDAU
+/* Over the end of what both states call, or over the gates and the next
+ * such, as the input has it; the memory is the SAU's to say, then nobody's. */
+static uint32_t g_code_base;
+#define CODE_BASE g_code_base
+#define RAM_BASE 0x3FFFE000u
+#else
 #define CODE_BASE 0x20000000u
-#define CODE_SIZE 0x1000u
 #define RAM_BASE 0x80000000u
+#endif
+#define CODE_SIZE 0x1000u
 #define RAM_SIZE 0x4000u
 
 /* The harness's: a state's half is its vectors and then its stack. */
@@ -220,9 +233,37 @@ static int ref_region(const unit_t *u, uint32_t addr)
 typedef struct {
     bool ns, nsc;
     int region;
+    int iregion;
 } attr_t;
 
-/* SecurityCheck(), with the unit on and no IDAU. */
+#if FUZZ_IDAU
+/*
+ * IDAUCheck(): the RP2350's table as its datasheet prints it (10.2.2), for a
+ * load and for a fetch. 'E' exempt, 'N' Non-secure, 'C' Non-secure callable.
+ */
+static char ref_idau(uint32_t addr, bool fetch)
+{
+    static const struct {
+        uint32_t start, end;
+        char load, run;
+    } table[] = {
+        {0x00000000u, 0x000042FFu, 'E', 'E'}, {0x00004300u, 0x00007DFFu, 'E', 'N'},
+        {0x00007E00u, 0x00007FFFu, 'C', 'C'}, {0x10000000u, 0x1FFFFFFFu, 'N', 'N'},
+        {0x20000000u, 0x20081FFFu, 'N', 'N'}, {0x40000000u, 0x4FFFFFFFu, 'E', 'E'},
+        {0x50000000u, 0x5FFFFFFFu, 'E', 'E'}, {0xD0000000u, 0xDFFFFFFFu, 'E', 'E'},
+    };
+    const uint32_t a = addr < 0x10000000u ? addr % 0x8000u : addr; /* mirrored */
+
+    for (unsigned i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+        if (a >= table[i].start && a <= table[i].end) {
+            return fetch ? table[i].run : table[i].load;
+        }
+    }
+    return 'N'; /* "the remaining addresses" */
+}
+#endif
+
+/* SecurityCheck(), with the unit on. */
 static attr_t ref_attr(uint32_t addr, bool fetch, bool s)
 {
     static const struct {
@@ -234,11 +275,17 @@ static attr_t ref_attr(uint32_t addr, bool fetch, bool s)
         {0xE0040000u, 0x4000u}, /* TPIU, ETM, and what the M33 has by them */
         {0xE00FF000u, 0x1000u}, /* the ROM table */
     };
-    attr_t a = {.region = -1};
+    attr_t a = {.region = -1, .iregion = -1};
 
     if (fetch && (addr >> 28) == 0xFu) {
         return a;
     }
+#if FUZZ_IDAU
+    if (ref_idau(addr, fetch) == 'E') {
+        a.ns = !s;
+        return a;
+    }
+#endif
     if (FUZZ_ARMV81M && (addr >> 20) == 0xE00u) {
         a.ns = !s;
         return a;
@@ -260,6 +307,15 @@ static attr_t ref_attr(uint32_t addr, bool fetch, bool s)
     } else {
         a.region = -1;
     }
+#if FUZZ_IDAU
+    if (ref_idau(addr, fetch) == 'C') {
+        a.iregion = 2; /* what the part's TT says, and of nothing else */
+        if (a.ns) {
+            a.ns = false;
+            a.nsc = true;
+        }
+    }
+#endif
     return a;
 }
 
@@ -318,6 +374,7 @@ static uint32_t ref_tt(uint32_t addr, bool alt, bool forceunpriv)
 
         ns = a.ns;
         v |= (a.region >= 0) ? (1u << 17) | ((uint32_t)a.region << 8) : 0u;
+        v |= (a.iregion >= 0) ? (1u << 23) | ((uint32_t)a.iregion << 24) : 0u;
         v |= ns ? 0u : 1u << 22; /* S */
     }
     if (!R.npriv[R.s] || alt) {
@@ -1213,6 +1270,28 @@ static void do_step(in_t *in)
     case 7: { /* a data access and then another, which the core may answer
                * from what it learnt of the first (window()) */
         const uint32_t sel = byte(in);
+#if FUZZ_IDAU
+        if (op & 0x20u) { /* ...and at an end of what the part's unit says */
+            static const uint32_t ends[] = {
+                0x00004300u, 0x00007E00u, 0x00008000u, 0x0000FE00u,
+                0x10000000u, 0x40000000u, 0x60000000u, 0xD0000000u};
+            const uint32_t end = ends[sel & 7u];
+            const uint32_t data = CODE_BASE + 0x10u;
+
+            for (unsigned i = 0; i < 2u; i++) {
+                const uint32_t below = ((sel >> 3) ^ i) & 1u;
+                const uint32_t at = below ? end - 4u : end;
+                const uint32_t pc = below ? end - 2u : end;
+
+                if (sel & 0x40u) { /* the same of a fetch */
+                    do_insn(in, I_NOP, (sel & 0x20u) != 0u, NULL, &pc);
+                } else {
+                    do_insn(in, I_LDR, false, &at, &data);
+                }
+            }
+            break;
+        }
+#endif
         const unsigned r = sel % (NSAU - 1u);
         const unsigned o = (r + (sel >> 5)) % (NSAU - 1u);
         const uint32_t base = R.sau.base[r] & ~31u;
@@ -1236,8 +1315,13 @@ static void do_step(in_t *in)
                * an access -- where no register of the core's answers */
         static const uint32_t pages[] = {
             0xE0000000u, 0xE0002000u, 0xE0003000u, 0xE000E000u,
+#if FUZZ_IDAU
+            0x0FFFF000u, 0x0FFFE000u, 0x20081000u, 0xCFFFF000u,
+            0xD0000000u, 0x5FFFF000u, 0xDFFFF000u, 0x1FFFF000u,
+#else
             0xE000F000u, 0xE002E000u, 0xE002F000u, 0xE0040000u,
             0xE0042000u, 0xE0043000u, 0xE0044000u, 0xE00FF000u,
+#endif
             0xE0100000u, 0xF0000000u, 0x40000000u, 0x60000000u};
         const uint32_t sel = byte(in);
         const uint32_t which = byte(in);
@@ -1286,6 +1370,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
     if (!once) {
         once = true;
+        if (FUZZ_IDAU && !tz_set_part("rp2350")) {
+            abort();
+        }
         for (uint32_t i = 0; i < OWN_SIZE; i += 2u) {
             put16(&g_own[i], BKPT);
         }
@@ -1306,6 +1393,9 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
         }
     }
     g_st.inputs++;
+#if FUZZ_IDAU
+    g_code_base = (first & 0x40u) ? 0x00003C00u : 0x00007800u;
+#endif
 
     memset(&R, 0, sizeof(R));
     for (uint32_t i = 0; i < RAM_SIZE; i++) {

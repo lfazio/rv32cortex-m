@@ -144,10 +144,14 @@ void tz_write_control(armv7m_cpu_t *c, uint32_t v);
 typedef struct {
     bool ns;
     bool nsc;
-    int32_t region; /* the SAU's, or -1 */
+    int32_t region;  /* the SAU's, or -1 */
+    int32_t iregion; /* the part's own unit's, the same */
 } tz_attr_t;
 
 tz_attr_t tz_attr(const armv7m_cpu_t *c, uint32_t addr, bool fetch, bool s);
+
+/* emu_cpu_ops_t::set_part: the part with such a unit that there is here. */
+bool tz_set_part(const char *name);
 
 /* Forget what the attribution unit last said, once it may say otherwise. */
 void tz_windows_drop(armv7m_cpu_t *c);

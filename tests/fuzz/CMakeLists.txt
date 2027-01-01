@@ -363,8 +363,9 @@ endif()
 # completed, refused on fetch and on data, a fault escalated, an
 # unaligned access across a region's end, and blocks translated.
 #
-foreach(_m armv6m armv7m armv8m armv8m-tz armv81m armv81m-tz) # PMSAv6, v7, v8
-    string(TOUPPER ${_m} _M)
+foreach(_m armv6m armv7m armv8m armv8m-tz armv8m-tz-idau armv81m armv81m-tz)
+    string(REPLACE -idau "" _M ${_m}) # a part's unit beside the core's
+    string(TOUPPER ${_M} _M)
     string(REPLACE - _ _M ${_M})
     string(REPLACE - _ _f ${_m})
     if(NOT EMU_GUEST_ARCH_${_M})

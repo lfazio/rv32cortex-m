@@ -92,8 +92,6 @@ USB are at the other end of a link ([virtio.md](virtio.md)).
 - [ ] **Breakpoints and the halting debug registers**: the FPB, DHCSR and its
       neighbours ([frontend/armv7m.md](frontend/armv7m.md)); and Secure debug
       ([frontend/armv8m-tz.md](frontend/armv8m-tz.md)).
-- [ ] **The RP2350's IDAU**, beside the SAU
-      ([frontend/armv8m-tz.md](frontend/armv8m-tz.md)).
 - [ ] **What the M55 answered and is not modelled**: VIWDUP and VDWDUP given what
       the manual forbids, a branch to `0xF0000000`
       ([frontend/armv81m.md](frontend/armv81m.md)); and its performance counters,

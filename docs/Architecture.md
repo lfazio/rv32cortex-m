@@ -108,7 +108,7 @@ stated once by the frontend.
 | group | members |
 |---|---|
 | identity | `name`, `desc`, `elf_machine`, `ncores`, `max_cores` |
-| lifecycle | `instance`, `init`, `reset`, `boot`, `set_image` |
+| lifecycle | `instance`, `init`, `reset`, `boot`, `set_image`, `set_part` |
 | execution | `run`, `step`, `halt`, `invalidate`, `select_backend` |
 | its own devices | `add_shared_devices`, `add_core_devices`, `set_irq`, `set_unmask_hook`, `advance_time`, `set_time` |
 | platform services | `set_syscall`, `set_trace`, `set_cache` |

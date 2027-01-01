@@ -388,6 +388,15 @@ typedef struct emu_cpu_ops {
     const emu_guest_map_t *guest_map;
 
     /*
+     * Which microcontroller the core is in, by its name, for what is the
+     * part's and not the architecture's: an RP2350's attribution unit
+     * beside its Cortex-M33's own. Once, before a core is made; false for a
+     * part that means nothing to it. NULL for a frontend that is the same in
+     * every part, which is most.
+     */
+    bool (*set_part)(const char *name);
+
+    /*
      * What the platform lends a frontend that is a whole machine, with a
      * display, a keyboard and disks of its own making (emu_machine.h).
      * Called once, before anything else of this table but the description

@@ -26,7 +26,7 @@ state and runs as it did: every `armv8m-*` guest is a test here too.
 | Exceptions of both states: NVIC_ITNS, PRIS, BFHFNMINS, EXC_RETURN's S, ES and DCRS, r4 to r11 and the integrity signature under a frame, the registers cleared | implemented |
 | The FP context: NSACR, FPCCR's TS, S, LSPENS and CLRONRETS, VLSTM, VLLDM, the lazy save made for the other state | implemented |
 | TT, TTT, TTA, TTAT | implemented |
-| An IDAU | none: the attribution is the SAU's alone. A part has one of its own beside it, and the RP2350's is not modelled |
+| An IDAU, the part's own unit beside the SAU | the RP2350's, with `--part rp2350`: [below](#the-rp2350s-own-unit). Without it the attribution is the SAU's alone |
 | Secure debug: DAUTHCTRL, DEMCR's bits for it | not modelled |
 | The Security Extension of ARMv8.1-M | a frontend of its own: [armv81m-tz.md](armv81m-tz.md) |
 
@@ -53,11 +53,11 @@ read nor written**.
 
 | suite | asked | differ, interpreted and under the JIT |
 |---|---|---|
-| `tz` (`tz*.c`): both states | 4,637 | 0 |
+| `tz` (`tz*.c`): both states, and the part's own unit | 4,699 | 0 |
 | `sys`, from the Non-secure state, behind a Secure half that opens the gate (`--behind-gate`) | 332 | 0 |
 | `forms`, `raw`, `cases`, the same way | 4,107 | 0 |
 
-2026-12-25. The answers are in `answers/m33-*.tar.xz`, and ctest replays them
+2026-12-25, the last 62 on 2027-01-01. The answers are in `answers/m33-*.tar.xz`, and ctest replays them
 with no board (`armv8m-tz-board-*`).
 
 **The suite was written three times over.** 350 of its first 548 lines
@@ -127,9 +127,38 @@ enter, where both parts say that it is active. It is asked the 100 cases that ne
 (`--one-state`, the part's Secure one).
 
 A Secure fetch of a device's memory is `INVTRAN` where the SAU gives that memory
-to the other state, and IACCVIOL on an RP2350's own peripherals: its IDAU leaves
-them out of the question, which is not modelled ([TODO](../TODO.md)). The case
-asks at `0xA0000000`, which is nobody's.
+to the other state, and IACCVIOL on an RP2350's own peripherals, which
+[its IDAU](#the-rp2350s-own-unit) leaves out of the question. The case asks at
+`0xA0000000`, which is nobody's.
+
+## The RP2350's own unit
+
+A part may say whose an address is beside the SAU, and the more restrictive of
+the two wins; or that an address is *exempt*, and belongs to whoever asks. The
+RP2350 has such a unit, hardwired (its datasheet, 10.2.2). `--part rp2350` puts
+it there, and `-DEMU_GUEST_PART=rp2350` on a board:
+
+| | |
+|---|---|
+| the boot ROM's first `0x4300` bytes | exempt: what both states call |
+| the next, to `0x7DFF` | Non-secure to a fetch, exempt to a load |
+| its last 512 | the gates: Secure, and callable where the SAU allows it |
+| `0x40000000` to `0x5FFFFFFF`, and SIO at `0xD0000000` | exempt: the peripherals |
+| all else | the SAU's to say |
+
+So a Non-secure program reaches the peripherals with no region of the SAU spent
+on them, which is what it is for. The ROM's part of the map is again at every
+32 KB below `0x10000000`, and there an emulated core has its flash: **a program
+of two states for this part is linked in RAM**, as `armv8m-tzone-sram` is
+(`0x20010000`). At `0x08000000` its Secure half refuses the strings of the other,
+rightly.
+
+The part was asked (`tz_idau.c`): TT at 32 addresses under each thing the SAU can
+say, all of the ROM by the 32 bytes and all of memory by the megabyte, and loads
+and fetches by both states on either side of each limit. What the datasheet does
+not say: the unit gives a number, 2, to the gates alone, and TT has no region of
+the SAU to name for an exempt address. What a fetch alone is told, TT does not
+know, as the datasheet has it.
 
 ## The JIT
 

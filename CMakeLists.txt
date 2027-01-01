@@ -841,6 +841,8 @@ set(ARMV7M_CORE_COUNT "${_armv7m_cores}" CACHE STRING "Cortex-M cores a run may 
 # Cores a board's run has, for the frontends that start with one: the board's
 # --cores. 0 is the frontend's own count.
 set(EMU_GUEST_CORES "0" CACHE STRING "Board: cores of the guest, 0 for the frontend's count")
+# And its --part: what microcontroller the guest's core is in, or none.
+set(EMU_GUEST_PART "" CACHE STRING "Board: the part the guest's core is in (rp2350, for armv8m-tz)")
 
 # Processing elements to model. The RH850/U2B6 has three; the default is 1
 # because the constraint is memory -- 64 KiB of local RAM per PE does not
@@ -1715,6 +1717,9 @@ elseif(EMU_PLATFORM MATCHES "^(stm32(f446|f746|n6)|rp2350)$")
         "board: instructions before a guest is stopped (0: never)")
     add_compile_definitions(EMU_MAX_INSN=${EMU_MAX_INSN}u)
     add_compile_definitions(EMU_GUEST_CORES=${EMU_GUEST_CORES}u)
+    if(EMU_GUEST_PART)
+        add_compile_definitions(EMU_GUEST_PART="${EMU_GUEST_PART}")
+    endif()
     add_subdirectory(src/platform/${EMU_PLATFORM})
 else()
     message(FATAL_ERROR "unknown EMU_PLATFORM '${EMU_PLATFORM}'")

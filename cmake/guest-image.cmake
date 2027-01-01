@@ -137,6 +137,9 @@ function(emu_stage_guest_image out_bin)
         set(_src "${CMAKE_BINARY_DIR}/guest/armv8m-${ARMV8M_GUEST}.bin")
         set(_dep "${_src}" "guest-armv8m-${ARMV8M_GUEST}")
         set(_name "armv8m-${ARMV8M_GUEST}.bin")
+        if(ARMV8M_GUEST MATCHES "-sram$") # linked there: tests/guest
+            set(_load 0x20010000)
+        endif()
     elseif(EMU_GUEST_ARCH_ARMV81M)
         # And again -mcpu=cortex-m55, with the loops GCC makes for one.
         set(ARMV81M_GUEST "alu"

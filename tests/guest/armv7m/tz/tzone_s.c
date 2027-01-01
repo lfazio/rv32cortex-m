@@ -29,7 +29,7 @@
 #define NSACR 0xE000ED8Cu
 #define NVIC_ITNS0 0xE000E380u
 
-#define NS_ROM 0x08008000u
+#define NS_ROM (TZONE_ROM + 0x8000u)
 #define NS_RAM 0x20004000u
 #define NS_RAM_END 0x20008000u
 

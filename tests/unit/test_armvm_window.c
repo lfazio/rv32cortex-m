@@ -11,6 +11,7 @@
  */
 #include "tests.h"
 
+#include "../../src/frontend/armv7m/armv8m_tz.h"
 #include "armv7m/armv7m_backend.h"
 #include "armv7m/armv7m_cpu.h"
 #include "emu/emu_bus.h"
@@ -87,6 +88,83 @@ static void win_run(const char *name, uint32_t base, bool jit, bool mpu)
     CHECK_EQ(called, !inlined);
 }
 
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+/*
+ * How far the Non-secure state may go from an address without asking again, in
+ * a part whose own unit has a say: to the end of what that unit says, whatever
+ * is behind it. All of memory is Non-secure to the SAU here. Too wide is a
+ * hole in the wall between the two states, and shows only where there is memory
+ * on both sides; too narrow shows nowhere.
+ */
+static void part_windows(void)
+{
+    static const struct {
+        uint32_t lo, hi;
+        bool data, fetch;
+    } k[] = {
+        {0x00000000u, 0x000042FFu, true, true},
+        {0x00004300u, 0x00007DFFu, true, true},
+        {0x00007E00u, 0x00007FFFu, false, false},
+        {0x00008000u, 0x0000C2FFu, true, true},
+        {0x0000FE00u, 0x0000FFFFu, false, false},
+        {0x0FFF8000u, 0x0FFFC2FFu, true, true},
+        {0x0FFFFE00u, 0x0FFFFFFFu, false, false},
+        {0x10000000u, 0x1FFFFFFFu, true, true},
+        {0x20000000u, 0x2FFFFFFFu, true, true},
+        {0x30000000u, 0x3FFFFFFFu, true, true},
+        {0x40000000u, 0x4FFFFFFFu, true, false}, /* nothing is run there */
+        {0x50000000u, 0x5FFFFFFFu, true, false},
+        {0x60000000u, 0x6FFFFFFFu, true, true},
+        {0xC0000000u, 0xCFFFFFFFu, true, false},
+        {0xD0000000u, 0xDFFFFFFFu, true, false},
+    };
+    static emu_bus_t bus;
+    const emu_cpu_ops_t *const ops = emu_frontend_find("armv8m-tz");
+    emu_system_t sys;
+    armv7m_cpu_t *c;
+
+    memset(&sys, 0, sizeof(sys));
+    emu_bus_init(&bus);
+    CHECK(!ops->set_part("rp2040"));
+    CHECK(ops->set_part("rp2350"));
+    CHECK(emu_system_open(&sys, ops, &bus, 1u));
+    emu_system_reset(&sys, 0u);
+    c = (armv7m_cpu_t *)sys.core[0].cpu;
+    c->sau_ctrl = 1u;
+    c->sau_rbar[0] = 0u;
+    c->sau_rlar[0] = 0xFFFFFFE1u;
+    tz_set_state(c, false);
+    for (unsigned i = 0u; i < sizeof(k) / sizeof(k[0]); i++) {
+        const uint32_t at[3] = {k[i].lo, k[i].lo + 0x100u, k[i].hi - 3u};
+
+        for (unsigned n = 0u; n < 3u; n++) {
+            uint32_t lo = 1u;
+            uint32_t hi = 1u;
+            uint16_t hw;
+
+            CHECK_EQ(tz_data_span(c, at[n], &lo, &hi), k[i].data);
+            if (k[i].data) {
+                CHECK_EQ(lo, k[i].lo);
+                CHECK_EQ(hi, k[i].hi);
+            }
+            tz_windows_drop(c);
+            CHECK(tz_mem_fetch16(c, at[n], &hw) != ARMV7M_X_NONE); /* no memory */
+            CHECK_EQ(c->win_f_lo, k[i].fetch ? k[i].lo : 0xFFFFFFFFu);
+            CHECK_EQ(c->win_f_span, k[i].fetch ? k[i].hi - k[i].lo - 3u : 0u);
+        }
+    }
+    CHECK(ops->set_part(NULL)); /* and of no part again */
+    {
+        uint32_t lo = 1u;
+        uint32_t hi = 1u;
+
+        CHECK(tz_data_span(c, 0x7E00u, &lo, &hi));
+        CHECK_EQ(lo, 0u);
+        CHECK_EQ(hi, 0xDFFFFFFFu);
+    }
+}
+#endif
+
 void test_armvm_window(void)
 {
     static const char *const k_names[] = {"armv7m",  "armv8m",     "armv8m-tz",
@@ -109,4 +187,7 @@ void test_armvm_window(void)
         ran++;
     }
     CHECK(ran > 0u);
+#if EMU_GUEST_ARCH_ARMV8M_TZ
+    part_windows();
+#endif
 }

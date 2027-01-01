@@ -654,6 +654,12 @@ static int emu_main_body(int argc, char **argv)
     if (g_cfg.ops == NULL) {
         return 2;
     }
+    if (args.part != NULL &&
+        (g_cfg.ops->set_part == NULL || !g_cfg.ops->set_part(args.part))) {
+        emu_console_printf("emu: --part %s: nothing of it is %s's\n", args.part,
+                           g_cfg.ops->name);
+        return 2;
+    }
     emu_guest_map_select(g_cfg.ops->guest_map);
     if (args.ram_base != 0u) {
         static emu_guest_map_t moved;

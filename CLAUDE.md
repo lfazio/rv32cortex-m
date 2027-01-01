@@ -123,7 +123,7 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
 ./scripts/loop-census.py RUNNER GUEST.elf...  # a -DEMU_JIT_LOOP_CENSUS=ON
                                 # runner: the loops worth a kernel, their
                                 # trip counts and shapes
-./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|rv32-v|ir|rv32-mmu|rv32-vm|rv32-spike|rv32-v-spike|rv32-vm-spike|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv81m-mpu|armv81m-tz-mpu|armv8m-tz-etm|armv81m-tz-etm|ppc-spe2|ppc-tlb|elf|upload|floppy|gdb|virtio|virtio-board|telnet|dhcpd|unit|all]
+./scripts/fuzz.sh SECS [ISA|m68k-later|rv32-vec|rv32-v|ir|rv32-mmu|rv32-vm|rv32-spike|rv32-v-spike|rv32-vm-spike|g4mh-mpu|armv6m-mpu|armv7m-mpu|armv8m-mpu|armv8m-tz-mpu|armv8m-tz-idau-mpu|armv81m-mpu|armv81m-tz-mpu|armv8m-tz-etm|armv81m-tz-etm|ppc-spe2|ppc-tlb|elf|upload|floppy|gdb|virtio|virtio-board|telnet|dhcpd|unit|all]
                                 # a frontend's interpreter against the
                                 # x86-64 JIT, under ASan/UBSan; `ir`: random
                                 # IR blocks, before the passes against the
@@ -498,7 +498,9 @@ Each has cost more than one session, and every one recurred.
   quanta 1, 4 and 64; `tests/guest/same-at-any-quantum.py` requires the
   same output and retired count across slicings.
 - **A property no output can show is asserted where it is made** (the
-  FreeRTOS round order, which two mutants left output byte-identical).
+  FreeRTOS round order, which two mutants left output byte-identical; how far
+  a core goes without asking whose an address is, which shows only with memory
+  on both sides: four of 18 faults, `part_windows`).
 - **A harness's defaults are part of its question**: 25 of the M7's 115
   system answers "differed" because the runner gave 1 MiB of RAM where the
   board has 320 KiB (`run.py`, `--ram 0x54000`). And a test of a collision

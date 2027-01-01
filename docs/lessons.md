@@ -8461,3 +8461,11 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   resets them and that a "Local reset" need not, which I had read as "a reset does". The DWT even has the reset itself
   in its stream, as an entry to exception 1. And a condition I had added to the run loop for two cores lived through its
   mutant: the frontend says of every core that it has stopped when one has asked, so that the line did nothing. It is gone.
+- **A permission that is remembered is asked how far it goes.** The RP2350 says itself whose some addresses are, beside the
+  core, and the core here remembers the last answer as wide as it holds, so as not to ask for each access. I put 18 faults in that
+  table. The part's 62 new answers and a fuzzer with the datasheet's table in its reference found 13, and the four others that
+  matter all made the remembered range too wide. An access in it goes straight to the bus; where the bus has nothing the long way
+  is taken after all, and that one asks again. So a hole in the wall between the two states is seen only when there is memory on
+  both sides of the line, and a part has no memory there. A test that reads the two bounds found each at once. And my first
+  question to the part stopped it: with SAU_CTRL.ALLNS set to see what TT says, the program that asked was Non-secure memory
+  itself, run by the Secure state.

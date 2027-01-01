@@ -91,10 +91,11 @@ class Tz:
     is the board's own of the image."""
 
     def __init__(self, frontend, srcs, ram=0x20000000, load=0, defines=(),
-                 more=()):
+                 more=(), part=None):
         self.frontend = frontend
         self.srcs = srcs
         self.more = list(more)      # questions only it is asked
+        self.part = part            # the emulator's --part
         self.ram = ram
         self.load = load            # from an address to where it is loaded
         self.defines = ["TZ_RAM=0x%xu" % ram] + list(defines)
@@ -124,7 +125,9 @@ BOARDS = {
     "rp2350": Board("cortex-m33", "armv8m", 0x82000,
                     ["rp2350_start.S", "rp2350_con.c"], "rp2350.ld",
                     "rp2350_emu.ld", ["-fdata-sections"],
-                    tz=Tz("armv8m-tz", ["rp2350_con.c"]),
+                    tz=Tz("armv8m-tz", ["rp2350_con.c"],
+                          defines=["TZ_IDAU"], more=["tz_idau.c"],
+                          part="rp2350"),
                     etm=Kept("rp2350_pin.c", "rp2350.ld", 0x21000000, 0x20000000),
                     two=True),
     # The STM32N6's Cortex-M55, Non-secure as well (n6_start.S). RAM is
@@ -1070,6 +1073,8 @@ def main():
             sys.exit("--suite tz: this board has no Security Extension")
         BOARD.frontend = BOARD.tz.frontend
         a.emu_args += " --ram-base 0x%x --load 0x%x" % ((BOARD.tz.ram,) * 2)
+        if BOARD.tz.part and not a.frontend:
+            a.emu_args += " --part " + BOARD.tz.part
     if a.suite == "etm" and BOARD.etm:
         BOARD.frontend = BOARD.tz.frontend  # the Secure state's answers
     if a.suite == "mp":

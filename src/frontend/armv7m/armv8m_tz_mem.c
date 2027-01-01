@@ -5,15 +5,16 @@
  * both. SecurityCheck, ValidateAddress, MPUCheck, FetchInstr and TTResp of
  * the ARMv8-M ARM (see armv8m_tz.h).
  *
- * **There is no IDAU.** A part may have an attribution unit of its own
- * beside the core's -- the RP2350 has one, which among other things makes
- * its boot ROM's first 32 KB exempt -- and the more restrictive of the two
- * wins; a core alone has the SAU, and out of reset all of memory is
- * Secure.
+ * A part may have an attribution unit of its own beside the core's, the IDAU,
+ * and the more restrictive of the two wins. The RP2350's is here
+ * (`--part rp2350`); a core alone has the SAU, and out of reset all of memory
+ * is Secure.
  */
 
 #include "armv7m_mp.h"
 #include "armv8m_tz.h"
+
+#include <string.h>
 
 typedef armv7m_exc_t X;
 #define OK ARMV7M_X_NONE
@@ -42,24 +43,72 @@ static bool exempt(const armv7m_cpu_t *c, uint32_t addr, bool fetch)
            (page >= 0x40u && page < 0x44u) || page == 0xFFu;
 }
 
+/*
+ * The IDAU's answer, for all from `lo` to `hi`: the SAU's to say, the asker's
+ * own, or Secure with gates at the most. It numbers the last and no other
+ * (tz_idau.c, `tz-idau-tt`).
+ */
+typedef struct {
+    enum { IDAU_NS, IDAU_EXEMPT, IDAU_GATES } is;
+    uint32_t lo;
+    uint32_t hi;
+} idau_t;
+
+static bool g_rp2350;
+
+bool tz_set_part(const char *name)
+{
+    g_rp2350 = name != NULL && strcmp(name, "rp2350") == 0;
+    return name == NULL || g_rp2350;
+}
+
+/*
+ * The RP2350's (its datasheet, 10.2.2), below the system's space. The boot
+ * ROM's 32 KB are again at each 32 KB of the first 256 MB: what both states
+ * call, what a fetch alone finds Non-secure, and its gates.
+ */
+#define GATES_REGION 2
+
+static idau_t idau(uint32_t addr, bool fetch)
+{
+    idau_t i = {.is = IDAU_NS, .lo = 0u, .hi = 0xDFFFFFFFu};
+    const uint32_t rom = addr & ~0x7FFFu;
+
+    if (!g_rp2350 || addr >= 0xE0000000u) {
+        return i;
+    }
+    if (addr >= 0x10000000u) {
+        if ((addr >> 29) == 2u || (addr >> 28) == 0xDu) {
+            i.is = IDAU_EXEMPT; /* the peripherals */
+        }
+        i.lo = addr & 0xF0000000u;
+        i.hi = addr | 0x0FFFFFFFu;
+    } else if ((addr & 0x7FFFu) < 0x4300u) {
+        i.is = IDAU_EXEMPT;
+        i.lo = rom;
+        i.hi = rom + 0x42FFu;
+    } else if ((addr & 0x7FFFu) < 0x7E00u) {
+        i.is = fetch ? IDAU_NS : IDAU_EXEMPT;
+        i.lo = rom + 0x4300u;
+        i.hi = rom + 0x7DFFu;
+    } else {
+        i.is = IDAU_GATES;
+        i.lo = rom + 0x7E00u;
+        i.hi = rom + 0x7FFFu;
+    }
+    return i;
+}
+
 static bool sau_hit(const armv7m_cpu_t *c, uint32_t r, uint32_t addr)
 {
     return (c->sau_rlar[r] & 1u) != 0u && addr >= (c->sau_rbar[r] & ~0x1Fu) &&
            addr <= (c->sau_rlar[r] | 0x1Fu);
 }
 
-/* `s`, the state asking, matters only where the answer is "yours". */
-tz_attr_t tz_attr(const armv7m_cpu_t *c, uint32_t addr, bool fetch, bool s)
+static tz_attr_t sau_attr(const armv7m_cpu_t *c, uint32_t addr)
 {
-    tz_attr_t a = {.ns = false, .nsc = false, .region = -1};
+    tz_attr_t a = {.ns = false, .nsc = false, .region = -1, .iregion = -1};
 
-    if (fetch && (addr >> 28) == 0xFu) {
-        return a;
-    }
-    if (exempt(c, addr, fetch)) {
-        a.ns = !s;
-        return a;
-    }
     if ((c->sau_ctrl & 1u) == 0u) {
         a.ns = (c->sau_ctrl & 2u) != 0u; /* ALLNS */
         return a;
@@ -69,11 +118,36 @@ tz_attr_t tz_attr(const armv7m_cpu_t *c, uint32_t addr, bool fetch, bool s)
             continue;
         }
         if (a.region >= 0) { /* two regions: Secure, and no number */
-            return (tz_attr_t){.ns = false, .nsc = false, .region = -1};
+            a.region = -1;
+            a.ns = a.nsc = false;
+            return a;
         }
         a.region = (int32_t)r;
         a.nsc = (c->sau_rlar[r] & 2u) != 0u;
         a.ns = !a.nsc;
+    }
+    return a;
+}
+
+/* `s`, the state asking, matters only where the answer is "yours". */
+tz_attr_t tz_attr(const armv7m_cpu_t *c, uint32_t addr, bool fetch, bool s)
+{
+    tz_attr_t a = {.ns = false, .nsc = false, .region = -1, .iregion = -1};
+    idau_t i;
+
+    if (fetch && (addr >> 28) == 0xFu) {
+        return a;
+    }
+    i = idau(addr, fetch);
+    if (i.is == IDAU_EXEMPT || exempt(c, addr, fetch)) {
+        a.ns = !s;
+        return a;
+    }
+    a = sau_attr(c, addr);
+    if (i.is == IDAU_GATES) {
+        a.nsc = a.ns || a.nsc;
+        a.ns = false;
+        a.iregion = GATES_REGION;
     }
     return a;
 }
@@ -86,8 +160,9 @@ tz_attr_t tz_attr(const armv7m_cpu_t *c, uint32_t addr, bool fetch, bool s)
 static void alike(const armv7m_cpu_t *c, uint32_t addr, uint32_t *lo,
                   uint32_t *hi)
 {
-    uint32_t l = 0u;
-    uint32_t h = 0xDFFFFFFFu;
+    const idau_t i = idau(addr, false); /* a fetch's are as wide */
+    uint32_t l = i.lo;
+    uint32_t h = i.hi;
 
     for (uint32_t r = 0u;
          (c->sau_ctrl & 1u) != 0u && r < ARMV8M_TZ_SAU_REGIONS; r++) {
@@ -555,6 +630,9 @@ uint32_t tz_tt(const armv7m_cpu_t *c, uint32_t addr, bool alt, bool unpriv)
         ns = a.ns;
         if (a.region >= 0) {
             v |= ((uint32_t)a.region << 8) | (1u << 17);
+        }
+        if (a.iregion >= 0) {
+            v |= ((uint32_t)a.iregion << 24) | (1u << 23);
         }
         v |= ns ? 0u : 1u << 22;
     }

@@ -4,7 +4,7 @@
 ENTRY(_start)
 
 MEMORY {
-    ROM (rx)  : ORIGIN = 0x08008000, LENGTH = 32K
+    ROM (rx)  : ORIGIN = TZONE_ROM + 0x8000, LENGTH = 32K
     RAM (rwx) : ORIGIN = 0x20004000, LENGTH = 16K
 }
 

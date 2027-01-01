@@ -48,6 +48,7 @@ both backends shared it.
 | `fuzz-armv6m-mpu` | ARMv6-M's of the same, the manual and nothing else |
 | `fuzz-armv8m-mpu` | the same for PMSAv8 and for TT, from `MPUCheck()` and `TTResp()` |
 | `fuzz-armv8m-tz-mpu` | whose an address is and which of the two MPUs answers for it, from `SecurityCheck()`, `FetchInstr()` and `TTResp()`, with the RP2350's answers where the manual leaves room |
+| `fuzz-armv8m-tz-idau-mpu` | the same where the part has an attribution unit of its own, the RP2350's |
 | `fuzz-armv81m-mpu` | the same, with sixteen regions, PXN, and a store's bus error imprecise, as the STM32N6 answered (`sys81.h`) |
 | `fuzz-armv81m-tz-mpu` | the last two at once: two states, sixteen regions, PXN and late bus errors |
 | `fuzz-ppc-tlb` | chapter 10 and the interrupt tables of the e200z7 manual; the manual and nothing else |
@@ -1430,6 +1431,15 @@ that sets FAULTMASK, that follows one access by another -- the core remembers
 what it was told of the first -- and that asks of addresses with no memory:
 58 with those. The two left change nothing: one makes a window smaller than
 it need be, the other is asked again a line later.
+
+**`fuzz-armv8m-tz-idau-mpu`** is that again with the RP2350's own unit beside the
+SAU (`--part rp2350`), its table in the reference as the datasheet prints it, the
+code over the boot ROM's gates and the memory half in the peripherals. 18 faults
+were put in. Eleven were found in 12 s each as first written, and two more once a
+step also makes two accesses on either side of a limit. Four of the other five are in
+how far the core goes without asking again, which shows only where there is memory
+on both sides; `test_armvm_window` asks that directly, and finds them. The last
+changes nothing.
 
 ## Vector programs: ARMv8.1-M
 

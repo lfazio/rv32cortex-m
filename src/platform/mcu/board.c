@@ -289,7 +289,7 @@ char *const *board_argv(int *argc)
 
     (void)snprintf(cores, sizeof(cores), "%u", (unsigned)EMU_GUEST_CORES);
 
-    static char *av[16];
+    static char *av[20];
     int n = 0;
 
     av[n++] = "emu";
@@ -321,6 +321,10 @@ char *const *board_argv(int *argc)
         av[n++] = "--cores";
         av[n++] = cores;
     }
+#ifdef EMU_GUEST_PART
+    av[n++] = "--part";
+    av[n++] = EMU_GUEST_PART;
+#endif
 #if EMU_NET && EMU_NET_STATION
     av[n++] = "--net";
     av[n++] = "link";

@@ -140,6 +140,7 @@ typedef struct emu_args {
     const char *floppy_b;
     bool floppy_ro;
     const char *machine;
+    const char *part; /* the microcontroller the core is in */
     bool warp;
     const char *keys;       /* what is typed, and at which frame */
     const char *audio_dump; /* the sound, as a .WAV              */

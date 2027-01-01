@@ -732,6 +732,9 @@ int main(void)
 #ifdef TZ_V81M
     ask_v81();
 #endif
+#ifdef TZ_IDAU
+    ask_idau();
+#endif
     puts_("DIFF-END\n");
     diff_stop();
 }

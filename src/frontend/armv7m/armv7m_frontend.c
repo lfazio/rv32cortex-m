@@ -835,7 +835,7 @@ static void armv7m_report(emu_print_fn out, void *ctx)
  * in the entry point's low bit and in attributes, not in e_machine --
  * and nor is the architecture's version, so an ELF for an M33 is given
  * to the first of the two and `--frontend armv8m` says otherwise. */
-#define ARMVXM_FRONTEND(a_name, a_desc, a_map, a_init, a_disasm, a_gdb)       \
+#define ARMVXM_FRONTEND(a_name, a_desc, a_map, a_init, a_disasm, a_gdb, a_part) \
     {                                                                         \
         .name = a_name, .desc = a_desc, .nregs = ARMV7M_NREGS, .ncores = 1u,  \
         .max_cores = ARMV7M_CORE_COUNT,                                       \
@@ -850,7 +850,7 @@ static void armv7m_report(emu_print_fn out, void *ctx)
         .set_swo = armv7m_ops_set_swo,                                        \
         .dump = armv7m_dump, .reg_name = armv7m_reg_name,                     \
         .reg_read = armv7m_reg_read, .reg_write = armv7m_reg_write,           \
-        .gdb_target = a_gdb, .disasm = A_DISASM(a_disasm),                    \
+        .gdb_target = a_gdb, .disasm = A_DISASM(a_disasm), .set_part = a_part, \
         A_REPORT                                                              \
     }
 
@@ -866,7 +866,7 @@ static const emu_guest_map_t k_armv7m_map = {
 const emu_cpu_ops_t armv7m_frontend =
     ARMVXM_FRONTEND("armv7m", "ARM Cortex-M (ARMv7E-M, Thumb-2)",
                     &k_armv7m_map, armv7m_ops_init, armv7m_disasm,
-                    armv7m_gdb_target);
+                    armv7m_gdb_target, NULL);
 #endif
 
 #if EMU_GUEST_ARCH_ARMV6M
@@ -878,7 +878,7 @@ static const emu_guest_map_t k_armv6m_map = {
 
 const emu_cpu_ops_t armv6m_frontend =
     ARMVXM_FRONTEND("armv6m", "ARM Cortex-M0+ (ARMv6-M)", &k_armv6m_map,
-                    armv6m_ops_init, armv6m_disasm, armv6m_gdb_target);
+                    armv6m_ops_init, armv6m_disasm, armv6m_gdb_target, NULL);
 #endif
 
 #if EMU_GUEST_ARCH_ARMV8M
@@ -891,7 +891,7 @@ static const emu_guest_map_t k_armv8m_map = {
 const emu_cpu_ops_t armv8m_frontend =
     ARMVXM_FRONTEND("armv8m", "ARM Cortex-M33 (ARMv8-M Mainline)",
                     &k_armv8m_map, armv8m_ops_init, armv8m_disasm,
-                    armv7m_gdb_target);
+                    armv7m_gdb_target, NULL);
 #endif
 
 #if EMU_GUEST_ARCH_ARMV8M_TZ
@@ -905,7 +905,7 @@ static const emu_guest_map_t k_armv8m_tz_map = {
 const emu_cpu_ops_t armv8m_tz_frontend =
     ARMVXM_FRONTEND("armv8m-tz", "ARM Cortex-M33 with TrustZone",
                     &k_armv8m_tz_map, armv8m_tz_ops_init, armv8m_disasm,
-                    armv7m_gdb_target);
+                    armv7m_gdb_target, tz_set_part);
 #endif
 
 #if EMU_GUEST_ARCH_ARMV81M
@@ -919,7 +919,7 @@ static const emu_guest_map_t k_armv81m_map = {
 const emu_cpu_ops_t armv81m_frontend =
     ARMVXM_FRONTEND("armv81m", "ARM Cortex-M55 (ARMv8.1-M, MVE)",
                     &k_armv81m_map, armv81m_ops_init, armv81m_disasm,
-                    armv7m_gdb_target);
+                    armv7m_gdb_target, NULL);
 #endif
 
 #if EMU_GUEST_ARCH_ARMV81M_TZ
@@ -932,5 +932,5 @@ static const emu_guest_map_t k_armv81m_tz_map = {
 const emu_cpu_ops_t armv81m_tz_frontend =
     ARMVXM_FRONTEND("armv81m-tz", "ARM Cortex-M55 with TrustZone",
                     &k_armv81m_tz_map, armv81m_tz_ops_init, armv81m_disasm,
-                    armv7m_gdb_target);
+                    armv7m_gdb_target, NULL);
 #endif

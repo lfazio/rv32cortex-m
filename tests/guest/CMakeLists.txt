@@ -315,20 +315,30 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
         # A program in two halves, for the Security Extension: GCC's gates
         # and what it does around them, two images linked apart -- the
         # Non-secure one against the import library the Secure link leaves
-        # -- and put in one file (tz/tzone.h).
-        foreach(_arch armv8m armv81m)
+        # -- and put in one file (tz/tzone.h). And once more in RAM, for an
+        # RP2350 (--part): what has its attribution unit where the flash is
+        # here is its boot ROM, over and over.
+        foreach(_image armv8m-tzone armv81m-tzone armv8m-tzone-sram)
+            string(REGEX REPLACE "-.*" "" _arch "${_image}")
             string(TOUPPER "${_arch}" _on)
             if(NOT EMU_GUEST_ARCH_${_on}_TZ)
                 continue()
+            endif()
+            set(_at 0x08000000)
+            set(_pad 0x08008000)
+            if(_image MATCHES "-sram$")
+                set(_at 0x20010000)
+                set(_pad 0x20018000)
             endif()
             set(_cpu cortex-m33)
             if(_arch STREQUAL "armv81m")
                 set(_cpu cortex-m55)
             endif()
-            set(_tz "${_m7_dir}/${_arch}-tzone")
+            set(_tz "${_m7_dir}/${_image}")
             set(_tzcc ${ARM_GCC} -mthumb -mcpu=${_cpu} -mfloat-abi=softfp
                       -O1 -g -ffreestanding -nostdlib -fno-builtin -fno-common
-                      -Wall -Wextra)
+                      -Wall -Wextra -DTZONE_ROM=${_at}u
+                      -Wl,--defsym=TZONE_ROM=${_at})
             add_custom_command(
                 OUTPUT "${_tz}.bin"
                 COMMAND ${_tzcc} -mcmse -T "${_m7_src}/tz/s.ld"
@@ -340,7 +350,7 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
                         "${_tz}-gates.o" -lgcc -o "${_tz}-ns.elf"
                 COMMAND ${ARM_OBJCOPY} -O binary "${_tz}-ns.elf" "${_tz}-ns.bin"
                 COMMAND ${ARM_OBJCOPY} -O binary --gap-fill 0xff
-                        --pad-to 0x08008000 "${_tz}-s.elf" "${_tz}-s.bin"
+                        --pad-to ${_pad} "${_tz}-s.elf" "${_tz}-s.bin"
                 COMMAND ${CMAKE_COMMAND} "-DOUT=${_tz}.bin"
                         "-DIN=${_tz}-s.bin;${_tz}-ns.bin"
                         -P "${_m7_src}/tz/join.cmake"
@@ -348,9 +358,9 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
                         "${_m7_src}/tz/tzone_ns.c" "${_m7_src}/tz/tzone.h"
                         "${_m7_src}/tz/s.ld" "${_m7_src}/tz/ns.ld"
                         "${_m7_src}/tz/join.cmake"
-                COMMENT "Building guest ${_arch}-tzone.bin"
+                COMMENT "Building guest ${_image}.bin"
                 VERBATIM)
-            add_custom_target(guest-${_arch}-tzone ALL DEPENDS "${_tz}.bin")
+            add_custom_target(guest-${_image} ALL DEPENDS "${_tz}.bin")
         endforeach()
         # Plain C loops GCC vectorises for Helium, and the same without it,
         # which the first is held to: see RV32's vloops, further down.

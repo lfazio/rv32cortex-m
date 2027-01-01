@@ -130,6 +130,7 @@ The reference frontend: three external models disagree with it
 | `RV32_EXT_ZCB` | ON | in the *emulator* it is a small win; in guest **codegen** it costs ~9% |
 | `RV_EXT_ZICOND`, `RV_EXT_ZIHPM`, `RV_EXT_ZALASR`, `RV_EXT_ZAWRS`, `RV_EXT_ZACAS` | 1 | **header gates, not CMake options** -- `include/rv32/rv_config.h`; override with a compile definition. Zalasr and Zawrs follow `A`, Zihpm follows Zicntr, and each `#error`s without it. Zihintpause and Zihintntl have no gate: there is nothing to switch off |
 | `RV32_HART_COUNT` | 4 on a host, 1 on a board | the harts a run *may* have; `--cores N`, or a firmware's `EMU_GUEST_CORES`, is how many it has, one without it ([docs/frontend/rv32.md](docs/frontend/rv32.md#more-than-one-hart)) |
+| `EMU_GUEST_PART` | none | a board's `--part`: the microcontroller its guest's core is in. `rp2350` with `armv8m-tz` alone ([docs/frontend/armv8m-tz.md](docs/frontend/armv8m-tz.md#the-rp2350s-own-unit)) |
 | `RV32_EXT_PMP`, `RV32_EXT_SDTRIG` | ON | both are free until a guest arms them, and both are on the fetch path — measure the interpreter after touching either |
 | `RV32_ENABLE_DISASM` | | the disassembler is **not** a decoder; it lags |
 | `RV32_INTERP_IN_RAM` | OFF | measured *slower* on the F446 |

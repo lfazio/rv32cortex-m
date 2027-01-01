@@ -61,7 +61,7 @@ LOG=$B.$T.log
 NAME=fuzz-$ISA-jit
 SET=$T-jit
 case $T in # targets with no -jit
-ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | gdb | upload | virtio | virtio-board | telnet)
+ir | rv32-mmu | g4mh-mpu | armv6m-mpu | armv7m-mpu | armv8m-mpu | armv8m-tz-mpu | armv8m-tz-idau-mpu | armv81m-mpu | armv81m-tz-mpu | ppc-tlb | rv32-vm | elf | gdb | upload | virtio | virtio-board | telnet)
     NAME=fuzz-$T
     SET=$T
     ;;

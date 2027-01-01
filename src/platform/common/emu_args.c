@@ -190,6 +190,9 @@ void emu_args_usage(void)
         "  --machine OPTIONS    that machine's own, as key=value,key: see",
         "                       docs/frontend/atarist.md and amiga.md.",
         "                       monitor=mono is an Atari's high resolution",
+        "  --part NAME          the microcontroller the core is in, for what",
+        "                       is the part's: rp2350, whose attribution",
+        "                       unit is beside an armv8m-tz's own",
         "  --warp               as fast as it goes, not at its own speed,",
         "                       without a window's keys or sound",
         "  --keys LIST          FRAME:WHAT,... done for it, for a test: a",
@@ -403,6 +406,10 @@ bool emu_args_parse(int argc, char **argv, emu_args_t *opt, int *status)
             }
             if (strcmp(a, "--machine") == 0) {
                 opt->machine = argv[++i];
+                continue;
+            }
+            if (strcmp(a, "--part") == 0) {
+                opt->part = argv[++i];
                 continue;
             }
             if (strcmp(a, "--net") == 0) {
