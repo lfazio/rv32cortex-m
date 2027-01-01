@@ -173,7 +173,8 @@ tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7,
                                 # its SRAM alone; --suite tz: both of its
                                 # states; --suite mp: both of its cores),
                                 # ARMv8.1-M's against an M55
-                                # (--board n6);
+                                # (--board n6; --suite pmu: what each event
+                                # of its performance counters counts);
                                 # --answers FILE replays what it answered
                                 # (ctest armv7m-board-*), --pack makes one
 tests/armv7m-diff/lock.py --board f746|rp2350|n6 ...  # a fault where none can
@@ -390,6 +391,9 @@ Each has cost more than one session, and every one recurred.
   often and seldom with a value that says anything: ones, zeros and two halves
   written to each, six inputs, found two defects in the first run
   (`every-write-of-*`).
+- **A long stretch of ordinary code asks what nobody thought of**: every POP asked of
+  the M55's counters had one register beside the pc; that two make it a load was three
+  too many in a run of the harness itself (`popped`, armv81m_pmu.c).
 - **Before drawing more, ask how many of the inputs get there**: a trap in place
   of the line. Mutants lived through 4,000 inputs that reached it in one of 150:
   its numbers were ones no instruction can hold (`draw-exits.py`). And a way out for
@@ -1521,7 +1525,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
 - **The probe is part of the state a core is asked in**: DebugMonitor's
   priority reads as zero to the M33's Non-secure state because the probe had
   given the exception to the Secure one (DEMCR.SDME), and an interrupt pending
-  in every M7 answer was the FPU's own, 81.
+  in every M7 answer was the FPU's own, 81. So is its history: the N6's record
+  of a memory error, which came between two runs, made a register read-only
+  (`ERRADDR0`; `own`, tz_v81.c, clears it first).
 - **Read a control register back after a barrier**: straight after
   the write, the F746 returned LSPACT's old value beside every other
   bit's new one, which read as "LSPACT cannot be cleared"
@@ -1675,6 +1681,9 @@ image of no bytes, a division by zero (`stx-track-image-of-no-bytes`).
   completion, not reading registers, proves a driver and device agree.
 - **"Runs to the instruction cap" is not "works"**: ask the device with
   a ten-line guest (the LTSC behind a hook nothing called).
+- **A name in a table of events is not what is counted**: on the M55 a `POP {pc}`
+  is a return where its condition skips it and none where it returns, and VMLA no
+  multiply-accumulate (`pmu.c`). Ask an instruction at a time, then write it.
 - **A chip answers over its whole select, not over its registers**: a
   read of the STE's scroll register on an ST is no bus error, and Gods
   stopped at the one it was given (`st_video.c`). And a wire two devices

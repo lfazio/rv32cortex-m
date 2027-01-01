@@ -8469,3 +8469,24 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   both sides of the line, and a part has no memory there. A test that reads the two bounds found each at once. And my first
   question to the part stopped it: with SAU_CTRL.ALLNS set to see what TT says, the program that asked was Non-secure memory
   itself, run by the Secure state.
+- **A register may hold what happened to the part.** The M55's own registers were scanned once, to see which bits stay, and
+  then asked again by the test that was to be kept. Two answers had changed: the address of its error record, which had
+  taken 32 bits the first time, took none, and the register that says which records have an error read 1. The N6 had
+  found a real error in its memory between the two runs, as it may in RAM that nobody has written, and a record that holds an
+  error keeps its address. The banks beside it hold such errors since longer. The test clears the record before each
+  question and prints of the banks only what it has written itself, and even so the harness said "r4 is not zero"
+  in a mask of the registers, from the value read before. And one thing I had not asked and had written
+  down as if I had: that a byte written to those registers is ignored. It zeroes the rest of the word.
+- **A name in a table of events is not what is counted.** The names of the M55's performance events read as their own
+  definition. The part was asked first, an instruction or a few at a time, 1,082 questions, and among the answers: POP
+  into the pc is a return where its condition skips it, and where it returns only if two other registers came with it; VMLA is no multiply-accumulate; a gather
+  that writes its addresses back is no load. A model written from the names would have had each of them wrong, and a test
+  written beside it would have agreed.
+- **A count beside the one in question is a question too.** 290 of 1,136 mutants of the M55's performance counters lived
+  through 939 questions put to the part and the unit tests. Most of them were the addresses of unaligned accesses, which a
+  hundred more questions settled, all answered as the emulator did. What was wrong was found by something else: to check
+  one line that only the Secure state reaches, VSCCLRM's, the loads were counted as well in a test that runs the whole
+  harness, and the part had three more a run than we had, and one more an exception. It was the harness's own POP, of
+  nine registers: with two others beside the pc it counts as a load and as a return, with one it does not, and every list
+  that I had asked had been as short as could be written. A long stretch of ordinary code, counted by both, asks what
+  nobody thought of.

@@ -73,6 +73,9 @@ if(EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M OR EMU_GUEST_ARCH_ARMV8M_TZ O
    EMU_GUEST_ARCH_ARMV81M_TZ)
     target_sources(emu-unit PRIVATE test_armv8m_etm.c)
 endif()
+if(EMU_GUEST_ARCH_ARMV81M OR EMU_GUEST_ARCH_ARMV81M_TZ)
+    target_sources(emu-unit PRIVATE test_armv81m_pmu.c)
+endif()
 if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M OR
    EMU_GUEST_ARCH_ARMV8M_TZ OR EMU_GUEST_ARCH_ARMV81M_TZ OR EMU_GUEST_ARCH_ARMV6M)
     target_sources(emu-unit PRIVATE test_armv7m_cores.c test_armvm_window.c)
@@ -910,7 +913,9 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # forms on it, every form ARMv8.1-M adds (f81), and MVE's --
     # each row of the table many times over (mve), with one bit wrong that
     # should tell it from another (near), its accesses faulting partway
-    # (mem), and the scalar floating point the M33 has not (scalar).
+    # (mem), VIWDUP and VDWDUP given what the manual leaves open (ramps), the
+    # scalar floating point the M33 has not (scalar), and what the performance
+    # counters count (pmu).
     #
     # With the Security Extension, all of that again behind a gate, as the
     # M33's -- but for the four lines of `sys` that are when a frame's
@@ -924,12 +929,12 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         endif()
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
         set(_all cases:2500 forms:2113 f81:2761 mve:2300 near:2173 mem:2300
-                 scalar:2300)
+                 scalar:2300 ramps:2500 pmu:1082)
         set(_gated "")
         if(_core STREQUAL "armv81m")
             list(APPEND _all sys:457)
         else()
-            list(APPEND _all sys:453 tz:6148 etm:3230)
+            list(APPEND _all sys:453 tz:6306 etm:3230)
             set(_gated --behind-gate --frontend armv81m-tz)
         endif()
         foreach(_ans ${_all})
@@ -948,6 +953,8 @@ if(EMU_JIT AND Python3_EXECUTABLE)
             elseif(_ans MATCHES "^(tz|etm)$")
                 set(_suite ${_ans})
                 set(_gate "")
+            elseif(_ans STREQUAL pmu)
+                set(_suite pmu)
             endif()
             foreach(_be "" -jit)
                 set(_jit "")

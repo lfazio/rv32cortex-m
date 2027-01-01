@@ -161,6 +161,11 @@ static uint32_t element_mask(const armv7m_cpu_t *c)
     return m;
 }
 
+uint32_t armv81m_mve_mask(const armv7m_cpu_t *c)
+{
+    return element_mask(c);
+}
+
 /* VPTAdvance, for the beats of an instruction: `beats` a mask of them. */
 static void vpt_advance(armv7m_cpu_t *c, uint32_t beats)
 {
@@ -1558,31 +1563,85 @@ static void carry_op(armv7m_cpu_t *c, uint32_t w, uint32_t op, uint32_t mask,
     put_bytes(c, qd, (const uint8_t *)r, mask);
 }
 
-/* VIDUP, VDDUP and the two that wrap: a ramp of numbers. */
+/*
+ * VIDUP, VDDUP and the two that wrap: a ramp of numbers.
+ *
+ * The manual leaves an offset that is no multiple of the step, or past the end,
+ * unpredictable, and the M55 then answers by how it makes the ramp: half of it at
+ * once, from the offset that half begins at. `left` is how many steps there are
+ * to the end, in sixteens; the size comes off at that one, and again each time
+ * there is a whole size more, which is given up where the offset was past the end
+ * and the end is near. What an offset in the buffer gives is the manual's.
+ */
+typedef struct {
+    uint32_t size;
+    uint32_t shift; /* of the step */
+    bool down;
+    bool wrap;
+} ramp_t;
+
+/* The next `n` from `*v` into `r`, and where the half behind them begins. */
+static void ramp_half(const ramp_t *t, uint32_t n, uint32_t *v, uint32_t *r)
+{
+    const uint32_t from = *v;
+    const uint32_t steps = t->size >> t->shift;
+    const int64_t at = (from >> 31) != 0u && (t->size >> 31) == 0u && !t->down
+                           ? (int64_t)(int32_t)from
+                           : (int64_t)from;
+    /* to the end, and for VDWDUP to below 0 */
+    const int64_t far = t->down ? (at >> t->shift) + 1
+                                : (int64_t)steps - (at >> t->shift);
+    const uint32_t left = !t->wrap || far > 15 ? 0u : (uint32_t)far & 15u;
+    const bool again = steps != 0u && (left <= steps || left > n / 2u);
+    uint32_t next = left != 0u ? left : n + 1u;
+    uint32_t off = 0u;
+    uint32_t wraps = 0u;
+
+    for (uint32_t k = 0u; k <= n; k++) {
+        if (k == next && !(k == n && !t->down &&
+                           (int64_t)t->size - at > (int64_t)(n << t->shift))) {
+            off += wraps == 0u ? t->size : steps << t->shift;
+            wraps++;
+            next = again ? next + steps : n + 1u;
+        }
+
+        const uint32_t by = (k << t->shift) - off;
+        const uint32_t x = t->down ? from - by : from + by;
+
+        if (k < n) {
+            r[k] = x;
+        } else {
+            *v = wraps > 1u ? x & 0xFFu : x;
+        }
+    }
+}
+
 static void ramp(armv7m_cpu_t *c, uint32_t w, bool down, uint32_t es,
                  uint32_t mask, uint32_t todo)
 {
     const uint32_t rn = ((w >> 17) & 7u) * 2u;
     const uint32_t rm3 = (w >> 1) & 7u;
-    const uint32_t step = 1u << ((bit(w, 7) << 1) | bit(w, 0));
-    const bool wrap = rm3 != 7u;
-    const uint32_t size = c->r[rm3 * 2u + 1u];
+    const ramp_t t = {.size = c->r[rm3 * 2u + 1u],
+                      .shift = (bit(w, 7) << 1) | bit(w, 0),
+                      .down = down,
+                      .wrap = rm3 != 7u};
+    const uint32_t half = 8u >> es;
     uint32_t v = c->r[rn];
     lanes_t r;
 
     memset(&r, 0, sizeof r);
-    for (uint32_t i = 0u; i < (16u >> es); i++) {
+    for (uint32_t i = 0u; i < 2u * half;) {
         if (((todo >> (i << es)) & 1u) == 0u) {
-            continue; /* a beat done before: rn has moved past it */
+            i++; /* of a beat done before: rn has moved past it */
+            continue;
         }
-        r.v[i] = v;
-        if (down) {
-            v = (wrap && v == 0u) ? size - step : v - step;
-        } else {
-            v += step;
-            if (wrap && v == size) {
-                v = 0u;
-            }
+
+        const uint32_t n = half - i % half;
+        uint32_t x[8];
+
+        ramp_half(&t, n, &v, x);
+        for (uint32_t k = 0u; k < n; k++) {
+            r.v[i++] = x[k];
         }
     }
     put(c, (w >> 13) & 7u, es, &r, mask);

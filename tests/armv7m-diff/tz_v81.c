@@ -455,6 +455,137 @@ static void t_pxn(void)
     emit("tz81-regions");
 }
 
+/* ------------------------------------------------------------------ */
+/* What the Cortex-M55 has of its own, from either state               */
+/* ------------------------------------------------------------------ */
+
+/* A register as it is, after ones and after zeros, and put back as it was: of the
+ * first, only where that is not what the last program left. */
+static void own(uint32_t bg, uint32_t airc, uint32_t at, bool first)
+{
+    volatile uint32_t *const out = bg == S_MSP ? s_out : ns_out;
+
+    clean();
+    AIRCR = KEY | airc;
+    *(volatile uint32_t *)0xE0005010u = 0xFFFFFFFFu; /* ERRSTATUS0: an error that
+                                                      * the part had keeps its address */
+    barrier();
+    ns_in[3] = s_in[3] = at;
+    step(ALWAYS, ACT_SKIP, 0u, 0u);
+    {
+        const uint16_t hw[] = {0x681Cu, 0xF04Fu, 0x35FFu, 0x601Du, /* -1 */
+                               0xF3BFu, 0x8F4Fu, 0x681Du, 0x2600u, /* 0 */
+                               0x601Eu, 0xF3BFu, 0x8F4Fu, 0x681Eu, 0x601Cu,
+                               first ? 0xBF00u : 0x2400u, 0xDF00u};
+
+        code(bg, hw, sizeof(hw) / 2u);
+    }
+    run(bg);
+    logv(at);
+    logv(first ? out[4] : 0u);
+    logv(out[5]);
+    logv(out[6]);
+    emit("tz81-own");
+}
+
+static void t_own(void)
+{
+    static const struct {
+        uint32_t at;
+        bool first;
+    } k_regs[] = {
+        {0xE0005000u, true},  {0xE0005008u, true},  {0xE0005018u, false},
+        {0xE0005E00u, true},  {0xE0005FC8u, true},  {0xE000EF04u, false},
+        {0xE000E008u, true},  {0xE000E00Cu, true},  {0xE001E004u, true},
+        {0xE001E018u, true},  {0xE001E100u, false}, {0xE001E104u, false},
+        {0xE001E110u, false}, {0xE001E114u, false}, {0xE001E120u, false},
+        {0xE001E128u, false}, {0xE001E210u, false}, {0xE001E214u, false},
+        {0xE001E300u, true},  {0xE001E304u, true},  {0xE001E480u, true},
+        {0xE001E484u, true},  {0xE001E500u, true},  {0xE001E504u, true},
+        {0xE001E510u, false}, {0xE001E514u, false}, {0xE001E600u, true},
+        {0xE001E604u, true},  {0xE001E610u, false}, {0xE001E614u, false},
+        {0xE001E618u, false}, {0xE001E61Cu, false}, {0xE001E620u, true},
+        {0xE001E700u, false}, {0xE0003E00u, true},  {0xE0003400u, false},
+    };
+
+    for (uint32_t i = 0u; i < sizeof(k_regs) / sizeof(k_regs[0]); i++) {
+        own(S_MSP, 0u, k_regs[i].at, k_regs[i].first);
+        own(NS_MSP, 0u, k_regs[i].at, k_regs[i].first);
+        own(NS_MSP, BFHFNMINS, k_regs[i].at, k_regs[i].first);
+    }
+    own(S_MSP, 0u, 0xE002E008u, true);
+    own(S_MSP, 0u, 0xE002E00Cu, true);
+    own(S_MSP, 0u, 0xE002EF04u, true);
+    own(S_MSP, BFHFNMINS, 0xE002EF04u, true);
+    for (uint32_t i = 0u; i < 16u; i++) { /* CPPWR: who may have what of it */
+        volatile uint32_t *const cppwr = (volatile uint32_t *)0xE000E00Cu;
+
+        *cppwr = i << 20;
+        own(NS_MSP, 0u, (uint32_t)cppwr, true);
+        logv(*cppwr);
+        emit("tz81-cppwr");
+        *cppwr = 0u;
+    }
+    clean_all();
+}
+
+/* The two calls between the states, as the performance counters have them. */
+#define NOP_AFTER(w) (0xBF000000u | (w))
+
+static void counted(uint32_t bg, uint32_t insn, uint32_t to)
+{
+    volatile uint32_t *const pmu = (volatile uint32_t *)0xE0003000u;
+
+    clean();
+    *(volatile uint32_t *)0xE000EDFCu |= 1u << 24;
+    for (uint32_t i = 0u; i < 5u; i++) {
+        static const uint16_t k_event[5] = {0x114u, 0x115u, 0x009u, 0x00Au, 0x006u};
+
+        pmu[0x100u + i] = k_event[i];
+        pmu[i] = 0u;
+    }
+    pmu[0x300u] = 0x1Fu;
+    ns_in[3] = s_in[3] = to;
+    step(ALWAYS, ACT_SKIP, 0u, 0u);
+    {
+        const uint16_t hw[] = {(uint16_t)insn, (uint16_t)(insn >> 16), 0xBF00u, 0xDF00u,
+                               0xBF00u, 0xBF00u};
+
+        code(bg, hw, 6u);
+    }
+    pmu[0x381u] = 1u;
+    barrier();
+    run(bg);
+    pmu[0x381u] = 0u;
+    barrier();
+    for (uint32_t i = 0u; i < 5u; i++) {
+        logv(pmu[i]);
+    }
+    emit("tz81-counted");
+}
+
+static void t_counted(void)
+{
+    const uint32_t echo = (uint32_t)gate_echo;
+    const uint32_t ns = (uint32_t)ns_nothing;
+
+    counted(NS_MSP, NOP_AFTER(BLX_R3), echo);
+    counted(NS_PSP, NOP_AFTER(BLX_R3), echo);
+    counted(NS_MSP, NOP_AFTER(BLX_R3), (uint32_t)gate_not_sg);
+    counted(NS_MSP, NOP_AFTER(BLX_R3), ns);
+    counted(NS_MSP, 0xE97FE97Fu, 0u); /* SG */
+    counted(S_MSP, 0xE97FE97Fu, 0u);
+    counted(S_MSP, NOP_AFTER(BLX_R3), echo);
+    counted(S_MSP, NOP_AFTER(BLXNS_R3), ns & ~1u);
+    counted(S_PSP, NOP_AFTER(BLXNS_R3), ns & ~1u);
+    counted(S_MSP, NOP_AFTER(BLXNS_R3), echo);
+    counted(S_MSP, NOP_AFTER(BXNS_R3), ns & ~1u);
+    counted(S_MSP, 0xBF00BF00u, 0u);
+    counted(S_MSP, 0x0A01EC9Fu, 0u); /* VSCCLRM {s0,vpr}: no load */
+    counted(NS_MSP, 0x0A01EC9Fu, 0u);
+    clean_all();
+}
+
 void ask_v81(void)
 {
     t_states();
@@ -463,5 +594,7 @@ void ask_v81(void)
     t_trd();
     t_pxn();
     t_near();
+    t_own();
+    t_counted();
     clean_all();
 }

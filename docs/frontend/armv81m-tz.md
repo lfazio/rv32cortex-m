@@ -28,7 +28,8 @@ guest is a test here too.
 | The SAU's 8 regions; 16 regions in each MPU, with PXN | implemented |
 | An IDAU | none, as in `armv8m-tz` |
 | Secure debug | not modelled |
-| Lockups | the manual's reading, asked of no part |
+| Lockups | as the part's, one case a run ([armv8m-tz.md](armv8m-tz.md#where-no-fault-can-be-taken)) |
+| The performance counters, and RAS and the other registers of its own | [armv81m.md](armv81m.md#the-performance-counters)'s, and [who sees them](#the-registers-of-its-own-from-the-two-states) |
 
 ## The reference: an STM32N6's Cortex-M55
 
@@ -37,7 +38,7 @@ in the Secure state, from AXISRAM2 (`n6_tz.S`).
 
 | suite | asked | differ, interpreted and under the JIT |
 |---|---|---|
-| `tz` (`tz*.c`): the RP2350's 4,637 questions, and `tz_v81.c`'s of what ARMv8.1-M adds | 6,148 | 0 |
+| `tz` (`tz*.c`): the RP2350's 4,637 questions, and `tz_v81.c`'s of what ARMv8.1-M adds and of the registers it has of its own | 6,306 | 0 |
 | `sys`, from the Non-secure state behind a gate (`--behind-gate`) | 453 | 0 |
 | `forms`, `f81`, `cases`, `mve`, `near`, `mem`, `scalar`, the same way | 16,447 | 0 |
 
@@ -76,6 +77,26 @@ return clears the FP registers.
 **whether or not CCR.TRD is set**: one that cannot be read refuses the gate.
 With TRD it refuses the main stack always, and the process stack where that
 word is an exception frame's signature.
+
+### The registers of its own, from the two states
+
+36 of them written from the Secure state and from the Non-secure one with
+AIRCR.BFHFNMINS clear and set (`tz81-own`, 2027-01-01):
+
+| | Secure | Non-secure, BFHFNMINS set | and clear |
+|---|---|---|---|
+| RAS's record, `RFSR`, and the page at `0xE001E000` | seen | seen | zero, and writes ignored; but `ERRDEVID` and `CFGINFOSEL` |
+| its error banks, its direct access to the caches, the gates of the two memories | seen | zero | zero |
+| `ACTLR`, one each | `0803FCFC` can be written | `0803DCFC` | `0803DCFC` |
+| `CPPWR`, which is one | both bits of a coprocessor | the first, unless the second is set | the same |
+| the performance counters | seen | seen | seen |
+
+`SE_CALL_S` and `SE_CALL_NS` count an SG that opens and a BLXNS that leaves, and
+neither an SG met in the Secure state nor a BXNS (`tz81-counted`).
+
+**What these hold on the part is the part's own history**: errors in the banks, and in
+RAS a record of one, while which the address beside it cannot be written. The suite clears
+the record first, and prints of the banks only what it wrote.
 
 ## The JIT
 

@@ -16,6 +16,7 @@
 
 #include "armv7m_exc.h"
 #include "armv7m_mp.h"
+#include "armv81m_pmu.h"
 #include "armv8m_tz.h"
 
 #include <string.h>
@@ -218,6 +219,11 @@ void armv7m_reset_state(armv7m_cpu_t *c)
     if (!again) {
         armv7m_tu_reset(c);
     }
+#if ARMV81M_PMU
+    if (again && armv7m_is_v81(c)) {
+        armv81m_pmu_reset_again();
+    }
+#endif
 #endif
 #if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) {

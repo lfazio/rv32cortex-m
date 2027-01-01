@@ -90,12 +90,10 @@ USB are at the other end of a link ([virtio.md](virtio.md)).
       vectors that call the interpreter's function: saturating, floating point, a
       VPT block's.
 - [ ] **Breakpoints and the halting debug registers**: the FPB, DHCSR and its
-      neighbours ([frontend/armv7m.md](frontend/armv7m.md)); and Secure debug
-      ([frontend/armv8m-tz.md](frontend/armv8m-tz.md)).
-- [ ] **What the M55 answered and is not modelled**: VIWDUP and VDWDUP given what
-      the manual forbids, a branch to `0xF0000000`
-      ([frontend/armv81m.md](frontend/armv81m.md)); and its performance counters,
-      RAS and the TCMs' registers.
+      neighbours ([frontend/armv7m.md](frontend/armv7m.md)); DebugMonitor, and with
+      it the interrupt of the M55's performance counters
+      ([frontend/armv81m.md](frontend/armv81m.md#the-performance-counters)); and
+      Secure debug ([frontend/armv8m-tz.md](frontend/armv8m-tz.md)).
 - [ ] **The whole F746 firmware as a guest**: it drives 366 registers of the STM32,
       so it is a model of the part, and a change of direction to be decided first
       ([frontend/armv7m.md](frontend/armv7m.md#not-done)).

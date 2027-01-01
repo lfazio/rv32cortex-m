@@ -905,8 +905,8 @@ set(_regions_ppc 6)
 set(_regions_armv7m 6)
 set(_regions_armv8m 6)
 set(_regions_armv8m_tz 7)
-set(_regions_armv81m 6)
-set(_regions_armv81m_tz 7)
+set(_regions_armv81m 7)
+set(_regions_armv81m_tz 8)
 set(_regions_armv6m 6)
 if(ARMV7M_CORE_COUNT GREATER 1) # and what is between two, twice with a Secure state
     set(_regions_sio 1)
@@ -1436,6 +1436,7 @@ if(_any_cortex_m)
             src/frontend/armv7m/armv81m_disasm.c
             src/frontend/armv7m/armv81m_fp.c
             src/frontend/armv7m/armv81m_mve.c
+            src/frontend/armv7m/armv81m_pmu.c
         )
     endif()
 

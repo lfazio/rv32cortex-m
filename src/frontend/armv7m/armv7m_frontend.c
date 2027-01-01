@@ -23,6 +23,7 @@
 
 #include "armv6m.h"
 #include "armv7m_mp.h"
+#include "armv81m_pmu.h"
 #include "armv8m_tz.h"
 #include "emu/emu_cpu.h"
 #include "emu/emu_gdb.h"
@@ -339,6 +340,20 @@ static void armv7m_ops_boot(emu_cpu_t *cpu, const emu_boot_info_t *info)
 #endif
 }
 
+#if ARMV7M_TU
+/* The ITM and the DWT; and behind an M55's, its performance counters. */
+static uint32_t tu_size(const armv7m_cpu_t *c)
+{
+#if ARMV81M_PMU
+    if (armv7m_is_v81(c)) {
+        return ARMV81M_PAGES;
+    }
+#endif
+    (void)c;
+    return ARMV7M_TU_SIZE;
+}
+#endif
+
 /*
  * The SysTick and NVIC block, which every Cortex-M puts at the same
  * address -- so it is the frontend's device and not a platform's.
@@ -358,10 +373,17 @@ static bool armv7m_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
 #endif
 #if ARMV7M_TU
     if (armv7m_has_tu(cpu_of(cpu)) &&
-        !(emu_bus_add_mmio(bus, "itm-dwt", ARMV7M_TU_BASE, ARMV7M_TU_SIZE,
+        !(emu_bus_add_mmio(bus, "itm-dwt", ARMV7M_TU_BASE, tu_size(cpu_of(cpu)),
                            &armv7m_tu_ops, cpu_of(cpu)) &&
           emu_bus_add_mmio(bus, "tpiu", ARMV7M_TPIU_BASE, ARMV7M_TPIU_SIZE,
                            &armv7m_tpiu_ops, cpu_of(cpu)))) {
+        return false;
+    }
+#endif
+#if ARMV81M_PMU
+    if (armv7m_is_v81(cpu_of(cpu)) &&
+        !emu_bus_add_mmio(bus, "m55", ARMV81M_OWN_BASE, ARMV81M_OWN_SIZE,
+                          &armv81m_own_ops, cpu_of(cpu))) {
         return false;
     }
 #endif

@@ -24,6 +24,8 @@
 
 #include "emu/emu_bus.h"
 
+#include "armv81m_pmu.h"
+
 #include <string.h>
 
 #if ARMV7M_TU
@@ -112,6 +114,8 @@ static struct {
     bool samples; /* a moment of the cycle counter has */
     bool cycle;   /* comparator 0 compares CYCCNT */
     bool pcs;     /* one compares the pc */
+    bool pmu;     /* there are performance counters (armv81m_pmu.c) */
+    bool looks;   /* one of which counts what has to be looked for */
 
     uint64_t at; /* of `retired`, how far these have been brought */
 
@@ -417,10 +421,21 @@ static void empty_paths(armv7m_cpu_t *c)
     c->bus->rodata_span = 0u;
 }
 
+/* Does CYCCNT run? An M55's has two names, and two enables. */
+static bool cycles(void)
+{
+#if ARMV81M_PMU
+    if (g.pmu && armv81m_pmu_cycles()) {
+        return g.on;
+    }
+#endif
+    return g.on && (g.ctrl & CYCCNTENA) != 0u;
+}
+
 static void look(armv7m_cpu_t *c)
 {
     const bool heard = g_swo.fn != NULL && dwt_speaks();
-    const bool counts = g.on && (g.ctrl & CYCCNTENA) != 0u;
+    const bool counts = cycles();
     const bool exceptions = heard && (g.ctrl & EXCTRCENA) != 0u;
     bool data = false;
 
@@ -446,8 +461,12 @@ static void look(armv7m_cpu_t *c)
     }
     g.samples = heard && counts && (g.ctrl & (PCSAMPLENA | CYCEVTENA)) != 0u;
 
+#if ARMV81M_PMU
+    g.looks = g.pmu && armv81m_pmu_watches(g.on);
+#endif
+
     const bool etm = armv7m_etm_enabled();
-    const bool each = data || g.pcs;
+    const bool each = data || g.pcs || g.looks;
 
     g.step = each || etm || (exceptions && stamps());
     c->tu.data = data;
@@ -522,12 +541,12 @@ static void tick(const armv7m_cpu_t *c)
 static void to_now(const armv7m_cpu_t *c)
 {
     const uint64_t now = c->retired;
-    const bool counts = g.on && (g.ctrl & CYCCNTENA) != 0u;
+    const bool counts = cycles();
     const bool ticks = counts && (g.ctrl & (PCSAMPLENA | CYCEVTENA)) != 0u;
     const uint32_t sync = counts ? sync_bit() : 0u;
 
     while (g.at < now) {
-        uint64_t step = now - g.at;
+        uint64_t step = least(now - g.at, 0x40000000u);
 
         stamp_due();
         if (ticks) {
@@ -540,6 +559,12 @@ static void to_now(const armv7m_cpu_t *c)
             step = least(step, g.stamped + IDLE_STAMP - g.at);
         }
         g.at += step;
+#if ARMV81M_PMU
+        if (g.pmu && g.on) {
+            armv81m_pmu_went((uint32_t)step,
+                             counts && g.cyccnt + (uint32_t)step < g.cyccnt);
+        }
+#endif
         if (stamps() && g.at == g.stamped + IDLE_STAMP) {
             stamp(g.at);
         }
@@ -877,6 +902,11 @@ EMU_NOINLINE void armv7m_tu_exception(armv7m_cpu_t *c, uint32_t what, uint32_t e
     if (what == ARMV7M_TU_LAZY) {
         return;
     }
+#if ARMV81M_PMU
+    if (g.looks) {
+        armv81m_pmu_exception(c, what, g.from);
+    }
+#endif
     if (what == ARMV7M_TU_RETURN) { /* before what it loaded */
         if (say) {
             exception_packet(c, what, exc);
@@ -911,6 +941,9 @@ emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
         const uint32_t pc = c->r[ARMV7M_PC];
         uint32_t want = budget - done;
         uint32_t n = 0u;
+#if ARMV81M_PMU
+        const bool looks = g.looks; /* and not only once this one has been made */
+#endif
 
         to_now(c);
         if (g.step) {
@@ -928,6 +961,11 @@ emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
             if (armv7m_etm_enabled()) {
                 armv7m_etm_next(c, pc, !returns);
             }
+#if ARMV81M_PMU
+            if (looks) {
+                armv81m_pmu_next(c, pc);
+            }
+#endif
             if (c->tu.data) {
                 empty_paths(c);
             }
@@ -940,6 +978,11 @@ emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
         if (n != 0u && armv7m_etm_enabled()) {
             armv7m_etm_made(c);
         }
+#if ARMV81M_PMU
+        if (n != 0u && looks) {
+            armv81m_pmu_made(c);
+        }
+#endif
         say_held();
         if (g.pcs && g.landed && c->r[ARMV7M_PC] != g.landed_at) {
             pc_compared(g.landed_at); /* its first instruction, gone by with it */
@@ -1187,6 +1230,50 @@ static uint32_t whole_of(uint32_t v, uint32_t off, uint32_t size)
     return size == 4u ? v : (v & ((1u << (8u * size)) - 1u)) << (8u * (off & 3u));
 }
 
+#if ARMV81M_PMU
+/* The four pages behind the DWT: the second is the performance counters' and the last
+ * the error records', and nothing answers in the first, where the FPB would be. */
+static bool behind(const armv7m_cpu_t *c, uint32_t off)
+{
+    return c->access_priv && (off >> 12) != 2u;
+}
+
+static emu_fault_t behind_read(armv7m_cpu_t *c, uint32_t off, uint32_t size,
+                               uint32_t *out)
+{
+    if (!behind(c, off)) {
+        return EMU_FAULT_LOAD;
+    }
+    if (g.on && (off >> 12) == 3u) {
+        if (armv7m_tu_waits(c)) {
+            return EMU_FAULT_LOAD;
+        }
+        to_now(c);
+    }
+    *out = (off >> 12) == 4u
+               ? 0u
+               : part_of(armv81m_pmu_read(c, off & ~3u, g.cyccnt), off, size);
+    return EMU_FAULT_NONE;
+}
+
+static emu_fault_t behind_write(armv7m_cpu_t *c, uint32_t off, uint32_t size,
+                                uint32_t val)
+{
+    if (!behind(c, off)) {
+        return EMU_FAULT_STORE;
+    }
+    if (armv7m_tu_waits(c)) {
+        return EMU_FAULT_STORE;
+    }
+    if ((off >> 12) != 4u) {
+        to_now(c);
+        armv81m_pmu_write(c, off & ~3u, whole_of(val, off, size), &g.cyccnt);
+        look(c);
+    }
+    return EMU_FAULT_NONE;
+}
+#endif
+
 static emu_fault_t tu_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out)
 {
     armv7m_cpu_t *const c = (armv7m_cpu_t *)ctx;
@@ -1194,6 +1281,11 @@ static emu_fault_t tu_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out
     const bool dwt = off >= 0x1000u;
     uint32_t v = 0u;
 
+#if ARMV81M_PMU
+    if (off >= 0x2000u) {
+        return behind_read(c, off, size, out);
+    }
+#endif
     if (dwt && !c->access_priv) {
         return EMU_FAULT_LOAD;
     }
@@ -1219,6 +1311,11 @@ static emu_fault_t tu_write(void *ctx, uint32_t off, uint32_t size, uint32_t val
     const uint32_t r = off & 0xFFCu;
     const bool dwt = off >= 0x1000u;
 
+#if ARMV81M_PMU
+    if (off >= 0x2000u) {
+        return behind_write(c, off, size, val);
+    }
+#endif
     if (dwt && !c->access_priv) {
         return EMU_FAULT_STORE;
     }
@@ -1420,6 +1517,10 @@ void armv7m_tu_reset(armv7m_cpu_t *c)
     armv7m_etm_reset(c);
     g.v8 = armv7m_is_v8(c);
     g.has = COMPARATORS_OF(c);
+#if ARMV81M_PMU
+    g.pmu = armv7m_is_v81(c);
+    armv81m_pmu_reset();
+#endif
     g.at = c->retired;
     g.dwt_locked = true;
     g.itm_locked = true;

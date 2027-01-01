@@ -20,6 +20,7 @@
 
 #include "emu/emu_bus.h"
 #include "armv7m_mp.h"
+#include "armv81m_pmu.h"
 #include "armv8m_tz.h"
 
 #define SCS_ICTR 0x004u
@@ -428,6 +429,11 @@ SCS_WORD bool scs_word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
             *out = id_reg_v8(c, r);
             return true;
         }
+#if ARMV81M_PMU
+        if (armv7m_is_v81(c) && armv81m_scs_read(c, r, out)) {
+            return true;
+        }
+#endif
     }
 #endif
     switch (r) {
@@ -437,7 +443,7 @@ SCS_WORD bool scs_word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
     case SCS_ACTLR:
         *out = 0u;
 #if ARMV8M_ANY
-        if (armv7m_is_v8(c) && !armv7m_is_v81(c)) {
+        if (armv7m_is_v8(c)) {
             *out = c->actlr;
         }
 #endif
@@ -617,10 +623,16 @@ SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
             c->mpu_mair[(r - MPU_MAIR0) >> 2] = v;
             return true;
         }
-        if (r == SCS_ACTLR && !armv7m_is_v81(c)) {
-            c->actlr = v & ARMV8M_ACTLR_WRITABLE;
+        if (r == SCS_ACTLR) {
+            c->actlr = v & (armv7m_is_v81(c) ? ARMV81M_ACTLR_WRITABLE(c)
+                                             : ARMV8M_ACTLR_WRITABLE);
             return true;
         }
+#if ARMV81M_PMU
+        if (armv7m_is_v81(c) && armv81m_scs_write(c, r, v)) {
+            return true;
+        }
+#endif
     }
 #endif
     switch (r) {

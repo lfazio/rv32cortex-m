@@ -43,6 +43,7 @@ mve = load("mve_table", os.path.join(ROOT, "scripts", "mve-table.py"))
 AT = gen.MEM_BASE
 FAULTS = 0.12  # how many of the loads and stores are refused partway
 SHOULD = False  # should-be bits at random
+RAMPS = False  # VIWDUP and VDWDUP given any two numbers
 VPST = 0xFE310F4D
 
 # Where a row's format says a general register is: (shift, bits, how the
@@ -193,14 +194,33 @@ def one(rng, rows, i, odd=False):
         return c
     if "%k" in row.fmt:
         # Offsets that wrap: a buffer of so many steps and a place in it.
-        # A place outside it, or between two steps, is UNPREDICTABLE, and a
-        # Cortex-M55 wraps by the low bits of the distance to the end, a
-        # pair of beats at a time; the emulator does as the manual's text
-        # reads (docs/frontend/armv81m.md), so it is not asked here.
+        # A place outside it, or between two steps, is UNPREDICTABLE, and
+        # --ramps asks for those: half a vector at a time, a Cortex-M55 wraps
+        # by the low bits of the distance to the end (armv81m_mve.c, ramp).
         step = 1 << ((w >> 7 & 1) << 1 | w & 1)
+        rs = dict(core_regs(row, w))
         size = step * rng.choice([1, 2, 3, 5, 8, 15, 16, 17, 33, 100, 5000])
         at = step * rng.randrange(size // step)
-        rs = dict(core_regs(row, w))
+        if RAMPS:
+            near = [0, 1, 2, step, step - 1, size - step, size - 1, size + 1,
+                    size + step, 2 * size, rng.randrange(2 * size + 1)]
+            far = [rng.getrandbits(32), 1 << 31, (1 << 32) - 1,
+                   (1 << 32) - step, rng.getrandbits(8), rng.getrandbits(16)]
+            size = rng.choice([size, size, size - 1, size + 1,
+                               rng.randrange(1, 40), rng.choice(far)])
+            at = rng.choice(near + [size - step, size, size + step] + far)
+            if rs["f"] == 14:  # lr is what a loop has left
+                w ^= 1 << 17
+                rs = dict(core_regs(row, w))
+                c.lines = [inst(w)]
+                c.text = describe(row, w)
+            size &= 0xFFFFFFFF
+            at &= 0xFFFFFFFF
+            # Nothing predicated, so that each element is seen.
+            free = next(r for r in (1, 2, 3, 4) if r not in
+                        (rs["f"], rs["k"]))
+            c.late = ["movs r%d, #0" % free, "vmsr vpr, r%d" % free,
+                      "mov lr, #256"]
         c.setup += ["ldr r%d, =%d" % (rs["f"], at),
                     "ldr r%d, =%d" % (rs["k"], size)]
         c.text += " from %d of %d by %d" % (at, size, step)
@@ -558,6 +578,9 @@ def main():
     ap.add_argument("--faults", type=float, default=FAULTS)
     ap.add_argument("--should", action="store_true",
                     help="only what has should-be bits, those at random")
+    ap.add_argument("--ramps", action="store_true",
+                    help="VIWDUP and VDWDUP alone, from any offset in a "
+                         "buffer of any size")
     ap.add_argument("--enc-file", help="these words, one a line, alone")
     ap.add_argument("--skip", type=int, default=0)
     ap.add_argument("--out", required=True)
@@ -567,6 +590,9 @@ def main():
     rng = random.Random(a.seed)
     ops = set(a.ops.split(",")) - {""}
     rows = [r for r in mve.TABLE if not ops or r.op in ops]
+    if a.ramps:
+        globals()["RAMPS"] = True
+        rows = [r for r in mve.TABLE if "%k" in r.fmt]
     if not rows:
         sys.exit("no such operation: %s" % a.ops)
     kinds = a.kinds.split(",")
@@ -579,7 +605,7 @@ def main():
             cases = [given(l) for l in f]
         a.count = 0
     while len(cases) < a.count:
-        k = "one" if a.odd or ops else kinds[len(cases) % len(kinds)]
+        k = "one" if a.odd or a.ramps or ops else kinds[len(cases) % len(kinds)]
         i = len(cases)
         c = (one(rng, rows, i, a.odd) if k == "one" else
              block(rng, rows, i) if k == "block" else

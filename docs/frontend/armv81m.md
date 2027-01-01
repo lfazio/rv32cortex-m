@@ -31,7 +31,8 @@ and the RAM at `0x2000_0000`.
 | The branch-future instructions (BF, BFX, BFL, BFCSEL) | NOPs, as the M55 has them |
 | Pointer authentication | absent: the M55 has none |
 | The Security Extension, and what is only its: VLLDM, VLSTM, VSCCLRM, FPCXT | absent: UNDEFINED, as in the M55's Non-secure state. With it: [armv81m-tz.md](armv81m-tz.md) |
-| RAS, the performance counters, the caches, the ITCM and DTCM registers | not modelled |
+| The performance counters | implemented, but for their interrupt: [below](#the-performance-counters) |
+| RAS, the registers of the caches, of the tightly coupled memories and of the power | [as registers](#the-registers-of-its-own): nothing comes of what is written in them |
 | The ETM, the DWT's comparators and the ITM | the M7's ([trace.md](../trace.md#stage-5-the-etm-and-the-formatter)), with [what the M55 does otherwise](../trace.md#the-cortex-m33s-and-the-m55s), asked of the N6 |
 | The DWT's comparators of an access's address or value | kept as written, and match nothing |
 
@@ -43,6 +44,7 @@ and the RAM at `0x2000_0000`.
 | `armv81m_mve.inc` | the table: **written by `scripts/mve-table.py`**, which also makes the harness's cases; ctest `mve-table` holds one to the other |
 | `armv81m.c` | the scalar instructions, the loops, the coprocessor space |
 | `armv81m_mve.c` | the vectors |
+| `armv81m_pmu.c` | the performance counters, RAS, and the page at `0xE001E000` |
 | `armv81m_fp.c` | floating point in three widths |
 | `armv81m_ir.c` | the translator |
 | `armv81m_disasm.c` | the text, held to binutils by ctest `mve-disasm` |
@@ -69,9 +71,11 @@ DTCM nobody has written is an ECC error.
 | the scalar floating point the M33 has not | 4,800 | 0 |
 | `raw`: random words of the coprocessor space | 6,000 | 0 |
 | `cases`: ARMv7-M's generated instructions | 2,500 | 0 |
+| VIWDUP and VDWDUP given any two numbers (`mvegen.py --ramps`) | 18,884 | 0 |
+| `pmu`: what the performance counters count, and how the registers of the last two sections below answer | 1,082 | 0 |
 
-2026-12-24. Eight runs are kept with their answers (`answers/m55-*.tar.xz`,
-16,809 of them) and asked by ctest on both backends, `armv81m-board-*`. The
+2026-12-24, and the last two 2027-01-01. Ten runs are kept with their answers
+(`answers/m55-*.tar.xz`, 20,486 of them) and asked by ctest on both backends, `armv81m-board-*`. The
 decoder and the interpreter are held equal over the encodings the three
 cores share, 259,385,344 of them (`test_decode_agrees_on_undefined`).
 
@@ -105,18 +109,75 @@ And of what is new:
   where every neighbour of it is NOCP.
 - A write to CCR is not seen by the next instruction without a barrier: a
   divide by zero straight after `DIV_0_TRP` was set did not trap.
+- **VIWDUP and VDWDUP given what the manual forbids** -- an offset that is no
+  multiple of the step, or past the end -- make half of the ramp at once from
+  the offset that half begins at. How many steps there are to the end is looked
+  at in its low four bits alone; the size comes off at that step, and again a
+  whole size further, which is given up where the offset was past the end and
+  the end is near (`ramp`, `armv81m_mve.c`). Not asked: one that an exception
+  had stopped halfway through a half.
 
-**Three of its answers are not modelled.**
+**One of its answers is not modelled**: *when an imprecise error comes*. A
+frame pushed over the end of memory pends a BusFault, and whether that is taken
+before the handler of the exception or after changed with where the linker had
+put the same test. The model has one order, the M7's: the exception, then the
+fault.
 
-- *When an imprecise error comes.* A frame pushed over the end of memory
-  pends a BusFault, and whether that is taken before the handler of the
-  exception or after changed with where the linker had put the same test.
-  The model has one order, the M7's: the exception, then the fault.
-- *VIWDUP and VDWDUP given operands the manual forbids* -- an offset that is
-  no multiple of the step, or past the end. The M55 wraps by the low bits,
-  two beats at a time; the model does as the pseudo-code reads.
-- *A branch to `0xF0000000`*, which is refused with nothing in CFSR: its
-  Security Extension's doing, by the look of it, and not asked further.
+A branch to `0xF0000000` is refused by the part with nothing in CFSR because it
+is a SecureFault: that is the Security Extension's, and the frontend that has
+it agrees ([armv81m-tz.md](armv81m-tz.md), `tz-no-code`).
+
+### The performance counters
+
+Eight of 16 bits, and `PMU_CCNTR`, which is the DWT's `CYCCNT` by another name
+and with a second pair of enables. **What each event counts was asked of the
+part** (`pmu.c`), an instruction or a few at a time, one of each row of the MVE
+table in each size among them, and it is not always what the name says:
+
+- An instruction that its IT condition skips is retired; one that faults is not.
+  A load, a store or a return that is skipped is none of those.
+- A load into the pc is a branch and no load, **unless at least two other registers
+  are loaded with it**: then it is both. An ISB is a branch, immediate and
+  taken. `LE` is no immediate branch, and DLS, LCTP and the branch-future
+  instructions are branches.
+- `POP {pc}` and `POP {r4, pc}` count as a return **only where they are skipped**, and
+  `POP {r4, r5, pc}` always. Without writeback none is one.
+- PLD, TT, a store that the exclusive monitor refuses: load, load, nothing.
+- VMLA is no multiply-accumulate and VRMLALDAVH no reduction. A widening
+  VSHLLI by 0 (VMOVL) is no integer operation, nor are VMOVN, VPSEL and VMULLP.
+- `VLDRW`, `VSTRD` and their kin by a vector of addresses **with writeback**
+  are vector instructions and no loads or stores at all.
+- An access of a vector is unaligned by half a vector: of halves of four bytes,
+  an address 1 to 3 past a multiple of eight is, and 5 to 7 is not.
+- `MVE_PRED` counts the halves of a vector that lost a byte to a VPT block or a
+  loop's tail, up to two an instruction; and VMOV to a lane has always two.
+- With `PMU_CTRL.FZO`, one counter that has overflowed stops the others, and not
+  the cycles; nor do the cycles, overflowing, stop them.
+- A byte or a halfword written zeroes the rest of the register.
+
+`INST_RETIRED` and `CPU_CYCLES` are counted by the number, and translated code runs on
+under them; a cycle is an instruction, as everywhere here. Any other event has each
+instruction looked at before it is run, so **the JIT stands aside while one counts**
+(`test_armv81m_pmu.c`).
+
+They count 0 here: what is of the pipeline, the memories and the caches, the debug
+and trace units' events but the DWT's matches, and `LE_CANCEL`. Returns are all
+counted, where the part leaves out those it had predicted. An overflow sets its flag
+and raises nothing: the interrupt is DebugMonitor's, which comes with the halting
+debug registers ([TODO.md](../TODO.md)). The N6's firmware has no room for the trace
+units with this frontend, and so has none of this section or the next.
+
+### The registers of its own
+
+| where | what |
+|---|---|
+| `0xE0005000`, `ERR*0` | one record, with no error in it; its address can be written |
+| `RFSR`, `ACTLR`, `CPPWR` | kept, in the bits that the part keeps. Coprocessor 11's bits of CPPWR are 10's |
+| `0xE001E000`: `MSCR`, `PFCR`, `ITCMCR`, `DTCMCR`, `PAHBCR`, `CPDLPSTATE`, `DPDLPSTATE`, `EVENTMASKA`, `CFGINFOSEL` | the same, with the STM32N6's values out of reset |
+| the same page: the error banks, the direct access to the caches, the gates of the two memories | the Secure state's alone ([armv81m-tz.md](armv81m-tz.md)) |
+
+Nothing comes of any of it: there is no cache and no error to record, and a memory
+that `ITCMCR` turns off is there still.
 
 ## The JIT
 

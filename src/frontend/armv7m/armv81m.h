@@ -134,6 +134,19 @@ armv7m_exc_t armv81m_exec(armv7m_cpu_t *c, uint16_t w0, uint16_t w1,
 /* One MVE instruction, the unit known to be on and the context's own. */
 armv7m_exc_t armv81m_mve_exec(armv7m_cpu_t *c, uint32_t w, mve_insn_t d);
 
+/* What can be written of an M55's ACTLR (tz_v81.c `tz81-own`): none of it does
+ * anything here. */
+#if ARMV8M_TZ_ANY
+#define ARMV81M_ACTLR_WRITABLE(c)                                                       \
+    (armv7m_is_tz(c) && (c)->secure ? 0x0803FCFCu : 0x0803DCFCu)
+#else
+#define ARMV81M_ACTLR_WRITABLE(c) 0x0803DCFCu
+#endif
+
+/* The bytes of a vector that a loop's tail and a VPT block let an instruction at
+ * the pc write. */
+uint32_t armv81m_mve_mask(const armv7m_cpu_t *c);
+
 /* What armv7m_interp.c lends: APSR conditions, and the accesses. */
 bool armv81m_cond_holds(const armv7m_cpu_t *c, uint32_t cond);
 
