@@ -1807,8 +1807,13 @@ if(TARGET guest-isatest AND EMU_GUEST_ARCH_RV32)
 
         # A guest that is a USB device, and a PC that asks it everything over
         # USB/IP, at both speeds: scripts/vusb-check.py starts the runner, on a
-        # port that nobody has.
-        foreach(_usb_as "" jit)
+        # port that nobody has. Translated only where there is a translator:
+        # the runner of an -DEMU_JIT=OFF build refuses --jit.
+        set(_usb_backends interp)
+        if(EMU_JIT)
+            list(APPEND _usb_backends jit)
+        endif()
+        foreach(_usb_as IN LISTS _usb_backends)
             foreach(_usb_at high full)
                 set(_usb_args)
                 if(_usb_at STREQUAL "full")

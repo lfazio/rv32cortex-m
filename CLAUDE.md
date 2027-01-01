@@ -912,7 +912,7 @@ Each has cost more than one session, and every one recurred.
   third (`ARMV7M_CODE_GEN`). And a fuzzer that does not link says so only to
   whoever runs it: `fuzz-floppy`, from afad46a4 on (row `host-fuzz`).
 - **A row that builds is not a row that runs** (`board_argv` passed
-  `--jit` to a JIT-less build); a board change is not done until a board
+  `--jit` to a JIT-less build, and so did a ctest, `guest-vusb-high-jit`); a board change is not done until a board
   row has linked (libatomic's `__atomic_load_8`) -- every board's, not
   the one it was for: the Thumb-2 vector lowering put the N6's image 384
   bytes past its ROM, with no vector unit there to use it

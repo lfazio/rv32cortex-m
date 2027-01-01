@@ -8449,3 +8449,8 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   its registers dealt differently: 0.4% of CoreMark interpreted on the F746, for a guest that never reads
   one. Out of line it is 0.24%. The third form, no case at all and a question in the `default:`, makes the function shorter by 68
   bytes than the second and runs 0.4% slower. None of that could be said from the code.
+- **A test for the JIT is asked for only where there is one.** The USB device's four tests were registered side by side, two
+  of them with `--jit`, and passed in every build I had made. Two rows of the matrix have `-DEMU_JIT=OFF`; there the
+  runner refuses the option, never opens its port, and the test said "connection refused" after five seconds, which
+  reads as a fault of the network. It is what `board_argv` had done to the boards, and the same answer: the question
+  is put behind `if(EMU_JIT)`.
