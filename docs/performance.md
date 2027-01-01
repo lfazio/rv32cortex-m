@@ -652,7 +652,7 @@ measured rather than re-argued. Callgrind over the JIT run
   table says 26.06 and 21.40.
 - **19.5%** is the dispatch loop's own instructions.
 - **11.1%** is `rv_hart_fp`, the SoftFloat helper, which takes what no
-  backend lowers -- the fused multiply-adds among them.
+  backend lowers -- the fused multiply-adds among them, when this was measured.
 - 2.3% is the interpreter, for the 51,215 CSR accesses it is handed.
 
 The arithmetic the backend does lower is in the translated code, the

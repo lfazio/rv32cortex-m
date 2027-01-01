@@ -80,6 +80,7 @@ int main(int argc, char **argv)
     RUN(test_rv_harts); /* it translates, and test_jit is first to */
     RUN(test_rv_vec);
     RUN(test_rv_csr);
+    RUN(test_rv_fp);
 #endif
 #if EMU_GUEST_ARCH_G4MH
     RUN(test_g4mh);

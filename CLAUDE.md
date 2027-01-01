@@ -636,7 +636,9 @@ Each has cost more than one session, and every one recurred.
 - **What a backend declines, its host's tests never ask**: `pass_mac` never
   fired in 5.6 M fuzzed blocks, x86-64 having no accumulate; it lowers one
   for the tests now (`emu_ir_x86_mac`). And draw the form a pass must refuse:
-  `a*b - c` was the mutant that lived.
+  `a*b - c` was the mutant that lived. It recurred: x86-64 had no fused
+  multiply-add, and RV32's of doubles ran as singles on each board, seven
+  failures of seven in an isatest that had asked none (`test_rv_fp`).
 - **What only a board compiles can often be compiled for the host**: the
   68000's board tracks rewritten code by lines and one window, a host by
   words and pages; `-DM68K_BOARD_CODE=1` gives the board's to every host

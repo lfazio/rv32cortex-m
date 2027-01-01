@@ -4751,6 +4751,59 @@ static void test_zfhmin(void)
 }
 #endif
 
+/* ---- the multiply-adds, in double ------------------------------------ */
+
+#if defined(__riscv_flen) && (__riscv_flen >= 32)
+/*
+ * The four of them have one opcode each and the format in two bits beside it,
+ * which the translator did not look at: where the host has a multiply-add of
+ * singles -- a board, and no x86-64 -- FMADD.D was that. Each operand here is a
+ * number that is a NaN as a single, its register not being boxed. And one that
+ * only a single rounding gets right: (1 + 2^-52) (1 - 2^-52) - 1.
+ */
+static volatile uint32_t g_fma[8] __attribute__((aligned(8)));
+
+#define FMA_RUN(op)                                                            \
+    __asm__ volatile(WITH_EXT("d", "fld fa0, 0(%0)\n"                          \
+                                   "fld fa1, 8(%0)\n"                          \
+                                   "fld fa2, 16(%0)\n" op                      \
+                                   " fa3, fa0, fa1, fa2\n"                     \
+                                   "fsd fa3, 24(%0)")                          \
+                     ::"r"(g_fma)                                              \
+                     : "fa0", "fa1", "fa2", "fa3", "memory")
+
+static void test_fma_double(void)
+{
+    csr_set("mstatus", 1u << 13);
+    csr_write("fcsr", 0u);
+
+    g_fma[1] = 0x40080000u; /* 3 */
+    g_fma[3] = 0x40140000u; /* 5 */
+    g_fma[5] = 0x401C0000u; /* 7 */
+    g_fma[0] = g_fma[2] = g_fma[4] = 0u;
+    FMA_RUN("fmadd.d");
+    check("fmadd.d", g_fma[7], 0x40360000u); /* 22 */
+    FMA_RUN("fmsub.d");
+    check("fmsub.d", g_fma[7], 0x40200000u); /* 8 */
+    FMA_RUN("fnmsub.d");
+    check("fnmsub.d", g_fma[7], 0xC0200000u); /* -8 */
+    FMA_RUN("fnmadd.d");
+    check("fnmadd.d", g_fma[7], 0xC0360000u); /* -22 */
+    check("fmadd.d-low", g_fma[6], 0u);
+    check("fmadd.d-exact", csr_read("fflags"), 0u);
+
+    g_fma[1] = 0x3FF00000u;
+    g_fma[0] = 1u; /* 1 + 2^-52 */
+    g_fma[3] = 0x3FEFFFFFu;
+    g_fma[2] = 0xFFFFFFFEu; /* 1 - 2^-52 */
+    g_fma[5] = 0x3FF00000u;
+    g_fma[4] = 0u;
+    FMA_RUN("fmsub.d");
+    check("fmsub.d-once", g_fma[7], 0xB9700000u); /* -2^-104 */
+    check("fmsub.d-once-low", g_fma[6], 0u);
+}
+#endif
+
 /* ---- eight bytes are aligned to eight ------------------------------ */
 
 #if defined(__riscv_flen) && (__riscv_flen >= 32)
@@ -5706,6 +5759,7 @@ int main(void)
 #if defined(__riscv_flen) && (__riscv_flen >= 32)
     test_fpu();
     test_zfhmin();
+    test_fma_double();
     test_fs_dirty_chained();
 #endif
     test_zicond();

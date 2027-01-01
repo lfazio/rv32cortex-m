@@ -1882,6 +1882,50 @@ static unsigned host_crypto(void)
     return (unsigned)known;
 }
 
+/*
+ * a * b + c of singles, rounded once, to nearest, with what every x86-64 has
+ * -- FMA3 came with Haswell. Called from a block, in the MXCSR that it has made
+ * its own: each flag raised here is the instruction's, and none is that the
+ * instruction would not raise.
+ *
+ * The product is exact in double and the sum is not always. Rounded again to
+ * a single it would be rounded twice, so what the sum lost is worked out
+ * (2Sum) and its last bit made odd where that was something, which the second
+ * rounding then sees. An infinity has no such remainder, and asking for one
+ * would be an invalid operation.
+ */
+static uint32_t fma_single(uint32_t a, uint32_t b, uint32_t c)
+{
+    float fa, fb, fc, r;
+    uint64_t bits;
+
+    memcpy(&fa, &a, sizeof(fa));
+    memcpy(&fb, &b, sizeof(fb));
+    memcpy(&fc, &c, sizeof(fc));
+
+    /* volatile: a compiler that has an FMA may not make one of this */
+    const volatile double product = (double)fa * (double)fb;
+    const double p = product;
+    const double q = (double)fc;
+    double s = p + q;
+
+    memcpy(&bits, &s, sizeof(bits));
+    if (((bits >> 52) & 0x7FFu) != 0x7FFu) {
+        const double v = s - p;
+        const double lost = (p - (s - v)) + (q - v);
+
+        if (lost != 0.0 && (bits & 1u) == 0u) {
+            bits = ((lost < 0.0) == (s < 0.0)) ? bits + 1u : bits - 1u;
+            memcpy(&s, &bits, sizeof(s));
+        }
+    } else if ((bits << 12) != 0u) {
+        return 0x7FC00000u;
+    }
+    r = (float)s;
+    memcpy(&a, &r, sizeof(a));
+    return a;
+}
+
 #if EMU_IR_VECTOR
 /*
  * The SIMD this CPU has for EMU_IR_VOP, asked once per thread: SSE2,
@@ -2179,23 +2223,13 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
         return EMU_IR_FRM(aux) == EMU_IR_FRM_RNE;
 
     /*
-     * **The fused multiply-adds are declined here**, and it is not an
-     * oversight to be filled in later.
-     *
-     * An FMA rounds once. This build targets baseline x86-64, which has
-     * no FMA instruction -- it arrived with FMA3 on Haswell -- so the
-     * only lowering available is a multiply and an add, which rounds
-     * twice and is wrong in the last bit. Declining sends it to the
-     * frontend's helper, whose 2Product/2Sum gets it right.
-     *
-     * A build that could rely on FMA3 would answer true for RNE and emit
-     * VFMADD213SS, with the sign variants from `aux`. That is a real
-     * option and is deliberately not taken by default: CLAUDE.md records
-     * this project measuring x86-64 FP lowering gains in *frequency
-     * order*, and an FMA that is absent on the baseline is not a gain.
+     * A call (fma_single): a multiply and an add would round twice, and FMA3 is
+     * not in every x86-64. This said no, and so nothing here ever asked what a
+     * frontend hands over: RV32's double multiply-adds were given to the boards
+     * as singles (isatest, `fmadd.d`).
      */
     case EMU_IR_FMA:
-        return false;
+        return EMU_IR_FRM(aux) == EMU_IR_FRM_RNE;
 
     /*
      * An IMUL and an ADD, which is what the MUL and the ADD were, with
@@ -4461,6 +4495,24 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         st_slot(T0, in->dst);
         break;
     }
+
+    case EMU_IR_FMA:
+        if (!emu_ir_can_lower((emu_ir_op_t)in->op, in->aux)) {
+            return false;
+        }
+        ld_operand(X86_EDI, in->a);
+        ld_operand(X86_ESI, in->b);
+        ld_operand(X86_EDX, in->c);
+        if ((in->aux & EMU_IR_FMA_NEG_MUL) != 0u) {
+            x86_alu_imm32(X86_X_XOR, X86_EDI, 0x80000000u);
+        }
+        if ((in->aux & EMU_IR_FMA_NEG_ADD) != 0u) {
+            x86_alu_imm32(X86_X_XOR, X86_EDX, 0x80000000u);
+        }
+        x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)fma_single);
+        x86_call_rax();
+        st_slot(T0, in->dst);
+        break;
 
     case EMU_IR_FSQRT:
         if (!emu_ir_can_lower((emu_ir_op_t)in->op, in->aux)) {

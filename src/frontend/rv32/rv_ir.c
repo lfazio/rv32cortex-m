@@ -3344,6 +3344,14 @@ static bool lower_one(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
         if (h_fs_off(cpu)) {
             return false;
         }
+        /*
+         * Singles alone: bits 26:25 are the format, and the double forms were
+         * lowered as these, whose operands were then NaNs, on each host with
+         * an FMA -- a board; x86-64 had none (isatest, `fmadd.d`).
+         */
+        if (((insn >> 25) & 3u) != 0u) {
+            return rv_ir_fp_fallback(b, pc, insn);
+        }
 
         /*
          * The rounding mode, resolved here as everywhere else: f3 == 7
@@ -3369,17 +3377,17 @@ static bool lower_one(emu_cpu_t *cpu, emu_ir_block_t *b, uint32_t insn,
         }
 
         const uint16_t fa =
-            emu_ir_emit(b, EMU_IR_FGET, EMU_IR_FP_BOX, EMU_IR_NO_TEMP,
+            emu_ir_emit(b, EMU_IR_FGET, RV_IR_BOX, EMU_IR_NO_TEMP,
                         EMU_IR_NO_TEMP, rv_rs1(insn), 0u);
         const uint16_t fb =
-            emu_ir_emit(b, EMU_IR_FGET, EMU_IR_FP_BOX, EMU_IR_NO_TEMP,
+            emu_ir_emit(b, EMU_IR_FGET, RV_IR_BOX, EMU_IR_NO_TEMP,
                         EMU_IR_NO_TEMP, rv_rs2(insn), 0u);
         const uint16_t fc =
-            emu_ir_emit(b, EMU_IR_FGET, EMU_IR_FP_BOX, EMU_IR_NO_TEMP,
+            emu_ir_emit(b, EMU_IR_FGET, RV_IR_BOX, EMU_IR_NO_TEMP,
                         EMU_IR_NO_TEMP, rv_rs3(insn), 0u);
         const uint16_t r = emu_ir_emit3(b, EMU_IR_FMA, fma_aux, fa, fb, fc);
 
-        fput(b, EMU_IR_FP_BOX, r, rv_rd(insn));
+        fput(b, RV_IR_BOX, r, rv_rd(insn));
         return true;
     }
 

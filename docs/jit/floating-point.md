@@ -46,9 +46,12 @@ entirely for blocks with no float in them.
 
 Everything else stays on the helper. `FMIN`/`FMAX` return the wrong
 operand for a NaN on every host; the conversions need a per-host fixup;
-`FCLASS` has no host instruction; the fused multiply-adds have three
-operands where the IR has two. Those are where hosts genuinely disagree,
+`FCLASS` has no host instruction. Those are where hosts genuinely disagree,
 and a helper call is a translation — the block stays whole either way.
+The fused multiply-adds of singles are `EMU_IR_FMA`, with three operands: `VFMA` and
+its kin on Thumb-2, a call of the backend's own on x86-64
+([backend/x86_64.md](../backend/x86_64.md#the-fused-multiply-add-of-singles)). Those
+of doubles and halves are the helper's.
 
 ## The rounding mode is resolved at translation
 

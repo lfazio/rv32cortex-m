@@ -8423,3 +8423,13 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   returns 0. Its own devices do not look at either. Ours did, and sent the PC the last transfer's bytes as if
   they had been the guest's. A test with a buffer at an address where there is nothing was written to see "failed", and
   saw "done".
+- **The second frontend's option is not the only one that a host says no to.** Before writing half precision's multiply-adds
+  I read what the translator does with the double ones, and it did nothing: the case takes the opcode, resolves the rounding
+  mode, asks whether the host has a multiply-add, and reads three singles. The two bits that say "double" are beside
+  the opcode and nobody looked. On x86-64 the answer to that question was no, "deliberately", so every suite, both
+  fuzzers and 544 architecture tests ran the helper and agreed; on a board it was yes, and each operand, a
+  double in a register, was no boxed single and so a NaN. Any C program of doubles that GCC contracts would have said
+  so. isatest asks it now, and said seven times of seven on the F746. But the host is where it is asked every day: the
+  backend does one now with what every x86-64 has. My first version used FMA3, and passed: this machine has none,
+  the block was declined as before, and the mutant that put the bug back said "not found". The documentation
+  said already that the Ivy Bridge has no FMA3.
