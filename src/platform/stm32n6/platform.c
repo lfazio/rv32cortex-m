@@ -153,8 +153,16 @@ static const board_region_t g_periph_map[] = {
     /* The set and clear aliases of all of the above, and the security
      * configuration. Read-only, or the carve-outs above are decorative. */
     {"rcc-alias", 0x560282C0u, 0x00001D40u, EMU_PERM_R},
+#if EMU_NET && EMU_NET_ETHER
+    /* APB5 and AHB5: LTDC, GFXMMU, DCMIPP, SDMMC, XSPI; then not the Ethernet
+     * controller at 0x58036000, which is the emulator's while it is its link;
+     * and USB. */
+    {"apb5+ahb5", 0x5602A000u, 0x0200C000u, EMU_PERM_RW},
+    {"ahb5b", 0x58038000u, 0x07FC8000u, EMU_PERM_RW},
+#else
     /* APB5 and AHB5: LTDC, GFXMMU, DCMIPP, SDMMC, XSPI, Ethernet, USB */
     {"apb5+ahb5", 0x5602A000u, 0x09FD6000u, EMU_PERM_RW},
+#endif
 };
 
 /*

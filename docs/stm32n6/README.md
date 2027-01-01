@@ -87,7 +87,8 @@ kept because every part of it was carried out: the shared runner
   is not in that RAM** (2026-11-28): it is at the top of what was the
   guest's AXISRAM, just below the image (`.jitram`, `__emu_jit_k`), and
   the guest has 1,387 KiB where it had 1,535, the table of the buffer's blocks
-  below it (`.jittab`, 2027-01-01), and 1,359 with the network, whose
+  below it (`.jittab`, 2027-01-01), and 1,359 with the network over the console's
+  UART, whose
   heap, pools, rings and stack are beside it (`.netram`, 28 KiB, 2026-12-29:
   ping, telnet and gdb over SLIP, asked with `check-host-net.sh --board DEV
   BUILD -- CMD`). With the buffer in
@@ -168,7 +169,11 @@ Duo for no reason:
   the F4 and the F7 platforms and never mentions
   `STM32CUBE_FAMILY`.
 
-So the N6 keeps lwIP, PPP, TFTP and telnet unchanged. NetX Duo
+So the N6 keeps lwIP, TFTP and telnet unchanged, over its own Ethernet
+with `-DEMU_NET=ON` ([network.md](../network.md#over-ethernet)) or PPP or
+SLIP on the console's UART (`EMU_NET_LINK`). An uploaded guest goes to
+AXISRAM3 to 6, 1,792 KiB that nothing else here uses, and that a reset
+empties. NetX Duo
 would only be worth reaching for if ST's stack were wanted on its
 own merits, which is a different question from this port.
 
@@ -251,9 +256,7 @@ a variant.
 
 So the split is: one shared runner (banner, console, stats, guest
 state dump, run loop, the JIT diff report) plus a per-platform
-part that is genuinely about the part. The N6 needs neither the
-flash arena nor `gdb_flash_*`, since it has no internal flash, so
-it would take the shared half and almost nothing else.
+part that is genuinely about the part.
 
 Do this *before* the N6, not after: the same duplication has
 already cost this project three separate fixes to `g4mh_ir.c`'s

@@ -28,6 +28,8 @@ RJ45, and then that port is a console still. Chosen at build time with
 cmake -B build/f7eth -DEMU_PLATFORM=stm32f746 -DEMU_NET_LINK=eth \
       -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake
 cmake --build build/f7eth --target flash      # and a cable in the RJ45
+cmake -B build/n6eth -DEMU_PLATFORM=stm32n6 -DEMU_NET=ON \
+      -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake     # the N6's: eth is its own
 ```
 
 The serial console says what there is to connect to, and says it again each
@@ -54,7 +56,7 @@ Both consoles have everything: what the firmware and the guest print goes to
 the UART and to telnet, and a key is taken from either.
 
 What is under it is `src/net/emu_ether.h`, nine functions, and net_ether.c
-between them and lwIP, which copies each frame in and out. Three things fill it:
+between them and lwIP, which copies each frame in and out. Four things fill it:
 
 - `src/platform/stm32f746/eth.c`, **the F746's controller**, on the Nucleo-144's
   pins (UM1974 table 11: JP6 and JP7 on, as they come). Four buffers to receive
@@ -63,13 +65,19 @@ between them and lwIP, which copies each frame in and out. Three things fill it:
   and is cleaned out or discarded as it changes hands. A frame's arrival is an
   interrupt that sets a word; the run loop reads that word between two slices,
   as it reads the UART's ring, and a parked board sleeps until it.
-- `src/platform/stm32/phy.c`, the PHY beside it, by the registers that 802.3
+- `src/platform/stm32n6/eth.c`, **the N6's**, another generation of controller
+  on other pins (UM3417 table 10): eight buffers to receive and four to send, beside
+  the guest's memory. It is a master on a bus that asks who one is, and is made one
+  of the processor's own domain (the RIF); and its clock, out of reset, stops with
+  the core, whose sleep it is to end.
+- `src/platform/stm32/phy.c`, the PHY beside either, by the registers that 802.3
   gives every one.
 - `src/platform/host/host_ether.c`, a TAP device, `emu-host --tap NAME`.
 
 **The controller is the emulator's then, and no more the guest's**: its
-registers, 0x40028000 to 0x40029FFF, are left out of the peripheral window, and a
-guest that reads them is given a fault.
+registers, 0x40028000 to 0x40029FFF on the F746 and 0x58036000 to 0x58037FFF on the
+N6, are left out of the peripheral window, and a guest that reads them is given a
+fault.
 
 Measured on the F746 on 2027-01-01, on a 100 Mb/s switch: 0.17 ms for a ping of 56
 bytes and 0.49 for 1,472; an address 3.8 s after the start, 1.8 of them the two
@@ -79,12 +87,16 @@ instruction with the cable in, 30 hand-offs to the stack in 3.3 s, and 7.44 with
 ping each 2 ms, 1,325 hand-offs; nothing dropped in either. It leaves the guest 148
 KiB, for 156 over PPP.
 
+On the N6 the same day: 0.17 and 0.47 ms a ping, 613 to 817 kB/s an upload, which goes
+to RAM there; CoreMark x1000 at 10.17 cycles an instruction, and 10.37 with a ping each
+2 ms. 1,340 KiB for the guest.
+
 `scripts/check-host-net.sh` runs the whole check over it with no root and no board:
 a TAP device in a network namespace, first where nobody gives an address and then
 with a DHCP server that knows one address (`scripts/dhcp-one.py`); the matrix's
 `host-eth`. On a board: `EMU_NET_ADDR=<its address> scripts/check-board-net.sh
---no-flash`. The cable taken out and put back was tried by turning the PHY off and
-on through the probe.
+--no-flash`, which both boards pass. The cable taken out and put back was tried on the
+F746, by turning its PHY off and on through the probe.
 
 ### On a task of its own
 
@@ -266,7 +278,8 @@ not ask.
 tftp 192.168.7.2 -c put guest.bin       # or an ELF; the name is not read
 ```
 
-One file, into the flash arena, then the guest restarts on it. An ELF
+One file, into the flash arena -- on the N6, which has no flash, AXISRAM3 to 6, 1,792
+KiB that a reset empties -- then the guest restarts on it. An ELF
 is placed by its program headers -- text mapped from flash where it
 lies, writable segments copied to RAM -- and a flat image runs in place.
 It used to be two pseudo-files, `rom` and `ram`, while the board had to

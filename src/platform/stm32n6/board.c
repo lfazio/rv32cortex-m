@@ -12,10 +12,8 @@
  *
  * **No internal user flash.** The MCU is an STM32N657X0H3Q: it boots from
  * the boot ROM, which loads an image into AXISRAM and jumps to it. So
- * there is no sector-erasable arena and this board takes no TFTP uploads
- * -- board_flash_arena_size() returns 0, which is how a platform declines
- * and costs the ones that do nothing. A RAM-backed arena would give it
- * uploads back and is a later, small change.
+ * there is no sector-erasable arena, and what arrives over TFTP or gdb's
+ * `load` goes to AXISRAM3 to 6, which nothing else here uses.
  *
  * **1536 KiB of guest RAM**, against the F746's 243. Everything is
  * AXISRAM here, so the F746's reason for serving read-only guest bytes
@@ -210,6 +208,10 @@ void HAL_UART_MspInit(UART_HandleTypeDef *huart)
 
     __HAL_RCC_GPIOE_CLK_ENABLE();
     __HAL_RCC_USART1_CLK_ENABLE();
+    /* Out of reset a peripheral's clock stops with the core, and a firmware
+     * that waits sleeps: the byte on the wire was cut short, and one that
+     * arrived woke nobody. */
+    __HAL_RCC_USART1_CLK_SLEEP_ENABLE();
 
     GPIO_InitTypeDef g = {
         .Pin = GPIO_PIN_5 | GPIO_PIN_6,
@@ -423,50 +425,58 @@ static void led_init(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* The image store: this part has none                                 */
+/* The guest-image arena: RAM, this part having no flash               */
 /* ------------------------------------------------------------------ */
 
 /*
- * No internal user flash, so no arena, so no uploads. Answering zero is
- * how board_api.h says a platform declines -- the caller tests it at run
- * time and the compiler folds the branch, so the F746's upload path costs
- * this board nothing and needs no #if anywhere.
- *
- * The 4 MB of AXISRAM makes a RAM-backed arena the obvious next step: it
- * would give this board TFTP uploads with no flash involved at all, which
- * is a thing the flash-based boards cannot do.
+ * AXISRAM3 to 6, 1,792 KiB in one piece (RM0486's memory map, in the linker
+ * script), which SystemInit turns on and neither the firmware nor the guest
+ * has anything in. An image is put behind the one before, as in flash, so that
+ * the guest that runs while another arrives keeps its own; there is nothing to
+ * erase, and nothing of it is left after a reset.
  */
+#define ARENA_BASE 0x34200000u
+#define ARENA_SIZE (4u * 448u * 1024u)
+
+static uint32_t g_arena_used;
+static uint32_t g_arena_err;
+
 uintptr_t board_flash_arena_base(void)
 {
-    return 0u;
+    return ARENA_BASE;
 }
 uint32_t board_flash_arena_size(void)
 {
-    return 0u;
+    return ARENA_SIZE;
 }
 uintptr_t board_flash_arena_begin(void)
 {
-    return 0u;
+    return (g_arena_used < ARENA_SIZE) ? ARENA_BASE + g_arena_used : 0u;
 }
 void board_flash_arena_commit(uint32_t len)
 {
-    (void)len;
+    g_arena_used += (len + 3u) & ~3u;
 }
 bool board_flash_arena_reset(void)
 {
-    return false;
+    g_arena_used = 0u;
+    return true;
 }
 uint32_t board_flash_last_error(void)
 {
-    return 0u;
+    return g_arena_err;
 }
 
 bool board_flash_write(uintptr_t addr, const void *data, uint32_t len)
 {
-    (void)addr;
-    (void)data;
-    (void)len;
-    return false;
+    if (addr < ARENA_BASE || addr - ARENA_BASE > ARENA_SIZE ||
+        len > ARENA_SIZE - (addr - ARENA_BASE)) {
+        g_arena_err = 0xB0000000u | (addr >> 8); /* out of it: the F746's */
+        return false;
+    }
+    /* Read by the emulator alone, through the cache it is written through. */
+    memcpy((void *)addr, data, len);
+    return true;
 }
 
 /* ------------------------------------------------------------------ */

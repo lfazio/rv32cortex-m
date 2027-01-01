@@ -74,6 +74,7 @@ set(hal_src
     stm32n6xx_hal_pwr_ex.c
     stm32n6xx_hal_rcc.c
     stm32n6xx_hal_rcc_ex.c
+    stm32n6xx_hal_rif.c
     stm32n6xx_hal_uart.c
     stm32n6xx_hal_rng.c
     stm32n6xx_hal_uart_ex.c
@@ -193,18 +194,16 @@ target_link_libraries(emu-stm32n6 PRIVATE emucore emu_freertos stm32cube)
 # Network transport
 # ---------------------------------------------------------------------
 #
-# **Off by default here, where it is on for the F746.** Not a judgement
-# about the transport -- it is the thing that turns a suite run from
-# minutes into seconds -- but about what it is *for*. Its whole purpose is
-# taking a guest image without reflashing, and this part has no internal
-# flash to put one in: board_flash_arena_size() returns 0, so a TFTP
-# upload has nowhere to land. Turning it on would give a board that
-# negotiates a link, serves telnet, and refuses every upload, while having
-# handed away the serial console that would have said so.
+# **Off by default here, where it is on for the F746**: it is 64 KiB of the
+# 511 that the boot ROM loads, which a build with every vector lowering has
+# nothing like to spare. What arrives goes to AXISRAM3 to 6 (board.c), this part
+# having no flash.
 #
-# It becomes worth turning on the moment the arena is backed by AXISRAM
-# instead, which this part has 4 MiB of and is the obvious next step.
-option(EMU_NET "IP/TFTP/telnet/gdb transport over the console UART" OFF)
+# And over its own Ethernet unless told otherwise, the UART left to the
+# console.
+option(EMU_NET "IP/TFTP/telnet/gdb transport, over EMU_NET_LINK" OFF)
+set(EMU_NET_LINK "eth" CACHE STRING
+    "What carries the network: ppp or slip, over the console's UART, or eth")
 
 # EMU_NET is defined either way, never left undefined. `#if` on a macro
 # that does not exist is 0 without a word, which is how the JIT statistics
@@ -212,6 +211,14 @@ option(EMU_NET "IP/TFTP/telnet/gdb transport over the console UART" OFF)
 if(EMU_NET)
     include(${CMAKE_SOURCE_DIR}/cmake/emu_net.cmake)
     emu_net_attach(emu-stm32n6)
+    if(EMU_NET_LINK STREQUAL "eth")
+        # The part's own controller, and the PHY beside it.
+        target_sources(emu-stm32n6 PRIVATE
+            eth.c
+            "${CMAKE_SOURCE_DIR}/src/platform/stm32/phy.c")
+        target_include_directories(emu-stm32n6 PRIVATE
+            "${CMAKE_SOURCE_DIR}/src/platform/stm32")
+    endif()
 else()
     target_compile_definitions(emu-stm32n6 PRIVATE EMU_NET=0)
 endif()
@@ -366,6 +373,9 @@ if(EMU_JIT)
 endif()
 if(EMU_NET)
     math(EXPR _n6_top_kib "${_n6_top_kib} + 28")
+    if(EMU_NET_LINK STREQUAL "eth")
+        math(EXPR _n6_top_kib "${_n6_top_kib} + 19") # its rings and buffers
+    endif()
     target_compile_definitions(lwip PRIVATE MEMP_MEM_INIT=1)
 endif()
 target_link_options(emu-stm32n6 PRIVATE

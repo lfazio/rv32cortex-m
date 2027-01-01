@@ -229,16 +229,17 @@ links.
 | `f446-g4`, interpreted | 102,620 | 54,904 | |
 | `f446-net`, interpreted | 228,244 | 85,768 | |
 | `f746-rv32`, with the network | 298,848 of 1 MB | 163,552 | **ITCM: 14,992 of 16,384** |
+| `f746-eth`, over its own Ethernet | 308,560 | 151,432 | |
 | `f746-g4`, with the network | 233,020 | 103,728 | **ITCM: 14,784** |
 | `n6-rv32` | 264,064 of 280 KB | 1,420,288 | ROM: 92% |
-| `n6-zve32f-net` | 433,504 of 432 KB (442,368) | 1,391,616 | **ROM: 98.0%**, the emulator's RAM 87% |
+| `n6-zve32f-net`, over its own Ethernet | 433,248 of 432 KB (442,368) | 1,372,160 | **ROM: 97.9%**, the emulator's RAM 88% |
 | `n6-armv81m-tz` | 402,240 of 416 KB | 1,420,288 | ROM: 94%; with the network it does not link |
 | `rp2350-rv32` | 229,140 of 4 MB | 326,264 | |
 
 Two are walls: the next thing placed in the F746's ITCM may not fit, and a
 build with the network off, some 1 KB lighter there, does not show it; and
-the N6 with the vector unit and the network has 8,864 bytes of ROM left, and
-10,656 of RAM. Twice what the emulator holds went to the top of the guest's memory
+the N6 with the vector unit and the network has 9,120 bytes of ROM left, and
+10,088 of RAM. Twice what the emulator holds went to the top of the guest's memory
 for it, where the JIT's buffer is: on 2026-12-29 the network's 24 KB of buffers
 (`.netram`), the vector permutations as instructions having put it 17,216 past its
 ROM, and on 2027-01-01 the table of the JIT's blocks (`.jittab`, 18 KB), Helium's

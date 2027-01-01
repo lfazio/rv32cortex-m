@@ -26,10 +26,8 @@
  *
  * Everything the F746 does with internal flash has no equivalent here:
  * the guest image is still embedded in the firmware image (and so still
- * ends up in AXISRAM), and there is no sector-erasable arena, so this
- * board takes no TFTP uploads -- board_flash_arena_size() returns 0,
- * which is how a platform declines. Giving it a RAM-backed arena is a
- * later change and a small one.
+ * ends up in AXISRAM), and there is no sector-erasable arena: a guest
+ * that arrives over the network goes to AXISRAM3 to 6 (board.c).
  */
 
 ENTRY(Reset_Handler)
@@ -117,8 +115,8 @@ _Min_Stack_Size = 0x2000;
  * *application's* buffers, never for the loader's runtime.
  *
  * So: ROM and RAM divide AXISRAM2, the guest gets AXISRAM1 plus the
- * lower half of it, and AXISRAM3..6 stay available for a guest that
- * wants them -- which is what the enable in SystemInit is now for.
+ * lower half of it, and AXISRAM3..6 are where an uploaded guest's image
+ * goes (board.c) -- which is what the enable in SystemInit is now for.
  *
  * 220K/291K rather than ST's 255K/256K because their split is sized for
  * a blinky: the G4MH build overflows `RAM` by 3144 bytes at 256K. It was
@@ -441,6 +439,7 @@ SECTIONS
     *(.bss.g_net_stack .bss.g_net_stack.lto_priv*)
     *(.bss.g_tx .bss.g_tx.lto_priv*)
     *(.bss.g_txq .bss.g_txq.lto_priv*)
+    *(.netram) /* the Ethernet controller's rings and buffers (eth.c) */
     . = ALIGN(8);
   } >JITRAM
 

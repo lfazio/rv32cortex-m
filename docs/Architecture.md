@@ -65,7 +65,7 @@ src/platform/
   stm32/          what the three STM32s share: ST's HAL, the UART, the RNG
   stm32f446/ stm32f746/ stm32n6/ rp2350/   clocks, linker scripts, vendor
                   glue
-src/net/          lwIP over SLIP or PPP: telnet, gdb, TFTP
+src/net/          lwIP over SLIP, PPP or Ethernet: telnet, gdb, TFTP
 tests/
   unit/           host unit tests, per layer and per frontend
   guest/          programs that run inside the emulator, per frontend
