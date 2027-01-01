@@ -414,6 +414,11 @@ static bool interp_models(const emu_ir_block_t *b, const emu_ir_target_t *t)
                 return false;
             }
             break;
+        case EMU_IR_NATIVE:
+            if (t->native == NULL) {
+                return false;
+            }
+            break;
 #if EMU_IR_VECTOR
         case EMU_IR_VMEM:
         case EMU_IR_VMEMS:
@@ -1051,6 +1056,12 @@ static ir_run_t interp_once(const emu_ir_block_t *b, emu_cpu_t *cpu,
                 return IR_RUN_DONE;
             }
             break;
+
+        case EMU_IR_NATIVE:
+            if (in->c == EMU_IR_NO_TEMP || tmp[in->c] != 0u) {
+                t->native(cpu, in->imm);
+            }
+            continue;
 
         /*
          * The registers are bytes in the cpu, and each operand is the

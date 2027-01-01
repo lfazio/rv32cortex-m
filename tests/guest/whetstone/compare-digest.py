@@ -3,9 +3,10 @@
 """Run Whetstone's digest build under each frontend and backend, and
 require every run to print the same per-module lines.
 
-    compare-digest.py EMU_HOST IMAGE [IMAGE...]
+    compare-digest.py EMU_HOST [FRONTEND:]IMAGE...
 
-Each image runs interpreted and with --jit. The digest is upstream's
+Each image runs interpreted and with --jit, under FRONTEND where the image does
+not say which (a Cortex-M's). The digest is upstream's
 POUT line per module -- loop counts and four results to four significant
 digits -- from a build at LOOP=10 with PRINTOUT. The RV32 image computes
 with the F extension and the e200z7 one with EFPU2, through two separate
@@ -26,7 +27,9 @@ LINE = re.compile(r"^\d+ \d+ \d+ \S+ \S+ \S+ \S+$")
 
 
 def digest(emu, image, jit):
-    cmd = [emu] + (["--jit"] if jit else []) + ["--max-insn", "400000000", image]
+    fe, _, image = image.rpartition(":")
+    cmd = [emu] + (["--frontend", fe] if fe else []) + (["--jit"] if jit else []) + \
+        ["--max-insn", "400000000", image]
     out = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                          universal_newlines=True, errors="replace").stdout
     return [l.strip() for l in out.splitlines() if LINE.match(l.strip())]

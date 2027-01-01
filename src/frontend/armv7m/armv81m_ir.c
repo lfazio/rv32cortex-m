@@ -4,7 +4,7 @@
  *
  * armv7m_ir.c hands over each instruction armv81m_claims, and gives the
  * interpreter what comes back false: a helper call, after which the block
- * stops if the instruction branched or moved the context (a7_ir_step81).
+ * stops if the instruction branched or moved the context (a7_ir_step_ctx).
  *
  * **The state a loop predicates with is the block's context.** LTPSIZE
  * says whether a LE is one at all and how much a LETP takes off lr, so it
@@ -15,6 +15,7 @@
 
 #include "armv7m/armv7m_ir.h"
 
+#include "armv7m_ir_fp.h"
 #include "armv7m_irb.h"
 
 #include "armv81m.h"
@@ -38,7 +39,7 @@ static uint32_t ltpsize(const T *t)
 /* ExecuteFPCheck has nothing to do: see the context's FP bit. */
 static bool fp_live(const T *t)
 {
-    return (t->ctx & ARMV81M_CTX_FP) != 0u;
+    return (t->ctx & ARMV7M_CTX_FP) != 0u;
 }
 
 /* ------------------------------------------------------------------ */
@@ -50,9 +51,13 @@ static void exit_ltpsize(T *t, uint32_t n, uint32_t target)
 {
     B *const b = t->b;
 
-    emu_ir_put(b, R_FPSCR,
-               OP(b, EMU_IR_OR, ANDK(b, G(b, R_FPSCR), ~FPS_LTPSIZE_MASK),
-                  K(b, n << FPS_LTPSIZE_SHIFT)));
+    const uint16_t was =
+        emu_ir_emit(b, EMU_IR_FGET, 0u, NOT, NOT, ARMV7M_IR_FPSCR, 0u);
+
+    (void)emu_ir_emit(b, EMU_IR_FPUT, 0u,
+                      OP(b, EMU_IR_OR, ANDK(b, was, ~FPS_LTPSIZE_MASK),
+                         K(b, n << FPS_LTPSIZE_SHIFT)),
+                      NOT, ARMV7M_IR_FPSCR, 0u);
     emu_ir_put(b, R_CTX,
                K(b, (t->ctx & ~ARMV81M_CTX_LTP) | (n << ARMV81M_CTX_LTP_SHIFT)));
     if (!t->counted) {
@@ -736,7 +741,10 @@ static bool lower_mve(T *t, uint32_t w)
 {
     const mve_insn_t i = armv81m_mve_decode(w);
 
-    if (i.row == NULL || i.refused || !fp_live(t)) {
+    if (i.row == NULL) {
+        return armv7m_ir_fp(t); /* the scalar unit's */
+    }
+    if (i.refused || !fp_live(t)) {
         return false;
     }
 #if EMU_IR_VECTOR

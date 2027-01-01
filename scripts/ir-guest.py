@@ -25,10 +25,11 @@ well) or a file, by default build/fuzz/corpus/ir. A line a core, and the first
 differences whole; the exit status is 0 only if every slice of every core
 reached its end with every input it was given, and none differed. What each
 slice printed is in DIR (build/ir-guest). --draw adds N inputs that are mostly
-vector operations, N that are compares and side exits and N of vectors of odd
-floats (draw-vectors.py, draw-exits.py and draw-floats.py in tests/ir-board),
-which the corpus, grown by what x86-64 covers, has few of. --jit: under EMU's JIT, which is slower at this, each
-input's code being new; --both: interpreted, and then so.
+vector operations, N that are compares and side exits, N of vectors of odd
+floats and N of a Cortex-M's own floating point (draw-vectors.py, -exits,
+-floats and -native in tests/ir-board), which the corpus, grown by what x86-64
+covers, has few of. --jit: under EMU's JIT, which is slower at this, each input's
+code being new; --both: interpreted, and then so.
 
 --mutant replaces the one OLD in FILE by NEW in a copy, and says whether the
 replay notices. --mutate asks that of every mutant that mutate-file.py would
@@ -303,7 +304,7 @@ def main():
             sys.exit("ir-guest: no corpus at %s (scripts/fuzz.sh SECS ir)" % p)
     if a.draw:
         os.makedirs(a.out, exist_ok=True)
-        for what in "vectors", "exits", "floats":
+        for what in "vectors", "exits", "floats", "native":
             drawn = os.path.join(a.out, "drawn-" + what)
             shutil.rmtree(drawn, ignore_errors=True)
             r = run([sys.executable,

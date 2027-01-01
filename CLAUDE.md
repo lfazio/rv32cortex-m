@@ -160,6 +160,9 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # through the Thumb-2 lowering and Helium's,
                                 # as a guest of our own Cortex-Ms: no board;
                                 # --mutant FILE OLD NEW, --mutate FILE
+tests/guest/armv7m/fpmix.py --cpu m7|m33|m55 --seed N  # blocks of scalar
+                                # floating point, for fpmix.c: both backends, a
+                                # board; fp-lowered.py: and none was stepped
 ./scripts/ir-board.sh [CORPUS]  # the same on the F746, which is no
                                 # reading of ours
 ./scripts/ir-board-mutant.sh FILE OLD NEW [CORPUS]  # break a line of
@@ -567,7 +570,8 @@ Each has cost more than one session, and every one recurred.
   refuse was written down (`test_quick`). And that table was empty the first
   time, the assembler having refused a line, and passed: count the words. It recurred
   with RV32's doublewords, 21 alive under 1,018 lines equal to Spike's (`test_lowered`). And
-  a run that is killed is not a run that failed: `mutate-file.py` gives each
+  a reference that ran out of its time is equal to every mutant that did, the guest's
+  limit having been less than the guest; and a run that is killed is not a run that failed: `mutate-file.py` gives each
   mutant five times what the unbroken file takes beside as many, and counts
   the "late" apart.
 - **What a channel keeps shows only when it is stopped and started again**:
@@ -813,7 +817,10 @@ Each has cost more than one session, and every one recurred.
   a table again instead of copying it, and look at the state where it goes
   wrong before fixing what would explain it: the last page's probe was
   rewritten, tested and 11% slower. The cause a TODO names is a hypothesis
-  too: *Gods*'s MOVEP and RTE were 48,000 instructions of 40 M.
+  too: *Gods*'s MOVEP and RTE were 48,000 instructions of 40 M. Two of an
+  M55's were right as well, each of 320 lines equal on both backends: doubles in
+  an IT block, whose decoder had none, and all of an M33's program, LTPSIZE 0.
+  Hold the translator's report to a list (`fp-lowered.py`).
 - **Break `interp` down before acting on it.** Count single
   instructions to ask which one, and pairs only to ask what follows what
   (under a JIT the interpreted ones arrive alone); run the count under

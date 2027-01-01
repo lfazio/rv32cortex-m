@@ -128,6 +128,9 @@ uint32_t armv81m_mve_count(void);
 uint64_t armv81m_expand_imm(uint32_t op, uint32_t cmode, uint32_t imm8);
 uint32_t armv81m_vcmp_cond(uint32_t w);
 
+/* One of the scalar unit's that computes, 1110 1110 ... 0 and 1111 1110 ... 0. */
+armv7m_exc_t armv81m_fp_dp(armv7m_cpu_t *c, uint32_t w0, uint32_t w1);
+
 /* One claimed instruction, r[15] already past it. */
 armv7m_exc_t armv81m_exec(armv7m_cpu_t *c, uint16_t w0, uint16_t w1,
                           uint32_t pc);

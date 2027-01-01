@@ -2213,6 +2213,7 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_FPUT:
     case EMU_IR_FSGNJ:
     case EMU_IR_FCMP:
+    case EMU_IR_NATIVE: /* a call: no guest's instruction is this host's */
         return true;
 
     case EMU_IR_FADD:
@@ -4725,6 +4726,24 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         }
         if (in->dst != EMU_IR_NO_TEMP) {
             st_slot(X86_EAX, in->dst);
+        }
+        break;
+    }
+
+    case EMU_IR_NATIVE: {
+        if (t->native == NULL) {
+            return false;
+        }
+        uint8_t *const skip = emit_pred_skip(in);
+
+        x86_mov_imm32(X86_ESI, in->imm);
+        emu_jit_emit8(0x48);
+        emu_jit_emit8(0x89);
+        emu_jit_emit8(0xDF); /* mov rdi, rbx */
+        x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)t->native);
+        x86_call_rax();
+        if (skip != NULL) {
+            x86_patch_rel32(skip, emu_jit_here());
         }
         break;
     }

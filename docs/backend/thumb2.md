@@ -936,6 +936,44 @@ they printed before. In the replay on our own M55, 37,277 inputs, none different
 make that mean something is in
 [../fuzzing.md](../fuzzing.md#vectors-of-floats-and-their-flags).
 
+### The guest's own floating point
+
+An ARM guest's VFP instruction on an ARM host is itself: `EMU_IR_NATIVE` has the
+encoding in `imm`, and this backend runs it with the guest's registers in the host's
+and the guest's FPSCR in the host's (`nat_emit`; 2027-01-01). Nothing is translated,
+so nothing of the rounding, the NaNs, the flushing or the flags can be wrong, and the
+opposite of what a RISC-V guest needs is true of each: no mode set, no harvest, no
+second look at an underflow.
+
+- **Registers.** d0-d7 are a caller's to lose and hold eight of the guest's doubles,
+  which and which halves of each being known as the block is made (`g_nat`). An
+  instruction names a register by double and half, so putting one elsewhere is four
+  bits of its encoding. Every result goes to the cpu at once, a `VSTR`, so any of the
+  eight can be forgotten at any time, and an FPUT of the IR's only marks a half as
+  no longer there.
+- **FPSCR** is loaded at a block's first and goes back to the cpu before what may look
+  at it: an FGET of that word, an exit, a call. What follows in the C that the block
+  returns to runs under the guest's modes until the slice ends, where the run's
+  wrapper puts the caller's back (`ir_fp_mode_put`): none of it computes floats.
+- **What else may come between two** is a list, `nat_before`: the moves and the integer
+  arithmetic, which use r2, r3 and the flags at most. Anything that is not on it puts
+  FPSCR back and forgets the registers; so one left off costs some loads.
+- **An access off the fast path** is a call in the middle of it, so it goes through a stub
+  that saves d0-d7 and the modes round the other one (`t2_mem_stub_fp`, in flash). Only a
+  block that holds registers at that moment uses it.
+- **An instruction that this unit has not got** is a call of the target's `native`: MVFR0
+  to MVFR2 are asked, once (`nat_has`). On the F746 that is a double, which only an M55's
+  guest has.
+- **LTPSIZE goes with FPSCR, and the host has its own to keep** at 4 on the N6: put there for
+  an M7's guest, which never sees it, and for an M55's whose own is another
+  (`EMU_IR_NATIVE_LTP`), whose word then has the flags alone put back in it. On the F746,
+  which has none, an M55's guest has it kept beside in the same way.
+
+What it is worth is in [armv7m.md](../frontend/armv7m.md#the-scalar-floating-point).
+fuzz-ir draws it on targets of its own, with a reference in integers
+(`tests/fuzz/vfp_ref.h`), and `tests/ir-board/draw-native.py` draws for it
+([fuzzing.md](../fuzzing.md#a-cortex-ms-own-floating-point)).
+
 ## The guest pc, stored lazily
 
 **What a hot block spends was read off the board** (`-DEMU_JIT_DUMP=ON`

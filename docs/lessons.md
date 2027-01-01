@@ -8490,3 +8490,18 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   nine registers: with two others beside the pc it counts as a load and as a return, with one it does not, and every list
   that I had asked had been as short as could be written. A long stretch of ordinary code, counted by both, asks what
   nobody thought of.
+- **Right on both backends may be stepped on both.** The scalar floating point was put into translated code, and a guest of 160
+  random blocks printed the same lines from the interpreter, from the JIT and from two boards. A script then read what the
+  translator itself had counted, and two things were not translated at all. On the M55 each IT block with a double in it was
+  given back, 518 times where the M33's had 3: an IT block is decoded by a function of its own, and that one knew no doubles.
+  And a program built for the M33 had each of its instructions stepped when it was run on the M55: it writes FPSCR as an M33 has
+  it, which leaves LTPSIZE at 0, and I had lowered where it was 4. Nothing that a guest prints can say so. The script is a test
+  now, with the list of what may be stepped (`fp-lowered.py`), and in the fuzzer a call for an instruction that the unit
+  has is a difference on a Cortex-M.
+- **To run an instruction is more than to ask whether it runs.** The translator asks the interpreter which encodings are
+  instructions, by running each once and putting the registers back. For VMRS of ARMv8.1-M's other registers that was not enough:
+  to read one of them changes CONTROL. What is asked in that way is only what touches the registers that are put back.
+- **A reference that ran out of time agrees with all that do.** `mutate-file.py` compares what a guest prints under each mutant with what it
+  prints under none. Its limit was a fixed one, the new guest took longer, and the unbroken run had printed nothing that was
+  kept, as each mutant's: all of them "survived". It gives the unbroken file ten minutes and stops if that is not enough, and a
+  mutant five times what that one took.

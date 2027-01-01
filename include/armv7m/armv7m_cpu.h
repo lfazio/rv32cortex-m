@@ -852,7 +852,11 @@ void armv7m_set_irq(armv7m_cpu_t *c, uint32_t source, bool level);
 /* The coprocessor space -- the FPU. Returns the exception to raise. */
 armv7m_exc_t armv7m_fpu_exec(armv7m_cpu_t *c, uint16_t w0, uint16_t w1,
                              uint32_t pc);
+/* Of those, one that computes: 1110 1110 ... 0 and 1111 1110 ... 0. */
+armv7m_exc_t armv7m_fp_dp(armv7m_cpu_t *c, uint16_t w0, uint16_t w1);
 bool armv7m_fpu_enabled(const armv7m_cpu_t *c);
+/* ...and would ExecuteFPCheck find nothing to do? */
+bool armv7m_fpu_live(const armv7m_cpu_t *c);
 /* The deferred half of an FP frame, saved by an FP instruction's check
  * while FPCCR.LSPACT is set; anything but OK ends that instruction. */
 armv7m_exc_t armv7m_fp_lazy_save(armv7m_cpu_t *c);
@@ -932,6 +936,10 @@ static EMU_ALWAYS_INLINE bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t 
 #define ARMV7M_CTX_HANDLER 4u
 #define ARMV7M_CTX_PRIV 8u
 #define ARMV8M_CTX_LIMIT 16u
+/* A floating-point instruction would find its unit on, its context made and
+ * no save deferred: ExecuteFPCheck does nothing. Without it such an instruction
+ * is the interpreter's. */
+#define ARMV7M_CTX_FP 0x200u
 /*
  * ARMv8.1-M's, which say what a vector instruction may write and whether
  * it runs at all:
@@ -939,9 +947,6 @@ static EMU_ALWAYS_INLINE bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t 
  *   LTP      LTPSIZE, 4 outside a tail-predicated loop: a LE under any
  *            other faults, and every vector instruction asks lr
  *   VPT      a VPT block is open, and each instruction advances it
- *   FP       a floating-point instruction would find its unit on, its
- *            context made and no save deferred: ExecuteFPCheck does
- *            nothing. Without it such an instruction is the interpreter's
  *
  * A resumed instruction (EPSR.ECI) counts as an IT block: no block of
  * translated code starts there.
@@ -949,7 +954,6 @@ static EMU_ALWAYS_INLINE bool armv8m_sp_refused(const armv7m_cpu_t *c, uint32_t 
 #define ARMV81M_CTX_LTP_SHIFT 5
 #define ARMV81M_CTX_LTP (7u << ARMV81M_CTX_LTP_SHIFT)
 #define ARMV81M_CTX_VPT 0x100u
-#define ARMV81M_CTX_FP 0x200u
 #define ARMV8M_CTX_SECURE 0x400u
 #define ARMV7M_CTX_NOMPU 0x800u
 #define ARMV7M_CTX_TRACED 0x1000u
@@ -1029,20 +1033,22 @@ static inline uint64_t armv7m_jit_ctx(const armv7m_cpu_t *c)
            (armv7m_handler_mode(c) ? ARMV7M_CTX_HANDLER : 0u) |
            (armv7m_privileged(c) ? ARMV7M_CTX_PRIV : 0u) |
            (armv7m_mpu_ignored(c) ? ARMV7M_CTX_NOMPU : 0u) |
+           (armv7m_fpu_live(c) ? ARMV7M_CTX_FP : 0u) |
            ARMV7M_CTX_TRACED_OF(c) | ARMV7M_CTX_CORE_OF(c) |
            ARMV8M_CTX_LIMIT_OF(c) | ARMV8M_CTX_SECURE_OF(c) |
            ARMV81M_CTX_OF(c);
 }
 
 /*
- * After a write of the System Control Space, which can turn the MPU on or
- * off, or end a HardFault, under a running block: one whose context it is
- * no longer stops there, as after a store into its own code.
+ * After a write of the System Control Space, which can turn the MPU or the
+ * floating-point unit on or off, or end a HardFault, under a running block: one
+ * whose context it is no longer stops there, as after a store into its own code.
  */
 static inline void armv7m_scs_wrote(armv7m_cpu_t *c)
 {
-    if ((c->jit_ctx & ARMV7M_CTX_NOMPU) !=
-        (armv7m_mpu_ignored(c) ? ARMV7M_CTX_NOMPU : 0u)) {
+    if ((c->jit_ctx & (ARMV7M_CTX_NOMPU | ARMV7M_CTX_FP)) !=
+        ((armv7m_mpu_ignored(c) ? ARMV7M_CTX_NOMPU : 0u) |
+         (armv7m_fpu_live(c) ? ARMV7M_CTX_FP : 0u))) {
         c->smc_stop = true;
     }
 }

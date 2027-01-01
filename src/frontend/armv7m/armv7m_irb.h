@@ -22,19 +22,23 @@
 #define R_XPSR 16u
 #define R_CTX 17u /* the low word of jit_ctx */
 #define R_FLAGS 18u /* jit_nzcv: N, Z, C and V where the APSR has them */
-#define R_VPR 19u /* ARMv8.1-M's, and FPSCR, whose LTPSIZE a loop moves */
-#define R_FPSCR 20u
+#define R_VPR 19u /* ARMv8.1-M's */
 
 /* The first of the vectors no instruction can name (armv7m_cpu_t::vtmp),
  * and what a7_ir_helpers holds for armv81m_ir.c. */
 #define ARMV81M_VTMP 8u
 #define A7_HELPER_STEP 0u
-#define A7_HELPER_STEP81 1u
+#define A7_HELPER_STEP_CTX 1u
 #define A7_HELPER_VMEM 2u
 #define A7_HELPER_MVE 3u
 #define A7_HELPER_FENCE 4u /* two cores as threads: a DMB, and an ISB */
 #define A7_HELPER_ISB 5u
 #define A7_HELPER_ETM 6u /* and on: one a kind of branch, ARMV7M_ETM_* */
+
+/* Frontend-private bits in a LOAD or STORE's spec: MemA, not MemU; and no
+ * access at all but this instruction, stepped (guard_fnc_return). */
+#define A7_MEM_ALIGNED (1u << 4)
+#define A7_MEM_STEP (1u << 5)
 
 #define NOT EMU_IR_NO_TEMP
 
@@ -181,6 +185,82 @@ static inline void wreg(T *t, uint32_t n, uint16_t v)
         v = OP(t->b, EMU_IR_AND, v, K(t->b, ~3u));
     }
     wreg_aligned(t, n, v);
+}
+
+/*
+ * Around a memory access: the predicate it runs under, and ITSTATE made
+ * real for the length of it.
+ *
+ * Everything else in an IT block is computed and then selected, so
+ * ITSTATE never has to exist at run time. An access is not -- it is
+ * predicated instead (emu_ir_mem_if) -- and it can fault, which is the
+ * one way a member is observed part way: the exception stacks xPSR, and
+ * the handler returns into the rest of the block by the ITSTATE it
+ * finds there. So xPSR carries this member's ITSTATE across the access
+ * and gets its old value back straight after. Between two accesses the
+ * dead-put pass drops the restore; a block with one access pays two
+ * stores.
+ *
+ * Outside an IT block both are free: no predicate, no xPSR traffic.
+ *
+ * **xPSR as it is at this access, not as the block found it.** An
+ * earlier member can have written it -- SMLABT, QADD and SSAT set Q --
+ * and a value read once at the IT instruction put the old one back
+ * around every later access, so Q set inside an IT block was lost as
+ * soon as a load or a store followed it there. fuzz-armv7m-jit, with
+ * the device dictionary: `smlabtcs` then `ldrhcs` that faulted, the
+ * exception stacking xPSR without Q
+ * (armv7m-jit/q-set-in-it-lost-at-access).
+ */
+static inline uint16_t it_access(T *t)
+{
+    if (!t->in_it) {
+        return NOT;
+    }
+    t->it_xpsr = G(t->b, R_XPSR);
+    emu_ir_put(t->b, R_XPSR,
+               OP(t->b, EMU_IR_OR, t->it_xpsr,
+                  K(t->b, armv7m_it_put(0u, t->itstate))));
+    return t->cond;
+}
+
+static inline void it_access_done(T *t)
+{
+    if (t->in_it) {
+        emu_ir_put(t->b, R_XPSR, t->it_xpsr);
+    }
+}
+
+/*
+ * An address for a MemA access -- LDRD, LDM, PUSH and the rest -- that
+ * an inlined access cannot be allowed to perform if it is misaligned.
+ *
+ * The inlined path checks that an address is inside the window and
+ * nothing else, so a misaligned LDRD into RAM would simply load, where
+ * the architecture requires a fault. There is no branch to put in front
+ * of it. Instead a misaligned address has its top four bits set, which
+ * takes it out of any window and so to the checked path -- and that
+ * tests the low bits, which are untouched, before it looks at the rest.
+ * UNALIGNED records no address, so the bits set here are never seen.
+ *
+ * Four operations per instruction, not per access: the alignment of
+ * every word a PUSH writes is the alignment of its base.
+ */
+static inline uint16_t aligned_to(T *t, uint16_t base, uint32_t size)
+{
+    B *const b = t->b;
+
+    if (!b->has_fast) {
+        return base;
+    }
+    return OP(b, EMU_IR_OR, base,
+              ANDK(b, OP(b, EMU_IR_SUB, K(b, 0u), ANDK(b, base, size - 1u)),
+                   0xF0000000u));
+}
+
+static inline uint16_t aligned_base(T *t, uint16_t base)
+{
+    return aligned_to(t, base, 4u);
 }
 
 /* ARM's condition as the IR's, under flags_arm_carry: CS is GEU. */

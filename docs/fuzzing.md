@@ -1072,6 +1072,30 @@ least normal, to ask about a number that is tiny before it is rounded and not af
 Nothing else differed for being asked: the 31,266 inputs on x86-64, and VFP's loop on the
 M7 and the M33, the F746's own M7 among them for the thousand of floats.
 
+### A Cortex-M's own floating point
+
+`EMU_IR_NATIVE` is an ARM guest's instruction run as itself on an ARM host
+([backend/thumb2.md](backend/thumb2.md#the-guests-own-floating-point)). Three values of
+the configuration's second byte in 256 have a target for it: its registers are singles, its
+FPSCR a word beside them, and on one of the three that is ARMv8.1-M's, LTPSIZE in it and
+4 half of the time. Kind 13 is up to four of them in a row there: arithmetic, comparisons,
+conversions, an FPUT or an FGET of a register or of FPSCR.
+
+- The reference is `vfp_ref.h`, in integers, over `vf_ref.h`: nothing of the frontend's
+  arithmetic, nor of the FPU. ARM's underflow is of what was tiny *before* it was rounded,
+  which only an answer of exactly 2^-126 leaves open, and a second fused multiply-add
+  settles. All blocks have DN set and round to the nearest; the modes are `fpmix`'s, and the
+  boards'.
+- On a Cortex-M a call of the reference's function in compiled code is a difference too,
+  unless it is for a double on a unit without: an instruction that is always called gives
+  every answer right.
+- `tests/ir-board/draw-native.py DIR COUNT [SEED]` draws for it, the fourth of `ir-guest.py
+  --draw`'s: a third of the inputs over all of the registers, which the host's eight doubles
+  cannot hold, and a third with nothing in between that makes the lowering forget them.
+
+Two differences were met on the way and both were the reference's: VNMUL negates a NaN as
+it does a number, and `vf_ref.h` counted no exponent as large as a double's.
+
 
 ## Translation and protection: RV32
 

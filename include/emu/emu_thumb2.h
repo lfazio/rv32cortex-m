@@ -417,6 +417,7 @@ extern const uint32_t t2_alloc_regs[T2_ALLOC_REGS];
  * its definition in ir_lower.c for what it takes and returns.
  */
 void t2_mem_stub(void);
+void t2_mem_stub_fp(void); /* in the middle of a guest's floating point */
 
 /*
  * Where a computed exit marked EMU_IR_EXIT_JUMP goes (emu_jit_ibtc),

@@ -285,6 +285,27 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
         # An execute-never function, called where the MPU applies and at
         # the priorities where it does not.
         add_armv7m_guest(execprio NO_V6 SOURCES start.S execprio.c)
+        # Rows of floating-point instructions, drawn for each core by
+        # fpmix.py: what translated code keeps between two of them.
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_FOUND)
+            foreach(_c "m7;V7_ONLY;-mfpu=fpv5-sp-d16" "m33;V8_ONLY;-mfpu=fpv5-sp-d16"
+                    "m55;V81_ONLY;-mfpu=auto")
+                list(GET _c 0 _cpu)
+                list(GET _c 1 _only)
+                list(GET _c 2 _fpu)
+                set(_rows "${_m7_dir}/fpmix-${_cpu}-rows.S")
+                add_custom_command(
+                    OUTPUT "${_rows}"
+                    COMMAND ${Python3_EXECUTABLE} "${_m7_src}/fpmix.py" --cpu ${_cpu}
+                            > "${_rows}"
+                    DEPENDS "${_m7_src}/fpmix.py"
+                    VERBATIM)
+                add_armv7m_guest(fpmix-${_cpu} NO_V6 ${_only} SOURCES start.S fpmix.c
+                                 EXTRA_SOURCES "${_rows}"
+                                 FLAGS -mcpu=cortex-${_cpu} ${_fpu} -mfloat-abi=hard)
+            endforeach()
+        endif()
         # Something of each kind for a trace to show (tests/armv7m-swo).
         add_armv7m_guest(swotrace V7_ONLY SOURCES start.S swotrace.c)
         # What a Cortex-M0+ refuses, faults and masks, execprio's among it.
@@ -1461,6 +1482,28 @@ if(EXISTS "${guest_dir}/whetstone/whetstone.c")
             "${guest_dir}/whetstone/whetstone_portme.c"
         FLAGS -DWHET_LOOPS=10 -DPRINTOUT=1 -mabi=ilp32f
         LIBS -lc -lgcc)
+
+    #
+    # And for the Cortex-Ms that may have an FPU, with SysTick for a clock: its
+    # registers pass the arguments, which also chooses a libm that uses it.
+    #
+    if(COMMAND add_armv7m_guest)
+        foreach(_v whetstone whetstone-digest)
+            if(_v STREQUAL "whetstone")
+                set(_wf -DWHET_LOOPS=${WHET_LOOPS} ${_whet_printout})
+            else()
+                set(_wf -DWHET_LOOPS=10 -DPRINTOUT=1)
+            endif()
+            add_armv7m_guest(${_v} NO_V6
+                OPT -O2
+                SOURCES start.S
+                EXTRA_SOURCES
+                    "${guest_dir}/whetstone/whetstone.c"
+                    "${guest_dir}/whetstone/whetstone_portme.c"
+                FLAGS ${_wf} -mfloat-abi=hard
+                LIBS -lc -lgcc)
+        endforeach()
+    endif()
 
     #
     # And for the e200z7's FPU, which is the reason to build it: the

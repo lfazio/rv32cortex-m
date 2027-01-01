@@ -1444,6 +1444,7 @@ if(_any_cortex_m)
     if(EMU_JIT)
         target_sources(emucore PRIVATE
             src/frontend/armv7m/armv7m_ir.c
+            src/frontend/armv7m/armv7m_ir_fp.c
             $<$<BOOL:${_any_armv81m}>:src/frontend/armv7m/armv81m_ir.c>
         )
     endif()

@@ -913,6 +913,58 @@ __attribute__((used)) const void *t2_mem_accessor[2]; /* load, store */
  */
 __attribute__((used)) uint32_t t2_rom_window[3];
 
+/*
+ * The same for an access in the middle of the guest's own floating point
+ * (EMU_IR_NATIVE), where the host's FPSCR is the guest's and s0-s15 hold
+ * registers of its file. What is called may read FPSCR -- an access that
+ * faults stacks it -- and may use the registers: so the flags go to the
+ * guest's word, NZCV and the low byte, which is all that arithmetic changes,
+ * and everything is put back behind it, the answer's Z with it. In flash, being
+ * in front of a call.
+ */
+#if defined(__ARM_FP)
+__attribute__((used)) uint32_t t2_fp_word; /* where FPSCR is in the cpu */
+
+#if defined(__ARM_FEATURE_MVE)
+#define T2_LTPSIZE_4                                                           \
+    "    bic     r12, r12, #0x30000\n"                                       \
+    "    orr     r12, r12, #0x40000\n"
+#else
+#define T2_LTPSIZE_4 ""
+#endif
+
+__asm__(".pushsection .text.t2_mem_stub_fp, \"ax\", %progbits\n"
+        "    .syntax unified\n"
+        "    .thumb\n"
+        "    .p2align 2\n"
+        "    .global t2_mem_stub_fp\n"
+        "    .thumb_func\n"
+        "    .type t2_mem_stub_fp, %function\n"
+        "t2_mem_stub_fp:\n"
+        "    push    {r4, lr}\n"
+        "    vpush   {d0-d7}\n"
+        "    ldr     r12, =t2_fp_word\n"
+        "    ldr     r12, [r12]\n"
+        "    vmrs    r0, fpscr\n"
+        "    ldr     lr, [r4, r12]\n"
+        "    bfi     lr, r0, #0, #8\n"
+        "    lsrs    r0, r0, #28\n"
+        "    bfi     lr, r0, #28, #4\n"
+        "    str     lr, [r4, r12]\n"
+        "    ldr     r12, =t2_mem_stub\n"
+        "    blx     r12\n"
+        "    ldr     r12, =t2_fp_word\n"
+        "    ldr     r12, [r12]\n"
+        "    ldr     r12, [r4, r12]\n"
+        T2_LTPSIZE_4
+        "    vmsr    fpscr, r12\n"
+        "    vpop    {d0-d7}\n"
+        "    pop     {r4, pc}\n"
+        "    .ltorg\n"
+        "    .size t2_mem_stub_fp, . - t2_mem_stub_fp\n"
+        ".popsection\n");
+#endif
+
 __asm__(".pushsection " T2_STUB_SECTION ", \"ax\", %progbits\n"
         "    .syntax unified\n"
         "    .thumb\n"
@@ -1544,6 +1596,7 @@ static void pool_check_reach(void)
  * at every access. The address is in r1 and a store's value in r3.
  */
 static void note_exit(uint8_t *at, bool conditional);
+static const void *mem_stub(void);
 
 static void emit_mem_stub(uint32_t spec)
 {
@@ -1553,7 +1606,7 @@ static void emit_mem_stub(uint32_t spec)
         t2_imm32(T2_R2, spec);
     }
     /* Through r12, which the stub clobbers anyway: r11 is the RAM's */
-    emit_pooled(T2_R12, (uint32_t)(uintptr_t)t2_mem_stub);
+    emit_pooled(T2_R12, (uint32_t)(uintptr_t)mem_stub());
     t2_blx(T2_R12);
     note_exit(t2_bcond_forward(t2_cond(EMU_IR_C_NE)), true);
 }
@@ -2453,6 +2506,7 @@ static bool bisect_allows(uint8_t op)
     case EMU_IR_FDIV:
     case EMU_IR_FSQRT:
     case EMU_IR_FMA:
+    case EMU_IR_NATIVE:
         return T2_BISECT >= 8;
     /*
      * The condition flags, last, so a guest that miscomputes one can be
@@ -2684,6 +2738,7 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_FGET:
     case EMU_IR_FPUT:
     case EMU_IR_FSGNJ:
+    case EMU_IR_NATIVE: /* a call, where this unit has not the instruction */
         return true;
 
     case EMU_IR_FADD:
@@ -2921,6 +2976,404 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
         return true;
     }
 }
+
+/* ------------------------------------------------------------------ */
+/* The guest's own floating point                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * EMU_IR_NATIVE: a guest's VFP instruction is run as itself, with the guest's
+ * registers in this host's and its FPSCR in this host's. The rounding, the
+ * NaNs, the flushing and the flags are then the architecture's with nothing to
+ * translate, and an instruction is one.
+ *
+ * **Registers.** Eight of the sixteen doubles here are a caller's to lose, d0-d7,
+ * and hold the guest's: which, by double, and which halves of it are what the
+ * guest's file says. Every result goes to the file at once, so nothing has to
+ * be written back and any of them can be forgotten. An instruction names its
+ * registers by double and half, so giving it another double is putting another
+ * four bits in the same place.
+ *
+ * **FPSCR** is loaded at the first of them in a block and is the guest's from
+ * there to the next instruction that may call something or leave the block, in
+ * front of which it goes back to the cpu. What the block returns to runs with
+ * its modes until the slice ends (emu_ir_jit.c's run puts the caller's back):
+ * nothing there computes floats with the hardware, and an interrupt has an
+ * FPSCR of its own.
+ */
+#if defined(__ARM_FP)
+static EMU_PER_CORE struct {
+    bool loaded; /* the host's FPSCR is the guest's                  */
+    bool dirty;  /* ...and has flags the cpu's word has not          */
+    uint8_t aux; /* EMU_IR_NATIVE's                                  */
+    uint8_t next;
+    uint8_t of[8];    /* the guest's double in d0-d7, NAT_NONE       */
+    uint8_t valid[8]; /* bit 0: its low half, bit 1: its high        */
+} g_nat;
+
+#define NAT_NONE 0xFFu
+
+static void nat_forget(void)
+{
+    g_nat.loaded = false;
+    g_nat.dirty = false;
+    memset(g_nat.of, NAT_NONE, sizeof(g_nat.of)); /* and so nothing of `valid` */
+}
+
+/* What of the host's FPSCR goes to the cpu's word. r2 and r3, and no flag. */
+static void nat_sync(const emu_ir_target_t *t)
+{
+    if (!g_nat.dirty) {
+        return;
+    }
+    g_nat.dirty = false;
+    t2_vmrs(T2_R2);
+#if defined(__ARM_FEATURE_MVE)
+    const bool beside = (g_nat.aux & EMU_IR_NATIVE_LTP) != 0u;
+
+    if (g_nat.aux == 0u) { /* without this unit's LTPSIZE */
+        uint16_t enc;
+
+        (void)t2_expand_imm(0x00070000u, &enc);
+        t2_bic_imm(T2_R2, T2_R2, enc);
+    }
+#else
+    const bool beside = g_nat.aux != 0u;
+#endif
+    if (beside) { /* the flags alone: what this unit's has not is kept */
+        t2_ldr_imm(T2_R3, T2_CPU, t->fpscr_offset);
+        t2_bfi(T2_R3, T2_R2, 0u, 8u);
+        t2_shift_imm(T2_LSR, T2_R2, T2_R2, 28u);
+        t2_bfi(T2_R3, T2_R2, 28u, 4u);
+        t2_str_imm(T2_R3, T2_CPU, t->fpscr_offset);
+        return;
+    }
+    t2_str_imm(T2_R2, T2_CPU, t->fpscr_offset);
+}
+
+static void nat_load(const emu_ir_target_t *t)
+{
+    if (g_nat.loaded) {
+        return;
+    }
+    g_nat.loaded = true;
+    t2_fp_word = t->fpscr_offset;
+    t2_ldr_imm(T2_R2, T2_CPU, t->fpscr_offset);
+#if defined(__ARM_FEATURE_MVE)
+    if (g_nat.aux != EMU_IR_NATIVE_V81) {
+        uint16_t enc;
+
+        (void)t2_expand_imm(0x00030000u, &enc);
+        t2_bic_imm(T2_R2, T2_R2, enc);
+        (void)t2_expand_imm(0x00040000u, &enc);
+        t2_orr_imm(T2_R2, T2_R2, enc);
+    }
+#endif
+    t2_vmsr(T2_R2);
+}
+
+/* The host's double for the guest's `gd`, none that `lock` has. */
+static uint32_t nat_slot(uint32_t gd, uint32_t *lock)
+{
+    uint32_t i;
+
+    for (i = 0u; i < 8u && g_nat.of[i] != gd; i++) {
+    }
+    if (i == 8u) {
+        do {
+            i = g_nat.next++ & 7u;
+        } while ((*lock & (1u << i)) != 0u);
+        g_nat.of[i] = (uint8_t)gd;
+        g_nat.valid[i] = 0u;
+    }
+    *lock |= 1u << i;
+    return i;
+}
+
+/* VLDR and VSTR of a double, which the smallest of these units has. */
+static void vmem_d(bool load, uint32_t d, uint32_t off)
+{
+    t2_emit32((uint16_t)((load ? 0xED90u : 0xED80u) | T2_CPU),
+              (uint16_t)((d << 12) | 0x0B00u | ((off >> 2) & 0xFFu)));
+}
+
+/* The halves of `gd` in `h`, there. */
+static void nat_read(const emu_ir_target_t *t, uint32_t gd, uint32_t h, uint32_t i)
+{
+    const uint32_t want = h & ~(uint32_t)g_nat.valid[i];
+    const uint32_t off = t->freg_offset(2u * gd);
+
+    if (want == 3u) {
+        vmem_d(true, i, off);
+    } else if (want != 0u) {
+        t2_vldr(2u * i + (want >> 1), T2_CPU, off + 4u * (want >> 1));
+    }
+    g_nat.valid[i] |= (uint8_t)want;
+}
+
+/* A register of the file written by something else. */
+static void nat_wrote(uint32_t n)
+{
+    for (uint32_t i = 0u; i < 8u; i++) {
+        if (g_nat.of[i] == n / 2u) {
+            g_nat.valid[i] &= (uint8_t)~(1u << (n & 1u));
+        }
+    }
+}
+
+/* Of a VFP data-processing instruction: which of its three registers it reads,
+ * whether it writes the first, and which are doubles. */
+typedef struct {
+    bool d, n, m;
+    bool wd;
+    bool dd, nd, md;
+} vfp_shape_t;
+
+static vfp_shape_t vfp_shape(uint32_t w)
+{
+    const bool dbl = ((w >> 8) & 3u) == 3u;
+    const uint32_t o1 = ((w >> 21) & 4u) | ((w >> 20) & 3u);
+    const bool t = ((w >> 28) & 1u) != 0u;
+    vfp_shape_t s = {.m = true, .wd = true, .dd = dbl, .nd = dbl, .md = dbl};
+
+    if (o1 != 7u) {
+        s.n = true;
+        s.d = !t && (o1 < 2u || o1 > 4u); /* the accumulating ones */
+        return s;
+    }
+    if (t) { /* VRINTA..M, VCVTA..M */
+        s.dd = dbl && ((w >> 16) & 15u) < 12u;
+        return s;
+    }
+    switch ((w >> 16) & 15u) {
+    case 2u: /* from a half */
+    case 8u: /* from an integer */
+        s.md = false;
+        break;
+    case 3u: /* to a half, the other one kept */
+        s.d = true;
+        s.dd = false;
+        break;
+    case 4u: /* VCMP */
+        s.d = true;
+        s.wd = false;
+        break;
+    case 5u: /* ...with zero */
+        s.d = true;
+        s.m = false;
+        s.wd = false;
+        break;
+    case 7u:
+        if (((w >> 6) & 3u) == 3u) { /* between a single and a double */
+            s.dd = !dbl;
+        }
+        break;
+    case 10u:
+    case 11u:
+    case 14u:
+    case 15u: /* fixed point, in place: Vm is its fraction */
+        s.d = true;
+        s.m = false;
+        break;
+    case 12u:
+    case 13u: /* to an integer */
+        s.dd = false;
+        break;
+    default:
+        break;
+    }
+    return s;
+}
+
+/* Has this unit the instruction? Asked of its feature registers, as have_vminnm. */
+static bool nat_has(uint32_t w)
+{
+    static EMU_PER_CORE uint32_t s_fr[3];
+    const uint32_t cp = (w >> 8) & 3u;
+    const uint32_t opc2 = (w >> 16) & 15u;
+    const bool one = ((w >> 20) & 0xBu) == 0xBu;
+    const bool t = ((w >> 28) & 1u) != 0u;
+
+    if (s_fr[0] == 0u) {
+        for (uint32_t i = 3u; i-- > 0u;) {
+            s_fr[i] = ((volatile const uint32_t *)0xE000EF40u)[i];
+        }
+    }
+    const bool dbl = ((s_fr[0] >> 8) & 15u) >= 2u;
+    const uint32_t hp = (s_fr[1] >> 24) & 15u;
+
+    if ((cp == 3u && !dbl) || cp == 0u ||
+        (cp == 1u && ((s_fr[1] >> 20) & 15u) == 0u)) {
+        return false;
+    }
+    if (t || (one && (opc2 == 6u || (opc2 == 7u && (w & 0x80u) == 0u)))) {
+        return ((s_fr[2] >> 4) & 15u) >= 4u; /* VMAXNM, VRINT, VCVTA: FPv5's */
+    }
+    if (one && opc2 == 7u) {
+        return dbl;
+    }
+    if (one && opc2 >= 10u && (opc2 & 6u) != 4u && (w & 0x80u) == 0u &&
+        (((w & 15u) << 1) | ((w >> 5) & 1u)) > 16u) {
+        return false; /* more bits of fraction than the 16 there are: no answer */
+    }
+    if (one && (opc2 == 2u || opc2 == 3u)) {
+        return hp >= (cp == 3u ? 2u : 1u);
+    }
+    return true;
+}
+
+/* The instruction, in this host's registers, or false: nothing emitted. */
+static bool nat_emit(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t w = in->imm;
+    const vfp_shape_t s = vfp_shape(w);
+    /* each Vx, and the bit that is a single's half */
+    const uint32_t gd = (w >> 12) & 15u, hd = s.dd ? 3u : 1u << ((w >> 22) & 1u);
+    const uint32_t gn = (w >> 16) & 15u, hn = s.nd ? 3u : 1u << ((w >> 7) & 1u);
+    const uint32_t gm = w & 15u, hm = s.md ? 3u : 1u << ((w >> 5) & 1u);
+    uint32_t lock = 0u;
+    uint32_t out = w;
+
+    if (t->freg_offset == NULL || g_has_fp || !nat_has(w)) {
+        return false; /* g_has_fp: this block's FPSCR is the lowering's own */
+    }
+    if (!s.m && !s.n && !s.wd) {
+        out &= ~0x2Fu; /* VCMP with zero: bits an older unit wants as they should be */
+    }
+    g_nat.aux = in->aux;
+    nat_load(t);
+
+    /* Before a predicate's skip, what is read being there on both sides. */
+    const uint32_t d = nat_slot(gd, &lock);
+
+    if (s.d) {
+        nat_read(t, gd, hd, d);
+    }
+    out = (out & ~0xF000u) | (d << 12);
+    if (s.n) {
+        const uint32_t n = nat_slot(gn, &lock);
+
+        nat_read(t, gn, hn, n);
+        out = (out & ~0xF0000u) | (n << 16);
+    }
+    if (s.m) {
+        const uint32_t m = nat_slot(gm, &lock);
+
+        nat_read(t, gm, hm, m);
+        out = (out & ~0xFu) | m;
+    }
+
+    uint8_t *const skip = emit_pred_skip(in);
+
+    t2_emit32((uint16_t)(out >> 16), (uint16_t)out);
+    if (s.wd) {
+        const uint32_t off = t->freg_offset(2u * gd);
+
+        if (s.dd) {
+            vmem_d(false, d, off);
+        } else {
+            t2_vstr(2u * d + (hd >> 1), T2_CPU, off + 4u * (hd >> 1));
+        }
+        g_nat.valid[d] |= (uint8_t)hd;
+    }
+    g_nat.dirty = true;
+    end_pred_skip(skip);
+    if (skip != NULL && s.wd) {
+        g_nat.valid[d] &= (uint8_t)~hd; /* the file's on both sides, and only there */
+    }
+    return true;
+}
+
+/*
+ * Before every other operation: what of that it leaves alone. A list of those
+ * that do -- r2, r3 and the flags at most, and no call -- since one left off
+ * costs a load and one wrongly on it a wrong answer.
+ */
+static void nat_before(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    if (!g_nat.loaded) {
+        return;
+    }
+    switch ((emu_ir_op_t)in->op) {
+    case EMU_IR_NOP:
+    case EMU_IR_RETIRE:
+    case EMU_IR_GET:
+    case EMU_IR_PUT:
+    case EMU_IR_SETPC:
+    case EMU_IR_CONST:
+    case EMU_IR_MOV:
+    case EMU_IR_ADD:
+    case EMU_IR_SUB:
+    case EMU_IR_AND:
+    case EMU_IR_OR:
+    case EMU_IR_XOR:
+    case EMU_IR_SHL:
+    case EMU_IR_SHR:
+    case EMU_IR_SAR:
+    case EMU_IR_ADDI:
+    case EMU_IR_ANDI:
+    case EMU_IR_ORI:
+    case EMU_IR_XORI:
+    case EMU_IR_SHLI:
+    case EMU_IR_SHRI:
+    case EMU_IR_SARI:
+    case EMU_IR_MUL:
+    case EMU_IR_MAC:
+    case EMU_IR_NEG:
+    case EMU_IR_NOT:
+    case EMU_IR_SEXT8:
+    case EMU_IR_SEXT16:
+    case EMU_IR_ZEXT8:
+    case EMU_IR_ZEXT16:
+    case EMU_IR_SETF:
+    case EMU_IR_SETCC:
+    case EMU_IR_GETCOND:
+    case EMU_IR_NATIVE:
+        return;
+    case EMU_IR_LOAD:
+    case EMU_IR_STORE:
+        if (g_has_fast) {
+            return; /* and off the fast path through t2_mem_stub_fp */
+        }
+        break;
+    case EMU_IR_FGET:
+        if (t->freg_offset(in->imm) == t->fpscr_offset) {
+            nat_sync(t);
+        }
+        return;
+    case EMU_IR_FPUT:
+        if (t->freg_offset(in->imm) == t->fpscr_offset) {
+            nat_forget(); /* all of it written: the flags with it */
+        } else {
+            nat_wrote(in->imm);
+        }
+        return;
+    case EMU_IR_EXIT:
+    case EMU_IR_EXIT_IF:
+        nat_sync(t); /* for who is there; not taken, this goes on */
+        return;
+    default:
+        break;
+    }
+    nat_sync(t);
+    nat_forget();
+}
+
+static const void *mem_stub(void)
+{
+    return g_nat.loaded ? (const void *)t2_mem_stub_fp : (const void *)t2_mem_stub;
+}
+#else
+#define nat_forget() ((void)0)
+#define nat_sync(t) ((void)0)
+#define nat_before(in, t) ((void)0)
+#define nat_emit(in, t) false
+
+static const void *mem_stub(void)
+{
+    return (const void *)t2_mem_stub;
+}
+#endif
 
 /* Does this block touch the FP unit, and so need FPSCR framed? */
 static EMU_PER_CORE bool g_has_fp;
@@ -7564,6 +8017,7 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     if (!keeps_apsr(in->op)) {
         apsr_lost();
     }
+    nat_before(in, t);
 
     switch ((emu_ir_op_t)in->op) {
     case EMU_IR_NOP:
@@ -8746,6 +9200,25 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         break;
     }
 
+    case EMU_IR_NATIVE: {
+        if (nat_emit(in, t)) {
+            break;
+        }
+        if (t->native == NULL) {
+            return false;
+        }
+        nat_sync(t);
+        nat_forget();
+
+        uint8_t *const skip = emit_pred_skip(in);
+
+        t2_imm32(T2_R1, in->imm);
+        t2_mov(T2_R0, T2_CPU);
+        t2_call((const void *)t->native);
+        end_pred_skip(skip);
+        break;
+    }
+
     /*
      * Not lowered yet. Each is real work rather than an oversight:
      * SETF and GETCOND need the guest's flag word rebuilt from APSR,
@@ -8875,6 +9348,7 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
     g_pc_pending = false;
     g_uf_vfop = (t->fp_flags != NULL) ? t->vfop : NULL;
     g_uf_fp_flags = t->fp_flags;
+    nat_forget();
     pool_reset();
 
     /*
@@ -9101,6 +9575,8 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
             return false;
         }
     }
+
+    nat_sync(t); /* of a block that ends in no exit */
 
     /*
      * Every early exit lands here, before the frame is given back, so

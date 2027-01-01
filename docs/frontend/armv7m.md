@@ -841,6 +841,61 @@ What a block may assume, and what invalidates it:
   took this CoreMark to 49.19
   ([../backend/thumb2.md](../backend/thumb2.md#the-guest-ram-window)).
 
+### The scalar floating point
+
+Every Cortex-M here that has a unit has it in translated code, since 2027-01-01
+(`armv7m_ir_fp.c`). Until then each instruction of it was a step of the
+interpreter from inside the block, decoded again each time, and a program of
+floats was slower translated than interpreted. Whetstone x100, whose guest is new
+(`armv7m-whetstone` and the other two cores'):
+
+| host cycles an instruction (and seconds) | before | translated | interpreted |
+|---|---|---|---|
+| ARMv7-M on the F746, a Cortex-M7 | 358.5 (7.05) | **18.7** (0.36) | 291.2 (5.72) |
+| ARMv8.1-M on the N6, a Cortex-M55 | 358.5 (2.61) | **21.4** (0.15) | |
+
+- **What computes is handed on as it stands**, `EMU_IR_NATIVE`: the host's own
+  instruction on Thumb-2, whose rounding, NaNs, flushing and flags are then the
+  architecture's ([backend/thumb2.md](../backend/thumb2.md#the-guests-own-floating-point)),
+  and a call of the interpreter's arithmetic on x86-64 and where the host's unit
+  has not got it -- a double on the F746.
+- **What only moves bits is the IR's**: VMOV in every form, VABS, VNEG, VSEL, loads,
+  stores and lists of up to 16 registers, FPSCR to the APSR.
+- **The unit's being ready is in a block's context** (`ARMV7M_CTX_FP`): on, a context
+  made, no save deferred. The first instruction of a context is stepped, and leaves
+  for the block of the other key; nothing behind it asks anything, and nothing but an
+  access can fault.
+- **Which encodings are instructions is asked of the interpreter**, by running it once
+  as the block is made with the registers put back (`runs`). What the M7 refuses for a
+  should-be bit the M33 does not, and a second list would have been a second answer.
+  What may not be run is refused first: a VMRS of a register that is not FPSCR may
+  change the state it reads (the Secure FPCXT does).
+
+Stepped still, by design: a list of more than 16 registers, and on ARMv8.1-M a write
+of FPSCR, which may move LTPSIZE.
+
+**`fpmix` is what holds it.** The boards' answers are each instruction alone, and
+what translated code keeps is between two. `fpmix.py` writes rows of them, 160 to a
+core: arithmetic in every form, moves, accesses that are quick, slow, misaligned or
+refused, integer code, IT blocks, branches out of the middle, changes of mode.
+`fpmix.c` runs each 24 times over registers, memory and modes where something
+happens, a handler takes the registers that a refused access stacked into the sum,
+and then all of it again with CCR.UNALIGN_TRP set, where no access is inline. A line
+a row: the same interpreted and translated on the host (`guest-*-fpmix-*-both`), and
+translated on the boards:
+
+| | rows, twice each | differ |
+|---|---|---|
+| F746: an M7's, an M33's and an M55's | 160 each | 0 |
+| N6: an M55's, two seeds | 60 each | 0 |
+
+A backend that gave every one to the interpreter would print the same, so
+`fp-lowered.py` reads the translator's report. It found two things, both on the M55. IT
+blocks with a double in them were given back, 518 times in one run where the M33's had 3:
+the decoder that an IT block goes through does not know ARMv8.1-M's. And a program built
+for an M33 had every one of its instructions stepped, and ran right: it writes FPSCR as an
+M33 has it, which on an M55 leaves LTPSIZE at 0, and only a 4 was lowered.
+
 ### The peripheral window
 
 A guest on this frontend is a Cortex-M program, and on the F746 the
@@ -914,6 +969,8 @@ RAM from the DTCM's `0x2000_0000` on ([memory.md](../memory.md#armv7-m)).
 | `coremark`, `dhrystone`, `crypto` | the shared benchmarks, with SysTick as the clock |
 | `mmiobench` | GPIOB against RAM through the passthrough window, timed by TIM2 -- see [the peripheral window](#the-peripheral-window) |
 | `tcm` | code copied into the ITCM and run there, rewritten and run again; the DTCM's edges and the SRAM above it |
+| `fpmix-m7`, `-m33`, `-m55` | rows of floating-point instructions drawn for the core -- see [the scalar floating point](#the-scalar-floating-point) |
+| `whetstone`, `whetstone-digest` | the benchmark, and its results, the same on every core and backend (`compare-digest.py`) |
 | `stepover`, `faulthead` | a store's imprecise BusFault stepped over, and a fault at a block's first instruction, then a lockup: the run's total on both backends (`same-on-both-backends.py`) |
 
 The benchmarks keep time with SysTick (`systick_clock.h`), which in this

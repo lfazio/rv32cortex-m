@@ -235,7 +235,9 @@ def main():
         out = []
         for g in a.guest:
             r = run([binary, "--max-insn", "50000000"] + a.emu_args.split() +
-                    [g])
+                    [g], limit=600 if base is None else limit[1])
+            if r is None and base is None: # or every mutant would be as it is
+                sys.exit("mutate-file: %s takes longer than ten minutes" % g)
             text = "" if r is None else r.stdout
             if a.only:
                 text = [s for s in text.split("\n") if re.match(a.only, s)]
@@ -293,8 +295,10 @@ def main():
 
     base = None
     with tempfile.TemporaryDirectory() as d:
+        limit = [600, 600]
+        began = time.time()
         base = verdicts(link_base(host, a.build, d)) if a.guest else []
-        limit = [600]
+        alone = time.time() - began
         why = try_one("\n".join(lines), d)
         if why is not None:
             sys.exit("mutate-file: the unbroken file fails: " + why)
@@ -307,6 +311,7 @@ def main():
                 if r is None or r.returncode:
                     sys.exit("mutate-file: the unbroken file fails beside itself")
             limit[0] = max(5, 5 * (time.time() - began))
+            limit[1] = max(60, 5 * alone)
 
     def job(m):
         n, new, what = m

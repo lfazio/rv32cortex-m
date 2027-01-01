@@ -746,7 +746,7 @@ const char *emu_ir_op_name(uint8_t op)
         N(SMUL16),    N(QADD),      N(QSUB),      N(VCMP),      N(VFCMP),
         N(VMLOG),     N(VMSCAN),    N(VIOTA),
         N(VFN),       N(VTOX),      N(XTOV),      N(VFRED),
-        N(SPAN),      N(SPAN_LD),   N(SPAN_ST)};
+        N(SPAN),      N(SPAN_LD),   N(SPAN_ST),   N(NATIVE)};
 #undef N
     return (op < EMU_IR_OP_COUNT && k[op] != NULL) ? k[op] : "?";
 }
@@ -793,6 +793,7 @@ static bool op_writes(emu_ir_op_t op)
     case EMU_IR_XTOV:
     case EMU_IR_VFRED:
     case EMU_IR_SPAN_ST:
+    case EMU_IR_NATIVE: /* the guest's FP registers, too */
         return false;
     default:
         return true;
@@ -1093,6 +1094,8 @@ static bool keeps_flags(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     case EMU_IR_EXIT_IF:
     case EMU_IR_RETIRE:
     case EMU_IR_SETPC:
+    case EMU_IR_FPUT:
+    case EMU_IR_NATIVE:
         return true;
     case EMU_IR_PUT:
         return t == NULL || (t->reg_offset(in->imm) & ~3u) != (t->flags_offset & ~3u);
@@ -3549,6 +3552,7 @@ bool emu_ir_loop_shape(const emu_ir_block_t *b, emu_ir_loop_t *out)
         case EMU_IR_SPAN:
         case EMU_IR_SPAN_LD:
         case EMU_IR_SPAN_ST:
+        case EMU_IR_NATIVE:
         case EMU_IR_BITOP_SET:
         case EMU_IR_BITOP_CLR:
         case EMU_IR_BITOP_INV:

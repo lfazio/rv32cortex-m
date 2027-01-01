@@ -756,6 +756,30 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         set_tests_properties(guest-armv7m-spwrite-both PROPERTIES
             LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
     endif()
+    # Rows of floating-point instructions drawn for each Cortex-M that has a
+    # unit (fpmix.py), an M33's on an M55 too: a sum a row, twice.
+    foreach(_g armv7m:fpmix-m7 armv8m:fpmix-m33 armv81m:fpmix-m33
+            armv81m:fpmix-m55)
+        string(REPLACE ":" ";" _g "${_g}")
+        list(GET _g 0 _fe)
+        list(GET _g 1 _n)
+        string(TOUPPER "EMU_GUEST_ARCH_${_fe}" _on)
+        if(TARGET guest-${_fe}-${_n} AND ${_on})
+            add_test(NAME guest-${_fe}-${_n}-both
+                     COMMAND ${Python3_EXECUTABLE} "${_both}" $<TARGET_FILE:emu-host>
+                             "${CMAKE_BINARY_DIR}/guest/${_fe}-${_n}.bin"
+                             FPMIX-END --frontend ${_fe} --max-insn 100000000)
+            set_tests_properties(guest-${_fe}-${_n}-both PROPERTIES
+                LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
+            add_test(NAME guest-${_fe}-${_n}-lowered
+                     COMMAND ${Python3_EXECUTABLE}
+                             "${CMAKE_SOURCE_DIR}/tests/guest/armv7m/fp-lowered.py"
+                             $<TARGET_FILE:emu-host>
+                             "${CMAKE_BINARY_DIR}/guest/${_fe}-${_n}.bin" ${_fe})
+            set_tests_properties(guest-${_fe}-${_n}-lowered PROPERTIES
+                LABELS fast PASS_REGULAR_EXPRESSION "^PASS lowered")
+        endif()
+    endforeach()
     # An ISB is where a pended exception is taken, under the JIT's
     # computed jumps' stub too (isbpend.S).
     if(TARGET guest-armv7m-isbpend)
@@ -2523,6 +2547,29 @@ if(EMU_GUEST_ARCH_PPC)
                          "${CMAKE_BINARY_DIR}/guest/ppc-whetstone-digest.elf")
         set_tests_properties(whetstone-digest-rv32-ppc PROPERTIES
             LABELS fast PASS_REGULAR_EXPRESSION "PASS 4 runs agree")
+    endif()
+    # And on each Cortex-M with an FPU that is here, all against each other.
+    set(_digests "")
+    foreach(_fe armv7m armv8m armv81m)
+        string(TOUPPER "EMU_GUEST_ARCH_${_fe}" _on)
+        if(TARGET guest-${_fe}-whetstone-digest AND ${_on})
+            list(APPEND _digests
+                 "${_fe}:${CMAKE_BINARY_DIR}/guest/${_fe}-whetstone-digest.bin")
+        endif()
+    endforeach()
+    if(_digests AND EMU_JIT)
+        if(TARGET guest-whetstone-digest AND EMU_GUEST_ARCH_RV32)
+            list(APPEND _digests
+                 "rv32:${CMAKE_BINARY_DIR}/guest/whetstone-digest.bin")
+        endif()
+        list(LENGTH _digests _n)
+        math(EXPR _n "2 * ${_n}")
+        add_test(NAME whetstone-digest-cortex-m
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/guest/whetstone/compare-digest.py"
+                         $<TARGET_FILE:emu-host> ${_digests})
+        set_tests_properties(whetstone-digest-cortex-m PROPERTIES
+            LABELS fast PASS_REGULAR_EXPRESSION "PASS ${_n} runs agree")
     endif()
     #
     # CoreMark under a programmed TLB, translated -- and *translated* is

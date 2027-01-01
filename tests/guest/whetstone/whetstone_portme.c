@@ -51,7 +51,11 @@
  * guest binary's at an assumed IPC of 1, the same under either backend.
  * The full argument is in dhry_portme.c, which has the same split.
  */
-#if defined(__powerpc__)
+#if defined(__arm__)
+/* A Cortex-M's is SysTick, which counts instructions here. */
+#include "systick_clock.h"
+#define MTIME_LO systick_clock_now()
+#elif defined(__powerpc__)
 #include "ppc_clock.h"
 #define MTIME_LO ppc_clock_now()
 #else

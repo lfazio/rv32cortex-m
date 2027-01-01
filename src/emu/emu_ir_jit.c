@@ -797,6 +797,7 @@ static bool ir_diff_ref(emu_cpu_t *cpu, uint32_t *retired,
         case EMU_IR_BITOP_INV:
         case EMU_IR_BITOP_TST:
         case EMU_IR_FPUT:
+        case EMU_IR_NATIVE:
             return false;
         case EMU_IR_PUT:
             if (!diff_kept(fe, t->reg_offset(in->imm))) {
@@ -829,6 +830,28 @@ static bool ir_diff_ref(emu_cpu_t *cpu, uint32_t *retired,
  * `sym` is the emu_backend_t the frontend registry names; `fe` is the
  * emu_ir_frontend_t it is built from.
  */
+/*
+ * A guest's own floating point runs under its FPSCR (EMU_IR_NATIVE), and a block
+ * leaves it in the processor's: whoever runs blocks has its own back behind them.
+ */
+#if defined(EMU_HOST_JIT_THUMB2) && defined(__ARM_FP)
+static inline uint32_t ir_fp_mode(void)
+{
+    uint32_t v;
+
+    __asm__ volatile("vmrs %0, fpscr" : "=r"(v));
+    return v;
+}
+
+static inline void ir_fp_mode_put(uint32_t v)
+{
+    __asm__ volatile("vmsr fpscr, %0" ::"r"(v) : "memory");
+}
+#else
+#define ir_fp_mode() 0u
+#define ir_fp_mode_put(v) ((void)(v))
+#endif
+
 #ifdef EMU_JIT_DIFF
 #define EMU_IR_DIFF_HOOK(fe, prefix)                                           \
     static bool prefix##_diff_ref(emu_cpu_t *cpu, uint32_t *retired)          \
@@ -985,12 +1008,21 @@ static bool ir_diff_ref(emu_cpu_t *cpu, uint32_t *retired,
     static emu_run_reason_t prefix##_run(emu_cpu_t *cpu, uint32_t budget,                               \
                                          uint32_t *retired)                                             \
     {                                                                                                   \
-        return emu_jit_run(cpu, budget, retired, &prefix##_ops_live);                                   \
+        const uint32_t mode = ir_fp_mode();                                                             \
+        const emu_run_reason_t why =                                                                    \
+            emu_jit_run(cpu, budget, retired, &prefix##_ops_live);                                      \
+                                                                                                        \
+        ir_fp_mode_put(mode);                                                                           \
+        return why;                                                                                     \
     }                                                                                                   \
                                                                                                         \
     static emu_run_reason_t prefix##_step(emu_cpu_t *cpu)                                               \
     {                                                                                                   \
-        return emu_jit_step(cpu, &prefix##_ops_live);                                                   \
+        const uint32_t mode = ir_fp_mode();                                                             \
+        const emu_run_reason_t why = emu_jit_step(cpu, &prefix##_ops_live);                             \
+                                                                                                        \
+        ir_fp_mode_put(mode);                                                                           \
+        return why;                                                                                     \
     }                                                                                                   \
                                                                                                         \
     const emu_backend_t sym = {                                                                         \

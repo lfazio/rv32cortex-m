@@ -79,27 +79,11 @@ static EMU_NOINLINE X unit_off(armv7m_cpu_t *c)
     return ARMV7M_X_NOCP;
 }
 
-/* Would fp_context find nothing to do? */
-static bool fp_live(const armv7m_cpu_t *c)
-{
-#if ARMV8M_TZ_ANY
-    if (armv7m_is_tz(c)) {
-        return tz_fp_live(c);
-    }
-#endif
-    return (c->fpccr & FPCCR_LSPACT) == 0u &&
-           ((c->control & ARMV7M_CONTROL_FPCA) != 0u ||
-            (c->fpccr & FPCCR_ASPEN) == 0u);
-}
-
 /* What a translated block is for beyond ARMv8-M's, ARMV81M_CTX_*. */
 uint32_t armv81m_jit_ctx(const armv7m_cpu_t *c)
 {
-    const bool live = armv7m_fpu_enabled(c) && fp_live(c);
-
     return (armv81m_ltpsize(c) << ARMV81M_CTX_LTP_SHIFT) |
            ((c->vpr & VPR_MASK) != 0u ? ARMV81M_CTX_VPT : 0u) |
-           (live ? ARMV81M_CTX_FP : 0u) |
            ((c->xpsr & ECI_MASK) != 0u ? ARMV7M_CTX_IT : 0u);
 }
 
@@ -404,7 +388,7 @@ static uint32_t fnum(uint32_t fmt, uint32_t v, uint32_t b)
     return (v << 1) | b;
 }
 
-static X fp_dp(armv7m_cpu_t *c, uint32_t w0, uint32_t w1)
+armv7m_exc_t armv81m_fp_dp(armv7m_cpu_t *c, uint32_t w0, uint32_t w1)
 {
     const bool t = bit(w0, 12) != 0u;
     const uint32_t fmt = (w1 >> 8) & 3u;
@@ -1159,7 +1143,7 @@ static X coprocessor(armv7m_cpu_t *c, uint32_t w0, uint32_t w1, uint32_t pc)
     }
     if ((w0 & 0xEF00u) == 0xEE00u) {
         if (bit(w1, 4) == 0u) {
-            return fp_dp(c, w0, w1);
+            return armv81m_fp_dp(c, w0, w1);
         }
         return bit(w0, 12) ? ARMV7M_X_UNDEF : fp_xfer32(c, w0, w1);
     }

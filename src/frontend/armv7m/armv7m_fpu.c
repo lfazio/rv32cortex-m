@@ -665,6 +665,21 @@ bool armv7m_fpu_enabled(const armv7m_cpu_t *c)
     return cp10 == 1u && armv7m_privileged(c);
 }
 
+bool armv7m_fpu_live(const armv7m_cpu_t *c)
+{
+    if (!armv7m_fpu_enabled(c)) {
+        return false;
+    }
+#if ARMV8M_TZ_ANY
+    if (armv7m_is_tz(c)) {
+        return tz_fp_live(c);
+    }
+#endif
+    return (c->fpccr & FPCCR_LSPACT) == 0u &&
+           ((c->control & ARMV7M_CONTROL_FPCA) != 0u ||
+            (c->fpccr & FPCCR_ASPEN) == 0u);
+}
+
 /*
  * ExecuteFPCheck: every FP instruction first makes sure the unit is on,
  * then finishes a lazy save the exception entry deferred, then -- if this
@@ -705,7 +720,7 @@ static X fp_check(armv7m_cpu_t *c)
 /* ------------------------------------------------------------------ */
 
 /* Data processing: 111T 1110 | ... 101 sz ... 0 ... */
-static X fp_dp(armv7m_cpu_t *c, uint16_t w0, uint16_t w1)
+armv7m_exc_t armv7m_fp_dp(armv7m_cpu_t *c, uint16_t w0, uint16_t w1)
 {
     const bool t = ((w0 >> 12) & 1u) != 0u;
     const uint32_t opc2 = w0 & 15u;
@@ -1153,7 +1168,7 @@ armv7m_exc_t armv7m_fpu_exec(armv7m_cpu_t *c, uint16_t w0, uint16_t w1,
     }
     if ((w0 & 0xEF00u) == 0xEE00u) {
         if ((w1 & 0x10u) == 0u) {
-            return fp_dp(c, w0, w1);
+            return armv7m_fp_dp(c, w0, w1);
         }
         if ((w0 & 0x1000u) != 0u) {
             return ARMV7M_X_UNDEF;

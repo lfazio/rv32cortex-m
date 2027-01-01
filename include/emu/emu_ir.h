@@ -1300,8 +1300,31 @@ typedef enum emu_ir_op {
     EMU_IR_SPAN_LD,
     EMU_IR_SPAN_ST,
 
+    /*
+     * The guest's own floating-point instruction `imm`, which the host may
+     * have as well: an ARM guest's on an ARM host. Its meaning is the
+     * target's `native`, and a backend calls that or runs the instruction.
+     *
+     * It computes and nothing else: from the registers behind freg_offset and
+     * the word at fpscr_offset to the same, no core register, no flag, no
+     * memory, no trap -- the frontend emits it where the unit is known to be
+     * on and the encoding to be one. So the passes leave everything else
+     * where it is. `c` is a predicate as a LOAD's: where its value is 0
+     * nothing is done. aux is EMU_IR_NATIVE_*.
+     */
+    EMU_IR_NATIVE,
+
     EMU_IR_OP_COUNT
 } emu_ir_op_t;
+
+/*
+ * EMU_IR_NATIVE's aux: the guest's FPSCR is ARMv8.1-M's, which has more in it
+ * -- LTPSIZE, FZ16 and QC -- and that its LTPSIZE is not 4 now, where a host
+ * with one of its own wants 4: in a tail-predicated loop, or for good once an
+ * older core's program has written the register with nothing there.
+ */
+#define EMU_IR_NATIVE_V81 1u
+#define EMU_IR_NATIVE_LTP 2u
 
 /* EMU_IR_SMUL16's aux: which half of each operand. */
 #define EMU_IR_SMUL16_AT 1u /* a's top halfword, else its bottom */
@@ -2199,6 +2222,15 @@ typedef struct emu_ir_target {
      */
     uint32_t (*freg_offset)(uint32_t n);
     void (*fp_flags)(emu_cpu_t *cpu, uint32_t flags);
+
+    /*
+     * EMU_IR_NATIVE's: what the instruction does, by the guest's own
+     * arithmetic, and where FPSCR is, which a backend that runs the
+     * instruction itself moves to and from the host's. An FGET or an FPUT
+     * may name that word too, and is then after all that came before.
+     */
+    void (*native)(emu_cpu_t *cpu, uint32_t insn);
+    uint32_t fpscr_offset;
 
     /*
      * EMU_IR_VFOP's element: op (EMU_IR_VF_*) of a, b and c rounded by

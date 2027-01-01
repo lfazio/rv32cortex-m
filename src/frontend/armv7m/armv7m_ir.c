@@ -88,6 +88,7 @@
 #include "armv7m/armv7m_etm.h"
 #include "armv7m/armv7m_memmap.h"
 
+#include "armv7m_ir_fp.h"
 #include "armv7m_irb.h"
 #include "armv7m_mp.h"
 #if ARMV8M_TZ_ANY
@@ -129,11 +130,6 @@
 #define NZCV_Z 0x40000000u
 #define NZCV_C 0x20000000u
 #define NZCV_V 0x10000000u
-
-/* Frontend-private bits in a LOAD or STORE's spec: MemA, not MemU; and no
- * access at all but this instruction, stepped (guard_fnc_return). */
-#define A7_MEM_ALIGNED (1u << 4)
-#define A7_MEM_STEP (1u << 5)
 
 typedef armv7m_exc_t X;
 
@@ -408,17 +404,16 @@ static uint32_t a7_ir_step(emu_cpu_t *cpu, uint32_t insn, uint32_t pc)
     return ok ? 0u : 1u;
 }
 
-#if ARMV81M_ANY
 /*
- * The same for what only ARMv8.1-M has, where one instruction in three
- * may branch or change what a block is for -- a loop's start and end, a
- * VPT, a write of FPSCR, the first floating-point instruction of a
- * context. **Asked afterwards rather than listed**: where the pc is not
+ * The same for what may branch or change what a block is for: the first
+ * floating-point instruction of a context, and one in three of those that
+ * only ARMv8.1-M has -- a loop's start and end, a VPT, a write of FPSCR.
+ * **Asked afterwards rather than listed**: where the pc is not
  * the next instruction's, or the context not the one before, the
  * instruction is counted here and the block stops, as after an imprecise
  * store, and the dispatcher looks again.
  */
-static uint32_t a7_ir_step81(emu_cpu_t *cpu, uint32_t insn, uint32_t pc)
+static uint32_t a7_ir_step_ctx(emu_cpu_t *cpu, uint32_t insn, uint32_t pc)
 {
     armv7m_cpu_t *const c = (armv7m_cpu_t *)cpu;
     const uint64_t ctx = c->jit_ctx;
@@ -432,6 +427,7 @@ static uint32_t a7_ir_step81(emu_cpu_t *cpu, uint32_t insn, uint32_t pc)
     return r;
 }
 
+#if ARMV81M_ANY
 /*
  * EMU_IR_VMEM's: the access that is not a whole vector of RAM, aligned.
  * The instruction, all of it -- an address written back is what the block
@@ -442,7 +438,7 @@ static uint32_t a7_ir_vmem(emu_cpu_t *cpu, uint32_t insn, uint32_t addr,
 {
     (void)addr;
     (void)vl;
-    return a7_ir_step81(cpu, insn, ((const armv7m_cpu_t *)cpu)->r[R_PC]);
+    return a7_ir_step_ctx(cpu, insn, ((const armv7m_cpu_t *)cpu)->r[R_PC]);
 }
 
 /*
@@ -520,8 +516,8 @@ static const void *const a7_ir_helpers[] = {
     [A7_HELPER_FENCE] = (const void *)a7_ir_fence,
     [A7_HELPER_ISB] = (const void *)a7_ir_synchronise,
 #endif
+    [A7_HELPER_STEP_CTX] = (const void *)a7_ir_step_ctx,
 #if ARMV81M_ANY
-    [A7_HELPER_STEP81] = (const void *)a7_ir_step81,
     [A7_HELPER_VMEM] = (const void *)a7_ir_vmem,
     [A7_HELPER_MVE] = (const void *)a7_ir_mve,
 #endif
@@ -547,8 +543,6 @@ static uint32_t a7_reg_offset(uint32_t n)
 #if ARMV81M_ANY
     case R_VPR:
         return (uint32_t)offsetof(armv7m_cpu_t, vpr);
-    case R_FPSCR:
-        return (uint32_t)offsetof(armv7m_cpu_t, fpscr);
 #endif
     default:
         /* R_CTX: the low word of a little-endian 64-bit key. Both hosts
@@ -564,6 +558,12 @@ static bool a7_reg_zero(uint32_t n)
 }
 
 static uint32_t a7_count_horizon(emu_cpu_t *cpu);
+
+static uint32_t a7_freg_offset(uint32_t n)
+{
+    return n == ARMV7M_IR_FPSCR ? (uint32_t)offsetof(armv7m_cpu_t, fpscr)
+                                : (uint32_t)offsetof(armv7m_cpu_t, s) + n * 4u;
+}
 
 const emu_ir_target_t armv7m_ir_target = {
     .reg_offset = a7_reg_offset,
@@ -589,6 +589,9 @@ const emu_ir_target_t armv7m_ir_target = {
     .helper_count = (uint32_t)(sizeof(a7_ir_helpers) / sizeof(a7_ir_helpers[0])),
     .load = a7_ir_load,
     .store = a7_ir_store,
+    .freg_offset = a7_freg_offset,
+    .native = armv7m_ir_native,
+    .fpscr_offset = (uint32_t)offsetof(armv7m_cpu_t, fpscr),
 };
 
 /*
@@ -722,50 +725,6 @@ static void wreg_addsub(T *t, const I *d, uint16_t res)
         wreg_aligned(t, d->rd, res);
     } else {
         wreg(t, d->rd, res);
-    }
-}
-
-/*
- * Around a memory access: the predicate it runs under, and ITSTATE made
- * real for the length of it.
- *
- * Everything else in an IT block is computed and then selected, so
- * ITSTATE never has to exist at run time. An access is not -- it is
- * predicated instead (emu_ir_mem_if) -- and it can fault, which is the
- * one way a member is observed part way: the exception stacks xPSR, and
- * the handler returns into the rest of the block by the ITSTATE it
- * finds there. So xPSR carries this member's ITSTATE across the access
- * and gets its old value back straight after. Between two accesses the
- * dead-put pass drops the restore; a block with one access pays two
- * stores.
- *
- * Outside an IT block both are free: no predicate, no xPSR traffic.
- *
- * **xPSR as it is at this access, not as the block found it.** An
- * earlier member can have written it -- SMLABT, QADD and SSAT set Q --
- * and a value read once at the IT instruction put the old one back
- * around every later access, so Q set inside an IT block was lost as
- * soon as a load or a store followed it there. fuzz-armv7m-jit, with
- * the device dictionary: `smlabtcs` then `ldrhcs` that faulted, the
- * exception stacking xPSR without Q
- * (armv7m-jit/q-set-in-it-lost-at-access).
- */
-static uint16_t it_access(T *t)
-{
-    if (!t->in_it) {
-        return NOT;
-    }
-    t->it_xpsr = G(t->b, R_XPSR);
-    emu_ir_put(t->b, R_XPSR,
-               OP(t->b, EMU_IR_OR, t->it_xpsr,
-                  K(t->b, armv7m_it_put(0u, t->itstate))));
-    return t->cond;
-}
-
-static void it_access_done(T *t)
-{
-    if (t->in_it) {
-        emu_ir_put(t->b, R_XPSR, t->it_xpsr);
     }
 }
 
@@ -970,33 +929,6 @@ static uint16_t adder(T *t, uint16_t a, uint16_t m, bool sub, uint16_t cin,
 /* ------------------------------------------------------------------ */
 /* Leaving a block                                                     */
 /* ------------------------------------------------------------------ */
-
-/*
- * An address for a MemA access -- LDRD, LDM, PUSH and the rest -- that
- * an inlined access cannot be allowed to perform if it is misaligned.
- *
- * The inlined path checks that an address is inside the window and
- * nothing else, so a misaligned LDRD into RAM would simply load, where
- * the architecture requires a fault. There is no branch to put in front
- * of it. Instead a misaligned address has its top four bits set, which
- * takes it out of any window and so to the checked path -- and that
- * tests the low bits, which are untouched, before it looks at the rest.
- * UNALIGNED records no address, so the bits set here are never seen.
- *
- * Four operations per instruction, not per access: the alignment of
- * every word a PUSH writes is the alignment of its base.
- */
-static uint16_t aligned_base(T *t, uint16_t base)
-{
-    B *const b = t->b;
-
-    if (!b->has_fast) {
-        return base;
-    }
-    return OP(b, EMU_IR_OR, base,
-              ANDK(b, OP(b, EMU_IR_SUB, K(b, 0u), ANDK(b, base, 3u)),
-                   0xF0000000u));
-}
 
 /*
  * Leave if a condition holds: a GETCOND, which pass_cond_forward makes the
@@ -1596,7 +1528,7 @@ static bool lower_misc(T *t, const I *d)
 }
 
 /* The value at `addr`, if nothing the guest can do will ever change it. */
-static bool literal_const(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
+bool armv7m_ir_literal(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
                           uint32_t *out)
 {
     const emu_region_t *const r = emu_bus_find(c->bus, addr);
@@ -1653,7 +1585,7 @@ static bool lower_ldst(T *t, const I *d)
          * address and every constant too wide for an immediate arrives
          * this way.
          */
-        if (literal_const(t->c, at, d->size, &v)) {
+        if (armv7m_ir_literal(t->c, at, d->size, &v)) {
             if (d->sext) {
                 v = (d->size == 1u)   ? (uint32_t)(int32_t)(int8_t)v
                     : (d->size == 2u) ? (uint32_t)(int32_t)(int16_t)v
@@ -2040,6 +1972,9 @@ static bool lower_branch(T *t, const I *d)
  */
 static bool lower_native(T *t, const I *d)
 {
+    if (d->op >= ARMV7M_OP_VADD) {
+        return armv7m_ir_fp(t);
+    }
 #if ARMV8M_ANY
     if ((t->ctx & ARMV8M_CTX_LIMIT) != 0u && writes_sp(d)) {
         return false; /* the interpreter knows the limit */
@@ -2316,7 +2251,8 @@ static void lower_helper(T *t, const I *d)
     B *const b = t->b;
 
     (void)emu_ir_emit(b, EMU_IR_HELPER_TRAP, 0u, K(b, t->insn), K(b, t->pc),
-                      A7_HELPER_STEP, 0u);
+                      (d->op >= ARMV7M_OP_VADD) ? A7_HELPER_STEP_CTX : A7_HELPER_STEP,
+                      0u);
     if (!helper_falls_through(d)) {
         retire(t);
         (void)emu_ir_emit(b, EMU_IR_EXIT, 0u, G(b, R_PC), NOT, 0u, 0u);
@@ -2396,10 +2332,13 @@ static uint32_t lower_it(T *t, const I *it, uint32_t room, uint32_t *next_pc,
         if (!fetch(t->c, cur, &w0, &w1, &len)) {
             goto give_back;
         }
+        bool fp81 = false; /* ARMv8.1-M's floating point, which decode has not */
 #if ARMV81M_ANY
-        if (len == 4u && armv7m_is_v81(t->c) &&
-            (armv81m_claims(w0, w1) || armv81m_not_in_it(w0, w1))) {
-            goto give_back;
+        if (len == 4u && armv7m_is_v81(t->c)) {
+            fp81 = armv81m_claims(w0, w1) && (w0 & 0xEC00u) == 0xEC00u;
+            if (armv81m_not_in_it(w0, w1) || (!fp81 && armv81m_claims(w0, w1))) {
+                goto give_back;
+            }
         }
 #endif
         decode(t->c, w0, w1, &d);
@@ -2414,7 +2353,8 @@ static uint32_t lower_it(T *t, const I *it, uint32_t room, uint32_t *next_pc,
         m.it_xpsr = NOT; /* read at the access: see it_access */
         m.ends = false;
         m.counted = false;
-        if (must_decline(&d) || !lower_native(&m, &d) || m.ends || untold(&m)) {
+        if (!(fp81 ? armv7m_ir_fp(&m) : !must_decline(&d) && lower_native(&m, &d)) ||
+            m.ends || untold(&m)) {
             goto give_back;
         }
         cur += len;
@@ -2575,7 +2515,7 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
                 t.counted = false;
                 tail = NOT;
                 (void)emu_ir_emit(b, EMU_IR_HELPER_TRAP, 0u, K(b, t.insn),
-                                  K(b, t.pc), A7_HELPER_STEP81, 0u);
+                                  K(b, t.pc), A7_HELPER_STEP_CTX, 0u);
                 g_stats.helper++;
                 g_stats.helper_by_op[armv81m_ir_stat(t.insn)]++;
             }

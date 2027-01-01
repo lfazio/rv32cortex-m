@@ -196,10 +196,10 @@ whether it did (`a7_ir_step81`).
 - The interpreter's own function, called with the decoding done: the rest of
   the vectors -- the saturating ones, floating point, everything in a VPT
   block.
+- The scalar floating point as on the other two cores, in its three widths
+  ([armv7m.md](armv7m.md#the-scalar-floating-point)).
 - A step of the interpreter: the accesses that gather, scatter, widen or
-  interleave, and **the scalar floating point**, as on the other two cores.
-  In vloops as GCC builds it that is what is left to win: most of the calls
-  are VLDR, VMOV and VADD of one number.
+  interleave.
 
 The report after a run names them (`-- armv7m translator`).
 
@@ -243,8 +243,18 @@ N6 the blocks are made once and the three images can be compared by time:
 
 The same time three times. The first was profiled: 8.8% of it is translated
 code, and nearly all the rest **the scalar floating point**, stepped by the
-interpreter for about 1,000 cycles an instruction. Until that is translated,
-Helium's own gain does not show here. The other two were not profiled.
+interpreter for about 1,000 cycles an instruction.
+
+Translated since 2027-01-01, against the commit before (4c8b72af):
+
+| `vloops`, 100 rounds, N6, JIT | before | after | cycles each |
+|---|---|---|---|
+| GCC with Helium | 3.51 s | **0.78 s** | 34.7 |
+| GCC without | 3.59 s | **0.48 s** | 19.0 |
+| clang with Helium | 3.33 s | **2.24 s** | 179.0 |
+
+So Helium loses now: what is left is the vectors' own floating point, a call of the
+interpreter's function each.
 
 Two things the figures found. The decoder looked through its 198 rows for
 each word that is not a vector instruction, a scalar floating-point one among

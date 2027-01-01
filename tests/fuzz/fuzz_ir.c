@@ -40,6 +40,7 @@
  */
 
 #include "vf_ref.h"
+#include "vfp_ref.h"
 #include "emu/emu_dtlb.h"
 #include "emu/emu_ir.h"
 #include "emu/emu_jit.h"
@@ -98,6 +99,8 @@ typedef struct {
     emu_dtlb_entry_t tlb[4];
     uint8_t v[32][EMU_IR_VREG_BYTES]; /* EMU_IR_VOP's registers */
     uint32_t vsat; /* the narrowing clips' saturation word */
+    uint32_t fpscr; /* EMU_IR_NATIVE's, beside f as 32 singles */
+    uint32_t s[32];
 } fcpu_t;
 
 static uint8_t g_ram[PAGE];
@@ -494,6 +497,59 @@ static uint32_t off_freg(uint32_t n)
     return (uint32_t)(offsetof(fcpu_t, f) + 8u * n);
 }
 
+/* An ARM's: singles, and FPSCR as armv7m_ir_fp.c has it. */
+static uint32_t off_sreg(uint32_t n)
+{
+    return (n == 32u) ? (uint32_t)offsetof(fcpu_t, fpscr)
+                      : (uint32_t)(offsetof(fcpu_t, s) + 4u * n);
+}
+
+#if defined(EMU_IR_BOARD)
+/* A call is for what the unit has not got. Of these that is the doubles, MVFR0
+ * says: g_compiled is set while the compiled block runs, unless FPSCR is its
+ * lowering's own there (emu_ir_lower's g_has_fp), and then each is a call. */
+static bool g_compiled;
+
+static bool no_fp_of_its_own(const emu_ir_block_t *b)
+{
+    for (uint32_t i = 0u; i < b->count; i++) {
+        const uint8_t op = b->insn[i].op;
+
+        if ((op >= (uint8_t)EMU_IR_FADD && op <= (uint8_t)EMU_IR_FCLASS) ||
+            op == (uint8_t)EMU_IR_VFOP || op == (uint8_t)EMU_IR_VFCMP ||
+            op == (uint8_t)EMU_IR_VFRED) {
+            return false;
+        }
+    }
+    return true;
+}
+#endif
+
+static void f_native(emu_cpu_t *cpu, uint32_t w)
+{
+    fcpu_t *const c = (fcpu_t *)(void *)cpu;
+
+#if defined(EMU_IR_BOARD)
+    if (g_compiled) {
+        const bool dbl = (w & 0xF00u) == 0xB00u || (w & 0xFFBF0FC0u) == 0xEEB70AC0u;
+        const bool has = ((*(volatile const uint32_t *)0xE000EF40u >> 8) & 15u) >= 2u;
+
+        if (!dbl || has) {
+            fprintf(stderr, "fuzz-ir: 0x%08x called and not run\n", (unsigned)w);
+            fuzz_ir_board_differ();
+        }
+    }
+#endif
+    if (!vfp_ref(w, c->s, &c->fpscr)) {
+        fprintf(stderr, "fuzz-ir: 0x%08x is none of vfp_ref's\n", (unsigned)w);
+#if defined(EMU_IR_BOARD)
+        fuzz_ir_board_differ();
+#else
+        abort();
+#endif
+    }
+}
+
 static uint32_t off_vreg(uint32_t n)
 {
     return (uint32_t)(offsetof(fcpu_t, v) + EMU_IR_VREG_BYTES * n);
@@ -564,6 +620,28 @@ static const emu_ir_target_t k_targets[24] = {
     TGT_ARM(off_reg_pc, NULL, true), TGT_ARM(off_reg_pc, zero_r0, true),
     TGT_G4(off_reg, NULL), TGT_G4(off_reg, zero_r0),
     TGT_G4(off_reg_pc, NULL), TGT_G4(off_reg_pc, zero_r0)};
+
+/*
+ * ARMv7-M's again, with the floating point that an ARM host has as well:
+ * EMU_IR_NATIVE, its registers singles and its FPSCR a word of the file.
+ */
+#define TGT_VFP(ro, rz, alone)                                                 \
+    {                                                                          \
+        .reg_offset = (ro), .flags_offset = offsetof(fcpu_t, flags),          \
+        .flag_bit = {1u << 30, 1u << 31, 1u << 28, 1u << 29},                  \
+        .flags_arm_carry = true, .flags_alone = (alone), .reg_is_zero = (rz),  \
+        .pc_offset = offsetof(fcpu_t, pc), .helpers = k_helpers,               \
+        .helper_count = 6u, .load = f_load, .store = f_store,                  \
+        .span = f_span,                                                        \
+        .freg_offset = off_sreg, .fp_flags = f_fp_flags,                       \
+        .native = f_native, .fpscr_offset = offsetof(fcpu_t, fpscr),           \
+        .vreg_offset = off_vreg, .vsat_offset = offsetof(fcpu_t, vsat),       \
+        .vfop = f_vfop,                                                        \
+    }
+
+static const emu_ir_target_t k_vfp_targets[4] = {
+    TGT_VFP(off_reg_fl, NULL, false), TGT_VFP(off_reg, NULL, true),
+    TGT_VFP(off_reg_pc_fl, NULL, false), TGT_VFP(off_reg_pc, zero_r0, true)};
 
 /* ------------------------------------------------------------------ */
 /* Reading the input                                                   */
@@ -901,6 +979,99 @@ static uint16_t divisor(uint16_t d)
 }
 
 /*
+ * A floating-point instruction of an ARM's, or a register of its file to or
+ * from the IR's: what the lowering keeps in the host's between them is what
+ * this is for. Seven registers in ten are of the first eight singles.
+ */
+static uint8_t g_v81;  /* this block's EMU_IR_NATIVE_V81 and _LTP */
+static uint32_t g_ltp; /* and the LTPSIZE in its FPSCR            */
+
+static uint32_t sreg(in_t *in)
+{
+    const uint32_t b = byte(in);
+
+    return (b < 180u) ? b & 7u : b & 31u;
+}
+
+static uint16_t vfp(in_t *in)
+{
+    static const uint32_t k_op[] = {
+        0xEE000A00u, 0xEE000A40u, 0xEE200A00u, 0xEE300A00u, 0xEE300A40u, /* VMLA VMLS VMUL VADD VSUB */
+        0xEE800A00u, 0xFE800A00u, 0xFE800A40u, /* VDIV VMAXNM VMINNM */
+        0xEEB10AC0u, 0xEEB40A40u, 0xEEB40AC0u, 0xEEB50A40u, 0xEEB50AC0u, /* VSQRT VCMP VCMPE, with 0 */
+        0xEEB80A40u, 0xEEB80AC0u, 0xEEBC0AC0u, 0xEEBD0AC0u, 0xEEBD0A40u, /* VCVT and VCVTR */
+        0xEEB70AC0u, 0xEEB70BC0u, 0xEEB40B40u, /* VCVT.F64.F32 and .F32.F64, VCMP.F64 */
+        0xEEA00A00u, 0xEEA00A40u, 0xEE900A00u, 0xEE900A40u, /* VFMA VFMS VFNMS VFNMA */
+        0xEE200A40u, 0xEE100A00u, 0xEE100A40u, /* VNMUL VNMLS VNMLA */
+        0xEEB60A40u, 0xEEB60AC0u, 0xEEB70A40u, 0xFEB80A40u, 0xFEBA0A40u, /* VRINTR Z X A P */
+        0xFEBC0AC0u, 0xFEBD0A40u, 0xFEBF0AC0u, /* VCVTA VCVTN VCVTM */
+        0xEEBA0A40u, 0xEEBB0AC0u, 0xEEBE0AC0u, 0xEEBF0A40u, /* VCVT of fixed point */
+    };
+    const uint32_t k = byte(in);
+
+    if (k >= 224u) { /* FPSCR, out or in: no mode but the one vfp_ref.h has */
+        if (k < 240u) {
+            return E(EMU_IR_FGET, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP, 32u, 0u);
+        }
+        const uint16_t v = E(EMU_IR_ANDI, 0u, val(in), EMU_IR_NO_TEMP, 0xF000001Fu, 0u);
+
+        (void)E(EMU_IR_FPUT, 0u,
+                E(EMU_IR_ORI, 0u, v, EMU_IR_NO_TEMP, VFP_DN | g_ltp, 0u),
+                EMU_IR_NO_TEMP, 32u, 0u);
+        return EMU_IR_NO_TEMP;
+    }
+    if (k >= 200u) {
+        return E(EMU_IR_FGET, 0u, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP, sreg(in), 0u);
+    }
+    if (k >= 176u) {
+        const uint16_t v = val(in);
+
+        (void)E(EMU_IR_FPUT, 0u, v, EMU_IR_NO_TEMP, sreg(in), 0u);
+        return EMU_IR_NO_TEMP;
+    }
+
+    uint32_t w = k_op[k % (sizeof(k_op) / sizeof(k_op[0]))];
+    const uint32_t d = sreg(in), n = sreg(in), m = sreg(in);
+    const bool dbl = (w & 0xF00u) == 0xB00u; /* its operands: Vm, and VCMP's Vd */
+    const bool dd = w == 0xEEB40B40u || w == 0xEEB70AC0u;
+    uint16_t p = EMU_IR_NO_TEMP;
+
+    if (!lowerable(EMU_IR_NATIVE, g_v81)) {
+        return EMU_IR_NO_TEMP;
+    }
+    w |= (d >> 1) << 12 | (dd ? 0u : (d & 1u) << 22);
+    if ((w & 0x00B00000u) != 0x00B00000u) {
+        w |= (n >> 1) << 16 | (n & 1u) << 7;
+    }
+    if ((w & 0xFFBA0F40u) == 0xEEBA0A40u) { /* of 16 bits or 32, less the fraction's */
+        const uint32_t i = (w & 0x80u) ? m : m % 17u;
+
+        w |= (i >> 1) | (i & 1u) << 5;
+    } else if ((w & 0xFFBF0F40u) != 0xEEB50A40u) { /* compared with zero: no Vm */
+        w |= (m >> 1) | (dbl ? 0u : (m & 1u) << 5);
+    }
+    if (byte(in) < 64u) { /* in an IT block */
+        p = E(EMU_IR_GETCOND, (uint8_t)pick(in, (uint32_t)EMU_IR_C_COUNT),
+              EMU_IR_NO_TEMP, EMU_IR_NO_TEMP, 0u, 0u);
+    }
+    (void)emu_ir_mem_if(&g_built, EMU_IR_NATIVE, g_v81, EMU_IR_NO_TEMP,
+                        EMU_IR_NO_TEMP, w, p);
+    return EMU_IR_NO_TEMP;
+}
+
+/* A single for it: where products and quotients leave the normal ones too. */
+static uint32_t single(uint32_t b)
+{
+    static const uint32_t k[16] = {
+        0x1F800000u, 0x20000001u, 0x9F7FFFFFu, 0x5F800000u, 0x00800000u, 0x80800001u,
+        0x3F800001u, 0x4B7FFFFFu, 0x40490FDBu, 0xC2F6E979u, 0x1F7FFFFFu, 0xDF800001u,
+        0x00FFFFFFu, 0x3EAAAAABu, 0xFF812345u, 0x7FFFFFFFu};
+
+    return (b < 128u) ? (uint32_t)interesting_f(b & 15u) + (b >> 6)
+                      : k[b & 15u] + ((b >> 4) & 7u) * 0x00400001u;
+}
+
+/*
  * One guest instruction: a pc written first where it can be observed,
  * then its operations, then a RETIRE -- before any exit, as every
  * frontend orders them, since a RETIRE after a taken branch is skipped.
@@ -1118,6 +1289,15 @@ static bool one(in_t *in, uint32_t pc, uint32_t next)
         break;
     }
     case 13: { /* single precision */
+        if (g_tgt->native != NULL) {
+            for (uint32_t i = 1u + pick(in, 4u); i != 0u; i--) {
+                const uint16_t x = vfp(in);
+
+                keep(x);
+                d = (x != EMU_IR_NO_TEMP) ? x : d;
+            }
+            break;
+        }
         const uint32_t op = pick(in, 10u);
         const uint8_t box = (byte(in) & 1u) ? EMU_IR_FP_BOX : 0u;
         const uint16_t x = E(EMU_IR_FGET, box, EMU_IR_NO_TEMP, EMU_IR_NO_TEMP,
@@ -2035,8 +2215,11 @@ static const emu_ir_target_t *build(in_t *in, fcpu_t *c)
      * register keeps its register on the flag word.
      */
     const bool alone = (cfg2 % 3u) == 1u && ((cfg2 / 6u) & 1u) != 0u;
+    /* ...of which three values have an ARM's floating point, v8.1-M's on one */
+    const bool has_vfp = arm && !alone && cfg2 >= 208u && cfg2 < 240u;
     const emu_ir_target_t *const t =
-        (arm && alone) ? &k_targets[16u + (cfg & 3u)]
+        has_vfp ? &k_vfp_targets[cfg & 3u]
+        : (arm && alone) ? &k_targets[16u + (cfg & 3u)]
         : arm          ? &k_targets[12u + (cfg & 3u)]
         : alone        ? &k_targets[20u + (cfg & 3u)]
                        : &k_targets[(cfg & 3u) * 3u + (cfg2 % 3u)];
@@ -2056,6 +2239,24 @@ static const emu_ir_target_t *build(in_t *in, fcpu_t *c)
     c->pc = START_PC;
     for (uint32_t i = 0; i < 8u; i++) {
         c->f[i] = interesting_f(byte(in));
+    }
+    g_v81 = (has_vfp && cfg2 == 232u) ? EMU_IR_NATIVE_V81 : 0u;
+    g_ltp = 0u;
+    if (has_vfp) {
+        const uint32_t w = word(in);
+
+        /* DN, flags, and where there are such: LTPSIZE, and QC and FZ16 kept */
+        c->fpscr = VFP_DN | (w & 0xF000001Fu);
+        if (g_v81 != 0u) {
+            const uint32_t lt = (w >> 16) & 7u;
+
+            g_ltp = ((lt < 4u) ? lt : 4u) << 16;
+            g_v81 |= (lt < 4u) ? EMU_IR_NATIVE_LTP : 0u;
+            c->fpscr |= g_ltp | (w & 0x08080000u);
+        }
+        for (uint32_t i = 0; i < 32u; i++) {
+            c->s[i] = single(byte(in));
+        }
     }
     c->guard = (cfg & 0x10u) ? 1u : 0u;
     g_guarded = (cfg & 0x20u) != 0u;
@@ -2307,6 +2508,10 @@ static bool same(const side_t *x, const side_t *y, bool print,
     for (unsigned i = 0; i < 8u; i++) {
         CMP("f", i, x->cpu.f[i], y->cpu.f[i]);
     }
+    CMP("fpscr", 0, x->cpu.fpscr, y->cpu.fpscr);
+    for (unsigned i = 0; i < 32u; i++) {
+        CMP("s", i, x->cpu.s[i], y->cpu.s[i]);
+    }
     CMP("cause", 0, x->cpu.cause, y->cpu.cause);
     CMP("cause_pc", 0, x->cpu.cause_pc, y->cpu.cause_pc);
     CMP("helpers", 0, x->cpu.hlog, y->cpu.hlog);
@@ -2534,10 +2739,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     /*
      * The Thumb bit, and the memory stub in r1, which every block's
      * slow path reaches through r11 (emu_jit_block_arg). The caches are
-     * off in this firmware, so what was written is what is fetched.
+     * off in this firmware, so what was written is what is fetched. FPSCR
+     * is the block's from its first EMU_IR_NATIVE on, and is put back as
+     * emu_ir_jit.c's run does: the reference computes on this unit too.
      */
+    uint32_t fpscr;
+
+    g_compiled = no_fp_of_its_own(&g_built);
+    __asm__ volatile("vmrs %0, fpscr" : "=r"(fpscr));
     n = ((uint32_t(*)(void *, const void *))((uintptr_t)g_code | 1u))(
         &cpu, emu_jit_block_arg);
+    __asm__ volatile("vmsr fpscr, %0" ::"r"(fpscr) : "vfpcc");
+    g_compiled = false;
 #else
     n = ((uint32_t(*)(void *, const void *))(void *)g_code)(&cpu, NULL);
 #endif
