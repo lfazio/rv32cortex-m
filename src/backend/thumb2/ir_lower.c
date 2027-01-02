@@ -367,8 +367,17 @@ static void kcmp_scan(const emu_ir_block_t *b)
     }
 }
 
+/* Helium, where the compiler targets it. Here and not beside the loops'
+ * lowering, which an image without them leaves out: every one is asked
+ * what it may run as itself (emu_ir_native_v_here). */
+#if defined(__ARM_FEATURE_MVE)
+#define T2_HAVE_MVE 1
+#else
+#define T2_HAVE_MVE 0
+#endif
+
 /* Whether a block has anything behind its end (cold_t). */
-#if EMU_IR_VECTOR || (EMU_IR_NATIVE_ARM && defined(__ARM_FEATURE_MVE))
+#if EMU_IR_VECTOR || (EMU_IR_NATIVE_ARM && T2_HAVE_MVE)
 #define T2_COLD 1
 #else
 #define T2_COLD 0
@@ -2020,12 +2029,6 @@ static void emit_map_op(uint8_t op, uint32_t imm, uint32_t rd, uint32_t rs, uint
  * once; the M7's MVFR1 has 0 there). The unmasked single-width operations
  * and the whole-group copies; the rest keeps the DSP lowering.
  */
-#if defined(__ARM_FEATURE_MVE)
-#define T2_HAVE_MVE 1
-#else
-#define T2_HAVE_MVE 0
-#endif
-
 #if T2_HAVE_MVE
 static bool have_mve(void)
 {
