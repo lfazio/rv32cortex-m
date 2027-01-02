@@ -84,7 +84,9 @@
  * fuzz_armv6m_jit.c is it for a Cortex-M0+ (FUZZ_ARMV6M), which has none of
  * what most of the word sets: no trap to turn on or off in CCR, no FPU, no
  * FAULTMASK, BASEPRI or SHCSR. An unaligned access always faults there, and
- * every fault is HardFault.
+ * every fault is HardFault. With CFG_MTB its Micro Trace Buffer is on the bus and
+ * r7 points at its registers, and with CFG_MTB_ON it has been tracing since before
+ * the first instruction: the packets are in the RAM that is compared.
  *
  * Built only with -DEMU_FUZZ=ON; see scripts/fuzz.sh, docs/fuzzing.md
  * and fuzz_harness.h.
@@ -128,6 +130,7 @@
 #endif
 #if FUZZ_ARMV6M
 #include "../../src/frontend/armv7m/armv6m.h"
+#include "armv7m/armv6m_mtb.h"
 #endif
 
 /*
@@ -177,6 +180,15 @@
 #define CFG_MSPLIM (1u << 15)
 #define CFG_PSPLIM (1u << 16)
 #define LIMIT_BELOW 0xA0u
+
+/* FUZZ_ARMV6M: the trace buffer, among what the registers point at or at its end. */
+#define CFG_MTB (1u << 15)
+#define CFG_MTB_ON (1u << 16)
+#define CFG_MTB_MASK(c) (((c) >> 17) & 7u)
+#define CFG_MTB_AUTOSTOP (1u << 20)
+#define CFG_MTB_MARK(c) ((((c) >> 21) & 7u) * 8u)
+#define CFG_MTB_AT(c) ((((c) >> 24) & 15u) * 0x400u)
+#define CFG_MTB_BITS 0x0FFF8000u /* all of those */
 
 /* FUZZ_ARMV81M: how the program is written, and where a loop and a VPT
  * block had got to. In a word of its own beside FUZZ_ARMV8M_TZ. */
@@ -228,6 +240,9 @@ typedef struct side {
     fz_dev_t scs_dev;
 #if FUZZ_ARMV8M_TZ
     fz_dev_t scs_ns_dev;
+#endif
+#if FUZZ_ARMV6M
+    fz_dev_t mtb_dev;
 #endif
     uint32_t scs_gen; /* ARMV7M_CODE_GEN before the write in progress */
     emu_bus_t bus;
@@ -652,6 +667,11 @@ static void build(side_t *sd)
         || !emu_bus_add_mmio(&sd->bus, "scs-ns", ARMV8M_SCS_NS_BASE,
                              ARMV7M_SCS_SIZE, &fz_dev_ops, &sd->scs_ns_dev)
 #endif
+#if FUZZ_ARMV6M
+        || ((g_cfg & CFG_MTB) != 0u &&
+            !emu_bus_add_mmio(&sd->bus, "mtb", ARMV6M_MTB_BASE, ARMV6M_MTB_SIZE,
+                              &fz_dev_ops, &sd->mtb_dev))
+#endif
 #if FUZZ_ETM
         || ((g_cfgetm & CFG_ETM) != 0u &&
             (!emu_bus_add_mmio(&sd->bus, "itm-dwt", ARMV7M_TU_BASE, ARMV7M_TU_SIZE,
@@ -702,6 +722,7 @@ static void build(side_t *sd)
 #endif
 #if FUZZ_ARMV6M
     sd->scs_dev.ops = &armv6m_scs_ops;
+    sd->mtb_dev = (fz_dev_t){.ops = &armv6m_mtb_ops, .ctx = c, .side = &sd->run};
 #endif
 
     for (uint32_t i = 0; i < 13u; i++) {
@@ -779,6 +800,22 @@ static void build(side_t *sd)
         (!armv7m_handler_mode(c) && (c->control & ARMV7M_CONTROL_SPSEL))
             ? c->psp
             : c->msp;
+#if FUZZ_ARMV6M
+    if ((g_cfg & CFG_MTB) != 0u) {
+        const uint32_t mark = CFG_MTB_MARK(g_cfg);
+
+        c->r[7] = ARMV6M_MTB_BASE;
+        (void)armv6m_mtb_ops.write(c, 0u, 4u, CFG_MTB_AT(g_cfg));
+        (void)armv6m_mtb_ops.write(
+            c, 8u, 4u,
+            mark == 0u ? 0u
+                       : CFG_MTB_AT(g_cfg) + 4u * mark +
+                             ((g_cfg & CFG_MTB_AUTOSTOP) != 0u ? 1u : 0u));
+        (void)armv6m_mtb_ops.write(
+            c, 4u, 4u,
+            ((g_cfg & CFG_MTB_ON) != 0u ? 0x80000000u : 0u) | CFG_MTB_MASK(g_cfg));
+    }
+#endif
 }
 
 #define SAME(field)                                                            \
@@ -959,6 +996,11 @@ static void compare(void)
 #if FUZZ_ARMV8M_TZ
     tz_compare();
 #endif
+#if FUZZ_ARMV6M
+    SAME(mtb.position);
+    SAME(mtb.master);
+    SAME(mtb.flow);
+#endif
     /*
      * The core's own count, which SysTick counts down: architectural
      * once SysTick is on, so the two backends must agree on it even
@@ -1077,7 +1119,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
 #if FUZZ_ARMV6M /* what the core has of it */
     g_cfg = (g_cfg & (CFG_NPRIV | CFG_SPSEL | CFG_HANDLER | CFG_PRIMASK |
-                      CFG_SMC)) |
+                      CFG_SMC | CFG_MTB_BITS)) |
             CFG_NOFPU;
 #endif
     g_len = (size < CODE_SIZE - 4u) ? size & ~(size_t)1 : CODE_SIZE - 4u;

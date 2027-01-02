@@ -195,7 +195,7 @@ static X csel(armv7m_cpu_t *c, uint32_t w0, uint32_t w1)
     if (armv7m_sp_or_pc(rd) || rn == ARMV7M_SP) {
         return ARMV7M_X_UNDEF;
     }
-    if (armv81m_cond_holds(c, (w1 >> 4) & 15u)) {
+    if (armv7m_cond_holds(c, (w1 >> 4) & 15u)) {
         v = rn == 15u ? 0u : c->r[rn];
     } else {
         v = rm == 15u ? 0u : c->r[rm];
@@ -432,7 +432,7 @@ armv7m_exc_t armv81m_fp_dp(armv7m_cpu_t *c, uint32_t w0, uint32_t w1)
                     return ARMV7M_X_UNDEF;
                 }
                 CONTEXT();
-                fw(c, fmt, d, fr(c, fmt, armv81m_cond_holds(c, k_cc[o1]) ? n : m));
+                fw(c, fmt, d, fr(c, fmt, armv7m_cond_holds(c, k_cc[o1]) ? n : m));
                 return OK;
             }
             if (o1 != 4u) {

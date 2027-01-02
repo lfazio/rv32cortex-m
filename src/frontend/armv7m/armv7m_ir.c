@@ -2367,8 +2367,9 @@ static uint32_t lower_it(T *t, const I *it, uint32_t *next_pc, bool *ends)
         if (!fetch(t->c, cur, &w0, &w1, &len)) {
             goto give_back;
         }
-        bool fp81 = false; /* ARMv8.1-M's floating point, which decode has not */
 #if ARMV81M_ANY
+        bool fp81 = false; /* ARMv8.1-M's floating point, which decode has not */
+
         if (len == 4u && armv7m_is_v81(t->c)) {
             fp81 = armv81m_claims(w0, w1) && (w0 & 0xEC00u) == 0xEC00u;
             if (armv81m_not_in_it(w0, w1) || (!fp81 && armv81m_claims(w0, w1))) {
@@ -2744,7 +2745,7 @@ static bool a7_take_irq(emu_cpu_t *cpu)
     uint32_t exc;
 
 #if ARMV7M_TU
-    if (EMU_UNLIKELY(c->tu.exceptions)) {
+    if (EMU_UNLIKELY(c->tu.exceptions) && armv7m_has_tu(c)) {
         armv7m_tu_between(c); /* one of the last block's, or one that comes now */
     }
 #endif
@@ -2877,7 +2878,7 @@ static const emu_backend_t a7_interp_for_jit = {
     .run = a7_interp_run,
 };
 
-#if ARMV7M_TU
+#if ARMV7M_UNITS
 /*
  * Blocks are next, perhaps. They count themselves when they end, so the time
  * is not to be had inside of one; none runs while a unit has to see more than
@@ -2887,9 +2888,11 @@ static void a7_units(armv7m_cpu_t *c)
 {
     c->tu.mode = ARMV7M_TU_LOOSE;
     c->jit_blocked = c->tu.aside;
+#if ARMV7M_TU
     if (EMU_UNLIKELY(c->tu.traced)) {
         armv7m_etm_resume(c);
     }
+#endif
 }
 #endif
 
@@ -2901,7 +2904,7 @@ static void a7_after_interp(emu_cpu_t *cpu)
     armv7m_flags_unpack(c);
     c->jit_ctx = armv7m_jit_ctx(c);
     c->irq_maybe = true;
-#if ARMV7M_TU
+#if ARMV7M_UNITS
     a7_units(c);
 #endif
 }
@@ -2940,7 +2943,7 @@ static void a7_bind(emu_cpu_t *cpu, emu_jit_hot_t *out)
     out->state = (const uint8_t *)&c->state;
     out->generation = &ARMV7M_CODE_GEN(c);
     out->context = &c->jit_ctx;
-#if ARMV7M_TU
+#if ARMV7M_UNITS
     a7_units(c);
     out->blocked = &c->jit_blocked;
 #endif

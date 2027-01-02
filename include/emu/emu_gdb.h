@@ -119,6 +119,13 @@ typedef struct emu_gdb_target {
      */
     int stop_signal;
 
+    /*
+     * Optional: a debugger is there, said before each run that it has asked for,
+     * and that it has gone. For a core with something that stops it when one is,
+     * and EMU_RUN_BREAKPOINT to say that it did.
+     */
+    void (*debugged)(emu_cpu_t *cpu, bool there);
+
     /* Name for qXfer / the log; not required to be a gdb arch string. */
     const char *arch;
 

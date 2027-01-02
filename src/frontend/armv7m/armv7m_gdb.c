@@ -209,6 +209,13 @@ const emu_gdb_target_t *armv7m_gdb_target(void)
     return &k_armv7m_gdb_target;
 }
 
+#if ARMV6M_MTB
+static void v6_gdb_debugged(emu_cpu_t *cpu, bool there)
+{
+    armv6m_mtb_debugger(cpu_of_gdb(cpu), there);
+}
+#endif
+
 #if ARMV6M_ANY
 /* The first seventeen, for a core with no FPU: told of one, gdb passes
  * floats in registers that are not there. */
@@ -223,6 +230,9 @@ static const emu_gdb_target_t k_armv6m_gdb_target = {
     .pc_get = a7_gdb_pc_get,
     .pc_set = a7_gdb_pc_set,
     .stop_signal = 5,
+#if ARMV6M_MTB
+    .debugged = v6_gdb_debugged,
+#endif
     .arch = "armv6s-m",
     .target_xml = k_armv6m_xml,
 };

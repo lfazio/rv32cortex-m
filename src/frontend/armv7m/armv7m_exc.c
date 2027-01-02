@@ -216,7 +216,7 @@ void armv7m_reset_state(armv7m_cpu_t *c)
     /* A power-on's alone: what SYSRESETREQ finds in DEMCR.TRCENA, the DWT,
      * the ITM, the TPIU and the ETM it leaves there, and CYCCNT counts on
      * (reset.c, which an F746 answered). */
-    if (!again) {
+    if (!again && armv7m_has_tu(c)) {
         armv7m_tu_reset(c);
     }
 #if ARMV81M_PMU
@@ -224,6 +224,11 @@ void armv7m_reset_state(armv7m_cpu_t *c)
         armv81m_pmu_reset_again();
     }
 #endif
+#endif
+#if ARMV6M_MTB
+    if (armv7m_is_v6(c)) {
+        armv6m_mtb_reset(c);
+    }
 #endif
 #if ARMV8M_TZ_ANY
     if (armv7m_is_tz(c)) {
@@ -595,7 +600,7 @@ armv7m_exc_t armv7m_mem_read_checked(armv7m_cpu_t *c, uint32_t addr,
     c->access_priv = priv;
     if (emu_bus_read(c->bus, addr, size, out) != EMU_FAULT_NONE) {
         c->access_priv = true;
-#if ARMV7M_TU
+#if ARMV7M_UNITS
         if (armv7m_tu_again(c)) {
             return ARMV7M_X_AGAIN;
         }
@@ -673,7 +678,7 @@ armv7m_exc_t armv7m_mem_write_checked(armv7m_cpu_t *c, uint32_t addr,
     c->access_priv = priv;
     if (armv7m_bus_write(c, addr, size, v) != EMU_FAULT_NONE) {
         c->access_priv = true;
-#if ARMV7M_TU
+#if ARMV7M_UNITS
         if (armv7m_tu_again(c)) {
             return ARMV7M_X_AGAIN;
         }
@@ -1028,9 +1033,9 @@ static void enter_at(armv7m_cpu_t *c, uint32_t exc, uint32_t vec)
     bit_put(c->active, exc, true);
     pending_put(c, exc, false);
     c->excl_open = false;
-#if ARMV7M_TU
+#if ARMV7M_UNITS
     if (EMU_UNLIKELY(c->tu.exceptions)) {
-        armv7m_tu_exception(c, ARMV7M_TU_ENTER, exc);
+        armv7m_tell_exception(c, ARMV7M_TU_ENTER, exc);
     }
 #endif
 }
@@ -1120,9 +1125,9 @@ bool armv7m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
         return armv8m_take(c, exc, return_pc);
     }
 #endif
-#if ARMV7M_TU
+#if ARMV7M_UNITS
     if (EMU_UNLIKELY(c->tu.exceptions)) {
-        armv7m_tu_from(c, return_pc);
+        armv7m_tell_from(c, return_pc);
     }
 #endif
     uint32_t d = push_stack(c, return_pc);
@@ -1257,9 +1262,9 @@ static void deactivate(armv7m_cpu_t *c, uint32_t exc)
         bit_get(c->line, exc - ARMV7M_EXC_EXTERNAL)) {
         pending_put(c, exc, true);
     }
-#if ARMV7M_TU
+#if ARMV7M_UNITS
     if (EMU_UNLIKELY(c->tu.exceptions)) {
-        armv7m_tu_exception(c, ARMV7M_TU_EXIT, exc);
+        armv7m_tell_exception(c, ARMV7M_TU_EXIT, exc);
     }
 #endif
 }
@@ -1563,9 +1568,9 @@ armv7m_exc_t armv7m_exc_return(armv7m_cpu_t *c, uint32_t excret)
         sp_load(c);
     }
     c->excl_open = false;
-#if ARMV7M_TU
+#if ARMV7M_UNITS
     if (EMU_UNLIKELY(c->tu.exceptions)) {
-        armv7m_tu_exception(c, ARMV7M_TU_RETURN, c->xpsr & ARMV7M_IPSR_MASK);
+        armv7m_tell_exception(c, ARMV7M_TU_RETURN, c->xpsr & ARMV7M_IPSR_MASK);
     }
 #endif
     return OK;

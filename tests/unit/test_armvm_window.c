@@ -86,6 +86,7 @@ static void win_run(const char *name, uint32_t base, bool jit, bool mpu)
     }
     CHECK_EQ(inlined, jit && !mpu);
     CHECK_EQ(called, !inlined);
+    (void)ops->select_backend(sys.core[0].cpu, false); /* which is every frontend's here */
 }
 
 #if EMU_GUEST_ARCH_ARMV8M_TZ

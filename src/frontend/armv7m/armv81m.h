@@ -154,7 +154,5 @@ uint32_t armv81m_mve_native(emu_cpu_t *cpu, uint32_t w, uint32_t p, uint32_t x);
  * the pc write. */
 uint32_t armv81m_mve_mask(const armv7m_cpu_t *c);
 
-/* What armv7m_interp.c lends: APSR conditions, and the accesses. */
-bool armv81m_cond_holds(const armv7m_cpu_t *c, uint32_t cond);
 
 #endif /* ARMV81M_H */

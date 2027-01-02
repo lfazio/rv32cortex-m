@@ -1,7 +1,7 @@
 # Trace units
 
-A RISC-V trace peripheral, and an ARMv7-M's: the Cortex-M7's ETM and the units
-beside it, which a debugger reads as a board's
+A RISC-V trace peripheral, and the Cortex-Ms': the ETM and the units beside it of an M7,
+an M33 and an M55, and the trace buffer of an M0+, which a debugger reads as a board's
 ([TODO.md](TODO.md) has what is left). They capture a guest's execution --
 the instructions, the memory accesses. This page is the design, written before
 the code, and the status of each stage.
@@ -1271,6 +1271,41 @@ M55's performance counters have its comparators' matches as events, of accesses 
 access (`pmu.c`'s `match-data`). While one watches, the core is run an instruction at a time, as
 the M7's.
 
+### The Cortex-M0+'s trace buffer
+
+It has no ETM and no pin. What it may be built with is an MTB, which writes where the program
+went into the guest's own RAM: two words each time the pc goes anywhere but to the next
+instruction, where from and where to. Whoever has the code has every instruction of it. It is
+emulated (2027-01-02, `armv6m_mtb.c`) from ARM DDI 0486B, at `0xF000_0000`, where NXP's Kinetis L
+have theirs, and the ROM table that names it is two pages on: GdbTrace finds it there, as it does
+on a part.
+
+- All four registers: a buffer of 16 bytes to the whole of the RAM, going round
+  (`MASTER.MASK`, `POSITION.WRAP`), and a watermark that stops the trace (`AUTOSTOP`) or the core
+  (`AUTOHALT`).
+- The bits that say why: the first packet since the trace was turned on, an exception's entry
+  (from where it returns to) and its return, which is two packets, the second of them from the
+  `EXC_RETURN`.
+- **The core stops for a debugger alone**, the one that `--gdb` lets in: `HALTREQ` with nobody
+  there stays set and stops nothing. So the run loop has a reason more to come back,
+  `EMU_RUN_BREAKPOINT`, and a target's `debugged` hook is told who comes and goes
+  ([gdb.md](gdb.md)).
+- While it traces the core is run an instruction at a time and translated code stands aside. A
+  guest that leaves it alone pays for a test at a run's start and at an exception's ends; what
+  that is on a board is [in the frontend's page](frontend/armv6m.md#measured).
+
+The packets are written through the guest's bus, so a packet over translated code discards it.
+
+**There is no part behind it**, and this is one reading of one manual. What it leaves open, and
+what is done here, is at the head of `armv6m_mtb.c`. What holds it:
+
+| | |
+|---|---|
+| `test_armv6m_mtb.c` | each register and each packet that the manual describes; 300 programs of random branches and interrupts, whose every pc is rebuilt from the packets alone and compared with the same run untraced |
+| ctest `armv6m-mtb-gdbtrace`, `-jit` | GdbTrace, whose reader of an MTB was written for boards, halting the core at each full buffer: as many instructions as the guest's SysTick counted, with no gap between two buffers |
+| `guest-armv6m-mtb-both` | a program that reads its own trace, by both backends |
+| `fuzz-armv6m-jit` | the buffer turned on and off by the program in the middle of a block, and by the configuration word ([fuzzing.md](fuzzing.md#the-trace-of-the-cortex-ms)) |
+
 ### The oracle
 
 **The boards, through gdbtrace.** This page said until
@@ -1344,3 +1379,5 @@ its test.
 | 4 | ARMv7-M's DWT, ITM and TPIU: the accesses, the exceptions, the pc's samples and a program's own words | done, [above](#stage-4-the-dwt-the-itm-and-the-tpiu-and-the-pin) (2026-12-29) |
 | 5 | ETMv4 for ARMv7-M: instruction trace, as the M7's own, and the TPIU's formatter; the JIT standing aside | done, [above](#stage-5-the-etm-and-the-formatter) (2026-12-29) |
 | 6 | ARMv7-M's translated code telling the ETM of its branches | done, [above](#stage-6-translated-code-tells-the-etm) (2026-12-30) |
+| -- | the Cortex-M33's and M55's units, and their DWT's comparators | done, [above](#the-cortex-m33s-and-the-m55s) (2027-01-02) |
+| -- | the Cortex-M0+'s trace buffer | done, [above](#the-cortex-m0s-trace-buffer) (2027-01-02) |

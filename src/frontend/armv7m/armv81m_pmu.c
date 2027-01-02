@@ -478,7 +478,7 @@ static uint64_t popped(bool made, uint32_t others, bool returns)
 static uint64_t narrow(const armv7m_cpu_t *c, uint32_t w, bool done)
 {
     if ((w & 0xF000u) == 0xD000u && (w & 0x0E00u) != 0x0E00u) {
-        return branch(armv81m_cond_holds(c, (w >> 8) & 15u), B(BR_IMMED), false);
+        return branch(armv7m_cond_holds(c, (w >> 8) & 15u), B(BR_IMMED), false);
     }
     if ((w & 0xF500u) == 0xB100u) {
         return branch((c->r[w & 7u] == 0u) != (bit(w, 11) != 0u), B(BR_IMMED), false);
@@ -573,7 +573,7 @@ static uint64_t wide(const armv7m_cpu_t *c, uint32_t w, uint32_t w1, bool done)
             return branch(done, B(BR_IMMED), false);
         }
         if ((w & 0x0380u) != 0x0380u) {
-            return branch(armv81m_cond_holds(c, (w >> 6) & 15u), B(BR_IMMED), false);
+            return branch(armv7m_cond_holds(c, (w >> 6) & 15u), B(BR_IMMED), false);
         }
         if (w == 0xF3BFu && (w1 & 0xFFF0u) == 0x8F60u && done) { /* ISB */
             return branch(true, B(BR_IMMED), false);
@@ -635,7 +635,7 @@ static bool code_at(const armv7m_cpu_t *c, uint32_t at, uint16_t *w)
 void armv81m_pmu_next(const armv7m_cpu_t *c, uint32_t pc)
 {
     const uint32_t it = armv7m_it_get(c->xpsr);
-    const bool done = (it & 15u) == 0u || armv81m_cond_holds(c, it >> 4);
+    const bool done = (it & 15u) == 0u || armv7m_cond_holds(c, it >> 4);
     uint16_t w = 0u;
     uint16_t w1 = 0u;
 

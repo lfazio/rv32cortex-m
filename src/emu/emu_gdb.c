@@ -1232,6 +1232,9 @@ void emu_gdb_attach(emu_gdb_t *g)
 
 void emu_gdb_detach(emu_gdb_t *g)
 {
+    if (g->attached && g->target->debugged != NULL) {
+        g->target->debugged(g->core->cpu, false);
+    }
     g->attached = false;
     g->halted = false;
     g->stepping = false;
@@ -1258,6 +1261,9 @@ emu_run_reason_t emu_gdb_run(emu_gdb_t *g, uint32_t budget, uint32_t *retired)
     if (g->halted) {
         return EMU_RUN_BUDGET;
     }
+    if (g->target->debugged != NULL) {
+        g->target->debugged(g->core->cpu, true); /* whom a reload has forgotten */
+    }
 
     if (g->stepping) {
         const emu_run_reason_t why = ops->step(g->core->cpu);
@@ -1266,7 +1272,7 @@ emu_run_reason_t emu_gdb_run(emu_gdb_t *g, uint32_t budget, uint32_t *retired)
         g->stepping = false;
         g->halted = true;
         send_stop(g, g->target->stop_signal);
-        return why;
+        return why == EMU_RUN_BREAKPOINT ? EMU_RUN_BUDGET : why;
     }
 
     /*
@@ -1286,7 +1292,7 @@ emu_run_reason_t emu_gdb_run(emu_gdb_t *g, uint32_t budget, uint32_t *retired)
             g->halted = true;
             send_stop(g, 5); /* SIGTRAP: the target stopped */
         }
-        return why;
+        return why == EMU_RUN_BREAKPOINT ? EMU_RUN_BUDGET : why;
     }
 
     /*
@@ -1380,7 +1386,7 @@ emu_run_reason_t emu_gdb_run(emu_gdb_t *g, uint32_t budget, uint32_t *retired)
              * the guest has already stopped either way. */
             g->halted = true;
             send_stop(g, 5);
-            return why;
+            return why == EMU_RUN_BREAKPOINT ? EMU_RUN_BUDGET : why;
         }
         if (break_find(g, g->target->pc_get(g->core->cpu)) != NULL) {
             g->halted = true;

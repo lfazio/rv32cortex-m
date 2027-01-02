@@ -30,11 +30,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-/* The Cortex-M0+ alone has none of them. */
+/* The Cortex-M0+ alone has none of them: it has an MTB (armv6m_mtb.h), for which the
+ * core asks itself the same few things. */
 #ifndef EMU_ARMV7M_TU
 #define EMU_ARMV7M_TU 1
 #endif
 #define ARMV7M_TU ((EMU_GUEST_ARCH_ARMV7M || ARMV8M_ANY) && EMU_ARMV7M_TU)
+#define ARMV6M_MTB (EMU_GUEST_ARCH_ARMV6M && EMU_ARMV7M_TU)
+#define ARMV7M_UNITS (ARMV7M_TU || ARMV6M_MTB)
 
 /* Who asks a register, and whether `retired` is right as they do. */
 enum {
@@ -84,10 +87,6 @@ emu_run_reason_t armv7m_tu_run(struct armv7m_cpu *c, uint32_t budget,
 /* DEMCR.TRCENA, which the System Control Space has. */
 bool armv7m_tu_enabled(void);
 void armv7m_tu_enable(struct armv7m_cpu *c, bool on);
-
-/* Is the time not to be had yet? The access is to be refused then, and the
- * core makes the instruction again. */
-bool armv7m_tu_waits(struct armv7m_cpu *c);
 
 /* An access made, of 1, 2 or 4 bytes. */
 void armv7m_tu_access(struct armv7m_cpu *c, uint32_t addr, uint32_t size,

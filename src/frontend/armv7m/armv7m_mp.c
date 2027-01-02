@@ -371,6 +371,7 @@ static bool sio_put(sio_t *s, uint32_t k, uint32_t off, uint32_t v)
 
 static bool doorbell(const armv7m_cpu_t *c, uint32_t off)
 {
+    (void)c; /* whose answer is known, in a build of one */
     return armv7m_is_v6(c) && off >= SIO_DOORBELL; /* the RP2040 has none */
 }
 

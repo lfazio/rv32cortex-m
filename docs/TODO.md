@@ -79,8 +79,6 @@ USB are at the other end of a link ([virtio.md](virtio.md)).
 
 ## armvX-m
 
-- [ ] **The M0+'s MTB**, the last of the trace units
-      ([frontend/armv6m.md](frontend/armv6m.md)).
 - [ ] **Breakpoints and the halting debug registers**: the FPB, DHCSR and its
       neighbours ([frontend/armv7m.md](frontend/armv7m.md)); DebugMonitor, and with
       it the interrupt of the M55's performance counters

@@ -47,8 +47,15 @@ typedef struct emu_gdb_target {
     int         stop_signal;    /* 5 = SIGTRAP                           */
     const char *arch;
     const char *target_xml;     /* qXfer:features:read                   */
+    void (*debugged)(emu_cpu_t *, bool there); /* optional               */
 } emu_gdb_target_t;
 ```
+
+**A core that can ask to be halted is told whether anyone is there.** A Cortex-M0+'s trace
+buffer halts the core when it is full, and on a part that does nothing without a debugger.
+`debugged` is called as a client comes and goes; a frontend that then stops of itself
+returns `EMU_RUN_BREAKPOINT`, and the stub tells the client as of any other stop, with
+`stop_signal`.
 
 **Registers have their own widths.** A `g` packet is every register at
 its own width, back to back, so ARMv7-M's VFP feature -- d0..d15 at 64

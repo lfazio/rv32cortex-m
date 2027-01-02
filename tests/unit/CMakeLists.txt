@@ -82,7 +82,7 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M OR
     target_sources(emu-unit PRIVATE test_armv7m_cores.c test_armvm_window.c)
 endif()
 if(EMU_GUEST_ARCH_ARMV6M)
-    target_sources(emu-unit PRIVATE test_armv6m.c)
+    target_sources(emu-unit PRIVATE test_armv6m.c test_armv6m_mtb.c)
 endif()
 if(EMU_GUEST_ARCH_M68K)
     target_sources(emu-unit PRIVATE test_m68k.c test_m68k_fpu.c
@@ -1088,6 +1088,7 @@ foreach(_core armv8m armv8m-tz armv81m armv81m-tz armv6m)
                stklim:STKLIM-OK:1000000
                tzone:TZONE-OK:2000000
                v6m:V6M-OK:100000
+               mtb:MTB-END:2000000
                again:AGAIN-OK\ 4\ starts:200000
                coremark:Correct\ operation\ validated:400000000
                dhrystone:Dhrystones\ per\ Second:400000000
@@ -2852,6 +2853,23 @@ if(Python3_FOUND AND TARGET guest-armv7m-swotrace)
                          $<TARGET_FILE:emu-host>
                          "${CMAKE_BINARY_DIR}/guest/armv7m-swotrace.elf" ${_jit})
         set_tests_properties(armv7m-swo-gdbtrace${_be} PROPERTIES
+            LABELS gdb SKIP_RETURN_CODE 77)
+    endforeach()
+endif()
+
+# The Cortex-M0+'s trace buffer, found, set up, emptied and decoded by GdbTrace.
+if(Python3_FOUND AND TARGET guest-armv6m-mtb-tool)
+    foreach(_be "" -jit)
+        if(_be AND NOT EMU_JIT)
+            continue()
+        endif()
+        string(REPLACE "-jit" "--jit" _jit "${_be}")
+        add_test(NAME armv6m-mtb-gdbtrace${_be}
+                 COMMAND ${Python3_EXECUTABLE}
+                         "${CMAKE_SOURCE_DIR}/tests/armv6m-mtb/check.py"
+                         $<TARGET_FILE:emu-host>
+                         "${CMAKE_BINARY_DIR}/guest/armv6m-mtb-tool.elf" ${_jit})
+        set_tests_properties(armv6m-mtb-gdbtrace${_be} PROPERTIES
             LABELS gdb SKIP_RETURN_CODE 77)
     endforeach()
 endif()

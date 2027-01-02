@@ -291,6 +291,111 @@ static void test_short_packets(emu_gdb_t *g, uint8_t *ram)
     CHECK_EQ64(g_regs[1], 7u);
 }
 
+/* ------------------------------------------------------------------ */
+/* A core with something that stops it by itself (emu_gdb_target_t::debugged) */
+/* ------------------------------------------------------------------ */
+
+static struct {
+    unsigned runs, steps, there, gone;
+    emu_run_reason_t why; /* of the next run, and of the next step */
+} g_own;
+
+static emu_run_reason_t own_run(emu_cpu_t *cpu, uint32_t budget, uint32_t *retired)
+{
+    (void)cpu;
+    CHECK_EQ(g_own.there, g_own.runs + g_own.steps + 1u); /* said before */
+    g_own.runs++;
+    *retired = budget < 3u ? budget : 3u;
+    g_regs[0] += 2u * *retired;
+    return g_own.why;
+}
+
+static emu_run_reason_t own_step(emu_cpu_t *cpu)
+{
+    uint32_t n = 0u;
+    const emu_run_reason_t why = own_run(cpu, 1u, &n);
+
+    g_own.runs--;
+    g_own.steps++;
+    return why;
+}
+
+static void own_debugged(emu_cpu_t *cpu, bool there)
+{
+    (void)cpu;
+    if (there) {
+        g_own.there++;
+    } else {
+        g_own.gone++;
+    }
+}
+
+static unsigned stops(void)
+{
+    unsigned n = 0u;
+
+    for (const char *p = g_out; (p = strstr(p, "05")) != NULL; p++) {
+        n += p > g_out && (p[-1] == 'S' || p[-1] == 'T');
+    }
+    return n;
+}
+
+static void test_own_stop(emu_bus_t *bus)
+{
+    static const emu_cpu_ops_t ops = {.run = own_run, .step = own_step};
+    emu_core_t core = {&ops, NULL, bus};
+    emu_gdb_target_t target = k_target;
+    static emu_gdb_t g;
+    uint32_t n = 0u;
+
+    target.debugged = own_debugged;
+    emu_gdb_init(&g, &core, &target, tx, NULL);
+    emu_gdb_attach(&g);
+    (void)rsp(&g, "QStartNoAckMode");
+    CHECK_EQ(emu_gdb_run(&g, 10u, &n), EMU_RUN_BUDGET);
+    CHECK_EQ(g_own.runs + g_own.there, 0u); /* halted, and nothing said */
+
+    /* Alone; an instruction; and with a breakpoint somewhere, by the block. What
+     * stopped is told to gdb, once, and goes on when gdb says: the platform, for
+     * which a reason is the end of the guest, hears of a slice that is done. */
+    static const char *const k_go[] = {"c", "s", "c"};
+
+    for (unsigned i = 0u; i < 3u; i++) {
+        g_regs[0] = 0x80000000u;
+        if (i == 2u) {
+            CHECK(strcmp(rsp(&g, "Z0,80001000,2"), "OK") == 0);
+        }
+        g_own.why = EMU_RUN_BREAKPOINT;
+        (void)rsp(&g, k_go[i]);
+        g_out_len = 0u;
+        g_out[0] = '\0';
+        CHECK(!emu_gdb_halted(&g));
+        CHECK_EQ(emu_gdb_run(&g, 10u, &n), EMU_RUN_BUDGET);
+        CHECK_EQ(n, i == 0u ? 3u : 1u);
+        CHECK_EQ(stops(), 1u);
+        CHECK(emu_gdb_halted(&g));
+        CHECK_EQ(emu_gdb_run(&g, 10u, &n), EMU_RUN_BUDGET);
+        CHECK_EQ(n, 0u);
+    }
+    CHECK_EQ(g_own.runs, 2u);
+    CHECK_EQ(g_own.steps, 1u);
+
+    /* A guest that ended is still one that ended. */
+    for (unsigned i = 0u; i < 3u; i++) {
+        if (i == 1u) {
+            CHECK(strcmp(rsp(&g, "z0,80001000,2"), "OK") == 0);
+        }
+        g_own.why = EMU_RUN_HALTED;
+        (void)rsp(&g, k_go[2u - i]);
+        CHECK_EQ(emu_gdb_run(&g, 10u, &n), EMU_RUN_HALTED);
+    }
+    CHECK_EQ(g_own.gone, 0u);
+    emu_gdb_detach(&g);
+    CHECK_EQ(g_own.gone, 1u);
+    emu_gdb_detach(&g); /* nobody there to go */
+    CHECK_EQ(g_own.gone, 1u);
+}
+
 void test_gdb(void)
 {
     static emu_bus_t bus;
@@ -316,4 +421,5 @@ void test_gdb(void)
     test_mixed_widths(&g);
     test_memory_map(&g);
     test_short_packets(&g, ram);
+    test_own_stop(&bus);
 }

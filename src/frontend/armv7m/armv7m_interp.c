@@ -2876,8 +2876,8 @@ refused:
     return x;
 }
 
-#if ARMV81M_ANY
-bool armv81m_cond_holds(const armv7m_cpu_t *c, uint32_t cond)
+#if ARMV81M_ANY || ARMV6M_MTB
+bool armv7m_cond_holds(const armv7m_cpu_t *c, uint32_t cond)
 {
     return cond_holds(c, cond);
 }
@@ -2928,7 +2928,7 @@ armv7m_exc_t armv7m_store_u(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
  * leave common ones out, which is 146 host cycles an instruction made 205 on
  * ARMv8-M (docs/trace.md).
  */
-#if ARMV7M_TU
+#if ARMV7M_UNITS
 /* False for a register that needs the time told, before the instruction again. */
 static EMU_NOINLINE bool raised(armv7m_cpu_t *c, X x, uint32_t pc)
 {
@@ -3060,7 +3060,7 @@ static EMU_NOINLINE EMU_INTERP_TEXT uint32_t stretch(armv7m_cpu_t *c, uint32_t b
             continue;
         }
         if (x != OK) {
-#if ARMV7M_TU
+#if ARMV7M_UNITS
             if (!raised(c, x, pc)) {
                 break;
             }
@@ -3110,14 +3110,14 @@ emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget, uint32_t *retired)
 {
     uint32_t done;
 
-#if ARMV7M_TU
+#if ARMV7M_UNITS
     if (EMU_UNLIKELY(c->tu.watch) && !c->tu.watching) {
-        return armv7m_tu_run(c, budget, retired);
+        return armv7m_watched_run(c, budget, retired);
     }
     c->tu.mode = (budget == 1u) ? ARMV7M_TU_EXACT : ARMV7M_TU_LOOSE;
 #endif
     done = stretch(c, budget);
-#if ARMV7M_TU
+#if ARMV7M_UNITS
     while (EMU_UNLIKELY(c->tu.once)) {
         /* The count is written down: that instruction once more, by itself, and the
          * rest as what it wrote now asks. */
@@ -3129,7 +3129,7 @@ emu_run_reason_t armv7m_run(armv7m_cpu_t *c, uint32_t budget, uint32_t *retired)
             done += stretch(c, budget - done);
         } else if (!c->tu.watching && done < budget) {
             uint32_t n = 0u;
-            const emu_run_reason_t why = armv7m_tu_run(c, budget - done, &n);
+            const emu_run_reason_t why = armv7m_watched_run(c, budget - done, &n);
 
             if (retired != NULL) {
                 *retired = done + n;

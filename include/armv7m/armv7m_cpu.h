@@ -74,6 +74,7 @@
 #define EMU_GUEST_ARCH_ARMV7M 1
 #endif
 
+#include "armv7m/armv6m_mtb.h"
 #include "armv7m/armv7m_tu.h"
 
 #ifdef __cplusplus
@@ -551,12 +552,15 @@ typedef struct armv7m_cpu {
      */
     uint32_t ir_charged;
 
-#if ARMV7M_TU
+#if ARMV7M_UNITS
     /* The trace units' part of the core's state, and whether translated
      * code has to stand aside for them, for now or for as long as they
      * watch. Cold, and at the end. */
     armv7m_tu_hot_t tu;
     bool jit_blocked;
+#endif
+#if ARMV6M_MTB
+    armv6m_mtb_t mtb;
 #endif
 
 #if ARMV6M_ANY
@@ -724,7 +728,7 @@ static inline bool armv7m_is_v6(const armv7m_cpu_t *c)
 #define armv7m_is_v6(c) (ARMV6M_ANY != 0)
 #endif
 
-/* The trace units (armv7m_tu.h), of which an M0+ has none. */
+/* The trace units (armv7m_tu.h), of which an M0+ has its own alone. */
 #if ARMV7M_TU
 #define armv7m_has_tu(c) (!armv7m_is_v6(c))
 
@@ -732,7 +736,9 @@ static inline bool armv7m_is_v6(const armv7m_cpu_t *c)
  * it a byte at a time. */
 armv7m_exc_t armv7m_tu_unaligned(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
                                  bool unpriv, uint32_t *v, bool write);
+#endif
 
+#if ARMV7M_UNITS
 /* Was an access refused for want of the time, and not for good? */
 static inline bool armv7m_tu_again(armv7m_cpu_t *c)
 {
@@ -740,6 +746,61 @@ static inline bool armv7m_tu_again(armv7m_cpu_t *c)
 
     c->tu.again = false;
     return again;
+}
+
+/* Is the time not to be had yet? The access is to be refused then, and the
+ * core makes the instruction again. */
+static inline bool armv7m_tu_waits(armv7m_cpu_t *c)
+{
+    if (c->tu.mode != ARMV7M_TU_LOOSE) {
+        return false;
+    }
+    c->tu.again = true;
+    c->jit_blocked = true;
+    return true;
+}
+
+/* armv7m_run with something watching, and what it has to be told of, whichever it is. */
+static inline emu_run_reason_t armv7m_watched_run(armv7m_cpu_t *c, uint32_t budget,
+                                                  uint32_t *retired)
+{
+#if ARMV6M_MTB
+    if (armv7m_is_v6(c)) {
+        return armv6m_mtb_run(c, budget, retired);
+    }
+#endif
+#if ARMV7M_TU
+    return armv7m_tu_run(c, budget, retired);
+#else
+    return EMU_RUN_BUDGET;
+#endif
+}
+
+static inline void armv7m_tell_exception(armv7m_cpu_t *c, uint32_t what, uint32_t exc)
+{
+#if ARMV6M_MTB
+    if (armv7m_is_v6(c)) {
+        armv6m_mtb_exception(c, what);
+        return;
+    }
+#endif
+#if ARMV7M_TU
+    armv7m_tu_exception(c, what, exc);
+#endif
+    (void)exc;
+}
+
+static inline void armv7m_tell_from(armv7m_cpu_t *c, uint32_t pc)
+{
+#if ARMV6M_MTB
+    if (armv7m_is_v6(c)) {
+        armv6m_mtb_from(c, pc);
+        return;
+    }
+#endif
+#if ARMV7M_TU
+    armv7m_tu_from(c, pc);
+#endif
 }
 #endif
 
@@ -1100,6 +1161,9 @@ bool armv7m_fetch_probe(const armv7m_cpu_t *c, uint32_t addr, uint16_t *out);
  * execution continues; false if it faulted or stopped the core.
  */
 bool armv7m_step_insn(armv7m_cpu_t *c, uint16_t w0, uint16_t w1, uint32_t pc);
+
+/* Does the APSR meet this condition? For what looks on, or is out of its loop. */
+bool armv7m_cond_holds(const armv7m_cpu_t *c, uint32_t cond);
 
 /* LDR and STR as the interpreter performs them: MemU, with CCR.UNALIGN_TRP. */
 armv7m_exc_t armv7m_load_u(armv7m_cpu_t *c, uint32_t addr, uint32_t size,

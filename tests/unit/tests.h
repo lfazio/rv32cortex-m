@@ -85,6 +85,7 @@ void test_armv7m_cores(void); /* any Cortex-M */
 void test_armvm_window(void); /* any Cortex-M */
 #if EMU_GUEST_ARCH_ARMV6M
 void test_armv6m(void);
+void test_armv6m_mtb(void);
 #endif
 #if EMU_GUEST_ARCH_M68K
 void test_m68k(void);

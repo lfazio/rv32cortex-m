@@ -321,6 +321,9 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
         add_armv7m_guest(swotrace V7_ONLY SOURCES start.S swotrace.c)
         # What a Cortex-M0+ refuses, faults and masks, execprio's among it.
         add_armv7m_guest(v6m V6_ONLY SOURCES start.S v6m.c)
+        # What its MTB says of a program, and one for a debugger to set up.
+        add_armv7m_guest(mtb V6_ONLY SOURCES start.S mtb.c)
+        add_armv7m_guest(mtb-tool V6_ONLY SOURCES start.S mtb.c FLAGS -DMTB_TOOL)
         # Two cores, as an RP2350 starts the second (docs/frontend/armv7m.md):
         # short for a slice of an instruction, long for two threads.
         add_armv7m_guest(smp SOURCES start.S smp.c)

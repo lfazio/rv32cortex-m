@@ -412,11 +412,15 @@ rv32 | rv32-spike)
     seeds "$SEEDS" "$Z" "$SMC"
     ;;
 armv6m)
+    # With its trace buffer on from the start, 128 bytes of it at RAM's start; and
+    # there, with its registers at r7, and off (bits 15 to 27).
+    MTB='\000\200\007\000'
+    MTBOFF='\000\200\000\000'
     for g in coremark dhrystone crypto v6m; do
         text "$B/guest/armv6m-$g.elf" "$B/corpus/a6-$g.text" &&
-            seed "$B/corpus/a6-$g.text" "$g" "$Z" "$SMC"
+            seed "$B/corpus/a6-$g.text" "$g" "$Z" "$SMC" "$MTB"
     done
-    seeds "$SEEDS" "$Z" "$SMC"
+    seeds "$SEEDS" "$Z" "$SMC" "$MTB" "$MTBOFF"
     ;;
 armv7m)
     # And with the trace on: its branches alone, with all that a block can still

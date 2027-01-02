@@ -396,6 +396,13 @@ static bool armv7m_add_core_devices(emu_cpu_t *cpu, emu_bus_t *bus,
                                 cpu_of(cpu));
     }
 #endif
+#if ARMV6M_MTB
+    if (armv7m_is_v6(cpu_of(cpu)) &&
+        !emu_bus_add_mmio(bus, "mtb", ARMV6M_MTB_BASE, ARMV6M_MTB_SIZE,
+                          &armv6m_mtb_ops, cpu_of(cpu))) {
+        return false;
+    }
+#endif
 #if ARMV6M_ANY
     if (armv7m_is_v6(cpu_of(cpu))) {
         return emu_bus_add_mmio(bus, "scs", ARMV7M_SCS_BASE, ARMV7M_SCS_SIZE,
@@ -426,7 +433,12 @@ static bool armv7m_ops_set_swo(emu_cpu_t *cpu, bool parallel, emu_swo_fn fn, voi
 static void trace_units_rest(armv7m_cpu_t *c)
 {
 #if ARMV7M_TU
-    armv7m_tu_slice(c);
+    if (armv7m_has_tu(c)) {
+        armv7m_tu_slice(c);
+    }
+#endif
+#if ARMV7M_UNITS
+    c->tu.mode = ARMV7M_TU_OUT;
 #else
     (void)c;
 #endif

@@ -683,20 +683,6 @@ static uint32_t undisturbed(void)
     return (uint32_t)n;
 }
 
-/*
- * Has it to wait, a register that needs the time? For the loop to write its
- * count down, or for a translated block to end: see armv7m_tu.h.
- */
-bool armv7m_tu_waits(armv7m_cpu_t *c)
-{
-    if (c->tu.mode != ARMV7M_TU_LOOSE) {
-        return false;
-    }
-    c->tu.again = true;
-    c->jit_blocked = true;
-    return true;
-}
-
 /* ------------------------------------------------------------------ */
 /* ARMv8-M's comparators                                               */
 /* ------------------------------------------------------------------ */

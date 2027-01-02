@@ -1946,6 +1946,12 @@ static uint32_t run_block_checked(emu_cpu_t *cpu, const jit_block_t *b,
 #define EMU_JIT_FALLBACK_MAX 64u
 #endif
 
+/* Did the interpreter stop for a reason that is the caller's to see? */
+static inline bool stops(emu_run_reason_t r)
+{
+    return r == EMU_RUN_HALTED || r == EMU_RUN_WFI || r == EMU_RUN_BREAKPOINT;
+}
+
 /*
  * Interpret, when the translator declined or a guard is up.
  *
@@ -2032,7 +2038,7 @@ static EMU_NOINLINE emu_run_reason_t interp_to_jump(emu_cpu_t *cpu,
         r = ops->interp->run(cpu, (hint < left) ? hint : left, &total);
     }
     for (;;) {
-        if (r == EMU_RUN_HALTED || r == EMU_RUN_WFI ||
+        if (stops(r) ||
             *done + total >= budget || total >= JIT_THRASH_RUN_MAX) {
             break;
         }
@@ -2041,7 +2047,7 @@ static EMU_NOINLINE emu_run_reason_t interp_to_jump(emu_cpu_t *cpu,
 
         r = ops->interp->run(cpu, 1u, &n);
         total += n;
-        if (r == EMU_RUN_HALTED || r == EMU_RUN_WFI || n == 0u) {
+        if (stops(r) || n == 0u) {
             break;
         }
         const uint32_t step = *pcp - before;
@@ -2272,7 +2278,7 @@ EMU_HOT_TEXT emu_run_reason_t emu_jit_run(emu_cpu_t *cpu, uint32_t budget,
             if (batch < EMU_JIT_FALLBACK_MAX) {
                 batch *= 2u;
             }
-            if (r == EMU_RUN_HALTED || r == EMU_RUN_WFI) {
+            if (stops(r)) {
                 reason = r;
                 break;
             }
@@ -2316,7 +2322,7 @@ EMU_HOT_TEXT emu_run_reason_t emu_jit_run(emu_cpu_t *cpu, uint32_t budget,
                 if (seen == JIT_SEEN_DECLINED && batch < EMU_JIT_FALLBACK_MAX) {
                     batch *= 2u;
                 }
-                if (r == EMU_RUN_HALTED || r == EMU_RUN_WFI) {
+                if (stops(r)) {
                     reason = r;
                     break;
                 }
@@ -2339,7 +2345,7 @@ EMU_HOT_TEXT emu_run_reason_t emu_jit_run(emu_cpu_t *cpu, uint32_t budget,
 
                 g_stats.cold += done - before;
                 prev = NULL;
-                if (r == EMU_RUN_HALTED || r == EMU_RUN_WFI) {
+                if (stops(r)) {
                     reason = r;
                     break;
                 }
@@ -2358,7 +2364,7 @@ EMU_HOT_TEXT emu_run_reason_t emu_jit_run(emu_cpu_t *cpu, uint32_t budget,
                 if (batch < EMU_JIT_FALLBACK_MAX) {
                     batch *= 2u;
                 }
-                if (r == EMU_RUN_HALTED || r == EMU_RUN_WFI) {
+                if (stops(r)) {
                     reason = r;
                     break;
                 }

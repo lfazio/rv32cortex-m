@@ -29,7 +29,8 @@ A guest's image is at `0x0800_0000` and its RAM at `0x2000_0000`.
 | PMSAv6: 8 regions of 256 bytes and up, subregions, HFNMIENA | implemented |
 | Unprivileged threads, both stacks, VTOR | implemented |
 | BASEPRI, FAULTMASK, LDREX, a divide, floating point, CFSR and the other fault registers | absent, as on the core |
-| The debug registers, the MTB, the single-cycle I/O port | not modelled |
+| The Micro Trace Buffer, which a program or a debugger sets up | implemented: [trace.md](../trace.md#the-cortex-m0s-trace-buffer) |
+| The debug registers, the single-cycle I/O port | not modelled |
 
 ## What holds it, with no part to ask
 
@@ -50,6 +51,9 @@ are each held to their part's own answers. In place of one:
   the others, and the shared guests built `-mcpu=cortex-m0plus`: CoreMark's
   own checksum, Dhrystone, and AES and SHA-256 against their published
   vectors.
+
+- **GdbTrace**, whose reader of a trace buffer was written for boards, for the
+  MTB (`tests/armv6m-mtb/`).
 
 So what is shared with the Cortex-M7 is as good as that frontend's, and
 **what is this core's alone is one reading of one manual**.
@@ -83,14 +87,20 @@ by the host's clock:
 
 | | host cycles an instruction | wall |
 |---|---|---|
-| translated, 96 KB of buffer, x200 | 9.33 | 3.22 s |
-| interpreted, x40 | 100.71 | 6.96 s |
+| translated, 96 KB of buffer, x200 | 9.23 | 3.19 s |
+| interpreted, x40 | 99.27 | 6.89 s |
 
 An iteration is 378,000 of its instructions, against 278,000 of ARMv7-M's:
 its instructions are cheaper to emulate and there are more of them, so the
-JIT runs an iteration in 3.53 M cycles for ARMv7-M's 2.74 M. Translated it
+JIT runs an iteration in 3.49 M cycles for ARMv7-M's 2.74 M. Translated it
 was 11.99 with the block table that the others have, which its short blocks
 fill before the buffer ([tuning.md](../jit/tuning.md#framework-table-sizes)).
+
+**The trace buffer, left alone, costs the F746 nothing**: the two figures were 9.22 and 99.78
+before it was written. On the RP2350 they are 12.20 and 143.14, and 11.84 and 140.10 before, as
+they are again with it compiled out (`EMU_ARMV7M_TU=0`: 11.85 and 140.09): the same translations,
+and a difference that board makes of which functions
+share a set of its cache ([rp2350](../rp2350/README.md#the-flash-is-what-matters)).
 
 The `v6m` guest, 10,584 instructions, prints on the F746 what it prints on a
 host, with the JIT and without.
@@ -107,4 +117,5 @@ less what the core is without; its seeds and its dictionary are ARMv7-M's in
 sixteen-bit instructions. `fuzz-armv6m-mpu` holds the MPU to the ARMv6-M
 manual's pseudocode ([fuzzing.md](../fuzzing.md#protection-armv7-m-and-armv8-m)).
 Neither found a difference: 39,221 programs compared, and 454,084 instructions
-against the reference.
+against the reference; and 52,180 programs since the trace buffer is among what they
+are given.

@@ -113,6 +113,7 @@ int main(int argc, char **argv)
 #endif
 #if EMU_GUEST_ARCH_ARMV6M
     RUN(test_armv6m);
+    RUN(test_armv6m_mtb);
 #endif
 #if EMU_GUEST_ARCH_M68K
     RUN(test_m68k);

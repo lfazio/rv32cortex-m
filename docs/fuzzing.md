@@ -261,6 +261,15 @@ guest's text under two of these configurations and each seed under three
 by the DWT's comparators of the pc: one address alone, all but one, from one to another,
 and the single-shot control, each time or once.
 
+`fuzz-armv6m-jit` has a Cortex-M0+'s trace buffer on the bus, in place of them: r7 has its
+address, so that the program reaches it, and bits 15 to 27 of the configuration word turn it on
+and say how large it is, where it stops and where it is written, over the code among others.
+The buffer is in RAM and its registers are compared, so a packet that one backend writes and
+the other does not is a difference. In four processes of 240 s, 55,586 inputs, 52,180 of them compared and none that differs; a
+block that goes on behind the store that turns the trace on is found in 13 s. The first
+44,729 had said nothing: the bits went through the mask of what the core has, and no input
+had the buffer.
+
 `fuzz-armv8m-tz-etm-jit` and `fuzz-armv81m-tz-etm-jit` are the same for an M33 and an M55,
 with their Security Extension. The configuration words of those two have no bit left, so
 the trace's is one more, the last, and the targets are of their own: the inputs that
