@@ -290,8 +290,12 @@ def over_a_run(emu, image, full, more):
             [emu, '--usb', '%u%s' % (port, ':full' if full else '')] + more +
             [image], stdin=subprocess.DEVNULL, stdout=out,
             stderr=subprocess.STDOUT)
+        content = False
         try:
-            for _ in range(100):
+            # a busy machine may take a while to start it; one that has ended
+            # (the port taken in between, for one) says why below
+            until = time.monotonic() + 30
+            while p.poll() is None and time.monotonic() < until:
                 try:
                     socket.create_connection(('localhost', port), 1).close()
                     break
@@ -299,11 +303,17 @@ def over_a_run(emu, image, full, more):
                     time.sleep(0.05)
             over_usbip(port, full)
             status = p.wait(20)
+            content = True
         finally:
+            ended = p.poll()
             p.kill()
             p.wait()
             out.seek(0)
             said = out.read().decode('latin-1')
+            if not content:
+                print('  the runner %s, and had said:\n%s' % (
+                    'was running' if ended is None else
+                    'had ended with %d' % ended, said))
     check('the guest is content', status == 0 and 'VUSB-END' in said and
           'FAIL' not in said and 'cause' not in said)
     speed = 'reset, %s Mb/s' % ('12' if full else '480')
