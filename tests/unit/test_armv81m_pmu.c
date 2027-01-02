@@ -476,10 +476,9 @@ static void test_own_page(void)
         CHECK_EQ(emu_bus_write(&g_bus, k_at[i], 4u, 1u), EMU_FAULT_STORE);
     }
     g_cpu.access_priv = true;
-    /* A page with nothing in it, and the one where breakpoints would be. */
+    /* A page with nothing in it, and the one with the breakpoints. */
     written(0xE0004000u, 0u, 0u, 0u);
-    CHECK_EQ(emu_bus_read(&g_bus, 0xE0002000u, 4u, &v), EMU_FAULT_LOAD);
-    CHECK_EQ(emu_bus_write(&g_bus, 0xE0002000u, 4u, 0u), EMU_FAULT_STORE);
+    CHECK_EQ(peek(0xE0002000u), 0x10000080u);
 }
 
 /* Behind the last counter and the last of their events there is nothing, nor is there
@@ -528,7 +527,7 @@ static void test_reset_again(void)
     static const uint16_t hw[] = {0xBE00};
     const emu_boot_info_t info = {.ram_base = RAM_BASE, .ram_size = RAM_SIZE};
     emu_cpu_t *const cpu = (emu_cpu_t *)(void *)&g_cpu;
-    extern const emu_cpu_ops_t armv81m_frontend;
+    const emu_cpu_ops_t *const ops = emu_frontend_find("armv81m");
 
     for (uint32_t asked = 0u; asked < 2u; asked++) {
         fresh(hw, WORDS(hw), false);
@@ -546,8 +545,8 @@ static void test_reset_again(void)
             CHECK_EQ(armv7m_scs_ops.write(&g_cpu, 0xD0Cu, 4u, 0x05FA0004u),
                      EMU_FAULT_NONE);
         }
-        armv81m_frontend.reset(cpu, RAM_BASE);
-        armv81m_frontend.boot(cpu, &info);
+        ops->reset(cpu, RAM_BASE);
+        ops->boot(cpu, &info);
         g_cpu.access_priv = true;
         CHECK_EQ(peek(EVCNTR(3)), asked != 0u ? 0x1234u : 0u);
         CHECK_EQ(peek(EVTYPER(3)), asked != 0u ? 6u : 0u);
@@ -624,10 +623,13 @@ void test_armv81m_pmu(void)
     test_told();
     test_not_a_device();
     test_exceptions();
-    test_own_page();
     test_nothing_behind();
-    test_scs();
-    test_reset_again();
+    /* Built for the core with TrustZone alone, there is none of one state. */
+    if (emu_frontend_find("armv81m") != NULL) {
+        test_own_page();
+        test_scs();
+        test_reset_again();
+    }
 #if ARMV8M_TZ_ANY
     test_secure();
 #endif

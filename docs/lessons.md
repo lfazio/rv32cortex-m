@@ -8586,3 +8586,30 @@ for boards, and its own packets, from which the whole program has to come out ag
   `.noinit`.
 - **Two counts that differ by a little differ by something.** SysTick and the packets were 63 instructions apart in a hundred
   thousand, and 63 was the number of SVCs: this core retires one, and its SysTick has no tick for it. The test adds them, and says why.
+
+
+## Breakpoints and DebugMonitor
+
+2027-01-02 ([frontend/armv7m.md](frontend/armv7m.md#breakpoints-and-debugmonitor)). Three boards answered 90 to 122 lines a suite, and both backends
+give them all back. What was wrong after that was in what boards cannot be asked.
+
+- **A question about a debugger cannot be put through one.** The suite waits until its probe has gone, by DHCSR.C_DEBUGEN, since with it there a
+  BKPT halts and DebugMonitor has nothing. So the vector catches, C_HALT and a stop on the program's own breakpoint are the gdb stub's here, and no
+  answer of a part holds them. Of 513 mutants 135 lived through the suites, 31 of them in the one function that says which of DEMCR's
+  bits catches which fault. I read the manuals' table again beside it: a frame that the MPU refuses is VC_INTERR's alone, and I had it VC_MMERR's
+  too; a stack limit's UsageFault is VC_INTERR's, and it was nobody's; and a vector that cannot be read is VC_INTERR's, and it was VC_HARDERR's. The
+  table is in the code as a table now, and the test sets each status bit by itself and asks each of the eight.
+- **A stop asked for by the last instruction of a slice.** C_HALT written there was cleared by the function that reports it, since the run had ended
+  for another reason, and the program went on. A budget of a hundred instructions never showed it, one of two did at once.
+- **DAUTHCTRL is not the program's to leave.** With the Secure state's debugging forbidden, the next probe is refused the Secure memory that it loads
+  into, and neither the reset pin nor CDBGRSTREQ gives it back: on the STM32N6 it took the power, on the RP2350 the rescue. Before that was understood,
+  four runs of the N6 said nothing for a reason of their own, its ST-LINK's serial port having gone mute.
+- **A state that says "held" is the run loop's to set, not a register's.** To have the core stop after one event, the state was set from where
+  the event was, and a DEMCR written by a program in translated code, outside that loop, held the core for good. It is set only while the loop that takes it
+  back is running (`running`).
+- **Waiting for a probe to go is two million turns, and the emulator has none.** Each suite took 9 s there, and as the tool of 500 mutants that is
+  the whole time. In the emulator's image it waits 32; and the suite ended in a loop, run to its 400 million. 36 s for the seven became 5.
+- **A line that reads what it has not set is about the run before.** The first line of the suite read the state of the M7's FPB lock: open, each
+  time it was asked, until it was asked after the suite that closes it, which a reset does not undo. It is closed and opened by the question now.
+- **A priority is two numbers, and the suite had used one.** Every question of "can DebugMonitor be taken here?" had PRIGROUP at 0, and a mutant without
+  the mask lived. Asked with the two a subpriority apart, all three parts go by the group; so did the model, from the manual alone.

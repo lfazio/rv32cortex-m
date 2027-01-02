@@ -45,6 +45,8 @@ Secure_Start:
     str     r0, [r4, #0x0C]
     movw    r0, #0x0C00                 /* and the FPU */
     str     r0, [r4, #0x8C]
+    movs    r0, #1                      /* DAUTHCTRL: DebugMonitor as well */
+    str     r0, [r4, #0x104]
     ldr     r5, =0xE000E380             /* and every interrupt there may be */
     mov     r0, #-1
     movs    r1, #16

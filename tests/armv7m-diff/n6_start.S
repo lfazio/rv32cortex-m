@@ -99,6 +99,15 @@ Secure_Start:
     /* Faults, HardFault and NMI to the Non-secure state. */
     ldr     r0, =0x05FA2000
     str     r0, [r4, #0x0C]             /* AIRCR */
+#ifdef DIFF_MONITOR
+    /* DebugMonitor to it as well: DAUTHCTRL has it that the Secure state's is not
+       allowed, whatever the part's pins say (DEMCR.SDME reads 0).
+       No reset takes it back, and without its debugger the Secure state is not
+       to be loaded into: run.py has the power cut. */
+    movs    r0, #1
+    ldr     r5, =0xE000EE04
+    str     r0, [r5]
+#endif
     movw    r0, #0x0C00                 /* CP10 and CP11 to it */
     str     r0, [r4, #0x8C]             /* NSACR */
     ldr     r5, =0xE000E380             /* NVIC_ITNS */

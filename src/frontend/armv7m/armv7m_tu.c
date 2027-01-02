@@ -16,11 +16,10 @@
  * duration read from these packets counts instructions. Nothing is ever lost --
  * whoever takes the bytes is waited for -- so there is no Overflow packet.
  *
- * Not modelled: global timestamps; the counters of cycles lost (CPICNT and the
- * four after it are storage, and never overflow), an instruction being one cycle;
- * and a comparator's debug event, functions 4 to 7 and ARMv8-M's action 1, which halts
- * a core that has a probe on it. Those set MATCHED and nothing more, which the parts
- * were not asked.
+ * Not modelled: global timestamps; and the counters of cycles lost (CPICNT and the
+ * four after it are storage, and never overflow), an instruction being one cycle.
+ * A comparator's debug event, functions 4 to 7 and ARMv8-M's action 1, is found here and
+ * is armv7m_debug.c's from there on.
  */
 #include "armv7m/armv7m_cpu.h"
 #include "armv7m/armv7m_etm.h"
@@ -65,6 +64,7 @@
 #define LNK1ENA (1u << 9)
 #define MATCHED (1u << 24)
 #define FUNCTION_PC 8u /* and 4: a comparator of the pc */
+#define EVENT(fn) ((fn) >= 4u && (fn) <= 7u)
 
 /*
  * ARMv8-M's DWT_FUNCTIONn is another register: MATCH, which is what is compared and
@@ -80,6 +80,7 @@
 #define V8_VALUE 8u /* and 9 and 10 */
 #define V8_LINKED 11u
 #define V8_DATA 8u /* the bit that makes of 4 to 6 12 to 14 */
+#define ACT_EVENT 1u
 #define ACT_MATCH 2u
 #define ACT_MORE 3u
 #define NUMBERED 4u /* as many as a packet has numbers for */
@@ -157,6 +158,8 @@ static struct {
     bool pcs;     /* one compares the pc */
     bool pmu;     /* there are performance counters (armv81m_pmu.c) */
     bool looks;   /* one of which counts what has to be looked for */
+    bool alarm;   /* or has an interrupt, and counts what passes */
+    bool event;   /* a comparator of the pc, or of the cycles, has a debug event */
 
     uint64_t at; /* of `retired`, how far these have been brought */
 
@@ -480,12 +483,14 @@ static bool cycles(void)
     return g.on && (g.ctrl & CYCCNTENA) != 0u;
 }
 
-static void look(armv7m_cpu_t *c)
+void armv7m_tu_look(armv7m_cpu_t *c)
 {
     const bool heard = g_swo.fn != NULL && dwt_speaks();
     const bool counts = cycles();
     const bool exceptions = heard && (g.ctrl & EXCTRCENA) != 0u;
     bool data = false;
+    bool events = false;
+    bool event_pcs = false;
 
     g.pcs = false;
     g.cycle = false;
@@ -496,15 +501,21 @@ static void look(armv7m_cpu_t *c)
             g.pcs = g.pcs || fn == V8_PC;
             g.cycle = g.cycle || (n == 0u && fn == V8_CYCLE && counts);
             data = data || fn >= V8_ADDRESS;
+            if (fn != 0u && ((g.function[n] >> 4) & 3u) == ACT_EVENT) {
+                events = true;
+                event_pcs = event_pcs || fn == V8_PC;
+            }
             continue;
         }
         if (fn == 0u) {
             continue;
         }
+        events = events || EVENT(fn);
         if ((g.function[n] & CYCMATCH) != 0u) { /* which only the first has */
             g.cycle = counts;
         } else if (fn == FUNCTION_PC || fn == 4u) {
             g.pcs = true;
+            event_pcs = event_pcs || fn == 4u;
         } else {
             data = true;
         }
@@ -513,16 +524,22 @@ static void look(armv7m_cpu_t *c)
 
 #if ARMV81M_PMU
     g.looks = g.pmu && armv81m_pmu_watches(g.on);
+    g.alarm = g.pmu && g.on && armv81m_pmu_alarms();
 #endif
+    armv7m_dbg_look(c, events, event_pcs);
 
     const bool etm = armv7m_etm_enabled();
     const bool each = data || g.pcs || g.looks;
 
+    const bool moments = g.samples || g.cycle || g.alarm;
+
     g.step = each || etm || (exceptions && stamps());
     c->tu.data = data;
-    c->tu.exceptions = exceptions || g.step;
-    c->tu.watch = g.step || g.samples || g.cycle;
-    c->tu.aside = each || g.samples || g.cycle || (etm && !armv7m_etm_quiet());
+    c->tu.exceptions = exceptions || g.step || c->dbg.each;
+    c->tu.own = g.step || moments;
+    c->tu.watch = c->tu.own || c->dbg.each;
+    c->tu.aside =
+        each || moments || (etm && !armv7m_etm_quiet()) || c->dbg.each;
     c->tu.traced = etm && !c->tu.aside;
     c->jit_blocked = c->tu.aside;
 }
@@ -637,9 +654,10 @@ static void to_now(const armv7m_cpu_t *c)
             }
         }
         if (g.cycle && g.cyccnt == g.comp[0]) { /* the loop stopped there: undisturbed */
-            /* The pc, or MATCHED alone; no other function does anything. */
+            /* The pc, or MATCHED alone, or that and an event; no other does anything. */
             const uint32_t fn = g.function[0] & FUNCTION;
 
+            g.event = g.event || (V8 ? ((g.function[0] >> 4) & 3u) == ACT_EVENT : EVENT(fn));
             if (V8) {
                 v8_moment(c->r[ARMV7M_PC]);
                 continue;
@@ -647,7 +665,7 @@ static void to_now(const armv7m_cpu_t *c)
             if (fn == 1u && dwt_speaks()) {
                 packet(0x47u, c->r[ARMV7M_PC], 4u);
             }
-            if (fn == 1u || fn == FUNCTION_PC) {
+            if (fn == 1u || fn == FUNCTION_PC || fn == 4u) {
                 g.function[0] |= MATCHED;
             }
         }
@@ -680,6 +698,11 @@ static uint32_t undisturbed(void)
     if (g.cycle && g.comp[0] != g.cyccnt) {
         n = least(n, (uint32_t)(g.comp[0] - g.cyccnt));
     }
+#if ARMV81M_PMU
+    if (g.alarm) {
+        n = least(n, armv81m_pmu_until(g.cyccnt));
+    }
+#endif
     return (uint32_t)n;
 }
 
@@ -746,7 +769,7 @@ static void asks(uint32_t *who, uint32_t n)
 /* Comparator 0 has the cycle counter's. */
 static void v8_moment(uint32_t pc)
 {
-    g.function[0] |= MATCHED;
+    g.function[0] |= action_of(0u) == ACT_EVENT ? 0u : MATCHED;
     if (!dwt_speaks()) {
         return;
     }
@@ -779,9 +802,14 @@ static void v8_pc_compared(uint32_t pc)
         if (!v8_has(n, pc)) {
             continue;
         }
-        g.function[n] |= MATCHED;
         if (match_of(n) != V8_PC) {
+            g.function[n] |= MATCHED;
             continue;
+        }
+        if (action_of(n) == ACT_EVENT) {
+            g.event = true;
+        } else {
+            g.function[n] |= MATCHED;
         }
         if (ranges(n)) {
             inside |= 1u << n;
@@ -905,11 +933,19 @@ static void v8_data(uint32_t n, const struct piece *p, uint32_t has)
     }
 }
 
+/* A comparator's debug event, and whether it says MATCHED with it: an M33 if there is a
+ * DebugMonitor to have it, and an M55 if that could take it too. */
+static bool v8_event(armv7m_cpu_t *c)
+{
+    return armv7m_dbg_watchpoint(c) || (g.has != 8u && armv7m_dbg_wanted(c));
+}
+
 /* One access of the bus, of which several may have something to say; each thing is said
  * once. */
-static void v8_access(const armv7m_cpu_t *c, const struct piece *p)
+static void v8_access(armv7m_cpu_t *c, const struct piece *p)
 {
     uint32_t which = 0u;
+    uint32_t events = 0u;
     uint32_t place = g.place;
     uint32_t match = g.match;
     uint32_t address = NUMBERED;
@@ -924,6 +960,7 @@ static void v8_access(const armv7m_cpu_t *c, const struct piece *p)
 
         if (bytes != 0u) {
             which |= 1u << n;
+            events |= action_of(n) == ACT_EVENT ? 1u << n : 0u;
             if (action_of(n) == ACT_MORE) {
                 asks(&place, n);
             }
@@ -943,10 +980,14 @@ static void v8_access(const armv7m_cpu_t *c, const struct piece *p)
             }
         } else if (v8_value(n, p)) {
             which |= 1u << n;
+            events |= action_of(n) == ACT_EVENT ? 1u << n : 0u;
             if (action_of(n) == ACT_MATCH) {
                 asks(&value, n);
             }
         }
+    }
+    if (events != 0u && !v8_event(c)) {
+        which &= ~events;
     }
     for (uint32_t n = 0u; n < g.has; n++) {
         g.function[n] |= (which >> n & 1u) != 0u ? MATCHED : 0u;
@@ -979,7 +1020,7 @@ static void v8_access(const armv7m_cpu_t *c, const struct piece *p)
 }
 
 /* What an M55's instruction has come to. */
-static void v8_whole(const armv7m_cpu_t *c)
+static void v8_whole(armv7m_cpu_t *c)
 {
     if (g.piece.live) {
         g.piece.live = false;
@@ -990,7 +1031,7 @@ static void v8_whole(const armv7m_cpu_t *c)
 }
 
 /* It is over, and may have made no access at all. */
-static void v8_over(const armv7m_cpu_t *c)
+static void v8_over(armv7m_cpu_t *c)
 {
     v8_whole(c);
     if (g.place < NUMBERED || g.match < NUMBERED) {
@@ -1021,7 +1062,7 @@ void armv7m_tu_vector(armv7m_cpu_t *c, uint32_t addr, uint32_t room, uint32_t si
 }
 
 /* Words in a row are put together by the two, from the first. */
-static void v8_gathered(const armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
+static void v8_gathered(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
                         bool write)
 {
     struct piece *const p = &g.piece;
@@ -1155,8 +1196,12 @@ void armv7m_tu_access(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
     const uint32_t hi = (addr & 3u) + size > 4u ? addr | 3u : addr + size - 1u;
     uint32_t place = COMPARATORS;
     uint32_t value = COMPARATORS;
+    bool event = false;
 
     empty_paths(c);
+    if (armv7m_dbg_blind(c)) {
+        return;
+    }
     if (g.has == 8u) {
         v8_gathered(c, addr, size, v, write);
         return;
@@ -1178,6 +1223,7 @@ void armv7m_tu_access(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
             if (((fn >= 9u && fn <= 11u) || (fn >= 5u && fn <= 7u)) &&
                 value_matches(addr, hi, size, v)) {
                 g.function[n] |= MATCHED;
+                event = event || EVENT(fn);
             }
             continue;
         }
@@ -1185,6 +1231,7 @@ void armv7m_tu_access(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
             continue;
         }
         g.function[n] |= MATCHED;
+        event = event || EVENT(fn);
 
         const bool range = (f & EMITRANGE) != 0u;
 
@@ -1197,6 +1244,9 @@ void armv7m_tu_access(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
                           (!range && fn >= 12u))) {
             value = n;
         }
+    }
+    if (event) {
+        (void)armv7m_dbg_watchpoint(c);
     }
     if (!dwt_speaks()) {
         return;
@@ -1235,7 +1285,7 @@ armv7m_exc_t armv7m_tu_unaligned(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
             got |= (b & 0xFFu) << (8u * i);
         }
     }
-    look(c);
+    armv7m_tu_look(c);
     if (x == ARMV7M_X_NONE) {
         if (!write) {
             *v = got;
@@ -1260,8 +1310,11 @@ uint32_t armv7m_tu_matches(uint32_t pc)
     return which;
 }
 
-static void pc_compared(uint32_t pc)
+static void pc_compared(const armv7m_cpu_t *c, uint32_t pc)
 {
+    if (armv7m_dbg_blind(c)) {
+        return;
+    }
     if (V8) {
         v8_pc_compared(pc);
         return;
@@ -1272,6 +1325,31 @@ static void pc_compared(uint32_t pc)
         if ((fn == FUNCTION_PC || fn == 4u) && (g.function[n] & CYCMATCH) == 0u &&
             (pc & ~masked(n)) == g.comp[n]) {
             g.function[n] |= MATCHED;
+            g.event = g.event || fn == 4u;
+        }
+    }
+}
+
+/* What the comparators of the pc and of the cycles have found, once the instruction has
+ * been made; and not if an exception came before it. */
+static void events_told(armv7m_cpu_t *c, bool made)
+{
+    if (!g.event) {
+        return;
+    }
+    g.event = false;
+    if (!made) {
+        return;
+    }
+    if (!V8) {
+        (void)armv7m_dbg_watchpoint(c);
+    } else if (v8_event(c)) {
+        for (uint32_t n = 0u; n < g.has; n++) {
+            if (action_of(n) == ACT_EVENT &&
+                (match_of(n) == V8_CYCLE ? n == 0u && g.cyccnt == g.comp[0]
+                                         : match_of(n) == V8_PC && v8_has(n, c->tu.pc))) {
+                g.function[n] |= MATCHED;
+            }
         }
     }
 }
@@ -1375,6 +1453,36 @@ EMU_NOINLINE void armv7m_tu_exception(armv7m_cpu_t *c, uint32_t what, uint32_t e
             empty_paths(c); /* the vector's read filled them */
         }
     }
+    if (c->dbg.each && what != ARMV7M_TU_EXIT) {
+        armv7m_dbg_landed(c, what == ARMV7M_TU_ENTER);
+    }
+}
+
+#if ARMV81M_PMU
+/* A counter's overflow, if somebody is to be told of it. */
+static void alarms_told(armv7m_cpu_t *c)
+{
+    if (g.pmu && armv81m_pmu_overflowed()) {
+        armv7m_dbg_overflow(c);
+    }
+}
+#endif
+
+/* An instruction that a breakpoint is at, and that is not made. */
+void armv7m_tu_before(armv7m_cpu_t *c, uint32_t pc)
+{
+    if (!c->tu.own) {
+        return;
+    }
+    to_now(c);
+    c->tu.pc = pc;
+    if (armv7m_etm_enabled()) {
+        armv7m_etm_next(c, pc, true);
+    }
+    if (c->tu.data) {
+        empty_paths(c);
+    }
+    g.landed = false;
 }
 
 emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
@@ -1384,7 +1492,9 @@ emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
     uint32_t done = 0u;
 
     c->tu.watching = true;
-    while (done < budget && c->tu.watch && why == EMU_RUN_BUDGET) {
+    /* Until a step or a breakpoint is asked for, which is armv7m_dbg_run's. */
+    while (done < budget && c->tu.watch && why == EMU_RUN_BUDGET &&
+           (c->dbg.running || !c->dbg.each)) {
         const uint32_t pc = c->r[ARMV7M_PC];
         uint32_t want = budget - done;
         uint32_t n = 0u;
@@ -1393,6 +1503,10 @@ emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
 #endif
 
         to_now(c);
+        events_told(c, true);
+#if ARMV81M_PMU
+        alarms_told(c);
+#endif
         if (g.step) {
             const bool returns =
                 armv7m_is_exc_return(c, pc) && armv7m_handler_mode(c);
@@ -1402,7 +1516,7 @@ emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
             if (!returns) {
                 c->tu.pc = pc;
                 if (g.pcs) {
-                    pc_compared(pc);
+                    pc_compared(c, pc);
                 }
             }
             if (armv7m_etm_enabled()) {
@@ -1435,17 +1549,22 @@ emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
         }
         say_held();
         if (g.pcs && g.landed && c->r[ARMV7M_PC] != g.landed_at) {
-            pc_compared(g.landed_at); /* its first instruction, gone by with it */
+            pc_compared(c, g.landed_at); /* its first instruction, gone by with it */
             if (V8) {
                 v8_over(c);
             }
         }
+        events_told(c, n != 0u);
+#if ARMV81M_PMU
+        alarms_told(c);
+#endif
         if (n == 0u) {
             break; /* it does not run at all */
         }
     }
     c->tu.watching = false;
-    if (done < budget && !c->tu.watch && why == EMU_RUN_BUDGET) {
+    if (done < budget && (!c->tu.watch || (c->dbg.each && !c->dbg.running)) &&
+        why == EMU_RUN_BUDGET) {
         uint32_t n = 0u;
 
         why = armv7m_run(c, budget - done, &n); /* and no longer has to be */
@@ -1633,7 +1752,7 @@ static void dwt_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
             break;
         }
     }
-    look(c);
+    armv7m_tu_look(c);
 }
 
 static void itm_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
@@ -1663,7 +1782,7 @@ static void itm_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
             g.stamped = g.at; /* where the times begin, if they do now */
         }
         g.tcr = v & TCR_WRITABLE;
-        look(c);
+        armv7m_tu_look(c);
     }
 }
 
@@ -1692,17 +1811,12 @@ static uint32_t whole_of(uint32_t v, uint32_t off, uint32_t size)
 }
 
 #if ARMV81M_PMU
-/* The four pages behind the DWT: the second is the performance counters' and the last
- * the error records', and nothing answers in the first, where the FPB would be. */
-static bool behind(const armv7m_cpu_t *c, uint32_t off)
-{
-    return c->access_priv && (off >> 12) != 2u;
-}
-
+/* The three pages behind the FPB: the first is the performance counters' and the last the
+ * error records'. */
 static emu_fault_t behind_read(armv7m_cpu_t *c, uint32_t off, uint32_t size,
                                uint32_t *out)
 {
-    if (!behind(c, off)) {
+    if (!c->access_priv) {
         return EMU_FAULT_LOAD;
     }
     if (g.on && (off >> 12) == 3u) {
@@ -1720,7 +1834,7 @@ static emu_fault_t behind_read(armv7m_cpu_t *c, uint32_t off, uint32_t size,
 static emu_fault_t behind_write(armv7m_cpu_t *c, uint32_t off, uint32_t size,
                                 uint32_t val)
 {
-    if (!behind(c, off)) {
+    if (!c->access_priv) {
         return EMU_FAULT_STORE;
     }
     if (armv7m_tu_waits(c)) {
@@ -1729,7 +1843,8 @@ static emu_fault_t behind_write(armv7m_cpu_t *c, uint32_t off, uint32_t size,
     if ((off >> 12) != 4u) {
         to_now(c);
         armv81m_pmu_write(c, off & ~3u, whole_of(val, off, size), &g.cyccnt);
-        look(c);
+        alarms_told(c);
+        armv7m_tu_look(c);
     }
     return EMU_FAULT_NONE;
 }
@@ -1743,12 +1858,16 @@ static emu_fault_t tu_read(void *ctx, uint32_t off, uint32_t size, uint32_t *out
     uint32_t v = 0u;
 
 #if ARMV81M_PMU
-    if (off >= 0x2000u) {
+    if (off >= 0x3000u) {
         return behind_read(c, off, size, out);
     }
 #endif
     if (dwt && !c->access_priv) {
         return EMU_FAULT_LOAD;
+    }
+    if (off >= 0x2000u) {
+        *out = part_of(armv7m_fpb_read(c, r), off, size);
+        return EMU_FAULT_NONE;
     }
     if (g.on && dwt) {
         /* CYCCNT, and MATCHED of a comparator that has it. */
@@ -1773,12 +1892,19 @@ static emu_fault_t tu_write(void *ctx, uint32_t off, uint32_t size, uint32_t val
     const bool dwt = off >= 0x1000u;
 
 #if ARMV81M_PMU
-    if (off >= 0x2000u) {
+    if (off >= 0x3000u) {
         return behind_write(c, off, size, val);
     }
 #endif
     if (dwt && !c->access_priv) {
         return EMU_FAULT_STORE;
+    }
+    if (off >= 0x2000u) { /* which has no need of TRCENA */
+        if (armv7m_tu_waits(c)) {
+            return EMU_FAULT_STORE;
+        }
+        armv7m_fpb_write(c, r, whole_of(val, off, size));
+        return EMU_FAULT_NONE;
     }
     if (!g.on) {
         return EMU_FAULT_NONE;
@@ -1867,7 +1993,7 @@ static emu_fault_t etm_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
         return EMU_FAULT_STORE;
     }
     armv7m_etm_write(r, v, c->tu.mode == ARMV7M_TU_OUT);
-    look(c);
+    armv7m_tu_look(c);
     return EMU_FAULT_NONE;
 }
 
@@ -1959,7 +2085,7 @@ void armv7m_tu_enable(armv7m_cpu_t *c, bool on)
         armv7m_etm_cut();
     }
     g.stamped = g.at;
-    look(c);
+    armv7m_tu_look(c);
 }
 
 /* What a probe sets before it listens: NRZ, and no formatter between; or its port. */
@@ -1991,7 +2117,7 @@ void armv7m_tu_reset(armv7m_cpu_t *c)
     g.sppr = 1u;
     g.ffcr = 0x102u;
     listened();
-    look(c);
+    armv7m_tu_look(c);
 }
 
 static bool g_slept;
@@ -2009,7 +2135,7 @@ void armv7m_tu_started(armv7m_cpu_t *c)
     }
     g_slept = false;
     armv7m_tu_exception(c, ARMV7M_TU_ENTER, 1u);
-    look(c);
+    armv7m_tu_look(c);
 }
 
 void armv7m_tu_set_swo(armv7m_cpu_t *c, bool parallel, emu_swo_fn fn, void *ctx)
@@ -2018,7 +2144,7 @@ void armv7m_tu_set_swo(armv7m_cpu_t *c, bool parallel, emu_swo_fn fn, void *ctx)
     g_swo.fn = fn;
     g_swo.ctx = ctx;
     listened();
-    look(c);
+    armv7m_tu_look(c);
 }
 
 #endif /* ARMV7M_TU */

@@ -25,7 +25,6 @@
 #define NVIC_IPR 0x400u
 #define SCB_ICSR 0xD04u
 #define SCB_AIRCR 0xD0Cu
-#define SCB_DEMCR 0xDFCu
 #define SCB_SCR 0xD10u
 #define SCB_CCR 0xD14u
 #define SCB_SHPR1 0xD18u
@@ -208,8 +207,8 @@ static uint8_t *prio_at(armv7m_cpu_t *c, uint32_t off, bool *hidden)
         return c->secure ? &c->prio[exc] : &c->prio_ns[exc];
     }
     *hidden = !((exc == ARMV7M_EXC_BUSFAULT && sees_bf(c)) ||
-                (c->secure && (exc == ARMV8M_EXC_SECUREFAULT ||
-                               exc == ARMV7M_EXC_DEBUGMON)));
+                (c->secure && exc == ARMV8M_EXC_SECUREFAULT) ||
+                (exc == ARMV7M_EXC_DEBUGMON && (c->secure || !TZ_SDME(c))));
     return &c->prio[exc];
 }
 
@@ -274,7 +273,8 @@ static bool irq_reg(uint32_t r)
 /* What of FPCCR a state can see and change beside its own bits. */
 static uint32_t fpccr_shared(const armv7m_cpu_t *c, bool write)
 {
-    uint32_t m = TZ_BFHFNMINS(c) ? FPCCR_BFRDY | FPCCR_HFRDY : 0u;
+    uint32_t m = (TZ_BFHFNMINS(c) ? FPCCR_BFRDY | FPCCR_HFRDY : 0u) |
+                 (TZ_SDME(c) ? 0u : FPCCR_MONRDY);
 
     if (c->secure) {
         return FPCCR_LSPEN | FPCCR_LSPENS | FPCCR_CLRONRET | FPCCR_CLRONRETS |
@@ -565,7 +565,7 @@ static emu_fault_t access(const view_t *w, uint32_t off, uint32_t size,
         return fault;
     }
 #if ARMV7M_TU
-    if (write && (off & ~3u) == SCB_DEMCR && armv7m_tu_waits(c)) {
+    if (write && armv7m_dbg_waits(c, off & ~3u) && armv7m_tu_waits(c)) {
         return fault;
     }
 #endif

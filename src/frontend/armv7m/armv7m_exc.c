@@ -216,8 +216,13 @@ void armv7m_reset_state(armv7m_cpu_t *c)
     /* A power-on's alone: what SYSRESETREQ finds in DEMCR.TRCENA, the DWT,
      * the ITM, the TPIU and the ETM it leaves there, and CYCCNT counts on
      * (reset.c, which an F746 answered). */
+    if (armv7m_has_tu(c)) {
+        armv7m_dbg_reset(c, !again);
+    }
     if (!again && armv7m_has_tu(c)) {
         armv7m_tu_reset(c);
+    } else if (armv7m_has_tu(c)) {
+        armv7m_tu_look(c);
     }
 #if ARMV81M_PMU
     if (again && armv7m_is_v81(c)) {
@@ -990,7 +995,7 @@ static uint32_t push_stack(armv7m_cpu_t *c, uint32_t return_pc)
                        (armv7m_privileged(c) ? 0u : FPCCR_USER) |
                        (armv7m_handler_mode(c) ? 0u : FPCCR_THREAD) |
                        ((now > -1) ? FPCCR_HFRDY : 0u) | (mm ? FPCCR_MMRDY : 0u) |
-                       (bf ? FPCCR_BFRDY : 0u);
+                       (bf ? FPCCR_BFRDY : 0u) | ARMV7M_MONRDY(c);
         }
     }
     if (armv7m_handler_mode(c)) {
@@ -1210,6 +1215,11 @@ void armv7m_raise(armv7m_cpu_t *c, armv7m_exc_t x, uint32_t pc)
     case ARMV7M_X_HARDFAULT:
         exc = ARMV7M_EXC_HARDFAULT;
         break;
+#if ARMV7M_TU
+    case ARMV7M_X_DEBUG:
+        exc = armv7m_dbg_raised(c);
+        break;
+#endif
     default:
         lockup(c, pc);
         return;

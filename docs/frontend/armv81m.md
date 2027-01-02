@@ -34,7 +34,8 @@ and the RAM at `0x2000_0000`.
 | The performance counters | implemented, but for their interrupt: [below](#the-performance-counters) |
 | RAS, the registers of the caches, of the tightly coupled memories and of the power | [as registers](#the-registers-of-its-own): nothing comes of what is written in them |
 | The ETM, the DWT's comparators and the ITM | the M7's ([trace.md](../trace.md#stage-5-the-etm-and-the-formatter)), with [what the M55 does otherwise](../trace.md#the-cortex-m33s-and-the-m55s), asked of the N6 |
-| The DWT's comparators of an access's address or value, and of ranges | [the M55's own](../trace.md#their-dwts-comparators), asked of the N6; action 1, the debug event, sets `MATCHED` alone |
+| The DWT's comparators of an access's address or value, and of ranges | [the M55's own](../trace.md#their-dwts-comparators), asked of the N6 |
+| The FPB, DebugMonitor and its steps | the M7's, with [what the M55 does otherwise](armv7m.md#breakpoints-and-debugmonitor), asked of the N6 (`dbg.c`) |
 
 ## Where it is
 
@@ -163,9 +164,14 @@ instruction looked at before it is run, so **the JIT stands aside while one coun
 
 They count 0 here: what is of the pipeline, the memories and the caches, the debug
 and trace units' events but the DWT's matches, and `LE_CANCEL`. Returns are all
-counted, where the part leaves out those it had predicted. An overflow sets its flag
-and raises nothing: the interrupt is DebugMonitor's, which comes with the halting
-debug registers ([TODO.md](../TODO.md)).
+counted, where the part leaves out those it had predicted.
+
+An overflow whose interrupt is on (`PMU_INTENSET`) pends DebugMonitor, with `DFSR.PMU`,
+where DEMCR.MON_EN is set, and waits if it cannot be taken; with MON_EN clear it sets its
+flag and nothing more (`pmu-*`, [dbg.c](armv7m.md#breakpoints-and-debugmonitor)). The
+counters that are kept by the number are told when the first of them will overflow, so
+that a run is cut there and translated code still runs under them
+(`armv81m_pmu_until`).
 
 ### The registers of its own
 

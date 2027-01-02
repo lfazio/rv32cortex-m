@@ -183,7 +183,8 @@ static void test_moment(void)
         CHECK_EQ(peek(DWT_FUNCTION(0)) & MATCHED, 0u);
         CHECK_EQ(g_pin.n, 0u);
         run(5u);
-        CHECK_EQ(peek(DWT_FUNCTION(0)) & MATCHED, MATCHED);
+        /* An event that nobody takes was none (armv8m-board-dbg, `dwt-no-monitor`). */
+        CHECK_EQ(peek(DWT_FUNCTION(0)) & MATCHED, action == 1u ? 0u : MATCHED);
         CHECK_EQ(peek(DWT_FUNCTION(0)) & MATCHED, 0u);
         said("a moment", action == 3u ? k_pc : k_match,
              action == 3u ? sizeof(k_pc) : action == 2u ? sizeof(k_match) : 0u);

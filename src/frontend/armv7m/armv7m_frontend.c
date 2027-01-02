@@ -6,13 +6,6 @@
  * like rv32_frontend.c, g4mh_frontend.c and ppc_frontend.c, because the
  * fourth one being the same file with different contents is the property
  * that says the contract is right.
- *
- * No backend selection here yet: there is only an interpreter. When a
- * JIT arrives it goes through `select_backend` as the other three do,
- * and *not* by assigning a global in init -- that arrangement is what
- * made a G4MH-only build reject `--jit` while running translated
- * anyway, so the interpreter it was supposedly being compared against
- * had never run.
  */
 
 #include "armv7m/armv7m_backend.h"
@@ -341,7 +334,7 @@ static void armv7m_ops_boot(emu_cpu_t *cpu, const emu_boot_info_t *info)
 }
 
 #if ARMV7M_TU
-/* The ITM and the DWT; and behind an M55's, its performance counters. */
+/* The ITM, the DWT and the FPB; and behind an M55's, its performance counters. */
 static uint32_t tu_size(const armv7m_cpu_t *c)
 {
 #if ARMV81M_PMU
@@ -466,6 +459,18 @@ static void armv7m_ops_set_nmi(emu_cpu_t *cpu)
     armv7m_set_pending(cpu_of(cpu), ARMV7M_EXC_NMI, true);
 }
 
+/* Or it was for the debugger, and the guest can go on. */
+static emu_run_reason_t ended(armv7m_cpu_t *c, emu_run_reason_t why)
+{
+#if ARMV7M_TU
+    if (armv7m_has_tu(c)) {
+        return armv7m_dbg_why(c, why);
+    }
+#endif
+    (void)c;
+    return why;
+}
+
 static emu_run_reason_t armv7m_ops_run(emu_cpu_t *cpu, uint32_t budget,
                                        uint32_t *retired)
 {
@@ -489,7 +494,7 @@ static emu_run_reason_t armv7m_ops_run(emu_cpu_t *cpu, uint32_t budget,
      */
     armv7m_flags_pack(cpu_of(cpu));
     trace_units_rest(cpu_of(cpu));
-    return why;
+    return ended(cpu_of(cpu), why);
 }
 
 /*
@@ -546,7 +551,7 @@ static emu_run_reason_t armv7m_ops_step(emu_cpu_t *cpu)
 #endif
     armv7m_flags_pack(cpu_of(cpu));
     trace_units_rest(cpu_of(cpu));
-    return why;
+    return ended(cpu_of(cpu), why);
 }
 
 static void armv7m_ops_halt(emu_cpu_t *cpu)

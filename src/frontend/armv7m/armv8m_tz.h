@@ -80,6 +80,12 @@ static inline bool tz_banked(uint32_t exc)
 #define TZ_PRIS(c) (((c)->tz_aircr & AIRCR_PRIS) != 0u)
 /* NMI, HardFault and BusFault are the Non-secure state's. */
 #define TZ_BFHFNMINS(c) (((c)->tz_aircr & AIRCR_BFHFNMINS) != 0u)
+/* DebugMonitor is the Secure state's (DEMCR.SDME). */
+#if ARMV7M_TU
+#define TZ_SDME(c) armv7m_dbg_sdme(c)
+#else
+#define TZ_SDME(c) true
+#endif
 
 /* ---- armv8m_tz.c ---- */
 

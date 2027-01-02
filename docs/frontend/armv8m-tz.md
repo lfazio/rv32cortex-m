@@ -27,7 +27,7 @@ state and runs as it did: every `armv8m-*` guest is a test here too.
 | The FP context: NSACR, FPCCR's TS, S, LSPENS and CLRONRETS, VLSTM, VLLDM, the lazy save made for the other state | implemented |
 | TT, TTT, TTA, TTAT | implemented |
 | An IDAU, the part's own unit beside the SAU | the RP2350's, with `--part rp2350`: [below](#the-rp2350s-own-unit). Without it the attribution is the SAU's alone |
-| Secure debug: DAUTHCTRL, DEMCR's bits for it | not modelled |
+| Secure debug: DAUTHCTRL, DAUTHSTATUS, DEMCR.SDME, and DebugMonitor of either state | asked of the RP2350 and of the STM32N6 (`tz_dbg.c`): [below](#whose-debugmonitor-is) |
 | The Security Extension of ARMv8.1-M | a frontend of its own: [armv81m-tz.md](armv81m-tz.md) |
 
 ## Where it is
@@ -96,11 +96,30 @@ valid bit is cleared, and a second fault does not set its own. The one that is
 BFAR too follows the core's accesses while it holds nothing, so that it reads
 as its own address (`tz-far`).
 
-**DebugMonitor is the Secure state's here because the part says so**, by
-DEMCR.SDME, which an attached probe finds set. It is what the Non-secure
-state's suite had already answered to `armv8m` (its priority reads as zero
-there) and what a core without the extension would not: see
-[armv8m.md](armv8m.md#what-it-answered-that-the-cortex-m7-does-not).
+### Whose DebugMonitor is
+
+The Secure state's (DEMCR.SDME), unless DAUTHCTRL forbids that state to be debugged
+(`SPIDENSEL` set, `INTSPIDEN` clear): then it is the Non-secure one's, and the Secure state
+has no debug event at all. `tests/armv7m-diff/tz_dbg.c`, the suite `tzdbg`, sets it both ways
+by itself and asks the same: 122 lines of the RP2350's M33 and as many of the STM32N6's M55,
+2027-01-02, all given back on both backends (ctest `*-tz-board-tzdbg`).
+
+- **It does not change hands while it waits or is active**: SDME stays what it was.
+- **A step into the Secure state is said after its SG**, where that state may not be
+  stepped: the event is the BLX's target's, and the handler returns to Secure code that it
+  has nothing of. None comes until the gate has returned.
+- A breakpoint at a gate, or behind it, is nothing then; BKPT there is a HardFault.
+- **What the Non-secure state may do with DEMCR where SDME is set is not the manual's**, by
+  which all of DebugMonitor's bits are withheld from it. An M33 withholds nothing, MON_EN
+  included; an M55 MON_EN alone, so that the Non-secure state can step and pend the Secure
+  one's DebugMonitor.
+- DSCSR reads as zero to a program, in either state, and is a debugger's.
+- With `SPNIDENSEL` set, DAUTHSTATUS on an M33 still says that a trace is allowed if
+  halting is, and on an M55 that it is not.
+
+**DAUTHCTRL outlives the reset pin** on both parts: it took a power cycle on the STM32N6,
+and the RP2350's rescue reset, before a probe could load Secure memory again.
+`run.py` does either, before such a run and after it.
 
 ### Where no fault can be taken
 

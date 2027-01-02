@@ -294,6 +294,7 @@ static void reserve_fp(armv7m_cpu_t *c, uint32_t at)
                (can_take(c, ARMV7M_EXC_MEMMANAGE) ? FPCCR_MMRDY : 0u) |
                (can_take(c, ARMV7M_EXC_BUSFAULT) ? FPCCR_BFRDY : 0u) |
                (can_take(c, ARMV7M_EXC_USAGEFAULT) ? FPCCR_UFRDY : 0u) |
+               ARMV7M_MONRDY(c) |
                (armv8m_sp_refused(c, at) ? FPCCR_SPLIMVIOL : 0u);
 }
 

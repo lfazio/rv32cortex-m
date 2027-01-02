@@ -189,6 +189,16 @@ static const uint8_t k_armv7m_width[A7_GDB_NREGS] = {
     8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 8, 4,
 };
 
+static void a7_gdb_debugged(emu_cpu_t *cpu, bool there)
+{
+#if ARMV7M_TU
+    armv7m_dbg_debugger(cpu_of_gdb(cpu), there);
+#else
+    (void)cpu;
+    (void)there;
+#endif
+}
+
 static const emu_gdb_target_t k_armv7m_gdb_target = {
     .nregs = A7_GDB_NREGS,
     .reg_bytes = 4u,
@@ -199,6 +209,7 @@ static const emu_gdb_target_t k_armv7m_gdb_target = {
     .pc_get = a7_gdb_pc_get,
     .pc_set = a7_gdb_pc_set,
     .stop_signal = 5, /* SIGTRAP: an attach looks like a trap */
+    .debugged = a7_gdb_debugged,
     .arch = "armv7e-m",
     .target_xml = k_armv7m_xml,
 };

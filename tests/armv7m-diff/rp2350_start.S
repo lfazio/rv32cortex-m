@@ -96,6 +96,13 @@ Secure_Start:
     /* Faults, HardFault and NMI to the Non-secure state. */
     ldr     r0, =0x05FA2000
     str     r0, [r4, #0x0C]             /* AIRCR */
+#ifdef DIFF_MONITOR
+    /* DebugMonitor to it as well: DAUTHCTRL has it that the Secure state's is not
+       allowed, whatever the part's pins say (DEMCR.SDME reads 0). */
+    movs    r0, #1
+    ldr     r5, =0xE000EE04
+    str     r0, [r5]
+#endif
     /* CP10 and CP11 to it, and no other coprocessor: the part's own
        (GPIO, DCP, RCP) would answer where another M33 has none. */
     movw    r0, #0x0C00

@@ -45,6 +45,7 @@
 
 #define HFSR_VECTTBL (1u << 1)
 #define HFSR_FORCED (1u << 30)
+#define HFSR_DEBUGEVT (1u << 31)
 
 #define SHCSR_MEMFAULTENA (1u << 16)
 #define SHCSR_BUSFAULTENA (1u << 17)
@@ -73,6 +74,13 @@
 #define MPU_CTRL_ENABLE ARMV7M_MPU_CTRL_ENABLE
 #define MPU_CTRL_HFNMIENA ARMV7M_MPU_CTRL_HFNMIENA
 #define MPU_CTRL_PRIVDEFENA 4u
+
+/* DebugMonitor could be taken, for a frame that is left for later. */
+#if ARMV7M_TU
+#define ARMV7M_MONRDY(c) (armv7m_has_tu(c) && armv7m_dbg_ready(c) ? FPCCR_MONRDY : 0u)
+#else
+#define ARMV7M_MONRDY(c) 0u
+#endif
 
 static inline bool bit_get(const uint32_t *m, uint32_t n)
 {

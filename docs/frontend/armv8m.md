@@ -29,8 +29,9 @@ for ARMv7-M; there is no TCM.
 | The identification registers | the M33 r1p0's, less the Security Extension and the coprocessors |
 | The Security Extension: SAU, the banked registers, SG as a gate, BXNS, BLXNS, TTA | absent, as on a core built without it: SG is a NOP, the rest UNDEFINED. With it: [armv8m-tz.md](armv8m-tz.md) |
 | The ETM, the DWT's comparators and the ITM | the M7's ([trace.md](../trace.md#stage-5-the-etm-and-the-formatter)), with [what the M33 does otherwise](../trace.md#the-cortex-m33s-and-the-m55s), asked of the RP2350 |
-| The DWT's comparators of an access's address or value, and of ranges | [the M33's own](../trace.md#their-dwts-comparators), asked of the RP2350; action 1, the debug event, sets `MATCHED` alone |
-| FPB, the RP2350's own coprocessors | not modelled |
+| The DWT's comparators of an access's address or value, and of ranges | [the M33's own](../trace.md#their-dwts-comparators), asked of the RP2350 |
+| The FPB, DebugMonitor and its steps | the M7's, with [what the M33 does otherwise](armv7m.md#breakpoints-and-debugmonitor), asked of the RP2350 (`dbg.c`) |
+| The RP2350's own coprocessors | not modelled |
 
 ## The reference: an RP2350's Cortex-M33
 
@@ -78,7 +79,7 @@ since a board run is interpreted.
 | a frame refused part way | written upwards from r0 | the pc and xPSR first, then r0 to lr, then the FP half |
 | r0-r3, r12 and the flags as a handler begins | what they were | zero, a tail-chain's too |
 | SPSEL written from Handler mode | ignored | kept |
-| DebugMonitor's priority | writable | reads as zero: it is the Secure state's there (DEMCR.SDME), and this is the Non-secure one's view |
+| DebugMonitor's priority | writable | writable where DebugMonitor is the Non-secure state's, which DAUTHCTRL says ([armv8m-tz.md](armv8m-tz.md#whose-debugmonitor-is)); otherwise it reads as zero |
 | ICSR.RETTOBASE | whether another exception is active besides the one handled: 0 in Thread mode | whether there is exactly one active: 1 in Thread mode with one left so |
 | a second fault with an address, the first one's valid bit still set | that bit set too | not set |
 | FPSCR in a new FP context | four of FPDSCR's bits | all of them |

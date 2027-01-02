@@ -218,7 +218,7 @@ own, and a board of what is left ([frontend/amiga.md](frontend/amiga.md)).
 
 ## The room left on each board
 
-As `build-matrix.sh` links them on 2026-12-24, the N6's on 2027-01-01, each with its
+As `build-matrix.sh` links them on 2026-12-24, the N6's on 2027-01-02, each with its
 default guest.
 The guest's RAM is what the firmware does not use; under 8 KiB of it nothing
 links.
@@ -235,11 +235,14 @@ links.
 | `n6-rv32` | 264,064 of 280 KB | 1,420,288 | ROM: 92% |
 | `n6-usb`, over its own USB | 331,904 of 344 KB | 1,377,280 | ROM: 94% |
 | `n6-zve32f-net`, over its own Ethernet | 433,248 of 432 KB (442,368) | 1,372,160 | **ROM: 97.9%**, the emulator's RAM 88% |
-| `n6-armv81m-tz` | 402,240 of 416 KB | 1,420,288 | ROM: 94%; with the network it does not link |
+| `n6-armv8m-tz` | 303,680 of 310 KB | 1,420,288 | ROM: 96% |
+| `n6-armv81m-tz` | 382,848 of 384 KB | 1,420,288 | ROM: 97% |
+| `n6-armv81m-tz-net`, with the network | 446,112 of 437 KB (447,488) | 1,372,160 | **ROM: 99.7%**, the emulator's RAM 97.8% |
 | `rp2350-rv32` | 229,140 of 4 MB | 326,264 | |
 
-Two are walls: the next thing placed in the F746's ITCM may not fit, and a
-build with the network off, some 1 KB lighter there, does not show it; and
+Three are walls: the next thing placed in the F746's ITCM may not fit, and a
+build with the network off, some 1 KB lighter there, does not show it; the N6 with
+ARMv8.1-M, TrustZone and the network has 1,376 bytes of ROM and 1,696 of RAM; and
 the N6 with the vector unit and the network has 9,120 bytes of ROM left, and
 10,088 of RAM. Twice what the emulator holds went to the top of the guest's memory
 for it, where the JIT's buffer is: on 2026-12-29 the network's 24 KB of buffers

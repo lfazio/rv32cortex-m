@@ -43,6 +43,11 @@ void armv81m_pmu_reset_again(void);
  * and one of instructions or cycles by the number? `on`: DEMCR.TRCENA. */
 bool armv81m_pmu_watches(bool on);
 bool armv81m_pmu_times(void);
+/* Has one that counts the time an interrupt at its overflow, in how many instructions is
+ * the first; and has one with an interrupt overflowed, since this was last asked? */
+bool armv81m_pmu_alarms(void);
+uint32_t armv81m_pmu_until(uint32_t cyccnt);
+bool armv81m_pmu_overflowed(void);
 /* Does the PMU have CYCCNT count, whatever DWT_CTRL says? */
 bool armv81m_pmu_cycles(void);
 

@@ -54,6 +54,12 @@
  * branch at a time (CFG_ETM_*). The units' registers are on the bus then, for a
  * program that stops the trace and starts it again.
  *
+ * CFG_ONE_EACH is with the trace on or off: the JIT's side is made an event at a
+ * time then, as for a breakpoint (armv7m_dbg_run()), so that that way of running
+ * is held to the interpreter's loop. CFG_MONITOR and CFG_MON_STEP turn
+ * DebugMonitor on, on both sides, with a breakpoint at the program's ninth
+ * halfword and steps.
+ *
  * fuzz_armv8m_jit.c is this file for an ARMv8-M core (FUZZ_ARMV8M),
  * whose interpreter is held to a Cortex-M33: with a limit under either
  * stack, too, a frame and a half below where it starts.
@@ -215,6 +221,9 @@
 #define CFG_ETM_EXCEPTIONS (1u << 24) /* the DWT's packets of them, too */
 #define CFG_ETM_STAMPS (1u << 25) /* and the ITM's times */
 #define CFG_ETM_THRESHOLD (1u << 26)
+#define CFG_ONE_EACH (1u << 27) /* translated, and made an event at a time */
+#define CFG_MONITOR (1u << 28) /* DebugMonitor on, and a breakpoint for it */
+#define CFG_MON_STEP (1u << 29)
 
 /* FUZZ_ARMV8M_TZ: whose the program is, and what the two halves have. */
 #define CFG_NS (1u << 17) /* it starts in the Non-secure state */
@@ -389,7 +398,18 @@ static void etm_on(side_t *sd)
     sd->stream = 0u;
     armv7m_tu_reset(c);
     armv7m_tu_set_swo(c, true, etm_heard, sd);
+    armv7m_dbg_reset(c, true);
+    /* What a debug event has the core do, with nothing in any register that says so:
+     * one side alone. */
+    c->dbg.wanted = (g_cfgetm & CFG_ONE_EACH) != 0u && sd == &g_jit;
+    if (g_cfgetm & (CFG_MONITOR | CFG_MON_STEP)) {
+        (void)armv7m_tu_ops.write(c, 0x2008u, 4u, (CODE_BASE + 16u) | 1u);
+        (void)armv7m_tu_ops.write(c, 0x2000u, 4u, (g_cfgetm & CFG_MONITOR) ? 3u : 2u);
+        (void)armv7m_dbg_write(
+            c, 0xDFCu, (1u << 16) | ((g_cfgetm & CFG_MON_STEP) ? 1u << 18 : 0u));
+    }
     if ((g_cfgetm & CFG_ETM) == 0u) {
+        armv7m_tu_look(c);
         return;
     }
     armv7m_tu_enable(c, true);
@@ -981,6 +1001,10 @@ static void compare(void)
     SAME(shcsr);
     SAME(cfsr);
     SAME(hfsr);
+#if ARMV7M_TU
+    SAME(dbg.dfsr);
+    SAME(dbg.demcr);
+#endif
     SAME(far);
     SAME(cpacr);
     SAME(excl_open);

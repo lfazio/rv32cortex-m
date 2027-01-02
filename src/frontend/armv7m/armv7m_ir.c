@@ -2746,6 +2746,9 @@ static bool a7_take_irq(emu_cpu_t *cpu)
 
 #if ARMV7M_TU
     if (EMU_UNLIKELY(c->tu.exceptions) && armv7m_has_tu(c)) {
+        if (c->dbg.each) {
+            return false; /* an entry is a step, and armv7m_dbg_run's */
+        }
         armv7m_tu_between(c); /* one of the last block's, or one that comes now */
     }
 #endif

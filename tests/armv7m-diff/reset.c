@@ -9,8 +9,7 @@
  * and that it is still there is the first answer.
  *
  * Not asked: VTOR, which an F746 has at its boot address and the emulator at
- * the image (armv7m_ops_reset); what the start-up code writes itself; and
- * DEMCR's other bits, which are the probe's.
+ * the image (armv7m_ops_reset); and what the start-up code writes itself.
  */
 #include "diff.h"
 
@@ -24,6 +23,10 @@
 #define UNLOCK 0xC5ACCE55u
 
 #define MAGIC 0x52455345u
+
+#ifndef DBG_QUIET /* turns without one, before it is believed (dbg.c) */
+#define DBG_QUIET 0x200000u
+#endif
 
 static struct {
     uint32_t magic;
@@ -67,7 +70,14 @@ static const struct {
     {"fpccr", 0xE000EF34u, 0xFFFFFFFFu, 0x40000000u},
     {"fpcar", 0xE000EF38u, 0u, 0x20001000u},
     {"fpdscr", 0xE000EF3Cu, 0xFFFFFFFFu, 0x03000000u},
-    {"trcena", DEMCR, 1u << 24, 1u << 24},
+    /* MON_EN, MON_REQ and every vector catch but the reset's, which would stop it. */
+    {"trcena", DEMCR, 1u << 24, 0x010907F0u},
+    {"demcr", DEMCR, 0x000F07F0u, 0u},
+    {"dfsr", 0xE000ED30u, 0xFFFFFFFFu, 0u},
+    {"fp-ctrl", 0xE0002000u, 0xFFFFFFFFu, 3u},
+    {"fp-comp2", 0xE0002010u, 0xFFFFFFFFu, 0x00001235u}, /* where nothing runs */
+    {"fp-lar", 0xE0002FB0u, 0u, 1u},
+    {"fp-lsr", 0xE0002FB4u, 0xFFFFFFFFu, 0u},
     {"itm-lar", 0xE0000FB0u, 0u, UNLOCK},
     {"itm-ter", 0xE0000E00u, 0xFFFFFFFFu, 0x80000001u},
     {"itm-tpr", 0xE0000E40u, 0xFFFFFFFFu, 0x00000005u},
@@ -162,7 +172,11 @@ static void dirty(void)
     }
     vectors[11] = (uint32_t)(uintptr_t)reset_handler;
     REG(VTOR) = (uint32_t)(uintptr_t)vectors;
+    REG(DEMCR) = 1u << 24 | 1u << 16; /* DebugMonitor, for DFSR */
+    REG(0xE000ED30u) = 0x1Fu; /* HALTED is the probe's */
+    REG(0xE0002FB0u) = UNLOCK;
     __asm__ volatile("dsb; isb");
+    __asm__ volatile("bkpt #1" ::: "r0", "r1", "r2", "r3", "r12", "cc", "memory");
     __asm__ volatile("udf #1" ::: "r0", "r1", "r2", "r3", "r12", "cc", "memory");
     __asm__ volatile("cpsid i");
     REG(DEMCR) |= 1u << 24;
@@ -180,14 +194,15 @@ static void dirty(void)
     for (volatile uint32_t n = 0u; n < 20000u; n++) { /* the console's last */
     }
     keep.cyccnt = REG(CYCCNT);
+    keep.magic = MAGIC;
 }
 
 int main(void)
 {
     if (keep.magic != MAGIC) {
-        keep.magic = MAGIC;
         keep.starts = 0u;
     }
+    keep.magic = 0u; /* a start that is a probe's is the first again */
     keep.starts++;
     diff_putc('\n'); /* what the line says before its first start bit */
     say("start", keep.starts);
@@ -195,6 +210,11 @@ int main(void)
         report();
     }
     if (keep.starts == 1u) {
+        /* The BKPT is DebugMonitor's only where no debugger is, and run.py's goes. */
+        put_s("DBG-WAIT\n");
+        for (uint32_t i = 0u, quiet = 0u; i < 0x4000000u && quiet < DBG_QUIET; i++) {
+            quiet = (REG(0xE000EDF0u) & 1u) != 0u ? 0u : quiet + 1u;
+        }
         dirty();
         __asm__ volatile("mov r2, sp\n"
                          "msr psp, r2\n"
@@ -217,7 +237,6 @@ int main(void)
                          ::"r"(AIRCR), "r"(0x05FA0004u)
                          : "r0", "r1");
     }
-    keep.magic = 0u;
     put_s("DIFF-END\n");
     diff_stop();
 }

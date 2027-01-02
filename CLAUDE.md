@@ -179,6 +179,8 @@ tests/armv7m-diff/run.py ...    # the ARMv7-M frontend against a real M7,
                                 # ARMv8.1-M's against an M55
                                 # (--board n6; --suite pmu: what each event
                                 # of its performance counters counts);
+                                # --suite dbg, tzdbg: breakpoints, steps and
+                                # whose DebugMonitor is;
                                 # --answers FILE replays what it answered
                                 # (ctest armv7m-board-*), --pack makes one
 tests/armv7m-diff/lock.py --board f746|rp2350|n6 ...  # a fault where none can
@@ -452,6 +454,11 @@ Each has cost more than one session, and every one recurred.
   (`fe_exact`) -- and give it what it has not: it said nothing of the flags of a
   vector's arithmetic, and FPSCR not put back passed that replay and a guest on the
   N6 (`vf_ref_arith`, in integers).
+- **What the boards cannot be asked is held to the manual's table, not to a sentence of it**: a probe
+  has the vector catches, so no suite does; "a stacking error is VC_INTERR's" was written as "as
+  well", and a stack limit's fault was nobody's. 31 mutants of it lived; each of 19 causes by each of
+  eight bits leaves none (`catches`). And a stop asked for by the last instruction of a slice was
+  forgotten, which only a budget of two shows (`stands_aside`).
 - **A surviving mutant may be a line that does nothing**: three of
   four SysTick-flag mutants passed a latency test written for them,
   because `scs_write` sets the flag for every SCS write first. Read the
@@ -1537,6 +1544,10 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   issued at once are told as two where a rule says the first: an ISB between them.
 - **The part says which it is**: an "STM32F103" was an F100 and an "L011" an L031
   (`DBGMCU_IDCODE`). And an OpenOCD configuration that names no probe takes the first.
+- **Who may be debugged outlives the reset pin**: DAUTHCTRL, written by a test of it, had the N6
+  refuse its next image until the power was cut, and the RP2350 until its rescue (`run.py`,
+  `tzdbg`). And a part that says nothing may have a probe that says nothing: four of the N6's runs were
+  its ST-LINK's, which a USB reset gave back.
 - **The reset pin does not reset the debug logic**: a run of the N6 cut short in a
   trace's flush left one in progress for the next, then a core that no tool
   found; its debug port has a request for it (`scripts/n6-free.sh`). And a part

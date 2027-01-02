@@ -919,9 +919,9 @@ and the guest, whose clock is its instructions, does not see it. What leaves
 before anybody has come is kept, up to a megabyte.
 
 Not modelled: global timestamps; the DWT's counters of lost cycles, which are
-storage and never overflow, an instruction being one cycle; the halt a
-comparator asks for with a probe on the part (functions 4 to 7 set `MATCHED`
-alone, and this was not asked of the board). A sample of a core asleep does not come, WFI ending at once.
+storage and never overflow, an instruction being one cycle. What a comparator's
+functions 4 to 7 ask for is a debug event, [DebugMonitor's or the
+debugger's](frontend/armv7m.md#breakpoints-and-debugmonitor). A sample of a core asleep does not come, WFI ending at once.
 
 **How it was checked.** The F746 first, before the emulator had a line of it:
 `swo.c` sets the units up in 169 ways and OpenOCD has the ST-LINK read the pin.
@@ -1266,7 +1266,7 @@ And what they have in common:
 - An exception's frame is seen: its stores with the address that it returns to as their pc, its
   loads with the `EXC_RETURN`. The read of the vector table is not seen; a register of the PPB is.
 
-Not modelled: the debug event of a comparator (`ACTION` 1), which sets `MATCHED` and no more. The
+`ACTION` 1 is [a debug event](frontend/armv7m.md#breakpoints-and-debugmonitor). The
 M55's performance counters have its comparators' matches as events, of accesses too, one an
 access (`pmu.c`'s `match-data`). While one watches, the core is run an instruction at a time, as
 the M7's.

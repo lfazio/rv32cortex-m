@@ -50,8 +50,6 @@
 #define SCB_BFAR 0xD38u
 #define SCB_AFSR 0xD3Cu
 #define SCB_CPACR 0xD88u
-#define SCB_DEMCR 0xDFCu
-#define DEMCR_TRCENA (1u << 24)
 #define MPU_TYPE 0xD90u
 #define MPU_CTRL 0xD94u
 #define MPU_RNR 0xD98u
@@ -99,16 +97,13 @@
 #define CCR_WRITABLE_V81 0x0008051Au
 
 /* The interrupts there are, and the system priorities that read as zero
- * and ignore writes: DebugMon's is one on the M33 asked, where it is the
- * Secure state's. Macros, as armv7m_is_v8 is and for the same reason. */
+ * and ignore writes. Macros, as armv7m_is_v8 is and for the same reason. */
 #define NIRQ(c)                                \
     (armv7m_is_v81(c)  ? ARMV81M_NIRQ_IMPL     \
      : armv7m_is_v8(c) ? ARMV8M_NIRQ_IMPL      \
      : armv7m_is_v6(c) ? ARMV6M_NIRQ_IMPL      \
                        : ARMV7M_NIRQ_IMPL)
-#define PRIO_RESERVED(c, exc)                                       \
-    (((exc) >= 7u && (exc) <= 10u) || (exc) == 13u ||               \
-     (armv7m_is_v8(c) && (exc) == ARMV7M_EXC_DEBUGMON))
+#define PRIO_RESERVED(exc) (((exc) >= 7u && (exc) <= 10u) || (exc) == 13u)
 
 /* The lines that exist, per 32-bit bank; the rest are RAZ/WI. */
 static uint32_t impl_mask(const armv7m_cpu_t *c, uint32_t bank)
@@ -322,7 +317,7 @@ static bool byte_read(armv7m_cpu_t *c, uint32_t off, uint8_t *out)
 
     if (prio_byte(c, off, &exc)) {
         /* Reserved system slots read as zero. */
-        const bool reserved = PRIO_RESERVED(c, exc);
+        const bool reserved = PRIO_RESERVED(exc);
 
         *out = reserved ? 0u : c->prio[exc];
         return true;
@@ -339,7 +334,7 @@ static bool byte_write(armv7m_cpu_t *c, uint32_t off, uint8_t v)
     uint32_t exc;
 
     if (prio_byte(c, off, &exc)) {
-        const bool reserved = PRIO_RESERVED(c, exc);
+        const bool reserved = PRIO_RESERVED(exc);
 
         if (!reserved) {
             c->prio[exc] = v & ARMV7M_PRIO_MASK;
@@ -497,7 +492,6 @@ SCS_WORD bool scs_word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
     case SCB_HFSR:
         *out = c->hfsr;
         return true;
-    case SCB_DFSR:
     case SCB_AFSR:
         *out = 0u;
         return true;
@@ -508,11 +502,6 @@ SCS_WORD bool scs_word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
     case SCB_CPACR:
         *out = c->cpacr;
         return true;
-#if ARMV7M_TU
-    case SCB_DEMCR: /* of which the trace units' enable is all there is */
-        *out = armv7m_has_tu(c) && armv7m_tu_enabled() ? DEMCR_TRCENA : 0u;
-        return true;
-#endif
     case MPU_TYPE:
         *out = ARMV7M_MPU_REGIONS_OF(c) << 8;
         return true;
@@ -556,6 +545,11 @@ SCS_WORD bool scs_word_read(armv7m_cpu_t *c, uint32_t off, uint32_t *out)
         *out = MVFR2_FPV5_SP;
         return true;
     default:
+#if ARMV7M_TU
+        if (armv7m_has_tu(c) && armv7m_dbg_read(c, r, out)) {
+            return true;
+        }
+#endif
         break;
     }
     if (r >= NVIC_ISER && r < NVIC_ISER + 0x40u) {
@@ -663,17 +657,6 @@ SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
     case SCB_VTOR:
         c->vtor = v & 0xFFFFFF80u;
         return true;
-#if ARMV7M_TU
-    case SCB_DEMCR:
-        if (!armv7m_has_tu(c)) {
-            return true;
-        }
-        if (armv7m_tu_waits(c)) {
-            return false;
-        }
-        armv7m_tu_enable(c, (v & DEMCR_TRCENA) != 0u);
-        return true;
-#endif
     case SCB_AIRCR:
         if ((v >> 16) == 0x05FAu) {
             c->prigroup = (v >> 8) & 7u;
@@ -758,7 +741,7 @@ SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
     case FP_FPCCR:
         /* Every bit the register defines: a handler clears LSPACT to
          * drop a deferred save (sys.c `fpccr-writable`). */
-        c->fpccr = v & (armv7m_is_v8(c) ? 0xD000067Bu : 0xC000017Bu);
+        c->fpccr = v & (armv7m_is_v8(c) ? 0xD000077Bu : 0xC000017Bu);
         return true;
     case FP_FPCAR:
         c->fpcar = v & ~7u;
@@ -795,6 +778,16 @@ SCS_WORD bool scs_word_write(armv7m_cpu_t *c, uint32_t off, uint32_t v)
         irq_bank_write(c, (r - NVIC_ICPR) >> 2, v, false);
         return true;
     }
+#if ARMV7M_TU
+    if (armv7m_has_tu(c)) {
+        if (armv7m_dbg_waits(c, r) && armv7m_tu_waits(c)) {
+            return false;
+        }
+        if (armv7m_dbg_write(c, r, v)) {
+            return true;
+        }
+    }
+#endif
     {
         bool any = false;
 

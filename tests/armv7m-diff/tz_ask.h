@@ -15,6 +15,7 @@ extern void ask_exceptions(void);
 extern void ask_corners(void);
 extern void ask_v81(void);  /* where TZ_V81M is */
 extern void ask_idau(void); /* ...and TZ_IDAU */
+extern void ask_debug(void); /* alone, where TZ_DEBUG is */
 
 /* tz.S */
 extern void s_vectors(void);
@@ -69,6 +70,7 @@ extern volatile uint32_t s_buf[64];
 #define OP_ICSR 0x56000000u  /* ICSR = a << 8                                  */
 #define OP_ISPR 0x57000000u  /* pend the interrupts of a's low bits            */
 #define OP_MPU 0x58000000u   /* MPU_CTRL = a's low bits                        */
+#define OP_BASEPRI 0x5A000000u /* BASEPRI = a's low bits, and TZ_DEBUG's alone */
 #define OP_SHCSR 0x59000000u /* the Non-secure SHCSR = a's low bits            */
 
 /* Where a context runs: the state, and which of its stacks. */

@@ -51,6 +51,7 @@ typedef struct {
     uint8_t mode;    /* ARMV7M_TU_*                                        */
     bool watch;      /* armv7m_tu_run runs, and not the loop by itself     */
     bool watching;   /* ...and is running it now                           */
+    bool own;        /* ...for one of these units, and not a breakpoint    */
     bool aside;      /* and translated code cannot, in its place           */
     bool traced;     /* it can, and tells the ETM of each branch           */
     bool data;       /* each access is to be told (armv7m_tu_access)       */
@@ -80,6 +81,11 @@ void armv7m_tu_between(const struct armv7m_cpu *c);
 /* The core locks up over the instruction at `pc` (`traced`). */
 void armv7m_tu_locks_up(const struct armv7m_cpu *c, uint32_t pc);
 void armv7m_tu_stops_in(const struct armv7m_cpu *c);
+/* What they watch is to be worked out again: for armv7m_debug.c, whose breakpoints
+ * and steps are watched for with them; and the instruction at `pc` is about to come to
+ * one of those. */
+void armv7m_tu_look(struct armv7m_cpu *c);
+void armv7m_tu_before(struct armv7m_cpu *c, uint32_t pc);
 /* armv7m_run, with the units watching. */
 emu_run_reason_t armv7m_tu_run(struct armv7m_cpu *c, uint32_t budget,
                                uint32_t *retired);
@@ -111,9 +117,10 @@ void armv7m_tu_exception(struct armv7m_cpu *c, uint32_t what, uint32_t exc);
 /* Where the exception that is about to be entered returns to. */
 void armv7m_tu_from(struct armv7m_cpu *c, uint32_t pc);
 
-/* 0xE000_0000, the ITM and then the DWT; and 0xE004_0000, the TPIU, and the ETM. */
+/* 0xE000_0000, the ITM, the DWT and the FPB, which is armv7m_debug.c's; and 0xE004_0000,
+ * the TPIU, and the ETM. */
 #define ARMV7M_TU_BASE 0xE0000000u
-#define ARMV7M_TU_SIZE 0x2000u
+#define ARMV7M_TU_SIZE 0x3000u
 #define ARMV7M_TPIU_BASE 0xE0040000u
 #define ARMV7M_TPIU_SIZE 0x2000u
 extern const struct emu_dev_ops armv7m_tu_ops;

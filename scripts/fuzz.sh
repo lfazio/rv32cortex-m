@@ -111,11 +111,13 @@ case $T in
 *-etm)
     # A trace of the branches alone, with all that a block can still do, with
     # the exceptions' packets and times among it, and with what only the
-    # interpreter can tell: a comparator's pc alone, then a single shot.
+    # interpreter can tell: a comparator's pc alone, then a single shot. Then
+    # one side an event at a time (bit 27), and DebugMonitor's steps too.
     BASE=${T%-etm}
     ISA=$BASE
     SEEDS=$BASE-jit
     WORDS='\000\200\000\000 \000\200\017\000 \000\200\000\003 \000\200\020\000 \000\200\060\000'
+    WORDS="$WORDS"' \000\200\017\010 \000\200\000\070'
     ;;
 esac
 if [ "$T" = g4mh-smp ]; then
@@ -424,15 +426,18 @@ armv6m)
     ;;
 armv7m)
     # And with the trace on: its branches alone, with all that a block can still
-    # do, and with the exceptions' packets and times among it (bits 15 to 25).
+    # do, and with the exceptions' packets and times among it (bits 15 to 25);
+    # one side an event at a time (bit 27), and DebugMonitor's steps too.
     ETM='\000\200\000\000'
     ETMALL='\000\200\017\000'
     ETMEXC='\000\200\000\003'
+    ETMONE='\000\200\017\010'
+    ETMMON='\000\200\000\070'
     for g in coremark dhrystone crypto; do
         text "$B/guest/armv7m-$g.elf" "$B/corpus/a7-$g.text" &&
             seed "$B/corpus/a7-$g.text" "$g" "$Z" "$SMC" "$ETM" "$ETMALL"
     done
-    seeds "$SEEDS" "$Z" "$SMC" "$ETM" "$ETMALL" "$ETMEXC"
+    seeds "$SEEDS" "$Z" "$SMC" "$ETM" "$ETMALL" "$ETMEXC" "$ETMONE" "$ETMMON"
     ;;
 armv8m)
     # Without a stack limit, with one under each stack (bits 15 and 16),

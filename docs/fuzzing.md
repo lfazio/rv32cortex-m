@@ -261,6 +261,12 @@ guest's text under two of these configurations and each seed under three
 by the DWT's comparators of the pc: one address alone, all but one, from one to another,
 and the single-shot control, each time or once.
 
+Three more bits of that word are of the debug events
+([armv7m.md](frontend/armv7m.md#breakpoints-and-debugmonitor)). Bit 27 has the JIT's side made an
+event at a time, as a breakpoint has it, and the other by the interpreter's loop: two ways of
+running one program, which have to end alike. Bits 28 and 29 turn DebugMonitor on for both, with a breakpoint in the program and with
+steps; its handler is one more piece of random code.
+
 `fuzz-armv6m-jit` has a Cortex-M0+'s trace buffer on the bus, in place of them: r7 has its
 address, so that the program reaches it, and bits 15 to 27 of the configuration word turn it on
 and say how large it is, where it stops and where it is written, over the code among others.
@@ -274,7 +280,7 @@ had the buffer.
 with their Security Extension. The configuration words of those two have no bit left, so
 the trace's is one more, the last, and the targets are of their own: the inputs that
 `armv8m-tz` and `armv81m-tz` have saved mean what they did. `scripts/fuzz.sh` seeds them
-with the same programs, each under five traces.
+with the same programs, each under seven traces.
 The first minute of each found a branch that the interpreter's ETM took for none; corrected,
 390,690 inputs of 400 s in five processes each found nothing of the trace, and an index past
 the FPU's registers. One input was stopped by the watchdog's 10 s: 15,200 translations under

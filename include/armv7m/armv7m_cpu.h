@@ -75,6 +75,7 @@
 #endif
 
 #include "armv7m/armv6m_mtb.h"
+#include "armv7m/armv7m_debug.h"
 #include "armv7m/armv7m_tu.h"
 
 #ifdef __cplusplus
@@ -232,6 +233,7 @@ typedef enum {
     ARMV7M_X_PENDED,     /* nothing to add: it has been pended     */
     ARMV7M_X_AGAIN,      /* no exception: once more, with the time told
                           * (armv7m_tu.h)                          */
+    ARMV7M_X_DEBUG,      /* a breakpoint, for DebugMonitor          */
 } armv7m_exc_t;
 
 #if ARMV8M_TZ_ANY
@@ -559,6 +561,9 @@ typedef struct armv7m_cpu {
     armv7m_tu_hot_t tu;
     bool jit_blocked;
 #endif
+#if ARMV7M_TU
+    armv7m_dbg_t dbg;
+#endif
 #if ARMV6M_MTB
     armv6m_mtb_t mtb;
 #endif
@@ -770,7 +775,8 @@ static inline emu_run_reason_t armv7m_watched_run(armv7m_cpu_t *c, uint32_t budg
     }
 #endif
 #if ARMV7M_TU
-    return armv7m_tu_run(c, budget, retired);
+    return c->dbg.each ? armv7m_dbg_run(c, budget, retired)
+                       : armv7m_tu_run(c, budget, retired);
 #else
     return EMU_RUN_BUDGET;
 #endif

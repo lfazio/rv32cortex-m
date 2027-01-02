@@ -150,7 +150,7 @@ void ns_hook(uint32_t *saved, uint32_t apsr)
             special(a, b);
             break;
         case ACT_NEXT:
-            if (exc <= 7u && (er & 0x40u) == 0u) {
+            if ((exc <= 7u || exc == 12u) && (er & 0x40u) == 0u) {
                 frame[6] += insn_len(frame[6]);
             }
             break;

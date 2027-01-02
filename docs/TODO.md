@@ -79,11 +79,6 @@ USB are at the other end of a link ([virtio.md](virtio.md)).
 
 ## armvX-m
 
-- [ ] **Breakpoints and the halting debug registers**: the FPB, DHCSR and its
-      neighbours ([frontend/armv7m.md](frontend/armv7m.md)); DebugMonitor, and with
-      it the interrupt of the M55's performance counters
-      ([frontend/armv81m.md](frontend/armv81m.md#the-performance-counters)); and
-      Secure debug ([frontend/armv8m-tz.md](frontend/armv8m-tz.md)).
 - [ ] **The whole F746 firmware as a guest**: it drives 366 registers of the STM32,
       so it is a model of the part, and a change of direction to be decided first
       ([frontend/armv7m.md](frontend/armv7m.md#not-done)).

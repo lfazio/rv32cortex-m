@@ -257,6 +257,15 @@ RV32 and PowerPC under the JIT failed its two new checks exactly: `stepi`
 ran the guest to its exit loop, and the breakpoint ahead was never hit.
 ARMv7-M passed, because its step had always called the interpreter.
 
+### A guest's own debug events
+
+A Cortex-M program may have debug events of its own: a BKPT, a breakpoint or a watchpoint
+it has set itself, DEMCR's vector catches, C_HALT. With gdb attached they stop the guest
+there, as with a probe, and DFSR says which; DebugMonitor has none of them
+([armv7m.md](frontend/armv7m.md#breakpoints-and-debugmonitor)). The pc stays at a BKPT: go
+on past it with `set $pc += 2`. Without gdb they are DebugMonitor's, and a BKPT is the
+guest's end where that is off.
+
 ## Debugging the emulator on hardware
 
 `--target gdbserver` starts OpenOCD on :3333. Useful when the *firmware*

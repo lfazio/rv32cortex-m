@@ -106,8 +106,9 @@ static const uint16_t k_event[LOOKED_FOR] = {
 static struct {
     uint32_t ctrl;
     uint32_t enabled; /* PMU_CNTENSET */
-    uint32_t irqs;    /* PMU_INTENSET, kept: there is no DebugMonitor */
+    uint32_t irqs;    /* PMU_INTENSET: whose overflow is a debug event */
     uint32_t over;    /* PMU_OVSSET */
+    bool told;        /* one of those has overflowed, and nobody knows it yet */
     uint16_t type[COUNTERS];
     uint16_t count[COUNTERS];
     uint8_t kind[COUNTERS]; /* and what `type` is, of those above */
@@ -160,6 +161,12 @@ static uint32_t counting(void)
     return g.enabled & ~CYCLES;
 }
 
+static void overflows(uint32_t which)
+{
+    g.over |= which;
+    g.told = g.told || (g.irqs & which) != 0u;
+}
+
 static void add(uint32_t i, uint32_t n)
 {
     const uint32_t v = g.count[i] + n;
@@ -167,7 +174,7 @@ static void add(uint32_t i, uint32_t n)
 
     g.count[i] = (uint16_t)v;
     if (wraps != 0u) {
-        g.over |= 1u << i;
+        overflows(1u << i);
         if ((i & 1u) == 0u && g.kind[i + 1u] == CHAIN &&
             ((g.enabled >> (i + 1u)) & 1u) != 0u) {
             add(i + 1u, wraps);
@@ -199,6 +206,51 @@ bool armv81m_pmu_times(void)
     return false;
 }
 
+/* Of those that count the time, has one an interrupt? A chained counter's is its first
+ * half's moment. */
+static uint32_t timed(void)
+{
+    const uint32_t which = counting();
+    uint32_t has = 0u;
+
+    for (uint32_t i = 0u; i < COUNTERS; i++) {
+        if (((which >> i) & 1u) != 0u && g.kind[i] == TIME &&
+            ((g.irqs >> i) & ((i & 1u) == 0u ? 3u : 1u)) != 0u) {
+            has |= 1u << i;
+        }
+    }
+    return has | (armv81m_pmu_cycles() ? g.irqs & CYCLES : 0u);
+}
+
+bool armv81m_pmu_alarms(void)
+{
+    return timed() != 0u;
+}
+
+uint32_t armv81m_pmu_until(uint32_t cyccnt)
+{
+    const uint32_t which = timed();
+    uint32_t n = 0x40000000u;
+
+    if ((which & CYCLES) != 0u && cyccnt != 0u && 0u - cyccnt < n) {
+        n = 0u - cyccnt;
+    }
+    for (uint32_t i = 0u; i < COUNTERS; i++) {
+        if (((which >> i) & 1u) != 0u && 0x10000u - g.count[i] < n) {
+            n = 0x10000u - g.count[i];
+        }
+    }
+    return n;
+}
+
+bool armv81m_pmu_overflowed(void)
+{
+    const bool told = g.told;
+
+    g.told = false;
+    return told;
+}
+
 bool armv81m_pmu_cycles(void)
 {
     return (g.ctrl & CTRL_E) != 0u && (g.enabled & CYCLES) != 0u;
@@ -224,7 +276,7 @@ void armv81m_pmu_went(uint32_t n, bool wrapped)
         n -= step;
     }
     if (wrapped && armv81m_pmu_cycles()) {
-        g.over |= CYCLES;
+        overflows(CYCLES);
     }
 }
 

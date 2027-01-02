@@ -22,7 +22,6 @@ The part's flash is left alone, and a reset brings back what it holds.
 
 import argparse
 import concurrent.futures
-import glob
 import lzma
 import os
 import re
@@ -243,17 +242,7 @@ class Part:
             cmd = [os.path.join(ROOT, "scripts", "rp2350-openocd.sh")]
             cmd += (["--probe", serial] if serial else []) + ["exec"]
         else:
-            ide = os.environ.get("CUBEIDE") or sorted(
-                glob.glob("/opt/st/stm32cubeide_*"))[-1]
-            ocd = sorted(glob.glob(ide + "/plugins/*externaltools.openocd."
-                                   "linux64*/tools/bin/openocd"))[-1]
-            st = sorted(glob.glob(ide + "/plugins/*mcu.debug.openocd_*/"
-                                  "resources/openocd/st_scripts"))[-1]
-            cmd = [ocd, "-s", st, "-c", "source [find interface/stlink-dap.cfg]",
-                   "-c", "transport select dapdirect_swd"]
-            cmd += ["-c", "adapter serial " + serial] if serial else []
-            cmd += ["-c", "source [find target/%s.cfg]" %
-                    {"f746": "stm32f7x", "n6": "stm32n6x"}[a.board]]
+            cmd = run.st_openocd(a.board, serial)
             if a.board == "f746":   # a program that sleeps shuts a probe out
                 cmd += ["-c", "reset_config srst_only srst_nogate "
                               "connect_assert_srst"]

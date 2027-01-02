@@ -375,8 +375,15 @@ endif()
 # links with the network too; and ARMv8-M's with TrustZone has its units at
 # 291 KiB.
 #
+# Breakpoints and DebugMonitor are 5 KiB (the next day): 374 KiB of code with
+# TrustZone, and with the network 436 and 73, of which these 511 hold no more
+# than 2 KiB of anything else.
+#
 if(EMU_GUEST_ARCH_ARMV81M_TZ)
-    set(_n6_rom_kib 372)
+    set(_n6_rom_kib 384)
+    if(EMU_NET)
+        set(_n6_rom_kib 373)
+    endif()
 elseif((RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32) OR _any_armv81m)
     set(_n6_rom_kib 368)
 elseif(EMU_GUEST_ARCH_ARMV8M_TZ)

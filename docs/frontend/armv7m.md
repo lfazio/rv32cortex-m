@@ -36,7 +36,9 @@ silicon was asked.
 | DWT, ITM and TPIU: data trace, pc samples, exceptions, a program's own words, on `--swo` ([trace.md](../trace.md#stage-4-the-dwt-the-itm-and-the-tpiu-and-the-pin)) | asked of the F746 (`swo.c`); the Cortex-M7's alone, not the other cores' |
 | ETM (ETMv4): the instruction trace, in the TPIU's frames beside the ITM's, on `--swo` or `--trace-port` ([trace.md](../trace.md#stage-5-the-etm-and-the-formatter)) | asked of the F746 (`etm.c`); the Cortex-M7's alone; translated code tells it of its branches ([stage 6](../trace.md#stage-6-translated-code-tells-the-etm)) |
 | Two cores (`--cores 2`), on every Cortex-M here | the RP2350's way to share them, asked of its own (`mp.c`) -- [below](#two-cores) |
-| Caches, breakpoints and the halting debug registers | not modelled |
+| The FPB, DebugMonitor, its steps, the DWT's debug events; DFSR, DHCSR, DEMCR | asked of the F746 (`dbg.c`) -- [below](#breakpoints-and-debugmonitor) |
+| DCRSR, and DHCSR as a probe uses it | not modelled: a debugger is the [gdb stub](../gdb.md) |
+| Caches | not modelled |
 
 ---
 
@@ -50,6 +52,7 @@ the reference is silicon.
 ```sh
 tests/armv7m-diff/run.py --seed 1 --count 6000          # generated instructions
 tests/armv7m-diff/run.py --suite sys                    # the system level
+tests/armv7m-diff/run.py --suite dbg                    # breakpoints and steps, the probe gone
 tests/armv7m-diff/run.py --suite raw --from x.elf ...   # encodings, not instructions
 tests/armv7m-diff/run.py --rerun --emu-args=--jit ...   # a stored board run, again
 tests/armv7m-diff/run.py --self                         # no board: JIT vs interpreter
@@ -58,7 +61,7 @@ tests/armv7m-diff/run.py --self                         # no board: JIT vs inter
 Needs `arm-none-eabi-gcc`, `probe-rs` and pyserial; the board's ST-LINK
 virtual COM port at 460800.
 
-Three suites, because they answer different questions.
+Three of its suites here, because they answer different questions.
 
 **Generated instructions** (`gen.py`). Each case loads registers, APSR
 and the FP state from a seeded generator, runs one instruction and
@@ -542,6 +545,54 @@ board. None of it is on a path that a program runs: CoreMark on the F746 takes
 135.78 host cycles an instruction interpreted, for 135.88 before, and 13.13
 translated, for 13.31.
 
+### Breakpoints, and DebugMonitor
+
+A debug event is a probe's, or else an exception of the program's: DebugMonitor, 12.
+`armv7m_debug.c` has what makes one -- BKPT, the breakpoint unit (FPB), a comparator of
+the DWT told to (v7-M's functions 4 to 7, ARMv8-M's action 1), a step and the M55's
+counters -- and who takes it. `tests/armv7m-diff/dbg.c` asked the three parts,
+2027-01-02: 90 lines of the F746's M7, 91 of the RP2350's M33 and 98 of the STM32N6's
+M55, all given back on both backends (ctest `armv*-board-dbg`).
+
+| | M7 | M33 | M55 |
+|---|---|---|---|
+| BKPT, DebugMonitor masked | HardFault, `HFSR.DEBUGEVT` and `DFSR.BKPT` | without `DFSR.BKPT` | as the M33 |
+| a comparator of the FPB, DebugMonitor masked or off | HardFault | nothing: the instruction is executed | as the M33 |
+| a BKPT that a step has come to, in `DFSR` | `BKPT` | `BKPT` and `HALTED` | `BKPT` |
+| a watchpoint that nobody takes: `MATCHED` | set | set if DebugMonitor is on and masked | not set |
+| what DHCSR keeps of a program's write | C_MASKINTS | C_HALT, C_STEP, C_MASKINTS | C_HALT |
+| `FP_LAR`, the lock | there, and unlocked at power-on | none | none |
+
+On all three:
+
+- **The FPB is version 2 with eight comparators and none for a literal.** One matches
+  either half of a 32-bit instruction, and an instruction whose IT condition fails as
+  well as another.
+- "Cannot be taken" is by the group priority (`PRIGROUP`), not by the subpriority.
+- **BKPT is executed whatever its IT condition**, which was wrong here: it was skipped.
+- A watchpoint's event comes after the access, when the core gets to it. That moment is
+  the pipeline's and is not compared; here it is the next instruction.
+- **A watchpoint that DebugMonitor cannot be taken for is lost**; MON_PEND written, and a
+  counter's overflow, wait.
+- A step is one instruction, or one exception's entry. An SVC and its handler's entry are
+  one step, and a handler of a higher priority is not stepped.
+- A reset by SYSRESETREQ leaves the FPB and DEMCR's vector catches as they were, and
+  clears what is DebugMonitor's (`reset.c`, now 113 lines).
+
+**A BKPT with DebugMonitor off stays the guest's "stop here"**, as every guest of this
+repository uses it, where the parts have a HardFault. It is the one line of the suite
+that the emulator is not asked.
+
+**Nothing of this is asked while the core runs.** With a breakpoint enabled, a step on, or
+a watchpoint of a pc, the core goes one event at a time in `armv7m_dbg_run`, by the switch
+that the trace units have already, and translated code stands aside; otherwise there is no
+test for it. `test_armvm_debug.c` cuts a run at six strides on both backends and has the
+same turns each time; and the three trace fuzzers run one side so and the other
+translated, whose traces have to be the same bytes (`CFG_ONE_EACH`).
+
+Attached, [gdb](../gdb.md#a-guests-own-debug-events) has the events, and DebugMonitor none.
+Not modelled: VC_CORERESET, and ARMv8.1-M's unprivileged debug but for DEMCR.UMON_EN.
+
 ## A system reset
 
 AIRCR.SYSRESETREQ starts the guest again, on all six Cortex-Ms: every core is
@@ -554,7 +605,7 @@ emu: core 0: system reset by SYSRESETREQ, pc 08000258; the guest starts again
 ```
 
 The F746 was asked what it leaves (`tests/armv7m-diff/reset.c`, `run.py --suite
-reset`, 2027-01-01): 103 lines, all given back on both backends, and replayed by
+reset`, 2027-01-01 and 02): 113 lines, all given back on both backends, and replayed by
 `ctest -R board-reset`. SRAM1 and the ITCM keep what they held, and the
 registers of the system are a start's. **The trace units are not reset at all**:
 DEMCR.TRCENA, the DWT, the ITM, the TPIU and the ETM are as the program left

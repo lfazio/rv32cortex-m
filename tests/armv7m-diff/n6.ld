@@ -26,7 +26,7 @@ __ram_end = ORIGIN(RAM) + LENGTH(RAM);
 SECTIONS {
     .secure  : { KEEP(*(.secure)) } > SECURE
     .vectors : { KEEP(*(.vectors)) } > CODE AT> LOAD
-    .text    : { *(.text*) *(.rodata*) } > CODE AT> LOAD
+    .text    : ALIGN_WITH_INPUT { *(.text*) *(.rodata*) } > CODE AT> LOAD
     /* sys.c executes from this under an MPU region. */
     .sram1 (NOLOAD) : { . = ALIGN(1024); *(.sram1) *(.sram1_more) } > RAM
     .data : {

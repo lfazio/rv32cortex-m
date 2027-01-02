@@ -91,11 +91,12 @@ class Tz:
     is the board's own of the image."""
 
     def __init__(self, frontend, srcs, ram=0x20000000, load=0, defines=(),
-                 more=(), part=None):
+                 more=(), part=None, debug=()):
         self.frontend = frontend
         self.srcs = srcs
         self.more = list(more)      # questions only it is asked
         self.part = part            # the emulator's --part
+        self.debug = list(debug)    # what tz_dbg.c needs there
         self.ram = ram
         self.load = load            # from an address to where it is loaded
         self.defines = ["TZ_RAM=0x%xu" % ram] + list(defines)
@@ -127,7 +128,7 @@ BOARDS = {
                     "rp2350_emu.ld", ["-fdata-sections"],
                     tz=Tz("armv8m-tz", ["rp2350_con.c"],
                           defines=["TZ_IDAU"], more=["tz_idau.c"],
-                          part="rp2350"),
+                          part="rp2350", debug=["TZ_HOLD=0x20040000u"]),
                     etm=Kept("rp2350_pin.c", "rp2350.ld", 0x21000000, 0x20000000),
                     two=True),
     # The STM32N6's Cortex-M55, Non-secure as well (n6_start.S). RAM is
@@ -166,19 +167,21 @@ def sh(cmd, **kw):
     return r
 
 
-def build_tz(out, target):
+def build_tz(out, target, suite):
     """The Security Extension's suite: one image for both but for the
     console, linked at the part's RAM (tz.ld)."""
     elf = os.path.join(out, target + ".elf")
     tz = BOARD.tz
     objs = []
-    for src in (["tz.S", "tz.c", "tz_state.c", "tz_exc.c", "tz_corners.c",
-                 "tz_ns.c"] + tz.more +
+    debug = suite == "tzdbg"
+    for src in (["tz.S", "tz.c", "tz_ns.c"] +
+                (["tz_dbg.c"] if debug else
+                 ["tz_state.c", "tz_exc.c", "tz_corners.c"] + tz.more) +
                 (["emu_con.c"] if target == "emu" else tz.srcs)):
         objs.append(os.path.join(out, src.replace(".", "_") + ".o"))
         sh(["arm-none-eabi-gcc", "-mcpu=" + BOARD.cpu] + CFLAGS +
            ["-fno-jump-tables", "-fno-tree-loop-distribute-patterns"] +
-           ["-D" + d for d in tz.defines + DEFINES] +
+           ["-D" + d for d in tz.defines + DEFINES + (["TZ_DEBUG"] + tz.debug if debug else [])] +
            ["-Wa,-I" + HERE, "-c", os.path.join(HERE, src), "-o", objs[-1]])
     sh(["arm-none-eabi-gcc", "-mcpu=" + BOARD.cpu, "-mthumb", "-nostdlib",
         "-Wl,--no-warn-rwx-segments", "-Wl,--build-id=none",
@@ -190,8 +193,8 @@ def build_tz(out, target):
 
 
 def build(out, target, suite="cases"):
-    if suite == "tz":
-        return build_tz(out, target)
+    if suite in ("tz", "tzdbg"):
+        return build_tz(out, target, suite)
     elf = os.path.join(out, target + ".elf")
     if target == "emu":
         srcs = [os.path.join(GUEST, "start.S"), os.path.join(HERE, "emu_con.c"),
@@ -201,7 +204,7 @@ def build(out, target, suite="cases"):
                 ["-T", os.path.join(HERE, BOARD.ld)])
     if suite == "swo" and BOARD.etm:
         body = [os.path.join(HERE, s) for s in ("swo8.c", "swo8.S", "swo.S")]
-    elif suite in ("sys", "swo", "etm"):
+    elif suite in ("sys", "swo", "etm", "dbg"):
         body = [os.path.join(HERE, suite + ".c"), os.path.join(HERE, suite + ".S")]
     elif suite in ("mp", "reset"):
         body = [os.path.join(HERE, suite + ".c")]
@@ -230,7 +233,13 @@ def build(out, target, suite="cases"):
         flags += BOARD.etm.flags
     if suite == "mp" and target != "emu":
         flags.append("-DDIFF_SECURE")
-    if suite in ("sys", "swo", "etm", "reset", "pmu"):
+    if target == "emu":
+        flags += ["-D" + d for d in NO_PROBE]
+    if suite == "dbg" and target != "emu":
+        flags.append("-DDIFF_BOARD")
+    if suite in MONITOR and target != "emu":
+        flags.append("-DDIFF_MONITOR")
+    if suite in ("sys", "swo", "etm", "reset", "pmu", "dbg"):
         # sys.c moves values through s0 itself; floats still travel in core
         # registers, so nothing else about the build changes.
         flags[flags.index("-mfloat-abi=soft")] = "-mfloat-abi=softfp"
@@ -300,8 +309,15 @@ def run_emu(out, emu, extra=()):
 # name to read them, and whether the TPIU's formatter is on.
 PINS = {"swo": 0, "etm": 1}
 
+# Those that ask an ARMv8-M about DebugMonitor, which the harness's state is then given.
+MONITOR = ("sys", "dbg", "tzdbg")
+
+# The turns that they wait to believe that no debugger is there (DBG-WAIT), where none can
+# be. Not tz_dbg.c's: it logs addresses, and the constant's length would move them.
+NO_PROBE = ["DBG_QUIET=0x20u"]
+
 # Those that print a line a question and not one a case.
-LINES = ("sys", "tz", "mp", "reset", "pmu") + tuple(PINS)
+LINES = ("sys", "tz", "tzdbg", "mp", "reset", "pmu", "dbg") + tuple(PINS)
 
 
 def whole(a, text):
@@ -435,12 +451,19 @@ def board_run_module():
     return m
 
 
-def run_rp2350(out, probe, timeout, lockup=False):
+def run_rp2350(out, probe, timeout, cut=False, hold=False):
     """The harness loaded into the RP2350's SRAM and started there: its
     flash is neither read nor written, and a reset brings back whatever
     program it holds -- which is how this leaves the board."""
+    def rescue():           # DAUTHCTRL, as run_n6 has it
+        sh([os.path.join(ROOT, "scripts", "rp2350-openocd.sh")] +
+           (["--probe", probe] if probe else []) + ["rescue"],
+           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
     br = board_run_module()
     elf = os.path.abspath(os.path.join(out, "board.elf"))
+    if cut:
+        rescue()            # one that was broken off has left it
     b = br.Rp2350(out, probe, elf)
     if not b.start(flash=False):
         why = b.why()
@@ -450,11 +473,20 @@ def run_rp2350(out, probe, timeout, lockup=False):
     t0 = last = time.time()
     # A case prints a line, so silence is the end: a case that took the
     # stack or the vectors with it leaves nothing to print the next.
+    there = True
     while time.time() - t0 < timeout and time.time() - last < 5.0:
         got = b.read(65536)
         if got:
             buf += got
             last = time.time()
+        if there and LET_GO in buf:
+            b.cmd(NO_DEBUGGER)
+            if hold:    # it may not look: tz_dbg.c has the Secure state closed
+                b.cmd("rtt stop")
+                time.sleep(4.0)
+                b.cmd("rtt start")
+                last = time.time()
+            there = False
         if b"DIFF-END" in buf:
             t1 = time.time()
             while time.time() - t1 < 0.2:
@@ -471,6 +503,8 @@ def run_rp2350(out, probe, timeout, lockup=False):
     b.cmd("reset halt")
     b.cmd("resume")
     b.close()
+    if cut:
+        rescue()
     text = buf.decode("latin1").replace("\r", "")
     with open(os.path.join(out, "board.out"), "w") as f:
         f.write(text)
@@ -494,7 +528,38 @@ def n6_tools():
             shutil.which("arm-none-eabi-gdb") or ""]
 
 
-def run_n6(out, port, probe, timeout, lockup=False):
+def st_openocd(board, serial):
+    """ST's OpenOCD, from its IDE, with one of its boards: the command."""
+    import glob
+
+    ide = os.environ.get("CUBEIDE") or sorted(
+        glob.glob("/opt/st/stm32cubeide_*"))[-1]
+    ocd = sorted(glob.glob(ide + "/plugins/*externaltools.openocd."
+                           "linux64*/tools/bin/openocd"))[-1]
+    st = sorted(glob.glob(ide + "/plugins/*mcu.debug.openocd_*/"
+                          "resources/openocd/st_scripts"))[-1]
+    return ([ocd, "-s", st, "-c", "source [find interface/stlink-dap.cfg]",
+             "-c", "transport select dapdirect_swd"] +
+            (["-c", "adapter serial " + serial] if serial else []) +
+            ["-c", "source [find target/%s.cfg]" %
+             {"f746": "stm32f7x", "n6": "stm32n6x"}[board]])
+
+
+# What dbg.c prints once it waits for the probe to leave it alone, and what a
+# probe writes for that: DHCSR, its key and no C_DEBUGEN. probe-rs puts the bit
+# back as it goes; the N6's gdbserver has taken it away by itself.
+LET_GO = b"DBG-WAIT"
+NO_DEBUGGER = "poll off; mww 0xE000EDF0 0xA05F0000"
+
+
+def let_go(probe):
+    sh(st_openocd("f746", (probe or "").split(":")[-1]) +
+       ["-c", "gdb_port disabled", "-c", "telnet_port disabled", "-c",
+        "tcl_port disabled", "-c", "init; %s; shutdown" % NO_DEBUGGER],
+       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def run_n6(out, port, probe, timeout, cut=False):
     """The harness loaded into the N6's AXISRAM and started there, as its
     firmware is. The console is read from before the load: the core runs
     from the moment gdb detaches."""
@@ -506,11 +571,13 @@ def run_n6(out, port, probe, timeout, lockup=False):
     # stops the bus for good, their clocks being off, and after one the
     # reset n6-load.sh asks of the core does nothing: every run then printed
     # nothing, behind a load that said it had worked.
-    subprocess.run([os.path.join(tools[1], "STM32_Programmer_CLI"), "-q", "-c",
-                    "port=SWD"] +
-                   (["sn=" + probe.split(":")[-1]] if probe else []) +
-                   ["mode=UR", "reset=HWrst"], stdout=subprocess.DEVNULL,
-                   stderr=subprocess.DEVNULL)
+    def again(how):
+        subprocess.run([os.path.join(tools[1], "STM32_Programmer_CLI"), "-q", "-c",
+                        "port=SWD"] +
+                       (["sn=" + probe.split(":")[-1]] if probe else []) + how,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    again(["mode=POWERDOWN"] if cut else ["mode=UR", "reset=HWrst"])
     ser = serial.Serial(port, 921600, timeout=0.05)
     ser.reset_input_buffer()
     load = subprocess.Popen(
@@ -538,6 +605,10 @@ def run_n6(out, port, probe, timeout, lockup=False):
             break
     load.wait()
     ser.close()
+    if cut:
+        # DAUTHCTRL outlives every reset, and shuts a debugger out of the Secure
+        # state, which is the one that an image is loaded in.
+        again(["mode=POWERDOWN"])
     # What came before the harness is the last program's.
     at = max(buf.rfind(b"DIFF-BEGIN"), buf.rfind(b"SYS-BEGIN"))
     text = buf[max(at, 0):].decode("latin1").replace("\r", "")
@@ -546,11 +617,11 @@ def run_n6(out, port, probe, timeout, lockup=False):
     return text
 
 
-def run_board(out, port, baud, probe, timeout, lockup=False):
+def run_board(out, port, baud, probe, timeout, lockup=False, cut=False, hold=False):
     if BOARD is BOARDS["rp2350"]:
-        return run_rp2350(out, probe, timeout, lockup)
+        return run_rp2350(out, probe, timeout, cut, hold)
     if BOARD is BOARDS["n6"]:
-        return run_n6(out, port, probe, timeout, lockup)
+        return run_n6(out, port, probe, timeout, cut)
     import serial  # pyserial; only the board run needs it
 
     elf = os.path.join(out, "board.elf")
@@ -572,8 +643,12 @@ def run_board(out, port, baud, probe, timeout, lockup=False):
     subprocess.run(["probe-rs", "reset"] + chip)
     buf = b""
     t0 = time.time()
+    there = True
     while time.time() - t0 < timeout:
         buf += ser.read(65536)
+        if there and LET_GO in buf:
+            let_go(probe)
+            there = False
         if b"DIFF-END" in buf:
             buf += ser.read(4096)
             break
@@ -1022,8 +1097,8 @@ def main():
     ap.add_argument("--no-emu", action="store_true",
                     help="ask the board and keep what it says: of units that "
                          "the emulator has not got, an M33's or an M55's ETM")
-    ap.add_argument("--suite", choices=["cases", "sys", "raw", "mve", "tz", "swo",
-                                        "etm", "mp", "reset", "pmu"],
+    ap.add_argument("--suite", choices=["cases", "sys", "raw", "mve", "tz", "tzdbg", "swo",
+                                        "etm", "mp", "reset", "pmu", "dbg"],
                     default="cases",
                     help="raw: encodings rather than instructions, see "
                          "rawgen.py; tz: the Security Extension, from the "
@@ -1091,7 +1166,7 @@ def main():
     global BOARD, GATE, PERMIT
     BOARD = BOARDS[a.board]
     GATE = a.behind_gate
-    if a.suite == "tz":
+    if a.suite in ("tz", "tzdbg"):
         if BOARD.tz is None:
             sys.exit("--suite tz: this board has no Security Extension")
         BOARD.frontend = BOARD.tz.frontend
@@ -1203,7 +1278,8 @@ def main():
         board_text = run_swo(a.out, a.port, a.baud, a.probe, a.timeout, a.suite)
     else:
         board_text = run_board(a.out, a.port, a.baud, a.probe, a.timeout,
-                               lockup=(a.suite == "sys"))
+                               lockup=(a.suite == "sys"), cut=(a.suite in MONITOR),
+                               hold=(a.suite == "tzdbg"))
     if a.no_emu:
         print("the board said %d lines" % sum(l.startswith(("c ", "t "))
                                               for l in board_text.splitlines()))

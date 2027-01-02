@@ -24,17 +24,29 @@ volatile uint32_t s_buf[64] __attribute__((aligned(256)));
 /* The console                                                         */
 /* ------------------------------------------------------------------ */
 
+/* TZ_HOLD: where the text waits for the end. A probe that reads the console in the
+ * Secure state's memory is refused while tz_dbg.c has closed it, and comes no more. */
+#ifdef TZ_HOLD
+static uint32_t held;
+static void out(char c)
+{
+    ((volatile char *)TZ_HOLD)[held++] = c;
+}
+#else
+#define out diff_putc
+#endif
+
 static void puts_(const char *s)
 {
     while (*s != '\0') {
-        diff_putc(*s++);
+        out(*s++);
     }
 }
 
 static void putx(uint32_t v)
 {
     for (int i = 28; i >= 0; i -= 4) {
-        diff_putc("0123456789abcdef"[(v >> i) & 0xFu]);
+        out("0123456789abcdef"[(v >> i) & 0xFu]);
     }
 }
 
@@ -43,10 +55,10 @@ void emit(const char *name)
     puts_("t ");
     puts_(name);
     for (uint32_t i = 0u; i < ns_nlog; i++) {
-        diff_putc(' ');
+        out(' ');
         putx(ns_log[i]);
     }
-    diff_putc('\n');
+    out('\n');
     ns_nlog = 0u;
 }
 
@@ -127,7 +139,11 @@ static void log_fault(void)
  * exception returns by has r4 to r11 under it, and a Secure one's has not.
  * clean() puts down what is left active.
  */
+#ifdef TZ_DEBUG /* each step is one */
+#define MANY 24u
+#else
 #define MANY 8u
+#endif
 
 void s_bail(uint32_t under)
 {
@@ -305,7 +321,7 @@ void s_hook(uint32_t *saved, uint32_t apsr)
             special(a, b);
             break;
         case ACT_NEXT:
-            if (exc <= 7u) {
+            if (exc <= 7u || exc == 12u) {
                 frame[6] += insn_len(frame[6]);
             }
             break;
@@ -371,6 +387,11 @@ uint32_t s_gate_echo(uint32_t a, uint32_t lr)
         MPU_CTRL = a & 0xFFu;
         barrier();
         break;
+#ifdef TZ_DEBUG
+    case OP_BASEPRI:
+        MSR(basepri, a & 0xFFu);
+        break;
+#endif
     case OP_SHCSR:
         NSV(SHCSR) = a & 0xFFFFFFu;
         barrier();
@@ -699,6 +720,17 @@ void fp_in_use(uint32_t bg)
 
 /* ------------------------------------------------------------------ */
 
+static void say(const char *s)
+{
+    while (*s != '\0') {
+        diff_putc(*s++);
+    }
+}
+
+#ifndef DBG_QUIET
+#define DBG_QUIET 0x200000u
+#endif
+
 int main(void)
 {
     /* Nobody's memory, and what is after the last of the gates. */
@@ -725,7 +757,21 @@ int main(void)
     SAU_RLAR = 0x2FFFFFE1u;
     SAU_CTRL = 1u;
     barrier();
-    puts_("SYS-BEGIN\n");
+    say("SYS-BEGIN\n");
+#ifdef TZ_DEBUG
+    /* DebugMonitor is a program's only where no debugger is (dbg.c). */
+    say("DBG-WAIT\n");
+    for (uint32_t i = 0u, quiet = 0u; i < 0x4000000u && quiet < DBG_QUIET; i++) {
+        quiet = (REG(0xE000EDF0u) & 1u) != 0u ? 0u : quiet + 1u;
+    }
+    ask_debug();
+#ifdef TZ_HOLD
+    for (uint32_t i = 0u; i < held; i++) {
+        diff_putc(((volatile char *)TZ_HOLD)[i]);
+    }
+    held = 0u;
+#endif
+#else
     ask_state();
     ask_exceptions();
     ask_corners();
@@ -735,6 +781,7 @@ int main(void)
 #ifdef TZ_IDAU
     ask_idau();
 #endif
-    puts_("DIFF-END\n");
+#endif
+    say("DIFF-END\n");
     diff_stop();
 }

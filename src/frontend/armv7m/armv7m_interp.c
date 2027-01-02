@@ -1120,6 +1120,11 @@ static EMU_ALWAYS_INLINE X t16_misc(armv7m_cpu_t *c, uint16_t insn, uint32_t pc)
         return ldm_stm(c, ARMV7M_SP, list, pop, !pop, true);
     }
     if ((insn & 0xFF00u) == 0xBE00u) { /* BKPT */
+#if ARMV7M_TU
+        if (armv7m_has_tu(c) && armv7m_dbg_bkpt(c)) {
+            return ARMV7M_X_DEBUG;
+        }
+#endif
         return ARMV7M_X_BKPT;
     }
     if ((insn & 0xFF00u) == 0xBF00u) { /* IT, and the hints */
@@ -2708,7 +2713,8 @@ static EMU_ALWAYS_INLINE bool it_ignores_condition(uint16_t hw, uint16_t w1,
 {
     if (len == 2u) {
         return ((hw & 0xF000u) == 0xD000u && ((hw >> 9) & 7u) != 7u) ||
-               (hw & 0xF500u) == 0xB100u; /* B<cond> T1, CBZ, CBNZ */
+               (hw & 0xF500u) == 0xB100u || /* B<cond> T1, CBZ, CBNZ */
+               (hw & 0xFF00u) == 0xBE00u;   /* BKPT */
     }
 #if ARMV8M_TZ_ANY
     if (hw == 0xE97Fu && w1 == 0xE97Fu) {

@@ -83,6 +83,7 @@ void test_armv81m_pmu(void);
 void test_armv81m_native(void);
 void test_armv7m_cores(void); /* any Cortex-M */
 void test_armvm_window(void); /* any Cortex-M */
+void test_armvm_debug(void);  /* any but the M0+ */
 #if EMU_GUEST_ARCH_ARMV6M
 void test_armv6m(void);
 void test_armv6m_mtb(void);

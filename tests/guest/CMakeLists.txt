@@ -304,6 +304,14 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
                 add_armv7m_guest(fpmix-${_cpu} NO_V6 ${_only} SOURCES start.S fpmix.c
                                  EXTRA_SOURCES "${_rows}"
                                  FLAGS -mcpu=cortex-${_cpu} ${_fpu} -mfloat-abi=hard)
+                # One maker of the rows, which are a guest of two cores: two made them
+                # at once, and a third read what was there by then.
+                add_custom_target(fpmix-${_cpu}-rows DEPENDS "${_rows}")
+                foreach(_arch armv7m armv8m armv81m)
+                    if(TARGET guest-${_arch}-fpmix-${_cpu})
+                        add_dependencies(guest-${_arch}-fpmix-${_cpu} fpmix-${_cpu}-rows)
+                    endif()
+                endforeach()
             endforeach()
             # And of Helium's, its VPT blocks and tail-predicated loops (vecmix.py).
             set(_rows "${_m7_dir}/vecmix-rows.S")

@@ -140,6 +140,9 @@ uint32_t tz_target(const armv7m_cpu_t *c, uint32_t exc, bool s)
     case ARMV7M_EXC_HARDFAULT:
         s = s || !TZ_BFHFNMINS(c);
         break;
+    case ARMV7M_EXC_DEBUGMON:
+        s = TZ_SDME(c);
+        break;
     case ARMV7M_EXC_MEMMANAGE:
     case ARMV7M_EXC_USAGEFAULT:
     case ARMV7M_EXC_SVCALL:
@@ -226,6 +229,7 @@ static bool enabled(const armv7m_cpu_t *c, uint32_t excn)
         return (c->tz_shcsr & SHCSR_SECUREFAULTENA) != 0u;
     case ARMV7M_EXC_NMI:
     case ARMV7M_EXC_SVCALL:
+    case ARMV7M_EXC_DEBUGMON: /* DEMCR.MON_PEND has it whatever MON_EN says */
     case ARMV7M_EXC_PENDSV:
     case ARMV7M_EXC_SYSTICK:
         return true;
@@ -594,7 +598,8 @@ static void reserve_fp(armv7m_cpu_t *c, uint32_t at, bool over)
                                    FPCCR_SFRDY | FPCCR_MONRDY)) |
                   (s ? FPCCR_S : 0u) | (now > -1 ? FPCCR_HFRDY : 0u) |
                   (READY(bf) ? FPCCR_BFRDY : 0u) |
-                  (READY(ARMV8M_EXC_SECUREFAULT) ? FPCCR_SFRDY : 0u);
+                  (READY(ARMV8M_EXC_SECUREFAULT) ? FPCCR_SFRDY : 0u) |
+                  ARMV7M_MONRDY(c);
 #undef READY
 }
 
@@ -1095,7 +1100,7 @@ bool tz_take(armv7m_cpu_t *c, uint32_t excn, uint32_t return_pc)
         x = taken(c, excn, false, IGNORE_NONE, &er);
     }
     late(c, excn, x, er, return_pc);
-    return c->state == EMU_STATE_RUNNING;
+    return c->state != EMU_STATE_HALTED;
 }
 
 /*
@@ -1157,6 +1162,11 @@ void tz_raise(armv7m_cpu_t *c, armv7m_exc_t x, uint32_t pc)
     case ARMV7M_X_PENDED:
         excn = 0u;
         break;
+#if ARMV7M_TU
+    case ARMV7M_X_DEBUG: /* of the state's, or of the one DebugMonitor is for */
+        excn = tz_target(c, armv7m_dbg_raised(c), s || TZ_SDME(c));
+        break;
+#endif
     default:
         lockup(c, pc);
         return;
