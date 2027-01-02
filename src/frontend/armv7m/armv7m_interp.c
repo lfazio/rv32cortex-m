@@ -2243,6 +2243,11 @@ static X strex(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t rt,
 {
     uint32_t no = 1u;
 
+#if ARMV7M_TU && ARMV81M_ANY
+    if (EMU_UNLIKELY(c->tu.data) && !c->excl_open && armv7m_is_v81(c)) {
+        armv7m_tu_access(c, addr, size, c->r[rt], true); /* all the same, an M55's */
+    }
+#endif
     if (c->excl_open) {
         X x;
 

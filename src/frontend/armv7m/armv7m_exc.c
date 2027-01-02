@@ -600,6 +600,11 @@ armv7m_exc_t armv7m_mem_read_checked(armv7m_cpu_t *c, uint32_t addr,
             return ARMV7M_X_AGAIN;
         }
 #endif
+#if ARMV7M_TU && ARMV8M_ANY
+        if (EMU_UNLIKELY(c->tu.data) && armv7m_is_v8(c)) {
+            armv7m_tu_refused(c, addr, size, 0u, false);
+        }
+#endif
         fault_at(c, BFSR_PRECISERR, BFSR_BFARVALID, addr);
         if (bus_error_ignored(c)) {
             *out = 0u;
@@ -671,6 +676,11 @@ armv7m_exc_t armv7m_mem_write_checked(armv7m_cpu_t *c, uint32_t addr,
 #if ARMV7M_TU
         if (armv7m_tu_again(c)) {
             return ARMV7M_X_AGAIN;
+        }
+#endif
+#if ARMV7M_TU && ARMV8M_ANY
+        if (EMU_UNLIKELY(c->tu.data) && armv7m_is_v8(c)) {
+            armv7m_tu_refused(c, addr, size, v, true);
         }
 #endif
         if (armv7m_is_v6(c) ||
@@ -1109,7 +1119,7 @@ bool armv7m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
 #endif
 #if ARMV7M_TU
     if (EMU_UNLIKELY(c->tu.exceptions)) {
-        armv7m_tu_from(return_pc);
+        armv7m_tu_from(c, return_pc);
     }
 #endif
     uint32_t d = push_stack(c, return_pc);

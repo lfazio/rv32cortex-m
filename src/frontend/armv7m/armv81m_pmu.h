@@ -51,6 +51,8 @@ void armv81m_pmu_went(uint32_t n, bool wrapped);
 
 /* The instruction at `pc` is about to be run; and it was. */
 void armv81m_pmu_next(const armv7m_cpu_t *c, uint32_t pc);
+/* And of an access that it made, which of the DWT's comparators have it. */
+void armv81m_pmu_matched(uint32_t which);
 void armv81m_pmu_made(const armv7m_cpu_t *c);
 /* An exception's entry or exit, or the return that follows one (ARMV7M_TU_*), and the
  * address that an entry saved. */

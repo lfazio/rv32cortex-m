@@ -8,7 +8,11 @@
     .syntax unified
     .thumb
     .text
+#if __ARM_ARCH == 7
     .balign 32
+#else
+    .balign 256 /* whose pcs are also said by their low byte alone */
+#endif
     .global swo_ops
 swo_ops:
 

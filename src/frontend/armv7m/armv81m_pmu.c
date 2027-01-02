@@ -657,6 +657,11 @@ void armv81m_pmu_next(const armv7m_cpu_t *c, uint32_t pc)
     g.is |= (uint64_t)armv7m_tu_matches(pc) << MATCH;
 }
 
+void armv81m_pmu_matched(uint32_t which)
+{
+    tell(g.on, (uint64_t)which << MATCH, 0u);
+}
+
 void armv81m_pmu_made(const armv7m_cpu_t *c)
 {
     if (g.valid) {

@@ -199,7 +199,9 @@ def build(out, target, suite="cases"):
     else:
         srcs = ([os.path.join(HERE, s) for s in BOARD.srcs] +
                 ["-T", os.path.join(HERE, BOARD.ld)])
-    if suite in ("sys", "swo", "etm"):
+    if suite == "swo" and BOARD.etm:
+        body = [os.path.join(HERE, s) for s in ("swo8.c", "swo8.S", "swo.S")]
+    elif suite in ("sys", "swo", "etm"):
         body = [os.path.join(HERE, suite + ".c"), os.path.join(HERE, suite + ".S")]
     elif suite in ("mp", "reset"):
         body = [os.path.join(HERE, suite + ".c")]
@@ -220,9 +222,9 @@ def build(out, target, suite="cases"):
             body[1] = obj
     flags = (["-mcpu=" + BOARD.cpu] + CFLAGS + BOARD.cflags +
              ["-D" + d for d in DEFINES])
-    if suite == "etm" and BOARD.etm:
+    if suite in PINS and BOARD.etm:
         flags.append(BOARD.etm.hole)
-    if suite == "etm" and BOARD.etm and target != "emu":
+    if suite in PINS and BOARD.etm and target != "emu":
         srcs = ([os.path.join(HERE, s) for s in BOARD.srcs + [BOARD.etm.src]] +
                 ["-T", os.path.join(HERE, BOARD.etm.ld)])
         flags += BOARD.etm.flags
@@ -309,8 +311,12 @@ def whole(a, text):
     if a.suite in PINS:
         with open(os.path.join(a.out, "emu.swo"), "rb") as f:
             raw = f.read()
-        text += "\n" + (etm_lines(raw, text) if a.suite == "etm"
-                        else __import__(a.suite).lines(raw))
+        text += "\n" + pin_lines(a.suite, raw, text)
+    if a.suite == "swo" and a.frontend in ("armv8m", "armv81m"):
+        # A frame's loads have the pc of EXC_RETURN, in which a core of one state has
+        # no stack of the Secure one's, where the part was asked.
+        text = re.sub(r"=ffffff([ab])8\b",
+                      lambda m: "=ffffff%x8" % (int(m.group(1), 16) | 4), text)
     if a.suite == "etm" and BOARD.etm:
         # The runner has its screen at 0x30000000, so there its RAM is not; what is
         # not ours or a gate has the other state's name on the part too (etm8.h).
@@ -341,6 +347,15 @@ def lengthened(text):
             last = at
         out.append(" ".join(words))
     return "\n".join(out) + "\n"
+
+
+def pin_lines(suite, raw, text):
+    """A line a question of etm.c's, or of swo.c's; and of swo8.c's, which come in frames."""
+    if suite == "etm":
+        return etm_lines(raw, text)
+    import swo
+
+    return swo.lines(swo.unframed(raw) if BOARD.etm else raw)
 
 
 def etm_lines(raw, text):
@@ -620,9 +635,9 @@ def run_swo(out, port, baud, probe, timeout, suite):
     return text
 
 
-def kept(out, text):
-    """etm.c's answers from a part that printed its trace: the words as a file, as a
-    probe would have written the pin's bytes, and etm.py's lines in their place."""
+def kept(suite, out, text):
+    """etm.c's or swo8.c's answers from a part that printed its trace: the words as a
+    file, as a probe would have written the pin's bytes, and the lines in their place."""
     words = "".join(l[4:] for l in text.splitlines() if l.startswith("PIN "))
     raw = b"".join(bytes.fromhex(words[i:i + 8])[::-1]
                    for i in range(0, len(words), 8))
@@ -634,7 +649,7 @@ def kept(out, text):
         f.write(raw)
     text = "".join(l + "\n" for l in text.splitlines()
                    if not l.startswith("PIN"))
-    text += etm_lines(raw, text)
+    text += pin_lines(suite, raw, text)
     with open(os.path.join(out, "board.out"), "w") as f:
         f.write(text)
     return text
@@ -1083,7 +1098,7 @@ def main():
         a.emu_args += " --ram-base 0x%x --load 0x%x" % ((BOARD.tz.ram,) * 2)
         if BOARD.tz.part and not a.frontend:
             a.emu_args += " --part " + BOARD.tz.part
-    if a.suite == "etm" and BOARD.etm:
+    if a.suite in PINS and BOARD.etm:
         BOARD.frontend = BOARD.tz.frontend  # the Secure state's answers
     if a.suite == "mp":
         if not BOARD.two:
@@ -1181,9 +1196,9 @@ def main():
             print("\n".join(emu_text.splitlines()[-6:]))
         return
     build(a.out, "board", a.suite)
-    if a.suite == "etm" and BOARD.etm:
-        board_text = kept(a.out, run_board(a.out, a.port, a.baud, a.probe,
-                                           a.timeout))
+    if a.suite in PINS and BOARD.etm:
+        board_text = kept(a.suite, a.out, run_board(a.out, a.port, a.baud, a.probe,
+                                                    a.timeout))
     elif a.suite in PINS:
         board_text = run_swo(a.out, a.port, a.baud, a.probe, a.timeout, a.suite)
     else:

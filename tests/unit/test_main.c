@@ -99,6 +99,7 @@ int main(int argc, char **argv)
 #if EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV81M || EMU_GUEST_ARCH_ARMV8M_TZ ||      \
     EMU_GUEST_ARCH_ARMV81M_TZ
     RUN(test_armv8m_etm);
+    RUN(test_armv8m_dwt);
 #endif
 #if EMU_GUEST_ARCH_ARMV81M || EMU_GUEST_ARCH_ARMV81M_TZ
     RUN(test_armv81m_pmu);

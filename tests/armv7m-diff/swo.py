@@ -71,6 +71,20 @@ def packets(data):
             yield ("?", (h, v))
 
 
+def unframed(data):
+    """swo8.c's bytes, which a formatter has put in frames with the ETM's (etm.py)."""
+    import etm
+
+    best = b""
+    for k in range(16):     # as etm.tests(): where the first of a frame is
+        got = bytes(b for source, b in etm.frames(bytes(k) + data) if source == 1)
+        marks = [p[1][2] for p in packets(got) if p[0] == "stim" and p[1][0] == 31]
+        if len(marks) > len(best):
+            best = marks
+            out = got
+    return out if best else b""
+
+
 def text(p, bases=()):
     """A packet in words; a pc and an address as an offset from what the
     program said is its code, its data or its vectors."""
@@ -81,10 +95,17 @@ def text(p, bases=()):
         return "%s%d" % ({1: "enter", 2: "exit", 3: "return", 0: "exc?"}[v[1]], v[0])
     if name in ("pc", "addr"):
         n, size, x = v
-        for word, base in zip(("ops", "buf", "vec"), bases):
-            off = (x - base) & (0xFFFFFFFF if name == "pc" else 0xFFFF)
-            if off < (0x200 if word == "ops" else 0x100):
-                return "%s%d=%s+%x" % (name, n, word, off)
+        if name == "pc" and size < 4 and x & 1:
+            return "match%d" % n    # ARMv8-M's: the comparator has it, and no more
+        if size == 1:
+            return "%s%d.1=%02x" % (name, n, x)     # swo8.c's are where it is known
+        few = "" if name == "addr" or size == 4 else ".%d" % size
+        for word, base in zip(("ops", "buf", "vec", "loop", "ops8", "page"), bases):
+            off = (x - base) & ((1 << 8 * size) - 1)
+            if name == "addr" and word == "ops" and len(bases) > 4:
+                continue            # swo8.c's are in none of it
+            if off < (0x200 if word[:3] == "ops" else 0x100) and word != "loop":
+                return "%s%d%s=%s+%x" % (name, n, few, word, off)
         return "%s%d=%x" % (name, n, x)
     if name in ("read", "write"):
         n, size, x = v
@@ -107,6 +128,8 @@ def lines(data):
             bases.append(p[1][2])
             continue
         if p[0] == "stim" and p[1][0] == 31:
+            if p[1][2] == 0xFFFF and not bases:
+                continue        # swo8.c's first, which may not arrive
             if p[1][2] == 0xFFFF:
                 cur = None
                 out.append(["swo-end"])
@@ -115,6 +138,9 @@ def lines(data):
             out.append(cur)
             continue
         if cur is None:
+            continue
+        if p[0] == "stim" and p[1][0] == 28:
+            cur.append("|")     # an operation is over
             continue
         if p[0] == "stim" and p[1][0] == 29:
             # Samples: as many as the time there was for them, which is the

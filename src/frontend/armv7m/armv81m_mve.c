@@ -390,6 +390,24 @@ static void beats_done(armv7m_cpu_t *c, uint32_t n)
     }
 }
 
+/* What the DWT has as one access: half a vector, or an element that has an address of
+ * its own. */
+static void together(armv7m_cpu_t *c, uint32_t addr, uint32_t bytes, uint32_t size,
+                     bool load)
+{
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.data)) {
+        armv7m_tu_vector(c, addr, bytes, size, !load);
+    }
+#else
+    (void)c;
+    (void)addr;
+    (void)bytes;
+    (void)size;
+    (void)load;
+#endif
+}
+
 static uint32_t extend(uint32_t v, uint32_t bytes, bool u)
 {
     if (u || bytes == 4u) {
@@ -413,6 +431,7 @@ static X mem_op(armv7m_cpu_t *c, uint32_t w, uint32_t op, uint32_t flags,
     uint32_t wb_val = 0u;
     uint32_t qm = 8u; /* a vector of addresses to write back */
     uint32_t tick = 2u; /* beats done together */
+    uint32_t unit = 0u; /* elements the DWT has together, where they are not in a row */
 
     switch (op) {
     case MVE_VLDRX: /* contiguous, widening or narrowing */
@@ -454,6 +473,7 @@ static X mem_op(armv7m_cpu_t *c, uint32_t w, uint32_t op, uint32_t flags,
         for (uint32_t i = 0u; i < (16u >> lane); i++) {
             addr[i] = base + ((uint32_t)o.v[i] << (bit(w, 0) ? ms : 0u));
         }
+        unit = 1u;
         break;
     }
     case MVE_VLDRD: /* the same of doublewords, two words each */
@@ -464,6 +484,7 @@ static X mem_op(armv7m_cpu_t *c, uint32_t w, uint32_t op, uint32_t flags,
         for (uint32_t i = 0u; i < 4u; i++) {
             addr[i] = base + (o[i & 2u] << (bit(w, 0) ? 3u : 0u)) + (i & 1u) * 4u;
         }
+        unit = 2u;
         lane = 2u;
         break;
     }
@@ -477,6 +498,7 @@ static X mem_op(armv7m_cpu_t *c, uint32_t w, uint32_t op, uint32_t flags,
 
             addr[i] = (bit(w, 23) ? v + imm : v - imm) + (dbl ? (i & 1u) * 4u : 0u);
         }
+        unit = dbl ? 2u : 1u;
         if (bit(w, 21)) {
             qm = (w >> 17) & 7u;
             wb_val = dbl ? 5u : 15u; /* the lanes that hold a base */
@@ -494,11 +516,18 @@ static X mem_op(armv7m_cpu_t *c, uint32_t w, uint32_t op, uint32_t flags,
             continue;
         }
         memset(b, 0, sizeof b);
+        if (unit == 0u) {
+            together(c, addr[(4u * beat) >> lane], ((4u * tick) >> lane) << ms, 1u << ms,
+                     load);
+        }
         for (uint32_t i = (4u * beat) >> lane; i < (4u * (beat + tick)) >> lane;
              i++) {
             const uint32_t at = i << lane;
             X x;
 
+            if (unit != 0u && i % unit == 0u) {
+                together(c, addr[i], unit << ms, 1u << ms, load);
+            }
             if (((mask >> at) & 1u) == 0u) {
                 continue;
             }
@@ -571,6 +600,9 @@ static X interleaved(armv7m_cpu_t *c, uint32_t w, uint32_t op, uint32_t es,
         }
         if (((done >> beat) & 1u) != 0u) {
             continue;
+        }
+        if (lo == 0u) {
+            together(c, base + 4u * word, 8u, 1u << es, load);
         }
         for (uint32_t e = 0u; e < (4u >> es); e++) {
             const uint32_t addr = base + 4u * word + (e << es);

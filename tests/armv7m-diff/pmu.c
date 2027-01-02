@@ -514,6 +514,112 @@ static void behaviour(void)
     }
     end();
 
+    /* And of accesses, which are as many as the bus has; of a value; and of two that
+     * make one thing between them. */
+    begin("match-data");
+    stopped();
+    {
+        static uint32_t word[8] __attribute__((aligned(32)));
+        static const struct {
+            uint8_t at[2]; /* in `word`, of comparators 2 and 3 */
+            uint16_t f[2];
+        } k_f[] = {{{8u, 0u}, {4u | 2u << 10, 0u}},
+                   {{8u, 0u}, {5u | 2u << 10, 0u}},
+                   {{8u, 0u}, {4u | 3u << 4 | 2u << 10, 0u}},
+                   {{4u, 19u}, {4u, 7u}},
+                   {{4u, 19u}, {4u, 7u | 3u << 4}},
+                   {{8u, 0u}, {4u | 2u << 10, 11u | 2u << 10}},
+                   {{8u, 8u}, {4u | 2u << 10, 4u | 2u << 10}}};
+
+        for (uint32_t i = 0u; i < sizeof(k_f) / sizeof(k_f[0]); i++) {
+            for (uint32_t op = 0u; op < 8u; op++) {
+                const uint32_t at = (uint32_t)word;
+                const uint32_t v = 0x13579BDFu;
+                uint32_t what = 0u;
+
+                for (uint32_t k = 0u; k < 8u; k++) {
+                    word[k] = k == 2u ? v : k;
+                    EVTYPER(k) = 0x0118u + k;
+                    EVCNTR(k) = 0u;
+                }
+                DWT_COMP(2) = at + k_f[i].at[0];
+                DWT_COMP(3) = (k_f[i].f[1] & 15u) == 11u ? v : at + k_f[i].at[1];
+                DWT_FUNCTION(2) = k_f[i].f[0];
+                DWT_FUNCTION(3) = k_f[i].f[1];
+                CNTENSET = 0xFFu;
+                CTRL = CTRL_E;
+                barrier();
+                switch (op) {
+                case 0u:
+                    __asm__ volatile("ldr r3, [%0, #8]" ::"r"(at) : "r3");
+                    break;
+                case 1u:
+                    __asm__ volatile("str %1, [%0, #8]" ::"r"(at), "r"(v) : "memory");
+                    break;
+                case 2u:
+                    __asm__ volatile("ldr r3, [%0, #6]" ::"r"(at) : "r3");
+                    break;
+                case 3u:
+                    __asm__ volatile("ldrd r2, r3, [%0, #4]" ::"r"(at) : "r2", "r3");
+                    break;
+                case 4u:
+                    __asm__ volatile("ldmia %0, {r2, r3, r4, r5, r6, r7}" ::"r"(at)
+                                     : "r2", "r3", "r4", "r5", "r6", "r7");
+                    break;
+                case 5u:
+                    __asm__ volatile("strb %1, [%0, #9]" ::"r"(at), "r"(v) : "memory");
+                    break;
+                case 6u:
+                    __asm__ volatile("mov r3, %0\n .inst.w 0xED931F00" ::"r"(at)
+                                     : "r3", "s0", "s1", "s2", "s3"); /* vldrw.u32 q0, [r3] */
+                    break;
+                default:
+                    __asm__ volatile("mov r3, %0\n .inst.w 0xED8B0F04" ::"r"(at)
+                                     : "r3", "memory"); /* vstrh.32 q0, [r3, #8] */
+                    break;
+                }
+                CTRL = 0u;
+                barrier();
+                for (uint32_t k = 0u; k < 8u; k++) {
+                    what |= EVCNTR(k) << (4u * k);
+                }
+                say(what);
+                DWT_FUNCTION(2) = 0u;
+                DWT_FUNCTION(3) = 0u;
+            }
+        }
+    }
+    end();
+
+    begin("match-range"); /* an instruction in a range is one, whatever is said of it */
+    stopped();
+    for (uint32_t n = 0u; n < 4u; n++) {
+        uint32_t what = 0u;
+
+        DWT_COMP(2) = ((uint32_t)&pmu_ret & ~1u) - 4u * (n & 1u);
+        DWT_COMP(3) = ((uint32_t)&pmu_ret & ~1u) + 2u * (n >> 1);
+        DWT_FUNCTION(2) = 2u;
+        DWT_FUNCTION(3) = 3u;
+        for (uint32_t i = 0u; i < 8u; i++) {
+            EVTYPER(i) = 0x0118u + i;
+            EVCNTR(i) = 0u;
+        }
+        CNTENSET = 0xFFu;
+        CTRL = CTRL_E;
+        barrier();
+        pmu_ret();
+        pmu_ret();
+        CTRL = 0u;
+        barrier();
+        for (uint32_t i = 0u; i < 8u; i++) {
+            what |= EVCNTR(i) << (4u * i);
+        }
+        say(what);
+        DWT_FUNCTION(3) = 0u;
+        DWT_FUNCTION(2) = 0u;
+    }
+    end();
+
     begin("trcena"); /* without which there are none of them */
     stopped();
     EVTYPER(0) = INST;
@@ -591,6 +697,7 @@ static void implementation(void)
 int main(void)
 {
     DEMCR |= TRCENA;
+    DWT_CTRL = 0u; /* which a reset leaves as the program before had it */
     CPACR |= 0xFu << 20;
     CCR &= ~(1u << 3); /* UNALIGN_TRP */
     for (uint32_t i = 0u; i < 16u; i++) {

@@ -91,6 +91,13 @@ bool armv7m_tu_waits(struct armv7m_cpu *c);
 /* An access made, of 1, 2 or 4 bytes. */
 void armv7m_tu_access(struct armv7m_cpu *c, uint32_t addr, uint32_t size,
                       uint32_t v, bool write);
+/* One that the bus refused (ARMv8-M's alone); and where an M55's next are to be taken
+ * together, `room` bytes from `addr` by elements of `size`, some of which may never
+ * come. */
+void armv7m_tu_refused(struct armv7m_cpu *c, uint32_t addr, uint32_t size,
+                       uint32_t v, bool write);
+void armv7m_tu_vector(struct armv7m_cpu *c, uint32_t addr, uint32_t room,
+                      uint32_t size, bool write);
 
 /* The first three are what the DWT's packets say; the last, that the FPU's
  * registers are being put in the frame that had been left waiting for them. */
@@ -102,7 +109,7 @@ enum {
 };
 void armv7m_tu_exception(struct armv7m_cpu *c, uint32_t what, uint32_t exc);
 /* Where the exception that is about to be entered returns to. */
-void armv7m_tu_from(uint32_t pc);
+void armv7m_tu_from(struct armv7m_cpu *c, uint32_t pc);
 
 /* 0xE000_0000, the ITM and then the DWT; and 0xE004_0000, the TPIU, and the ETM. */
 #define ARMV7M_TU_BASE 0xE0000000u

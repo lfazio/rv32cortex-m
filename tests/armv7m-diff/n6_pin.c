@@ -9,6 +9,8 @@
  */
 #include "pin.h"
 
+#define RCC_MISCENSR REG(0x56028A48u)
+#define DBGEN 1u /* without which the ETR writes nothing, and its flush does not end */
 #define DBGMCU_CR REG(0x54001004u)
 #define TRACE_CLOCKS (1u << 20 | 1u << 21)
 #define ETR_MASTER REG(0x54024C10u) /* RIFSC_RIMC_ATTR0 */
@@ -57,6 +59,8 @@ void pin_begin(void)
 {
     static const uint32_t k_unit[] = {FUNNEL, ETF, ETR, REPLICATOR};
 
+    RCC_MISCENSR = DBGEN;
+    __asm__ volatile("dsb");
     DBGMCU_CR |= TRACE_CLOCKS;
     (void)DBGMCU_CR;
     ETR_MASTER = MASTER_OURS;

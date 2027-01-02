@@ -233,6 +233,11 @@ static bool stack_word(armv7m_cpu_t *c, uint32_t addr, uint32_t v, bool priv,
         return false;
     }
     armv7m_wrote(c, addr);
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.data)) {
+        armv7m_tu_access(c, addr, 4u, v, true);
+    }
+#endif
     return true;
 }
 
@@ -359,13 +364,14 @@ bool armv8m_take(armv7m_cpu_t *c, uint32_t exc, uint32_t return_pc)
                     {F_UF, ARMV7M_EXC_USAGEFAULT}};
     /* Asked before the push: the priority of what is interrupted. */
     const int32_t now = armv7m_exec_priority(c);
-    const uint32_t faults = push_stack(c, return_pc);
+    uint32_t faults;
 
 #if ARMV7M_TU
     if (EMU_UNLIKELY(c->tu.exceptions)) {
-        armv7m_tu_from(return_pc);
+        armv7m_tu_from(c, return_pc);
     }
 #endif
+    faults = push_stack(c, return_pc);
     c->cfsr |= faults;
     for (uint32_t i = 0u; i < 3u && faults != 0u; i++) {
         uint32_t d = derived[i].exc;
@@ -441,6 +447,11 @@ EMU_NOINLINE armv7m_exc_t armv8m_fp_lazy_save(armv7m_cpu_t *c)
             break;
         }
         armv7m_wrote(c, addr);
+#if ARMV7M_TU
+        if (EMU_UNLIKELY(c->tu.data)) {
+            armv7m_tu_access(c, addr, 4u, fp_word(c, i), true);
+        }
+#endif
     }
     if (faults != 0u) {
         const bool mm = (faults & MMFSR_MLSPERR) != 0u;

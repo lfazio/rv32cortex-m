@@ -39,6 +39,12 @@
 #define COMPARATORS_OF(c) ((void)(c), 4u)
 #endif
 
+#if ARMV8M_ANY
+#define V8 g.v8
+#else
+#define V8 false
+#endif
+
 /* DWT_CTRL */
 #define CYCCNTENA 1u
 #define CYCTAP (1u << 9)
@@ -58,15 +64,25 @@
 #define FUNCTION_PC 8u /* and 4: a comparator of the pc */
 
 /*
- * ARMv8-M's DWT_FUNCTIONn is another register: MATCH, ACTION and DATAVSIZE. A
- * comparator of the pc is one, or the second of a pair, whose first says where the
- * range begins. Those of an access's address and value are kept and match nothing.
+ * ARMv8-M's DWT_FUNCTIONn is another register: MATCH, which is what is compared and
+ * with what, ACTION and DATAVSIZE. Two in a row make a range, whose end the second
+ * has, or a value at an address, and then the value is the second's.
  */
 #define V8_WRITABLE 0x00000C3Fu
+#define V8_CYCLE 1u
 #define V8_PC 2u
 #define V8_PC_LIMIT 3u
+#define V8_ADDRESS 4u /* and 5 of a store, 6 of a load; 12 to 14, and its value is said */
+#define V8_LIMIT 7u
+#define V8_VALUE 8u /* and 9 and 10 */
+#define V8_LINKED 11u
+#define V8_DATA 8u /* the bit that makes of 4 to 6 12 to 14 */
+#define ACT_MATCH 2u
+#define ACT_MORE 3u
+#define NUMBERED 4u /* as many as a packet has numbers for */
 
-/* DWT_FUNCTIONn.ID, what each of them can compare: an M33's, and an M55's. */
+/* DWT_FUNCTIONn.ID, what each of them can compare: an M33's, and an M55's. Bit 2 is
+ * of values, and bit 4 of the second of a pair. */
 #if ARMV8M_ANY
 static const uint8_t k_can[2][8] = {{0x0Bu, 0x1Au, 0x0Au, 0x1Eu},
                                     {0x0Bu, 0x1Eu, 0x0Au, 0x1Eu, 0x0Au, 0x1Au, 0x0Au,
@@ -75,6 +91,8 @@ static const uint8_t k_can[2][8] = {{0x0Bu, 0x1Au, 0x0Au, 0x1Eu},
 #else
 #define CAN(n) 0u
 #endif
+#define CAN_VALUE (4u << 27)
+#define CAN_LINK (16u << 27)
 
 /* ITM_TCR */
 #define ITMENA 1u
@@ -97,6 +115,26 @@ struct held {
     uint32_t v;
     uint8_t head;
     uint8_t size;
+};
+
+/*
+ * An access as ARMv8-M's comparators have it, which is the bus's: an M33's has at most
+ * a word, and one that is not aligned is two or three of them; an M55's has up to
+ * eight bytes, wherever they begin, and of a vector's some may be left out.
+ */
+struct piece {
+    uint32_t addr;
+    uint32_t span; /* the bytes from there */
+    uint32_t has;  /* and a bit for each that it is about */
+    uint32_t size; /* an element's: no value is wider */
+    uint64_t v;
+    bool write;
+    bool refused; /* by the bus: it has no value */
+
+    /* While it is put together. */
+    uint32_t room;
+    bool vector;
+    bool live;
 };
 
 static struct {
@@ -176,6 +214,13 @@ static struct {
     uint32_t held_pc;
     struct held value[VALUES];
     uint8_t pc_head[FRAME];
+
+    /* ARMv8-M's: the ranges of pcs that the last instruction was in, by their first
+     * comparator, and the access that an M55 is at. */
+    uint32_t inside;
+    uint32_t place; /* what its own pc has made them ask for */
+    uint32_t match;
+    struct piece piece;
 } g;
 
 /* ------------------------------------------------------------------ */
@@ -444,8 +489,10 @@ static void look(armv7m_cpu_t *c)
     for (uint32_t n = 0u; g.on && n < g.has; n++) {
         const uint32_t fn = g.function[n] & FUNCTION;
 
-        if (g.v8) {
+        if (V8) {
             g.pcs = g.pcs || fn == V8_PC;
+            g.cycle = g.cycle || (n == 0u && fn == V8_CYCLE && counts);
+            data = data || fn >= V8_ADDRESS;
             continue;
         }
         if (fn == 0u) {
@@ -537,6 +584,8 @@ static void tick(const armv7m_cpu_t *c)
     }
 }
 
+static void v8_moment(uint32_t pc);
+
 /* Brought up to now: what the cycle counter did meanwhile, and the times. */
 static void to_now(const armv7m_cpu_t *c)
 {
@@ -588,6 +637,10 @@ static void to_now(const armv7m_cpu_t *c)
             /* The pc, or MATCHED alone; no other function does anything. */
             const uint32_t fn = g.function[0] & FUNCTION;
 
+            if (V8) {
+                v8_moment(c->r[ARMV7M_PC]);
+                continue;
+            }
             if (fn == 1u && dwt_speaks()) {
                 packet(0x47u, c->r[ARMV7M_PC], 4u);
             }
@@ -642,7 +695,406 @@ bool armv7m_tu_waits(armv7m_cpu_t *c)
 }
 
 /* ------------------------------------------------------------------ */
-/* The comparators                                                     */
+/* ARMv8-M's comparators                                               */
+/* ------------------------------------------------------------------ */
+
+static uint32_t match_of(uint32_t n)
+{
+    return n < g.has ? g.function[n] & FUNCTION : 0u;
+}
+
+static uint32_t action_of(uint32_t n)
+{
+    return (g.function[n] >> 4) & 3u;
+}
+
+static uint32_t wide_of(uint32_t n)
+{
+    return 1u << ((g.function[n] >> 10) & 3u);
+}
+
+/* Is the next one where the range of comparator n ends? */
+static bool ranges(uint32_t n)
+{
+    const uint32_t limit = match_of(n) == V8_PC ? V8_PC_LIMIT : V8_LIMIT;
+
+    return match_of(n + 1u) == limit && (CAN(n + 1u) & CAN_LINK) != 0u;
+}
+
+/* The pc or the address in a range, with no more bytes than differ from the limit's. */
+static void say_near(uint32_t head, uint32_t n, uint32_t v)
+{
+    const uint32_t differs = v ^ g.comp[n];
+    const uint32_t size = differs < 0x100u ? 1u : differs < 0x10000u ? 2u : 4u;
+
+    packet(head | (n << 4) | ss(size), v, size);
+}
+
+#define NEAR_PC 0x44u
+#define NEAR_ADDRESS 0x4Cu
+
+/* The pc of an access, or at a moment: whole, however near what is compared is. */
+static void say_whole(uint32_t n, uint32_t pc)
+{
+    packet(0x47u | (n << 4), pc, 4u);
+}
+
+/* That it has matched, and no more: an odd pc of one byte. */
+static void say_match(uint32_t n)
+{
+    packet(0x45u | (n << 4), 1u, 1u);
+}
+
+/* Of several that ask for the same packet, the first has its number on it; and there
+ * are four numbers. An instruction and the first access that it makes are one in this. */
+static void asks(uint32_t *who, uint32_t n)
+{
+    if (n < *who) {
+        *who = n;
+    }
+}
+
+/* Comparator 0 has the cycle counter's. */
+static void v8_moment(uint32_t pc)
+{
+    g.function[0] |= MATCHED;
+    if (!dwt_speaks()) {
+        return;
+    }
+    if (action_of(0u) == ACT_MORE) {
+        say_whole(0u, pc);
+    } else if (action_of(0u) == ACT_MATCH) {
+        say_match(0u);
+    }
+}
+
+static bool v8_has(uint32_t n, uint32_t pc)
+{
+    if (match_of(n) != V8_PC) {
+        return n != 0u && match_of(n) == V8_PC_LIMIT && match_of(n - 1u) == V8_PC &&
+               ranges(n - 1u) && v8_has(n - 1u, pc);
+    }
+    return ranges(n) ? pc >= g.comp[n] && pc <= g.comp[n + 1u] : pc == g.comp[n];
+}
+
+/*
+ * An instruction about to be made. A range says the first that is executed in it, and
+ * then nothing until it has been left (RMLMQ, IVHHW); the parts say a second one too,
+ * where it is issued with the first, and here nothing is.
+ */
+static void v8_pc_compared(uint32_t pc)
+{
+    uint32_t inside = 0u;
+
+    for (uint32_t n = 0u; n < g.has; n++) {
+        if (!v8_has(n, pc)) {
+            continue;
+        }
+        g.function[n] |= MATCHED;
+        if (match_of(n) != V8_PC) {
+            continue;
+        }
+        if (ranges(n)) {
+            inside |= 1u << n;
+            if ((g.inside >> n & 1u) != 0u) {
+                continue;
+            }
+            if (action_of(n + 1u) == ACT_MORE) {
+                asks(&g.place, n + 1u);
+            }
+        }
+        if (action_of(n) == ACT_MATCH) {
+            asks(&g.match, n);
+        }
+    }
+    g.inside = inside;
+}
+
+/* Which bytes of an access comparator n has the address of, a bit each. */
+static uint32_t v8_bytes(uint32_t n, const struct piece *p)
+{
+    const uint32_t fn = match_of(n);
+    const uint32_t kind = fn & 3u;
+    const uint32_t from = g.comp[n];
+    uint32_t to = from + wide_of(n) - 1u;
+    uint32_t has = 0u;
+
+    if ((fn & V8_ADDRESS) == 0u || kind == 3u || kind == (p->write ? 2u : 1u) ||
+        (n >= NUMBERED && (fn & V8_DATA) != 0u)) {
+        return 0u;
+    }
+    if (match_of(n + 1u) == V8_LINKED && wide_of(n + 1u) != wide_of(n) &&
+        (CAN(n + 1u) & CAN_VALUE) != 0u) {
+        return 0u; /* a pair that is none, neither of which has anything */
+    }
+    if (ranges(n)) {
+        if (wide_of(n) != 1u || wide_of(n + 1u) != 1u) {
+            return 0u;
+        }
+        to = g.comp[n + 1u];
+    } else if ((from & (wide_of(n) - 1u)) != 0u) {
+        return 0u;
+    }
+    for (uint32_t i = 0u; i < p->span; i++) {
+        const uint32_t at = p->addr + i;
+
+        if (at >= from && at <= to) {
+            has |= 1u << i;
+        }
+    }
+    return has & p->has;
+}
+
+/* Is it there, at `at`? A byte of the value is for one place in a word. */
+static bool value_at(uint32_t n, const struct piece *p, uint32_t at)
+{
+    for (uint32_t i = 0u; i < wide_of(n); i++) {
+        const uint32_t k = at + i - p->addr;
+        const uint32_t lane = 8u * ((at + i) & 3u);
+
+        if (k >= p->span || (p->has >> k & 1u) == 0u ||
+            (((uint32_t)(p->v >> (8u * k)) & ~(g.mask[n] >> lane)) & 0xFFu) !=
+                ((g.comp[n] >> lane) & 0xFFu)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* A comparator of a value, alone or behind one that has its address. */
+static bool v8_value(uint32_t n, const struct piece *p)
+{
+    const uint32_t fn = match_of(n);
+    const uint32_t wide = wide_of(n);
+
+    if (fn < V8_VALUE || fn > V8_LINKED || (CAN(n) & CAN_VALUE) == 0u || p->refused ||
+        wide > p->size || (g.has == 8u && (p->addr & (wide - 1u)) != 0u)) {
+        return false;
+    }
+    if (fn == V8_LINKED) {
+        return wide_of(n - 1u) == wide && v8_bytes(n - 1u, p) != 0u &&
+               value_at(n, p, g.comp[n - 1u]);
+    }
+    if (fn == (p->write ? V8_VALUE + 2u : V8_VALUE + 1u)) {
+        return false;
+    }
+    for (uint32_t at = p->addr & ~(wide - 1u); at - p->addr + wide <= p->span ||
+                                               at < p->addr;
+         at += wide) {
+        if (value_at(n, p, at)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* The bytes that matched: an M33's as they are, and of an M55's those alone, by the
+ * word, three of which are two packets. */
+static void v8_data(uint32_t n, const struct piece *p, uint32_t has)
+{
+    const uint32_t head = 0x84u | (n << 4) | (p->write ? 8u : 0u);
+
+    if (g.has != 8u) {
+        packet(head | ss(p->span), (uint32_t)p->v, p->span);
+        return;
+    }
+    for (uint32_t i = 0u; i < p->span;) {
+        uint32_t size = 0u;
+
+        while (size < 4u - (i & 3u) && (has >> (i + size) & 1u) != 0u) {
+            size++;
+        }
+        if (size == 0u) {
+            i++;
+            continue;
+        }
+        if (size == 3u) {
+            size = ((p->addr + i) & 1u) != 0u ? 1u : 2u;
+        }
+        packet(head | ss(size), (uint32_t)(p->v >> (8u * i)), size);
+        i += size;
+    }
+}
+
+/* One access of the bus, of which several may have something to say; each thing is said
+ * once. */
+static void v8_access(const armv7m_cpu_t *c, const struct piece *p)
+{
+    uint32_t which = 0u;
+    uint32_t place = g.place;
+    uint32_t match = g.match;
+    uint32_t address = NUMBERED;
+    uint32_t value = NUMBERED;
+    uint32_t data = NUMBERED;
+    uint32_t has = 0u;
+
+    g.place = NUMBERED;
+    g.match = NUMBERED;
+    for (uint32_t n = 0u; n < g.has; n++) {
+        const uint32_t bytes = v8_bytes(n, p);
+
+        if (bytes != 0u) {
+            which |= 1u << n;
+            if (action_of(n) == ACT_MORE) {
+                asks(&place, n);
+            }
+            if ((match_of(n) & V8_DATA) != 0u) {
+                if (action_of(n) >= ACT_MATCH && n < data && !p->refused) {
+                    data = n;
+                    has = bytes;
+                }
+            } else if (action_of(n) == ACT_MATCH) {
+                asks(&match, n);
+            }
+            if (ranges(n)) {
+                which |= 2u << n;
+                if (action_of(n + 1u) == ACT_MORE) {
+                    asks(&address, n + 1u);
+                }
+            }
+        } else if (v8_value(n, p)) {
+            which |= 1u << n;
+            if (action_of(n) == ACT_MATCH) {
+                asks(&value, n);
+            }
+        }
+    }
+    for (uint32_t n = 0u; n < g.has; n++) {
+        g.function[n] |= (which >> n & 1u) != 0u ? MATCHED : 0u;
+    }
+#if ARMV81M_PMU
+    if (g.looks && which != 0u) {
+        armv81m_pmu_matched(which);
+    }
+#endif
+    if (!dwt_speaks()) {
+        return;
+    }
+    if (place < NUMBERED && match_of(place) == V8_PC_LIMIT) {
+        say_near(NEAR_PC, place, c->tu.pc);
+    } else if (place < NUMBERED) {
+        say_whole(place, c->tu.pc);
+    }
+    if (match < NUMBERED) {
+        say_match(match);
+    }
+    if (address < NUMBERED) {
+        say_near(NEAR_ADDRESS, address, p->addr);
+    }
+    if (value < NUMBERED && (match == NUMBERED || g.has != 8u)) {
+        say_match(value); /* an M55 has one of these an access, and not two */
+    }
+    if (data < NUMBERED) {
+        v8_data(data, p, has);
+    }
+}
+
+/* What an M55's instruction has come to. */
+static void v8_whole(const armv7m_cpu_t *c)
+{
+    if (g.piece.live) {
+        g.piece.live = false;
+        if (g.piece.has != 0u) {
+            v8_access(c, &g.piece);
+        }
+    }
+}
+
+/* It is over, and may have made no access at all. */
+static void v8_over(const armv7m_cpu_t *c)
+{
+    v8_whole(c);
+    if (g.place < NUMBERED || g.match < NUMBERED) {
+        v8_access(c, &(const struct piece){0});
+    }
+}
+
+static void v8_begins(uint32_t addr, uint32_t room, uint32_t size, bool write,
+                      bool vector)
+{
+    g.piece = (struct piece){.addr = addr,
+                             .room = room,
+                             .size = size,
+                             .write = write,
+                             .vector = vector,
+                             .live = true};
+}
+
+/* Half a vector, or one of its elements that has an address of its own: its bytes
+ * are one access, whichever of them are active. */
+void armv7m_tu_vector(armv7m_cpu_t *c, uint32_t addr, uint32_t room, uint32_t size,
+                      bool write)
+{
+    if (g.has == 8u) {
+        v8_whole(c);
+        v8_begins(addr, room, size, write, true);
+    }
+}
+
+/* Words in a row are put together by the two, from the first. */
+static void v8_gathered(const armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
+                        bool write)
+{
+    struct piece *const p = &g.piece;
+    uint32_t k = addr - p->addr;
+
+    if (!p->live || p->write != write || p->size != size || k + size > p->room ||
+        k + size < k || (!p->vector && k != p->span)) {
+        v8_whole(c);
+        v8_begins(addr, 8u, size, write, false);
+        k = 0u;
+    }
+    p->span = p->vector ? p->room : k + size;
+    p->has |= ((1u << size) - 1u) << k;
+    p->v |= (uint64_t)(size == 4u ? v : v & ((1u << (8u * size)) - 1u)) << (8u * k);
+}
+
+/* An M33's: a store by pieces that are aligned, and a load by words, of which a byte or
+ * an aligned halfword is asked for as such and anything else as the word. */
+static void v8_split(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
+                     bool write, bool refused)
+{
+    for (uint32_t done = 0u; done < size;) {
+        struct piece p = {.addr = addr + done, .write = write, .refused = refused};
+        uint32_t n = least(size - done, 4u - (p.addr & 3u));
+
+        if (write && n > 1u && (p.addr & 1u) != 0u) {
+            n = 1u;
+        } else if (write && n == 3u) {
+            n = 2u;
+        }
+        p.span = n;
+        p.has = (1u << n) - 1u;
+        p.v = v >> (8u * done);
+        if (n == 3u || (n == 2u && (p.addr & 1u) != 0u)) {
+            uint32_t word = 0u;
+
+            p.has <<= p.addr & 3u;
+            p.addr &= ~3u;
+            p.span = 4u;
+            (void)emu_bus_read(c->bus, p.addr, 4u, &word);
+            p.v = word;
+        }
+        p.size = p.span;
+        v8_access(c, &p);
+        done += n;
+    }
+}
+
+/* One that the bus did not want: an M33 has asked for it by then, and an M55 has sent
+ * the store, and never had what it was to load. */
+void armv7m_tu_refused(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
+                       bool write)
+{
+    if (g.has != 8u) {
+        v8_split(c, addr, size, v, write, true);
+    } else if (write) {
+        v8_gathered(c, addr, size, v, true);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* The M7's, and what both have                                       */
 /* ------------------------------------------------------------------ */
 
 /* A mask takes the low bits of what is compared, and never of the comparator:
@@ -716,6 +1168,14 @@ void armv7m_tu_access(armv7m_cpu_t *c, uint32_t addr, uint32_t size, uint32_t v,
     uint32_t value = COMPARATORS;
 
     empty_paths(c);
+    if (g.has == 8u) {
+        v8_gathered(c, addr, size, v, write);
+        return;
+    }
+    if (V8) {
+        v8_split(c, addr, size, v, write, false);
+        return;
+    }
     for (uint32_t n = 0u; n < g.has; n++) {
         const uint32_t f = g.function[n];
         const uint32_t fn = f & FUNCTION;
@@ -796,33 +1256,13 @@ armv7m_exc_t armv7m_tu_unaligned(armv7m_cpu_t *c, uint32_t addr, uint32_t size,
     return x;
 }
 
-static uint32_t match_of(uint32_t n)
-{
-    return n < g.has ? g.function[n] & FUNCTION : 0u;
-}
-
-/* ARMv8-M's (DWT_InstructionAddressMatch): both of a pair have it, which the
- * architecture gives to the second. */
-static bool v8_has(uint32_t n, uint32_t pc)
-{
-    if (match_of(n) == V8_PC_LIMIT) {
-        n--;
-    }
-    if (n >= g.has || match_of(n) != V8_PC) {
-        return false;
-    }
-    return match_of(n + 1u) != V8_PC_LIMIT
-               ? pc == g.comp[n]
-               : pc >= g.comp[n] && pc <= g.comp[n + 1u];
-}
-
 /* The ETM's question: which of them compare the pc, and have this one. */
 uint32_t armv7m_tu_matches(uint32_t pc)
 {
     uint32_t which = 0u;
 
     for (uint32_t n = 0u; g.on && n < g.has; n++) {
-        if (g.v8 ? v8_has(n, pc)
+        if (V8 ? v8_has(n, pc)
                  : (g.function[n] & (FUNCTION | CYCMATCH)) == FUNCTION_PC &&
                        (pc & ~masked(n)) == g.comp[n]) {
             which |= 1u << n;
@@ -833,10 +1273,11 @@ uint32_t armv7m_tu_matches(uint32_t pc)
 
 static void pc_compared(uint32_t pc)
 {
-    for (uint32_t n = 0u; g.v8 && n < g.has; n++) {
-        g.function[n] |= v8_has(n, pc) ? MATCHED : 0u;
+    if (V8) {
+        v8_pc_compared(pc);
+        return;
     }
-    for (uint32_t n = 0u; !g.v8 && n < g.has; n++) {
+    for (uint32_t n = 0u; n < g.has; n++) {
         const uint32_t fn = g.function[n] & FUNCTION;
 
         if ((fn == FUNCTION_PC || fn == 4u) && (g.function[n] & CYCMATCH) == 0u &&
@@ -850,9 +1291,13 @@ static void pc_compared(uint32_t pc)
 /* Exceptions, and the core run under watch                            */
 /* ------------------------------------------------------------------ */
 
-void armv7m_tu_from(uint32_t pc)
+void armv7m_tu_from(armv7m_cpu_t *c, uint32_t pc)
 {
     g.from = pc;
+    if (V8) {
+        v8_over(c);
+        c->tu.pc = pc; /* whose the frame's stores are */
+    }
 }
 
 static void etm_told(const armv7m_cpu_t *c, uint32_t what, uint32_t exc)
@@ -896,6 +1341,7 @@ EMU_NOINLINE void armv7m_tu_exception(armv7m_cpu_t *c, uint32_t what, uint32_t e
 {
     const bool say = dwt_speaks() && (g.ctrl & EXCTRCENA) != 0u;
 
+    v8_whole(c);
     if (armv7m_etm_enabled()) {
         etm_told(c, what, exc);
     }
@@ -919,7 +1365,10 @@ EMU_NOINLINE void armv7m_tu_exception(armv7m_cpu_t *c, uint32_t what, uint32_t e
         }
     }
     if (what == ARMV7M_TU_EXIT) {
-        g.returning = true;
+        g.returning = !V8;
+        if (V8) {
+            c->tu.pc = c->r[ARMV7M_PC] & ~1u; /* and its loads EXC_RETURN's */
+        }
     } else {
         g.landed = true;
         g.landed_at = c->r[ARMV7M_PC];
@@ -983,9 +1432,15 @@ emu_run_reason_t armv7m_tu_run(armv7m_cpu_t *c, uint32_t budget,
             armv81m_pmu_made(c);
         }
 #endif
+        if (V8) {
+            v8_over(c);
+        }
         say_held();
         if (g.pcs && g.landed && c->r[ARMV7M_PC] != g.landed_at) {
             pc_compared(g.landed_at); /* its first instruction, gone by with it */
+            if (V8) {
+                v8_over(c);
+            }
         }
         if (n == 0u) {
             break; /* it does not run at all */
@@ -1029,7 +1484,7 @@ void armv7m_tu_slice(armv7m_cpu_t *c)
  * where its units have a class that has them, and one number for them all. */
 static uint32_t id_register(uint32_t r, uint32_t part, uint32_t class_)
 {
-    if (g.v8 && class_ == 0xE0u) {
+    if (V8 && class_ == 0xE0u) {
         const bool dwt = part == 0xB002u;
 
         if (r == 0xFBCu) {
@@ -1051,12 +1506,12 @@ static uint32_t id_register(uint32_t r, uint32_t part, uint32_t class_)
 /* The lock is for programs: a debugger's writes pass, and it reads no lock. */
 static uint32_t lock_status(const armv7m_cpu_t *c, bool locked)
 {
-    return c->tu.mode == ARMV7M_TU_OUT || g.v8 ? 0u : locked ? 3u : 1u;
+    return c->tu.mode == ARMV7M_TU_OUT || V8 ? 0u : locked ? 3u : 1u;
 }
 
 static bool refuses(const armv7m_cpu_t *c, bool locked)
 {
-    return locked && !g.v8 && c->tu.mode != ARMV7M_TU_OUT;
+    return locked && !V8 && c->tu.mode != ARMV7M_TU_OUT;
 }
 
 /* Whose register: less than COMPARATORS, or nobody's. */
@@ -1102,9 +1557,12 @@ static uint32_t dwt_read(const armv7m_cpu_t *c, uint32_t r)
         case 0x0u:
             return g.comp[n];
         case 0x4u:
-            return g.mask[n];
+            return V8 ? 0u : g.mask[n];
+        case 0xCu: /* DWT_VMASKn, where a value is compared */
+            return V8 && match_of(n) >= V8_VALUE && match_of(n) <= V8_LINKED ? g.mask[n]
+                                                                               : 0u;
         case 0x8u: {
-            const uint32_t f = g.function[n] | (g.v8      ? CAN(n)
+            const uint32_t f = g.function[n] | (V8      ? CAN(n)
                                                 : n == 1u ? LNK1ENA
                                                           : 0u);
 
@@ -1156,17 +1614,22 @@ static void dwt_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
     } else if (comparator(r) < g.has) {
         static const uint32_t k_function[4] = {0xAFu, 0x00033D2Fu, 0x2Fu, 0x2Fu};
         const uint32_t n = comparator(r);
-        const uint32_t writable = g.v8 ? V8_WRITABLE : k_function[n];
+        const uint32_t writable = V8 ? V8_WRITABLE : k_function[n];
 
         switch (r & 0xCu) {
         case 0x0u:
             g.comp[n] = v;
             break;
         case 0x4u:
-            g.mask[n] = g.v8 ? 0u : v & 0x1Fu;
+            g.mask[n] = V8 ? 0u : v & 0x1Fu;
             break;
         case 0x8u:
             g.function[n] = (g.function[n] & MATCHED) | (v & writable);
+            break;
+        case 0xCu: /* DWT_VMASKn, of ARMv8.1-M's that compare a value */
+            if (g.has == 8u && (CAN(n) & CAN_VALUE) != 0u) {
+                g.mask[n] = v;
+            }
             break;
         default:
             break;
@@ -1399,7 +1862,7 @@ static uint32_t tpiu_register(uint32_t r)
 /* The ETM is the page behind. */
 static emu_fault_t etm_write(armv7m_cpu_t *c, uint32_t r, uint32_t v)
 {
-    if (g.v8 && !c->access_priv) {
+    if (V8 && !c->access_priv) {
         return EMU_FAULT_STORE;
     }
     if (armv7m_tu_waits(c)) {
@@ -1415,7 +1878,7 @@ static emu_fault_t tpiu_read(void *ctx, uint32_t off, uint32_t size, uint32_t *o
     if (off >= 0x1000u) {
         const armv7m_cpu_t *const c = (const armv7m_cpu_t *)ctx;
 
-        if (g.v8 && !c->access_priv) { /* whose an M7's are as well */
+        if (V8 && !c->access_priv) { /* whose an M7's are as well */
             return EMU_FAULT_LOAD;
         }
         *out = part_of(
@@ -1516,6 +1979,8 @@ void armv7m_tu_reset(armv7m_cpu_t *c)
     memset(&c->tu, 0, sizeof(c->tu));
     armv7m_etm_reset(c);
     g.v8 = armv7m_is_v8(c);
+    g.place = NUMBERED;
+    g.match = NUMBERED;
     g.has = COMPARATORS_OF(c);
 #if ARMV81M_PMU
     g.pmu = armv7m_is_v81(c);

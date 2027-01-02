@@ -1083,7 +1083,7 @@ bool tz_take(armv7m_cpu_t *c, uint32_t excn, uint32_t return_pc)
 
 #if ARMV7M_TU
     if (EMU_UNLIKELY(c->tu.exceptions)) {
-        armv7m_tu_from(return_pc);
+        armv7m_tu_from(c, return_pc);
     }
 #endif
     sp_save(c);

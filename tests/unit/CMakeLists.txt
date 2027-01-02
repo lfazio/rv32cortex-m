@@ -71,7 +71,7 @@ if(EMU_GUEST_ARCH_ARMV7M)
 endif()
 if(EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M OR EMU_GUEST_ARCH_ARMV8M_TZ OR
    EMU_GUEST_ARCH_ARMV81M_TZ)
-    target_sources(emu-unit PRIVATE test_armv8m_etm.c)
+    target_sources(emu-unit PRIVATE test_armv8m_etm.c test_armv8m_dwt.c)
 endif()
 if(EMU_GUEST_ARCH_ARMV81M OR EMU_GUEST_ARCH_ARMV81M_TZ)
     target_sources(emu-unit PRIVATE test_armv81m_pmu.c test_armv81m_native.c)
@@ -862,13 +862,17 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # every form the manual leaves to the core (forms.py).
     if(EMU_GUEST_ARCH_ARMV8M)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        foreach(_ans sys:332 cases:1000 raw:1000 forms:2107)
+        foreach(_ans sys:332 cases:1000 raw:1000 forms:2107 swo:1770)
             string(REPLACE ":" ";" _ans "${_ans}")
             list(GET _ans 1 _count)
             list(GET _ans 0 _ans)
             set(_suite cases)
+            set(_gate "")
             if(_ans STREQUAL sys)
                 set(_suite sys)
+            elseif(_ans STREQUAL swo) # asked of the Secure state, as the ETM's
+                set(_suite swo)
+                set(_gate --frontend armv8m)
             endif()
             foreach(_be "" -jit)
                 set(_jit "")
@@ -877,7 +881,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
                 endif()
                 add_test(NAME armv8m-board-${_ans}${_be}
                          COMMAND ${Python3_EXECUTABLE} "${_m7}/run.py"
-                                 --suite ${_suite} --board rp2350
+                                 --suite ${_suite} --board rp2350 ${_gate}
                                  --emu $<TARGET_FILE:emu-host>
                                  --answers "${_m7}/answers/m33-${_ans}.tar.xz"
                                  --out "${CMAKE_BINARY_DIR}/m33-answers${_be}-${_ans}"
@@ -895,13 +899,14 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # same image on the part and here (tz.c).
     if(EMU_GUEST_ARCH_ARMV8M_TZ)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        # And what left its ETM, both states' (etm8.S), 2026-12-30; and its
-        # two cores of each other (mp.c), 2026-12-31.
+        # And what left its ETM, both states' (etm8.S), 2026-12-30; its two
+        # cores of each other (mp.c), 2026-12-31; and what its DWT had to say of
+        # each access and each pc that it compares (swo8.c), 2027-01-02.
         set(_two "")
         if(ARMV7M_CORE_COUNT GREATER 1)
             set(_two mp:59)
         endif()
-        foreach(_ans ${_two} tz:4699 etm:2851 sys:332 cases:1000 raw:1000
+        foreach(_ans ${_two} tz:4699 etm:2851 swo:1770 sys:332 cases:1000 raw:1000
                      forms:2107)
             string(REPLACE ":" ";" _ans "${_ans}")
             list(GET _ans 1 _count)
@@ -910,7 +915,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
             set(_gate --behind-gate --frontend armv8m-tz)
             if(_ans STREQUAL sys)
                 set(_suite sys)
-            elseif(_ans MATCHES "^(tz|etm|mp)$")
+            elseif(_ans MATCHES "^(tz|etm|mp|swo)$")
                 set(_suite ${_ans})
                 set(_gate "")
             endif()
@@ -945,7 +950,8 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # With the Security Extension, all of that again behind a gate, as the
     # M33's -- but for the four lines of `sys` that are when a frame's
     # imprecise error arrives, which with two states was measured apart (tz)
-    # -- and what the M55 answered of both halves.
+    # -- and what the M55 answered of both halves. What its DWT said (swo) is the
+    # Secure state's, and a core of one state gives it too.
     foreach(_core armv81m armv81m-tz)
         string(TOUPPER "${_core}" _on)
         string(REPLACE "-" "_" _on "${_on}")
@@ -954,7 +960,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         endif()
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
         set(_all cases:2500 forms:2113 f81:2761 mve:2300 near:2173 mem:2300
-                 scalar:2300 ramps:2500 pmu:1082)
+                 scalar:2300 ramps:2500 pmu:1084 swo:2543)
         set(_gated "")
         if(_core STREQUAL "armv81m")
             list(APPEND _all sys:457)
@@ -978,6 +984,9 @@ if(EMU_JIT AND Python3_EXECUTABLE)
             elseif(_ans MATCHES "^(tz|etm)$")
                 set(_suite ${_ans})
                 set(_gate "")
+            elseif(_ans STREQUAL swo)
+                set(_suite swo)
+                set(_gate --frontend ${_core})
             elseif(_ans STREQUAL pmu)
                 set(_suite pmu)
             endif()

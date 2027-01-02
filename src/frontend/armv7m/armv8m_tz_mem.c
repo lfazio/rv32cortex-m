@@ -404,9 +404,17 @@ X tz_mem_read(armv7m_cpu_t *c, uint32_t addr, uint32_t size, bool unpriv,
         if (armv7m_tu_again(c)) {
             return ARMV7M_X_AGAIN;
         }
+        if (EMU_UNLIKELY(c->tu.data)) {
+            armv7m_tu_refused(c, addr, size, 0u, false);
+        }
 #endif
         return bus_error(c, addr);
     }
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.data)) {
+        armv7m_tu_access(c, addr, size, *out, false);
+    }
+#endif
     return OK;
 }
 
@@ -428,6 +436,9 @@ X tz_mem_write(armv7m_cpu_t *c, uint32_t addr, uint32_t size, bool unpriv,
         if (armv7m_tu_again(c)) {
             return ARMV7M_X_AGAIN;
         }
+        if (EMU_UNLIKELY(c->tu.data)) {
+            armv7m_tu_refused(c, addr, size, v, true);
+        }
 #endif
         if (armv7m_is_v81(c) && (addr >> 20) != 0xE00u) {
             tz_bus_late(c);
@@ -436,6 +447,11 @@ X tz_mem_write(armv7m_cpu_t *c, uint32_t addr, uint32_t size, bool unpriv,
         return bus_error(c, addr);
     }
     armv7m_wrote(c, addr);
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.data)) {
+        armv7m_tu_access(c, addr, size, v, true);
+    }
+#endif
     return OK;
 }
 
@@ -447,9 +463,15 @@ X tz_secure_word(armv7m_cpu_t *c, uint32_t addr, bool priv, uint32_t *out)
         c->tz_exc = ARMV7M_EXC_MEMMANAGE;
         return ARMV7M_X_FORCED;
     }
-    return emu_bus_read(c->bus, addr, 4u, out) == EMU_FAULT_NONE
-               ? OK
-               : bus_error(c, addr);
+    if (emu_bus_read(c->bus, addr, 4u, out) != EMU_FAULT_NONE) {
+        return bus_error(c, addr);
+    }
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.data)) {
+        armv7m_tu_access(c, addr, 4u, *out, false);
+    }
+#endif
+    return OK;
 }
 
 /* ------------------------------------------------------------------ */
@@ -500,6 +522,11 @@ tz_fault_t tz_frame_write(armv7m_cpu_t *c, bool s, uint32_t addr, uint32_t v,
         return TZ_F_BUS;
     }
     armv7m_wrote(c, addr);
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.data)) {
+        armv7m_tu_access(c, addr, 4u, v, true);
+    }
+#endif
     return TZ_F_NONE;
 }
 
@@ -515,6 +542,11 @@ tz_fault_t tz_frame_read(armv7m_cpu_t *c, bool s, uint32_t addr, uint32_t *v,
         c->tz_bfsr |= BFSR_UNSTKERR;
         return TZ_F_BUS;
     }
+#if ARMV7M_TU
+    if (EMU_UNLIKELY(c->tu.data)) {
+        armv7m_tu_access(c, addr, 4u, *v, false);
+    }
+#endif
     return TZ_F_NONE;
 }
 
