@@ -275,18 +275,27 @@ static bool lower_long_shift(T *t, uint32_t w0, uint32_t w1)
  * saturates, the gathers.
  */
 
-#if EMU_IR_VECTOR
-
-#define VT(n) (ARMV81M_VTMP + (n)) /* 0 to 3; 0 and 1 a group of two */
+/* Nothing of a loop's tail is known any more. */
+static void tail_forget(T *t)
+{
+    *t->tail = NOT;
+    *t->bytes = NOT;
+}
 
 /* A general register, by an instruction whose others may want the lanes
  * lr leaves them. */
 static void put_gpr(T *t, uint32_t n, uint16_t v)
 {
     if (n == R_LR) {
-        *t->tail = NOT;
+        tail_forget(t);
     }
     wreg(t, n, v);
+}
+
+/* The masks that a VPST, VPT or VCMP has for the block behind it; 0, none. */
+static uint32_t vpt_masks(uint32_t insn)
+{
+    return (bit(insn, 6) << 3) | (insn >> 29);
 }
 
 /*
@@ -317,6 +326,11 @@ static uint16_t lanes(T *t, uint32_t es)
     }
     return SHL(b, *t->tail, lt - es);
 }
+
+#if EMU_IR_VECTOR
+
+#define VT(n) (ARMV81M_VTMP + (n)) /* 0 to 3; 0 and 1 a group of two */
+
 
 /* vd = vs2 op vs1, or op the scalar x where it is a temp. */
 static bool vop(T *t, uint32_t op, uint32_t es, uint32_t vd, uint32_t vs2,
@@ -414,7 +428,7 @@ static bool lower_vmem(T *t, uint32_t w, uint32_t es)
                 EMU_IR_VMEM_IMM((w >> 13) & 7u, 0u, es, !load));
     if (wb) {
         if (rn == R_LR) {
-            *t->tail = NOT;
+            tail_forget(t);
         }
         wreg_aligned(t, rn, moved);
     }
@@ -577,8 +591,8 @@ static bool lower_vacross(T *t, uint32_t w, uint32_t op, uint32_t es)
     return true;
 }
 
-/* VCMP of integers: a bit a lane, and from it P0's, one a byte. */
-static bool lower_vcmp(T *t, uint32_t w, uint32_t es, bool scalar)
+/* VCMP of integers: a bit a lane, and from it P0's, one a byte, in `*out`. */
+static bool compare(T *t, uint32_t w, uint32_t es, bool scalar, uint16_t *out)
 {
     static const uint8_t k_cmp[8] = {
         EMU_IR_VC_EQ,  EMU_IR_VC_NE, EMU_IR_VC_LTU, EMU_IR_VC_GTU,
@@ -592,9 +606,9 @@ static bool lower_vcmp(T *t, uint32_t w, uint32_t es, bool scalar)
     const uint16_t vl = lanes(t, es);
     uint16_t p;
 
-    if (((w >> 13) & 7u) != 0u || bit(w, 22) != 0u || vl == NOT ||
-        (inverted && ltpsize(t) != 4u) || !emu_ir_can_lower(EMU_IR_VCMP, aux)) {
-        return false; /* a VPT among them */
+    if (vl == NOT || (inverted && ltpsize(t) != 4u) ||
+        !emu_ir_can_lower(EMU_IR_VCMP, aux)) {
+        return false;
     }
     xtov(t, VT(0), 2u, K(b, 0u));
     (void)emu_ir_emit(b, EMU_IR_VCMP, aux,
@@ -619,8 +633,7 @@ static bool lower_vcmp(T *t, uint32_t w, uint32_t es, bool scalar)
         p = ANDK(b, OP(b, EMU_IR_OR, p, SHL(b, p, 3u)), 0x1111u);
         p = OP(b, EMU_IR_SUB, SHL(b, p, 4u), p);
     }
-    emu_ir_put(b, R_VPR,
-               OP(b, EMU_IR_OR, ANDK(b, G(b, R_VPR), ~VPR_P0), p));
+    *out = p;
     return true;
 }
 
@@ -713,8 +726,15 @@ static bool lower_vector(T *t, uint32_t w, mve_insn_t i)
     case MVE_VBICI:
         return lower_vimm(t, w, op);
 
-    case MVE_VCMP:
-        return lower_vcmp(t, w, es, scalar);
+    case MVE_VCMP: { /* no VPT: armv81m_ir_open's */
+        uint16_t p;
+
+        if (vpt_masks(t->insn) != 0u || !compare(t, w, es, scalar, &p)) {
+            return false;
+        }
+        emu_ir_put(b, R_VPR, p);
+        return true;
+    }
     case MVE_VPSEL:
         return lower_vpsel(t, w);
 
@@ -735,7 +755,346 @@ static bool lower_vector(T *t, uint32_t w, mve_insn_t i)
         return false;
     }
 }
+#else
+static bool compare(T *t, uint32_t w, uint32_t es, bool x, uint16_t *p)
+{
+    (void)t;
+    (void)w;
+    (void)es;
+    (void)x;
+    (void)p;
+    return false;
+}
+
+static bool lower_vector(T *t, uint32_t w, mve_insn_t i)
+{
+    (void)t;
+    (void)w;
+    (void)i;
+    return false;
+}
 #endif /* EMU_IR_VECTOR */
+
+#define MVE_NATIVE
+#include "armv81m_mve.inc"
+#undef MVE_NATIVE
+
+/* The bytes of a vector that a loop's last turn leaves: NOT, all of them. */
+static uint16_t tail_bytes(T *t)
+{
+    const uint32_t lt = ltpsize(t);
+
+    if (lt >= 4u) {
+        return NOT;
+    }
+    if (*t->bytes == NOT) {
+        const uint16_t n = lanes(t, lt);
+
+        *t->bytes = ADDK(t->b, OP(t->b, EMU_IR_SHL, K(t->b, 1u), SHL(t->b, n, lt)),
+                         0xFFFFFFFFu);
+    }
+    return *t->bytes;
+}
+
+/* ...and of those, what the VPT block that this is in lets it have. */
+static uint16_t may_write(T *t, uint16_t a)
+{
+    if (t->vpt == 0u) {
+        return a;
+    }
+    if (t->p0 == NOT) {
+        t->p0 = ANDK(t->b, G(t->b, R_VPR), VPR_P0);
+    }
+    return a == NOT ? t->p0 : OP(t->b, EMU_IR_AND, a, t->p0);
+}
+
+/*
+ * On a host with the same unit the instruction as it is, for which the block has
+ * to say no more than what it may write. P0 is `*p` after a comparison.
+ */
+static bool as_it_is(T *t, uint32_t w, mve_insn_t i, uint16_t *p)
+{
+    const uint32_t k = k_native[i.row->op];
+    const bool x = (i.row->flags & F_SC) != 0u;
+    B *const b = t->b;
+    const bool sel = (k & EMU_IR_NATIVE_V_P0) != 0u;
+    const bool into = (i.row->flags & F_RA) != 0u;
+    const bool cmp = (k & EMU_IR_NATIVE_V_DUP) == EMU_IR_NATIVE_V_CMP ||
+                     (k & EMU_IR_NATIVE_V_DUP) == (EMU_IR_NATIVE_V_CMP | EMU_IR_NATIVE_V_X);
+    const bool even = i.row->op == MVE_VADDV || i.row->op == MVE_VMLADAV;
+    const uint32_t rda = (w >> 12) & (even ? 14u : 15u);
+    uint8_t aux = (uint8_t)(k & ~(2u | (x ? EMU_IR_NATIVE_V_M : 0u)));
+    uint16_t a;
+    uint16_t v;
+
+    if (k == 0u || !emu_ir_can_lower(EMU_IR_NATIVE_V, aux) ||
+        (sel && (ltpsize(t) < 4u || t->vpt != 0u))) {
+        return false; /* VPSEL with two masks, the last of them */
+    }
+    a = sel ? G(b, R_VPR) : may_write(t, tail_bytes(t));
+    *p = t->p0;
+    aux |= x ? EMU_IR_NATIVE_V_X : 0u;
+    aux |= ltpsize(t) != 4u ? EMU_IR_NATIVE_LTP : 0u;
+    if (cmp) {
+        w &= ~0x0040E000u; /* of a VPT the comparison: the masks are the block's */
+    }
+    if (into) { /* r0, and nothing read where it is not added to */
+        w &= even ? ~0xE000u : ~0xF000u;
+        v = even && bit(w, 5) == 0u ? NOT : G(b, rda);
+    } else if (i.row->op == MVE_VDUP) {
+        v = G(b, rda);
+    } else {
+        v = !x ? NOT : (w & 15u) == 15u ? K(b, 0u) /* a comparison's */ : G(b, w & 15u);
+    }
+    v = emu_ir_emit(b, EMU_IR_NATIVE_V, aux, a, v, w, 0u);
+    if (into) {
+        if (rda == R_LR) {
+            tail_forget(t);
+        }
+        put_gpr(t, rda, v);
+    } else if (cmp) {
+        *p = v;
+    }
+    return true;
+}
+
+/*
+ * An access of successive addresses, as it is: VLDR and VSTR, which may widen or
+ * narrow, and the interleaved ones, which nothing predicates. One that is not
+ * aligned, or not in RAM, is a step.
+ */
+static bool access(T *t, uint32_t w, mve_insn_t i)
+{
+    const uint32_t op = i.row->op;
+    const bool row = op >= MVE_VLD2 && op <= MVE_VST4;
+    const bool widens = op == MVE_VLDRX || op == MVE_VSTRX;
+    const uint32_t rn = (w >> 16) & (widens ? 7u : 15u);
+    const uint32_t regs = !row ? 1u : bit(w, 0) != 0u ? 4u : 2u;
+    const uint32_t imm = (w & 0x7Fu) << (widens ? bit(w, 19) : i.lane);
+    B *const b = t->b;
+    uint8_t aux = t->vpt != 0u ? A7_HELPER_VMEM_VPT : A7_HELPER_VMEM;
+    uint16_t a = NOT;
+    uint16_t base;
+    uint16_t moved;
+
+    if ((!row && !widens && op != MVE_VLDRC && op != MVE_VSTRC) ||
+        ((w >> 13) & 7u) + regs > 8u || !emu_ir_can_lower(EMU_IR_NATIVE_VMEM, aux)) {
+        return false;
+    }
+    aux |= ltpsize(t) != 4u ? EMU_IR_NATIVE_VMEM_LTP : 0u;
+    if (!row) {
+        a = may_write(t, tail_bytes(t));
+    }
+    base = G(b, rn);
+    moved = row ? ADDK(b, base, 16u * regs) : ADDK(b, base, bit(w, 23) != 0u ? imm : 0u - imm);
+    emu_ir_native_vmem(b, aux, !row && bit(w, 24) != 0u ? moved : base, a, K(b, t->insn), w);
+    if (bit(w, 21) != 0u) {
+        if (rn == R_LR) {
+            tail_forget(t);
+        }
+        wreg_aligned(t, rn, moved);
+    }
+    return true;
+}
+
+/* VMOV between one lane, or two words, and general registers. */
+static bool lower_lane(T *t, uint32_t w, uint32_t op)
+{
+    B *const b = t->b;
+    const uint32_t rt = (w >> 12) & 15u;
+    const uint32_t word = ((w >> 17) & 7u) * 4u + ((bit(w, 16) << 1) | bit(w, 21));
+    const uint32_t size = bit(w, 22) ? 8u : bit(w, 5) ? 16u : 32u;
+    const uint32_t at = size == 8u ? ((w >> 5) & 3u) * 8u : size == 16u ? bit(w, 6) * 16u : 0u;
+    const uint32_t m = size == 32u ? ~0u : (1u << size) - 1u;
+    uint16_t v;
+
+    switch (op) {
+    case MVE_VMOVQG:
+        v = armv7m_ir_fget(t, word);
+        if (size != 32u) {
+            v = bit(w, 23) ? ANDK(b, SHR(b, v, at), m)
+                           : SAR(b, SHL(b, v, 32u - size - at), 32u - size);
+        }
+        put_gpr(t, rt, v);
+        return true;
+    case MVE_VMOVGQ:
+        v = G(b, rt);
+        if (size != 32u) {
+            v = OP(b, EMU_IR_OR, ANDK(b, armv7m_ir_fget(t, word), ~(m << at)),
+                   SHL(b, ANDK(b, v, m), at));
+        }
+        armv7m_ir_fput(t, word, v);
+        return true;
+    case MVE_VMOVRR:
+    case MVE_VMOVQQ: {
+        const uint32_t q = ((w >> 13) & 7u) * 4u + bit(w, 4);
+        const uint32_t r0 = w & 15u;
+        const uint32_t r1 = (w >> 16) & 15u;
+
+        if (op == MVE_VMOVRR) {
+            put_gpr(t, r0, armv7m_ir_fget(t, q));
+            put_gpr(t, r1, armv7m_ir_fget(t, q + 2u));
+        } else {
+            armv7m_ir_fput(t, q, G(b, r0));
+            armv7m_ir_fput(t, q + 2u, G(b, r1));
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* VPT blocks                                                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A VPT block is made with the block that opens it, as an IT block is, so that
+ * which of its members is left of the masks is known here and only P0 is asked
+ * when it runs. VPR is written behind each, for an interrupt or a fault to find it
+ * as the interpreter has it; one behind another is no store.
+ *
+ * Entered in the middle -- back from an exception -- each is a call, and
+ * the block ends with it (ARMV81M_CTX_VPT).
+ */
+
+static void put_vpr(T *t, uint16_t p, uint32_t masks)
+{
+    emu_ir_put(t->b, R_VPR,
+               masks == 0u ? p : OPI(t->b, EMU_IR_ORI, p, masks * 0x00110000u));
+}
+
+/* Behind a member: P0 the other way around for an E, and the masks one on. */
+static void vpt_next(T *t, uint16_t p)
+{
+    const uint32_t st = t->vpt;
+
+    if (st != 8u && (st & 8u) != 0u) {
+        p = XORK(t->b, p, VPR_P0);
+    }
+    t->vpt = (uint8_t)((st << 1) & 15u);
+    t->p0 = p;
+    put_vpr(t, p, t->vpt);
+}
+
+/* VCTP and VPNOT: P0, of which a loop's tail leaves what it leaves. */
+static bool lower_p0(T *t, uint32_t w, mve_insn_t i)
+{
+    const uint32_t all = 16u >> i.lane;
+    B *const b = t->b;
+    uint16_t a;
+    uint16_t p;
+
+    if (i.row->op == MVE_VPNOT) {
+        p = XORK(b, ANDK(b, G(b, R_VPR), VPR_P0), VPR_P0);
+    } else if (i.row->op == MVE_VCTP) { /* as many as there are, at most all */
+        const uint16_t n = G(b, (w >> 16) & 15u);
+        const uint16_t less = OP(b, EMU_IR_SUB, K(b, 0u), CC(b, EMU_IR_C_LTU, n, K(b, all)));
+
+        p = XORK(b, OP(b, EMU_IR_AND, XORK(b, n, all), less), all);
+        p = ADDK(b, OP(b, EMU_IR_SHL, K(b, 1u), SHL(b, p, i.lane)), 0xFFFFFFFFu);
+    } else {
+        return false;
+    }
+    a = tail_bytes(t);
+    put_vpr(t, a == NOT ? p : OP(b, EMU_IR_AND, p, a), 0u);
+    return true;
+}
+
+/* One in a VPT block. Whatever this cannot do is the interpreter's. */
+static void lower_member(T *t, uint32_t w, mve_insn_t i)
+{
+    B *const b = t->b;
+    const uint32_t after = (t->vpt << 1) & 15u;
+
+    uint16_t p = NOT;
+
+    if (as_it_is(t, w, i, &p)) {
+        vpt_next(t, p);
+        return;
+    }
+    if (access(t, w, i)) {
+        vpt_next(t, t->p0);
+        return;
+    }
+    tail_forget(t);
+    if (i.row->op >= MVE_VLD2) {
+        /* A step, which asks whether what the block is for has changed: that is
+         * as it will be behind this one. */
+        emu_ir_put(b, R_CTX,
+                   K(b, t->ctx | (after != 0u ? ARMV81M_CTX_VPT : 0u)));
+        (void)emu_ir_emit(b, EMU_IR_HELPER_TRAP, 0u, K(b, t->insn), K(b, t->pc),
+                          A7_HELPER_STEP_CTX, 0u);
+        if (after != 0u) {
+            emu_ir_put(b, R_CTX, K(b, t->ctx));
+        }
+    } else {
+        (void)emu_ir_emit(b, EMU_IR_HELPER_TRAP, 0u, K(b, w),
+                          K(b, armv81m_mve_index(i.row) | (i.lane << 8) | A7_MVE_MEMBER),
+                          A7_HELPER_MVE, 0u);
+    }
+    t->called = true;
+    t->vpt = (uint8_t)after;
+    t->p0 = NOT;
+}
+
+bool armv81m_ir_member(uint32_t insn)
+{
+    const mve_insn_t i = armv81m_mve_decode((insn << 16) | (insn >> 16));
+
+    return i.row != NULL && !i.refused && i.row->op != MVE_VPST &&
+           i.row->op != MVE_VCTP && i.row->op != MVE_VMOVGQ &&
+           i.row->op != MVE_VMOVQG && i.row->op != MVE_VMOVRR &&
+           i.row->op != MVE_VMOVQQ && (i.row->op < MVE_VLD2 || i.row->op > MVE_VST4) &&
+           ((i.row->op != MVE_VCMP && i.row->op != MVE_VCMPF) ||
+            vpt_masks(insn) == 0u);
+}
+
+uint32_t armv81m_ir_opens(const T *t)
+{
+    const mve_insn_t i = armv81m_mve_decode((t->insn << 16) | (t->insn >> 16));
+
+    if (i.row == NULL || i.refused || !fp_live(t) || (t->ctx & ARMV81M_CTX_VPT) != 0u ||
+        (i.row->op != MVE_VPST && i.row->op != MVE_VCMP && i.row->op != MVE_VCMPF)) {
+        return 0u;
+    }
+    return vpt_masks(t->insn);
+}
+
+void armv81m_ir_open(T *t)
+{
+    B *const b = t->b;
+    const uint32_t w = (t->insn << 16) | (t->insn >> 16);
+    const mve_insn_t i = armv81m_mve_decode(w);
+    uint16_t p = NOT;
+
+    if (i.row->op == MVE_VPST) {
+        p = ANDK(b, G(b, R_VPR), VPR_P0);
+    } else {
+        const uint32_t mark = b->count;
+        const uint32_t mark_temp = b->next_temp;
+
+        if (emu_ir_native_v_here() || i.row->op != MVE_VCMP ||
+            !compare(t, w, i.lane, (i.row->flags & F_SC) != 0u, &p)) {
+            b->count = mark;
+            b->next_temp = mark_temp;
+            tail_forget(t);
+            p = NOT;
+            (void)as_it_is(t, w, i, &p);
+        }
+    }
+    t->vpt = (uint8_t)vpt_masks(t->insn);
+    t->p0 = p;
+    if (p != NOT) {
+        put_vpr(t, p, t->vpt);
+        return;
+    }
+    (void)emu_ir_emit(b, EMU_IR_HELPER_TRAP, 0u, K(b, w),
+                      K(b, armv81m_mve_index(i.row) | (i.lane << 8) | A7_MVE_MEMBER),
+                      A7_HELPER_MVE, 0u);
+    t->called = true;
+}
 
 static bool lower_mve(T *t, uint32_t w)
 {
@@ -747,19 +1106,42 @@ static bool lower_mve(T *t, uint32_t w)
     if (i.refused || !fp_live(t)) {
         return false;
     }
-#if EMU_IR_VECTOR
+    if (t->vpt != 0u) {
+        lower_member(t, w, i);
+        return true;
+    }
+    if (lower_lane(t, w, i.row->op)) {
+        return true;
+    }
     if ((t->ctx & ARMV81M_CTX_VPT) == 0u) {
         const uint32_t mark = t->b->count;
         const uint32_t mark_temp = t->b->next_temp;
+        uint16_t p = NOT;
 
-        if (lower_vector(t, w, i)) {
+        if (!emu_ir_native_v_here()) {
+            if (lower_vector(t, w, i)) {
+                return true;
+            }
+            t->b->count = mark;
+            t->b->next_temp = mark_temp;
+            tail_forget(t); /* taken back with them */
+        }
+        /* A VPT here is one whose block is not for lower_vpt: it has masks. */
+        if (((i.row->op != MVE_VCMP && i.row->op != MVE_VCMPF) ||
+             vpt_masks(t->insn) == 0u) &&
+            as_it_is(t, w, i, &p)) {
+            if (p != NOT) {
+                put_vpr(t, p, 0u);
+            }
+            return true;
+        }
+        if (lower_p0(t, w, i) || access(t, w, i) || (emu_ir_native_v_here() && lower_vector(t, w, i))) {
             return true;
         }
         t->b->count = mark;
         t->b->next_temp = mark_temp;
-        *t->tail = NOT; /* taken back with them; and a helper may write lr */
+        tail_forget(t); /* and a helper may write lr */
     }
-#endif
     if (i.row->op >= MVE_VLD2) { /* the table's last are its accesses */
         return false; /* one may be refused: a step */
     }
@@ -816,7 +1198,7 @@ bool armv81m_ir_lower(T *t)
         }
         return lower_loop(t, w0, w1);
     }
-    *t->tail = NOT; /* any of these may write lr */
+    tail_forget(t); /* any of these may write lr */
     if ((w0 & 0xFFDFu) == 0xE89Fu) {
         return lower_clrm(t, w1);
     }

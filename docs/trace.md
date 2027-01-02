@@ -1212,7 +1212,8 @@ None of the units' code runs there. What it had moved was the compiler's choice 
 the run loop, and so in ITCM: `step` had been left in flash. The loop is a function of its own now
 (`stretch`), with nothing in it of what is asked once a run, and that is what gave most of it back;
 the M33's 2.8% is still there and is not explained to the end ([lessons.md](lessons.md#what-the-trace-cost-two-cores-that-had-none)).
-The N6's firmware has no room for the units with ARMv8.1-M or with TrustZone, and is built without.
+The N6's firmware had no room for the units with ARMv8.1-M or with TrustZone until 2027-01-02, when
+the vectors run as themselves left 72 KB of it ([stm32n6/README.md](stm32n6/README.md)).
 
 **Three things that asking them needed**, none in a manual that was read:
 

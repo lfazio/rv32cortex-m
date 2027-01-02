@@ -56,7 +56,8 @@ enum {
     F_SG = 1 << 10, /* a load whose signed form must widen */
     F_WB = 1 << 11, /* what memory holds: bytes, */
     F_WH = 1 << 12, /* halfwords, */
-    F_WW = 1 << 13  /* words */
+    F_WW = 1 << 13, /* words */
+    F_RA = 1 << 14  /* into one general register, all of a vector */
 };
 
 /* A decoded instruction: the row, and log2 of its lane's bytes. */
@@ -136,6 +137,9 @@ armv7m_exc_t armv81m_exec(armv7m_cpu_t *c, uint16_t w0, uint16_t w1,
                           uint32_t pc);
 /* One MVE instruction, the unit known to be on and the context's own. */
 armv7m_exc_t armv81m_mve_exec(armv7m_cpu_t *c, uint32_t w, mve_insn_t d);
+
+/* EMU_IR_NATIVE_V's meaning. */
+uint32_t armv81m_mve_native(emu_cpu_t *cpu, uint32_t w, uint32_t p, uint32_t x);
 
 /* What can be written of an M55's ACTLR (tz_v81.c `tz81-own`): none of it does
  * anything here. */

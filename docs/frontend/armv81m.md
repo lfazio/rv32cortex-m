@@ -164,8 +164,7 @@ They count 0 here: what is of the pipeline, the memories and the caches, the deb
 and trace units' events but the DWT's matches, and `LE_CANCEL`. Returns are all
 counted, where the part leaves out those it had predicted. An overflow sets its flag
 and raises nothing: the interrupt is DebugMonitor's, which comes with the halting
-debug registers ([TODO.md](../TODO.md)). The N6's firmware has no room for the trace
-units with this frontend, and so has none of this section or the next.
+debug registers ([TODO.md](../TODO.md)).
 
 ### The registers of its own
 
@@ -189,22 +188,39 @@ context; one the translator gave to the interpreter is asked afterwards
 whether it did (`a7_ir_step81`).
 
 - Lowered to the IR: the loops, CSEL and its family, CLRM, the long shifts by
-  a constant; and outside a VPT block the plain vector loads and stores, the
-  integer arithmetic and logic, shifts, constants, VCMP and VPSEL, and the
-  sums across a vector. In a tail-predicated loop their length is what lr has
-  left.
-- The interpreter's own function, called with the decoding done: the rest of
-  the vectors -- the saturating ones, floating point, everything in a VPT
-  block.
+  a constant, VMOV between a vector's words and general registers, VCTP and VPNOT.
+- **On a Cortex-M55 a vector instruction is itself** (`as_it_is`, `access`): 118 of the
+  table's operations, whatever they compute, and the accesses of successive addresses, which
+  may widen, narrow or interleave. The block says which bytes each may write, from a loop's
+  tail and a VPT block's P0, and nothing else
+  ([backend/thumb2.md](../backend/thumb2.md#the-guests-own-floating-point)).
+- On a host without them, the IR's own vectors do what they can outside a VPT block: the plain
+  loads and stores, the integer arithmetic and logic, shifts, constants, VCMP and VPSEL, and the
+  sums across a vector. The rest is the interpreter's function, called with the decoding
+  done: the saturating ones, floating point, everything in a VPT block.
+- **A VPT block is made with the instruction that opens it**, as an IT block is: which members
+  are left of its masks is known then, and VPR is written behind each, where an
+  interrupt or a fault looks for it. Where fewer instructions are left of a block
+  than it may need, it is the next one's (`A7_MAX_GROUP`).
 - The scalar floating point as on the other two cores, in its three widths
   ([armv7m.md](armv7m.md#the-scalar-floating-point)).
-- A step of the interpreter: the accesses that gather, scatter, widen or
-  interleave.
+- A step of the interpreter: the accesses that gather and scatter, and an access
+  that is not aligned or not in RAM.
 
 The report after a run names them (`-- armv7m translator`).
 
-On a host with MVE the IR's vector operations are MVE again, on the F746 the
-same loops an element at a time, on x86-64 SSE
+**`vecmix.py` is what holds it**, [`fpmix`](armv7m.md#the-scalar-floating-point)'s for
+vectors: every encoding of the table that computes, in rows, in VPT blocks and in
+tail-predicated loops, between scalars in the same registers and accesses of every kind,
+some of them written back, not aligned or refused. Nothing in it says what an answer is:
+the board's are each instruction alone, in `tests/armv7m-diff`, and here the two backends have to
+agree: 160 blocks on the host (`guest-armv81m-vecmix-both`), and 192 more, in six images, translated
+on the N6 and interpreted on the host, none differing. `test_armv81m_native.c` asks the
+table: each operation is run from two states that agree only in the registers that its shape
+says it reads. It found FPSCR missing from the conversions of fixed point, which the last
+three seeds on the N6 that differed had been about.
+
+The IR's vectors are on the F746 loops of an element at a time, and on x86-64 SSE
 ([backend/thumb2.md](../backend/thumb2.md)).
 
 ## Guests
@@ -223,7 +239,7 @@ ones and print the same sums.
 
 | | F746, JIT | interpreted | N6, JIT | interpreted |
 |---|---|---|---|---|
-| CoreMark, x600 and x60 | **9.88** | 162.6 | **13.84** | 187.8 |
+| CoreMark, x600 and x60 | **9.88** | 162.6 | **13.84**; 13.20 on 2027-01-02 | 187.8; 186.7 |
 | `vloops`, 4 rounds, GCC with Helium | 112.7 | 252.9 | 87.7 | 250.8 |
 | the same without Helium | 107.7 | | 78.4 | |
 | the same by clang | 132.4 | | 124.1 | |
@@ -245,16 +261,22 @@ The same time three times. The first was profiled: 8.8% of it is translated
 code, and nearly all the rest **the scalar floating point**, stepped by the
 interpreter for about 1,000 cycles an instruction.
 
-Translated since 2027-01-01, against the commit before (4c8b72af):
+Translated since 2027-01-01, and the vectors run as themselves since 2027-01-02, against
+the commit before both (4c8b72af):
 
-| `vloops`, 100 rounds, N6, JIT | before | after | cycles each |
-|---|---|---|---|
-| GCC with Helium | 3.51 s | **0.78 s** | 34.7 |
-| GCC without | 3.59 s | **0.48 s** | 19.0 |
-| clang with Helium | 3.33 s | **2.24 s** | 179.0 |
+| `vloops`, 100 rounds, N6, JIT | before | the scalars | and the vectors | cycles each |
+|---|---|---|---|---|
+| GCC with Helium | 3.51 s | 0.78 s | **0.48 s** | 21.0 |
+| GCC without | 3.59 s | 0.48 s | **0.49 s** | 19.1 |
+| clang with Helium | 3.33 s | 2.24 s | **0.55 s** | 44.1 |
 
-So Helium loses now: what is left is the vectors' own floating point, a call of the
-interpreter's function each.
+With the scalars alone Helium lost: each vector of floats was a call of the
+interpreter's function. Those gone, it was 1.26 s and 14% of it translated code; most of the
+rest were the accesses that widen, interleave or are in a VPT block, a step each, and those gone
+it is 0.55. What is left is spread thin: 29% of it translated code, the console, and 58,000
+conditional returns (`poplt {pc}`), which the translator gives to the interpreter. An instruction with Helium does more
+than one without, so the last column is not to be read down: the first two images do the same
+work in the same time, as they did at 3.5 s.
 
 Two things the figures found. The decoder looked through its 198 rows for
 each word that is not a vector instruction, a scalar floating-point one among

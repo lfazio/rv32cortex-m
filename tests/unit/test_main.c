@@ -102,6 +102,7 @@ int main(int argc, char **argv)
 #endif
 #if EMU_GUEST_ARCH_ARMV81M || EMU_GUEST_ARCH_ARMV81M_TZ
     RUN(test_armv81m_pmu);
+    RUN(test_armv81m_native);
 #endif
 #if EMU_GUEST_ARCH_ARMV7M || EMU_GUEST_ARCH_ARMV8M || EMU_GUEST_ARCH_ARMV81M ||         \
     EMU_GUEST_ARCH_ARMV8M_TZ || EMU_GUEST_ARCH_ARMV81M_TZ || EMU_GUEST_ARCH_ARMV6M

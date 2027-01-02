@@ -162,7 +162,8 @@ BOARD_SRC=<worktree> ./scripts/board-measure.sh NAME SECS -D...
                                 # --mutant FILE OLD NEW, --mutate FILE
 tests/guest/armv7m/fpmix.py --cpu m7|m33|m55 --seed N  # blocks of scalar
                                 # floating point, for fpmix.c: both backends, a
-                                # board; fp-lowered.py: and none was stepped
+                                # board; fp-lowered.py: and none was stepped;
+                                # vecmix.py: of Helium
 ./scripts/ir-board.sh [CORPUS]  # the same on the F746, which is no
                                 # reading of ours
 ./scripts/ir-board-mutant.sh FILE OLD NEW [CORPUS]  # break a line of
@@ -648,7 +649,12 @@ Each has cost more than one session, and every one recurred.
   for the tests now (`emu_ir_x86_mac`). And draw the form a pass must refuse:
   `a*b - c` was the mutant that lived. It recurred: x86-64 had no fused
   multiply-add, and RV32's of doubles ran as singles on each board, seven
-  failures of seven in an isatest that had asked none (`test_rv_fp`).
+  failures of seven in an isatest that had asked none (`test_rv_fp`). And a third
+  time: a VPT run as it stands left its masks over the next instructions, on the N6
+  alone; x86-64 lowers what it has not as a call now (`EMU_IR_NATIVE_V`).
+- **A generator and its reader drift apart in silence**: `draw-native.py` was one byte
+  short in an instruction, its thirty were 2.5 as they were read, and three replays were
+  clean and 83 of 385 mutants alive. Count what is in an input, not how many there are.
 - **What only a board compiles can often be compiled for the host**: the
   68000's board tracks rewritten code by lines and one window, a host by
   words and pages; `-DM68K_BOARD_CODE=1` gives the board's to every host

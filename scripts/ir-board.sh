@@ -70,7 +70,7 @@ echo "ir-board: $n inputs from $CORPUS, from #$FIRST"
 # -O2 as the firmware's backend is built; the core's own sources, the
 # Thumb-2 backend and the IR interpreter, nothing of a platform.
 arm-none-eabi-gcc -mcpu=cortex-m7 -mthumb -mfpu=fpv5-sp-d16 -mfloat-abi=hard \
-    -O2 -g -std=gnu11 -DEMU_IR_BOARD -DEMU_IR_VECTOR=1 -DEMU_IR_LOOP_SHAPE=1 \
+    -O2 -g -std=gnu11 -DEMU_IR_BOARD -DEMU_IR_VECTOR=1 -DEMU_IR_NATIVE_ARM=1 -DEMU_IR_LOOP_SHAPE=1 \
     -DEMU_JIT_BLOCKS=64u \
     -ffunction-sections -fdata-sections \
     -Wall -Wextra -I"$ROOT/include" -I"$OUT" \

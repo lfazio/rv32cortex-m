@@ -577,6 +577,7 @@ void emu_ir_census_begin(const emu_ir_block_t *b)
         case EMU_IR_HELPER:
         case EMU_IR_HELPER_TRAP:
         case EMU_IR_VMEM:
+        case EMU_IR_NATIVE_VMEM:
         case EMU_IR_VMEMS:
             r.calls++;
             break;
@@ -782,6 +783,7 @@ static bool ir_diff_ref(emu_cpu_t *cpu, uint32_t *retired,
         case EMU_IR_VOP: /* writes the vector registers, past the state */
         case EMU_IR_VOPM:
         case EMU_IR_VMEM:
+        case EMU_IR_NATIVE_VMEM:
         case EMU_IR_VRED:
         case EMU_IR_VMEMS:
         case EMU_IR_VFOP:
@@ -798,6 +800,7 @@ static bool ir_diff_ref(emu_cpu_t *cpu, uint32_t *retired,
         case EMU_IR_BITOP_TST:
         case EMU_IR_FPUT:
         case EMU_IR_NATIVE:
+        case EMU_IR_NATIVE_V:
             return false;
         case EMU_IR_PUT:
             if (!diff_kept(fe, t->reg_offset(in->imm))) {

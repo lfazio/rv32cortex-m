@@ -56,7 +56,7 @@ CPUS = {
 }
 # As ir-board.sh has them.
 FLAGS = ["-mthumb", "-mfloat-abi=hard", "-O2", "-g", "-std=gnu11",
-         "-DEMU_IR_BOARD", "-DEMU_IR_GUEST", "-DEMU_IR_VECTOR=1",
+         "-DEMU_IR_BOARD", "-DEMU_IR_GUEST", "-DEMU_IR_VECTOR=1", "-DEMU_IR_NATIVE_ARM=1",
          "-DEMU_IR_LOOP_SHAPE=1", "-DEMU_JIT_BLOCKS=64u",
          "-ffunction-sections", "-fdata-sections", "-w",
          "--specs=picolibc.specs"]

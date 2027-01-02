@@ -170,6 +170,8 @@ n6-virtio|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_NET=O
 n6-vusb|stm32n6|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_NET=ON -DEMU_NET_LINK=eth -DEMU_VIRTIO=ON|and over its Ethernet, with the USB connector the device of the guest: the largest image there is here
 n6-armv81m|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M=ON|a Cortex-M55 on a Cortex-M55: MVE lowered back to MVE
 n6-armv81m-tz|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=ON|a Cortex-M55 with TrustZone on a Cortex-M55
+n6-armv81m-tz-net|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV81M_TZ=ON -DEMU_NET=ON|the same with the network, which has the least RAM left of all
+n6-armv8m-tz|stm32n6|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_ARMV8M_TZ=ON|a Cortex-M33 with TrustZone and its trace units, which move the ROM/RAM line there
 rp2350-rv32|rp2350|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF|**the first part that is not an STM32**: a Cortex-M33, no vendor HAL, its own start-up code and link script, and a console in SRAM a probe reads
 rp2350-rv32-nojit|rp2350|-DEMU_GUEST_ARCH_RV32=ON -DEMU_GUEST_ARCH_G4MH=OFF -DEMU_JIT=OFF|**the other value** on the RP2350
 rp2350-g4|rp2350|-DEMU_GUEST_ARCH_RV32=OFF -DEMU_GUEST_ARCH_G4MH=ON|the contract check there: a frontend swap must need nothing from src/platform/

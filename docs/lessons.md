@@ -8505,3 +8505,25 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   prints under none. Its limit was a fixed one, the new guest took longer, and the unbroken run had printed nothing that was
   kept, as each mutant's: all of them "survived". It gives the unbroken file ten minutes and stops if that is not enough, and a
   mutant five times what that one took.
+- **A generator and its reader drift apart in silence.** The inputs for the guest's floating point are written by a script that has
+  to know how many bytes the fuzzer takes for each instruction, and for one kind it wrote one too few. From there on each input was
+  read as something else. Three replays said "clean", on the emulated Cortex-Ms and on the F746, and 83 of 385 mutants of the
+  lowering lived, which I had begun to explain one by one. What showed it was a count of what an input has in it once it
+  has been read: two and a half instructions of the thirty that the script had drawn. With the bytes right the same replays were
+  asked again, and were clean again, which says that the code was right and the first answer nothing.
+- **What a host has not, it can still call.** The vector instructions of an ARMv8.1-M guest are run as themselves on the N6, and
+  x86-64 first answered that it could not lower them, so that no host test met the frontend's half of it. The first seed on
+  the board found that a VPT was emitted with its masks: the block takes its members apart and asks each with a predicate of its
+  own, and the next instructions had two. x86-64 lowers the operation as a call of the interpreter's function now, and every seed
+  of random blocks asks the frontend's half on the host, before it goes to the board.
+- **The instruction itself is the smallest lowering.** What the IR has for vectors is 72 KB of the N6's image, for a guest
+  that has other registers, other tails and other rules for a float. For the one guest whose instructions the host has, the
+  operation is its encoding with other register numbers. It was faster, 0.56 s for 2.24, and it had nothing to get wrong about
+  what is computed, and with the IR's vectors gone from that image there was room for the trace units that had been left out
+  for 1.2 KB. And each half of it was found by asking the profile again, not by going on with the list: after
+  the arithmetic, 14% of the time was translated code and most of the rest the accesses, which I had put last.
+- **A handler that steps over an instruction has to know which.** To ask for accesses that are refused, the random blocks use an
+  address where there is nothing, and the handler goes on behind the access. For a store that is the wrong place: its error comes
+  when it is done, so what was stepped over was the next instruction, which put the address right again, and the one after, the count of
+  a loop. Both backends ran that loop to the end of the run and agreed. Only loads go there now.
+

@@ -40,6 +40,7 @@
  */
 
 #include "vf_ref.h"
+#include "mve_ref.h"
 #include "vfp_ref.h"
 #include "emu/emu_dtlb.h"
 #include "emu/emu_ir.h"
@@ -418,12 +419,55 @@ static uint32_t h_vmems(emu_cpu_t *cpu, uint32_t imm, uint32_t addr,
     return 0u;
 }
 
+/*
+ * EMU_IR_NATIVE_VMEM's: `w` the access, at `addr`, of the bytes `may` -- each of
+ * them asked for once, and the register's zero where a load may not. What was
+ * loaded before one that is refused stays away: the model's, and the lowering has
+ * only this to answer with there.
+ */
+static uint32_t h_nvmem(emu_cpu_t *cpu, uint32_t w, uint32_t addr, uint32_t may)
+{
+    fcpu_t *const f = (fcpu_t *)(void *)cpu;
+    const bool load = (w & (1u << 20)) != 0u;
+    uint32_t file[32];
+    uint8_t *const reg = (uint8_t *)file;
+    mve_piece_t p;
+
+    g_st.helpers++;
+    memcpy(file, f->s, sizeof(file));
+    for (uint32_t k = 0u; mve_piece(w, k, &p); k++) {
+        const bool on = (w >> 24) == 0xFCu || ((may >> (p.reg % 16u)) & 1u) != 0u;
+        uint32_t v = 0u;
+
+        if ((addr & (p.bytes - 1u)) != 0u) {
+            return 1u;
+        }
+        if (!load) {
+            memcpy(&v, reg + p.reg, p.lane);
+            if (on && f_store(cpu, addr + p.off, EMU_IR_MEM_AUX(p.bytes, 0u), v) != 0u) {
+                return 1u;
+            }
+            continue;
+        }
+        if (on && f_load(cpu, addr + p.off, EMU_IR_MEM_AUX(p.bytes, p.sgn), &v) != 0u) {
+            return 1u;
+        }
+        memcpy(reg + p.reg, &v, p.lane);
+    }
+    if (load) {
+        memcpy(f->s, file, sizeof(file));
+    }
+    return 0u;
+}
+
 static const void *const k_helpers[] = {
     (const void *)h_mix, (const void *)h_peek, (const void *)h_poke,
-    (const void *)h_trap, (const void *)h_vmem, (const void *)h_vmems};
+    (const void *)h_trap, (const void *)h_vmem, (const void *)h_vmems,
+    (const void *)h_nvmem};
 #define H_TRAP 3u
 #define H_VMEM 4u
 #define H_VMEMS 5u
+#define H_NVMEM 6u
 
 static void f_fp_flags(emu_cpu_t *cpu, uint32_t flags)
 {
@@ -550,6 +594,29 @@ static void f_native(emu_cpu_t *cpu, uint32_t w)
     }
 }
 
+/* Of a vector instruction, the same: the M55's own, and nobody else is asked. */
+static uint32_t f_native_v(emu_cpu_t *cpu, uint32_t w, uint32_t p, uint32_t x)
+{
+    fcpu_t *const c = (fcpu_t *)(void *)cpu;
+    uint32_t p0;
+
+#if defined(EMU_IR_BOARD)
+    if (g_compiled) {
+        fprintf(stderr, "fuzz-ir: 0x%08x called and not run\n", (unsigned)w);
+        fuzz_ir_board_differ();
+    }
+#endif
+    if (!mve_ref(w, c->s, &c->fpscr, p, x, &p0)) {
+        fprintf(stderr, "fuzz-ir: 0x%08x is none of mve_ref's\n", (unsigned)w);
+#if defined(EMU_IR_BOARD)
+        fuzz_ir_board_differ();
+#else
+        abort();
+#endif
+    }
+    return p0;
+}
+
 static uint32_t off_vreg(uint32_t n)
 {
     return (uint32_t)(offsetof(fcpu_t, v) + EMU_IR_VREG_BYTES * n);
@@ -561,7 +628,7 @@ static uint32_t off_vreg(uint32_t n)
         .reg_offset = (ro), .flags_offset = offsetof(fcpu_t, flags),          \
         .flag_bit = {(z), (s), (v), (cy)}, .reg_is_zero = (rz),                \
         .pc_offset = offsetof(fcpu_t, pc), .helpers = k_helpers,               \
-        .helper_count = 6u, .load = f_load, .store = f_store,                  \
+        .helper_count = 7u, .load = f_load, .store = f_store,                  \
         .span = f_span,                                                        \
         .freg_offset = off_freg, .fp_flags = f_fp_flags,                       \
         .vreg_offset = off_vreg, .vsat_offset = offsetof(fcpu_t, vsat),       \
@@ -582,7 +649,7 @@ static uint32_t off_vreg(uint32_t n)
         .flag_bit = {1u << 30, 1u << 31, 1u << 28, 1u << 29},                  \
         .flags_arm_carry = true, .flags_alone = (alone), .reg_is_zero = (rz),  \
         .pc_offset = offsetof(fcpu_t, pc), .helpers = k_helpers,               \
-        .helper_count = 6u, .load = f_load, .store = f_store,                  \
+        .helper_count = 7u, .load = f_load, .store = f_store,                  \
         .span = f_span,                                                        \
         .freg_offset = off_freg, .fp_flags = f_fp_flags,                       \
         .vreg_offset = off_vreg, .vsat_offset = offsetof(fcpu_t, vsat),       \
@@ -599,7 +666,7 @@ static uint32_t off_vreg(uint32_t n)
         .flag_bit = {1u << 30, 1u << 31, 1u << 28, 1u << 29},                  \
         .flags_alone = true, .reg_is_zero = (rz),                              \
         .pc_offset = offsetof(fcpu_t, pc), .helpers = k_helpers,               \
-        .helper_count = 6u, .load = f_load, .store = f_store,                  \
+        .helper_count = 7u, .load = f_load, .store = f_store,                  \
         .span = f_span,                                                        \
         .freg_offset = off_freg, .fp_flags = f_fp_flags,                       \
         .vreg_offset = off_vreg, .vsat_offset = offsetof(fcpu_t, vsat),       \
@@ -631,10 +698,11 @@ static const emu_ir_target_t k_targets[24] = {
         .flag_bit = {1u << 30, 1u << 31, 1u << 28, 1u << 29},                  \
         .flags_arm_carry = true, .flags_alone = (alone), .reg_is_zero = (rz),  \
         .pc_offset = offsetof(fcpu_t, pc), .helpers = k_helpers,               \
-        .helper_count = 6u, .load = f_load, .store = f_store,                  \
+        .helper_count = 7u, .load = f_load, .store = f_store,                  \
         .span = f_span,                                                        \
         .freg_offset = off_sreg, .fp_flags = f_fp_flags,                       \
         .native = f_native, .fpscr_offset = offsetof(fcpu_t, fpscr),           \
+        .native_v = f_native_v,                                                \
         .vreg_offset = off_vreg, .vsat_offset = offsetof(fcpu_t, vsat),       \
         .vfop = f_vfop,                                                        \
     }
@@ -993,6 +1061,101 @@ static uint32_t sreg(in_t *in)
     return (b < 180u) ? b & 7u : b & 31u;
 }
 
+/* One of Helium's: the encoding, and EMU_IR_NATIVE_V's aux with it. */
+static uint16_t mve(in_t *in, uint32_t k)
+{
+    static const struct {
+        uint32_t w;
+        uint8_t aux;
+    } k_op[] = {
+        {0xEF200840u, EMU_IR_NATIVE_V_N | EMU_IR_NATIVE_V_M}, /* mve_ref.h names them */
+        {0xEF100150u, EMU_IR_NATIVE_V_N | EMU_IR_NATIVE_V_M},
+        {0xEF000050u, EMU_IR_NATIVE_V_N | EMU_IR_NATIVE_V_M | EMU_IR_NATIVE_V_FPS},
+        {0xEF000D40u, EMU_IR_NATIVE_V_N | EMU_IR_NATIVE_V_M | EMU_IR_NATIVE_V_FPS},
+        {0xFE310F01u, EMU_IR_NATIVE_V_N | EMU_IR_NATIVE_V_M | EMU_IR_NATIVE_V_P0},
+        {0xFFB005C0u, EMU_IR_NATIVE_V_M},
+        {0xFF82045Bu, 0u},
+        {0xEE210F40u, EMU_IR_NATIVE_V_N | EMU_IR_NATIVE_V_X},
+        {0xEE210E40u, EMU_IR_NATIVE_V_D | EMU_IR_NATIVE_V_N | EMU_IR_NATIVE_V_X},
+        {0xFE210F40u, EMU_IR_NATIVE_V_N | EMU_IR_NATIVE_V_X | EMU_IR_NATIVE_V_CMP},
+        {0xFE111F80u, EMU_IR_NATIVE_V_N | EMU_IR_NATIVE_V_M | EMU_IR_NATIVE_V_CMP},
+        {0xEEF90F20u, EMU_IR_NATIVE_V_M | EMU_IR_NATIVE_V_RDA},
+        {0xEEF00E20u, EMU_IR_NATIVE_V_N | EMU_IR_NATIVE_V_M | EMU_IR_NATIVE_V_RDA},
+        {0xEEF10E00u, EMU_IR_NATIVE_V_N | EMU_IR_NATIVE_V_M | EMU_IR_NATIVE_V_RDA},
+        {0xEEA00B30u, EMU_IR_NATIVE_V_DUP}, /* VDUP.16, whose Qd is where Qn is */
+    };
+    const uint32_t at = k % (sizeof(k_op) / sizeof(k_op[0]));
+    const uint8_t aux = (uint8_t)(k_op[at].aux | (g_v81 & EMU_IR_NATIVE_LTP));
+    const uint32_t d = sreg(in) >> 2, n = sreg(in) >> 2, m = sreg(in) >> 2;
+    uint32_t w = k_op[at].w;
+    uint16_t a = EMU_IR_NO_TEMP;
+    uint16_t b = EMU_IR_NO_TEMP;
+
+    if (!lowerable(EMU_IR_NATIVE_V, aux)) {
+        return EMU_IR_NO_TEMP;
+    }
+    w |= (aux & EMU_IR_NATIVE_V_CMP) ? 0u : d << 13;
+    w |= (aux & EMU_IR_NATIVE_V_DUP) == EMU_IR_NATIVE_V_DUP ? d << 17 : 0u;
+    w |= (aux & EMU_IR_NATIVE_V_N) ? n << 17 : 0u;
+    w |= (aux & EMU_IR_NATIVE_V_M) ? m << 1 : 0u;
+    if (byte(in) >= 90u || (aux & EMU_IR_NATIVE_V_P0) != 0u) {
+        a = val(in);
+    }
+    if ((aux & EMU_IR_NATIVE_V_X) != 0u) {
+        b = val(in);
+        /* which nothing looks at */
+        w |= pick(in, 15u) << ((aux & EMU_IR_NATIVE_V_DUP) == EMU_IR_NATIVE_V_DUP ? 12 : 0);
+    } else if ((w & 0x20u) != 0u && (aux & EMU_IR_NATIVE_V_DUP) == EMU_IR_NATIVE_V_RDA) {
+        b = val(in); /* added to */
+    }
+
+    const uint16_t x = E(EMU_IR_NATIVE_V, aux, a, b, w, 0u);
+
+    return (aux & EMU_IR_NATIVE_V_CMP) != 0u &&
+                   (aux & EMU_IR_NATIVE_V_DUP) != EMU_IR_NATIVE_V_DUP
+               ? x
+               : EMU_IR_NO_TEMP;
+}
+
+/* An access of its. */
+static void mve_mem(in_t *in)
+{
+    static const uint32_t k_op[] = {
+        0xED801E00u, 0xED801E80u, 0xED801F00u, /* VSTRB.8 VSTRH.16 VSTRW.32 */
+        0xED800E80u, 0xED800F00u, 0xED880F00u, /* VSTRB.16 and .32, VSTRH.32 */
+        0xFC801E00u, 0xFC801E80u, 0xFC801F20u, /* VST20.8, .16, VST21.32 */
+        0xFC801E01u, 0xFC801EA1u, 0xFC801F61u, /* VST40.8, VST41.16, VST43.32 */
+    };
+    const uint32_t k = byte(in);
+    const uint32_t sel = byte(in);
+    const uint32_t regs = k % 12u < 6u ? 1u : k % 12u < 9u ? 2u : 4u;
+    const uint32_t q = (sreg(in) >> 2) % (9u - regs);
+    const uint8_t aux = (uint8_t)(H_NVMEM | (g_ltp != (4u << 16) ? EMU_IR_NATIVE_VMEM_LTP : 0u));
+    uint32_t w = k_op[k % 12u] | q << 13;
+    uint16_t m = EMU_IR_NO_TEMP;
+    uint16_t a;
+
+    if (!lowerable(EMU_IR_NATIVE_VMEM, aux)) {
+        return;
+    }
+    w |= (k & 0x80u) != 0u ? 1u << 20 : 0u;
+    if (k % 12u >= 3u && k % 12u < 6u && (k & 0xC0u) == 0xC0u) {
+        w |= 1u << 28; /* zeroes above */
+    }
+    if (byte(in) >= 128u) {
+        m = val(in);
+    }
+    if (sel < 160u) { /* in RAM, mostly where it is aligned */
+        a = near(RAM_BASE + (pick(in, PAGE) & ((sel & 3u) != 0u ? ~3u : ~0u)));
+    } else if (sel < 240u) { /* at its end, give or take */
+        a = near(RAM_BASE + PAGE - 16u * regs + (uint32_t)((int32_t)pick(in, 17u) - 8) * 2u);
+    } else {
+        a = val(in);
+    }
+    w |= pick(in, 16u) << 16 & 0x00070000u; /* which nothing looks at */
+    emu_ir_native_vmem(&g_built, aux, a, m, emu_ir_const(&g_built, w), w);
+}
+
 static uint16_t vfp(in_t *in)
 {
     static const uint32_t k_op[] = {
@@ -1028,6 +1191,14 @@ static uint16_t vfp(in_t *in)
 
         (void)E(EMU_IR_FPUT, 0u, v, EMU_IR_NO_TEMP, sreg(in), 0u);
         return EMU_IR_NO_TEMP;
+    }
+
+    if (k >= 88u && g_v81 != 0u) {
+        if (k >= 144u) {
+            mve_mem(in);
+            return EMU_IR_NO_TEMP;
+        }
+        return mve(in, k);
     }
 
     uint32_t w = k_op[k % (sizeof(k_op) / sizeof(k_op[0]))];

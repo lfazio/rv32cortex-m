@@ -114,6 +114,9 @@
  * size one.
  */
 #define A7_MAX_BLOCK_INSNS 64u
+/* An IT or a VPT with what it has: whole or not at all, and so the next block's
+ * where this one has not the room. Given back, it was the interpreter's for good. */
+#define A7_MAX_GROUP 5u
 
 /*
  * Room an instruction may need in the IR. A block that overflows is
@@ -441,21 +444,45 @@ static uint32_t a7_ir_vmem(emu_cpu_t *cpu, uint32_t insn, uint32_t addr,
     return a7_ir_step_ctx(cpu, insn, ((const armv7m_cpu_t *)cpu)->r[R_PC]);
 }
 
+/* In a VPT block that is translated with all of its members: that one is open, or
+ * not any more, changes nothing of what the rest of them are for. */
+static uint32_t a7_ir_vmem_vpt(emu_cpu_t *cpu, uint32_t insn, uint32_t addr, uint32_t may)
+{
+    armv7m_cpu_t *const c = (armv7m_cpu_t *)cpu;
+    const uint32_t pc = c->r[R_PC];
+    const uint64_t ctx = c->jit_ctx;
+    const uint32_t r = a7_ir_step(cpu, insn, pc);
+
+    (void)addr;
+    (void)may;
+    if (r != 0u) {
+        return r;
+    }
+    if (c->r[R_PC] != pc + 4u || ((c->jit_ctx ^ ctx) & ~(uint64_t)ARMV81M_CTX_VPT) != 0u) {
+        a7_count(cpu, 1u);
+        c->ir_charged++;
+        return 1u;
+    }
+    c->jit_ctx = ctx;
+    return 0u;
+}
+
 /*
  * One that only computes, in a block whose context has the unit on: no
  * check, no decoding and nothing to refuse, so none of a step. `d` is the
  * table's row and, from bit 8, the lane's size. A VPT block that opens or
- * ends with it changes the context, and stops this one.
+ * ends with it changes the context, and stops this one -- but not one that was
+ * translated with all of its members.
  */
 static uint32_t a7_ir_mve(emu_cpu_t *cpu, uint32_t w, uint32_t d)
 {
     armv7m_cpu_t *const c = (armv7m_cpu_t *)cpu;
     const bool vpt = (c->vpr & VPR_MASK) != 0u;
-    const mve_insn_t i = {armv81m_mve_row(d & 0xFFu), d >> 8, false};
+    const mve_insn_t i = {armv81m_mve_row(d & 0xFFu), (d >> 8) & 0xFFu, false};
 
     c->r[R_PC] += 4u; /* as the interpreter has it, and as it stays */
     (void)armv81m_mve_exec(c, w, i);
-    if (((c->vpr & VPR_MASK) != 0u) != vpt) {
+    if ((d & A7_MVE_MEMBER) == 0u && ((c->vpr & VPR_MASK) != 0u) != vpt) {
         c->jit_ctx = armv7m_jit_ctx(c);
         a7_count(cpu, 1u);
         c->ir_charged++;
@@ -519,6 +546,7 @@ static const void *const a7_ir_helpers[] = {
     [A7_HELPER_STEP_CTX] = (const void *)a7_ir_step_ctx,
 #if ARMV81M_ANY
     [A7_HELPER_VMEM] = (const void *)a7_ir_vmem,
+    [A7_HELPER_VMEM_VPT] = (const void *)a7_ir_vmem_vpt,
     [A7_HELPER_MVE] = (const void *)a7_ir_mve,
 #endif
 #if ARMV7M_TU
@@ -591,6 +619,9 @@ const emu_ir_target_t armv7m_ir_target = {
     .store = a7_ir_store,
     .freg_offset = a7_freg_offset,
     .native = armv7m_ir_native,
+#if ARMV81M_ANY
+    .native_v = armv81m_mve_native,
+#endif
     .fpscr_offset = (uint32_t)offsetof(armv7m_cpu_t, fpscr),
 };
 
@@ -2299,8 +2330,7 @@ static void set_pc(B *b, uint32_t pc)
  *
  * Returns the instructions folded in, counting the IT itself, or 0.
  */
-static uint32_t lower_it(T *t, const I *it, uint32_t room, uint32_t *next_pc,
-                         bool *ends)
+static uint32_t lower_it(T *t, const I *it, uint32_t *next_pc, bool *ends)
 {
     B *const b = t->b;
     const uint32_t mark = b->count;
@@ -2316,7 +2346,7 @@ static uint32_t lower_it(T *t, const I *it, uint32_t room, uint32_t *next_pc,
             break;
         }
     }
-    if (n == 0u || 1u + n > room) {
+    if (n == 0u) {
         return 0u;
     }
 
@@ -2353,7 +2383,14 @@ static uint32_t lower_it(T *t, const I *it, uint32_t room, uint32_t *next_pc,
         m.it_xpsr = NOT; /* read at the access: see it_access */
         m.ends = false;
         m.counted = false;
-        if (!(fp81 ? armv7m_ir_fp(&m) : !must_decline(&d) && lower_native(&m, &d)) ||
+#if ARMV81M_ANY
+        const bool ok = fp81 ? armv81m_ir_lower(&m)
+                             : !must_decline(&d) && lower_native(&m, &d);
+#else
+        const bool ok = !must_decline(&d) && lower_native(&m, &d);
+#endif
+
+        if (!ok ||
             m.ends || untold(&m)) {
             goto give_back;
         }
@@ -2379,6 +2416,68 @@ give_back:
     b->next_temp = mark_temp;
     return 0u;
 }
+
+#if ARMV81M_ANY
+/*
+ * A VPT block, all of it: see armv81m_ir.c. Returns how many instructions, the one
+ * that opens it counted, or 0, and then nothing of it is left here.
+ */
+static uint32_t lower_vpt(T *t, uint32_t *next_pc)
+{
+    B *const b = t->b;
+    const uint32_t mark = b->count;
+    const uint32_t mark_temp = b->next_temp;
+    const uint32_t masks = armv81m_ir_opens(t);
+    uint32_t cur = t->pc;
+    uint32_t n = 1u;
+    T m = *t;
+    uint32_t insn[5];
+
+    if (masks == 0u) {
+        return 0u;
+    }
+    for (uint32_t rest = masks; rest != 0u; rest = (rest << 1) & 15u) {
+        uint16_t w0;
+        uint16_t w1;
+        uint32_t len;
+
+        if (!fetch(t->c, t->pc + 4u * n, &w0, &w1, &len) || len != 4u) {
+            return 0u;
+        }
+        insn[n] = (uint32_t)w0 | ((uint32_t)w1 << 16);
+        if (!armv81m_ir_member(insn[n])) {
+            return 0u;
+        }
+        n++;
+    }
+    armv81m_ir_open(&m);
+    for (uint32_t i = 0u;;) {
+        if (m.called) {
+            g_stats.helper++;
+            g_stats.helper_by_op[armv81m_ir_stat(m.insn)]++;
+        } else {
+            g_stats.native++;
+        }
+        cur += 4u;
+        (void)emu_ir_emit(b, EMU_IR_RETIRE, 0u, NOT, NOT, 0u, 0u);
+        set_pc(b, cur);
+        if (++i == n) {
+            break;
+        }
+        m.pc = cur;
+        m.insn = insn[i];
+        m.called = false;
+        (void)armv81m_ir_lower(&m);
+    }
+    if (b->overflow) {
+        b->count = mark;
+        b->next_temp = mark_temp;
+        return 0u;
+    }
+    *next_pc = cur;
+    return n;
+}
+#endif
 
 /* Remember that translated code came from memory the guest can write. */
 static void smc_mark(armv7m_cpu_t *c, uint32_t lo, uint32_t hi)
@@ -2431,6 +2530,7 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
     uint32_t cur = pc;
     uint32_t count = 0u;
     uint16_t tail = NOT; /* T::tail's */
+    uint16_t bytes = NOT;
 
     emu_ir_reset(b);
     b->start_pc = pc;
@@ -2488,9 +2588,21 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
         t.cond = NOT;
         t.cmask = NOT;
         t.tail = &tail;
+        t.bytes = &bytes;
+        t.p0 = NOT;
 
 #if ARMV81M_ANY
         if (len == 4u && armv7m_is_v81(c) && armv81m_claims(w0, w1)) {
+            if (count + A7_MAX_GROUP > A7_MAX_BLOCK_INSNS && armv81m_ir_opens(&t) != 0u) {
+                break;
+            }
+
+            const uint32_t n = lower_vpt(&t, &cur);
+
+            if (n != 0u) {
+                count += n;
+                continue;
+            }
             const uint32_t mark = b->count;
             const uint32_t mark_temp = b->next_temp;
             const bool lowered = armv81m_ir_lower(&t);
@@ -2514,6 +2626,7 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
                 t.ends = false;
                 t.counted = false;
                 tail = NOT;
+                bytes = NOT;
                 (void)emu_ir_emit(b, EMU_IR_HELPER_TRAP, 0u, K(b, t.insn),
                                   K(b, t.pc), A7_HELPER_STEP_CTX, 0u);
                 g_stats.helper++;
@@ -2523,12 +2636,17 @@ uint32_t armv7m_ir_translate(emu_cpu_t *cpu, uint32_t pc, emu_ir_block_t *b)
         }
 #endif
         tail = NOT;
+        bytes = NOT;
         decode(c, w0, w1, &d);
         if (d.op == ARMV7M_OP_IT) {
             bool ends = false;
             uint32_t next = cur;
-            const uint32_t n =
-                lower_it(&t, &d, A7_MAX_BLOCK_INSNS - count, &next, &ends);
+
+            if (count + A7_MAX_GROUP > A7_MAX_BLOCK_INSNS) {
+                break;
+            }
+
+            const uint32_t n = lower_it(&t, &d, &next, &ends);
 
             if (n == 0u) {
                 g_stats.declined++;

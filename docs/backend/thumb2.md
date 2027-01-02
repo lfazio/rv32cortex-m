@@ -969,9 +969,30 @@ second look at an underflow.
   (`EMU_IR_NATIVE_LTP`), whose word then has the flags alone put back in it. On the F746,
   which has none, an M55's guest has it kept beside in the same way.
 
-What it is worth is in [armv7m.md](../frontend/armv7m.md#the-scalar-floating-point).
+**Helium on a Cortex-M55 is the same** (2027-01-02), in two operations:
+
+- `EMU_IR_NATIVE_V`, what computes (`nat_vector`). Its aux says which of Qd, Qn and Qm the
+  encoding has, whether Qd is read, whether FPSCR is, and where a general register is. The eight Q
+  registers are the same d0-d15, of which q0 to q3 are to lose, and each register is known by
+  halves, as the scalars have them: a VFP instruction may read what a vector just made.
+  `a` is which bytes of the vector may be written: what a VPT block and a loop's tail
+  leave. That goes to the host's P0 and the instruction under a VPST, so the host's LTPSIZE is
+  always 4. A comparison gives P0 back.
+- `EMU_IR_NATIVE_VMEM`, an access of successive addresses, widening or interleaved too
+  (`nat_vmem`): where all that it may ask for is in the RAM window and aligned, the same
+  instruction with the host's address for its base; else the helper, behind the block's
+  end (`cold_nat_vmem`), and the registers it loaded fetched again. What is written back
+  to the base is the frontend's to compute.
+
+On x86-64 both are calls, so that the frontend's half is asked by every host test
+([fuzzing.md](../fuzzing.md#a-cortex-ms-own-floating-point)). On the N6 with no other guest than
+ARMv8.1-M the IR's own vectors have then nobody to use them and are left out
+(`EMU_IR_VECTOR`): 305,440 bytes of image, where 368 KB had been 1,280 too few.
+
+What it is worth is in [armv7m.md](../frontend/armv7m.md#the-scalar-floating-point) and
+[armv81m.md](../frontend/armv81m.md#measured).
 fuzz-ir draws it on targets of its own, with a reference in integers
-(`tests/fuzz/vfp_ref.h`), and `tests/ir-board/draw-native.py` draws for it
+(`tests/fuzz/vfp_ref.h`, `mve_ref.h`), and `tests/ir-board/draw-native.py` draws for it
 ([fuzzing.md](../fuzzing.md#a-cortex-ms-own-floating-point)).
 
 ## The guest pc, stored lazily

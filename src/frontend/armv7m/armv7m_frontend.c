@@ -791,7 +791,7 @@ static void put_top(emu_print_fn out, void *ctx, const char *title,
     bool used[512] = {false};
 
     out(ctx, title);
-    for (unsigned k = 0u; k < 12u; k++) {
+    for (unsigned k = 0u; k < 16u; k++) {
         uint32_t best = 0u;
         uint32_t at = 0u;
 

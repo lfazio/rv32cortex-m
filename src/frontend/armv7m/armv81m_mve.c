@@ -1809,3 +1809,36 @@ armv7m_exc_t armv81m_mve_exec(armv7m_cpu_t *c, uint32_t w, mve_insn_t d)
     }
     return OK;
 }
+
+/*
+ * One that only computes, with what predicates it handed over in place of VPR's and
+ * a loop's: `p` the bytes that it may write, and P0 for VPSEL, `x` its general
+ * register. What is left of P0 is the answer, or the register that it wrote.
+ */
+uint32_t armv81m_mve_native(emu_cpu_t *cpu, uint32_t w, uint32_t p, uint32_t x)
+{
+    armv7m_cpu_t *const c = (armv7m_cpu_t *)cpu;
+    const mve_insn_t d = armv81m_mve_decode(w);
+    const uint32_t vpr = c->vpr;
+    const uint32_t lt = c->fpscr & FPS_LTPSIZE_MASK;
+    const bool into = d.row != NULL && (d.row->flags & F_RA) != 0u;
+    const bool dup = d.row != NULL && d.row->op == MVE_VDUP;
+    const uint32_t rm = into ? 0u : dup ? (w >> 12) & 15u : w & 15u;
+    const uint32_t was = c->r[rm];
+    uint32_t out;
+
+    if (d.row == NULL) {
+        return 0u;
+    }
+    c->vpr = (p & VPR_P0) | (d.row->op == MVE_VPSEL ? 0u : 0x00880000u);
+    c->fpscr = (c->fpscr & ~FPS_LTPSIZE_MASK) | (4u << FPS_LTPSIZE_SHIFT);
+    if (dup || (d.row->flags & (F_SC | F_RA)) != 0u) {
+        c->r[rm] = x;
+    }
+    (void)armv81m_mve_exec(c, w, d);
+    out = into ? c->r[0] : c->vpr & VPR_P0;
+    c->vpr = vpr;
+    c->fpscr = (c->fpscr & ~FPS_LTPSIZE_MASK) | lt;
+    c->r[rm] = was;
+    return out;
+}

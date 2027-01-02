@@ -1089,9 +1089,19 @@ conversions, an FPUT or an FGET of a register or of FPSCR.
 - On a Cortex-M a call of the reference's function in compiled code is a difference too,
   unless it is for a double on a unit without: an instruction that is always called gives
   every answer right.
+- Of Helium's, on the target that has them, `mve_ref.h` has a few of each shape that the
+  operation's aux can say -- VADD, VBIC, VQADD, VADD.F32, VPSEL, VMVN, VMOV, VMLA, VDUP,
+  two comparisons, three sums across a vector -- and every kind of VLDR, VSTR, VLD2 and
+  VLD4. It asks which registers an instruction is given, which bytes it may write and what
+  becomes of FPSCR; what each of the 118 computes is `vecmix.py`'s to ask, a guest of random
+  blocks that both backends run, here and on the N6.
 - `tests/ir-board/draw-native.py DIR COUNT [SEED]` draws for it, the fourth of `ir-guest.py
   --draw`'s: a third of the inputs over all of the registers, which the host's eight doubles
   cannot hold, and a third with nothing in between that makes the lowering forget them.
+- **An input has to be read as it was drawn.** The draw's first version was one byte short in
+  one instruction of each kind, and its thirty instructions were 2.5 when they were read:
+  each replay "clean", and 83 of 385 mutants alive. Count what an input has, not only how
+  many there are (`FUZZ_SHOW=1`).
 
 Two differences were met on the way and both were the reference's: VNMUL negates a NaN as
 it does a number, and `vf_ref.h` counted no exponent as large as a double's.

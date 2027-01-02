@@ -272,32 +272,32 @@ R('VCMPF', 'SC RD', '111f 1110 0k11 nnn1|kkk c 1111 c1c0rrrr',
 R('VCTP', 'RN', '1111 0000 00zz nnnn|1110 1----------1', 'vctp.%z %N')
 
 # ---- into general registers ----
-R('VADDV', 'N3', '111u 1110 1111 zz01|ddd-1111 00a0mmm0', 'vaddv%Z.%u%z %D, %m')
+R('VADDV', 'N3 RA', '111u 1110 1111 zz01|ddd-1111 00a0mmm0', 'vaddv%Z.%u%z %D, %m')
 R('VADDLV', 'W', '111u 1110 1hhh +-01|ddd-1111 00a0mmm0',
   'vaddlv%Z.%u32 %D, %g, %m')
-R('VABAV', 'N3', '111u 1110 10zz nnn0|dddd 1111 0000mmm1', 'vabav.%u%z %t, %n, %m')
+R('VABAV', 'N3 RA', '111u 1110 10zz nnn0|dddd 1111 0000mmm1', 'vabav.%u%z %t, %n, %m')
 
 
 def RV(op, fl, hi, lo, fmt):
     R(op, fl, f'{hi}|dddd 1111 {lo}000mmm0', fmt)
 
 
-RV('VMAXNMV', '', '111f 1110 1110 1110', '0', 'vmaxnmv.f%z %t, %m')
-RV('VMAXNMAV', '', '111f 1110 1110 1100', '0', 'vmaxnmav.f%z %t, %m')
-RV('VMINNMV', '', '111f 1110 1110 1110', '1', 'vminnmv.f%z %t, %m')
-RV('VMINNMAV', '', '111f 1110 1110 1100', '1', 'vminnmav.f%z %t, %m')
-RV('VMAXV', 'N3', '111u 1110 1110 zz10', '0', 'vmaxv.%u%z %t, %m')
-RV('VMAXAV', 'N3', '111- 1110 1110 zz00', '0', 'vmaxav.s%z %t, %m')
-RV('VMINV', 'N3', '111u 1110 1110 zz10', '1', 'vminv.%u%z %t, %m')
-RV('VMINAV', 'N3', '111- 1110 1110 zz00', '1', 'vminav.s%z %t, %m')
+RV('VMAXNMV', 'RA', '111f 1110 1110 1110', '0', 'vmaxnmv.f%z %t, %m')
+RV('VMAXNMAV', 'RA', '111f 1110 1110 1100', '0', 'vmaxnmav.f%z %t, %m')
+RV('VMINNMV', 'RA', '111f 1110 1110 1110', '1', 'vminnmv.f%z %t, %m')
+RV('VMINNMAV', 'RA', '111f 1110 1110 1100', '1', 'vminnmav.f%z %t, %m')
+RV('VMAXV', 'N3 RA', '111u 1110 1110 zz10', '0', 'vmaxv.%u%z %t, %m')
+RV('VMAXAV', 'N3 RA', '111- 1110 1110 zz00', '0', 'vmaxav.s%z %t, %m')
+RV('VMINV', 'N3 RA', '111u 1110 1110 zz10', '1', 'vminv.%u%z %t, %m')
+RV('VMINAV', 'N3 RA', '111- 1110 1110 zz00', '1', 'vminav.s%z %t, %m')
 # Accumulating across: the exchanged form has no unsigned one (UX).
-R('VMLADAV', 'UX', '111u 1110 1111 nnns|ddd x 1110 00a0mmm0',
+R('VMLADAV', 'UX RA', '111u 1110 1111 nnns|ddd x 1110 00a0mmm0',
   'vmladav%Z%Y.%u%z %D, %n, %m')
-R('VMLADAV', 'UX B', '111u 1110 1111 nnn0|ddd x 1111 00a0mmm0',
+R('VMLADAV', 'UX B RA', '111u 1110 1111 nnn0|ddd x 1111 00a0mmm0',
   'vmladav%Z%Y.%u%z %D, %n, %m')
-R('VMLADAV', '', '1110 1110 1111 nnns|ddd x 1110 00a0mmm1',
+R('VMLADAV', 'RA', '1110 1110 1111 nnns|ddd x 1110 00a0mmm1',
   'vmlsdav%Z%Y.s%z %D, %n, %m')
-R('VMLADAV', 'B', '1111 1110 1111 nnn0|ddd x 1110 00a0mmm1',
+R('VMLADAV', 'B RA', '1111 1110 1111 nnn0|ddd x 1110 00a0mmm1',
   'vmlsdav%Z%Y.s%z %D, %n, %m')
 R('VMLALDAV', 'UX', '111u 1110 1hhh nnns|ddd x 1110 00a0mmm0',
   'vmlaldav%Z%Y.%u%z %D, %g, %n, %m')
@@ -352,7 +352,7 @@ for l, n, u, s in (('1', 'VLDR', '111u', '%v'), ('0', 'VSTR', '111-', '')):
 SIZES = ['B', 'H', 'W', 'Z20', 'Z18', 'Z7', 'F20', 'F28', 'S20', 'S28', 'S16',
          'S9', 'P', 'SH', 'SN', 'SL']
 FLAGS = ['N0', 'N1', 'N2', 'N3', 'SC', 'UX', 'RD', 'RN', 'LN', 'PW', 'SG',
-         'WB', 'WH', 'WW']
+         'WB', 'WH', 'WW', 'RA']
 # Where a row's format has a general register that sp and pc may not be:
 # M, D and N the word's 3:0, 15:12 and 19:16; K and G the odd numbers of
 # 3:1 and 22:20; B a base, which sp may be unless it is written back.
@@ -481,6 +481,45 @@ def buckets():
     return out
 
 
+# What a host with the same unit runs as it is (EMU_IR_NATIVE_V): whatever has
+# vectors and at most the general register of the low four bits to name, and of
+# its operations what the format does not say -- whether it reads Qd as well, and
+# whether it asks FPSCR anything. test_mve_native asks the interpreter both.
+READS_QD = set('''VMLA VMLAS VFMA VFMS VFMAR VFMASR VCMLA VSRI VSLI VSHLR VRSHLR
+    VQSHLR VQRSHLR VQDMLAH VQRDMLAH VQDMLASH VQRDMLASH VQDMLADH VQRDMLADH VQDMLSDH
+    VQRDMLSDH VMAXA VMINA VMAXNMA VMINNMA VORRI VBICI VCVTSH VSHRN VRSHRN VQSHRUN
+    VQRSHRUN VQSHRN VQRSHRN VMOVN VQMOVUN VQMOVN'''.split())
+NOT_NATIVE = set('otDgNLMSOGHlfkjPRet')
+
+
+def native():
+    """For each operation in order, EMU_IR_NATIVE_V's bits for it, and 2 for one
+    that has any; a general register in Qm's place is the row's to say."""
+    out, seen = [], {}
+    for r in TABLE:
+        f = r.fmt
+        at = {f[i + 1] for i in range(len(f) - 1) if f[i] == '%'}
+        v = 0
+        rda = 'RA' in r.flags
+        if not at & NOT_NATIVE and 'd' in at or 'K' in at or rda:
+            v = 2 | ('n' in at) * 4 | bool(at & set('mr')) * 8 | \
+                (r.op in READS_QD) * 16 | ('K' in at) * 128 | \
+                rda * 0x90 | (r.op == 'VPSEL')
+            if r.op.startswith(('VQ', 'VCVT')) or r.op in ('VADC', 'VSBC') or \
+                    '.f' in f and r.op not in ('VABSF', 'VNEGF', 'VMOVI'):
+                v |= 64
+        if r.op == 'VSHLLI':
+            v = 2 | 8
+        if r.op == 'VDUP':
+            v = 2 | 0xB0
+        if r.op not in seen:
+            out.append(r.op)
+            seen[r.op] = v
+        elif seen[r.op] != v:
+            raise SystemExit(f'{r.op}: two rows, two shapes')
+    return [seen[o] for o in out]
+
+
 def numbers(vals):
     """Rows of C initialisers, within 79 columns."""
     out, line = [], '   '
@@ -520,6 +559,10 @@ def generate():
     order = [i for x in b for i in x]
     out += [f'static const uint8_t k_order[{len(order)}] = {{'] + \
         numbers(order) + ['};']
+    out += ['#endif', '', '#ifdef MVE_NATIVE',
+            '/* EMU_IR_NATIVE_V\'s aux of an operation, and 2 where there is one. */',
+            'static const uint8_t k_native[MVE_NOPS] = {'] + \
+        numbers(native()) + ['};']
     out += ['#endif', '']
     return '\n'.join(out)
 

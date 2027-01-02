@@ -104,6 +104,12 @@ typedef struct emu_ir_sink emu_ir_sink_t; /* emu_ir_sink, at the end */
 #define EMU_IR_VECTOR 0
 #endif
 
+/* And whether a frontend of it has EMU_IR_NATIVE, an ARM guest's: the N6 has no
+ * room for what runs that beside RISC-V's vectors. */
+#ifndef EMU_IR_NATIVE_ARM
+#define EMU_IR_NATIVE_ARM 0
+#endif
+
 /* Bytes a guest vector register holds: RISC-V's VLEN 128. */
 #define EMU_IR_VREG_BYTES 16u
 
@@ -1314,6 +1320,34 @@ typedef enum emu_ir_op {
      */
     EMU_IR_NATIVE,
 
+    /*
+     * The same of a vector instruction, ARMv8.1-M's, whose Q registers are four
+     * of freg_offset's singles each. `a` has in its low 16 bits the bytes of a
+     * vector that it may write, a VPT block's and a loop's tail's, and is
+     * EMU_IR_NO_TEMP where that is all of them; with EMU_IR_NATIVE_V_P0 it is P0
+     * itself, which VPSEL chooses by. `b` is the general register of the low four
+     * bits, with EMU_IR_NATIVE_V_X; what they say there is not looked at. dst is P0
+     * afterwards for a comparison, and the general register that a sum across a
+     * vector goes to (EMU_IR_NATIVE_V_RDA), whose number the encoding has as r0:
+     * `b` is there what it was, or EMU_IR_NO_TEMP where nothing asks. VDUP has its
+     * two elsewhere than the others, Qd in bits 19:17 and `b` in 15:12
+     * (EMU_IR_NATIVE_V_DUP).
+     */
+    EMU_IR_NATIVE_V,
+
+    /*
+     * A vector access of the guest's, `imm` its encoding: VLDR and VSTR of
+     * successive addresses, widening or not, and the interleaved VLD2, VLD4 and
+     * theirs. `a` is where its first byte is -- how the encoding forms an
+     * address, and writes one back, is the frontend's to do -- and `b` the bytes
+     * of the register that it may have, as EMU_IR_NATIVE_V's `a`. Inline where all
+     * of it is in the block's RAM window and aligned; anything else, and all of
+     * it where the host has not the instruction, is helpers[aux](cpu, c, a, b),
+     * which is EMU_IR_VMEM's: what is not zero is a trap. Its aux has
+     * EMU_IR_NATIVE_VMEM_LTP beside the helper.
+     */
+    EMU_IR_NATIVE_VMEM,
+
     EMU_IR_OP_COUNT
 } emu_ir_op_t;
 
@@ -1325,6 +1359,18 @@ typedef enum emu_ir_op {
  */
 #define EMU_IR_NATIVE_V81 1u
 #define EMU_IR_NATIVE_LTP 2u
+
+/* EMU_IR_NATIVE_V's, beside EMU_IR_NATIVE_LTP: which registers it has. */
+#define EMU_IR_NATIVE_V_P0 1u
+#define EMU_IR_NATIVE_V_N 4u     /* Qn, bits 19:17                     */
+#define EMU_IR_NATIVE_V_M 8u     /* Qm, bits 3:1                       */
+#define EMU_IR_NATIVE_V_D 0x10u  /* Qd, bits 15:13, which it reads too */
+#define EMU_IR_NATIVE_V_X 0x20u  /* a general register                 */
+#define EMU_IR_NATIVE_V_FPS 0x40u /* FPSCR: what it reads or sets there */
+#define EMU_IR_NATIVE_V_CMP 0x80u /* P0 written, and no Qd              */
+#define EMU_IR_NATIVE_V_RDA 0x90u /* of 0xB0: no Qd, a general register */
+#define EMU_IR_NATIVE_V_DUP 0xB0u
+#define EMU_IR_NATIVE_VMEM_LTP 0x80u /* EMU_IR_NATIVE_LTP */
 
 /* EMU_IR_SMUL16's aux: which half of each operand. */
 #define EMU_IR_SMUL16_AT 1u /* a's top halfword, else its bottom */
@@ -1819,6 +1865,9 @@ void emu_ir_vmem(emu_ir_block_t *b, uint8_t helper, uint16_t addr, uint16_t vl,
                  uint16_t arg, uint32_t imm);
 
 /* EMU_IR_VMEMS: four values and no result; the helper's argument is imm. */
+/* EMU_IR_NATIVE_VMEM. */
+void emu_ir_native_vmem(emu_ir_block_t *b, uint8_t aux, uint16_t addr,
+                        uint16_t may, uint16_t arg, uint32_t insn);
 void emu_ir_vmems(emu_ir_block_t *b, uint8_t helper, uint16_t addr,
                   uint16_t vl, uint16_t stride, uint32_t imm);
 
@@ -2230,6 +2279,7 @@ typedef struct emu_ir_target {
      * may name that word too, and is then after all that came before.
      */
     void (*native)(emu_cpu_t *cpu, uint32_t insn);
+    uint32_t (*native_v)(emu_cpu_t *cpu, uint32_t insn, uint32_t p, uint32_t x);
     uint32_t fpscr_offset;
 
     /*
@@ -2365,6 +2415,12 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t);
  * the strength of the answer.
  */
 bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux);
+
+/*
+ * Is EMU_IR_NATIVE_V the instruction itself here? Where it is a call, whatever
+ * else the instruction could be made of is better.
+ */
+bool emu_ir_native_v_here(void);
 
 /* ------------------------------------------------------------------ */
 /* Register allocation                                                 */

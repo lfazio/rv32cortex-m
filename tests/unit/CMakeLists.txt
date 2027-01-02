@@ -74,7 +74,7 @@ if(EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M OR EMU_GUEST_ARCH_ARMV8M_TZ O
     target_sources(emu-unit PRIVATE test_armv8m_etm.c)
 endif()
 if(EMU_GUEST_ARCH_ARMV81M OR EMU_GUEST_ARCH_ARMV81M_TZ)
-    target_sources(emu-unit PRIVATE test_armv81m_pmu.c)
+    target_sources(emu-unit PRIVATE test_armv81m_pmu.c test_armv81m_native.c)
 endif()
 if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR EMU_GUEST_ARCH_ARMV81M OR
    EMU_GUEST_ARCH_ARMV8M_TZ OR EMU_GUEST_ARCH_ARMV81M_TZ OR EMU_GUEST_ARCH_ARMV6M)
@@ -757,9 +757,10 @@ if(EMU_JIT AND Python3_EXECUTABLE)
             LABELS fast PASS_REGULAR_EXPRESSION "^PASS retired")
     endif()
     # Rows of floating-point instructions drawn for each Cortex-M that has a
-    # unit (fpmix.py), an M33's on an M55 too: a sum a row, twice.
+    # unit (fpmix.py), an M33's on an M55 too: a sum a row, twice. And of vector
+    # ones (vecmix.py).
     foreach(_g armv7m:fpmix-m7 armv8m:fpmix-m33 armv81m:fpmix-m33
-            armv81m:fpmix-m55)
+            armv81m:fpmix-m55 armv81m:vecmix)
         string(REPLACE ":" ";" _g "${_g}")
         list(GET _g 0 _fe)
         list(GET _g 1 _n)

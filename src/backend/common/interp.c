@@ -419,6 +419,17 @@ static bool interp_models(const emu_ir_block_t *b, const emu_ir_target_t *t)
                 return false;
             }
             break;
+        case EMU_IR_NATIVE_V:
+            if (t->native_v == NULL) {
+                return false;
+            }
+            break;
+        case EMU_IR_NATIVE_VMEM:
+            if (t->helpers == NULL ||
+                (in->aux & ~EMU_IR_NATIVE_VMEM_LTP) >= t->helper_count) {
+                return false;
+            }
+            break;
 #if EMU_IR_VECTOR
         case EMU_IR_VMEM:
         case EMU_IR_VMEMS:
@@ -1060,6 +1071,19 @@ static ir_run_t interp_once(const emu_ir_block_t *b, emu_cpu_t *cpu,
         case EMU_IR_NATIVE:
             if (in->c == EMU_IR_NO_TEMP || tmp[in->c] != 0u) {
                 t->native(cpu, in->imm);
+            }
+            continue;
+
+        case EMU_IR_NATIVE_V:
+            r = t->native_v(cpu, in->imm, (in->a != EMU_IR_NO_TEMP) ? a : 0xFFFFu, bv);
+            break;
+
+        case EMU_IR_NATIVE_VMEM: /* always the helper */
+            if (((ir_vmem_fn)(uintptr_t)
+                     t->helpers[in->aux & ~EMU_IR_NATIVE_VMEM_LTP])(
+                    cpu, (in->c != EMU_IR_NO_TEMP) ? tmp[in->c] : 0u, a,
+                    (in->b != EMU_IR_NO_TEMP) ? bv : 0xFFFFu) != 0u) {
+                return IR_RUN_DONE;
             }
             continue;
 

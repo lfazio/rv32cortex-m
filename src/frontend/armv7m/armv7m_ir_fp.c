@@ -34,19 +34,8 @@ static inline uint32_t bit(uint32_t w, uint32_t n)
     return (w >> n) & 1u;
 }
 
-static uint16_t fget(T *t, uint32_t n)
-{
-    return emu_ir_emit(t->b, EMU_IR_FGET, 0u, NOT, NOT, n, 0u);
-}
-
-/* A register of the file, or FPSCR: in an IT block where its condition holds. */
-static void fput(T *t, uint32_t n, uint16_t v)
-{
-    if (t->in_it) {
-        v = sel(t, v, fget(t, n));
-    }
-    (void)emu_ir_emit(t->b, EMU_IR_FPUT, 0u, v, NOT, n, 0u);
-}
+#define fget armv7m_ir_fget
+#define fput armv7m_ir_fput
 
 void armv7m_ir_native(emu_cpu_t *cpu, uint32_t w)
 {

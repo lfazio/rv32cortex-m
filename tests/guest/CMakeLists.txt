@@ -305,6 +305,17 @@ if(EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
                                  EXTRA_SOURCES "${_rows}"
                                  FLAGS -mcpu=cortex-${_cpu} ${_fpu} -mfloat-abi=hard)
             endforeach()
+            # And of Helium's, its VPT blocks and tail-predicated loops (vecmix.py).
+            set(_rows "${_m7_dir}/vecmix-rows.S")
+            add_custom_command(
+                OUTPUT "${_rows}"
+                COMMAND ${Python3_EXECUTABLE} "${_m7_src}/vecmix.py" --seed 1 > "${_rows}"
+                DEPENDS "${_m7_src}/vecmix.py" "${_m7_src}/fpmix.py"
+                        "${CMAKE_SOURCE_DIR}/scripts/mve-table.py"
+                VERBATIM)
+            add_armv7m_guest(vecmix NO_V6 V81_ONLY SOURCES start.S fpmix.c
+                             EXTRA_SOURCES "${_rows}"
+                             FLAGS -mcpu=cortex-m55 -mfpu=auto -mfloat-abi=hard)
         endif()
         # Something of each kind for a trace to show (tests/armv7m-swo).
         add_armv7m_guest(swotrace V7_ONLY SOURCES start.S swotrace.c)

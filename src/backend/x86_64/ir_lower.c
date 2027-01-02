@@ -2097,6 +2097,11 @@ static bool can_popcnt(void)
 
 bool emu_ir_x86_mac; /* emu_x86_64.h */
 
+bool emu_ir_native_v_here(void)
+{
+    return false;
+}
+
 bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
 {
     switch (op) {
@@ -2213,7 +2218,9 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_FPUT:
     case EMU_IR_FSGNJ:
     case EMU_IR_FCMP:
-    case EMU_IR_NATIVE: /* a call: no guest's instruction is this host's */
+    case EMU_IR_NATIVE: /* calls: no guest's instruction is this host's */
+    case EMU_IR_NATIVE_V:
+    case EMU_IR_NATIVE_VMEM:
         return true;
 
     case EMU_IR_FADD:
@@ -4745,6 +4752,51 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         if (skip != NULL) {
             x86_patch_rel32(skip, emu_jit_here());
         }
+        break;
+    }
+
+    case EMU_IR_NATIVE_V:
+        if (t->native_v == NULL) {
+            return false;
+        }
+        if (in->a == EMU_IR_NO_TEMP) {
+            ld_operand(X86_ECX, in->b);
+            x86_mov_imm32(X86_EDX, 0xFFFFu);
+        } else {
+            ld_operand(X86_EDX, in->a);
+            ld_operand(X86_ECX, in->b);
+        }
+        x86_mov_imm32(X86_ESI, in->imm);
+        emu_jit_emit8(0x48);
+        emu_jit_emit8(0x89);
+        emu_jit_emit8(0xDF); /* mov rdi, rbx */
+        x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)t->native_v);
+        x86_call_rax();
+        if (in->dst != EMU_IR_NO_TEMP) {
+            st_slot(X86_EAX, in->dst);
+        }
+        break;
+
+    case EMU_IR_NATIVE_VMEM: {
+        const uint32_t h = in->aux & ~EMU_IR_NATIVE_VMEM_LTP;
+
+        if (t->helpers == NULL || h >= t->helper_count) {
+            return false;
+        }
+        ld_operand(X86_EDX, in->a);
+        if (in->b == EMU_IR_NO_TEMP) {
+            x86_mov_imm32(X86_ECX, 0xFFFFu);
+        } else {
+            ld_operand(X86_ECX, in->b);
+        }
+        ld_operand(X86_ESI, in->c);
+        emu_jit_emit8(0x48);
+        emu_jit_emit8(0x89);
+        emu_jit_emit8(0xDF); /* mov rdi, rbx */
+        x86_mov_imm64(X86_EAX, (uint64_t)(uintptr_t)t->helpers[h]);
+        x86_call_rax();
+        x86_alu_rr(X86_TEST, X86_EAX, X86_EAX);
+        note_exit(x86_jcc32(X86_CC_NE));
         break;
     }
 

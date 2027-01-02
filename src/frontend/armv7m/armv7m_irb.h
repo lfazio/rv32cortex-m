@@ -30,10 +30,12 @@
 #define A7_HELPER_STEP 0u
 #define A7_HELPER_STEP_CTX 1u
 #define A7_HELPER_VMEM 2u
+#define A7_HELPER_VMEM_VPT 6u /* ...in a VPT block */
 #define A7_HELPER_MVE 3u
+#define A7_MVE_MEMBER (1u << 16) /* HELPER_MVE's: in a VPT block, or opening it */
 #define A7_HELPER_FENCE 4u /* two cores as threads: a DMB, and an ISB */
 #define A7_HELPER_ISB 5u
-#define A7_HELPER_ETM 6u /* and on: one a kind of branch, ARMV7M_ETM_* */
+#define A7_HELPER_ETM 7u /* and on: one a kind of branch, ARMV7M_ETM_* */
 
 /* Frontend-private bits in a LOAD or STORE's spec: MemA, not MemU; and no
  * access at all but this instruction, stepped (guard_fnc_return). */
@@ -75,6 +77,11 @@ typedef struct {
      * share until one writes lr or the interpreter runs; NOT before.
      */
     uint16_t *tail;
+    uint16_t *bytes; /* and the bytes that is of a vector          */
+    /* A VPT block's masks before this member of it, 0 outside of one, and P0
+     * then: a temp, or NOT where it is in VPR alone. */
+    uint8_t vpt;
+    uint16_t p0;
     bool ends;      /* the instruction left the block              */
     bool counted;   /* ...or emitted its own RETIRE                */
     bool called;    /* lowered to a call of the interpreter's own  */
@@ -371,6 +378,13 @@ static inline bool untold(const T *t)
  * the caller to discard.
  */
 bool armv81m_ir_lower(T *t);
+
+/* The masks that `insn` gives a VPT block, 0 where it opens none or what it does is
+ * not for translated code; the block opened, with t->vpt and t->p0 as its first
+ * member finds them; and may `insn` be in one? */
+uint32_t armv81m_ir_opens(const T *t);
+void armv81m_ir_open(T *t);
+bool armv81m_ir_member(uint32_t insn);
 
 /* Where the statistics count one that came to a call: armv7m_op_t where
  * ARMv8-M has it, after those a MVE operation's, and the last for a scalar

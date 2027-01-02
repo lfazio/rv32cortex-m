@@ -78,12 +78,14 @@ kept because every part of it was carried out: the shared runner
   most, which the firmware's code and its RAM share: the line is
   `EMU_N6_ROM_KIB` (passed to the linker script as `__emu_rom_k`), by
   what the build holds -- 280 KiB for RV32, 368 with the vector unit or for
-  ARMv8.1-M, 416 for that with TrustZone, 260 for the others, and 64 more with the
-  network, with which TrustZone does not fit
-  ([memory.md](../memory.md#the-room-left-on-each-board)). There was no room left in it
-  for a Cortex-M55's trace units, nor for them and TrustZone: with ARMv8.1-M or the
-  Security Extension this image is built without (`EMU_ARMV7M_TU=0`), and a guest that
-  reads `CYCCNT` there has a BusFault. **The JIT's 128 KB buffer
+  ARMv8.1-M, 372 for that with TrustZone, 310 for ARMv8-M with it, 260 for the
+  others, and 64 more with the network
+  ([memory.md](../memory.md#the-room-left-on-each-board)). Until 2027-01-02 there was no
+  room in it for a Cortex-M55's trace units, nor for them and TrustZone, nor for TrustZone
+  and the network: what made it is that a Cortex-M55's vectors run as themselves, so that
+  the IR's own are left out of an image with no other guest
+  ([backend/thumb2.md](../backend/thumb2.md#the-guests-own-floating-point)).
+  **The JIT's 128 KB buffer
   is not in that RAM** (2026-11-28): it is at the top of what was the
   guest's AXISRAM, just below the image (`.jitram`, `__emu_jit_k`), and
   the guest has 1,387 KiB where it had 1,535, the table of the buffer's blocks

@@ -369,10 +369,18 @@ endif()
 # this: 393 KiB of code and 66 of RAM, 416 (build-matrix's n6-armv81m-tz).
 # With the network as well it is 455 and 71, which these 511 do not hold.
 #
+# Its vector instructions run as themselves (EMU_IR_NATIVE_V, 2027-01-02) leave
+# the IR's own vectors to RISC-V: 72 KiB less of code for ARMv8.1-M, which the
+# trace units took 17 of, left out here until then. So the one with TrustZone
+# links with the network too; and ARMv8-M's with TrustZone has its units at
+# 291 KiB.
+#
 if(EMU_GUEST_ARCH_ARMV81M_TZ)
-    set(_n6_rom_kib 416)
+    set(_n6_rom_kib 372)
 elseif((RV32_EXT_ZVE32X AND EMU_GUEST_ARCH_RV32) OR _any_armv81m)
     set(_n6_rom_kib 368)
+elseif(EMU_GUEST_ARCH_ARMV8M_TZ)
+    set(_n6_rom_kib 310)
 elseif(EMU_GUEST_ARCH_RV32)
     set(_n6_rom_kib 280)
 else()

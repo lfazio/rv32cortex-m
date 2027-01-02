@@ -9,22 +9,84 @@ Writes COUNT files into DIR, a new directory, for scripts/ir-guest.py and
 scripts/ir-board.sh. EMU_IR_NATIVE is for the three targets in 256 that have
 it, and the corpus is grown by what x86-64 covers, where one of them is a call:
 so each input here has such a target, and more than half of its instructions are
-rows of up to four (one()'s kind 13 and vfp(), fuzz_ir.c). Between them is
-everything else that the other kinds make, since what the lowering keeps in the
-host's registers from one to the next is what anything may come in between of.
+rows of up to four (one()'s kind 13, vfp(), mve() and mve_mem(), fuzz_ir.c). Between them is
+what the other kinds make, since what the lowering keeps in the host's registers
+from one to the next is what anything may come in between of.
+
+What is written has to be read as it was meant: each of these knows how many
+bytes its reader takes. For a week they were one short, and the thirty rows of
+an input were two and a half instructions.
 """
 import os
 import random
 import sys
 
-CFG2 = (208, 220, 232, 232)     # build()'s has_vfp, and the last ARMv8.1-M's
-# What may trap -- a load, a store, a helper -- ends most of the blocks it is
-# in: two inputs in three are without.
-QUIET = [k for k in range(23) if k not in (8, 9, 10, 14, 20, 21)]
+CFG2 = (208, 220, 232, 232, 232)    # build()'s has_vfp; the last, ARMv8.1-M's
+# in mve()'s table: VPSEL, those with an Rm, those added to a register, and those
+# that have an answer
+MVE_OPS, MVE_P0, MVE_X, MVE_A, MVE_ANS = \
+    15, (4,), (7, 8, 9, 14), (11, 12), (9, 10, 11, 12, 13)
+
+
+def value(r):
+    """val()'s byte: one of the values that there are, and no second byte."""
+    return r.randrange(48, 256)
+
+
+def native(r, v81, low):
+    """vfp()'s bytes for one, and whether a value comes of it."""
+    def reg():
+        return r.randrange(low, 256)
+    what = r.randrange(100)
+    if what >= 95:                  # FPSCR, out and in
+        k = r.randrange(224, 256)
+        return ([k, value(r)], False) if k >= 240 else ([k], True)
+    if what >= 88:                  # a register of the file, out
+        return [r.randrange(200, 224), reg()], True
+    if what >= 75:                  # and in
+        return [r.randrange(176, 200), value(r), reg()], False
+    k = r.randrange(144, 176) if r.randrange(5) == 0 else r.randrange(176)
+    if k >= 144 and v81:            # an access of Helium's: mve_mem()
+        out = [k, r.randrange(256), r.randrange(256), reg(), r.randrange(256)]
+        if out[-1] >= 128:
+            out.append(value(r))
+        out.append(value(r) if out[2] >= 240 else r.randrange(256))
+        return out + [r.randrange(256)], False
+    out = [k, reg(), reg(), reg()]
+    if k < 88 or not v81:
+        out.append(r.randrange(30, 256))
+        if out[-1] < 64:            # under a condition
+            out.append(r.randrange(256))
+        return out, False
+    masked = r.randrange(256)
+    out.append(masked)
+    if masked >= 90 or k % MVE_OPS in MVE_P0:
+        out.append(value(r))
+    if k % MVE_OPS in MVE_X:
+        out += [value(r), r.randrange(256)]
+    elif k % MVE_OPS in MVE_A:
+        out.append(value(r))
+    return out, k % MVE_OPS in MVE_ANS
+
+
+def between(r):
+    """Another kind, of which the lowering forgets nothing for most."""
+    what = r.randrange(10)
+    if what < 3:                    # two values, no flags
+        return [23 * r.randrange(10), r.randrange(256), r.randrange(256), value(r), value(r),
+                r.randrange(96, 256)]
+    if what < 5:                    # one and a constant
+        return [3 + 23 * r.randrange(10), r.randrange(256), r.randrange(256), r.randrange(256),
+                value(r)]
+    if what < 8:                    # a register, written and read
+        return [12 + 23 * r.randrange(10), r.randrange(256), r.randrange(256), 1, value(r)]
+    return [r.randrange(23) + 23 * r.randrange(10)] + \
+        [r.randrange(256) for _ in range(r.randint(2, 8))]
 
 
 def one(r):
     out = [r.randrange(256), r.choice(CFG2)]
+    v81 = out[1] == 232
     out += [r.randrange(256) for _ in range(16 + 4 + 8)]    # r, flags, f
     out += [r.randrange(256) for _ in range(4)]             # FPSCR's
     hard = r.random() < 0.5
@@ -33,34 +95,28 @@ def one(r):
     out += [r.randrange(256) for _ in range(4)]             # memory's
     n = r.randint(4, 30)
     out.append(n - 1)
-    vfp = r.choice((0.4, 0.6, 0.8))
-    # a third of them over all of the file, which the host's d0-d7 cannot hold
+    # nothing between, that makes it forget what it keeps, for a third of them;
+    # and a third over all of the file, which the host's d0-d7 cannot hold
+    vfp = r.choice((0.5, 0.7, 0.85, 1.0, 1.0))
     low = r.choice((0, 0, 180))
-    kinds = r.choice((QUIET, QUIET, range(23)))
-    if r.random() < 0.3:        # nothing between that makes it forget them
-        vfp = 1.0
     for _ in range(n):
         if r.random() < vfp:
-            out.append(13 + 23 * r.randrange(10))
             k = r.randrange(4)
-            out.append(k)
+            out += [13 + 23 * r.randrange(10), r.randrange(256), k]
+            some = False
             for _ in range(k + 1):
-                what = r.randrange(100)
-                if what < 75:   # an instruction: three registers, and an IT's
-                    out += [r.randrange(176)] + [r.randrange(low, 256) for _ in range(3)]
-                    out += [r.randrange(30, 256)]
-                    if out[-1] < 64:
-                        out.append(r.randrange(256))
-                elif what < 88: # FPUT, of a value computed already or a register
-                    out += [r.randrange(176, 200), r.randrange(48, 256), r.randrange(low, 256)]
-                elif what < 95:
-                    out += [r.randrange(200, 224), r.randrange(low, 256)]
-                else:           # FPSCR's, out and in
-                    out += [r.randrange(224, 256), r.randrange(48, 256)]
+                b, answer = native(r, v81, low)
+                out += b
+                some = some or answer
         else:
-            out.append(r.choice(kinds) + 23 * r.randrange(10))
-            out += [r.randrange(256) for _ in range(r.randint(2, 8))]
-    return bytes(out[:511])
+            out += between(r)
+            some = True
+        if some:                    # one()'s end: to a register, perhaps
+            out.append(r.randrange(256))
+            if out[-1] < 160:
+                out.append(r.randrange(256))
+        out.append(r.randrange(232))    # and no branch, which ends most of them
+    return bytes(out[:1023])
 
 
 def main():

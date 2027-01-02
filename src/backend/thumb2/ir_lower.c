@@ -291,6 +291,8 @@ static bool kcmp_reader(const emu_ir_insn_t *in, uint32_t at, uint32_t v)
     const uint16_t k = (at == 0u) ? in->a : (at == 1u) ? in->b : in->c;
 
     switch ((emu_ir_op_t)in->op) {
+    case EMU_IR_NATIVE_VMEM:
+        return at == 2u;
 #if EMU_IR_VECTOR
     case EMU_IR_VMEM:
         return at != 0u; /* vl, and the helper's instruction */
@@ -363,7 +365,14 @@ static void kcmp_scan(const emu_ir_block_t *b)
     }
 }
 
-#if EMU_IR_VECTOR
+/* Whether a block has anything behind its end (cold_t). */
+#if EMU_IR_VECTOR || (EMU_IR_NATIVE_ARM && defined(__ARM_FEATURE_MVE))
+#define T2_COLD 1
+#else
+#define T2_COLD 0
+#endif
+
+#if T2_COLD
 /* The constant a temp holds, if the instruction that made it is one. */
 static bool temp_const(uint16_t n, uint32_t *v)
 {
@@ -392,7 +401,9 @@ static void ld_operand_k(uint32_t rt, uint16_t n)
         ld_operand(rt, n);
     }
 }
+#endif
 
+#if EMU_IR_VECTOR
 /* The register it is in, or `scratch` with it there. */
 static uint32_t use_reg_k(uint16_t n, uint32_t scratch)
 {
@@ -922,15 +933,17 @@ __attribute__((used)) uint32_t t2_rom_window[3];
  * and everything is put back behind it, the answer's Z with it. In flash, being
  * in front of a call.
  */
-#if defined(__ARM_FP)
+#if defined(__ARM_FP) && EMU_IR_NATIVE_ARM
 __attribute__((used)) uint32_t t2_fp_word; /* where FPSCR is in the cpu */
 
 #if defined(__ARM_FEATURE_MVE)
 #define T2_LTPSIZE_4                                                           \
     "    bic     r12, r12, #0x30000\n"                                       \
     "    orr     r12, r12, #0x40000\n"
+#define T2_FPS_TOP "27" /* QC, and the flags of a comparison */
 #else
 #define T2_LTPSIZE_4 ""
+#define T2_FPS_TOP "28"
 #endif
 
 __asm__(".pushsection .text.t2_mem_stub_fp, \"ax\", %progbits\n"
@@ -948,8 +961,8 @@ __asm__(".pushsection .text.t2_mem_stub_fp, \"ax\", %progbits\n"
         "    vmrs    r0, fpscr\n"
         "    ldr     lr, [r4, r12]\n"
         "    bfi     lr, r0, #0, #8\n"
-        "    lsrs    r0, r0, #28\n"
-        "    bfi     lr, r0, #28, #4\n"
+        "    lsrs    r0, r0, #" T2_FPS_TOP "\n"
+        "    bfi     lr, r0, #" T2_FPS_TOP ", #(32-" T2_FPS_TOP ")\n"
         "    str     lr, [r4, r12]\n"
         "    ldr     r12, =t2_mem_stub\n"
         "    blx     r12\n"
@@ -963,6 +976,43 @@ __asm__(".pushsection .text.t2_mem_stub_fp, \"ax\", %progbits\n"
         "    .ltorg\n"
         "    .size t2_mem_stub_fp, . - t2_mem_stub_fp\n"
         ".popsection\n");
+
+/* And for a helper of the frontend's, r12: its arguments and its answer are a C
+ * function's. */
+#if defined(__ARM_FEATURE_MVE)
+__asm__(".pushsection .text.t2_helper_stub_fp, \"ax\", %progbits\n"
+        "    .syntax unified\n"
+        "    .thumb\n"
+        "    .p2align 2\n"
+        "    .global t2_helper_stub_fp\n"
+        "    .thumb_func\n"
+        "    .type t2_helper_stub_fp, %function\n"
+        "t2_helper_stub_fp:\n"
+        "    push    {r0, r1, r2, r3, r4, lr}\n"
+        "    vpush   {d0-d7}\n"
+        "    ldr     r1, =t2_fp_word\n"
+        "    ldr     r1, [r1]\n"
+        "    vmrs    r0, fpscr\n"
+        "    ldr     r2, [r4, r1]\n"
+        "    bfi     r2, r0, #0, #8\n"
+        "    lsrs    r0, r0, #" T2_FPS_TOP "\n"
+        "    bfi     r2, r0, #" T2_FPS_TOP ", #(32-" T2_FPS_TOP ")\n"
+        "    str     r2, [r4, r1]\n"
+        "    ldrd    r0, r1, [sp, #64]\n"
+        "    ldrd    r2, r3, [sp, #72]\n"
+        "    blx     r12\n"
+        "    str     r0, [sp, #64]\n"
+        "    ldr     r12, =t2_fp_word\n"
+        "    ldr     r12, [r12]\n"
+        "    ldr     r12, [r4, r12]\n"
+        T2_LTPSIZE_4
+        "    vmsr    fpscr, r12\n"
+        "    vpop    {d0-d7}\n"
+        "    pop     {r0, r1, r2, r3, r4, pc}\n"
+        "    .ltorg\n"
+        "    .size t2_helper_stub_fp, . - t2_helper_stub_fp\n"
+        ".popsection\n");
+#endif
 #endif
 
 __asm__(".pushsection " T2_STUB_SECTION ", \"ax\", %progbits\n"
@@ -2507,6 +2557,8 @@ static bool bisect_allows(uint8_t op)
     case EMU_IR_FSQRT:
     case EMU_IR_FMA:
     case EMU_IR_NATIVE:
+    case EMU_IR_NATIVE_V:
+    case EMU_IR_NATIVE_VMEM:
         return T2_BISECT >= 8;
     /*
      * The condition flags, last, so a guest that miscomputes one can be
@@ -2713,8 +2765,6 @@ static bool vfile_mve(const emu_ir_target_t *t)
            t->vreg_offset(31u) == t->vreg_offset(0u) + 31u * EMU_IR_VREG_BYTES;
 }
 
-#endif /* EMU_IR_VECTOR */
-
 /*
  * VMINNM and VMAXNM, which are FPv5's: the M7 and the M55 have them, the
  * M4 has not, and MVFR2's FPMisc (bits 7:4) says so, 4 where they are
@@ -2731,6 +2781,12 @@ static bool have_vminnm(void)
     }
     return s_nm > 0;
 }
+#endif /* EMU_IR_VECTOR */
+
+bool emu_ir_native_v_here(void)
+{
+    return EMU_IR_NATIVE_ARM != 0 && T2_HAVE_MVE != 0;
+}
 
 bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
 {
@@ -2738,8 +2794,12 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
     case EMU_IR_FGET:
     case EMU_IR_FPUT:
     case EMU_IR_FSGNJ:
-    case EMU_IR_NATIVE: /* a call, where this unit has not the instruction */
         return true;
+    case EMU_IR_NATIVE: /* a call, where this unit has not the instruction */
+        return EMU_IR_NATIVE_ARM != 0;
+    case EMU_IR_NATIVE_V:
+    case EMU_IR_NATIVE_VMEM:
+        return emu_ir_native_v_here();
 
     case EMU_IR_FADD:
     case EMU_IR_FSUB:
@@ -3001,7 +3061,7 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux)
  * nothing there computes floats with the hardware, and an interrupt has an
  * FPSCR of its own.
  */
-#if defined(__ARM_FP)
+#if defined(__ARM_FP) && EMU_IR_NATIVE_ARM
 static EMU_PER_CORE struct {
     bool loaded; /* the host's FPSCR is the guest's                  */
     bool dirty;  /* ...and has flags the cpu's word has not          */
@@ -3042,9 +3102,11 @@ static void nat_sync(const emu_ir_target_t *t)
 #endif
     if (beside) { /* the flags alone: what this unit's has not is kept */
         t2_ldr_imm(T2_R3, T2_CPU, t->fpscr_offset);
+        const uint32_t top = T2_HAVE_MVE ? 27u : 28u; /* QC as well */
+
         t2_bfi(T2_R3, T2_R2, 0u, 8u);
-        t2_shift_imm(T2_LSR, T2_R2, T2_R2, 28u);
-        t2_bfi(T2_R3, T2_R2, 28u, 4u);
+        t2_shift_imm(T2_LSR, T2_R2, T2_R2, top);
+        t2_bfi(T2_R3, T2_R2, top, 32u - top);
         t2_str_imm(T2_R3, T2_CPU, t->fpscr_offset);
         return;
     }
@@ -3284,6 +3346,128 @@ static bool nat_emit(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     return true;
 }
 
+#if T2_HAVE_MVE
+/* The Q register of the host's that has the guest's `q`, in two of those: where
+ * one alone was, it is no more. */
+static uint32_t nat_pair(uint32_t q, uint32_t *lock)
+{
+    uint32_t i;
+
+    for (i = 0u; i < 8u && (g_nat.of[i] != 2u * q || g_nat.of[i + 1u] != 2u * q + 1u);
+         i += 2u) {
+    }
+    if (i == 8u) {
+        do {
+            i = g_nat.next & 6u;
+            g_nat.next = (uint8_t)(i + 2u);
+        } while ((*lock & (3u << i)) != 0u);
+        for (uint32_t k = 0u; k < 8u; k++) {
+            if (g_nat.of[k] / 2u == q) {
+                g_nat.of[k] = NAT_NONE;
+            }
+        }
+        for (uint32_t h = 0u; h < 2u; h++) {
+            g_nat.of[i + h] = (uint8_t)(2u * q + h);
+            g_nat.valid[i + h] = 0u;
+        }
+    }
+    *lock |= 3u << i;
+    return i / 2u;
+}
+
+/* All of it, there. */
+static void nat_read_q(const emu_ir_target_t *t, uint32_t q, uint32_t i)
+{
+    const uint32_t off = t->freg_offset(4u * q);
+
+    if (g_nat.valid[2u * i] == 3u && g_nat.valid[2u * i + 1u] == 3u) {
+        return;
+    }
+    if (off <= 508u) {
+        t2_vldrw(i, T2_CPU, (int32_t)off);
+    } else {
+        vmem_d(true, 2u * i, off);
+        vmem_d(true, 2u * i + 1u, off + 8u);
+    }
+    g_nat.valid[2u * i] = 3u;
+    g_nat.valid[2u * i + 1u] = 3u;
+}
+
+/* EMU_IR_NATIVE_V: the instruction, under VPST with what it may write in P0. */
+static void nat_vector(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t w = in->imm;
+    const bool dup = (in->aux & EMU_IR_NATIVE_V_DUP) == EMU_IR_NATIVE_V_DUP;
+    const bool into = (in->aux & EMU_IR_NATIVE_V_DUP) == EMU_IR_NATIVE_V_RDA;
+    const bool cmp = (in->aux & EMU_IR_NATIVE_V_CMP) != 0u && !dup; /* and no Qd of either */
+    const uint32_t at = dup ? 17u : 13u;
+    const uint32_t qd = (w >> at) & 7u;
+    const bool masked = in->a != EMU_IR_NO_TEMP && (in->aux & EMU_IR_NATIVE_V_P0) == 0u;
+    uint32_t lock = 0u;
+    uint32_t out = w;
+    uint32_t d = 0u;
+
+    g_nat.aux = (uint8_t)(EMU_IR_NATIVE_V81 | (in->aux & EMU_IR_NATIVE_LTP));
+    nat_load(t);
+    if ((in->aux & EMU_IR_NATIVE_V_N) != 0u) {
+        const uint32_t n = nat_pair((w >> 17) & 7u, &lock);
+
+        nat_read_q(t, (w >> 17) & 7u, n);
+        out = (out & ~0xE0000u) | (n << 17);
+    }
+    if ((in->aux & EMU_IR_NATIVE_V_M) != 0u) {
+        const uint32_t m = nat_pair((w >> 1) & 7u, &lock);
+
+        nat_read_q(t, (w >> 1) & 7u, m);
+        out = (out & ~0xEu) | (m << 1);
+    }
+    if (!cmp) {
+        d = nat_pair(qd, &lock);
+        if (masked || ((in->aux & EMU_IR_NATIVE_V_D) != 0u && !dup)) {
+            nat_read_q(t, qd, d); /* what it leaves as it was is in there */
+        }
+        out = (out & ~(7u << at)) | (d << at);
+    }
+    if (dup) {
+        out = (out & ~0xF000u) | (use_reg(in->b, T2_R1) << 12);
+    } else if ((in->aux & EMU_IR_NATIVE_V_X) != 0u) {
+        out = (out & ~0xFu) | use_reg(in->b, T2_R1);
+    }
+    if (in->a != EMU_IR_NO_TEMP) {
+        t2_vmsr_p0(use_reg(in->a, T2_R0));
+    }
+    if (into && in->b != EMU_IR_NO_TEMP) {
+        ld_operand(T2_R0, in->b); /* the encoding's own */
+    }
+    if (masked) {
+        t2_vpst();
+    }
+    t2_emit32((uint16_t)(out >> 16), (uint16_t)out);
+    if (into) {
+        st_slot(T2_R0, in->dst);
+    } else if (cmp) {
+        const uint32_t rd = def_reg(in->dst, T2_R0);
+
+        t2_vmrs_p0(rd);
+        st_slot(rd, in->dst);
+    } else {
+        const uint32_t off = t->freg_offset(4u * qd);
+
+        if (off <= 508u) {
+            t2_vstrw(d, T2_CPU, (int32_t)off);
+        } else {
+            vmem_d(false, 2u * d, off);
+            vmem_d(false, 2u * d + 1u, off + 8u);
+        }
+        g_nat.valid[2u * d] = 3u;
+        g_nat.valid[2u * d + 1u] = 3u;
+    }
+    if ((in->aux & EMU_IR_NATIVE_V_FPS) != 0u) {
+        g_nat.dirty = true;
+    }
+}
+#endif
+
 /*
  * Before every other operation: what of that it leaves alone. A list of those
  * that do -- r2, r3 and the flags at most, and no call -- since one left off
@@ -3329,6 +3513,8 @@ static void nat_before(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     case EMU_IR_SETCC:
     case EMU_IR_GETCOND:
     case EMU_IR_NATIVE:
+    case EMU_IR_NATIVE_V:
+    case EMU_IR_NATIVE_VMEM:
         return;
     case EMU_IR_LOAD:
     case EMU_IR_STORE:
@@ -3358,6 +3544,10 @@ static void nat_before(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     nat_sync(t);
     nat_forget();
 }
+
+#if T2_HAVE_MVE
+extern void t2_helper_stub_fp(void);
+#endif
 
 static const void *mem_stub(void)
 {
@@ -3698,56 +3888,7 @@ static void emit_getcond(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     st_slot(rd, in->dst);
 }
 
-#if EMU_IR_VECTOR
-/*
- * 128 bytes of ones then 128 of zeros: the word at window + 128 - k is the
- * mask of a word's first k bytes, none for k <= 0 and all for k >= 4, for
- * k from -124 to 128 -- every word of a group of up to eight registers
- * against a vl of up to the group's elements. Read unaligned, which the
- * M7 does for normal memory.
- */
-#define VOP_ONES16                                                             \
-    0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu,      \
-        0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu
-static const uint8_t k_vop_window[256] = {
-    VOP_ONES16, VOP_ONES16, VOP_ONES16, VOP_ONES16,
-    VOP_ONES16, VOP_ONES16, VOP_ONES16, VOP_ONES16,
-};
-
-/* Thumb-2 condition codes for the 32-bit minimum and maximum's IT. */
-#define T2_CC_HI 8u
-#define T2_CC_LO 3u
-#define T2_CC_LT 11u
-#define T2_CC_GT 12u
-
-/* rd = the core's address and an offset into it. */
-static void cpu_addr(uint32_t rd, uint32_t off)
-{
-    if (off < 4096u) {
-        t2_addw(rd, T2_CPU, (uint16_t)off);
-    } else {
-        t2_imm32(rd, off);
-        t2_add(rd, rd, T2_CPU);
-    }
-}
-
-/* Two words of the core, at an offset that is a multiple of 4. */
-static void ld_pair(uint32_t r0, uint32_t r1, uint32_t off)
-{
-    if (!t2_ldrd_imm(r0, r1, T2_CPU, off)) {
-        t2_ldr_imm(r0, T2_CPU, off);
-        t2_ldr_imm(r1, T2_CPU, off + 4u);
-    }
-}
-
-static void st_pair(uint32_t r0, uint32_t r1, uint32_t off)
-{
-    if (!t2_strd_imm(r0, r1, T2_CPU, off)) {
-        t2_str_imm(r0, T2_CPU, off);
-        t2_str_imm(r1, T2_CPU, off + 4u);
-    }
-}
-
+#if T2_COLD
 /*
  * **What a block's hot path skips goes after the block's end.** An access
  * is ten instructions where vl fills the group and the address is RAM,
@@ -3828,6 +3969,239 @@ static void cold_flush(const emu_ir_target_t *t, const uint8_t *tail)
         patch_branch(g_exits[i].at, tail, g_exits[i].conditional);
     }
     g_ncold = 0u;
+}
+
+/* r2 = the address's offset into the RAM window, by r12. */
+static void vmem_offset(const emu_ir_insn_t *in)
+{
+    const uint32_t ra = use_reg(in->a, T2_R2);
+    uint16_t enc;
+
+    if (t2_expand_imm(g_fast.base, &enc)) {
+        t2_sub_imm(T2_R2, ra, enc);
+    } else {
+        emit_pooled(T2_R12, g_fast.base);
+        t2_sub(T2_R2, ra, T2_R12);
+    }
+}
+
+/* CMP rn, #v by r12. */
+static void vmem_cmp(uint32_t rn, uint32_t v)
+{
+    uint16_t enc;
+
+    if (t2_expand_imm(v, &enc)) {
+        t2_cmp_imm(rn, enc);
+    } else {
+        emit_pooled(T2_R12, v);
+        t2_cmp(rn, T2_R12);
+    }
+}
+#endif /* T2_COLD */
+
+#if T2_HAVE_MVE && EMU_IR_NATIVE_ARM
+/* What there is to know of an encoding that EMU_IR_NATIVE_VMEM has. */
+typedef struct {
+    uint32_t bytes; /* of memory, that it may ask for */
+    uint32_t align;
+    uint32_t regs;
+    uint32_t keep;  /* of the encoding, which the rest is put in */
+} vaccess_t;
+
+static vaccess_t vaccess(uint32_t w)
+{
+    const uint32_t size = (w >> 7) & 3u;
+
+    if ((w >> 24) == 0xFCu) { /* VLD2, VLD4 and theirs: none writes its base */
+        const bool four = (w & 1u) != 0u;
+
+        return (vaccess_t){four ? 64u : 32u, 1u << size, four ? 4u : 2u, w & ~0x002FE000u};
+    }
+
+    const bool as_it_is = (w & 0x1000u) != 0u;
+    const uint32_t ms = as_it_is ? size : (w >> 19) & 1u;
+
+    /* [Rn, #0], whatever the guest's was */
+    return (vaccess_t){as_it_is ? 16u : (16u >> size) << ms, 1u << ms, 1u,
+                       (w & (as_it_is ? ~0x002FE07Fu : ~0x0027E07Fu)) | 0x01800000u};
+}
+
+/* The guest's `n` from `q` on in the host's from q0 on, and there: what loads
+ * some of each leaves the rest. */
+static void nat_row(const emu_ir_target_t *t, uint32_t q, uint32_t n)
+{
+    for (uint32_t i = 0u; i < n; i++) {
+        if (g_nat.of[2u * i] == 2u * (q + i) && g_nat.of[2u * i + 1u] == 2u * (q + i) + 1u) {
+            continue;
+        }
+        for (uint32_t k = 0u; k < 8u; k++) {
+            if (g_nat.of[k] / 2u == q + i) {
+                g_nat.of[k] = NAT_NONE;
+            }
+        }
+        for (uint32_t h = 0u; h < 2u; h++) {
+            g_nat.of[2u * i + h] = (uint8_t)(2u * (q + i) + h);
+            g_nat.valid[2u * i + h] = 0u;
+        }
+    }
+    for (uint32_t i = 0u; i < n; i++) {
+        nat_read_q(t, q + i, i);
+    }
+}
+
+/* Qs between the file and the host's, `n` from `q` and from `i` on. */
+static void nat_move_q(const emu_ir_target_t *t, bool load, uint32_t q, uint32_t i, uint32_t n)
+{
+    for (uint32_t k = 0u; k < n; k++) {
+        const uint32_t off = t->freg_offset(4u * (q + k));
+
+        if (off > 508u) {
+            vmem_d(load, 2u * (i + k), off);
+            vmem_d(load, 2u * (i + k) + 1u, off + 8u);
+        } else if (load) {
+            t2_vldrw(i + k, T2_CPU, (int32_t)off);
+        } else {
+            t2_vstrw(i + k, T2_CPU, (int32_t)off);
+        }
+    }
+}
+
+/* The helper's, which has the file to itself: what it loaded is fetched. */
+static void cold_nat_vmem(const cold_t *c, const emu_ir_target_t *t)
+{
+    const emu_ir_insn_t *const in = c->in;
+
+    cold_patch(c, 0u);
+    if (in->b == EMU_IR_NO_TEMP) {
+        t2_imm32(T2_R3, 0xFFFFu);
+    } else {
+        ld_operand(T2_R3, in->b);
+    }
+    ld_operand(T2_R2, in->a);
+    ld_operand_k(T2_R1, in->c);
+    pc_store(T2_R0, false);
+    t2_mov(T2_R0, T2_CPU);
+    t2_imm32(T2_R12, (uint32_t)(uintptr_t)t->helpers[in->aux & ~EMU_IR_NATIVE_VMEM_LTP]);
+    t2_imm32(T2_LR, (uint32_t)(uintptr_t)t2_helper_stub_fp);
+    t2_blx(T2_LR);
+    (void)t2_cmp_imm8(T2_R0, 0u);
+    note_exit(t2_bcond_forward(t2_cond(EMU_IR_C_NE)), true);
+    if ((in->imm & (1u << 20)) != 0u) {
+        nat_move_q(t, true, (in->imm >> 13) & 7u, c->sew, c->end);
+    }
+    cold_back(c);
+}
+
+static void nat_vmem(const emu_ir_insn_t *in, const emu_ir_target_t *t)
+{
+    const uint32_t w = in->imm;
+    const vaccess_t v = vaccess(w);
+    const bool load = (w & (1u << 20)) != 0u;
+    const uint32_t q = (w >> 13) & 7u;
+    cold_t c = {.emit = cold_nat_vmem, .in = in, .end = v.regs};
+    uint32_t lock = 0u;
+    uint32_t i = 0u;
+
+    g_nat.aux = (uint8_t)(EMU_IR_NATIVE_V81 |
+                          ((in->aux & EMU_IR_NATIVE_VMEM_LTP) != 0u ? EMU_IR_NATIVE_LTP : 0u));
+    nat_load(t);
+    if (v.regs > 1u) {
+        nat_row(t, q, v.regs);
+    } else {
+        i = nat_pair(q, &lock);
+        if (!load) {
+            nat_read_q(t, q, i);
+        }
+    }
+    c.sew = i;
+    if (!g_has_fast || g_fast.size < v.bytes) {
+        cold_nat_vmem(&c, t); /* straight into it */
+    } else {
+        const uint32_t ra = use_reg(in->a, T2_R2);
+
+        if (v.align > 1u) {
+            (void)t2_tst_imm(ra, (uint16_t)(v.align - 1u));
+            c.at[c.nat++] = t2_bcond_forward(0x1u); /* NE: not aligned */
+        }
+        vmem_offset(in);
+        vmem_cmp(T2_R2, g_fast.size - v.bytes);
+        c.at[c.nat++] = t2_bcond_forward(0x8u); /* HI: past the window */
+        if (!load && g_fast.store_guard_offset != EMU_IR_NO_GUARD) {
+            t2_ldrb_imm(T2_R0, T2_CPU, g_fast.store_guard_offset);
+            (void)t2_cmp_imm8(T2_R0, 0u);
+            c.at[c.nat++] = t2_bcond_forward(0x1u); /* NE: a reservation */
+        }
+        t2_add(T2_R2, T2_RAMB, T2_R2);
+        if (in->b != EMU_IR_NO_TEMP && v.regs == 1u) {
+            t2_vmsr_p0(use_reg(in->b, T2_R0));
+            t2_vpst();
+        }
+        {
+            const uint32_t out = v.keep | (T2_R2 << 16) | (i << 13);
+
+            t2_emit32((uint16_t)(out >> 16), (uint16_t)out);
+        }
+        if (load) {
+            nat_move_q(t, false, q, i, v.regs);
+        }
+        cold_note(&c, t);
+    }
+    if (load) {
+        for (uint32_t k = 2u * i; k < 2u * (i + v.regs); k++) {
+            g_nat.valid[k] = 3u;
+        }
+    }
+}
+#endif
+
+#if EMU_IR_VECTOR
+/*
+ * 128 bytes of ones then 128 of zeros: the word at window + 128 - k is the
+ * mask of a word's first k bytes, none for k <= 0 and all for k >= 4, for
+ * k from -124 to 128 -- every word of a group of up to eight registers
+ * against a vl of up to the group's elements. Read unaligned, which the
+ * M7 does for normal memory.
+ */
+#define VOP_ONES16                                                             \
+    0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu,      \
+        0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu
+static const uint8_t k_vop_window[256] = {
+    VOP_ONES16, VOP_ONES16, VOP_ONES16, VOP_ONES16,
+    VOP_ONES16, VOP_ONES16, VOP_ONES16, VOP_ONES16,
+};
+
+/* Thumb-2 condition codes for the 32-bit minimum and maximum's IT. */
+#define T2_CC_HI 8u
+#define T2_CC_LO 3u
+#define T2_CC_LT 11u
+#define T2_CC_GT 12u
+
+/* rd = the core's address and an offset into it. */
+static void cpu_addr(uint32_t rd, uint32_t off)
+{
+    if (off < 4096u) {
+        t2_addw(rd, T2_CPU, (uint16_t)off);
+    } else {
+        t2_imm32(rd, off);
+        t2_add(rd, rd, T2_CPU);
+    }
+}
+
+/* Two words of the core, at an offset that is a multiple of 4. */
+static void ld_pair(uint32_t r0, uint32_t r1, uint32_t off)
+{
+    if (!t2_ldrd_imm(r0, r1, T2_CPU, off)) {
+        t2_ldr_imm(r0, T2_CPU, off);
+        t2_ldr_imm(r1, T2_CPU, off + 4u);
+    }
+}
+
+static void st_pair(uint32_t r0, uint32_t r1, uint32_t off)
+{
+    if (!t2_strd_imm(r0, r1, T2_CPU, off)) {
+        t2_str_imm(r0, T2_CPU, off);
+        t2_str_imm(r1, T2_CPU, off + 4u);
+    }
 }
 
 /*
@@ -6294,33 +6668,6 @@ static void lower_vmems(const emu_ir_insn_t *in, const emu_ir_target_t *t)
  * EMU_IR_HELPER_TRAP's are with r0 the cpu, then c, the address and vl.
  */
 static void emit_vmem_loop(uint32_t eew, bool store, uint32_t voff, uint32_t rs);
-
-/* r2 = the address's offset into the RAM window, by r12. */
-static void vmem_offset(const emu_ir_insn_t *in)
-{
-    const uint32_t ra = use_reg(in->a, T2_R2);
-    uint16_t enc;
-
-    if (t2_expand_imm(g_fast.base, &enc)) {
-        t2_sub_imm(T2_R2, ra, enc);
-    } else {
-        emit_pooled(T2_R12, g_fast.base);
-        t2_sub(T2_R2, ra, T2_R12);
-    }
-}
-
-/* CMP rn, #v by r12. */
-static void vmem_cmp(uint32_t rn, uint32_t v)
-{
-    uint16_t enc;
-
-    if (t2_expand_imm(v, &enc)) {
-        t2_cmp_imm(rn, enc);
-    } else {
-        emit_pooled(T2_R12, v);
-        t2_cmp(rn, T2_R12);
-    }
-}
 
 /* A store's reservation guard: NE is a reservation that it must drop. */
 static bool vmem_guard(const emu_ir_insn_t *in, uint8_t **at)
@@ -9218,6 +9565,23 @@ static bool lower_one(const emu_ir_insn_t *in, const emu_ir_target_t *t)
         end_pred_skip(skip);
         break;
     }
+    case EMU_IR_NATIVE_V:
+    case EMU_IR_NATIVE_VMEM:
+#if T2_HAVE_MVE && EMU_IR_NATIVE_ARM
+        if (!g_has_fp && t->freg_offset != NULL) {
+            if (in->op == (uint8_t)EMU_IR_NATIVE_V) {
+                nat_vector(in, t);
+                break;
+            }
+            if (t->helpers == NULL ||
+                (in->aux & ~EMU_IR_NATIVE_VMEM_LTP) >= t->helper_count) {
+                return false;
+            }
+            nat_vmem(in, t);
+            break;
+        }
+#endif
+        return false;
 
     /*
      * Not lowered yet. Each is real work rather than an oversight:
@@ -9331,7 +9695,7 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
     g_block_start = emu_jit_here();
     g_nexits_nf = 0u;
     g_ncap_sites = 0u;
-#if EMU_IR_VECTOR
+#if T2_COLD
     g_ncold = 0u;
 #endif
     /*
@@ -9488,6 +9852,7 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
         for (uint32_t i = 0; i < b->count && !used; i++) {
             used = !b->insn[i].dead && (b->insn[i].op == (uint8_t)EMU_IR_LOAD ||
                                         b->insn[i].op == (uint8_t)EMU_IR_VMEM ||
+                                        b->insn[i].op == (uint8_t)EMU_IR_NATIVE_VMEM ||
                                         b->insn[i].op == (uint8_t)EMU_IR_STORE ||
                                         b->insn[i].op == (uint8_t)EMU_IR_SPAN);
         }
@@ -9629,7 +9994,7 @@ bool emu_ir_lower(const emu_ir_block_t *b, const emu_ir_target_t *t)
         }
     }
     cap_sites_emit();
-#if EMU_IR_VECTOR
+#if T2_COLD
     cold_flush(t, leave);
 #else
     (void)leave;

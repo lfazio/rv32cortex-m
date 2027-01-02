@@ -442,35 +442,35 @@ MVE_ROW(0xEFB10F50u, 0xEE310F40u, VCMPF, SZ_F28, CORE_0, F_SC | F_RD,
         "%W.f%z %K, %n, %r")
 MVE_ROW(0xFFC0F801u, 0xF000E801u, VCTP, SZ_Z20, CORE_N, F_RN,
         "vctp.%z %N")
-MVE_ROW(0xEFF30FD1u, 0xEEF10F00u, VADDV, SZ_Z18, CORE_0, F_N3,
+MVE_ROW(0xEFF30FD1u, 0xEEF10F00u, VADDV, SZ_Z18, CORE_0, F_N3 | F_RA,
         "vaddv%Z.%u%z %D, %m")
 MVE_ROW(0xEF830FD1u, 0xEE810F00u, VADDLV, SZ_W, CORE_G, 0,
         "vaddlv%Z.%u32 %D, %g, %m")
-MVE_ROW(0xEFC10FF1u, 0xEE800F01u, VABAV, SZ_Z20, CORE_D, F_N3,
+MVE_ROW(0xEFC10FF1u, 0xEE800F01u, VABAV, SZ_Z20, CORE_D, F_N3 | F_RA,
         "vabav.%u%z %t, %n, %m")
-MVE_ROW(0xEFFF0FF1u, 0xEEEE0F00u, VMAXNMV, SZ_F28, CORE_D, 0,
+MVE_ROW(0xEFFF0FF1u, 0xEEEE0F00u, VMAXNMV, SZ_F28, CORE_D, F_RA,
         "vmaxnmv.f%z %t, %m")
-MVE_ROW(0xEFFF0FF1u, 0xEEEC0F00u, VMAXNMAV, SZ_F28, CORE_D, 0,
+MVE_ROW(0xEFFF0FF1u, 0xEEEC0F00u, VMAXNMAV, SZ_F28, CORE_D, F_RA,
         "vmaxnmav.f%z %t, %m")
-MVE_ROW(0xEFFF0FF1u, 0xEEEE0F80u, VMINNMV, SZ_F28, CORE_D, 0,
+MVE_ROW(0xEFFF0FF1u, 0xEEEE0F80u, VMINNMV, SZ_F28, CORE_D, F_RA,
         "vminnmv.f%z %t, %m")
-MVE_ROW(0xEFFF0FF1u, 0xEEEC0F80u, VMINNMAV, SZ_F28, CORE_D, 0,
+MVE_ROW(0xEFFF0FF1u, 0xEEEC0F80u, VMINNMAV, SZ_F28, CORE_D, F_RA,
         "vminnmav.f%z %t, %m")
-MVE_ROW(0xEFF30FF1u, 0xEEE20F00u, VMAXV, SZ_Z18, CORE_D, F_N3,
+MVE_ROW(0xEFF30FF1u, 0xEEE20F00u, VMAXV, SZ_Z18, CORE_D, F_N3 | F_RA,
         "vmaxv.%u%z %t, %m")
-MVE_ROW(0xEFF30FF1u, 0xEEE00F00u, VMAXAV, SZ_Z18, CORE_D, F_N3,
+MVE_ROW(0xEFF30FF1u, 0xEEE00F00u, VMAXAV, SZ_Z18, CORE_D, F_N3 | F_RA,
         "vmaxav.s%z %t, %m")
-MVE_ROW(0xEFF30FF1u, 0xEEE20F80u, VMINV, SZ_Z18, CORE_D, F_N3,
+MVE_ROW(0xEFF30FF1u, 0xEEE20F80u, VMINV, SZ_Z18, CORE_D, F_N3 | F_RA,
         "vminv.%u%z %t, %m")
-MVE_ROW(0xEFF30FF1u, 0xEEE00F80u, VMINAV, SZ_Z18, CORE_D, F_N3,
+MVE_ROW(0xEFF30FF1u, 0xEEE00F80u, VMINAV, SZ_Z18, CORE_D, F_N3 | F_RA,
         "vminav.s%z %t, %m")
-MVE_ROW(0xEFF00FD1u, 0xEEF00E00u, VMLADAV, SZ_S16, CORE_0, F_UX,
+MVE_ROW(0xEFF00FD1u, 0xEEF00E00u, VMLADAV, SZ_S16, CORE_0, F_UX | F_RA,
         "vmladav%Z%Y.%u%z %D, %n, %m")
-MVE_ROW(0xEFF10FD1u, 0xEEF00F00u, VMLADAV, SZ_B, CORE_0, F_UX,
+MVE_ROW(0xEFF10FD1u, 0xEEF00F00u, VMLADAV, SZ_B, CORE_0, F_UX | F_RA,
         "vmladav%Z%Y.%u%z %D, %n, %m")
-MVE_ROW(0xFFF00FD1u, 0xEEF00E01u, VMLADAV, SZ_S16, CORE_0, 0,
+MVE_ROW(0xFFF00FD1u, 0xEEF00E01u, VMLADAV, SZ_S16, CORE_0, F_RA,
         "vmlsdav%Z%Y.s%z %D, %n, %m")
-MVE_ROW(0xFFF10FD1u, 0xFEF00E01u, VMLADAV, SZ_B, CORE_0, 0,
+MVE_ROW(0xFFF10FD1u, 0xFEF00E01u, VMLADAV, SZ_B, CORE_0, F_RA,
         "vmlsdav%Z%Y.s%z %D, %n, %m")
 MVE_ROW(0xEF800FD1u, 0xEE800E00u, VMLALDAV, SZ_S16, CORE_G, F_UX,
         "vmlaldav%Z%Y.%u%z %D, %g, %n, %m")
@@ -589,5 +589,19 @@ static const uint8_t k_order[397] = {
     47, 49, 50, 73, 74, 75, 76, 77, 78, 79, 80, 172, 173, 174, 175, 176, 177,
     180, 183, 186, 187, 188, 191, 194, 197, 52, 54, 58, 60, 64, 68, 69, 71, 72,
     172, 173, 174, 175, 176, 177, 180, 184, 186, 187, 188, 191, 195, 197,
+};
+#endif
+
+#ifdef MVE_NATIVE
+/* EMU_IR_NATIVE_V's aux of an operation, and 2 where there is one. */
+static const uint8_t k_native[MVE_NOPS] = {
+    14, 14, 14, 78, 78, 14, 14, 14, 78, 78, 14, 14, 14, 14, 14, 78, 78, 14, 14,
+    14, 14, 14, 78, 78, 78, 78, 94, 94, 78, 78, 78, 94, 10, 10, 10, 10, 10, 10,
+    74, 74, 10, 10, 10, 10, 74, 74, 74, 18, 18, 2, 2, 10, 10, 26, 10, 26, 74,
+    74, 74, 26, 26, 90, 90, 90, 90, 10, 0, 178, 78, 78, 78, 78, 14, 94, 94, 90,
+    74, 10, 26, 90, 90, 90, 90, 26, 26, 26, 26, 90, 90, 14, 14, 94, 94, 94, 94,
+    14, 14, 14, 14, 30, 30, 94, 94, 94, 94, 0, 0, 15, 142, 206, 0, 154, 0, 158,
+    218, 218, 218, 218, 154, 154, 154, 154, 158, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
 };
 #endif

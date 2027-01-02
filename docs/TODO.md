@@ -83,10 +83,6 @@ USB are at the other end of a link ([virtio.md](virtio.md)).
       and value on the M33 and the M55, whose registers are not the M7's
       ([trace.md](trace.md#the-cortex-m33s-and-the-m55s)); and the M0+'s MTB
       ([frontend/armv6m.md](frontend/armv6m.md)).
-- [ ] **The vectors that call the interpreter's function** in translated code:
-      saturating, floating point, a VPT block's. With the scalar floating point
-      translated they are what makes a program with Helium slower than one without
-      ([frontend/armv81m.md](frontend/armv81m.md#measured)).
 - [ ] **Breakpoints and the halting debug registers**: the FPB, DHCSR and its
       neighbours ([frontend/armv7m.md](frontend/armv7m.md)); DebugMonitor, and with
       it the interrupt of the M55's performance counters

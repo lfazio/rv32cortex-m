@@ -78,6 +78,7 @@ void test_armv7m_tu(void);
 #endif
 void test_armv8m_etm(void); /* any core of ARMv8-M's */
 void test_armv81m_pmu(void);
+void test_armv81m_native(void);
 void test_armv7m_cores(void); /* any Cortex-M */
 void test_armvm_window(void); /* any Cortex-M */
 #if EMU_GUEST_ARCH_ARMV6M

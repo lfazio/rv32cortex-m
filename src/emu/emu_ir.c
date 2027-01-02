@@ -746,7 +746,8 @@ const char *emu_ir_op_name(uint8_t op)
         N(SMUL16),    N(QADD),      N(QSUB),      N(VCMP),      N(VFCMP),
         N(VMLOG),     N(VMSCAN),    N(VIOTA),
         N(VFN),       N(VTOX),      N(XTOV),      N(VFRED),
-        N(SPAN),      N(SPAN_LD),   N(SPAN_ST),   N(NATIVE)};
+        N(SPAN),      N(SPAN_LD),   N(SPAN_ST),   N(NATIVE),
+        N(NATIVE_V),  N(NATIVE_VMEM)};
 #undef N
     return (op < EMU_IR_OP_COUNT && k[op] != NULL) ? k[op] : "?";
 }
@@ -782,6 +783,7 @@ static bool op_writes(emu_ir_op_t op)
     case EMU_IR_VOP:
     case EMU_IR_VOPM:
     case EMU_IR_VMEM:
+    case EMU_IR_NATIVE_VMEM:
     case EMU_IR_VRED:
     case EMU_IR_VMEMS:
     case EMU_IR_VFOP:
@@ -850,6 +852,17 @@ void emu_ir_vmem(emu_ir_block_t *b, uint8_t helper, uint16_t addr, uint16_t vl,
     const uint32_t before = b->count;
 
     (void)emu_ir_emit(b, EMU_IR_VMEM, helper, addr, vl, imm, 0u);
+    if (b->count > before) {
+        b->insn[b->count - 1u].c = arg;
+    }
+}
+
+void emu_ir_native_vmem(emu_ir_block_t *b, uint8_t aux, uint16_t addr,
+                        uint16_t may, uint16_t arg, uint32_t insn)
+{
+    const uint32_t before = b->count;
+
+    (void)emu_ir_emit(b, EMU_IR_NATIVE_VMEM, aux, addr, may, insn, 0u);
     if (b->count > before) {
         b->insn[b->count - 1u].c = arg;
     }
@@ -951,6 +964,7 @@ static uint8_t op_reads_flags(const emu_ir_insn_t *in)
     case EMU_IR_HELPER:
     case EMU_IR_HELPER_TRAP:
     case EMU_IR_VMEM:
+    case EMU_IR_NATIVE_VMEM:
     case EMU_IR_VMEMS:
     case EMU_IR_SPAN: /* and not the other two, which cannot trap */
         return EMU_IR_F_ALL;
@@ -1096,6 +1110,7 @@ static bool keeps_flags(const emu_ir_insn_t *in, const emu_ir_target_t *t)
     case EMU_IR_SETPC:
     case EMU_IR_FPUT:
     case EMU_IR_NATIVE:
+    case EMU_IR_NATIVE_V:
         return true;
     case EMU_IR_PUT:
         return t == NULL || (t->reg_offset(in->imm) & ~3u) != (t->flags_offset & ~3u);
@@ -1374,6 +1389,7 @@ static void pass_reg_traffic(emu_ir_block_t *b, const emu_ir_target_t *t,
         case EMU_IR_HELPER:
         case EMU_IR_HELPER_TRAP:
         case EMU_IR_VMEM: /* its helper may */
+        case EMU_IR_NATIVE_VMEM:
         case EMU_IR_VMEMS:
         case EMU_IR_KERNEL:
             /* May touch anything. */
@@ -1485,6 +1501,7 @@ static bool op_observes_state(uint8_t op)
     case EMU_IR_HELPER:
     case EMU_IR_HELPER_TRAP:
     case EMU_IR_VMEM:
+    case EMU_IR_NATIVE_VMEM:
     case EMU_IR_VMEMS:
     case EMU_IR_SPAN:
     case EMU_IR_KERNEL:
@@ -3535,6 +3552,7 @@ bool emu_ir_loop_shape(const emu_ir_block_t *b, emu_ir_loop_t *out)
         case EMU_IR_HELPER:
         case EMU_IR_HELPER_TRAP:
         case EMU_IR_VMEM:
+        case EMU_IR_NATIVE_VMEM:
         case EMU_IR_VMEMS:
         case EMU_IR_VOP:
         case EMU_IR_VOPM:
@@ -3553,6 +3571,7 @@ bool emu_ir_loop_shape(const emu_ir_block_t *b, emu_ir_loop_t *out)
         case EMU_IR_SPAN_LD:
         case EMU_IR_SPAN_ST:
         case EMU_IR_NATIVE:
+        case EMU_IR_NATIVE_V:
         case EMU_IR_BITOP_SET:
         case EMU_IR_BITOP_CLR:
         case EMU_IR_BITOP_INV:

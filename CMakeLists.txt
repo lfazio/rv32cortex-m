@@ -1116,19 +1116,22 @@ target_compile_definitions(emucore PUBLIC
 # and their lowerings: on every host build, where the fuzzers ask for
 # them, and on a board only with a frontend that emits them -- the N6's
 # image had 384 bytes too few for the Thumb-2 code with no vector unit
-# to use it.
-if(EMU_PLATFORM STREQUAL "host" OR RV32_EXT_ZVE32X OR _any_armv81m)
+# to use it. Nor there with ARMv8.1-M alone, whose vectors it has itself
+# (EMU_IR_NATIVE_V).
+if(EMU_PLATFORM STREQUAL "host" OR RV32_EXT_ZVE32X OR
+   (_any_armv81m AND NOT EMU_PLATFORM STREQUAL "stm32n6"))
     set(_emu_ir_vector 1)
 else()
     set(_emu_ir_vector 0)
 endif()
 target_compile_definitions(emucore PUBLIC EMU_IR_VECTOR=${_emu_ir_vector})
 
-# A Cortex-M's DWT, ITM, ETM and TPIU (armv7m_tu.h): not with ARMv8.1-M in the N6's
-# image, whose 352 KB they put 1.2 KB past, nor with TrustZone, whose 384 KB they put
-# 19 past and ARMv8-M's 260, 11.
-if(EMU_PLATFORM STREQUAL "stm32n6" AND (_any_armv81m OR _any_armv8m_tz))
-    target_compile_definitions(emucore PUBLIC EMU_ARMV7M_TU=0)
+# And what runs an ARM guest's floating point as it is (EMU_IR_NATIVE): on a board
+# with such a guest. The N6's image with RISC-V's vectors and the network had 544
+# bytes too few for it.
+if(EMU_PLATFORM STREQUAL "host" OR EMU_GUEST_ARCH_ARMV7M OR EMU_GUEST_ARCH_ARMV8M OR
+   EMU_GUEST_ARCH_ARMV8M_TZ OR _any_armv81m)
+    target_compile_definitions(emucore PUBLIC EMU_IR_NATIVE_ARM=1)
 endif()
 
 target_include_directories(emucore PUBLIC
