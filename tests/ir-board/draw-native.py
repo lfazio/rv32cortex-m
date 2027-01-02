@@ -33,10 +33,10 @@ def value(r):
     return r.randrange(48, 256)
 
 
-def native(r, v81, low):
+def native(r, v81, low, mem):
     """vfp()'s bytes for one, and whether a value comes of it."""
     def reg():
-        return r.randrange(low, 256)
+        return 192 + r.randrange(20) if low is None else r.randrange(low, 256)
     what = r.randrange(100)
     if what >= 95:                  # FPSCR, out and in
         k = r.randrange(224, 256)
@@ -45,9 +45,11 @@ def native(r, v81, low):
         return [r.randrange(200, 224), reg()], True
     if what >= 75:                  # and in
         return [r.randrange(176, 200), value(r), reg()], False
-    k = r.randrange(144, 176) if r.randrange(5) == 0 else r.randrange(176)
+    k = r.randrange(144, 176) if r.random() < mem else r.randrange(176)
     if k >= 144 and v81:            # an access of Helium's: mve_mem()
-        out = [k, r.randrange(256), r.randrange(256), reg(), r.randrange(256)]
+        # q0-q4's stay in the RAM, nearly all: one that is refused ends the block
+        where = r.randrange(160) if low is None and r.random() < 0.95 else r.randrange(256)
+        out = [k, r.randrange(256), where, reg(), r.randrange(256)]
         if out[-1] >= 128:
             out.append(value(r))
         out.append(value(r) if out[2] >= 240 else r.randrange(256))
@@ -99,13 +101,22 @@ def one(r):
     # and a third over all of the file, which the host's d0-d7 cannot hold
     vfp = r.choice((0.5, 0.7, 0.85, 1.0, 1.0))
     low = r.choice((0, 0, 180))
+    # Half of them accesses, for some, and the whole file: an access of two or four
+    # registers moves those that the host has somewhere else.
+    # And some in q0-q4 alone, one more than the host has: what it holds half of, or
+    # has the other half of in another place, is then what comes next.
+    mem = r.choice((0.2, 0.2, 0.5, 0.35))
+    if mem == 0.5:
+        vfp, low = 1.0, 0
+    elif mem == 0.35:
+        vfp, low = 1.0, None
     for _ in range(n):
         if r.random() < vfp:
             k = r.randrange(4)
             out += [13 + 23 * r.randrange(10), r.randrange(256), k]
             some = False
             for _ in range(k + 1):
-                b, answer = native(r, v81, low)
+                b, answer = native(r, v81, low, mem)
                 out += b
                 some = some or answer
         else:

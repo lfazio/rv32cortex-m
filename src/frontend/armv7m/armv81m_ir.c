@@ -1196,6 +1196,7 @@ bool armv81m_ir_lower(T *t)
             (w0 & 15u) != 15u) {
             return lower_mve(t, (w0 << 16) | w1); /* VCTP */
         }
+        tail_forget(t); /* DLSTP in a loop of its own width: lr's, in one context */
         return lower_loop(t, w0, w1);
     }
     tail_forget(t); /* any of these may write lr */

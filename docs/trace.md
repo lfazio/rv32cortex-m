@@ -1170,7 +1170,8 @@ named:
 9. **An interrupt pended by a store, a DSB and an ISB** is taken behind the ISB by the M33,
    before it by the M55 and the M7.
 10. **Their comparators are pairs**, the second being the end of what the first begins, and
-    what the ETM hears is the second's: `etm.c`'s `watch()` has both kinds.
+    what the ETM hears is the second's: `etm.c`'s `watch()` has both kinds. What they say by
+    themselves is [below](#their-dwts-comparators).
 
 And what only they have:
 
@@ -1215,17 +1216,60 @@ the M33's 2.8% is still there and is not explained to the end ([lessons.md](less
 The N6's firmware had no room for the units with ARMv8.1-M or with TrustZone until 2027-01-02, when
 the vectors run as themselves left 72 KB of it ([stm32n6/README.md](stm32n6/README.md)).
 
-**Three things that asking them needed**, none in a manual that was read:
+**Four things that asking them needed**, none in a manual that was read:
 
 - The RP2350's M33 waits for ever when `TRCSTALLCTLR` has it wait for the trace, though
   `TRCIDR3` says that it can; not even a reset let it go, until the probe had cleared the
   register. The two boards run without it, and lose nothing.
+- The N6's trace has a clock of its own, off out of reset (`RCC_MISCENR.DBGEN`), which the probe's
+  tools turn on: the harness does so itself now.
 - The N6's debug logic is reset by no pin: a run cut short left a flush in progress, and
   then a core that the probe could not reach. `CDBGRSTREQ`, in the debug port, is what
   resets it (`scripts/n6-free.sh`).
 - The N6's DTCM has to be written before it is read, and by whole words: the question that
   writes code into a buffer by halfwords stopped the core, or did not, by what had been there
   before. `n6_start.S` clears all of it now, and not `.bss` alone.
+
+#### Their DWT's comparators
+
+They are not the M7's registers (2027-01-02). `DWT_FUNCTIONn` has what is
+compared (`MATCH`), what to do about it (`ACTION`) and how wide it is (`DATAVSIZE`), and two
+comparators in a row make one thing between them: a range, whose end the second has, or a value
+at an address, where the value is the second's. The manual leaves open how an instruction's
+accesses are cut up and which of several matches is told, so the two parts were asked before the
+emulator had a line of it: `swo8.c`, 1,812 lines of an RP2350's M33 and 2,585 of an STM32N657's
+M55. **All of both are given back to the letter**, by either backend (ctest
+`{armv8m,armv8m-tz,armv81m,armv81m-tz}-board-swo` and `-jit`). Where the two differ:
+
+| | M33 | M55 |
+|---|---|---|
+| comparators | 4, of which 3 alone compares values | 8, of which 1 and 3 do. 4 to 7 set `MATCHED` and put nothing in the trace, and those told to give the value match nothing |
+| an access | a piece of the bus: a store by naturally aligned pieces; a load by the byte, the aligned halfword or the whole word, read over for what is not aligned | up to 8 bytes: a word wherever it is, LDRD, two of an LDM from its first register, half a vector, two of a gather |
+| the value told | the whole piece | the bytes that matched and no more, by the word; three are two packets |
+| a value is compared | at each place of its own size in the piece | there too, but never for an access that starts at no such place; and under a mask (`DWT_VMASKn`) |
+| "it matched", when an address and a value both say so | twice | once an access |
+| a refused access | matches by its address, not by its value | a store matches; a load does not |
+| a STREX that fails | not seen | seen, and its value told |
+
+And what they have in common:
+
+- An access has one packet of each kind at most, with the number of the lowest comparator that
+  asks: the pc, "matched", the address, "matched" of a value, the value, in that order.
+- An instruction that matches by its pc and its first access are one event.
+- A pc told for the sake of a range, and an address, have the bytes in which they differ from the
+  range's end: 1, 2 or 4. Any other pc has its four.
+- A range of pcs is told at the first instruction executed in it, and again once it has been left.
+  The parts tell the second instruction too where it is issued with the first, and here none is:
+  the questions have an ISB between the two, or a range of one instruction.
+- Both of a range have `DATAVSIZE` 0; both of a value at an address have the same, or neither matches.
+- A value is compared byte by byte with the bytes of `DWT_COMPn` that have the same place in a word.
+- An exception's frame is seen: its stores with the address that it returns to as their pc, its
+  loads with the `EXC_RETURN`. The read of the vector table is not seen; a register of the PPB is.
+
+Not modelled: the debug event of a comparator (`ACTION` 1), which sets `MATCHED` and no more. The
+M55's performance counters have its comparators' matches as events, of accesses too, one an
+access (`pmu.c`'s `match-data`). While one watches, the core is run an instruction at a time, as
+the M7's.
 
 ### The oracle
 

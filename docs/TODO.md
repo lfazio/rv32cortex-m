@@ -79,9 +79,7 @@ USB are at the other end of a link ([virtio.md](virtio.md)).
 
 ## armvX-m
 
-- [ ] **The rest of the trace units**: the DWT's comparators of an access's address
-      and value on the M33 and the M55, whose registers are not the M7's
-      ([trace.md](trace.md#the-cortex-m33s-and-the-m55s)); and the M0+'s MTB
+- [ ] **The M0+'s MTB**, the last of the trace units
       ([frontend/armv6m.md](frontend/armv6m.md)).
 - [ ] **Breakpoints and the halting debug registers**: the FPB, DHCSR and its
       neighbours ([frontend/armv7m.md](frontend/armv7m.md)); DebugMonitor, and with

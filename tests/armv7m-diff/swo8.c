@@ -660,6 +660,20 @@ static void t_many(void)
             matched(0u, 2u);
         }
     }
+    for (uint32_t i = 0u; i < 14u; i++) { /* a range that begins and ends inside of it */
+        const uint32_t at = 1u + i % 7u;
+
+        mark();
+        for (uint32_t w = 0u; w < 64u; w++) {
+            buf[w] = 0xB3B2B1B0u + w * 0x04040404u;
+        }
+        watch(0u, AT(0x40u) + at, F(12u, 2u, 0u));
+        watch(1u, AT(0x40u) + (i < 7u ? 0x0Fu : at + 3u), F(7u, 0u, 0u));
+        go(op_ldrd, AT(0x40u), 0u);
+        go(op_ldr, AT(0x40u), 0u);
+        go(op_ldm2, AT(0x40u), 0u);
+        matched(0u, 2u);
+    }
     mark(); /* downwards, whose order is the lowest's first or is not */
     watch(0u, AT(0x40u), F(4u, 0u, 0u));
     watch(1u, AT(0x5Fu), F(7u, 3u, 0u));

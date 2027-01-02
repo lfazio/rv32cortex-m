@@ -16,6 +16,7 @@ add_executable(emu-unit
     test_virtio.c
     test_virtio_usbd.c
     test_ir.c
+    test_vfp_shape.c
     #
     # The JIT framework, driven through a stub frontend: the negative
     # cache is bookkeeping that belongs to this layer, and a test written
@@ -862,7 +863,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
     # every form the manual leaves to the core (forms.py).
     if(EMU_GUEST_ARCH_ARMV8M)
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
-        foreach(_ans sys:332 cases:1000 raw:1000 forms:2107 swo:1770)
+        foreach(_ans sys:332 cases:1000 raw:1000 forms:2107 swo:1812)
             string(REPLACE ":" ";" _ans "${_ans}")
             list(GET _ans 1 _count)
             list(GET _ans 0 _ans)
@@ -906,7 +907,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         if(ARMV7M_CORE_COUNT GREATER 1)
             set(_two mp:59)
         endif()
-        foreach(_ans ${_two} tz:4699 etm:2851 swo:1770 sys:332 cases:1000 raw:1000
+        foreach(_ans ${_two} tz:4699 etm:2851 swo:1812 sys:332 cases:1000 raw:1000
                      forms:2107)
             string(REPLACE ":" ";" _ans "${_ans}")
             list(GET _ans 1 _count)
@@ -960,7 +961,7 @@ if(EMU_JIT AND Python3_EXECUTABLE)
         endif()
         set(_m7 "${CMAKE_SOURCE_DIR}/tests/armv7m-diff")
         set(_all cases:2500 forms:2113 f81:2761 mve:2300 near:2173 mem:2300
-                 scalar:2300 ramps:2500 pmu:1084 swo:2543)
+                 scalar:2300 ramps:2500 pmu:1084 swo:2585)
         set(_gated "")
         if(_core STREQUAL "armv81m")
             list(APPEND _all sys:457)

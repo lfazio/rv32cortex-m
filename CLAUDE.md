@@ -398,6 +398,13 @@ Each has cost more than one session, and every one recurred.
 - **A long stretch of ordinary code asks what nobody thought of**: every POP asked of
   the M55's counters had one register beside the pc; that two make it a load was three
   too many in a run of the harness itself (`popped`, armv81m_pmu.c).
+- **New bits of a configuration go through the old mask**: an M0+'s fuzzer kept the five that
+  the core has a use for, and 44,729 inputs agreed about a trace buffer that none of them had.
+  Six mutants lived; "0 touched a device" had said it of a seed that touches one seven
+  times (`CFG_MTB_BITS`).
+- **What a unit has is asked of units that are not here**: 41 mutants of "has this FPU the
+  instruction?" lived on an emulated M33 and M55. Made a function of its registers, a host asks it
+  of an M4's too (`vfp_shape.h`).
 - **Before drawing more, ask how many of the inputs get there**: a trap in place
   of the line. Mutants lived through 4,000 inputs that reached it in one of 150:
   its numbers were ones no instruction can hold (`draw-exits.py`). And a way out for
@@ -518,6 +525,10 @@ Each has cost more than one session, and every one recurred.
   until a FIFO held its line (`mp.c`; the F746 agrees). And an interrupt
   pending behind a disabled line was looked at every instruction, half the
   interpreter's speed with every test green (12db6a83).
+- **A harness's structure is laid out as the core's, and an assertion says so, not a sentence**: two
+  mutants that took a call out lived, one of two ways to a register being run by no replay. Which of
+  them guests take I wrote down the wrong way round, until it did not compile
+  (`EMU_IR_NATIVE_V_REACH`).
 - **Ask the sibling cores what one core's extension made you ask**: questions
   written for TrustZone's frames and fault addresses, put to the M7, the M33
   and the M55 without it, found the three wrong on 109 of 258 lines, and then
@@ -1117,7 +1128,8 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
   load nothing read -- an APLIC claim. It is a list of pure operations
   now. A list of writers too: PowerPC's SO-clear blocks ended before the
   OE forms and `mtxer`, and `e_lmvsprw`, which loads XER, let a compare
-  take SO as 0 (`lmvsprw-sets-so-in-an-so-clear-block`).
+  take SO as 0 (`lmvsprw-sets-so-in-an-so-clear-block`) -- and DLSTP writes lr, which is how
+  many lanes a loop's last turn had left (`tail_forget`).
 - **A stepped instruction is decoded every time it runs**: the
   interpreter's decode cache does not reach a JIT's step helper, and
   spebench ran 2.1x slower under the JIT than interpreted (496 host
@@ -1520,6 +1532,9 @@ The sweep is [docs/jit/staleness.md](docs/jit/staleness.md).
 - **Set is not armed**: an FPB of version 1 compares words, and of two breakpoints
   in one word the second stops nothing, with every tool saying that it is there
   (GdbTrace's stop on a fault, on an STM32F100). Ask whether it stops.
+- **A clock that the harness needs is the harness's to turn on**: the N6 answered with no trace at
+  all until `swo8.c`'s set `RCC_MISCENR.DBGEN`, which nothing of ours had. And two instructions
+  issued at once are told as two where a rule says the first: an ISB between them.
 - **The part says which it is**: an "STM32F103" was an F100 and an "L011" an L031
   (`DBGMCU_IDCODE`). And an OpenOCD configuration that names no probe takes the first.
 - **The reset pin does not reset the debug logic**: a run of the N6 cut short in a
@@ -1680,6 +1695,10 @@ image of no bytes, a division by zero (`stx-track-image-of-no-bytes`).
   halfword of the image, and `start.S`'s copy by words went from it on three
   Cortex-Ms; the M0+ has no unaligned access, and stopped at its eighth
   instruction (`guest.ld`, `ALIGN(4)`).
+- **What a debugger writes before the program starts is not in `.bss`**, which `start.S` clears:
+  a trace buffer's first packets read as branches from 0 to 0 (`.noinit`, `mtb.c`). And entered
+  is not run: an exception that locks up at its first fetch has no instruction to tell a trace
+  of (`armv7m_tu_stops_in`).
 - **`&&label` is not a resume address** -- emit it inside the asm -- and
   entering S-mode by `mret` and leaving by `ecall` loses the frame.
 - **A program with no C runtime has no `gp`**; print a line before each

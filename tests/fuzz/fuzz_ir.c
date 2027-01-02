@@ -98,11 +98,13 @@ typedef struct {
     uint8_t guard; /* the store guard: inlined stores are illegal    */
     uint8_t pad[7];
     emu_dtlb_entry_t tlb[4];
+    /* EMU_IR_NATIVE's, beside f as 32 singles; and near (EMU_IR_NATIVE_V_REACH). */
+    uint32_t fpscr;
+    uint32_t s[32];
     uint8_t v[32][EMU_IR_VREG_BYTES]; /* EMU_IR_VOP's registers */
     uint32_t vsat; /* the narrowing clips' saturation word */
-    uint32_t fpscr; /* EMU_IR_NATIVE's, beside f as 32 singles */
-    uint32_t s[32];
 } fcpu_t;
+_Static_assert(offsetof(fcpu_t, s) + 28u * 4u <= EMU_IR_NATIVE_V_REACH, "s is too far");
 
 static uint8_t g_ram[PAGE];
 static uint8_t g_ram_odd[PAGE - 3u]; /* RAM when the input asks for odd */

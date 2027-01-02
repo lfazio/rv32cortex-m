@@ -1071,6 +1071,9 @@ static bool exception_taken(armv7m_cpu_t *c, uint32_t exc)
 A7_SHARED EMU_NOINLINE void stop_in(armv7m_cpu_t *c, uint32_t exc, uint32_t pc)
 {
     enter_at(c, exc, 0xFFFFFFFFu);
+#if ARMV7M_TU
+    armv7m_tu_stops_in(c);
+#endif
     if (!armv7m_is_v8(c) && !armv7m_is_v6(c)) {
         c->cfsr |= MMFSR_IACCVIOL;
         pc = 0xFFFFFFFEu;

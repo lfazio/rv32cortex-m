@@ -324,6 +324,18 @@ typedef struct armv7m_cpu {
     uint32_t faultmask;
     uint32_t basepri;
 
+    /*
+     * ---- the FPU (FPv5, single precision) ----
+     *
+     * In front of the arrays below: one VLDRW has a Q register of these as long as it
+     * is no further than EMU_IR_NATIVE_V_REACH, and two instructions have it beyond.
+     */
+    uint32_t s[32];
+    uint32_t fpscr; /* ARMV7M_FPSCR_WRITABLE is what VMSR may change */
+    uint32_t fpccr;
+    uint32_t fpcar;
+    uint32_t fpdscr;
+
     /* ---- the exception model ---- */
     uint32_t pending[ARMV7M_NEXC_WORDS];
     /*
@@ -384,13 +396,6 @@ typedef struct armv7m_cpu {
      */
     bool excl_open;
     uint32_t excl_addr;
-
-    /* ---- the FPU (FPv5, single precision) ---- */
-    uint32_t s[32];
-    uint32_t fpscr; /* ARMV7M_FPSCR_WRITABLE is what VMSR may change */
-    uint32_t fpccr;
-    uint32_t fpcar;
-    uint32_t fpdscr;
 
     /*
      * Set by the memory helper for the duration of one bus access: the

@@ -76,6 +76,7 @@ void armv7m_tu_slice(struct armv7m_cpu *c);
 void armv7m_tu_between(const struct armv7m_cpu *c);
 /* The core locks up over the instruction at `pc` (`traced`). */
 void armv7m_tu_locks_up(const struct armv7m_cpu *c, uint32_t pc);
+void armv7m_tu_stops_in(const struct armv7m_cpu *c);
 /* armv7m_run, with the units watching. */
 emu_run_reason_t armv7m_tu_run(struct armv7m_cpu *c, uint32_t budget,
                                uint32_t *retired);

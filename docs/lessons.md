@@ -8527,3 +8527,62 @@ and [frontend/armv7m.md](frontend/armv7m.md#two-cores) say what there is.
   when it is done, so what was stepped over was the next instruction, which put the address right again, and the one after, the count of
   a loop. Both backends ran that loop to the end of the run and agreed. Only loads go there now.
 
+
+## The comparators of two more cores
+
+The M33's and the M55's comparators of an access's address and value, 2027-01-02: asked of both parts first, 4,397 lines
+of them, and then written ([trace.md](trace.md#their-dwts-comparators)).
+
+- **A clock that the harness needs is the harness's to turn on.** The N6 answered every question with nothing. The trace
+  units were on, as far as their registers said, and the same harness had been given the ETM's trace three days before. The
+  part's trace has a clock of its own, `RCC_MISCENR.DBGEN`, which was off and which nothing of ours had ever turned on: it
+  had worked because something else had. The harness turns it on by itself now.
+- **What a part does at once is two to whoever counts one at a time.** The manual says a range of pcs is told at the first
+  instruction that is executed in it, and both parts told two. It was not a second rule: the two instructions had been issued
+  together. With an ISB between them, or a range of one instruction, the answers are the manual's, and the model that had been
+  about to grow a special case has none.
+- **A question that is asked too fast is answered in part.** The first answers lost packets where an LDM of four or a floating-point frame had each
+  word told, and the part puts an Overflow there. The questions were made to ask less at once and to wait, and not the
+  comparison to forgive.
+- **A deduction is a hypothesis until something can refuse it.** 74 of 324 mutants of the lowering of Helium's accesses had
+  lived through 2,000 replayed inputs. Two of them took a load of a register from the file out, and a store back. In the
+  fuzzer's core those registers lay out of a VLDRW's reach, so that the lowering took its other way, by halves, and the
+  first was never run. I wrote down that in the real core they are near, that every guest therefore takes a way no replay had
+  ever tried, and that the other could go; and wrote the assertion that says so. It did not compile. The
+  registers were 664 bytes from the core's start, behind the NVIC's arrays: the far way was the one that
+  guests took, the replay had been right by accident, and it was the near one that nothing used. The registers went in front of the
+  arrays, which makes one instruction of two at each vector written, and the far way went.
+- **What is counted is counted where it happens.** The M55's performance counters have each comparator's match as an event. They asked the
+  DWT before each instruction whether its pc matched, which was all that could match when they were written. The comparators of accesses came,
+  the trace was right to the letter, and the counters stood at 0 for them; a look for the readers of "matched" found it, and two questions
+  put to the part.
+- **A reference to a manual is a claim like another.** The packets were said to be "appendix E's", which is where I remembered them; that chapter
+  is the pseudocode's, and they are in F1.
+- **What a unit has is asked of units that are not here.** `nat_has` says from three feature registers whether this host's FPU has an
+  instruction, and 41 mutants of it lived through every replay on an emulated M33 and an M55: one has no doubles and the other
+  has everything. The question is a function of the registers and the instruction, so it went into a file of its own, and a host asks it of 165
+  instructions and of units that replay nothing here, a Cortex-M4's and one of doubles without all of the halves. The table is binutils', which was right
+  about neither end: it lets a single-precision unit have VFMA.F64, and an FPv4 one VMAXNM and VCVTA, and the manual has both the other way.
+- **A list of writers, for the third time.** Helium's tail is how many lanes the last turn of a loop has, and it is lr. The translator keeps it
+  for a block's vectors, and each instruction that writes lr makes it forget, but for DLSTP and WLSTP, which are not looked for among the
+  vectors of a loop since that is where a loop begins. Random programs put one there. It had been so since the
+  loops were translated.
+- **Entered is not run.** An exception whose handler cannot be fetched is entered, and the core locks up there. The ETM is told of
+  instructions when a block ends, by where it stopped, and where it stopped was an address that no instruction of had run.
+
+
+## A Cortex-M0+'s trace buffer
+
+2027-01-02 ([trace.md](trace.md#the-cortex-m0s-trace-buffer)). There is no part to ask, so what it is held by is GdbTrace, whose reader was written
+for boards, and its own packets, from which the whole program has to come out again.
+
+- **A fuzzer's new configuration bits went through an old mask.** The buffer was given thirteen bits of the configuration word,
+  two configurations for each seed and a program that turns it on and off in the middle of a block. 44,729 inputs agreed, and I wrote
+  that down. Then none of six mutants was found, one of them letting a block go on behind the STR that turns the trace on. An M0+ has less than its siblings, and a line written for that when the core was made kept five bits
+  of the word and dropped the rest, mine with them. Two things had said so all along: "0 touched a device", printed for a seed made to touch one seven
+  times, and r7, which did not have the buffer's address. A figure that says how many were compared is not one that says what of.
+- **Memory that the debugger sets up is not the program's to clear.** The guest's buffer was in `.bss`. GdbTrace set the trace up before the
+  first instruction, the start-up code cleared what it had written by then, and a packet of zeros is a branch from 0 to 0. It is in
+  `.noinit`.
+- **Two counts that differ by a little differ by something.** SysTick and the packets were 63 instructions apart in a hundred
+  thousand, and 63 was the number of SVCs: this core retires one, and its SysTick has no tick for it. The test adds them, and says why.

@@ -521,7 +521,7 @@ static void behaviour(void)
     {
         static uint32_t word[8] __attribute__((aligned(32)));
         static const struct {
-            uint8_t at[2]; /* in `word`, of comparators 2 and 3 */
+            uint8_t at[2]; /* in `word`, of two in a row */
             uint16_t f[2];
         } k_f[] = {{{8u, 0u}, {4u | 2u << 10, 0u}},
                    {{8u, 0u}, {5u | 2u << 10, 0u}},
@@ -530,8 +530,12 @@ static void behaviour(void)
                    {{4u, 19u}, {4u, 7u | 3u << 4}},
                    {{8u, 0u}, {4u | 2u << 10, 11u | 2u << 10}},
                    {{8u, 8u}, {4u | 2u << 10, 4u | 2u << 10}}};
+        static const uint8_t k_first[] = {2u, 2u, 2u, 2u, 2u, 2u, 2u, 0u, 4u, 6u};
 
-        for (uint32_t i = 0u; i < sizeof(k_f) / sizeof(k_f[0]); i++) {
+        for (uint32_t j = 0u; j < sizeof(k_first); j++) {
+            const uint32_t i = j < 7u ? j : 0u; /* and the others of them, once each */
+            const uint32_t n = k_first[j];
+
             for (uint32_t op = 0u; op < 8u; op++) {
                 const uint32_t at = (uint32_t)word;
                 const uint32_t v = 0x13579BDFu;
@@ -542,10 +546,10 @@ static void behaviour(void)
                     EVTYPER(k) = 0x0118u + k;
                     EVCNTR(k) = 0u;
                 }
-                DWT_COMP(2) = at + k_f[i].at[0];
-                DWT_COMP(3) = (k_f[i].f[1] & 15u) == 11u ? v : at + k_f[i].at[1];
-                DWT_FUNCTION(2) = k_f[i].f[0];
-                DWT_FUNCTION(3) = k_f[i].f[1];
+                DWT_COMP(n) = at + k_f[i].at[0];
+                DWT_COMP(n + 1u) = (k_f[i].f[1] & 15u) == 11u ? v : at + k_f[i].at[1];
+                DWT_FUNCTION(n) = k_f[i].f[0];
+                DWT_FUNCTION(n + 1u) = k_f[i].f[1];
                 CNTENSET = 0xFFu;
                 CTRL = CTRL_E;
                 barrier();
@@ -584,8 +588,8 @@ static void behaviour(void)
                     what |= EVCNTR(k) << (4u * k);
                 }
                 say(what);
-                DWT_FUNCTION(2) = 0u;
-                DWT_FUNCTION(3) = 0u;
+                DWT_FUNCTION(n) = 0u;
+                DWT_FUNCTION(n + 1u) = 0u;
             }
         }
     }

@@ -1945,6 +1945,8 @@ Each fix was confirmed by reverting it with its regression in place.
 
 | defect | where | held by |
 |---|---|---|
+| a DLSTP or a WLSTP among the vectors of a loop of its own width gave lr another count, and the next vector was still done on as many lanes as the last turn had left | `armv81m_ir.c`, `armv81m_ir_lower` | `armv81m-jit/dlstp-in-a-loop-of-its-width` |
+| an exception entered only to lock up in it had an instruction of its handler, which never ran, told to the ETM | the ARMv8-M **JIT**, `armv7m_tu_stops_in` | `armv8m-tz-etm-jit/etm-told-of-a-handler-locked-up-in` |
 | a BX, BLX, TBB or ISB whose should-be bits are not, which an M33 and an M55 run, was no branch to the ETM of the **interpreter** | `armv7m_etm.c`, `narrow` and `wide` | `armv81m-tz-etm-jit/bx-of-wrong-should-be-bits`, `armv8m-tz-etm-jit/tbb-of-wrong-should-be-bits`, `test_branches` |
 | `VLDM` of a list that begins past S31 copied its no bytes to an address past the registers | `armv81m.c`, in the **interpreter** | `armv81m-tz-etm-jit/vldm-past-the-registers` |
 | the DWT's packet of an interrupt that the dispatcher takes between two blocks had the time of an instruction before | the ARMv7-M JIT, `a7_take_irq` | `armv7m-jit/dwt-interrupt-a-step-early` |

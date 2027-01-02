@@ -29,7 +29,7 @@ for ARMv7-M; there is no TCM.
 | The identification registers | the M33 r1p0's, less the Security Extension and the coprocessors |
 | The Security Extension: SAU, the banked registers, SG as a gate, BXNS, BLXNS, TTA | absent, as on a core built without it: SG is a NOP, the rest UNDEFINED. With it: [armv8m-tz.md](armv8m-tz.md) |
 | The ETM, the DWT's comparators and the ITM | the M7's ([trace.md](../trace.md#stage-5-the-etm-and-the-formatter)), with [what the M33 does otherwise](../trace.md#the-cortex-m33s-and-the-m55s), asked of the RP2350 |
-| The DWT's comparators of an access's address or value | kept as written, and match nothing |
+| The DWT's comparators of an access's address or value, and of ranges | [the M33's own](../trace.md#their-dwts-comparators), asked of the RP2350; action 1, the debug event, sets `MATCHED` alone |
 | FPB, the RP2350's own coprocessors | not modelled |
 
 ## The reference: an RP2350's Cortex-M33
@@ -47,10 +47,11 @@ in it.
 | sp and pc in each register field (`--regs`) | 1,079 | 0 |
 | `raw`: random encodings and one-bit neighbours of real ones | 3,500 | 0 |
 | `cases`: generated instructions | 2,500 | 0 |
+| `swo`: the DWT, the ITM and the TPIU ([trace.md](../trace.md#their-dwts-comparators)) | 1,812 | 0 |
 
-2026-12-24, and `sys` on 2026-12-25. Four of those runs are kept with their answers
+2026-12-24, `sys` on 2026-12-25, and `swo` on 2027-01-02. Five of those runs are kept with their answers
 (`answers/m33-*.tar.xz`) and replayed by ctest with no board,
-`armv8m-board-{sys,cases,raw,forms}` and each with `-jit`.
+`armv8m-board-{sys,cases,raw,forms,swo}` and each with `-jit`.
 
 The decoder and the interpreter, which read the encodings apart, are held
 equal over all 402,712,576 of them, for this core as for the M7

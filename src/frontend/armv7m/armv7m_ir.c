@@ -587,6 +587,11 @@ static bool a7_reg_zero(uint32_t n)
 
 static uint32_t a7_count_horizon(emu_cpu_t *cpu);
 
+#if ARMV81M_ANY
+_Static_assert(offsetof(armv7m_cpu_t, s) + 28u * 4u <= EMU_IR_NATIVE_V_REACH,
+               "q7 is out of a VLDRW's reach");
+#endif
+
 static uint32_t a7_freg_offset(uint32_t n)
 {
     return n == ARMV7M_IR_FPSCR ? (uint32_t)offsetof(armv7m_cpu_t, fpscr)

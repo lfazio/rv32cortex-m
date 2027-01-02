@@ -71,6 +71,7 @@ int main(int argc, char **argv)
     RUN(test_dhcpd);
     RUN(test_net_switch);
     RUN(test_ir);
+    RUN(test_vfp_shape);
     RUN(test_jit);
     RUN(test_cycles);
     RUN(test_cpu);

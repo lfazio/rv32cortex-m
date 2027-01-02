@@ -8,7 +8,9 @@
  * C1.10 and appendix D4. Where it leaves a choice, or says less than a debugger
  * sees, this is what an STM32F746 answered (tests/armv7m-diff/swo.c): which of an
  * access's bytes are compared, which comparator's number a packet has when
- * several match, what a user may write.
+ * several match, what a user may write. An M33's and an M55's comparators are other
+ * registers, the ARMv8-M ARM's (chapters B14 and F1), and what it leaves open is
+ * an RP2350's answers and an STM32N657's (swo8.c).
  *
  * **The time is instructions retired**, one a cycle, here as in SysTick: a
  * duration read from these packets counts instructions. Nothing is ever lost --
@@ -16,8 +18,9 @@
  *
  * Not modelled: global timestamps; the counters of cycles lost (CPICNT and the
  * four after it are storage, and never overflow), an instruction being one cycle;
- * and a comparator's debug event, functions 4 to 7, which halts a core that has a
- * probe on it. Those set MATCHED and nothing more, which the part was not asked.
+ * and a comparator's debug event, functions 4 to 7 and ARMv8-M's action 1, which halts
+ * a core that has a probe on it. Those set MATCHED and nothing more, which the parts
+ * were not asked.
  */
 #include "armv7m/armv7m_cpu.h"
 #include "armv7m/armv7m_etm.h"
@@ -1319,6 +1322,15 @@ void armv7m_tu_locks_up(const armv7m_cpu_t *c, uint32_t pc)
 {
     armv7m_etm_reached(c, pc);
     armv7m_etm_rest();
+}
+
+/* It stops in an exception that it has entered, whose handler is not run: where the
+ * block had got to has been told, and lockup() is given that place again. */
+void armv7m_tu_stops_in(const armv7m_cpu_t *c)
+{
+    if (EMU_UNLIKELY(c->tu.traced)) {
+        armv7m_etm_rest();
+    }
 }
 
 /* The DWT's packet of one, with the time behind it or not. */

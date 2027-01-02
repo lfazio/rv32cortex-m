@@ -34,7 +34,7 @@ and the RAM at `0x2000_0000`.
 | The performance counters | implemented, but for their interrupt: [below](#the-performance-counters) |
 | RAS, the registers of the caches, of the tightly coupled memories and of the power | [as registers](#the-registers-of-its-own): nothing comes of what is written in them |
 | The ETM, the DWT's comparators and the ITM | the M7's ([trace.md](../trace.md#stage-5-the-etm-and-the-formatter)), with [what the M55 does otherwise](../trace.md#the-cortex-m33s-and-the-m55s), asked of the N6 |
-| The DWT's comparators of an access's address or value | kept as written, and match nothing |
+| The DWT's comparators of an access's address or value, and of ranges | [the M55's own](../trace.md#their-dwts-comparators), asked of the N6; action 1, the debug event, sets `MATCHED` alone |
 
 ## Where it is
 
@@ -72,10 +72,11 @@ DTCM nobody has written is an ECC error.
 | `raw`: random words of the coprocessor space | 6,000 | 0 |
 | `cases`: ARMv7-M's generated instructions | 2,500 | 0 |
 | VIWDUP and VDWDUP given any two numbers (`mvegen.py --ramps`) | 18,884 | 0 |
-| `pmu`: what the performance counters count, and how the registers of the last two sections below answer | 1,082 | 0 |
+| `pmu`: what the performance counters count, and how the registers of the last two sections below answer | 1,084 | 0 |
+| `swo`: the DWT, the ITM and the TPIU ([trace.md](../trace.md#their-dwts-comparators)) | 2,585 | 0 |
 
-2026-12-24, and the last two 2027-01-01. Ten runs are kept with their answers
-(`answers/m55-*.tar.xz`, 20,486 of them) and asked by ctest on both backends, `armv81m-board-*`. The
+2026-12-24, `pmu` and VIWDUP's on 2027-01-01, and `swo` the day after. Eleven runs are kept with their answers
+(`answers/m55-*.tar.xz`, 23,073 of them) and asked by ctest on both backends, `armv81m-board-*`. The
 decoder and the interpreter are held equal over the encodings the three
 cores share, 259,385,344 of them (`test_decode_agrees_on_undefined`).
 

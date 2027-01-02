@@ -1066,6 +1066,9 @@ static void late(armv7m_cpu_t *c, uint32_t oe, info_t x, uint32_t er,
             oe = x.exc;
         } else if (x.terminal || x.lockup) {
             (void)taken(c, oe, tail, IGNORE_ALL, &er);
+#if ARMV7M_TU
+            armv7m_tu_stops_in(c);
+#endif
             lockup(c, pc);
             return;
         }

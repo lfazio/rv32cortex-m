@@ -2418,8 +2418,11 @@ bool emu_ir_can_lower(emu_ir_op_t op, uint8_t aux);
 
 /*
  * Is EMU_IR_NATIVE_V the instruction itself here? Where it is a call, whatever
- * else the instruction could be made of is better.
+ * else the instruction could be made of is better. The FP registers have to be near in
+ * the core's state then: none of its Q registers beyond EMU_IR_NATIVE_V_REACH, which is a
+ * VLDRW's.
  */
+#define EMU_IR_NATIVE_V_REACH 508u
 bool emu_ir_native_v_here(void);
 
 /* ------------------------------------------------------------------ */

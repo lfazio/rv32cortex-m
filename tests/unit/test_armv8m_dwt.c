@@ -7,7 +7,7 @@
  * have answered, and ctest replays it (tests/armv7m-diff/swo8.c). This is the rest: an
  * address and a pc as far from their limit as no buffer of a board's is, a moment of a
  * clock that is instructions here, who is heard when nobody asks, and when a core has
- * to be looked at. The bytes are written from the ARMv8-M ARM's appendix E (E1.3).
+ * to be looked at. The bytes are written from the ARMv8-M ARM's chapter F1.
  */
 #include "tests.h"
 
@@ -221,6 +221,25 @@ static void test_unheard(void)
     }
 }
 
+/* A fifth comparator has no number in a packet, and ends no range of a fourth's. */
+static void test_numbers(void)
+{
+    static const uint16_t k_two[] = {0x6802, 0x6001}; /* ldr r2, [r0]; str r1, [r0] */
+
+    fresh(k_two, WORDS(k_two));
+    poke(DWT_COMP(0), DATA);
+    poke(DWT_FUNCTION(0), F(4u, 0u, 2u)); /* for which each access is looked at */
+    poke(DWT_COMP(3), CODE);
+    poke(DWT_FUNCTION(3), F(2u, 0u, 1u));
+    poke(DWT_COMP(4), CODE + 2u);
+    poke(DWT_FUNCTION(4), F(3u, 3u, 1u));
+    run(2u);
+    CHECK_EQ(peek(DWT_FUNCTION(0)) & MATCHED, MATCHED);
+    CHECK_EQ(peek(DWT_FUNCTION(3)) & MATCHED, MATCHED);
+    CHECK_EQ(peek(DWT_FUNCTION(4)) & MATCHED, 0u); /* an even one ends nothing */
+    CHECK_EQ(g_pin.n, 0u);
+}
+
 /* What a core is to be looked at for, and for which translated code stands aside. */
 static void test_watched(void)
 {
@@ -258,6 +277,9 @@ static void test_core(bool m55)
     test_near();
     test_moment();
     test_unheard();
+    if (m55) {
+        test_numbers();
+    }
     test_watched();
 }
 
